@@ -23,14 +23,15 @@ ApplicationWindow {
     Connections { target: outputs; function onChanged() { root.fit(); } }
     onClosing: event => { if (!chooser.closeReady) { event.accepted = false; chooser.cancel(); } }
     Shortcut { sequence: "Escape"; enabled: !chooser.confirming; onActivated: chooser.cancel() }
-    Shortcut { sequence: "Ctrl+L"; onActivated: { address.forceActiveFocus(); address.selectAll(); } }
-    Shortcut { sequence: "Alt+Up"; onActivated: browser.up() }
-    Shortcut { sequence: "Alt+Left"; onActivated: browser.back() }
-    Shortcut { sequence: "Ctrl+H"; onActivated: browser.setHidden(!browser.showHidden) }
+    Shortcut { sequence: "Ctrl+L"; enabled: !chooser.confirming; onActivated: { address.forceActiveFocus(); address.selectAll(); } }
+    Shortcut { sequence: "Alt+Up"; enabled: !chooser.confirming; onActivated: browser.up() }
+    Shortcut { sequence: "Alt+Left"; enabled: !chooser.confirming; onActivated: browser.back() }
+    Shortcut { sequence: "Ctrl+H"; enabled: !chooser.confirming; onActivated: browser.setHidden(!browser.showHidden) }
     Dialog {
         id: overwrite
+        property bool reviewFocusPending: false
         title: chooser.modeName === "save-files" ? "Review save locations" : "Replace the existing file?"
-        modal: true; anchors.centerIn: parent
+        modal: true; focus: true; anchors.centerIn: parent
         width: Math.min(460, root.width - 24)
         standardButtons: Dialog.Yes | Dialog.No
         contentItem: ColumnLayout {
@@ -43,28 +44,56 @@ ApplicationWindow {
             Label { Layout.fillWidth: true; visible: chooser.modeName === "save-files"; text: chooser.reviewFolder; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
             ScrollView {
                 id: reviewScroll
+                readonly property real topY: contentItem ? contentItem.originY : 0
+                readonly property real bottomY: topY + Math.max(0, contentHeight - availableHeight)
+                readonly property bool scrollable: availableHeight > 0 && bottomY > topY
+                readonly property real lineHeight: reviewFont.height + reviewColumn.spacing
                 visible: chooser.modeName === "save-files"; Layout.fillWidth: true
                 Layout.preferredHeight: Math.min(reviewColumn.implicitHeight, Math.max(60, root.height / 3))
                 contentWidth: availableWidth; clip: true
+                activeFocusOnTab: scrollable
+                Accessible.role: Accessible.Pane
+                Accessible.name: "Proposed save locations"
+                Accessible.focusable: scrollable
+                onScrollableChanged: overwrite.focusReview()
+                background: Rectangle {
+                    visible: reviewScroll.visualFocus
+                    color: "transparent"
+                    border.color: theme.tokens.colors.focus
+                    border.width: 2
+                }
+                function scrollTo(y) {
+                    contentItem.cancelFlick();
+                    contentItem.contentY = Math.max(topY, Math.min(bottomY, y));
+                }
+                Keys.onPressed: event => {
+                    if (!scrollable || event.modifiers !== Qt.NoModifier) return;
+                    const y = contentItem.contentY;
+                    switch (event.key) {
+                    case Qt.Key_Home: scrollTo(topY); break;
+                    case Qt.Key_End: scrollTo(bottomY); break;
+                    case Qt.Key_Up: scrollTo(y - lineHeight); break;
+                    case Qt.Key_Down: scrollTo(y + lineHeight); break;
+                    case Qt.Key_PageUp: scrollTo(y - availableHeight); break;
+                    case Qt.Key_PageDown: scrollTo(y + availableHeight); break;
+                    default: return;
+                    }
+                    event.accepted = true;
+                }
                 FontMetrics { id: reviewFont; font: root.font }
                 WheelHandler {
                     target: null
                     acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
                     onWheel: event => {
-                        const rowHeight = reviewFont.height + reviewColumn.spacing;
                         const delta = event.pixelDelta.y
-                            || event.angleDelta.y / 120 * Qt.styleHints.wheelScrollLines * rowHeight;
+                            || event.angleDelta.y / 120 * Qt.styleHints.wheelScrollLines * reviewScroll.lineHeight;
                         if (!delta) {
                             event.accepted = false;
                             return;
                         }
                         // Apply detents directly so a wheel step can expose the
                         // last name even when it immediately follows a click.
-                        const view = reviewScroll.contentItem;
-                        const top = view.originY;
-                        const bottom = top + Math.max(0, view.contentHeight - reviewScroll.availableHeight);
-                        view.cancelFlick();
-                        view.contentY = Math.max(top, Math.min(bottom, view.contentY - delta));
+                        reviewScroll.scrollTo(reviewScroll.contentItem.contentY - delta);
                     }
                 }
                 ColumnLayout {
@@ -73,6 +102,18 @@ ApplicationWindow {
                 }
             }
         }
+        function focusReview() {
+            if (!opened || !reviewFocusPending || !reviewScroll.scrollable) return;
+            reviewFocusPending = false;
+            reviewScroll.forceActiveFocus(Qt.TabFocusReason);
+        }
+        onAboutToShow: reviewFocusPending = chooser.modeName === "save-files"
+        onOpened: {
+            if (!reviewFocusPending) return;
+            reviewScroll.scrollTo(reviewScroll.topY);
+            focusReview();
+        }
+        onAboutToHide: reviewFocusPending = false
         onAccepted: chooser.confirm(true)
         onRejected: chooser.confirm(false)
     }
@@ -184,15 +225,15 @@ ApplicationWindow {
     // visible flag can precede text wrapping and the resulting button layout.
     onFrameSwapped: {
         if (chooser.diagnostics) {
-            function box(item) { let p = item.mapToItem(root.contentItem, 0, 0); return {x:p.x + root.contentItem.x,y:p.y + root.contentItem.y,width:item.width,height:item.height,enabled:item.enabled && item.visible}; }
+            function box(item) { let p = item.mapToItem(root.contentItem, 0, 0); return {x:p.x + root.contentItem.x,y:p.y + root.contentItem.y,width:item.width,height:item.height,enabled:item.enabled && item.visible,focused:item.activeFocus}; }
             let rows = [];
             for (let item of listing.contentItem.children) if (item.entryInfo !== undefined) rows.push({index:item.index,name:item.entryInfo.name,geometry:box(item)});
             let controls = {};
             for (let i = 0; i < choiceRepeater.count; ++i) { let item = choiceRepeater.itemAt(i); controls[item.modelData.id] = box(item.modelData.options.length ? item.comboControl : item.checkControl); }
             let review = [];
             for (let i = 0; i < reviewRepeater.count; ++i) { let item = reviewRepeater.itemAt(i); review.push({text:item.text,textFormat:item.textFormat,geometry:box(item)}); }
-            chooser.recordUi({chrome:chrome.diagnostics(),resizeFrame:chrome.resizeFrame.diagnostics(),visible:root.visible,width:root.width,height:root.height,path:browser.path,generation:browser.generation,busy:browser.busy,choiceControls:controls,reviewLabels:review,review:box(reviewScroll),
-                active:root.active,addressFocused:address.activeFocus,address:box(address),addressText:address.text,filename:box(filename),accept:box(accept),cancel:box(cancel),currentFolder:box(currentFolder),filter:box(filters),listing:box(listing),listingFocused:listing.activeFocus,
+            chooser.recordUi({chrome:chrome.diagnostics(),resizeFrame:chrome.resizeFrame.diagnostics(),visible:root.visible,width:root.width,height:root.height,path:browser.path,generation:browser.generation,busy:browser.busy,choiceControls:controls,reviewLabels:review,review:box(reviewScroll),reviewFocused:reviewScroll.activeFocus,
+                active:root.active,showHidden:browser.showHidden,addressFocused:address.activeFocus,address:box(address),addressText:address.text,filename:box(filename),accept:box(accept),cancel:box(cancel),currentFolder:box(currentFolder),filter:box(filters),listing:box(listing),listingFocused:listing.activeFocus,
                 overwriteVisible:overwrite.visible,overwriteReady:overwrite.opened,overwriteYes:box(overwrite.standardButton(Dialog.Yes)),overwriteNo:box(overwrite.standardButton(Dialog.No)),rows:rows});
         }
     }
