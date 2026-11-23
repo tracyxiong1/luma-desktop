@@ -31,6 +31,8 @@ if args.command == "status":
     print(json.dumps(manifest, indent=2))
 elif status in ('stopping', 'stopped', 'failed'):
     raise SystemExit("Session is shutting down or has exited; no signal sent")
+elif status in ('starting', 'recovering') and args.command != 'stop':
+    raise SystemExit("Session is preparing a new generation; no signal sent")
 elif args.command == 'restart-xwayland' and manifest.get('xwayland_status') not in ('failed', 'restart_limited'):
     raise SystemExit("XWayland is not waiting for a retry")
 else:

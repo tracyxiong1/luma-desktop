@@ -101,6 +101,7 @@ fn configure(surface: &LockSurface, size: Size<i32, Logical>) {
 
 fn spawn(executable: &Path, socket: &UnixStream) -> io::Result<Child> {
     let fd = socket.as_raw_fd();
+    let parent = rustix::process::getpid();
     let mut command = Command::new(executable);
     command.env_clear();
     for name in [
@@ -123,10 +124,16 @@ fn spawn(executable: &Path, socket: &UnixStream) -> io::Result<Child> {
     command
         .env("WAYLAND_SOCKET", fd.to_string())
         .stdin(Stdio::null());
-    // SAFETY: after fork, change only this inherited descriptor's flag using
-    // an async-signal-safe syscall. The parent retains close-on-exec.
+    // SAFETY: after fork, make only async-signal-safe syscalls. The parent
+    // retains close-on-exec and the locker must retire with its Core.
     unsafe {
         command.pre_exec(move || {
+            rustix::process::set_parent_process_death_signal(Some(rustix::process::Signal::KILL))?;
+            if rustix::process::getppid() != Some(parent) {
+                return Err(io::Error::from_raw_os_error(
+                    rustix::io::Errno::SRCH.raw_os_error(),
+                ));
+            }
             rustix::io::fcntl_setfd(BorrowedFd::borrow_raw(fd), rustix::io::FdFlags::empty())?;
             Ok(())
         });

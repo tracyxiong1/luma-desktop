@@ -3,6 +3,7 @@
 import argparse
 import ctypes as C
 from contextlib import ExitStack, suppress
+from copy import copy
 import hashlib
 import json
 import os
@@ -21,6 +22,7 @@ import threading
 import time
 from urllib.parse import quote
 from control_client import ControlClient
+from core_recovery import CoreRecovery
 from application_model import SessionApplications, install_fixture_entry
 from application_service import ApplicationService, WORKER_PID, WORKER_CAPABILITY
 from application_process import OwnedApplicationProcess
@@ -215,7 +217,7 @@ def run_input_setup(option, name, run, environment, timeout):
         raise RuntimeError(f'{name} exited with status {status}; see {log}')
 
 
-def main():
+def session_options():
     parser = argparse.ArgumentParser()
     parser.add_argument("--output-dir", type=Path)
     parser.add_argument("--audio-socket", type=Path, help="use this PulseAudio-compatible Unix socket for this session")
@@ -223,6 +225,8 @@ def main():
                         help="send this session's power profile controls to a specified D-Bus Unix socket")
     parser.add_argument("--profile", choices=("debug", "release"), default="debug")
     parser.add_argument("--session-profile", type=Path, help="reuse a private desktop settings, data and state directory")
+    parser.add_argument("--recover-core", action="store_true",
+                        help="restart a failed compositor session with the same private profile")
     locking = parser.add_mutually_exclusive_group()
     locking.add_argument("--with-lock-screen", action="store_true",
                          help="enable Super+L using the built-in PAM lock screen")
@@ -300,7 +304,40 @@ def main():
                         help="split the host window into two side-by-side Wayland outputs")
     parser.add_argument("--virtual-secondary-scale", type=float, choices=(1.0, 1.25, 1.5, 2.0),
                         help="fix the right virtual output scale (default: 1 native, browser scale remote)")
-    args = parser.parse_args()
+    return parser, parser.parse_args()
+
+
+def output_directory(args):
+    return (args.output_dir or ROOT / ".local" / "runs" /
+            f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}").resolve()
+
+
+def check_profile_location(parser, args, run):
+    if args.session_profile:
+        profile_path = args.session_profile.expanduser().resolve()
+        if run.is_relative_to(profile_path) or profile_path.is_relative_to(run):
+            parser.error('--session-profile and --output-dir must be separate directories')
+
+
+def main():
+    parser, args = session_options()
+    if not args.recover_core:
+        return launch_generation(parser, args)
+    if args.session_profile is None:
+        parser.error('--recover-core requires --session-profile')
+    if args.remote_input_source:
+        parser.error('--recover-core requires a session-owned remote gateway to rotate the input source')
+    run = output_directory(args)
+    check_profile_location(parser, args, run)
+    recovery = CoreRecovery(run)
+    try:
+        return recovery.run(lambda attempt: launch_generation(parser, copy(args), attempt))
+    finally:
+        if recovery.profile is not None:
+            recovery.profile.close()
+
+
+def launch_generation(parser, args, core_recovery=None):
     if args.with_x11_ime and (not args.with_ime or not (args.with_x11 or args.with_gtk4_x11)):
         parser.error('--with-x11-ime requires --with-ime and XWayland (--with-x11 or --with-gtk4-x11)')
     widget_rows = DEFAULT_WIDGETS if args.with_widgets else None
@@ -421,12 +458,8 @@ def main():
         ime_versions = dict(line.split('\t') for line in installed.splitlines())
         if ime_versions != expected:
             raise RuntimeError('Host Fcitx/Pinyin packages differ from dependencies/ime-host-packages.tsv')
-    run = args.output_dir or ROOT / ".local" / "runs" / f"{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
-    run = run.resolve()
-    if args.session_profile:
-        profile_path = args.session_profile.expanduser().resolve()
-        if run.is_relative_to(profile_path) or profile_path.is_relative_to(run):
-            parser.error('--session-profile and --output-dir must be separate directories')
+    run = core_recovery.directory if core_recovery else output_directory(args)
+    check_profile_location(parser, args, run)
     run.mkdir(parents=True, exist_ok=False, mode=0o700)
     # AF_UNIX paths are limited to 108 bytes on Linux; deep workspaces cannot
     # safely contain the Wayland socket. mkdtemp creates a private 0700 directory.
@@ -444,6 +477,7 @@ def main():
     env.pop('LUMA_CORE_HEALTH_FD', None)
     env.pop('LUMA_SHELL_HEALTH_FD', None)
     env.pop('LUMA_SESSION_LOCKER', None)
+    env.pop('LUMA_RECOVERY_START_LOCKED', None)
     env.pop('LUMA_LOCK_ACCESSIBILITY_HELPER', None)
     env.pop('LUMA_LOCK_ACCESSIBILITY_BUS', None)
     env.pop('LUMA_LOGIND_LOCK_FD', None)
@@ -503,7 +537,7 @@ def main():
     xwayland_state = dict(xwayland_status="disabled", xwayland_pid=None, xwayland_generation=None)
 
     display_leases = []
-    session_profile = None
+    session_profile = core_recovery.profile if core_recovery else None
     application_model_stop = threading.Event()
     application_model_worker = None
     application_service = None
@@ -530,6 +564,8 @@ def main():
         temporary = run / "session.json.tmp"
         temporary.write_text(json.dumps(manifest, indent=2) + "\n")
         temporary.replace(run / "session.json")
+        if core_recovery:
+            core_recovery.publish(manifest)
 
     def publish_shutdown():
         try:
@@ -573,6 +609,8 @@ def main():
         return failure['acknowledged']
 
     def stop(_signum, _frame):
+        if core_recovery:
+            core_recovery.request_stop(_signum, _frame)
         raise KeyboardInterrupt
 
     restart_requested = False
@@ -603,15 +641,20 @@ def main():
     signal.signal(signal.SIGRTMIN, request_remote_restart)
     signal.signal(signal.SIGRTMIN + 1, request_xwayland_retry)
     try:
+        if core_recovery and core_recovery.stopping:
+            raise KeyboardInterrupt
         if args.with_remote_files:
             remote_files = FileTransfer(run / 'remote-files')
             remote_files.prepare()
             env['LUMA_REMOTE_FILE_ROOT'] = str(remote_files.path)
         if args.session_profile:
-            try:
-                session_profile = SessionProfile(args.session_profile)
-            except (OSError, RuntimeError) as error:
-                parser.error(f'Cannot use session profile: {error}')
+            if session_profile is None:
+                try:
+                    session_profile = SessionProfile(args.session_profile)
+                except (OSError, RuntimeError) as error:
+                    parser.error(f'Cannot use session profile: {error}')
+                if core_recovery:
+                    core_recovery.profile = session_profile
             env.update(session_profile.environment())
         if args.with_usage_time:
             Path(env['XDG_STATE_HOME']).mkdir(mode=0o700, exist_ok=True)
@@ -706,6 +749,8 @@ def main():
             compositor_env['LUMA_REMOTE_CLIPBOARD'] = '1'
         if args.session_locker is not None:
             compositor_env['LUMA_SESSION_LOCKER'] = str(args.session_locker)
+            if core_recovery and core_recovery.generation > 1:
+                compositor_env['LUMA_RECOVERY_START_LOCKED'] = '1'
         if args.with_lock_screen:
             compositor_env['LUMA_LOCK_ACCESSIBILITY_HELPER'] = str(ROOT/'scripts/lock-accessibility.py')
             compositor_env['LUMA_LOCK_ACCESSIBILITY_BUS'] = f'unix:path={runtime / "bus"}'
@@ -1269,7 +1314,8 @@ def main():
         manifest["ime_status"] = "running" if ime else "disabled"
         manifest["widgets"] = widget_host.state() if widget_host else {"status": "disabled"}
         save_manifest()
-        print(str(run), flush=True)
+        if not core_recovery:
+            print(str(run), flush=True)
         restarts = []
         circuit_open = False
         startup_retries = 0
@@ -1585,8 +1631,8 @@ def main():
                                                detected_ns=time.monotonic_ns())
         raise
     finally:
-        signal.signal(signal.SIGTERM, signal.SIG_IGN)
-        signal.signal(signal.SIGINT, signal.SIG_IGN)
+        signal.signal(signal.SIGTERM, core_recovery.request_stop if core_recovery else signal.SIG_IGN)
+        signal.signal(signal.SIGINT, core_recovery.request_stop if core_recovery else signal.SIG_IGN)
         if widget_host:
             widget_host.close()
             if manifest is not None:
@@ -1660,6 +1706,9 @@ def main():
                 manifest['session_failure']['exit_code'] = compositor.returncode
         if application_model_worker is not None and application_model_worker.is_alive():
             application_model_worker.join(timeout=7)
+        if (core_recovery and manifest and manifest['session_failure']
+                and application_model_worker is not None and application_model_worker.is_alive()):
+            manifest['session_failure']['cleanup_incomplete'] = 'application_service'
         if application_service is not None and not (application_model_worker and application_model_worker.is_alive()):
             application_service.compositor_exited()
         for process in children:
@@ -1696,7 +1745,7 @@ def main():
         shutil.rmtree(runtime)
         for lease in display_leases:
             lease.close()
-        if session_profile is not None:
+        if session_profile is not None and core_recovery is None:
             session_profile.close()
         if manifest is not None:
             manifest['session_status'] = 'failed' if manifest['session_failure'] else 'stopped'
