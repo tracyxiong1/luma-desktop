@@ -1153,6 +1153,14 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                                speech=orca.hear(mark, '2 completed, 1 skipped', timeout=20))
                     else:
                         record('the focusable Files result gives both completed and skipped counts')
+                    for button, visible in (('queueButton', 'queueVisible'), ('taskHistory', 'historyVisible')):
+                        click(button)
+                        wait(lambda: files()['ui'][visible] and not files()['task_busy'],
+                             'the real task review dialog loads its receipts')
+                        ev('key', 'Escape')
+                        wait(lambda: not files()['ui'][visible], 'the real task review dialog closes')
+                        assert 'focusable' in actor.node(outcome, 'label')['states']
+                    record('Queue and History preserve the focusable result of the last batch')
                     previous_ids = {batch['id'] for batch in files()['batches']}
                     previous_files = {name: (out/name).read_bytes() for name in names}
                     select_three();submit_batch('copy',out)

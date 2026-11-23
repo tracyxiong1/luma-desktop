@@ -908,7 +908,8 @@ ApplicationWindow {
         }
         GridLayout {
             id: statusFooter
-            readonly property bool hasTaskFeedback: fileTasks.busy || !!fileTasks.taskAnnouncement
+            readonly property bool taskRunning: fileTasks.mutating
+            readonly property bool hasTaskFeedback: taskRunning || !!fileTasks.taskAnnouncement
             Layout.fillWidth: true
             Layout.leftMargin: root.compactHeight ? 8 : 0
             Layout.rightMargin: Layout.leftMargin
@@ -923,8 +924,8 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 topPadding: root.compactHeight ? 4 : 0
                 bottomPadding: topPadding
-                text: fileTasks.busy ? (fileTasks.message || fileTasks.progress) : (fileTasks.taskAnnouncement || root.browsingStatus)
-                activeFocusOnTab: statusFooter.hasTaskFeedback && !fileTasks.busy
+                text: statusFooter.taskRunning ? (fileTasks.message || fileTasks.progress) : (fileTasks.taskAnnouncement || root.browsingStatus)
+                activeFocusOnTab: statusFooter.hasTaskFeedback && !statusFooter.taskRunning
                 Accessible.name: text
                 Accessible.focusable: activeFocusOnTab
                 textFormat: Text.PlainText
@@ -950,7 +951,7 @@ ApplicationWindow {
                 Layout.columnSpan: root.compactHeight ? 1 : 3
                 Layout.fillWidth: !root.compactHeight
                 Layout.preferredWidth: root.compactHeight ? 96 : implicitWidth
-                visible: fileTasks.busy
+                visible: statusFooter.taskRunning
                 indeterminate: fileTasks.indeterminate
                 value: fileTasks.fraction
                 focusPolicy: Qt.TabFocus
@@ -961,7 +962,7 @@ ApplicationWindow {
                 id: cancelTask
                 Layout.row: 0
                 Layout.column: 2
-                visible: fileTasks.busy
+                visible: statusFooter.taskRunning
                 text: "Cancel"
                 Accessible.name: "Cancel file task"
                 enabled: fileTasks.state !== "committing" && fileTasks.state !== "undoing" && fileTasks.state !== "recovering"

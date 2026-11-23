@@ -12,6 +12,7 @@ from scan import display
 
 
 BATCH_REVIEW_MESSAGE = 'Some batch items need review. Open Queue for individual results.'
+READ_ONLY_TASK_REQUESTS = ('history', 'inspect_recovery')
 
 
 class FileTasks(QObject):
@@ -26,6 +27,7 @@ class FileTasks(QObject):
         self.process=None
         self._task={};self._history=[];self._draft={};self._message='';self.closing=False
         self._recovery={};self._request_operation='';self._request_target=''
+        self._feedback_batch_id = ''
         self._sidecars={};self._pending=[];self._accepted=set();self._cancel_after_accept=set();self._batches=[];self._running_batch=None;self._batch_details={}
         QTimer.singleShot(0,lambda:self.launch(dict(operation='history')))
 
@@ -33,7 +35,7 @@ class FileTasks(QObject):
     def busy(self):return self.process is not None or bool(self._sidecars) or bool(self._pending)
 
     @Property(bool,notify=changed)
-    def mutating(self):return bool(self._pending) or any(op in ('enqueue_batch','retry_batch_item')for op in self._sidecars.values()) or (self.process is not None and self._request_operation not in ('history','inspect_recovery'))
+    def mutating(self):return bool(self._pending) or any(op in ('enqueue_batch','retry_batch_item')for op in self._sidecars.values()) or (self.process is not None and self._request_operation not in READ_ONLY_TASK_REQUESTS)
 
     @Property('QVariantMap',notify=changed)
     def recoveryPlan(self):
@@ -76,8 +78,8 @@ class FileTasks(QObject):
         if self.closing:
             return ''
         batch = None
-        if self._request_operation == 'run_batch':
-            batch = next((row for row in self._batches if row['id'] == self._request_target), None)
+        if self._feedback_batch_id:
+            batch = next((row for row in self._batches if row['id'] == self._feedback_batch_id), None)
         if self.process is not None and self._request_operation == 'run_batch':
             if batch and batch['total'] > 1:
                 operation = batch['operation'].capitalize()
@@ -524,9 +526,11 @@ class FileTasks(QObject):
 
     def launch(self,request):
         if self.process is not None or self.closing:return
-        process=QProcess(self);self.process=process;self._message='';self._request_operation=request['operation']
+        process=QProcess(self);self.process=process;self._request_operation=request['operation']
         self._request_target = request.get('target_id', '')
-        if request['operation'] not in ('history','inspect_recovery'):
+        if self._request_operation not in READ_ONLY_TASK_REQUESTS:
+            self._message = ''
+            self._feedback_batch_id = self._request_target if self._request_operation == 'run_batch' else ''
             operation=next((b['operation']for b in self._batches if b['id']==request.get('target_id')),request['operation'])
             self._task=dict(operation=operation,state='preparing')
         request=dict(dict(id=str(uuid.uuid4()),parent_pid=os.getpid()),**request)
