@@ -57,6 +57,8 @@ def main():
     parser.add_argument('--retry-file-item', action='store_true', help='retry one failed item through Queue Details')
     parser.add_argument('--undo-file-batch', action='store_true', help='undo completed items through Queue')
     parser.add_argument('--preview', action='store_true')
+    parser.add_argument('--preview-keyboard', action='store_true', help='verify keyboard and AT-SPI in Quick Preview')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'),
                         help='verify the installed product and its sealed runtime')
     args = parser.parse_args()
@@ -71,13 +73,14 @@ def main():
     if args.batch_keyboard_caret and not args.batch_status:
         parser.error('--batch-keyboard-caret requires --batch-status')
     args.tasks = args.tasks or args.batch_status
+    args.preview = args.preview or args.preview_keyboard
     args.batch_tasks = args.batch_tasks or args.batch_status
     args.breadcrumb_focus = args.breadcrumb_focus or args.breadcrumb_wheel
     task_speech = bool(args.orca_runtime and args.task_recovery)
     args.recovery = args.recovery or args.contrast or args.accent
     product_root = ROOT
     bundle = None
-    launch = [str(ROOT/'scripts/run-session.sh')]
+    launch = [str(ROOT/'scripts/run-session.sh'), '--profile', args.profile]
     if args.installed_bundle:
         from releasectl import Releases
 
@@ -121,7 +124,8 @@ def main():
     try:
         flags=['--with-remote']if args.remote_input else['--max-output-size','3200x2400']
         environment = (dict(os.environ, QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1')
-                       if args.orca_runtime or args.scan_stability or args.batch_status or args.breadcrumb_focus else None)
+                       if args.orca_runtime or args.scan_stability or args.batch_status or args.breadcrumb_focus
+                       or args.preview_keyboard else None)
         process=subprocess.Popen([*launch,'--with-demo',*flags,'--output-dir',str(run)], env=environment,
             stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
         def ready():
@@ -1446,6 +1450,10 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     wait(lambda:files()['sort']==0 and not files()['ui'].get('sortPopupVisible'),'actual preview name order')
                 if files()['descending']:click('descending');wait(lambda:not files()['descending'],'actual preview ascending order')
                 loaded(preview_folder)
+                if args.preview_keyboard:
+                    accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+                    actor = accessibility(session, run)
+                    wait(lambda: actor.request('retarget', pid=app_pid), 'Files AT-SPI application')
                 def preview_ready(name,kind=None,status='ready'):
                     def coherent():
                         value=files();preview=value.get('preview',{});ui=value['ui']
@@ -1458,6 +1466,22 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     return wait(coherent,'actual preview '+name,25)
                 choose('01-text.txt',False);ev('key','space');value=preview_ready('01-text.txt','text')
                 wait(lambda:files()['ui'].get('previewTextPrefix')==preview_expected and files()['ui'].get('previewReadOnly')and files()['ui'].get('previewTextFormat')==0,'actual plaintext read-only control')
+                if args.preview_keyboard:
+                    text = actor.node('File preview text', 'text', focused=True)
+                    assert 'read-only' in text['states'] and text['text'].replace('\u2029', '\n') == preview_expected
+                    result['preview_text_accessibility'] = text
+                    ev('key', 'Escape')
+                    wait(lambda: not files()['ui'].get('previewVisible') and files()['ui']['listingFocused'],
+                         'Escape from the read-only text returns to the file list')
+                    ev('key', 'space')
+                    preview_ready('01-text.txt', 'text')
+                    actor.node('File preview text', 'text', focused=True)
+                    ev('key', 'space')
+                    wait(lambda: not files()['ui'].get('previewVisible') and files()['ui']['listingFocused'],
+                         'Space from the read-only text returns to the file list')
+                    ev('key', 'space')
+                    preview_ready('01-text.txt', 'text')
+                    record('text preview focuses the original read-only AT-SPI content and Escape and Space return to the list')
                 click('previewViewport');ev('type','--clearmodifiers','NOCHANGE')
                 assert files()['ui']['previewTextPrefix']==preview_expected and digest(preview_folder/'01-text.txt')==preview_hashes['01-text.txt']
                 time.sleep(.15);capture(session['display'],session['xauthority'],run/'preview-text.png',session['host_window'])
@@ -1475,10 +1499,35 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 image_red=preview_pixel(.25,.5,(255,0,0),'preview-image.png');image_blue=preview_pixel(.75,.5,(0,0,255),'preview-image.png')
                 result['preview_image_pixels']=[image_red,image_blue]
                 record('actual native image pixels match both original PNG color regions through the bounded provider')
-                click('previewNext');preview_ready('03-pages.pdf','pdf');assert files()['preview']['pages']==2 and files()['preview']['page']==1
+                if args.preview_keyboard:
+                    ev('key', 'Escape')
+                    wait(lambda: not files()['ui'].get('previewVisible') and files()['ui']['listingFocused'],
+                         'Escape returns from Quick Preview to the file list')
+                    choose('03-pages.pdf', False)
+                    ev('key', 'space')
+                else:
+                    click('previewNext')
+                preview_ready('03-pages.pdf','pdf');assert files()['preview']['pages']==2 and files()['preview']['page']==1
                 pdf_one=preview_pixel(.2,.1,(255,0,0),'preview-pdf-one.png')
-                click('previewPageNext');preview_ready('03-pages.pdf','pdf');wait(lambda:files()['preview']['page']==2,'real PDF second page')
+                if args.preview_keyboard:
+                    ev('key', 'Page_Down')
+                else:
+                    click('previewPageNext')
+                wait(lambda:files()['preview']['page']==2,'real PDF second page')
+                preview_ready('03-pages.pdf','pdf')
                 pdf_two=preview_pixel(.2,.1,(0,0,255),'preview-pdf-two.png');result['preview_pdf_pixels']=[pdf_one,pdf_two]
+                if args.preview_keyboard:
+                    first = actor.node('03-pages.pdf, page 2 of 2', 'graphic', focused=True)
+                    ev('key', 'Page_Up')
+                    wait(lambda: files()['preview']['page'] == 1, 'Page Up returns to the first PDF page')
+                    preview_ready('03-pages.pdf', 'pdf')
+                    preview_pixel(.2,.1,(255,0,0),'preview-pdf-keyboard-first.png')
+                    second = actor.node('03-pages.pdf, page 1 of 2', 'graphic', focused=True)
+                    assert first['path'] == second['path']
+                    result['preview_pdf_accessibility'] = [first, second]
+                    record('Page Down and Page Up update PDF pixels and the focused AT-SPI page name on the same object')
+                    actor.close()
+                    actor = None
                 click('previewZoomIn');wait(lambda:files()['ui']['previewZoom']>1 and not files()['preview']['busy']and files()['preview'].get('kind')=='pdf'and files()['ui']['previewImageStatus']==1,'actual bounded PDF zoom')
                 assert files()['preview']['render_width']<=2048 and files()['preview']['render_height']<=2048
                 click('previewFit');wait(lambda:files()['ui']['previewZoom']==1 and not files()['preview']['busy'],'actual PDF Fit')

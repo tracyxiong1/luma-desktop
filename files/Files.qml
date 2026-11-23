@@ -145,7 +145,20 @@ ApplicationWindow {
         standardButtons: Dialog.Close
         onRejected: filePreview.close()
         onClosed: { if (filePreview.opened) filePreview.close(); Qt.callLater(root.focusFiles); }
-        onOpened: { zoom = 1; previewPane.forceActiveFocus(); Qt.callLater(updatePreviewViewport); }
+        onOpened: {
+            zoom = 1
+            previewPane.forceActiveFocus()
+            Qt.callLater(updatePreviewViewport)
+            focusContent()
+        }
+        function focusContent() {
+            if (!opened || root.activeFocusItem !== previewPane || filePreview.status !== "ready")
+                return
+            if (previewText.visible)
+                previewText.forceActiveFocus()
+            else if (previewImage.visible)
+                previewImage.forceActiveFocus()
+        }
         function updatePreviewViewport() { filePreview.viewport(Math.round(previewViewport.width * previewViewport.Screen.devicePixelRatio * zoom), Math.round(previewViewport.height * previewViewport.Screen.devicePixelRatio * zoom)); }
         contentItem: ColumnLayout {
             id: previewPane
@@ -154,7 +167,13 @@ ApplicationWindow {
             Keys.onSpacePressed: filePreview.close()
             Keys.onEscapePressed: filePreview.close()
             Keys.onPressed: event => {
-                if (filePreview.kind === "image" && event.matches(StandardKey.Copy)) {
+                if (filePreview.kind === "pdf"
+                        && (event.modifiers === Qt.NoModifier || event.modifiers === Qt.KeypadModifier)
+                        && (event.key === Qt.Key_PageUp || event.key === Qt.Key_PageDown)) {
+                    if (!event.isAutoRepeat && !filePreview.busy)
+                        filePreview.stepPage(event.key === Qt.Key_PageDown ? 1 : -1)
+                    event.accepted = true
+                } else if (filePreview.kind === "image" && event.matches(StandardKey.Copy)) {
                     if (!event.isAutoRepeat) filePreview.copyImage()
                     event.accepted = true
                 }
@@ -199,20 +218,53 @@ ApplicationWindow {
                     contentHeight: Math.max(height, previewImage.paintedHeight)
                     onContentWidthChanged: contentX = Math.max(0, (contentWidth - width) / 2)
                     onContentHeightChanged: contentY = filePreview.kind === "pdf" ? 0 : Math.max(0, (contentHeight - height) / 2)
-                    Image { id: previewImage; x: (previewImageScroll.contentWidth - width) / 2; y: (previewImageScroll.contentHeight - height) / 2; width: previewViewport.width * previewDialog.zoom; height: previewViewport.height * previewDialog.zoom; source: filePreview.imageUrl; cache: false; fillMode: Image.PreserveAspectFit; smooth: true }
+                    Image {
+                        id: previewImage
+                        x: (previewImageScroll.contentWidth - width) / 2
+                        y: (previewImageScroll.contentHeight - height) / 2
+                        width: previewViewport.width * previewDialog.zoom
+                        height: previewViewport.height * previewDialog.zoom
+                        source: filePreview.imageUrl
+                        cache: false
+                        fillMode: Image.PreserveAspectFit
+                        smooth: true
+                        activeFocusOnTab: true
+                        Accessible.role: Accessible.Graphic
+                        Accessible.focusable: true
+                        Accessible.name: filePreview.kind === "pdf"
+                            ? filePreview.name + ", page " + filePreview.page + " of " + filePreview.pages
+                            : filePreview.name
+                    }
                     ScrollBar.vertical: ScrollBar {}
                     ScrollBar.horizontal: ScrollBar {}
                 }
                 ScrollView {
                     anchors.fill: parent
                     visible: filePreview.kind === "text"
-                    TextArea { id: previewText; text: filePreview.text; textFormat: TextEdit.PlainText; readOnly: true; selectByMouse: true; wrapMode: TextEdit.Wrap; font: theme.editorFont; color: theme.tokens.colors.text; Accessible.name: "File preview text" }
+                    TextArea { id: previewText; text: filePreview.text; textFormat: TextEdit.PlainText; readOnly: true; selectByMouse: true; wrapMode: TextEdit.Wrap; font: theme.editorFont; color: theme.tokens.colors.text; Accessible.name: "File preview text"; Accessible.description: filePreview.name }
                 }
                 BusyIndicator { anchors.centerIn: parent; running: filePreview.busy }
+                Rectangle {
+                    anchors.fill: parent
+                    visible: previewImage.activeFocus && root.active
+                    color: "transparent"
+                    border.width: 2
+                    border.color: theme.tokens.colors.focus
+                }
             }
         }
     }
-    Connections { target: filePreview; function onChanged() { if (filePreview.opened) previewDialog.open(); else previewDialog.close(); } }
+    Connections {
+        target: filePreview
+        function onChanged() {
+            if (filePreview.opened) {
+                previewDialog.open()
+                Qt.callLater(previewDialog.focusContent)
+            } else {
+                previewDialog.close()
+            }
+        }
+    }
     property int operationOpening: 0
     function taskDialog(operation) {
         if (!fileTasks.prepare(operation)) return;
