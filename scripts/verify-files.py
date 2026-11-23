@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Actual Files UI and temporary files, through original Launcher/worker input."""
 import argparse
+from contextlib import ExitStack
 import array
 import fcntl
 import hashlib
@@ -21,7 +22,7 @@ from application_model import install_fixture_entry
 from capture import capture
 from control_client import ControlClient
 from desktop_catalog import read_entry
-from validation import wait
+from validation import path_identity, pin_paths, wait, x11_display_paths
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput, _transport
 from validation_shell_supervision import presented_shell
@@ -93,6 +94,8 @@ def main():
         result['installed_bundle'] = dict(name=bundle_name, commit=bundle['commit'], profile=bundle['profile'])
         result['verifier_sha256'] = digest(Path(__file__))
     process = session = remote = fixture = app_pid = actor = speech = orca = None
+    display_pins = ExitStack()
+    display_paths = {}
     readers = {};preview_workers = {}
     def read(name):
         path=run/name
@@ -110,6 +113,7 @@ def main():
             if process.poll()is not None:raise RuntimeError(process.communicate())
             return read('session.json')
         session=wait(ready,'owned private session',40)
+        display_paths = display_pins.enter_context(pin_paths(x11_display_paths(session['display'])))
         result['core'],result['qt']=session['compositor_build'],session['qt_build']
         if bundle:
             release_checks['verify_compositor'](session, product_root, bundle)
@@ -1450,8 +1454,10 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
             port_closed=True
             if session.get('remote'):
                 with socket.socket()as probe:port_closed=probe.connect_ex(('127.0.0.1',session['remote']['port']))!=0
-            n=session['display'][1:].split('.')[0]
-            result['cleanup']=process.returncode==0 and not Path(session['runtime']).exists()and all(not Path('/proc',str(pid)).exists()for pid in pids)and port_closed and not Path('/tmp/.X11-unix/X'+n).exists()and not Path('/tmp/.X'+n+'-lock').exists()
+            result['display_paths_retired'] = bool(display_paths) and all(
+                path_identity(path) != identity for path, identity in display_paths.items())
+            result['cleanup']=process.returncode==0 and not Path(session['runtime']).exists()and all(not Path('/proc',str(pid)).exists()for pid in pids)and port_closed and result['display_paths_retired']
+        display_pins.close()
         result['references_after']={pid:_transport.identity(int(pid))for pid in result['references']}
         result['preview_workers']=preview_workers
         result['preview_workers_retired']=all(not(info:=_transport.identity(pid))or info['start_ticks']!=before['start_ticks']for pid,before in preview_workers.items())

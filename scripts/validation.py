@@ -1,5 +1,6 @@
 from contextlib import contextmanager, ExitStack
 import os
+from pathlib import Path
 import time
 
 
@@ -12,6 +13,11 @@ def path_identity(path):
         return _identity(path.lstat())
     except FileNotFoundError:
         return None
+
+
+def x11_display_paths(display):
+    number = int(display.removeprefix(':').partition('.')[0])
+    return Path(f'/tmp/.X11-unix/X{number}'), Path(f'/tmp/.X{number}-lock')
 
 
 @contextmanager

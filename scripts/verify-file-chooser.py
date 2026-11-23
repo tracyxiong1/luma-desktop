@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Real standard frontend -> Luma Qt Quick chooser -> client response checks."""
 import argparse
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -13,7 +14,7 @@ import traceback
 
 from capture import capture
 from control_client import ControlClient
-from validation import wait
+from validation import path_identity, pin_paths, wait, x11_display_paths
 from validation_remote import RemoteInput,_transport
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -40,6 +41,8 @@ def main():
     result=dict(scope='actual private standard portal frontend, real Qt Quick chooser input and caller responses; '+('real app-scoped FUSE clients and filtered bus proxies'if args.document_portal else'no sandbox document export acceptance'),remote=args.remote_input,document_portal=args.document_portal,
         contrast=args.contrast, accent=args.accent, checks=[],sources={str(p.relative_to(ROOT)):sha(p)for p in sources},references=_transport.reference_processes(),gpu_validation=False)
     clients=[];session=None;launcher=None;remote=None;uis={};readers={};document_suite=None
+    display_pins=ExitStack()
+    display_paths={}
     def read(path):return json.loads(path.read_text())if path.exists()else{}
     def record(name):result['checks'].append(dict(name=name,passed=True));print(name,flush=True)
     try:
@@ -51,6 +54,7 @@ def main():
             if launcher.poll()is not None:raise RuntimeError(launcher.communicate())
             return (desktop/'session.json').exists()
         wait(ready,'private portal session',40);session=read(desktop/'session.json');result['core']=session['compositor_build'];result['qt']=session['qt_build']
+        display_paths=display_pins.enter_context(pin_paths(x11_display_paths(session['display'])))
         with ControlClient(session['runtime'])as control:
             if args.remote_input:
                 remote=RemoteInput(session,desktop,control);remote.configure_output(640,480,1.5)
@@ -372,8 +376,11 @@ asyncio.run(probe())
         result['sources_unchanged']=all(sha(p)==result['sources'][str(p.relative_to(ROOT))]for p in sources)
         result['source_data_unchanged']=all(Path(p).exists()and sha(Path(p))==expected for p,expected in original.items())
         if session:
-            n=session['display'][1:].split('.')[0];pids=[v for k,v in session.items()if k.endswith('_pid')and type(v)is int]+session.get('remote_pids',[])
-            result['cleanup']=launcher.returncode==0 and not Path(session['runtime']).exists()and all(not Path('/proc',str(pid)).exists()for pid in pids)and not Path('/tmp/.X11-unix/X'+n).exists()
+            pids=[v for k,v in session.items()if k.endswith('_pid')and type(v)is int]+session.get('remote_pids',[])
+            result['display_paths_retired'] = bool(display_paths) and all(
+                path_identity(path) != identity for path, identity in display_paths.items())
+            result['cleanup']=launcher.returncode==0 and not Path(session['runtime']).exists()and all(not Path('/proc',str(pid)).exists()for pid in pids)and result['display_paths_retired']
+        display_pins.close()
         result['passed']=result.get('passed',False)and all(result.get(k)for k in ('cleanup','references_unchanged','workers_retired','sources_unchanged','source_data_unchanged'))and not result.get('document_cleanup_error')
         if args.document_portal:result['passed']=result['passed']and result.get('documents',{}).get('cleanup',{}).get('all_retired',False)
         (run/'result.json').write_text(json.dumps(result,ensure_ascii=True,indent=2)+'\n');print(run,flush=True)
