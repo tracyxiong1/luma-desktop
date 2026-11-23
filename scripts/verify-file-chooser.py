@@ -55,13 +55,13 @@ def main():
     try:
         if args.installed_bundle:
             from releasectl import Releases
-            store, name = args.installed_bundle
+            store, bundle_name = args.installed_bundle
             releases = Releases(Path(store))
-            product, bundle = releases.validate(name)
+            product, bundle = releases.validate(bundle_name)
             result['bundle_commit'] = bundle['commit']
             result['chooser_qml_sha256'] = sha(product/'files/Chooser.qml')
             command = ['/usr/bin/python3', str(ROOT/'scripts/releasectl.py'), '--store',
-                       str(releases.store), 'launch', '--bundle', name, '--']
+                       str(releases.store), 'launch', '--bundle', bundle_name, '--']
         else:
             result['chooser_qml_sha256'] = sha(ROOT/'files/Chooser.qml')
             command = [str(ROOT/'scripts/run-session.sh'), '--profile', args.profile]
@@ -545,7 +545,7 @@ asyncio.run(probe())
                 request();click('cancel');response(1)
                 record('actual backend SIGKILL retires the original chooser and a fresh request reaches the replacement behind the original frontend')
             if args.installed_bundle:
-                assert releases.validate(name)[1] == bundle
+                assert releases.validate(bundle_name)[1] == bundle
             result['passed']=True
     except BaseException:
         result.update(passed=False,error=traceback.format_exc());print(result['error'],flush=True)
