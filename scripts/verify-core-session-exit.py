@@ -141,6 +141,11 @@ def verify_exit(run, fault, previous, remote_input):
             def core_stopped():
                 return core_stat.read_text().rsplit(') ', 1)[1].startswith('T ')
             if fault == 'core_stall':
+                def keys_released():
+                    metrics = control.request('metrics')
+                    return (metrics['keyboard_pressed_count'] == 0
+                            and metrics['keyboard_forwarded_pressed_count'] == 0)
+                wait(keys_released, 'the idle Core has consumed the final key release')
                 signal.pidfd_send_signal(core_pidfd, signal.SIGSTOP)
                 try:
                     wait(core_stopped, 'Core is actually stopped')
