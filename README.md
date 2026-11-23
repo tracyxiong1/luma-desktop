@@ -656,7 +656,7 @@ Files 也会恢复各标签的排序、隐藏项设置和仍匹配原文件身�
 
 Notes 的 **New Window** 可新开独立文档窗口。使用 `--restore-apps` 可逐窗重开文档和草稿，并恢复窗口位置、工作区、插入点、选区和滚动位置。普通启动后可点 **Recover Other Windows** 找回其他窗口。[Notes 编辑视图恢复](docs/verification/2026-11-19-m3-notes-view-recovery.md)
 
-如需恢复由 Files 打开的本地文档，在原会话和重开会话都添加 `--restore-documents`。它会记录受支持应用中仍打开的文件，重开时需通过原文件和桌面条目校验。受支持的 Wayland 文档窗口也会恢复各自的布局和工作区。已实测独立 Qt 阅读器和使用独立临时配置的系统 Chromium。它可与 `--restore-apps` 同用。[文档窗口布局恢复](docs/verification/2026-11-19-m3-document-window-layout.md) · [Chromium 文档恢复](docs/verification/2026-11-19-m3-chromium-document-recovery.md)
+如需恢复由 Files 打开的本地文档，在原会话和重开会话都添加 `--restore-documents`。它会记录受支持应用中仍打开的文件，重开时需通过原文件和桌面条目校验。受支持的 Wayland 和 XWayland 主窗可恢复各自的布局和工作区。需要 XWayland 的处理程序还需在两次启动中启用 `--with-x11`。已实测独立 Qt、GTK 阅读器和使用独立临时配置的系统 Chromium。它可与 `--restore-apps` 同用。[Wayland 文档恢复](docs/verification/2026-11-19-m3-document-window-layout.md) · [XWayland 文档恢复](docs/verification/2026-11-23-m3-xwayland-document-recovery.md)
 
 新版首次使用包含 v5 窗口布局的 profile 时会自动迁移，将独立文档的布局写入 `state/window-document-placements.json`，并把普通窗口布局写成旧版可读的格式。回退到支持 v4 的旧版后仍可恢复普通窗口。再次升级时，新版会读回旧版最后保存的普通窗口布局以及迁移保留的独立文档布局。[布局迁移和回退验证](docs/verification/2026-11-20-m3-window-placement-migration.md)
 
