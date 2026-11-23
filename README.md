@@ -280,6 +280,8 @@ scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-x11
 
 **Controls → Network** 在 NetworkManager 检测到 WLAN 时显示 Wi-Fi 开关。原生会话使用系统服务，认证 RFB 默认显示状态。启动时可用 `--network-manager-socket PATH` 指定可操作的会话总线。[Wi-Fi 开关验证](docs/verification/2026-11-24-m3-wifi-radio.md)
 
+在 **Controls → Wi-Fi Networks** 可查看各网卡最近发现的网络、连接状态和信号强度，也可以扫描所选网卡。认证 RFB 在指定会话总线后可发起扫描。[Wi-Fi 网络验证](docs/verification/2026-11-24-m3-wifi-networks.md)
+
 已开启的适配器可点 **Scan** 扫描附近设备。扫描支持主动停止、超时结束和退出弹窗时回收。[蓝牙扫描验证](docs/verification/2026-11-24-m3-bluetooth-scan.md)
 
 附近设备可通过 **Pair** 发起配对。控制中心显示设备要求的确认步骤或代码输入。按 **Cancel Pairing** 或 Esc 可取消当前请求。[蓝牙配对验证](docs/verification/2026-11-24-m3-bluetooth-pair.md)
