@@ -376,6 +376,21 @@ impl Luma {
         }
     }
 
+    pub(crate) fn locker_retry_available(&self) -> bool {
+        self.session_locked()
+            && matches!(self.session_lock.sleep, SleepProtection::Awake)
+            && self.session_lock.child.is_none()
+            && matches!(self.session_lock.retry, LockerRetry::Idle)
+            && self.session_lock.restarts.len() >= LOCKER_RESTART_LIMIT
+    }
+
+    pub(crate) fn retry_session_locker(&mut self) {
+        if self.locker_retry_available() {
+            self.session_lock.restarts.clear();
+            self.retry_locker_after_frame();
+        }
+    }
+
     pub(crate) fn prepare_session_sleep(&mut self, replies: OwnedFd, packet: [u8; 9]) {
         if !self.session_locked() {
             self.seal_session();

@@ -622,6 +622,8 @@ def launch_generation(parser, args, core_recovery=None):
     xwayland_retry_requested = False
     logind_retry_requests = 0
     handled_logind_retry_requests = 0
+    locker_retry_requests = 0
+    handled_locker_retry_requests = 0
 
     def request_shell_restart(_signum, _frame):
         nonlocal restart_requested
@@ -643,6 +645,10 @@ def launch_generation(parser, args, core_recovery=None):
         nonlocal logind_retry_requests
         logind_retry_requests += 1
 
+    def request_locker_retry(_signum, _frame):
+        nonlocal locker_retry_requests
+        locker_retry_requests += 1
+
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     signal.signal(signal.SIGUSR1, request_shell_restart)
@@ -650,6 +656,7 @@ def launch_generation(parser, args, core_recovery=None):
     signal.signal(signal.SIGRTMIN, request_remote_restart)
     signal.signal(signal.SIGRTMIN + 1, request_xwayland_retry)
     signal.signal(signal.SIGRTMIN + 2, request_logind_retry)
+    signal.signal(signal.SIGRTMIN + 3, request_locker_retry)
     try:
         if core_recovery and core_recovery.stopping:
             raise KeyboardInterrupt
@@ -1286,6 +1293,7 @@ def launch_generation(parser, args, core_recovery=None):
                     "wayland_display": env["WAYLAND_DISPLAY"], "compositor_pid": compositor.pid,
                     "session_lock": "pam" if args.with_lock_screen else
                                     "external" if args.session_locker else "disabled",
+                    "locker_retry_supported": args.session_locker is not None,
                     "logind_lock": args.with_logind_lock,
                     "logind_sleep_lock": args.with_logind_sleep_lock,
                     "logind_locked_hint": args.with_logind_locked_hint,
@@ -1438,6 +1446,11 @@ def launch_generation(parser, args, core_recovery=None):
             if logind_monitor and logind_monitor.tick(retry_requested=retry_logind):
                 manifest.update(logind_monitor.snapshot())
                 save_manifest()
+            pending_locker_retries = locker_retry_requests
+            if pending_locker_retries != handled_locker_retry_requests:
+                with suppress(BlockingIOError, ConnectionError):
+                    if core_health.send(b'R') == 1:
+                        handled_locker_retry_requests = pending_locker_retries
             if restart_requested:
                 restart_requested = False
                 restarts.clear()

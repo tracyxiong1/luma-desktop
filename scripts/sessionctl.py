@@ -5,6 +5,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import sys
 
 
 def matches_owner(process, manifest):
@@ -20,7 +21,7 @@ def matches_owner(process, manifest):
 parser = argparse.ArgumentParser()
 parser.add_argument("session", type=Path)
 parser.add_argument("command", choices=["status", "stop", "restart-shell", "restart-ime", "restart-remote",
-                                        "restart-xwayland", "restart-logind"])
+                                        "restart-xwayland", "restart-logind", "restart-locker"])
 args = parser.parse_args()
 manifest = json.loads((args.session / "session.json").read_text())
 status = manifest.get('session_status')
@@ -38,17 +39,32 @@ elif status in ('starting', 'recovering') and args.command != 'stop':
     raise SystemExit("Session is preparing a new generation; no signal sent")
 elif args.command == 'restart-xwayland' and manifest.get('xwayland_status') not in ('failed', 'restart_limited'):
     raise SystemExit("XWayland is not waiting for a retry")
-elif args.command == 'restart-logind':
-    if manifest.get('logind_lock_retry_supported') is not True:
-        raise SystemExit("This session does not support logind retry; no signal sent")
-    if manifest.get('logind_lock_status') != 'restart_limited':
-        raise SystemExit("Logind monitor is not waiting for a retry")
+elif args.command in ('restart-logind', 'restart-locker'):
+    if args.command == 'restart-logind':
+        if manifest.get('logind_lock_retry_supported') is not True:
+            raise SystemExit("This session does not support logind retry; no signal sent")
+        if manifest.get('logind_lock_status') != 'restart_limited':
+            raise SystemExit("Logind monitor is not waiting for a retry")
+        retry_signal = signal.SIGRTMIN + 2
+    else:
+        if manifest.get('locker_retry_supported') is not True:
+            raise SystemExit("This session does not support locker retry; no signal sent")
+        sys.dont_write_bytecode = True
+        from control_client import ControlClient
+        try:
+            with ControlClient(manifest['runtime']) as control:
+                metrics = control.request('metrics')
+        except (OSError, RuntimeError, ValueError, KeyError) as error:
+            raise SystemExit(f"Could not read locker state: {error}") from None
+        if metrics.get('locker_retry_available') is not True:
+            raise SystemExit("Session locker is not waiting for a retry")
+        retry_signal = signal.SIGRTMIN + 3
     try:
         owner = os.pidfd_open(manifest["session_pid"])
         try:
             if not matches_owner(process, manifest):
                 raise SystemExit("Session owner is no longer running; no signal sent")
-            signal.pidfd_send_signal(owner, signal.SIGRTMIN + 2)
+            signal.pidfd_send_signal(owner, retry_signal)
         finally:
             os.close(owner)
     except OSError as error:

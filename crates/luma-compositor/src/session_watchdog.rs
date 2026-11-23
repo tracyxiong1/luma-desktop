@@ -32,7 +32,7 @@ pub fn install(handle: &LoopHandle<'static, Luma>) -> Result<(), Box<dyn std::er
     channel.set_nonblocking(true)?;
     handle.insert_source(
         Generic::new(channel, Interest::READ, Mode::Level),
-        |_, channel, _| {
+        |_, channel, state: &mut Luma| {
             let mut request = [0; 2];
             match channel.recv(&mut request) {
                 Ok(1) if request[0] == b'P' => {
@@ -40,6 +40,7 @@ pub fn install(handle: &LoopHandle<'static, Luma>) -> Result<(), Box<dyn std::er
                         tracing::debug!(%error, "Session watchdog probe response unavailable");
                     }
                 }
+                Ok(1) if request[0] == b'R' => state.retry_session_locker(),
                 Ok(_) => {}
                 Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
                 Err(error) => tracing::debug!(%error, "Session watchdog probe unavailable"),

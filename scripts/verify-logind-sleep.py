@@ -525,6 +525,11 @@ def exercise(bus, service, session, run, commands, control, remote_input, record
     assert metrics()['sleep_lock'] == 'covered' and metrics()['session_lock'] == 'sleep_protected'
     assert metrics()['presented_windows'] == []
     wait(lambda: black('01-covered'), 'whole canvas covered')
+    if session.get('locker_retry_supported'):
+        denied = HELPERS['command'](run, 'restart-locker')
+        assert denied.returncode != 0 and 'not waiting for a retry' in denied.stderr
+        assert metrics()['sleep_lock'] == 'covered' and not (commands/'pid').exists()
+        record('explicit locker retry cannot start authentication while sleep protection is active')
     if initial_hint:
         wait(lambda: status().get('locked_hint') is True, 'matching protected frame hint')
         assert initial_hint.values() == [False, True]

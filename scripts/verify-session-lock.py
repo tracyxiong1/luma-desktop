@@ -47,7 +47,8 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def exercise(base, binary, *, remote_input, dual, record, result, options, premature=False, startup_timeout=False):
+def exercise(base, binary, *, remote_input, dual, record, result, options, premature=False, startup_timeout=False,
+             manual_retry=False):
     home, run, commands = base/'home', base/'live', base/'commands'
     home.mkdir(0o700, parents=True)
     commands.mkdir(0o700)
@@ -72,13 +73,14 @@ def exercise(base, binary, *, remote_input, dual, record, result, options, prema
             remote = RemoteInput(session, run, control) if remote_input else None
             try:
                 desktop = HELPERS['Desktop'](run, session, control, remote)
-                verify_lock(desktop, run, commands, binary, dual, record, result, premature, startup_timeout)
+                verify_lock(desktop, run, commands, binary, dual, record, result, premature, startup_timeout,
+                            options.get('session_root', ROOT) if manual_retry else None)
             finally:
                 if remote:
                     remote.close(control)
 
 
-def verify_lock(desktop, run, commands, binary, dual, record, result, premature, startup_timeout):
+def verify_lock(desktop, run, commands, binary, dual, record, result, premature, startup_timeout, retry_root):
     session, control, remote = desktop.session, desktop.control, desktop.remote
     app_env = dict(os.environ, XDG_RUNTIME_DIR=session['runtime'],
                    WAYLAND_DISPLAY=session['wayland_display'])
@@ -251,6 +253,12 @@ def verify_lock(desktop, run, commands, binary, dual, record, result, premature,
 
     reset_commands()
     lock()
+    if retry_root and session.get('locker_retry_supported'):
+        healthy_pid = int(mark('locked'))
+        healthy = HELPERS['command'](run, 'restart-locker', session_root=retry_root)
+        assert healthy.returncode != 0 and 'not waiting for a retry' in healthy.stderr
+        assert int(mark('locked')) == healthy_pid
+        record('the explicit command leaves the healthy locker alone')
     retired = set()
     for _ in range(3):
         current = int(mark('locked'))
@@ -270,13 +278,64 @@ def verify_lock(desktop, run, commands, binary, dual, record, result, premature,
     time.sleep(.4)
     assert not (commands/'pid').exists() and text() == 'beforece' and metric()['presented_windows'] == []
     record('three unsuccessful restarts in a new lock episode stop the crash loop with the desktop still covered')
+    if retry_root:
+        ordinary = control.request('restart_locker')
+        assert ordinary['status'] != 'accepted' and metric()['session_lock'] == 'locker_unavailable'
+        if session.get('locker_retry_supported'):
+            stale = run/'stale-control'
+            stale.mkdir()
+            (stale/'session.json').write_text(json.dumps(dict(session, session_start_ticks='0')))
+            rejected = HELPERS['command'](stale, 'restart-locker', session_root=retry_root)
+            assert rejected.returncode != 0 and 'no longer running' in rejected.stderr
+            assert not (commands/'pid').exists() and metric()['locker_retry_available'] is True
+            record('an expired session identity cannot request a locker retry')
+        requested = HELPERS['command'](run, 'restart-locker', session_root=retry_root)
+        if not session.get('locker_retry_supported'):
+            compatibility = HELPERS['command'](run, 'restart-locker')
+            result['previous_bundle'] = dict(command_status=requested.returncode,
+                                             new_cli_status=compatibility.returncode,
+                                             lock=metric()['session_lock'])
+            assert requested.returncode != 0 and compatibility.returncode != 0
+            if 'invalid choice' not in compatibility.stderr:
+                assert 'does not support locker retry' in compatibility.stderr
+            assert metric()['session_lock'] == 'locker_unavailable' and not (commands/'pid').exists()
+            raise AssertionError('the installed version has no explicit locker retry')
+        requested.check_returncode()
+        recovered = int(mark('locked'))
+        assert recovered not in retired | {final} and metric()['presented_windows'] == []
+        solid('11-manual-retry-black', BLACK)
+        (commands/'draw').touch()
+        solid('12-manual-retry-locker', LOCK_COLOR)
+        assert int(mark('keyboard')) == recovered and mark('enter-keys') == '0'
+        desktop.send('key', 'Return')
+        assert int(mark('rejected')) == recovered
+        assert metric()['session_lock'] == 'locked' and text() == 'beforece'
+        record('only the session owner can retry, and the replacement requires new credentials')
+
+        reset_commands()
+        kill(recovered)
+        successor = int(mark('locked'))
+        assert successor != recovered and metric()['presented_windows'] == []
+        record('another failure after explicit recovery uses the reopened automatic retry budget')
+        (commands/'draw').touch()
+        solid('13-after-retry-crash', LOCK_COLOR)
+        assert int(mark('keyboard')) == successor
+        desktop.send('key', 'a', 'Return')
+        wait(lambda: metric()['session_lock'] == 'unlocked'
+             and HELPERS['read'](run/'qt-ime.json').get('focused') is True, 'explicit recovery restores original focus')
+        assert desktop.window(notes)['id'] == window['id']
+        desktop.send('key', 'f')
+        wait(lambda: text() == 'beforecef', 'original Notes still receives real input')
+        record('fresh authentication restores the original application and existing input connection')
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--dual-output', action='store_true')
-    parser.add_argument('--startup-timeout', action='store_true')
+    scenario = parser.add_mutually_exclusive_group()
+    scenario.add_argument('--startup-timeout', action='store_true')
+    scenario.add_argument('--manual-retry', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     options, bundle = {}, {}
@@ -298,7 +357,7 @@ def main():
         'winit.rs', 'winit/render.rs', 'xwayland.rs',
     ))
     result = dict(passed=False, remote_input=args.remote_input, dual_output=args.dual_output,
-                  startup_timeout=args.startup_timeout,
+                  startup_timeout=args.startup_timeout, manual_retry=args.manual_retry,
                   compositor_builds=[], checks=[], bundle_commit=bundle.get('commit'),
                   bundle_profile=bundle.get('profile'),
                   source_sha256={str(path.relative_to(ROOT)): digest(path) for path in files})
@@ -314,7 +373,7 @@ def main():
         result['fixture_sha256'] = digest(binary)
         result['protocol_sha256'] = digest(protocol)
         exercise(base, binary, remote_input=args.remote_input, dual=args.dual_output, record=record,
-                 result=result, options=options, startup_timeout=args.startup_timeout)
+                 result=result, options=options, startup_timeout=args.startup_timeout, manual_retry=args.manual_retry)
         if not (args.remote_input or args.dual_output or args.startup_timeout):
             exercise(base/'premature', binary, remote_input=False, dual=False, record=record,
                      result=result, options=options, premature=True)
