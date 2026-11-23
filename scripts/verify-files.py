@@ -58,6 +58,7 @@ def main():
     parser.add_argument('--undo-file-batch', action='store_true', help='undo completed items through Queue')
     parser.add_argument('--preview', action='store_true')
     parser.add_argument('--preview-keyboard', action='store_true', help='verify keyboard and AT-SPI in Quick Preview')
+    parser.add_argument('--preview-navigation', action='store_true', help='verify keyboard zoom and panning in Quick Preview')
     parser.add_argument('--preview-layout', action='store_true', help='verify Quick Preview stays within the client during output changes')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'),
@@ -74,6 +75,7 @@ def main():
     if args.batch_keyboard_caret and not args.batch_status:
         parser.error('--batch-keyboard-caret requires --batch-status')
     args.tasks = args.tasks or args.batch_status
+    args.preview_keyboard = args.preview_keyboard or args.preview_navigation
     args.preview = args.preview or args.preview_keyboard or args.preview_layout
     args.batch_tasks = args.batch_tasks or args.batch_status
     args.breadcrumb_focus = args.breadcrumb_focus or args.breadcrumb_wheel
@@ -1522,6 +1524,64 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 image_red=preview_pixel(.25,.5,(255,0,0),'preview-image.png');image_blue=preview_pixel(.75,.5,(0,0,255),'preview-image.png')
                 result['preview_image_pixels']=[image_red,image_blue]
                 record('actual native image pixels match both original PNG color regions through the bounded provider')
+                if args.preview_navigation:
+                    def preview_zoom(key, expected):
+                        previous = files()['preview']['generation']
+                        ev('key', key)
+
+                        def settled():
+                            value = files()
+                            preview, ui = value['preview'], value['ui']
+                            if (ui['previewZoom'] == expected and ui['previewImageStatus'] == 1
+                                    and preview['generation'] > previous and preview['status'] == 'ready'):
+                                return ui
+                        return wait(settled, f'actual keyboard preview zoom {expected}', 8)
+
+                    def pan_to_edge(key, axis, far):
+                        ui = files()['ui']
+                        size = 'width' if axis == 'x' else 'height'
+                        span = ui['previewImageScroll'][size] - ui['previewViewport'][size]
+                        assert span > 10, ui['previewImageScroll']
+                        ev('key', *([key] * (int(span / 40) + 3)))
+                        target = span if far else 0
+                        wait(lambda: abs(files()['ui']['previewImageScroll'][axis] - target) < 1,
+                             f'keyboard pans the preview to the {key} edge')
+                        return files()['ui']['previewImageScroll'][axis]
+
+                    def viewport_color(expected, name):
+                        x, y = box_point(files()['ui']['previewViewport'])
+                        path = run/name
+
+                        def painted():
+                            frame = capture(session['display'],session['xauthority'],path,session['host_window'])
+                            return frame.getpixel((x,y))[:3] == expected
+                        wait(painted, 'actual image pixels change with keyboard pan')
+                        return dict(x=x, y=y, rgb=list(expected))
+
+                    ev('key', 'Escape')
+                    wait(lambda: not files()['ui'].get('previewVisible') and files()['ui']['listingFocused'],
+                         'return to the selected image before keyboard navigation')
+                    ev('key', 'space')
+                    preview_ready('02-image.png','image')
+                    image_node = actor.node('02-image.png', 'graphic', focused=True)
+                    for zoom in (1.5, 2.25, 3.375, 5.0625, 7.59375):
+                        ui = preview_zoom('ctrl+equal', zoom)
+                        if all(ui['previewImageScroll'][size] > ui['previewViewport'][size] + 10
+                               for size in ('width', 'height')):
+                            break
+                    left = pan_to_edge('Left', 'x', False)
+                    red = viewport_color((255,0,0),'preview-pan-left.png')
+                    right = pan_to_edge('Right', 'x', True)
+                    blue = viewport_color((0,0,255),'preview-pan-right.png')
+                    bottom = pan_to_edge('Down', 'y', True)
+                    top = pan_to_edge('Up', 'y', False)
+                    preview_zoom('ctrl+minus', zoom / 1.5)
+                    fit = preview_zoom('ctrl+0', 1)
+                    assert fit['previewImageScroll']['x'] == fit['previewImageScroll']['y'] == 0
+                    assert actor.node('02-image.png', 'graphic', focused=True)['path'] == image_node['path']
+                    result['preview_keyboard_pan'] = dict(left=left, right=right, top=top, bottom=bottom,
+                                                          left_pixels=red, right_pixels=blue)
+                    record('image zoom, Fit and all four pan edges work by keyboard with actual viewport pixels and stable focus')
                 if args.preview_keyboard:
                     ev('key', 'Escape')
                     wait(lambda: not files()['ui'].get('previewVisible') and files()['ui']['listingFocused'],
@@ -1579,6 +1639,14 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     assert first['path'] == second['path']
                     result['preview_pdf_accessibility'] = [first, second]
                     record('Page Down and Page Up update PDF pixels and the focused AT-SPI page name on the same object')
+                    if args.preview_navigation:
+                        preview_zoom('ctrl+equal', 1.5)
+                        bottom = pan_to_edge('Down', 'y', True)
+                        top = pan_to_edge('Up', 'y', False)
+                        preview_zoom('ctrl+0', 1)
+                        assert actor.node('03-pages.pdf, page 1 of 2', 'graphic', focused=True)['path'] == second['path']
+                        result['preview_keyboard_pdf_pan'] = dict(top=top, bottom=bottom)
+                        record('PDF zoom and keyboard panning keep the same page and focused AT-SPI graphic')
                     actor.close()
                     actor = None
                 click('previewZoomIn');wait(lambda:files()['ui']['previewZoom']>1 and not files()['preview']['busy']and files()['preview'].get('kind')=='pdf'and files()['ui']['previewImageStatus']==1,'actual bounded PDF zoom')

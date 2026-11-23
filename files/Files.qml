@@ -160,6 +160,9 @@ ApplicationWindow {
             else if (previewImage.visible)
                 previewImage.forceActiveFocus()
         }
+        function changeZoom(value) {
+            zoom = Math.max(0.5, Math.min(8, value))
+        }
         function updatePreviewViewport() { filePreview.viewport(Math.round(previewViewport.width * previewViewport.Screen.devicePixelRatio * zoom), Math.round(previewViewport.height * previewViewport.Screen.devicePixelRatio * zoom)); }
         contentItem: ColumnLayout {
             id: previewPane
@@ -177,6 +180,21 @@ ApplicationWindow {
                 } else if (filePreview.kind === "image" && event.matches(StandardKey.Copy)) {
                     if (!event.isAutoRepeat) filePreview.copyImage()
                     event.accepted = true
+                } else if (previewZoomOut.visible) {
+                    const modifiers = event.modifiers & ~Qt.KeypadModifier
+                    const control = modifiers === Qt.ControlModifier
+                    let targetZoom
+                    if (event.matches(StandardKey.ZoomIn) || (control && event.key === Qt.Key_Equal))
+                        targetZoom = previewDialog.zoom * 1.5
+                    else if (event.matches(StandardKey.ZoomOut) || (control && event.key === Qt.Key_Minus))
+                        targetZoom = previewDialog.zoom / 1.5
+                    else if (control && event.key === Qt.Key_0)
+                        targetZoom = 1
+                    else
+                        return
+                    if (!event.isAutoRepeat)
+                        previewDialog.changeZoom(targetZoom)
+                    event.accepted = true
                 }
             }
             Label { Layout.fillWidth: true; Layout.preferredHeight: 32; Layout.minimumHeight: 32; Layout.maximumHeight: 32; text: filePreview.name; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere; maximumLineCount: 2; elide: Text.ElideMiddle; color: theme.tokens.colors.text }
@@ -190,9 +208,9 @@ ApplicationWindow {
                 Button { id: previewPagePrevious; implicitWidth: 28; visible: filePreview.kind === "pdf"; text: "‹"; Accessible.name: "Previous PDF page"; enabled: !filePreview.busy && filePreview.page > 1; onClicked: filePreview.stepPage(-1) }
                 Label { text: filePreview.details; color: theme.tokens.colors.muted }
                 Button { id: previewPageNext; implicitWidth: 28; visible: filePreview.kind === "pdf"; text: "›"; Accessible.name: "Next PDF page"; enabled: !filePreview.busy && filePreview.page < filePreview.pages; onClicked: filePreview.stepPage(1) }
-                Button { id: previewZoomOut; visible: (filePreview.kind === "image" || filePreview.kind === "pdf") && filePreview.status === "ready"; text: "−"; Accessible.name: "Zoom out"; implicitWidth: 28; onClicked: previewDialog.zoom = Math.max(0.5, previewDialog.zoom / 1.5) }
-                Button { id: previewZoomIn; visible: previewZoomOut.visible; text: "+"; Accessible.name: "Zoom in"; implicitWidth: 28; onClicked: previewDialog.zoom = Math.min(8, previewDialog.zoom * 1.5) }
-                Button { id: previewFit; visible: previewZoomOut.visible; text: "Fit"; implicitWidth: 36; onClicked: previewDialog.zoom = 1 }
+                Button { id: previewZoomOut; visible: (filePreview.kind === "image" || filePreview.kind === "pdf") && filePreview.status === "ready"; text: "−"; Accessible.name: "Zoom out"; implicitWidth: 28; onClicked: previewDialog.changeZoom(previewDialog.zoom / 1.5) }
+                Button { id: previewZoomIn; visible: previewZoomOut.visible; text: "+"; Accessible.name: "Zoom in"; implicitWidth: 28; onClicked: previewDialog.changeZoom(previewDialog.zoom * 1.5) }
+                Button { id: previewFit; visible: previewZoomOut.visible; text: "Fit"; implicitWidth: 36; onClicked: previewDialog.changeZoom(1) }
                 Item { Layout.fillWidth: true }
                 Button { id: previewRetry; text: "Retry"; enabled: !filePreview.busy; onClicked: filePreview.retry() }
             }
@@ -219,6 +237,11 @@ ApplicationWindow {
                     contentHeight: Math.max(height, previewImage.paintedHeight)
                     onContentWidthChanged: contentX = Math.max(0, (contentWidth - width) / 2)
                     onContentHeightChanged: contentY = filePreview.kind === "pdf" ? 0 : Math.max(0, (contentHeight - height) / 2)
+                    function pan(dx, dy) {
+                        cancelFlick()
+                        contentX = Math.max(originX, Math.min(originX + contentWidth - width, contentX + dx))
+                        contentY = Math.max(originY, Math.min(originY + contentHeight - height, contentY + dy))
+                    }
                     Image {
                         id: previewImage
                         x: (previewImageScroll.contentWidth - width) / 2
@@ -235,6 +258,18 @@ ApplicationWindow {
                         Accessible.name: filePreview.kind === "pdf"
                             ? filePreview.name + ", page " + filePreview.page + " of " + filePreview.pages
                             : filePreview.name
+                        Keys.onPressed: event => {
+                            if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier)
+                                return
+                            switch (event.key) {
+                            case Qt.Key_Left: previewImageScroll.pan(-40, 0); break
+                            case Qt.Key_Right: previewImageScroll.pan(40, 0); break
+                            case Qt.Key_Up: previewImageScroll.pan(0, -40); break
+                            case Qt.Key_Down: previewImageScroll.pan(0, 40); break
+                            default: return
+                            }
+                            event.accepted = true
+                        }
                     }
                     ScrollBar.vertical: ScrollBar {}
                     ScrollBar.horizontal: ScrollBar {}
