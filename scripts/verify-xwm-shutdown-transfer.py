@@ -183,11 +183,17 @@ def case_main(args):
         signal.pidfd_send_signal(core_pidfd, signal.SIGTERM)
         exited = bool(select.select([core_pidfd], [], [], 2)[0])
         elapsed = time.monotonic()-started
-        server_state = Path('/proc', str(session['xwayland_pid']), 'stat').read_text().rsplit(') ', 1)[1].split()[0]
+        # Core now retires its owned XWayland after joining the XWM workers.
+        # A paused process can disappear between the Core exit and this sample.
+        try:
+            server_state = Path('/proc', str(session['xwayland_pid']), 'stat').read_text().rsplit(') ', 1)[1].split()[0]
+        except FileNotFoundError:
+            assert select.select([server_pidfd], [], [], 0)[0], 'the original XWayland must actually be gone'
+            server_state = 'retired'
         result['fault'] = dict(core_signal='SIGTERM', server_signal='SIGSTOP',
                                core_pid=session['compositor_pid'], server_pid=session['xwayland_pid'], pidfd=True)
-        record('core exits within two seconds while its X11 server remains stopped',
-               exited and server_state == 'T', seconds=elapsed, server_state=server_state)
+        record('core exits within two seconds without resuming its paused X11 server',
+               exited and server_state in ('T', 'Z', 'X', 'retired'), seconds=elapsed, server_state=server_state)
         assert exited, 'Compositor did not finish local XWM shutdown within 2 seconds'
         log = (run/'compositor.log').read_text()
         joined = next((line for line in log.splitlines() if 'XWM_LIFECYCLE_WORKERS_JOINED' in line), '')
