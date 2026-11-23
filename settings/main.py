@@ -76,6 +76,7 @@ class Displays(QObject):
         self.output = {}
         self.outputs = []
         self.scrolling = {}
+        self.display_profile = {}
         self.scroll_request = None
         self.scroll_error = ''
         self.virtual_scale_output = {}
@@ -162,6 +163,7 @@ class Displays(QObject):
             self.windows = state['windows']
             self.outputs = state['outputs']
             self.scrolling = state.get('scrolling', {})
+            self.display_profile = state.get('display_profile', {})
             self.output = self.outputs[0] if self.outputs else {}
             previous_scale_target = self.virtual_scale_output.get('name')
             self.virtual_scale_output = next((o for o in self.outputs if o.get('virtual_scale_editable')), {})
@@ -234,6 +236,8 @@ class Displays(QObject):
             return
         if any(target[key] != self.pending[key] for key in keys):
             return
+        if target.get('presented_configuration_id', actual) < expected:
+            return
         if any(window['layout_pending'] for window in self.windows if window['mapped'] and not window['minimized']):
             return
         self.pending = self.deadline = None
@@ -271,9 +275,21 @@ class Displays(QObject):
         can_edit_virtual_scale = controls_ready and bool(self.virtual_scale_output)
         message = self.message or ('Resize the host window to change the virtual displays’ pixel dimensions.'
                                    if self.ready and (multiple or virtual_secondary_available) else '')
+        storage = self.display_profile
+        save_failed = (storage.get('status') == 'unavailable'
+                       or (storage.get('status') == 'write_failed'
+                           and storage.get('requested_revision') == str(self.output.get('configuration_id'))))
+        profile_warning = ''
+        retry_save = False
+        if self.message == 'Display settings applied.' and save_failed:
+            profile_warning = 'Display settings applied. Could not save them to this session profile.'
+            retry_save = storage.get('status') == 'write_failed'
+        elif not self.message and self.ready and not self.dirty and storage.get('startup') == 'invalid':
+            profile_warning = 'Saved display settings could not be restored.'
         return dict(ready=self.ready, remote=self.remote is True, output=self.output,
                     scrolling=self.scrolling, scroll_pending=self.scroll_request is not None,
                     scroll_error=self.scroll_error,
+                    display_profile=storage,
                     outputs=self.outputs, multiple_outputs=multiple,
                     draft=self.draft, dirty=self.dirty, busy=self.pending is not None,
                     can_edit=can_edit,
@@ -283,13 +299,13 @@ class Displays(QObject):
                     can_toggle_secondary=controls_ready and virtual_secondary_available and not self.dirty,
                     virtual_scale_supported=bool(self.virtual_scale_output),
                     can_reset=(can_edit or can_edit_virtual_scale) and (self.dirty or self.error),
-                    can_apply=self.dirty and ((can_edit and valid)
-                                              or (can_edit_virtual_scale and scale in SCALES)),
+                    can_apply=(self.dirty or retry_save) and ((can_edit and valid)
+                                                            or (can_edit_virtual_scale and scale in SCALES)),
                     max_width=maximum_width, max_height=maximum_height,
                     supported_rotations=list(ROTATIONS),
                     supported_scales=list(SCALES) if self.virtual_scale_output else
                         [s for s in SCALES if 640*s <= maximum[0] and 480*s <= maximum[1]],
-                    message=message, error=self.error)
+                    message=profile_warning or message, error=self.error or bool(profile_warning))
 
     @Slot(int, int, float)
     def edit(self, width, height, scale):

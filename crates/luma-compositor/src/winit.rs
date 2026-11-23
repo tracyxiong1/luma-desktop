@@ -29,9 +29,12 @@ use smithay::{
 
 use crate::{window_state::fit_window_origin, Luma};
 
+mod display_profile;
 mod render;
 mod shm_present;
 mod virtual_secondary;
+use display_profile::DisplayMode;
+pub(crate) use display_profile::DisplayProfile;
 pub(crate) use virtual_secondary::VirtualSecondary;
 
 pub(crate) const MIN_DUAL_CANVAS_WIDTH: i32 = 1280;
@@ -132,6 +135,41 @@ pub struct OutputRequest {
     pub scale: f64,
     pub serial: u64,
     pub submitted: bool,
+}
+
+fn checked_output_size(
+    width: i64,
+    height: i64,
+    scale: f64,
+    min_width: i64,
+    maximum: (i32, i32),
+) -> Option<Size<i32, Physical>> {
+    // Four logical pixels keep all supported quarter scales integral.
+    if ![1.0, 1.25, 1.5, 2.0].contains(&scale)
+        || !(min_width..=3200).contains(&width)
+        || !(480..=2400).contains(&height)
+        || width % 4 != 0
+        || height % 4 != 0
+    {
+        return None;
+    }
+    let size: Size<i32, Physical> = (
+        (width as f64 * scale) as i32,
+        (height as f64 * scale) as i32,
+    )
+        .into();
+    (size.w <= maximum.0 && size.h <= maximum.1).then_some(size)
+}
+
+fn secondary_transform(rotation: u64) -> Option<Transform> {
+    // Wayland maps physical output into logical space; the UI rotates the image.
+    match rotation {
+        0 => Some(Transform::Normal),
+        90 => Some(Transform::_270),
+        180 => Some(Transform::_180),
+        270 => Some(Transform::_90),
+        _ => None,
+    }
 }
 
 impl Luma {
@@ -237,30 +275,22 @@ impl Luma {
         } else {
             640
         };
-        // Four logical pixels keep all supported quarter scales integral.
-        if ![1.0, 1.25, 1.5, 2.0].contains(&scale)
-            || !(min_width..=3200).contains(&width)
-            || !(480..=2400).contains(&height)
-            || width % 4 != 0
-            || height % 4 != 0
-        {
-            return None;
-        }
-        let size: Size<i32, Physical> = (
-            (width as f64 * scale) as i32,
-            (height as f64 * scale) as i32,
-        )
-            .into();
-        if size.w > self.output_max_size.0 || size.h > self.output_max_size.1 {
-            return None;
-        }
-        self.output_request_serial += 1;
+        let size = checked_output_size(width, height, scale, min_width, self.output_max_size)?;
+        self.output_request_serial = self.output_request_serial.checked_add(1)?;
         self.pending_output = Some(OutputRequest {
             size,
             scale,
             serial: self.output_request_serial,
             submitted: false,
         });
+        self.display_profile.prepare(
+            self.output_request_serial,
+            DisplayMode::Single {
+                width,
+                height,
+                scale,
+            },
+        );
         Some(self.output_request_serial)
     }
 
@@ -322,7 +352,9 @@ impl Luma {
         if name != right.name() || !self.can_configure_virtual_scale(&right) {
             return None;
         }
-        self.apply_secondary_mode(&right, scale, rotation)
+        let serial = self.apply_secondary_mode(&right, scale, rotation)?;
+        self.remember_virtual_display(serial);
+        Some(serial)
     }
 
     pub(crate) fn set_virtual_secondary_rotation(&mut self, rotation: u64) -> Option<u64> {
@@ -346,15 +378,9 @@ impl Luma {
         if ![1.0, 1.25, 1.5, 2.0].contains(&scale) || self.pending_output.is_some() {
             return None;
         }
-        // The Wayland transform maps the physical output into logical space.
-        // The setting describes the clockwise rotation of the visible image.
         let transform = match rotation {
             None => right.current_transform(),
-            Some(0) => Transform::Normal,
-            Some(90) => Transform::_270,
-            Some(180) => Transform::_180,
-            Some(270) => Transform::_90,
-            _ => return None,
+            Some(rotation) => secondary_transform(rotation)?,
         };
         let left = self.space.outputs().next()?.clone();
         let mut size = left.current_mode()?.size;
@@ -380,6 +406,43 @@ impl Luma {
         self.output_applied_serial = serial;
         self.needs_redraw = true;
         Some(serial)
+    }
+
+    fn remember_virtual_display(&mut self, serial: u64) {
+        if let Some(mode) = self.current_display_mode() {
+            self.display_profile.prepare(serial, mode);
+        }
+    }
+
+    fn current_display_mode(&self) -> Option<DisplayMode> {
+        if let Some(secondary) = &self.virtual_secondary {
+            let (scale, transform) = self.space.outputs().nth(1).map_or_else(
+                || secondary.remembered_mode(),
+                |output| {
+                    (
+                        output.current_scale().fractional_scale(),
+                        output.current_transform(),
+                    )
+                },
+            );
+            Some(DisplayMode::Virtual {
+                connected: secondary.connected(),
+                scale,
+                rotation: u64::from(transform.invert().degrees()),
+            })
+        } else {
+            let output = self.space.outputs().next()?;
+            let size = output.current_mode()?.size;
+            let scale = output.current_scale().fractional_scale();
+            let width = (f64::from(size.w) / scale) as i64;
+            let height = (f64::from(size.h) / scale) as i64;
+            (checked_output_size(width, height, scale, 640, self.output_max_size) == Some(size))
+                .then_some(DisplayMode::Single {
+                    width,
+                    height,
+                    scale,
+                })
+        }
     }
 
     fn apply_virtual_modes(
@@ -575,11 +638,45 @@ pub fn init_winit(
     if state.remote_input.enabled() {
         state.fixed_remote_secondary_scale = secondary_scale;
     }
+    let mut saved_mode = None;
+    if !state.remote_input.enabled() {
+        if let Some(directory) = std::env::var_os("LUMA_DISPLAY_PROFILE_DIR") {
+            (state.display_profile, saved_mode) =
+                DisplayProfile::open(directory.into(), dual_output, state.output_max_size);
+        }
+    }
     let mut attributes = smithay::reexports::winit::window::Window::default_attributes()
         .with_title("Luma Desktop")
         .with_inner_size(smithay::reexports::winit::dpi::LogicalSize::new(
             1280.0, 800.0,
         ));
+    let mut primary_scale = 1.0;
+    let (mut secondary_connected, mut saved_secondary_scale, mut rotation) =
+        (dual_output, 1.0, Transform::Normal);
+    match saved_mode {
+        Some(DisplayMode::Single {
+            width,
+            height,
+            scale,
+        }) => {
+            let size =
+                checked_output_size(width, height, scale, 640, state.output_max_size).unwrap();
+            attributes = attributes.with_inner_size(
+                smithay::reexports::winit::dpi::PhysicalSize::new(size.w as u32, size.h as u32),
+            );
+            primary_scale = scale;
+        }
+        Some(DisplayMode::Virtual {
+            connected,
+            scale,
+            rotation: degrees,
+        }) => {
+            secondary_connected = connected;
+            saved_secondary_scale = scale;
+            rotation = secondary_transform(degrees).unwrap();
+        }
+        None => {}
+    }
     if dual_output {
         attributes = attributes.with_min_inner_size(
             smithay::reexports::winit::dpi::PhysicalSize::new(MIN_DUAL_CANVAS_WIDTH as u32, 480),
@@ -623,31 +720,35 @@ pub fn init_winit(
     });
 
     let size = backend.window_size();
-    let split = if dual_output { size.w / 2 } else { size.w };
-    for (name, x, width, scale) in [
-        ("winit", 0, split, 1.0),
-        (
-            SECONDARY_NAME,
-            split,
-            size.w - split,
-            secondary_scale.unwrap_or(1.0),
-        ),
-    ] {
-        if width == 0 {
-            continue;
-        }
-        let (output, global) = create_output(
-            &display_handle,
-            name,
-            (width, size.h).into(),
-            scale,
-            x,
-            Transform::Normal,
-        );
-        state.space.map_output(&output, (x, 0));
-        if name == SECONDARY_NAME {
-            state.virtual_secondary = Some(VirtualSecondary::new(global, scale));
-        }
+    let split = if secondary_connected {
+        size.w / 2
+    } else {
+        size.w
+    };
+    let (primary, _) = create_output(
+        &display_handle,
+        "winit",
+        (split, size.h).into(),
+        primary_scale,
+        0,
+        Transform::Normal,
+    );
+    state.space.map_output(&primary, (0, 0));
+    if dual_output {
+        let scale = secondary_scale.unwrap_or(saved_secondary_scale);
+        let global = secondary_connected.then(|| {
+            let (output, global) = create_output(
+                &display_handle,
+                SECONDARY_NAME,
+                (size.w - split, size.h).into(),
+                scale,
+                split,
+                rotation,
+            );
+            state.space.map_output(&output, (split, 0));
+            global
+        });
+        state.virtual_secondary = Some(VirtualSecondary::new(global, scale, rotation));
     }
     let presenter = (retain_host
         && std::env::var_os("LUMA_PRIVATE_SHM_PRESENT").as_deref()
@@ -848,6 +949,10 @@ pub fn init_winit(
                         })
                     {
                         state.output_presented_serial = state.output_applied_serial;
+                        let mode = state.current_display_mode();
+                        state
+                            .display_profile
+                            .presented(state.output_presented_serial, mode);
                     }
                     let submit_done = trace.as_ref().map(|_| Instant::now());
                     state.rendered_frames += 1;

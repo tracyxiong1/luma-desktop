@@ -1,0 +1,259 @@
+#!/usr/bin/env python3
+"""Apply display settings through the real UI and recover them after Core loss."""
+import argparse
+from contextlib import contextmanager, ExitStack
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import signal
+import subprocess
+import tempfile
+import traceback
+
+from control_client import ControlClient
+from releasectl import Releases
+from session_profile import SessionProfile
+from validation import path_identity, wait
+from validation_dock import activate_window_menu
+from validation_remote import RemoteInput
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
+SCALE = runpy.run_path(str(ROOT/'scripts/verify-live-output-scale.py'))
+ROTATION = runpy.run_path(str(ROOT/'scripts/verify-virtual-output-rotation.py'))
+APP = 'org.luma.Settings'
+MODEL = 'display-settings.json'
+SINGLE = {'topology':'single', 'width':960, 'height':592, 'scale':1.25}
+VIRTUAL = {'topology':'virtual', 'connected':True, 'scale':1.5, 'rotation':90}
+
+
+def physical(output):
+    return (output['physical_width'], output['physical_height'], output['scale'])
+
+
+def settings(desk):
+    return SESSION['read'](desk.run/MODEL)
+
+
+def open_settings(desk):
+    window = desk.open_app('System Settings', APP)
+    if not window['active']:
+        activate_window_menu(desk.control, desk.run, window['id'], desk.send)
+    wait(lambda: desk.window(APP)['active'] and settings(desk).get('model', {}).get('ready')
+         and window['id'] in desk.control.request('metrics')['presented_windows'],
+         'the actual Settings window is active and presented')
+
+
+def click(desk, name):
+    def visible():
+        ui = settings(desk).get('ui', {})
+        return ui if name in ui and not ui['scrolling'] else None
+
+    for _ in range(12):
+        ui = wait(visible, f'Settings lays out {name}')
+        box = ui[name]
+        view = ui['viewport']
+        if view['y'] <= box['y'] and box['y']+box['height'] <= ui['window_height']:
+            desk.control_click(MODEL, APP, name)
+            return
+        direction = 4 if box['y'] < view['y'] else 5
+        target = desk.window(APP)
+        s = desk.state()['outputs'][0]['scale']
+        x = target['x'] - target['geometry_offset']['x'] + view['x'] + view['width']/2
+        y = target['y'] - target['geometry_offset']['y'] + view['y'] + view['height']/2
+        desk.send('mousemove', round(x*s), round(y*s), 'click', '--repeat', 3, direction)
+        wait(lambda: settings(desk)['ui']['content_y'] != ui['content_y'], 'real settings viewport scrolls')
+    raise AssertionError(f'{name} never becomes visible')
+
+
+def edit_single(desk):
+    click(desk, 'scale')
+    desk.send('key', 'Home', 'Down', 'Return')
+    for name in ('width', 'height'):
+        click(desk, name)
+        desk.send('key', 'ctrl+a', 'type', '--clearmodifiers', str(SINGLE[name]))
+        desk.send('key', 'Tab')
+        wait(lambda: settings(desk)['model']['draft'][name] == SINGLE[name], 'actual '+name+' edit')
+    click(desk, 'apply')
+
+
+def saved(desk, path, mode):
+    def check():
+        state = desk.state()
+        output = state['outputs'][0]
+        serial = output['configuration_id']
+        storage = state['display_profile']
+        return (serial and output['presented_configuration_id'] == serial
+                and storage.get('saved_revision') == str(serial)
+                and SESSION['read'](path) == {'version':1, 'mode':mode})
+    wait(check, 'durable settings for the actual presented configuration')
+
+
+def crash(process, session, run):
+    identity = os.pidfd_open(session['compositor_pid'])
+    try:
+        signal.pidfd_send_signal(identity, signal.SIGKILL)
+    finally:
+        os.close(identity)
+    assert process.wait(timeout=30) != 0
+    state = SESSION['read'](run/'session.json')
+    assert state['session_status'] == 'failed' and state['session_failure']['component'] == 'compositor'
+    assert not Path(session['runtime']).exists()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    args = parser.parse_args()
+    root = Path(tempfile.mkdtemp(prefix='display-profile-', dir=ROOT/'.local/verification'))
+    home, profile = root/'home', root/'profile'
+    home.mkdir(mode=0o700)
+    print(root, flush=True)
+    single = profile/'config/display-single.json'
+    virtual = profile/'config/display-virtual.json'
+    references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
+    before = [path_identity(path) for path in references]
+    result = dict(passed=False, checks=[], runs={})
+
+    def record(name, **data):
+        result['checks'].append(dict(name=name, **data))
+        print(name, flush=True)
+
+    launcher = None
+    product, bundle = ROOT, None
+    try:
+        if args.installed_bundle:
+            store, name = args.installed_bundle
+            releases = Releases(Path(store))
+            product, bundle = releases.validate(name)
+            launcher = ['/usr/bin/python3', str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
+                        'launch', '--bundle', name, '--']
+            result['bundle_commit'] = bundle['commit']
+
+        @contextmanager
+        def session(name, *, remote=False, dual=False, selected=profile):
+            run = root/name
+            flags = ['--with-virtual-dual-output', '--max-output-size', '3200x2400'] if dual else []
+            with SESSION['launch'](run, home, selected, remote=remote, extra_args=flags,
+                                   launcher=launcher) as (process, manifest):
+                result['runs'][name] = manifest['compositor_build']
+                if bundle:
+                    image = Path(f"/proc/{manifest['compositor_pid']}/exe").resolve(strict=True)
+                    assert image == product/'target'/bundle['profile']/'luma-compositor'
+                    assert hashlib.sha256(image.read_bytes()).hexdigest() == manifest['compositor_build']['sha256']
+                with ControlClient(manifest['runtime']) as control, ExitStack() as cleanup:
+                    device = RemoteInput(manifest, run, control) if remote else None
+                    if device:
+                        cleanup.callback(device.close, control)
+                    yield SESSION['Desktop'](run, manifest, control, device), process
+
+        with session('first-single') as (desk, process):
+            assert desk.state()['display_profile']['startup'] == 'missing'
+            open_settings(desk)
+            edit_single(desk)
+            saved(desk, single, SINGLE)
+            assert physical(desk.state()['outputs'][0]) == (1200,740,1.25)
+            record('real Settings applies and saves its presented native size and scale')
+
+            desk.send('windowsize', '--sync', desk.session['host_window'], 1100, 720)
+            wait(lambda: physical(desk.state()['outputs'][0]) == (1100,720,1.25), 'ordinary host resize takes effect')
+            assert SESSION['read'](single)['mode'] == SINGLE
+            crash(process, desk.session, desk.run)
+        with session('reopened-single') as (desk, _):
+            state = desk.state()
+            assert state['display_profile']['startup'] == 'loaded'
+            assert physical(state['outputs'][0]) == (1200,740,1.25)
+            assert state['outputs'][0]['configuration_id'] == 0
+            wait(lambda: (w := desk.window('org.luma.Probe')) and w['buffer']['width'] == round(w['width']*1.25),
+                 'Notes maps a fractional-scale buffer on the restored output')
+            record('new Core exposes the saved mode from startup after host resize and compositor loss')
+
+        content = single.read_bytes()
+        with session('browser', remote=True) as (desk, _):
+            state = desk.state()
+            assert state['display_profile']['status'] == 'disabled'
+            assert physical(state['outputs'][0]) == (1280,800,1.0)
+            response = desk.remote.configure_output(1040, 640, 1.5)
+            wait(lambda: desk.state()['outputs'][0]['presented_configuration_id'] == response['configuration_id'],
+                 'RFB authorized size presents')
+            assert single.read_bytes() == content
+            record('an authenticated RFB lease negotiates its own viewport without replacing the native profile')
+
+        with session('first-virtual', dual=True) as (desk, process):
+            assert desk.state()['display_profile']['startup'] == 'missing'
+            desk.send('windowsize', '--sync', desk.session['host_window'], 1920, 960)
+            wait(lambda: desk.state()['outputs'][0]['physical_width'] == 960, 'virtual viewport expands')
+            open_settings(desk)
+            SCALE['choose'](desk, 1.5)
+            ROTATION['choose'](desk, 90)
+            click(desk, 'apply')
+            saved(desk, virtual, VIRTUAL)
+            assert single.read_bytes() == content
+            record('real Displays saves the secondary rotation and scale in the independent virtual profile')
+            click(desk, 'secondary_toggle')
+            saved(desk, virtual, dict(VIRTUAL, connected=False))
+            crash(process, desk.session, desk.run)
+
+        with session('reopened-virtual', dual=True) as (desk, _):
+            state = desk.state()
+            assert state['display_profile']['startup'] == 'loaded'
+            assert not state['virtual_secondary_connected'] and len(state['outputs']) == 1
+            open_settings(desk)
+            click(desk, 'secondary_toggle')
+            saved(desk, virtual, VIRTUAL)
+            secondary = desk.state()['outputs'][1]
+            assert secondary['scale'] == 1.5 and secondary['rotation'] == 90
+            record('a disconnected virtual secondary persists across a crash and reconnects with its prior mode')
+
+        with session('connected-virtual', dual=True) as (desk, _):
+            state = desk.state()
+            assert state['virtual_secondary_connected'] and state['outputs'][1]['scale'] == 1.5
+            assert state['outputs'][1]['rotation'] == 90
+            record('a connected virtual secondary starts in its saved rotated fractional mode')
+
+        checkpoint = root/'checkpoint'
+        subprocess.run(['/usr/bin/python3', str(product/'scripts/profilectl.py'), 'checkpoint',
+                        str(profile), str(checkpoint)], check=True, capture_output=True, timeout=10)
+        assert (checkpoint/'config/display-single.json').read_bytes() == content
+        assert (checkpoint/'config/display-virtual.json').read_bytes() == virtual.read_bytes()
+        assert not list((checkpoint/'state').iterdir())
+        with session('checkpoint-single', selected=checkpoint) as (desk, _):
+            assert physical(desk.state()['outputs'][0]) == (1200,740,1.25)
+            assert desk.state()['display_profile']['startup'] == 'loaded'
+        record('an offline configuration checkpoint restores the selected mode in a fresh profile')
+
+        broken = root/'broken-profile'
+        owned = SessionProfile(broken)
+        invalid = broken/'config/display-single.json'
+        invalid.mkdir(mode=0o700)
+        owned.close()
+        with session('storage-fault', selected=broken) as (desk, _):
+            state = desk.state()
+            assert state['display_profile']['startup'] == 'invalid'
+            assert physical(state['outputs'][0]) == (1280,800,1.0)
+            open_settings(desk)
+            wait(lambda: 'could not be restored' in settings(desk)['model']['message'], 'Settings explains startup fallback')
+            edit_single(desk)
+            wait(lambda: 'Could not save' in settings(desk)['model']['message'], 'Settings reports actual writer failure')
+            assert physical(desk.state()['outputs'][0]) == (1200,740,1.25)
+            invalid.rmdir()
+            click(desk, 'apply')
+            saved(desk, invalid, SINGLE)
+            record('an invalid storage entry falls back and a failed save can be retried through the real UI')
+
+        assert [path_identity(path) for path in references] == before
+        record('all private displays and sockets close while the reference display is retained')
+        result['passed'] = True
+    except Exception:
+        result['error'] = traceback.format_exc()
+        print(result['error'], flush=True)
+    finally:
+        (root/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+    return 0 if result['passed'] else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

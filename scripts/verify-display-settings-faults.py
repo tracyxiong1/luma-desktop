@@ -26,6 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def prepare_private(prepared):
     private = prepared/'settings'
     private.mkdir(parents=True)
+    (prepared/'ui').symlink_to(ROOT/'ui', target_is_directory=True)
     gate = prepared/'control-fault'
     gate.mkdir()
     for path in (ROOT/'settings').glob('*.*'):

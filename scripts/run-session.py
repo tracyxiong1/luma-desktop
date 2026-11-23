@@ -452,6 +452,7 @@ def main():
     env.pop('LUMA_SCREEN_KEYBOARD', None)
     env.pop('LUMA_REMOTE_CLIPBOARD', None)
     env.pop('LUMA_WINDOW_PLACEMENT_PATH', None)
+    env.pop('LUMA_DISPLAY_PROFILE_DIR', None)
     env['LUMA_THEME_STATE_DIR'] = str(run / 'appearance')
     # Resolve once for this session, including future Shell/worker restarts.
     # Font registration remains local to Luma Qt applications.
@@ -719,6 +720,8 @@ def main():
         if session_profile is not None:
             compositor_env['LUMA_WORKSPACE_LAYOUT_PATH'] = str(Path(env['XDG_STATE_HOME']) / 'workspaces.json')
             compositor_env['LUMA_WINDOW_PLACEMENT_PATH'] = str(Path(env['XDG_STATE_HOME']) / 'window-placements.json')
+            if source_epoch is None:
+                compositor_env['LUMA_DISPLAY_PROFILE_DIR'] = env['XDG_CONFIG_HOME']
         if args.host_wayland is not None:
             compositor_env.update(WAYLAND_DISPLAY=str(args.host_wayland), WINIT_UNIX_BACKEND='wayland')
         else:

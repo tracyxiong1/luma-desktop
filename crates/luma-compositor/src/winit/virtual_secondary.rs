@@ -22,17 +22,21 @@ pub(crate) struct VirtualSecondary {
 }
 
 impl VirtualSecondary {
-    pub(crate) fn new(global: GlobalId, scale: f64) -> Self {
+    pub(super) fn new(global: Option<GlobalId>, scale: f64, transform: Transform) -> Self {
         Self {
-            global: Some(global),
+            global,
             scale,
-            transform: Transform::Normal,
+            transform,
             retired: 0,
         }
     }
 
     pub(crate) fn connected(&self) -> bool {
         self.global.is_some()
+    }
+
+    pub(super) fn remembered_mode(&self) -> (f64, Transform) {
+        (self.scale, self.transform)
     }
 }
 
@@ -47,6 +51,7 @@ impl Luma {
             self.output_request_serial = serial;
             self.output_applied_serial = serial;
             self.needs_redraw = true;
+            self.remember_virtual_display(serial);
             return Some(serial);
         }
         let primary = self.space.outputs().next()?.clone();
@@ -187,6 +192,7 @@ impl Luma {
         self.output_applied_serial = serial;
         self.refresh_output_surfaces();
         self.restore_pointer_at_host_position(host_position);
+        self.remember_virtual_display(serial);
         Some(serial)
     }
 }
