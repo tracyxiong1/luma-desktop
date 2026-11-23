@@ -29,10 +29,11 @@ POINTER_ENTER_PATCH = 'dependencies/qt-wayland/0014-preserve-first-wayland-point
 ACCESSIBLE_POPUP_PATCH = 'dependencies/qt-wayland/0015-accessible-popup-without-cached-input.patch'
 POINTER_DRAG_PATCH = 'dependencies/qt-wayland/0016-preserve-pointer-drag-serial.patch'
 LIST_SELECTION_PATCH = 'dependencies/qt-wayland/0017-batch-file-list-selection-notifications.patch'
+CARET_PATCH = 'dependencies/qt-wayland/0018-coalesce-duplicate-atspi-caret-events.patch'
 PATCHES = (PATCH, FOCUS_PATCH, POINTER_FOCUS_PATCH, RECEIPT_PATCH, ATSPI_PATCH, POPUP_PATCH, CONTEXT_PATCH,
            DOCK_ENTRY_PATCH, POSITION_PATCH, ENTRY_ROOTS_PATCH, POINTER_MENU_PATCH, NOTIFY_PATCH,
            DESTROYED_RECEIPT_PATCH, POINTER_ENTER_PATCH, ACCESSIBLE_POPUP_PATCH, POINTER_DRAG_PATCH,
-           LIST_SELECTION_PATCH)
+           LIST_SELECTION_PATCH, CARET_PATCH)
 SOURCE_LOCK = 'dependencies/qt-wayland/source.json'
 PROTOCOL = 'protocols/luma-shell-input-v1.xml'
 BUILD_INPUTS = (*PATCHES, SOURCE_LOCK, PROTOCOL,

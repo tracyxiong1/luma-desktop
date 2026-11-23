@@ -1,0 +1,50 @@
+--- a/src/gui/accessible/linux/atspiadaptor.cpp
++++ b/src/gui/accessible/linux/atspiadaptor.cpp
+@@ -1092,6 +1092,7 @@
+         break;
+     }
+     case QAccessible::Focus: {
++        m_lastCaretPath.clear();
+         if (sendFocus || sendObject || sendObject_state_changed)
+             sendFocusChanged(event->accessibleInterface());
+         break;
+@@ -1172,13 +1173,24 @@
+                 return;
+             }
+ 
+-            QString path = pathForInterface(iface);
++            const QString path = pathForInterface(iface);
++            const int pos = iface->textInterface()->cursorPosition();
++            // A text control and its attached accessible can both report the same move.
++            if (m_lastCaretPath == path && m_lastCaretPosition == pos)
++                break;
++
+             QDBusVariant cursorData;
+-            int pos = iface->textInterface()->cursorPosition();
+             cursorData.setVariant(QVariant::fromValue(pos));
+             QVariantList args = packDBusSignalArguments(QString(), pos, 0, QVariant::fromValue(cursorData));
+-            sendDBusSignal(path, ATSPI_DBUS_INTERFACE_EVENT_OBJECT ""_L1,
+-                           "TextCaretMoved"_L1, args);
++            if (sendDBusSignal(path, ATSPI_DBUS_INTERFACE_EVENT_OBJECT ""_L1,
++                               "TextCaretMoved"_L1, args)) {
++                if (m_lastCaretPath.isEmpty()) {
++                    QMetaObject::invokeMethod(this, [this] { m_lastCaretPath.clear(); },
++                                              Qt::QueuedConnection);
++                }
++                m_lastCaretPath = path;
++                m_lastCaretPosition = pos;
++            }
+         }
+         break;
+     }
+--- a/src/gui/accessible/linux/atspiadaptor_p.h
++++ b/src/gui/accessible/linux/atspiadaptor_p.h
+@@ -129,6 +129,8 @@
+     QSpiObjectReference m_accessibilityRegistry;
+     QAtSpiDBusConnection *m_dbus;
+     QSpiApplicationAdaptor *m_applicationAdaptor;
++    QString m_lastCaretPath;
++    int m_lastCaretPosition = -1;
+ 
+     /// Assigned from the accessibility registry.
+     int m_applicationId;

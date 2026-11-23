@@ -48,6 +48,8 @@ def main():
     parser.add_argument('--orca-runtime', type=Path, help='verify spoken file task feedback')
     parser.add_argument('--batch-tasks', action='store_true')
     parser.add_argument('--batch-status', action='store_true', help='verify accessible multi-file task outcomes')
+    parser.add_argument('--batch-keyboard-caret', action='store_true',
+                        help='verify caret events and batch outcomes while typing the destination with real keys')
     parser.add_argument('--retry-file-item', action='store_true', help='retry one failed item through Queue Details')
     parser.add_argument('--undo-file-batch', action='store_true', help='undo completed items through Queue')
     parser.add_argument('--preview', action='store_true')
@@ -60,6 +62,8 @@ def main():
         parser.error('--directory-size and --sort-trials require --large-directory')
     if args.orca_runtime and not (args.batch_status or (args.tasks and args.task_recovery)):
         parser.error('--orca-runtime requires --batch-status or --tasks and --task-recovery')
+    if args.batch_keyboard_caret and not args.batch_status:
+        parser.error('--batch-keyboard-caret requires --batch-status')
     args.tasks = args.tasks or args.batch_status
     args.batch_tasks = args.batch_tasks or args.batch_status
     task_speech = bool(args.orca_runtime and args.task_recovery)
@@ -1073,19 +1077,49 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     wait(lambda:all(any(r['name']==n for r in files()['rows'])for n in names),'actual restored batch source rows')
                     loaded(batch_folder);choose('01-one.txt',False);ev('key','shift+End')
                     wait(lambda:selected_names()==names,'original three selected items')
+
+                def type_batch_destination(text):
+                    click('destination')
+                    ev('key', 'ctrl+a')
+                    sample = args.batch_keyboard_caret and 'batch_destination_caret' not in result
+                    if sample:
+                        field = actor.node('Task destination', 'text', focused=True)
+                        events = actor.request('events')
+                        mark = events[-1]['sequence'] if events else 0
+                    ev('type', '--clearmodifiers', text)
+                    if not sample:
+                        return
+                    wait(lambda: files()['ui']['destinationText'] == text, 'real keys fill the exact destination')
+                    ev('key', 'Left', 'Right', 'Left', 'Right', 'Home', 'End')
+
+                    def caret_offsets():
+                        offsets = [event['args'][1] for event in actor.request('events', after=mark)
+                                   if event['path'] == field['path'] and event['member'] == 'TextCaretMoved']
+                        return offsets if 0 in offsets and offsets[-1] == len(text) else None
+
+                    wait(caret_offsets, 'AT-SPI receives the caret after the final End key')
+                    actor.node('Task destination', 'text', focused=True)
+                    actual = caret_offsets()
+                    end = len(text)
+                    expected = list(range(1, end + 1)) + [end - 1, end, end - 1, end, 0, end]
+                    result['batch_destination_caret'] = dict(expected=expected, actual=actual)
+                    assert actual == expected, 'AT-SPI must send one caret event per typed character or movement'
+                    record('real destination typing and repeated Left, Right, Home and End publish each caret movement once',
+                           characters=end, caret_events=len(actual))
+
                 def submit_batch(operation,destination_path=None):
                     opening=files()['ui'].get('operationOpening',0)
                     click(operation+'Task');wait(lambda:files()['ui'].get('operationVisible') and files()['ui'].get('operationKind')==operation and files()['ui'].get('operationOpening',0)>opening,'real new batch confirmation')
                     if destination_path is None:
                         click('operationAccept')
                     else:
-                        if orca:
+                        if orca and not args.batch_keyboard_caret:
                             field = actor.node('Task destination', 'text', focused=True)
                             assert actor.request('set_text', path=field['path'], text=str(destination_path))
                             wait(lambda: files()['ui']['destinationText'] == str(destination_path),
                                  'the accessible edit supplies the batch destination')
                         else:
-                            click('destination');ev('key','ctrl+a');ev('type','--clearmodifiers',str(destination_path))
+                            type_batch_destination(str(destination_path))
                         ev('key','Return')
                 def batch_settled(total=3,state_name='completed'):
                     return wait(lambda:files() if not files()['task_busy'] and any(b['total']==total and b['state']==state_name for b in files()['batches']) else None,'real batch settles with individual results')

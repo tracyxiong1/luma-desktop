@@ -100,6 +100,11 @@
       "path": "dependencies/qt-wayland/0017-batch-file-list-selection-notifications.patch",
       "sha256": "cb433a253453899a7261b1538e6583ee14bf9eb603d7a1e30babe93184aba7e2",
       "bytes": 577
+    },
+    {
+      "path": "dependencies/qt-wayland/0018-coalesce-duplicate-atspi-caret-events.patch",
+      "sha256": "8226f8020487278e1d84775f3f48e8f31380a81944b9cb473085d80f32e54a42",
+      "bytes": 2093
     }
   ],
   "protocol": {
@@ -173,8 +178,12 @@
       "bytes": 13935
     },
     "src/gui/accessible/linux/atspiadaptor.cpp": {
-      "sha256": "c63e65a0ef30164af9c393c9bb8ebbdbb913d64e5f6a2710061729a6fe5966ba",
-      "bytes": 152694
+      "sha256": "dc958bd5a43a20ede3ed4c5b4a51bb91be3dc386a0ed0c91cea2bb7da8a5220d",
+      "bytes": 153255
+    },
+    "src/gui/accessible/linux/atspiadaptor_p.h": {
+      "sha256": "c61d1fbb293296488a4779fe9731d21f5c68c746a6c22515037dff545ad37e1b",
+      "bytes": 9682
     }
   },
   "vulkan_headers": {
