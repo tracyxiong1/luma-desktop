@@ -331,19 +331,23 @@ class Browser(QAbstractListModel):
         if ordered == previous_names:
             return previous_names
 
-        original_positions = {name: index for index, name in enumerate(previous_names)}
-        ordered_positions = [original_positions[name] for name in ordered]
+        start = next(index for index, (before, after) in enumerate(zip(previous_names, ordered)) if before != after)
+        stop = len(ordered)
+        while previous_names[stop - 1] == ordered[stop - 1]:
+            stop -= 1
+        original_positions = {name: index for index, name in enumerate(previous_names[start:stop])}
+        ordered_positions = [original_positions[name] for name in ordered[start:stop]]
         placed = []
         existing_rows = tab.rows
         root = QModelIndex()
-        target = 0
-        while target < len(ordered):
+        target = start
+        while target < stop:
             # The unplaced suffix still follows the original order. Subtract
             # the positions already placed before the next source in that order.
-            position = ordered_positions[target]
+            position = ordered_positions[target - start]
             first = target + position - bisect_left(placed, position)
             end = first + 1
-            while end < len(ordered) and existing_rows[end]['_name'] == ordered[target + end - first]:
+            while end < stop and existing_rows[end]['_name'] == ordered[target + end - first]:
                 end += 1
             # Qt Quick keeps the delegate with the file for a row move.
             if first != target:
@@ -353,7 +357,9 @@ class Browser(QAbstractListModel):
                 existing_rows[target:target] = moved_rows
                 self.endMoveRows()
             next_target = target + end - first
-            for placed_position in ordered_positions[target:next_target]:
+            if next_target == stop:
+                break
+            for placed_position in ordered_positions[target - start:next_target - start]:
                 insort(placed, placed_position)
             target = next_target
         return ordered
