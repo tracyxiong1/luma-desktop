@@ -284,6 +284,8 @@ scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-x11
 
 已保存的 Wi-Fi 可在该网络旁展开 **Saved Profiles**，选择配置后连接。页面根据 NetworkManager 返回的连接状态更新。[已保存网络验证](docs/verification/2026-11-24-m3-wifi-saved.md)
 
+首次加入可见的开放、增强型开放或 WPA2/WPA3 个人网络时，在网络旁选择 **Join…**。密码以遮罩显示。默认使用断开即移除的临时配置。勾选 **Remember Network** 可保存配置并启用自动连接。[首次入网验证](docs/verification/2026-11-24-m3-wifi-join.md)
+
 已开启的适配器可点 **Scan** 扫描附近设备。扫描支持主动停止、超时结束和退出弹窗时回收。[蓝牙扫描验证](docs/verification/2026-11-24-m3-bluetooth-scan.md)
 
 附近设备可通过 **Pair** 发起配对。控制中心显示设备要求的确认步骤或代码输入。按 **Cancel Pairing** 或 Esc 可取消当前请求。[蓝牙配对验证](docs/verification/2026-11-24-m3-bluetooth-pair.md)
