@@ -28,7 +28,7 @@ struct lock_accessibility lock_accessibility_start(void)
     if (!error)
         error = posix_spawn_file_actions_addclosefrom_np(&actions, STDERR_FILENO + 1);
     if (!error) {
-        char *args[] = { "python3", "-E", "-s", helper, bus, NULL };
+        char *args[] = { "python3", "-E", "-s", "-B", helper, bus, NULL };
         pid_t child;
         error = posix_spawn(&child, "/usr/bin/python3", &actions, NULL, args, environ);
         if (!error) {

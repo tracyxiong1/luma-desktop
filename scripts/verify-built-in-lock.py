@@ -552,6 +552,8 @@ def main():
                         *(['--stall'] if args.stall else []),
                         *(['--installed-bundle', *args.installed_bundle] if args.installed_bundle else []),
                         *(['--orca-runtime', args.orca_runtime.resolve()] if args.orca_runtime else [])], check=True)
+        if args.installed_bundle:
+            assert releases.validate(name)[1] == bundle
         assert before == tuple(map(path_identity, REFERENCE))
         result['checks'] = json.loads((base/'checks.json').read_text()) + [
             'the host PAM policy and reference display paths retained their identities']
