@@ -254,8 +254,30 @@ asyncio.run(probe())
                 return (label['y'] >= viewport['y'] - 1
                         and label['y'] + label['height'] <= viewport['y'] + viewport['height'] + 1)
 
+            def review_name_focused(index):
+                rows = ui()['ui'].get('reviewLabels', [])
+                return bool(rows and rows[index]['geometry']['focused'])
+
             initially_clipped = not review_name_visible(-1)
             assert proof['ui']['reviewFocused'] == initially_clipped
+            if not initially_clipped:
+                def review_target():
+                    frame = ui()['ui']
+                    if review_name_focused(0):
+                        return 'review'
+                    return next((name for name in ('overwriteYes', 'overwriteNo') if frame[name]['focused']), None)
+
+                focused = review_target()
+                for _ in range(3):
+                    ev('key', 'Tab')
+                    focused = wait(lambda: target if (target := review_target()) != focused else None,
+                                   'Tab advances among short review controls')
+                    if focused == 'review':
+                        break
+                assert focused == 'review'
+                ev('key', 'Down')
+                wait(lambda: review_name_focused(1), 'short review reaches the next individual name')
+                record('a fully visible SaveFiles review can be reached by Tab and focuses each name without scrolling')
             capture(session['display'],session['xauthority'],run/'chooser-savefiles-review.png',session['host_window'])
             click('review');ev('click',5)
             wait(lambda: review_name_visible(-1), 'actual final batch name is fully inside the scrolled review viewport')
@@ -278,12 +300,13 @@ asyncio.run(probe())
             record('real standard SaveFiles reviews literal names, Escape keeps the request, and Yes returns six distinct ordered Unicode/raw-byte locations and the actual choice without creating files')
 
             keyboard_names = [f'review-{number:02}.txt' for number in range(28)]
+            keyboard_names[13] = 'review-13-' + 'W' * 210 + '.txt'
             request('SaveFiles', files=[list(os.fsencode(name) + b'\0') for name in keyboard_names],
                     current_folder=list(os.fsencode(folder) + b'\0'))
             settled(folder)
             click('currentFolder')
             wait(lambda: ui()['ui'].get('overwriteReady')
-                 and ui()['ui']['reviewFocused']
+                 and review_name_focused(0)
                  and len(ui()['ui'].get('reviewLabels', [])) == len(keyboard_names),
                  'actual overflowing SaveFiles review is open')
             start_y = ui()['ui']['reviewLabels'][0]['geometry']['y']
@@ -293,18 +316,19 @@ asyncio.run(probe())
                  'Page Down scrolls the open SaveFiles review from the keyboard')
             assert not review_name_visible(-1)
             ev('key', 'Page_Up')
-            wait(lambda: review_name_visible(0), 'Page Up returns to the first review name')
+            wait(lambda: review_name_visible(0) and review_name_focused(0), 'Page Up returns to the first review name')
             ev('key', 'Down')
-            wait(lambda: not review_name_visible(0), 'Down scrolls one review line')
+            wait(lambda: review_name_focused(1), 'Down focuses the second review name')
+            assert review_name_visible(0) and review_name_visible(1)
             ev('key', 'Up')
-            wait(lambda: review_name_visible(0), 'Up returns one review line')
+            wait(lambda: review_name_focused(0), 'Up focuses the first review name')
             ev('key', 'End')
-            wait(lambda: review_name_visible(-1), 'End reveals the final review name')
+            wait(lambda: review_name_visible(-1) and review_name_focused(-1), 'End reveals and focuses the final review name')
             capture(session['display'], session['xauthority'], run/'chooser-savefiles-keyboard-end.png', session['host_window'])
             before_shortcuts = ui()['ui']
             ev('key', 'ctrl+l', 'alt+Up', 'alt+Left', 'ctrl+h')
             ev('key', 'Home')
-            wait(lambda: review_name_visible(0), 'Home returns to the first review name')
+            wait(lambda: review_name_visible(0) and review_name_focused(0), 'Home returns to the first review name')
             after_shortcuts = ui()['ui']
             assert after_shortcuts['reviewFocused'] and not after_shortcuts['addressFocused']
             assert after_shortcuts['path'] == before_shortcuts['path'] == str(folder)
@@ -314,14 +338,14 @@ asyncio.run(probe())
                                                 if ui()['ui'][name].get('focused')), None),
                                   'Tab leaves the review for a confirmation button')
             ev('key', 'shift+Tab')
-            wait(lambda: ui()['ui'].get('reviewFocused'), 'Shift+Tab returns to the review')
+            wait(lambda: review_name_focused(0), 'Shift+Tab returns to the first review name')
             ev('key', 'End')
             wait(lambda: review_name_visible(-1), 'review can scroll after returning keyboard focus')
             ev('key', 'Escape')
             wait(lambda: not ui()['ui'].get('overwriteVisible'), 'Escape leaves the batch open for a new review')
             assert 'response' not in read(current['client_state'])
             click('currentFolder')
-            wait(lambda: ui()['ui'].get('overwriteReady') and ui()['ui'].get('reviewFocused')
+            wait(lambda: ui()['ui'].get('overwriteReady') and review_name_focused(0)
                  and review_name_visible(0), 'reopened review focuses the first page')
             ev('key', 'Tab')
             wait(lambda: ui()['ui'][focused_button].get('focused'), 'reopened review retains tab order')
@@ -332,7 +356,7 @@ asyncio.run(probe())
             value = response(0)
             assert value['uris'] == [(folder/name).as_uri() for name in keyboard_names]
             assert all(not (folder/name).exists() for name in keyboard_names)
-            record('the overflowing SaveFiles review scrolls by keyboard, tabs to confirmation, resets on reopen, and returns every original location')
+            record('the overflowing SaveFiles review focuses individual names, scrolls by keyboard, tabs to confirmation, and returns every original location')
 
             request('SaveFiles',files=[list(b'appeared.txt\0')],current_folder=list(os.fsencode(folder)+b'\0'));settled(folder)
             click('currentFolder');wait(lambda:ui()['ui'].get('overwriteVisible'),'batch review before actual collision')

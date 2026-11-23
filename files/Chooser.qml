@@ -42,73 +42,129 @@ ApplicationWindow {
                 textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere
             }
             Label { Layout.fillWidth: true; visible: chooser.modeName === "save-files"; text: chooser.reviewFolder; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
-            ScrollView {
-                id: reviewScroll
-                readonly property real topY: contentItem ? contentItem.originY : 0
-                readonly property real bottomY: topY + Math.max(0, contentHeight - availableHeight)
-                readonly property bool scrollable: availableHeight > 0 && bottomY > topY
-                readonly property real lineHeight: reviewFont.height + reviewColumn.spacing
+            FocusScope {
+                id: reviewScope
+                property int currentRow: 0
                 visible: chooser.modeName === "save-files"; Layout.fillWidth: true
                 Layout.preferredHeight: Math.min(reviewColumn.implicitHeight, Math.max(60, root.height / 3))
-                contentWidth: availableWidth; clip: true
-                activeFocusOnTab: scrollable
-                Accessible.role: Accessible.Pane
-                Accessible.name: "Proposed save locations"
-                Accessible.focusable: scrollable
-                background: Rectangle {
-                    visible: reviewScroll.visualFocus
-                    color: "transparent"
-                    border.color: theme.tokens.colors.focus
-                    border.width: 2
+                activeFocusOnTab: reviewRepeater.count > 0
+
+                function focusRow(index, reveal) {
+                    const target = Math.max(0, Math.min(reviewRepeater.count - 1, index));
+                    const row = reviewRepeater.itemAt(target);
+                    if (!row) return;
+                    currentRow = target;
+                    if (reveal) reviewScroll.revealRow(row);
+                    row.forceActiveFocus(Qt.TabFocusReason);
                 }
-                function scrollTo(y) {
-                    contentItem.cancelFlick();
-                    contentItem.contentY = Math.max(topY, Math.min(bottomY, y));
+                function page(direction) {
+                    reviewScroll.scrollTo(reviewScroll.contentItem.contentY + direction * reviewScroll.availableHeight);
+                    const top = reviewScroll.contentItem.contentY;
+                    for (let index = 0; index < reviewRepeater.count; ++index) {
+                        const row = reviewRepeater.itemAt(index);
+                        if (row.y >= top || (row.height > reviewScroll.availableHeight && row.y + row.height > top)) {
+                            focusRow(index, false);
+                            return;
+                        }
+                    }
+                    focusRow(reviewRepeater.count - 1, false);
                 }
-                Keys.onPressed: event => {
-                    if (!scrollable || event.modifiers !== Qt.NoModifier) return;
-                    const y = contentItem.contentY;
+                function restoreRowFocus() {
+                    if (activeFocus) focusRow(currentRow, true);
+                }
+                onActiveFocusChanged: {
+                    if (activeFocus) Qt.callLater(restoreRowFocus);
+                }
+                function navigate(event) {
+                    if (!reviewRepeater.count || event.modifiers !== Qt.NoModifier) return;
                     switch (event.key) {
-                    case Qt.Key_Home: scrollTo(topY); break;
-                    case Qt.Key_End: scrollTo(bottomY); break;
-                    case Qt.Key_Up: scrollTo(y - lineHeight); break;
-                    case Qt.Key_Down: scrollTo(y + lineHeight); break;
-                    case Qt.Key_PageUp: scrollTo(y - availableHeight); break;
-                    case Qt.Key_PageDown: scrollTo(y + availableHeight); break;
+                    case Qt.Key_Home: focusRow(0, true); break;
+                    case Qt.Key_End: focusRow(reviewRepeater.count - 1, true); break;
+                    case Qt.Key_Up: focusRow(currentRow - 1, true); break;
+                    case Qt.Key_Down: focusRow(currentRow + 1, true); break;
+                    case Qt.Key_PageUp: page(-1); break;
+                    case Qt.Key_PageDown: page(1); break;
                     default: return;
                     }
                     event.accepted = true;
                 }
-                FontMetrics { id: reviewFont; font: root.font }
-                WheelHandler {
-                    target: null
-                    acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
-                    onWheel: event => {
-                        const delta = event.pixelDelta.y
-                            || event.angleDelta.y / 120 * Qt.styleHints.wheelScrollLines * reviewScroll.lineHeight;
-                        if (!delta) {
-                            event.accepted = false;
-                            return;
-                        }
-                        // Apply detents directly so a wheel step can expose the
-                        // last name even when it immediately follows a click.
-                        reviewScroll.scrollTo(reviewScroll.contentItem.contentY - delta);
+                Keys.onPressed: event => navigate(event)
+                ScrollView {
+                    id: reviewScroll
+                    anchors.fill: parent
+                    readonly property real topY: contentItem ? contentItem.originY : 0
+                    readonly property real bottomY: topY + Math.max(0, contentHeight - availableHeight)
+                    readonly property bool scrollable: availableHeight > 0 && bottomY > topY
+                    readonly property real lineHeight: reviewFont.height + reviewColumn.spacing
+                    contentWidth: availableWidth; clip: true
+                    activeFocusOnTab: false
+                    Accessible.role: Accessible.List
+                    Accessible.name: "Proposed save locations"
+
+                    function scrollTo(y) {
+                        contentItem.cancelFlick();
+                        contentItem.contentY = Math.max(topY, Math.min(bottomY, y));
                     }
-                }
-                ColumnLayout {
-                    id: reviewColumn; width: parent.width
-                    Repeater { id: reviewRepeater; model: chooser.reviewNames; Label { required property string modelData; Layout.fillWidth: true; text: modelData; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere } }
+                    function revealRow(row) {
+                        const top = contentItem.contentY;
+                        if (row.y < top || row.height > availableHeight) scrollTo(row.y);
+                        else if (row.y + row.height > top + availableHeight) scrollTo(row.y + row.height - availableHeight);
+                    }
+                    FontMetrics { id: reviewFont; font: root.font }
+                    WheelHandler {
+                        target: null
+                        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                        onWheel: event => {
+                            const delta = event.pixelDelta.y
+                                || event.angleDelta.y / 120 * Qt.styleHints.wheelScrollLines * reviewScroll.lineHeight;
+                            if (!delta) {
+                                event.accepted = false;
+                                return;
+                            }
+                            // Apply detents directly so a wheel step can expose the
+                            // last name even when it immediately follows a click.
+                            reviewScroll.scrollTo(reviewScroll.contentItem.contentY - delta);
+                        }
+                    }
+                    ColumnLayout {
+                        id: reviewColumn; width: parent.width
+                        Repeater {
+                            id: reviewRepeater
+                            model: chooser.reviewNames
+                            Label {
+                                id: reviewItem
+                                required property int index
+                                required property string modelData
+                                Layout.fillWidth: true
+                                text: modelData
+                                textFormat: Text.PlainText
+                                wrapMode: Text.WrapAnywhere
+                                focus: index === reviewScope.currentRow
+                                Keys.onPressed: event => reviewScope.navigate(event)
+                                Accessible.role: Accessible.ListItem
+                                Accessible.name: text
+                                Accessible.focusable: true
+                                background: Rectangle {
+                                    visible: reviewItem.activeFocus
+                                    color: theme.tokens.colors.selection
+                                    border.color: theme.tokens.colors.focus
+                                    border.width: 2
+                                }
+                            }
+                        }
+                    }
                 }
             }
         }
         function focusReview() {
             if (!opened || !reviewFocusPending || reviewScroll.availableHeight <= 0) return;
             reviewFocusPending = false;
-            if (reviewScroll.scrollable) reviewScroll.forceActiveFocus(Qt.TabFocusReason);
+            if (reviewScroll.scrollable) reviewScope.focusRow(0, true);
         }
         onAboutToShow: reviewFocusPending = chooser.modeName === "save-files"
         onOpened: {
             if (!reviewFocusPending) return;
+            reviewScope.currentRow = 0;
             reviewScroll.scrollTo(reviewScroll.topY);
         }
         onAboutToHide: reviewFocusPending = false
@@ -232,7 +288,7 @@ ApplicationWindow {
             for (let i = 0; i < choiceRepeater.count; ++i) { let item = choiceRepeater.itemAt(i); controls[item.modelData.id] = box(item.modelData.options.length ? item.comboControl : item.checkControl); }
             let review = [];
             for (let i = 0; i < reviewRepeater.count; ++i) { let item = reviewRepeater.itemAt(i); review.push({text:item.text,textFormat:item.textFormat,geometry:box(item)}); }
-            chooser.recordUi({chrome:chrome.diagnostics(),resizeFrame:chrome.resizeFrame.diagnostics(),visible:root.visible,width:root.width,height:root.height,path:browser.path,generation:browser.generation,busy:browser.busy,choiceControls:controls,reviewLabels:review,review:box(reviewScroll),reviewFocused:reviewScroll.activeFocus,reviewFocusPending:overwrite.reviewFocusPending,
+            chooser.recordUi({chrome:chrome.diagnostics(),resizeFrame:chrome.resizeFrame.diagnostics(),visible:root.visible,width:root.width,height:root.height,path:browser.path,generation:browser.generation,busy:browser.busy,choiceControls:controls,reviewLabels:review,review:box(reviewScroll),reviewFocused:reviewScope.activeFocus,reviewFocusPending:overwrite.reviewFocusPending,
                 active:root.active,showHidden:browser.showHidden,addressFocused:address.activeFocus,address:box(address),addressText:address.text,filename:box(filename),accept:box(accept),cancel:box(cancel),currentFolder:box(currentFolder),filter:box(filters),listing:box(listing),listingFocused:listing.activeFocus,
                 overwriteVisible:overwrite.visible,overwriteReady:overwrite.opened,overwriteYes:box(overwrite.standardButton(Dialog.Yes)),overwriteNo:box(overwrite.standardButton(Dialog.No)),rows:rows});
         }
