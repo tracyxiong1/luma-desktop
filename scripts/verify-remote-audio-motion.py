@@ -94,6 +94,26 @@ def monitor(desk, relay, pcm, position, result):
                   silent_seconds=[i // 10 for i in range(0, len(matches) - 9, 10) if not any(matches[i:i + 10])])
 
 
+def change_rate(args, desk, relay, speaker, result):
+    assert result['profile'] == 'stereo'
+    result['starting_stereo_amplitudes'] = AUDIO['wait_for_stereo'](speaker, AUDIO['stereo_present'])
+    start = time.monotonic()
+    relay.set_shared_rate(args.drop_to_kbps * 1000)
+    if args.restore_after is not None:
+        desk.page.wait_for_timeout(args.restore_after * 1000)
+        relay.set_shared_rate(args.link_kbps * 1000)
+        result['rate_restored_after_seconds'] = round(time.monotonic() - start, 3)
+    else:
+        def settled():
+            if desk.status_snapshot()['state'] != 'connected':
+                return 'disconnected'
+            if any(reply == [200, 'voice'] for reply in result['audio_responses']):
+                return 'voice'
+
+        result['transition'] = wait(settled, 'voice response after rate reduction or connection loss', 11)
+        result['transition_seconds'] = round(time.monotonic() - start, 3)
+
+
 def exercise(base, args, result):
     releases = AUDIO['Releases'](args.bundle_store.resolve(strict=True))
     product, manifest = releases.validate(args.bundle)
@@ -108,29 +128,46 @@ def exercise(base, args, result):
             run, home, None, demo=False, remote=True, extra_args=['--with-remote-audio'],
             session_root=product, launcher=launcher))
         control = scope.enter_context(ControlClient(session['runtime']))
-        browser, speaker, log = scope.enter_context(AUDIO['audio_browser'](base, run, playwright))
+        browser, speaker, log = scope.enter_context(AUDIO['audio_browser'](base, run, playwright, args.firefox_executable))
         source = runpy.run_path(str(product/'scripts/remote_audio.py'))['AudioRuntime'](session['runtime'])
         relay = FaultProxy(urlsplit(session['remote']['url']).port, delay=.075,
                            bits_per_second=args.link_kbps * 1000, shared_rate=True)
         scope.callback(relay.close)
         link = relay.url((run/'remote-url').read_text().strip())
         desk = AUDIO['Viewer'](browser.page, run, session, control, link=link)
+        original_lease = desk.leases[-1]
         browser.focus()
         position = render_fixture(scope, product, session, control, home, log)
         canvas = browser.page.locator('#desktop canvas')
         wait(lambda: canvas.evaluate(READ_MOTION, position) is not None, 'animated pixels reach the browser', 10)
         startup_rate = browser.page.locator('#bandwidth-saving').get_attribute('data-startup-bits-per-second')
+        if args.manual_stereo:
+            desk.voice.check()
+            desk.voice.uncheck()
+            assert desk.voice.get_attribute('data-mode') == 'manual'
         result.update(browser_version=browser.browser.version,
                       profile='voice' if desk.voice.is_checked() else 'stereo',
                       startup_bits_per_second=int(startup_rate) if startup_rate else None,
-                      audio_status_codes=[])
-        browser.page.on('response', lambda response: result['audio_status_codes'].append(response.status)
-                        if urlsplit(response.url).path == '/audio' else None)
+                      audio_status_codes=[], audio_responses=[])
+
+        def audio_response(response):
+            if urlsplit(response.url).path == '/audio':
+                result['audio_status_codes'].append(response.status)
+                result['audio_responses'].append([response.status, response.request.post_data_json.get('profile', 'stereo')])
+
+        browser.page.on('response', audio_response)
         with AUDIO['capture_speech'](speaker, pcm), AUDIO['playing_tone'](source, tone, log):
             desk.start()
             capture = wait(lambda: AUDIO['remote_capture'](source), 'remote monitor capture')
-            result['capture_sample_specification'] = capture['sample_specification']
+            result['starting_sample_specification'] = capture['sample_specification']
+            if args.drop_to_kbps:
+                assert capture['sample_specification'] == 's16le 2ch 48000Hz'
+                change_rate(args, desk, relay, speaker, result)
+            result['profile'] = 'voice' if desk.voice.is_checked() else 'stereo'
+            capture = AUDIO['remote_capture'](source)
+            result['capture_sample_specification'] = capture['sample_specification'] if capture else None
             monitor(desk, relay, pcm, position, result)
+            assert desk.leases == [original_lease], 'the browser may use only its original connection'
         if result['final_browser']['state'] == 'connected':
             browser.page.screenshot(path=str(base/'motion-and-audio.png'))
     assert releases.validate(args.bundle) == (product, manifest)
@@ -141,13 +178,22 @@ def main():
     parser.add_argument('--bundle-store', type=Path, required=True)
     parser.add_argument('--bundle', required=True)
     parser.add_argument('--link-kbps', type=int, default=1000)
+    parser.add_argument('--drop-to-kbps', type=int, help='reduce the link rate during stereo playback')
+    parser.add_argument('--restore-after', type=float, help='restore the original rate after this many seconds')
+    parser.add_argument('--manual-stereo', action='store_true', help='explicitly choose stereo before playback')
+    parser.add_argument('--firefox-executable', type=Path, help='use a Playwright-patched Firefox')
     parser.add_argument('--expect', choices=['voice', 'stereo'], required=True)
     args = parser.parse_args()
     if args.link_kbps <= 0:
         parser.error('--link-kbps must be positive')
+    if args.drop_to_kbps is not None and not 0 < args.drop_to_kbps < args.link_kbps:
+        parser.error('--drop-to-kbps must be positive and less than --link-kbps')
+    if args.restore_after is not None and (not args.drop_to_kbps or not 0 < args.restore_after <= 10):
+        parser.error('--restore-after requires --drop-to-kbps and must be between 0 and 10 seconds')
     base = Path(tempfile.mkdtemp(prefix='remote-audio-motion-', dir=ROOT/'.local'))
     print(base, flush=True)
     result = dict(passed=False, bundle=args.bundle, shared_link_kbps=args.link_kbps, one_way_delay_ms=75,
+                  drop_to_kbps=args.drop_to_kbps, manual_stereo=args.manual_stereo,
                   source_sha256={name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in (
                       'scripts/verify-remote-audio-motion.py', 'scripts/verify-remote-audio.py',
                       'scripts/network_fault.py', 'tests/clients/render_probe.py', 'tests/clients/RenderProbe.qml')})
@@ -158,6 +204,10 @@ def main():
         assert result['profile'] == args.expect, result['profile']
         specification = 's16le 1ch 24000Hz' if args.expect == 'voice' else 's16le 2ch 48000Hz'
         assert result['capture_sample_specification'] == specification
+        if args.drop_to_kbps and args.restore_after is None:
+            assert result['transition'] == args.expect and result['transition_seconds'] <= 5
+        if args.restore_after is not None and args.expect == 'stereo':
+            assert result['audio_responses'] == [[200, 'stereo']], result['audio_responses']
         assert len({pixel for _, pixel in result['motion_samples'] if pixel is not None}) > 1
         assert 200 in result['audio_status_codes'] and all(result['downstream_bytes'].values())
         assert result['windows_100ms'] >= (MOTION_SECONDS - 1) * 10 and not result['silent_seconds'], result

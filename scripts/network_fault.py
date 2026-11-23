@@ -48,6 +48,12 @@ class FaultProxy:
         with self.lock:
             return next(item for item in reversed(self.connections) if item['websocket'] and not item['closed'])
 
+    def set_shared_rate(self, bits_per_second):
+        if self.shared_clock is None or bits_per_second <= 0:
+            raise ValueError('a positive bit rate is required on a shared relay')
+        with self.lock:
+            self.bits_per_second = bits_per_second
+
     def relay(self, client):
         server = None
         state = {'websocket': False, 'closed': False, 'blocked': set(), 'delay': self.delay,
@@ -99,13 +105,13 @@ class FaultProxy:
                 state[peak] = max(state[peak], state[queued])
                 if state[queued] > 4 * 1024 * 1024:
                     raise RuntimeError('test relay buffer limit')
-                rate = state['bits_per_second']
-                if not rate:
+                if not state['bits_per_second']:
                     queues[direction].append((data, time.monotonic() + state['delay']))
                     return
                 # Reserve serialization before propagation. In a shared
                 # relay, simultaneous TCP connections use the same timeline.
                 with clock_lock:
+                    rate = self.bits_per_second if self.shared_clock is not None else state['bits_per_second']
                     for offset in range(0, len(data), 4096):
                         part = data[offset:offset + 4096]
                         available_at[direction] = max(time.monotonic(), available_at[direction]) + len(part) * 8 / rate
