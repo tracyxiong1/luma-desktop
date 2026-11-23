@@ -75,7 +75,7 @@ async def serve(address, config, events):
         if path in points and interface == ACCESS_POINT:
             point = points[path]
             return {'Ssid': ('ay', bytes(point['ssid'])), 'Strength': ('y', point['strength']),
-                    'Flags': ('u', point['privacy']), 'WpaFlags': ('u', 0), 'RsnFlags': ('u', point['rsn']),
+                    'Flags': ('u', point['privacy']), 'WpaFlags': ('u', point.get('wpa', 0)), 'RsnFlags': ('u', point['rsn']),
                     'Mode': ('u', 2), 'HwAddress': ('s', point.get('bssid', ''))}
         return {}
 
@@ -108,10 +108,16 @@ async def serve(address, config, events):
             saved = profiles[message.path]
             settings = {'connection': {key: Variant('s', saved[key]) for key in ('id', 'uuid', 'type')},
                         '802-11-wireless': {'ssid': Variant('ay', bytes(saved['ssid']))}}
+            if saved.get('interface'):
+                settings['connection']['interface-name'] = Variant('s', saved['interface'])
+            if saved.get('hidden'):
+                settings['802-11-wireless']['hidden'] = Variant('b', True)
             if saved['bssid']:
                 settings['802-11-wireless']['bssid'] = Variant('ay', bytes(saved['bssid']))
             if saved['security']:
                 settings['802-11-wireless-security'] = {'key-mgmt': Variant('s', saved['security'])}
+                if saved.get('protocols'):
+                    settings['802-11-wireless-security']['proto'] = Variant('as', saved['protocols'])
             return Message.new_method_return(message, 'a{sa{sv}}', [settings])
         if (message.path == MANAGER and message.interface == SERVICE and message.member == 'ActivateConnection'
                 and message.signature == 'ooo'):

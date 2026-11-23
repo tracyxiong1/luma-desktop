@@ -13,7 +13,7 @@ from network_manager import (ACCESS_POINT, ACTIVE, DEVICE, PROPERTIES, ROOT, SER
                              name_owner, properties, value)
 from wifi_join import connection_settings, hidden_ssid, join_mode, supports_mode, valid_password
 from wifi_profiles import (MAX_CHOICES, SavedProfile, forget_profile, read_profile, read_profiles,
-                           stored_profiles)
+                           read_stored_profile, stored_profiles)
 
 from dbus_next import MessageType
 
@@ -75,13 +75,11 @@ class AccessPoint:
 @dataclass(frozen=True)
 class SavedChoice:
     profile: SavedProfile
-    point: AccessPoint
+    point: AccessPoint | None
 
     @property
     def token(self):
-        profile = self.profile
-        return (f'{profile.path}:{profile.uuid}:{profile.key_management}:{profile.bssid.hex()}:'
-                f'{self.point.token}:{profile.name}')
+        return f'{self.profile.token}:{self.point.token}' if self.point else self.profile.token
 
 
 @dataclass(frozen=True)
@@ -114,6 +112,10 @@ class WifiOperation:
     choice: SavedChoice | NewConnection | HiddenConnection | DisconnectTarget | None = None
 
     @property
+    def managing(self):
+        return isinstance(self.choice, SavedChoice) and self.choice.point is None
+
+    @property
     def working(self):
         if isinstance(self.choice, DisconnectTarget):
             return 'disconnecting'
@@ -129,6 +131,17 @@ class ProfileRemoval:
     profile: SavedProfile
     working = 'forgetting'
     status_prefix = 'forget_'
+    managing = True
+
+
+@dataclass(frozen=True)
+class SavedInventory:
+    profiles: list[SavedProfile]
+    adapters: dict[str, tuple[Adapter, tuple[str, str] | None]]
+
+    def connected(self, path, profile):
+        entry = self.adapters.get(path)
+        return bool(entry and entry[1] == (profile.path, profile.uuid))
 
 
 def display_text(text):
@@ -210,14 +223,20 @@ async def read_networks(bus, owner, adapter, facts, profiles, writable):
     return rows[:MAX_NETWORKS]
 
 
-async def inventory(bus, owner, include_profiles):
+async def ready_adapters(bus, owner):
     manager = await properties(bus, owner, ROOT, SERVICE)
     paths = value(manager, 'Devices', 'ao')
     if (paths is None or value(manager, 'WirelessEnabled', 'b') is not True
             or value(manager, 'WirelessHardwareEnabled', 'b') is not True):
         return None
     results = await asyncio.gather(*(read_adapter(bus, owner, path) for path in paths[:MAX_DEVICES]))
-    adapters = sorted((item for item in results if item), key=lambda item: item[0].interface)[:MAX_ADAPTERS]
+    return sorted((item for item in results if item), key=lambda item: item[0].interface)[:MAX_ADAPTERS]
+
+
+async def inventory(bus, owner, include_profiles):
+    adapters = await ready_adapters(bus, owner)
+    if adapters is None:
+        return None
     profiles = []
     if include_profiles:
         profile_paths = tuple(dict.fromkeys(path for _, facts in adapters
@@ -226,6 +245,30 @@ async def inventory(bus, owner, include_profiles):
     lists = await asyncio.gather(*(read_networks(bus, owner, adapter, facts, profiles, include_profiles)
                                   for adapter, facts in adapters))
     return {adapter.path: (adapter, rows) for (adapter, _), rows in zip(adapters, lists)}
+
+
+async def active_saved_profile(bus, owner, adapter, device):
+    path = value(device, 'ActiveConnection', 'o', '/')
+    if path == '/' or value(device, 'State', 'u') != 100:
+        return None
+    facts = await properties(bus, owner, path, ACTIVE)
+    profile = value(facts, 'Connection', 'o', '/')
+    uuid = value(facts, 'Uuid', 's')
+    if (profile != '/' and uuid and value(facts, 'Type', 's') == '802-11-wireless'
+            and value(facts, 'State', 'u') == 2 and value(facts, 'Devices', 'ao') == [adapter.path]):
+        return profile, uuid
+
+
+async def saved_inventory(bus, owner):
+    profiles = await stored_profiles(bus, owner)
+    if profiles is None:
+        return None
+    adapters = await ready_adapters(bus, owner) if any(profile.hidden for profile in profiles) else ()
+    adapters = adapters or ()
+    active = await asyncio.gather(*(active_saved_profile(bus, owner, adapter, facts)
+                                    for adapter, facts in adapters))
+    return SavedInventory(profiles, {adapter.path: (adapter, link)
+                                     for (adapter, _), link in zip(adapters, active)})
 
 
 async def scan(bus, owner, adapter, stop):
@@ -261,16 +304,20 @@ async def scan(bus, owner, adapter, stop):
 
 
 def activation_network(choice):
-    return choice.network if isinstance(choice, HiddenConnection) else choice.point.network
+    if isinstance(choice, HiddenConnection):
+        return choice.network
+    return choice.point.network if choice.point else choice.profile
 
 
 def matches_network(point, network):
-    return point.infrastructure and (network.matches(point) if isinstance(network, HiddenNetwork)
+    return point.infrastructure and (network.matches(point) if isinstance(network, (HiddenNetwork, SavedProfile))
                                      else point.network == network)
 
 
 async def activate(bus, owner, adapter, choice, stop):
     hidden = isinstance(choice, HiddenConnection)
+    saved = isinstance(choice, SavedChoice)
+    reconnecting = saved and choice.point is None
     device, manager, wireless = await asyncio.gather(
         read_adapter(bus, owner, adapter.path),
         properties(bus, owner, ROOT, SERVICE),
@@ -283,7 +330,9 @@ async def activate(bus, owner, adapter, choice, stop):
         return 'connection_changed'
     available = value(device[1], 'AvailableConnections', 'ao', [])
     network = activation_network(choice)
-    if hidden:
+    if reconnecting:
+        point_path = '/'
+    elif hidden:
         # NetworkManager probes for the supplied SSID when no AP path is known.
         ssid, mode, point_path = choice.network.ssid, choice.network.mode, '/'
     else:
@@ -291,10 +340,16 @@ async def activate(bus, owner, adapter, choice, stop):
         if not point or point.token != choice.point.token or not point.infrastructure or point.path not in access_points:
             return 'connection_changed'
         ssid, point_path = point.ssid, point.path
-    if isinstance(choice, SavedChoice):
-        profile = await read_profile(bus, owner, choice.profile.path)
-        if profile != choice.profile or profile.path not in available or not profile.matches(point):
-            return 'connection_changed'
+    if saved:
+        if reconnecting:
+            profile = await read_stored_profile(bus, owner, choice.profile.path)
+            if (profile != choice.profile or not profile.accepts_adapter(adapter)
+                    or await active_saved_profile(bus, owner, adapter, device[1]) == (profile.path, profile.uuid)):
+                return 'connection_changed'
+        else:
+            profile = await read_profile(bus, owner, choice.profile.path)
+            if profile != choice.profile or profile.path not in available or not profile.matches(point):
+                return 'connection_changed'
         name, signature = 'ActivateConnection', 'ooo'
         body = [profile.path, adapter.path, point_path]
         uuid = profile.uuid
@@ -316,9 +371,9 @@ async def activate(bus, owner, adapter, choice, stop):
         return 'connection_denied' if name in ('AccessDenied', 'PermissionDenied', 'NotAuthorized') else 'connection_failed'
     if reply.message_type != MessageType.METHOD_RETURN or reply.sender != owner:
         return 'connection_failed'
-    if isinstance(choice, SavedChoice) and reply.signature == 'o':
+    if saved and reply.signature == 'o':
         profile_path, active = profile.path, reply.body[0]
-    elif not isinstance(choice, SavedChoice) and reply.signature == 'ooa{sv}':
+    elif not saved and reply.signature == 'ooa{sv}':
         profile_path, active, _ = reply.body
     else:
         return 'connection_failed'
@@ -345,7 +400,7 @@ async def activate(bus, owner, adapter, choice, stop):
                 return 'connection_changed'
             if (value(current[1], 'ActiveConnection', 'o') == active and value(current[1], 'State', 'u') == 100
                     and observed and matches_network(observed, network)
-                    and (not isinstance(choice, SavedChoice) or profile.matches(observed))):
+                    and (not saved or reconnecting or profile.matches(observed))):
                 return 'connected'
         await asyncio.sleep(.25)
     return 'connection_changed' if stop.is_set() else 'connection_timeout'
@@ -412,17 +467,22 @@ async def transact(address, owner, operation, stop, include_profiles, managing):
         if managing:
             if not include_profiles:
                 return None, changed
-            if operation:
+            if isinstance(operation, ProfileRemoval):
                 status = await forget_profile(bus, owner, operation.profile, stop)
+            elif operation:
+                status = await activate(bus, owner, operation.adapter, operation.choice, stop)
             if stop.is_set() or await name_owner(bus) != owner:
                 return None, changed
-            profiles = await stored_profiles(bus, owner)
+            current = await saved_inventory(bus, owner)
             if stop.is_set() or await name_owner(bus) != owner:
                 return None, changed
-            if status == 'forgotten' and (profiles is None or any(
-                    profile.uuid == operation.profile.uuid for profile in profiles)):
+            if status == 'forgotten' and (current is None or any(
+                    profile.uuid == operation.profile.uuid for profile in current.profiles)):
                 status = changed
-            return profiles, status
+            if status == 'connected' and (current is None or operation.choice.profile not in current.profiles
+                    or not current.connected(operation.adapter.path, operation.choice.profile)):
+                status = changed
+            return current, status
         if operation:
             choice = operation.choice
             if isinstance(choice, DisconnectTarget):
@@ -477,7 +537,7 @@ class WifiNetworks(QObject):
         self.generation = 0
         self.revision = 0
         self.adapters = {}
-        self.saved = []
+        self.saved = SavedInventory([], {})
         self.forget_confirmation = None
         self.state = 'loading'
         self.operation_path = ''
@@ -505,12 +565,19 @@ class WifiNetworks(QObject):
 
         adapters = [dict(path=adapter.path, name=display_text(adapter.interface), canScan=adapter.can_scan,
                          networks=[network(*row) for row in rows]) for adapter, rows in self.adapters.values()]
-        names = [display_text(profile.name[:96]).strip() or profile.uuid for profile in self.saved]
+        names = [display_text(profile.name[:96]).strip() or profile.uuid for profile in self.saved.profiles]
         counts = Counter(names)
         saved = [dict(name=name if counts[name] == 1 else f'{name} ({profile.uuid[-8:]})',
-                      ssid=display_text(profile.ssid.decode(errors='replace')), token=profile.token)
-                 for name, profile in zip(names, self.saved)]
-        return dict(adapters=adapters, saved=saved, state=self.state, operationPath=self.operation_path,
+                      ssid=display_text(profile.ssid.decode(errors='replace')), token=profile.token,
+                      hidden=profile.hidden,
+                      availableAdapters=[adapter.path for adapter, _ in self.saved.adapters.values()
+                                         if profile.accepts_adapter(adapter)],
+                      connectedAdapters=[path for path in self.saved.adapters if self.saved.connected(path, profile)])
+                 for name, profile in zip(names, self.saved.profiles)]
+        saved_adapters = [dict(path=adapter.path, name=display_text(adapter.interface))
+                          for adapter, _ in self.saved.adapters.values() if adapter.can_scan]
+        return dict(adapters=adapters, saved=saved, savedAdapters=saved_adapters,
+                    state=self.state, operationPath=self.operation_path,
                     revision=str(self.revision), writable=self.network._writable(),
                     busy=self.state in BUSY_STATES)
 
@@ -542,7 +609,7 @@ class WifiNetworks(QObject):
             self.running.set()
         self.pending = None
         self.adapters = {}
-        self.saved = []
+        self.saved = SavedInventory([], {})
         self.forget_confirmation = None
         self.state = state
         self.operation_path = ''
@@ -608,6 +675,11 @@ class WifiNetworks(QObject):
         choice = HiddenConnection(HiddenNetwork(ssid, mode), password, remember)
         return self._request(popup, WifiOperation(entry[0], choice), revision, accessible)
 
+    @Slot(QObject, str, str, str, bool, result=bool)
+    def requestSavedReconnect(self, popup, path, token, revision, accessible):
+        operation = self._saved_reconnect(path, token)
+        return bool(operation and self._request(popup, operation, revision, accessible))
+
     @Slot(QObject, str, str, bool, result=bool)
     def prepareForget(self, popup, token, revision, accessible):
         if self.managing and self._saved_profile(token):
@@ -633,7 +705,14 @@ class WifiNetworks(QObject):
         return True
 
     def _saved_profile(self, token):
-        return next((profile for profile in self.saved if profile.token == token), None)
+        return next((profile for profile in self.saved.profiles if profile.token == token), None)
+
+    def _saved_reconnect(self, path, token):
+        entry = self.saved.adapters.get(path)
+        profile = self._saved_profile(token)
+        if (entry and profile and profile.accepts_adapter(entry[0])
+                and not self.saved.connected(path, profile)):
+            return WifiOperation(entry[0], SavedChoice(profile, None))
 
     @staticmethod
     def _choice(entry, token):
@@ -665,7 +744,7 @@ class WifiNetworks(QObject):
 
     def _request(self, popup, operation, revision, accessible):
         removing = isinstance(operation, ProfileRemoval)
-        if self.managing != removing:
+        if self.managing != operation.managing:
             return False
         opening = self._input_opening(popup, revision, accessible)
         if not opening:
@@ -700,6 +779,8 @@ class WifiNetworks(QObject):
     def _pending_current(self, request):
         if isinstance(request, ProfileRemoval):
             return self._saved_profile(request.profile.token) == request.profile
+        if request.managing:
+            return self._saved_reconnect(request.adapter.path, request.choice.profile.token) == request
         current = self.adapters.get(request.adapter.path)
         if not current or current[0] != request.adapter:
             return False
@@ -724,10 +805,12 @@ class WifiNetworks(QObject):
 
         previous, previous_saved, previous_state = self.adapters, self.saved, self.state
         if self.managing:
-            self.saved = data or []
+            self.saved = data or SavedInventory([], {})
+            old_adapters, adapters = previous_saved.adapters, self.saved.adapters
         else:
             self.adapters = data or {}
-        if [pair[0] for pair in previous.values()] != [pair[0] for pair in self.adapters.values()]:
+            old_adapters, adapters = previous, self.adapters
+        if [pair[0] for pair in old_adapters.values()] != [pair[0] for pair in adapters.values()]:
             self.revision += 1
         if self.pending:
             request, popup, opening = self.pending
@@ -743,11 +826,16 @@ class WifiNetworks(QObject):
             self.confirmed_network = confirmed
         elif data is None:
             self.state = 'unavailable'
-        elif self.state == 'connected' and not connected_to(
-                self.adapters.get(self.operation_path), self.confirmed_network):
+        elif self.state == 'connected' and not self._still_connected():
             self.state = 'ready'
             self.confirmed_network = None
         elif self.state in ('loading', 'off', 'unavailable'):
             self.state = 'ready'
         if (previous, previous_saved, previous_state) != (self.adapters, self.saved, self.state):
             self.changed.emit()
+
+    def _still_connected(self):
+        if self.managing:
+            return (self.confirmed_network in self.saved.profiles
+                    and self.saved.connected(self.operation_path, self.confirmed_network))
+        return connected_to(self.adapters.get(self.operation_path), self.confirmed_network)

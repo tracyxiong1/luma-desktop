@@ -30,11 +30,16 @@ class SavedProfile:
     ssid: bytes
     key_management: str
     bssid: bytes
+    hidden: bool
+    interface: str
+    protocols: tuple[str, ...]
 
     @property
     def token(self):
-        identity = self.path, self.uuid, self.name, self.ssid, self.key_management, self.bssid
-        return hashlib.sha256(repr(identity).encode()).hexdigest()
+        return hashlib.sha256(repr(self).encode()).hexdigest()
+
+    def accepts_adapter(self, adapter):
+        return self.hidden and adapter.can_scan and (not self.interface or self.interface == adapter.interface)
 
     def matches(self, point):
         if self.ssid != point.ssid or (self.bssid and self.bssid != point.bssid):
@@ -44,6 +49,9 @@ class SavedProfile:
             return not point.privacy and not security
         if self.key_management == 'none':
             return point.privacy and not security
+        if self.protocols:
+            security = ((point.wpa if 'wpa' in self.protocols else 0)
+                        | (point.rsn if 'rsn' in self.protocols else 0))
         return bool(security & KEY_MGMT.get(self.key_management, 0))
 
 
@@ -63,8 +71,11 @@ async def read_profile(bus, owner, path):
     ssid = value(wireless, 'ssid', 'ay', b'')
     bssid = value(wireless, 'bssid', 'ay', b'')
     key = value(security, 'key-mgmt', 's') if security is not None else ''
+    protocols = value(security, 'proto', 'as', []) if security is not None else []
     if uuid and name and 0 < len(ssid) <= 32 and len(bssid) in (0, 6) and key is not None:
-        return SavedProfile(path, uuid, name, bytes(ssid), key, bytes(bssid))
+        return SavedProfile(path, uuid, name, bytes(ssid), key, bytes(bssid),
+                            value(wireless, 'hidden', 'b') is True,
+                            value(connection, 'interface-name', 's', ''), tuple(sorted(protocols)))
 
 
 async def read_profiles(bus, owner, paths):

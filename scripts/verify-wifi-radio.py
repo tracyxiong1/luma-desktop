@@ -82,7 +82,7 @@ class RadioFixture:
 
 
 def exercise(desk, a11y, radio, record, *, read_only=False, baseline=False, networks=False, saved=False, join=False,
-             disconnect=False, forget=False, hidden=False):
+             disconnect=False, forget=False, hidden=False, reconnect=False):
     run, send = desk.run, desk.send
     if desk.remote:
         desk.remote.configure_output(640, 480, 1.5)
@@ -102,6 +102,8 @@ def exercise(desk, a11y, radio, record, *, read_only=False, baseline=False, netw
     send('key', 'Down')
     wait(lambda: panel().get('control_center', {}).get('native_focused'), 'Controls popup focus')
 
+    if reconnect:
+        return exercise_reconnect(desk, a11y, radio, record, read_only, baseline)
     if hidden:
         return exercise_hidden(desk, a11y, radio, record, read_only, baseline)
     if forget:
@@ -1202,6 +1204,158 @@ def exercise_hidden(desk, a11y, radio, record, read_only, baseline):
     record('a replacement adapter invalidates the open form before it can issue a write')
 
 
+def reconnect_topology():
+    topology = hidden_topology()
+    ssid = list(b'Hidden Office')
+    topology['profiles'] = {
+        SETTINGS+'1': dict(id='Office Fixed', uuid=UUID_PREFIX+'0011', type='802-11-wireless',
+                           ssid=ssid, security='wpa-psk', protocols=['rsn'], interface='wlan1',
+                           hidden=True, bssid=list(bytes.fromhex('020000000010'))),
+        SETTINGS+'2': dict(id='Office Roaming', uuid=UUID_PREFIX+'0012', type='802-11-wireless',
+                           ssid=ssid, security='wpa-psk', hidden=True, bssid=[]),
+        SETTINGS+'3': dict(id='Visible Lab', uuid=UUID_PREFIX+'0013', type='802-11-wireless',
+                           ssid=list(b'Visible Lab'), security='', bssid=[]),
+    }
+    return topology
+
+
+def exercise_reconnect(desk, a11y, radio, record, read_only, baseline):
+    entry = 'Saved Wi-Fi Networks…'
+    button = 'Connect to Office Fixed'
+    connected = 'Connected to Office Fixed'
+    pending = 'Connecting to Wi-Fi…'
+    active = 'Wi-Fi connection active.'
+    selected = DEVICE+'2'
+    target = SETTINGS+'1'
+
+    def point(name):
+        x, y, w, h = a11y.node(name, 'push button')['rect']
+        output = desk.state()['outputs'][0]
+        assert w > 0 and h > 0 and 0 <= x < x+w <= output['width'] and 0 <= y < y+h <= output['height']
+        scale = output['scale']
+        return round((x+w/2)*scale), round((y+h/2)*scale)
+
+    def click(name):
+        desk.send('mousemove', *point(name), 'click', 1)
+
+    def enabled(name, status):
+        return wait(lambda: (node := a11y.find(name, 'push button')) and ('enabled' in node['states']) == status,
+                    f'{name} enabled={status}')
+
+    def activations():
+        return [item for item in radio.read_events() if item['operation'] in ('activate', 'join', 'secrets', 'delete')]
+
+    def request(tag, mode='apply', *, accessible=False):
+        radio.publish(**reconnect_topology(), tag=tag, activate_mode=mode)
+        if accessible:
+            a11y.press(button, 'push button')
+        else:
+            click(button)
+        event = wait(lambda: next((e for e in activations() if e['tag'] == tag), None), tag)
+        assert event['operation'] == 'activate' and event['interactive']
+        assert (event['profile'], event['device'], event['ap']) == (target, selected, '/')
+
+    a11y.node('Internet available', 'label')
+    if read_only:
+        assert not a11y.find(entry) and not activations()
+        record('default remote mode does not expose saved-profile activation')
+        return
+    click(entry)
+    a11y.node('Saved Wi-Fi Networks', 'heading')
+    a11y.node('Office Fixed · Hidden Office', 'label')
+    if baseline:
+        assert not a11y.find(button) and not activations()
+        record('the previous release lists the saved profile without a hidden-network activation action')
+        return
+
+    a11y.node('Adapter · wlan0', 'label')
+    enabled(button, False)
+    enabled('Connect to Office Roaming', True)
+    assert not a11y.find('Connect to Visible Lab')
+    click('Next Adapter')
+    a11y.node('Adapter · wlan1', 'label')
+    enabled(button, True)
+    capture(desk.session['display'], desk.session['xauthority'], desk.run/'wifi-reconnect.png', desk.session['host_window'])
+    record('adapter selection respects the saved interface while unbound hidden profiles stay available')
+
+    if desk.remote:
+        a11y.press(button, 'push button')
+        assert not activations() and not a11y.find(pending)
+        record('remote AT-SPI cannot activate a stored hidden profile')
+
+    request('denied','deny',accessible=not desk.remote)
+    a11y.node('Permission denied for this Wi-Fi connection.', 'label')
+    enabled(button, True)
+    record('authorization denial keeps the original hidden configuration available')
+
+    request('requested')
+    a11y.node(pending, 'label')
+    assert not a11y.find(connected)
+    topology = reconnect_topology()
+    topology['devices'][selected].update(state=100, active=AP+'7', active_connection=WIFI_ACTIVE)
+    topology['points'][AP+'7'] = dict(ssid=list(b'Hidden Office'), strength=85, privacy=1,
+                                      rsn=0x100, bssid='02:00:00:00:00:99')
+    facts = dict(profile=target, state=2, uuid=topology['profiles'][target]['uuid'], device=selected)
+    radio.publish(**topology, activation=facts, tag='wrong-bssid')
+    wait(lambda: sum(e['operation'] == 'active-read' and e['tag'] == 'wrong-bssid'
+                     for e in radio.read_events()) >= 2, 'the wrong BSSID appears on the selected device')
+    a11y.node(pending, 'label')
+    assert not a11y.find(active)
+    topology['points'][AP+'7'].update(bssid='02:00:00:00:00:10', rsn=0, wpa=0x100)
+    radio.publish(**topology, activation=facts, tag='wrong-protocol')
+    wait(lambda: sum(e['operation'] == 'active-read' and e['tag'] == 'wrong-protocol'
+                     for e in radio.read_events()) >= 2, 'the AP advertises legacy WPA instead of RSN')
+    a11y.node(pending, 'label')
+    assert not a11y.find(active)
+    topology['points'][AP+'7'].update(rsn=0x100, wpa=0)
+    radio.publish(**topology, activation=facts, tag='actual')
+    a11y.node(active, 'label')
+    enabled(connected, False)
+    assert len(activations()) == 2
+    record('existing-profile activation without a scan result confirms only the requested UUID, BSSID and RSN')
+
+    click('Next Adapter')
+    a11y.node('Adapter · wlan0', 'label')
+    enabled(button, False)
+    assert not a11y.find(active)
+    click('Next Adapter')
+    a11y.node(active, 'label')
+    radio.publish(**reconnect_topology(), enabled=False)
+    a11y.node('A managed Wi-Fi adapter is required to connect.', 'label')
+    enabled(button, False)
+    enabled('Forget Office Fixed', True)
+    radio.publish(**reconnect_topology())
+    a11y.node('Adapter · wlan1', 'label')
+    enabled(button, True)
+    assert not a11y.find(active)
+    record('switching adapters scopes status and radio-off keeps saved profiles manageable but disables connection')
+
+    before = activations()
+    desk.send('mousemove', *point(button), 'mousedown', 1)
+    wait(lambda: (node := a11y.find(button, 'push button')) and 'pressed' in node['states'], 'old activation press')
+    replaced = reconnect_topology()
+    replaced['profiles'][target]['uuid'] = UUID_PREFIX+'abcd'
+    radio.publish(**replaced)
+    wait(lambda: (node := a11y.find(button, 'push button')) and 'pressed' not in node['states'], 'replacement button')
+    desk.send('mouseup', 1)
+    wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 0, 'old release drains')
+    assert activations() == before
+    record('the release from an old press cannot activate a profile at a reused object path')
+
+    radio.publish(**reconnect_topology(), enabled=False)
+    a11y.node('A managed Wi-Fi adapter is required to connect.', 'label')
+    radio.publish(**reconnect_topology())
+    enabled(button, True)
+    request('owner-change', 'hold')
+    a11y.node(pending, 'label')
+    radio.stop_service()
+    a11y.node('Saved Wi-Fi networks unavailable.', 'label')
+    radio.serve('replacement', **reconnect_topology())
+    enabled(button, True)
+    assert not activations() and not a11y.find(pending)
+    record('service replacement rereads saved profiles without replaying activation or querying credentials')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--profile', choices=('debug','release'), default='release')
@@ -1215,6 +1369,7 @@ def main():
     cases.add_argument('--disconnect', action='store_true', help='exercise deactivation of an active Wi-Fi link')
     cases.add_argument('--forget', action='store_true', help='exercise removing a selected saved Wi-Fi profile')
     cases.add_argument('--hidden', action='store_true', help='exercise manually joining a hidden Wi-Fi network')
+    cases.add_argument('--reconnect', action='store_true', help='exercise reconnecting a saved hidden Wi-Fi profile')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE','NAME'))
     args = parser.parse_args()
     if args.read_only and (not args.remote_input or args.baseline):
@@ -1230,6 +1385,7 @@ def main():
                                  str(releases.store), 'launch', '--bundle', name, '--'])
 
     suite, topology_for = next(((name, topology) for selected, name, topology in (
+        (args.reconnect, 'wifi-reconnect', reconnect_topology),
         (args.hidden, 'wifi-hidden', hidden_topology),
         (args.forget, 'wifi-forget', forget_topology),
         (args.disconnect, 'wifi-disconnect', disconnect_topology), (args.join, 'wifi-join', join_topology),
@@ -1240,7 +1396,7 @@ def main():
     home.mkdir(parents=True, mode=0o700)
     result = dict(passed=False, remote=args.remote_input, baseline=args.baseline, read_only=args.read_only,
                   networks=args.networks, saved=args.saved, join=args.join, disconnect=args.disconnect,
-                  forget=args.forget, hidden=args.hidden, checks=[])
+                  forget=args.forget, hidden=args.hidden, reconnect=args.reconnect, checks=[])
     sources = (Path(__file__), CLIENT, *(ROOT/p for p in ('shell/network_status.py', 'shell/ControlCenter.qml',
                'shell/system_service_status.py', 'shell/system_bus.py', 'shell/wifi_networks.py',
                'shell/network_manager.py', 'shell/wifi_profiles.py', 'shell/wifi_join.py', 'scripts/run-session.py')))
@@ -1277,7 +1433,7 @@ def main():
                             exercise(helpers.Desktop(run, session, control, remote), a11y, radio, record,
                                      baseline=args.baseline, read_only=args.read_only, networks=args.networks,
                                      saved=args.saved, join=args.join, disconnect=args.disconnect, forget=args.forget,
-                                     hidden=args.hidden)
+                                     hidden=args.hidden, reconnect=args.reconnect)
                         finally:
                             a11y.close()
                             if remote:
