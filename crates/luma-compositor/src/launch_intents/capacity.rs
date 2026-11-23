@@ -7,418 +7,6 @@ fn sequence_id(worker: u64, sequence: u64) -> String {
     format!("{worker:016x}{sequence:016x}")
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    use crate::{
-        remote_input::InputSource,
-        shell_actions::{ActionState, ActivationAuthority},
-        shell_identity::ShellRegistration,
-    };
-    fn ledger() -> LaunchIntents {
-        LaunchIntents {
-            worker: Some(Worker {
-                peer: 7,
-                pid: 42,
-                generation: 1,
-                incarnation: "unit".into(),
-                plan_high_water: 0,
-                slot_high_water: 0,
-                adopted_names: HashSet::new(),
-                portal_high_water: 0,
-            }),
-            ..Default::default()
-        }
-    }
-    fn origin() -> InputOrigin {
-        InputOrigin {
-            source: InputSource::Native,
-            shell: ShellRegistration {
-                peer_id: 9,
-                pid: 10,
-                generation: 1,
-            },
-        }
-    }
-    fn packet(seq: u64, slot: u64) -> Value {
-        json!({"command":"worker_prepare_plan","worker_generation":"1","plan_id":sequence_id(1,seq),"plan_sequence":seq.to_string(),
-            "shell_generation":"1","action_id":format!("{seq:032x}"),"instance":sequence_id(1,slot),"desktop_id":"fixture.desktop","entry_fingerprint":"b".repeat(64),"mode":"new"})
-    }
-    fn accept(l: &mut LaunchIntents, v: &Value) -> (u64, ActivationAuthority) {
-        let target = l.plans[&v["plan_id"].as_str().unwrap().to_owned()]
-            .target
-            .clone();
-        l.check_plan_actor(&target, v["action_id"].as_str().unwrap(), origin())
-            .unwrap();
-        l.check_target(&target).unwrap();
-        let action = v["action_id"].as_str().unwrap().to_owned();
-        let now = Instant::now();
-        let id = l.accept(target, action.clone(), origin(), now, 0, 1);
-        (
-            id,
-            ActivationAuthority {
-                origin: origin(),
-                action_id: action,
-                order: 0,
-                started: now,
-                choice: l.choice,
-                launch_id: Some(id),
-            },
-        )
-    }
-    fn claim(v: &Value) -> Value {
-        json!({"worker_generation":"1","plan_id":v["plan_id"]})
-    }
-    fn finish(v: &Value, id: Option<u64>, state: &str) -> Value {
-        let mut x = json!({"worker_generation":"1","plan_id":v["plan_id"],"plan_sequence":v["plan_sequence"],"execution_state":state});
-        if let Some(id) = id {
-            x["launch_id"] = json!(id.to_string());
-        }
-        x
-    }
-    #[test]
-    fn document_plan_source_cannot_be_removed_or_relabelled() {
-        let mut l = ledger();
-        let mut p = packet(1, 1);
-        p["content_source"] =
-            json!({"window":"1","instance_generation":"2","pid":123,"press":"3","release":"4"});
-        l.prepare_plan(1, &p, 1).unwrap();
-        let mut changed = p.clone();
-        changed["content_source"]["window"] = json!("2");
-        assert_eq!(
-            l.prepare_plan(1, &changed, 1).unwrap_err(),
-            "launch_plan_conflict"
-        );
-        changed = p.clone();
-        changed.as_object_mut().unwrap().remove("content_source");
-        assert_eq!(
-            l.prepare_plan(1, &changed, 1).unwrap_err(),
-            "launch_plan_conflict"
-        );
-        let mut newer = packet(2, 2);
-        newer["content_source"] = p["content_source"].clone();
-        newer["mode"] = json!("starting");
-        assert_eq!(
-            l.prepare_plan(1, &newer, 1).unwrap_err(),
-            "invalid_launch_mode"
-        );
-        assert_eq!(l.worker.as_ref().unwrap().plan_high_water, 1);
-    }
-    #[test]
-    fn document_plan_reuses_only_the_matching_registered_bus_instance() {
-        let mut l = ledger();
-        let mut first = packet(1, 1);
-        first["desktop_id"] = json!("org.luma.Fixture.desktop");
-        first["entry_fingerprint"] = json!("a".repeat(64));
-        first["bus_entry_fingerprint"] = json!("b".repeat(64));
-        l.prepare_plan(1, &first, 1).unwrap();
-        assert_eq!(l.instances[&1].fingerprint, "b".repeat(64));
-        let (id, _) = accept(&mut l, &first);
-        assert_eq!(
-            l.claim_plan(1, &claim(&first)).unwrap()["execution_mode"],
-            "spawn_once"
-        );
-
-        let mut second = packet(2, 1);
-        second["desktop_id"] = first["desktop_id"].clone();
-        second["mode"] = json!("existing");
-        second["trusted_existing_instance_generation"] = json!("1");
-        second["entry_fingerprint"] = json!("c".repeat(64));
-        second["bus_entry_fingerprint"] = first["bus_entry_fingerprint"].clone();
-        second["content_source"] =
-            json!({"window":"11","instance_generation":"7","pid":123,"press":"3","release":"4"});
-        let instance = l.instances.get_mut(&1).unwrap();
-        instance.process = Some(Process {
-            pid: 321,
-            start: 456,
-            handle: 1,
-        });
-        assert_eq!(
-            l.prepare_plan(1, &second, 1).unwrap_err(),
-            "launch_instance_conflict"
-        );
-
-        l.instances.get_mut(&1).unwrap().bus_app_id = Some("org.luma.Fixture".into());
-        let mut wrong = second.clone();
-        wrong["bus_entry_fingerprint"] = json!("d".repeat(64));
-        assert_eq!(
-            l.prepare_plan(1, &wrong, 1).unwrap_err(),
-            "launch_instance_conflict"
-        );
-        assert_eq!(
-            l.prepare_plan(1, &second, 1).unwrap()["instance_generation"],
-            "1"
-        );
-        assert_eq!(
-            l.prepare_plan(1, &wrong, 1).unwrap_err(),
-            "launch_plan_conflict"
-        );
-        let (second_id, _) = accept(&mut l, &second);
-        assert_ne!(id, second_id);
-        assert_eq!(
-            l.claim_plan(1, &claim(&second)).unwrap()["execution_mode"],
-            "existing"
-        );
-        assert_eq!(
-            l.launches[&second_id]
-                .content_source
-                .as_ref()
-                .unwrap()
-                .public(),
-            second["content_source"]
-        );
-        assert!(!l.consume_foreground(1, Some(origin())));
-        assert_eq!(l.launches[&second_id].foreground, "pending");
-        assert_eq!(
-            l.complete_bus_invocation(1, second_id, id, true)
-                .unwrap_err(),
-            "launch_claim_mismatch"
-        );
-        assert_eq!(
-            l.complete_bus_invocation(1, second_id, second_id, true)
-                .unwrap(),
-            1
-        );
-        assert!(l.consume_foreground(1, Some(origin())));
-        assert!(!l.consume_foreground(1, Some(origin())));
-    }
-    #[test]
-    fn a_thousand_shows_reclaim_history_without_losing_spawn_owner() {
-        let mut l = ledger();
-        let first = packet(1, 1);
-        l.prepare_plan(1, &first, 1).unwrap();
-        let (id, a) = accept(&mut l, &first);
-        assert_eq!(
-            l.claim_plan(1, &claim(&first)).unwrap()["execution_mode"],
-            "spawn_once"
-        );
-        let i = l.instances.get_mut(&1).unwrap();
-        i.process = Some(Process {
-            pid: 123,
-            start: 456,
-            handle: 1,
-        });
-        i.status = "running".into();
-        l.finish_foreground(&a, ActionState::Applied);
-        assert!(l
-            .finish_plan(1, &finish(&first, Some(id), "executed"), |_, _, _| true)
-            .unwrap()
-            .reply["retired"]
-            .as_bool()
-            .unwrap());
-        assert!(!l.activation_valid(&a));
-        for seq in 2..=1001 {
-            let mut p = packet(seq, 1);
-            p["mode"] = json!("existing");
-            p["trusted_existing_instance_generation"] = json!("1");
-            l.prepare_plan(1, &p, 1).unwrap();
-            let (id, a) = accept(&mut l, &p);
-            assert_eq!(
-                l.claim_plan(1, &claim(&p)).unwrap()["execution_mode"],
-                "existing"
-            );
-            l.finish_foreground(&a, ActionState::Applied);
-            assert_eq!(
-                l.finish_plan(1, &finish(&p, Some(id), "reused"), |_, _, _| true)
-                    .unwrap()
-                    .reply["retired"],
-                true
-            );
-            assert!(l.plans.is_empty() && l.launches.is_empty());
-            assert_eq!(l.instances[&1].workspace, Some(1));
-            assert_eq!(l.instances.len(), 1);
-            assert_eq!(l.instances[&1].claim, Some(1));
-            assert!(!l.activation_valid(&a));
-            assert!(l.claim_plan(1, &claim(&p)).is_err());
-            assert_eq!(l.prepare_plan(1, &p, 1).unwrap_err(), "launch_plan_retired");
-        }
-    }
-    #[test]
-    fn oldest_unclaimed_plan_does_not_pin_later_completed_history() {
-        let mut l = ledger();
-        let first = packet(1, 1);
-        l.prepare_plan(1, &first, 1).unwrap();
-        let (old, _) = accept(&mut l, &first);
-        for seq in 2..=1001 {
-            let p = packet(seq, 2);
-            l.prepare_plan(1, &p, 1).unwrap();
-            let (id, a) = accept(&mut l, &p);
-            l.claim_plan(1, &claim(&p)).unwrap();
-            let instance = l.launches[&id].instance;
-            let i = l.instances.get_mut(&instance).unwrap();
-            i.process = Some(Process {
-                pid: 222,
-                start: 333,
-                handle: 2,
-            });
-            i.status = "running".into();
-            l.finish_foreground(&a, ActionState::Applied);
-            l.finish_plan(1, &finish(&p, Some(id), "executed"), |_, _, _| true)
-                .unwrap();
-            assert_eq!(l.plans.len(), 1);
-            assert_eq!(l.launches.len(), 1);
-            assert_eq!(l.instances.len(), 2);
-        }
-        assert_eq!(
-            l.finish_plan(1, &finish(&first, None, "unaccepted"), |_, _, _| true)
-                .unwrap()
-                .reply["state"],
-            "accepted_unclaimed"
-        );
-        assert_eq!(l.plans[&sequence_id(1, 1)].accepted, Some(old));
-    }
-    #[test]
-    fn five_hundred_exited_and_expired_instances_release_capacity() {
-        let mut l = ledger();
-        for seq in 1..=500 {
-            let p = packet(seq, seq);
-            l.prepare_plan(1, &p, 1).unwrap();
-            let (id, a) = accept(&mut l, &p);
-            l.claim_plan(1, &claim(&p)).unwrap();
-            let instance = l.launches[&id].instance;
-            let i = l.instances.get_mut(&instance).unwrap();
-            i.process = Some(Process {
-                pid: 123,
-                start: seq,
-                handle: seq,
-            });
-            i.status = "exited".into();
-            l.finish_foreground(&a, ActionState::Cancelled);
-            l.finish_plan(1, &finish(&p, Some(id), "exited"), |_, _, _| true)
-                .unwrap();
-            assert_eq!(l.instances.len(), 1, "status exited is not a retire ACK");
-            let retired = json!({"worker_generation":"1","instance_generation":instance.to_string(),"pid":123,"start_ticks":seq.to_string()});
-            l.retire_instance(1, &retired).unwrap();
-            assert_eq!(
-                l.retire_instance(1, &retired).unwrap()["already_retired"],
-                true
-            );
-            assert!(l.instances.is_empty());
-            assert_eq!(l.instance_for_pid(123, 1000), None);
-        }
-        for seq in 501..=1000 {
-            let p = packet(seq, seq);
-            l.prepare_plan(1, &p, 1).unwrap();
-            l.plans.get_mut(&sequence_id(1, seq)).unwrap().prepared = Instant::now() - HOST_TTL;
-            assert_eq!(
-                l.finish_plan(1, &finish(&p, None, "unaccepted"), |_, _, _| true)
-                    .unwrap()
-                    .reply["retired"],
-                true
-            );
-            assert!(l.instances.is_empty());
-        }
-        let mut reused = packet(1001, 1);
-        assert_eq!(
-            l.prepare_plan(1, &reused, 1).unwrap_err(),
-            "launch_instance_retired"
-        );
-        reused["instance"] = json!(sequence_id(1, 1001));
-        assert!(l.prepare_plan(1, &reused, 1).is_ok());
-    }
-    #[test]
-    fn unknown_execution_and_claimed_foreground_are_not_reclaimed() {
-        let mut l = ledger();
-        let p = packet(1, 1);
-        l.prepare_plan(1, &p, 1).unwrap();
-        let (id, a) = accept(&mut l, &p);
-        assert_eq!(
-            l.finish_plan(1, &finish(&p, Some(id), "executed"), |_, _, _| true)
-                .unwrap()
-                .reply["state"],
-            "accepted_unclaimed"
-        );
-        l.claim_plan(1, &claim(&p)).unwrap();
-        assert_eq!(
-            l.finish_plan(1, &finish(&p, Some(id), "executed"), |_, _, _| true)
-                .unwrap()
-                .reply["state"],
-            "execution_pending"
-        );
-        l.instances.get_mut(&1).unwrap().status = "exec_failed".into();
-        l.launches.get_mut(&id).unwrap().foreground = "claimed";
-        assert_eq!(
-            l.finish_plan(1, &finish(&p, Some(id), "exec_failed"), |_, _, _| true)
-                .unwrap()
-                .reply["state"],
-            "foreground_pending"
-        );
-        l.finish_foreground(&a, ActionState::Cancelled);
-        assert_eq!(
-            l.finish_plan(1, &finish(&p, Some(id), "exec_failed"), |_, _, _| false)
-                .unwrap()
-                .reply["state"],
-            "foreground_pending"
-        );
-        assert_eq!(
-            l.finish_plan(1, &finish(&p, Some(id), "exec_failed"), |_, _, _| true)
-                .unwrap()
-                .reply["retired"],
-            true
-        );
-        assert!(!l.activation_valid(&a));
-    }
-    #[test]
-    fn repeated_claim_does_not_turn_unknown_spawn_into_completed_reuse() {
-        let mut l = ledger();
-        let p = packet(1, 1);
-        l.prepare_plan(1, &p, 1).unwrap();
-        let (id, a) = accept(&mut l, &p);
-        let first = l.claim_plan(1, &claim(&p)).unwrap();
-        assert_eq!(first["execution_mode"], "spawn_once");
-        l.instances.get_mut(&1).unwrap().process = Some(Process {
-            pid: 123,
-            start: 456,
-            handle: 1,
-        });
-        l.finish_foreground(&a, ActionState::Cancelled);
-        let again = l.claim_plan(1, &claim(&p)).unwrap();
-        assert_eq!(again["already_claimed"], true);
-        assert_eq!(again["execution_mode"], "spawn_once");
-        assert_eq!(
-            l.finish_plan(1, &finish(&p, Some(id), "executed"), |_, _, _| true)
-                .unwrap()
-                .reply["state"],
-            "execution_pending"
-        );
-    }
-    #[test]
-    fn immutable_actor_sequence_and_validation_failures_do_not_advance_watermarks() {
-        let mut l = ledger();
-        let mut p = packet(1, 1);
-        p["entry_fingerprint"] = json!("bad");
-        assert!(l.prepare_plan(1, &p, 1).is_err());
-        assert_eq!(l.worker.as_ref().unwrap().plan_high_water, 0);
-        assert!(l.instances.is_empty());
-        p = packet(1, 1);
-        l.prepare_plan(1, &p, 1).unwrap();
-        let target = l.plans[&sequence_id(1, 1)].target.clone();
-        assert!(l
-            .check_plan_actor(&target, "a".repeat(32).as_str(), origin())
-            .is_err());
-        let mut other = origin();
-        other.shell.generation = 2;
-        assert!(l
-            .check_plan_actor(&target, p["action_id"].as_str().unwrap(), other)
-            .is_err());
-        let mut changed = p.clone();
-        changed["shell_generation"] = json!("2");
-        assert_eq!(
-            l.prepare_plan(1, &changed, 1).unwrap_err(),
-            "launch_plan_conflict"
-        );
-        let newer = packet(u64::MAX, 2);
-        l.prepare_plan(1, &newer, 1).unwrap();
-        assert!(
-            l.prepare_plan(1, &p, 1).is_ok(),
-            "old live exception remains valid below high water"
-        );
-        assert_eq!(
-            l.prepare_plan(1, &packet(2, 3), 1).unwrap_err(),
-            "launch_plan_retired"
-        );
-    }
-}
 fn sequence(value: &str, worker: u64) -> Result<u64, &'static str> {
     if value.len() != 32
         || !value
@@ -867,5 +455,418 @@ impl LaunchIntents {
         reply["retired"] = json!(true);
         reply["state"] = json!("retired");
         Ok(Retirement { reply, action })
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use crate::{
+        remote_input::InputSource,
+        shell_actions::{ActionState, ActivationAuthority},
+        shell_identity::ShellRegistration,
+    };
+    fn ledger() -> LaunchIntents {
+        LaunchIntents {
+            worker: Some(Worker {
+                peer: 7,
+                pid: 42,
+                generation: 1,
+                incarnation: "unit".into(),
+                plan_high_water: 0,
+                slot_high_water: 0,
+                adopted_names: HashSet::new(),
+                portal_high_water: 0,
+            }),
+            ..Default::default()
+        }
+    }
+    fn origin() -> InputOrigin {
+        InputOrigin {
+            source: InputSource::Native,
+            shell: ShellRegistration {
+                peer_id: 9,
+                pid: 10,
+                generation: 1,
+            },
+        }
+    }
+    fn packet(seq: u64, slot: u64) -> Value {
+        json!({"command":"worker_prepare_plan","worker_generation":"1","plan_id":sequence_id(1,seq),"plan_sequence":seq.to_string(),
+            "shell_generation":"1","action_id":format!("{seq:032x}"),"instance":sequence_id(1,slot),"desktop_id":"fixture.desktop","entry_fingerprint":"b".repeat(64),"mode":"new"})
+    }
+    fn accept(l: &mut LaunchIntents, v: &Value) -> (u64, ActivationAuthority) {
+        let target = l.plans[&v["plan_id"].as_str().unwrap().to_owned()]
+            .target
+            .clone();
+        l.check_plan_actor(&target, v["action_id"].as_str().unwrap(), origin())
+            .unwrap();
+        l.check_target(&target).unwrap();
+        let action = v["action_id"].as_str().unwrap().to_owned();
+        let now = Instant::now();
+        let id = l.accept(target, action.clone(), origin(), now, 0, 1);
+        (
+            id,
+            ActivationAuthority {
+                origin: origin(),
+                action_id: action,
+                order: 0,
+                started: now,
+                choice: l.choice,
+                launch_id: Some(id),
+            },
+        )
+    }
+    fn claim(v: &Value) -> Value {
+        json!({"worker_generation":"1","plan_id":v["plan_id"]})
+    }
+    fn finish(v: &Value, id: Option<u64>, state: &str) -> Value {
+        let mut x = json!({"worker_generation":"1","plan_id":v["plan_id"],"plan_sequence":v["plan_sequence"],"execution_state":state});
+        if let Some(id) = id {
+            x["launch_id"] = json!(id.to_string());
+        }
+        x
+    }
+    #[test]
+    fn document_plan_source_cannot_be_removed_or_relabelled() {
+        let mut l = ledger();
+        let mut p = packet(1, 1);
+        p["content_source"] =
+            json!({"window":"1","instance_generation":"2","pid":123,"press":"3","release":"4"});
+        l.prepare_plan(1, &p, 1).unwrap();
+        let mut changed = p.clone();
+        changed["content_source"]["window"] = json!("2");
+        assert_eq!(
+            l.prepare_plan(1, &changed, 1).unwrap_err(),
+            "launch_plan_conflict"
+        );
+        changed = p.clone();
+        changed.as_object_mut().unwrap().remove("content_source");
+        assert_eq!(
+            l.prepare_plan(1, &changed, 1).unwrap_err(),
+            "launch_plan_conflict"
+        );
+        let mut newer = packet(2, 2);
+        newer["content_source"] = p["content_source"].clone();
+        newer["mode"] = json!("starting");
+        assert_eq!(
+            l.prepare_plan(1, &newer, 1).unwrap_err(),
+            "invalid_launch_mode"
+        );
+        assert_eq!(l.worker.as_ref().unwrap().plan_high_water, 1);
+    }
+    #[test]
+    fn document_plan_reuses_only_the_matching_registered_bus_instance() {
+        let mut l = ledger();
+        let mut first = packet(1, 1);
+        first["desktop_id"] = json!("org.luma.Fixture.desktop");
+        first["entry_fingerprint"] = json!("a".repeat(64));
+        first["bus_entry_fingerprint"] = json!("b".repeat(64));
+        l.prepare_plan(1, &first, 1).unwrap();
+        assert_eq!(l.instances[&1].fingerprint, "b".repeat(64));
+        let (id, _) = accept(&mut l, &first);
+        assert_eq!(
+            l.claim_plan(1, &claim(&first)).unwrap()["execution_mode"],
+            "spawn_once"
+        );
+
+        let mut second = packet(2, 1);
+        second["desktop_id"] = first["desktop_id"].clone();
+        second["mode"] = json!("existing");
+        second["trusted_existing_instance_generation"] = json!("1");
+        second["entry_fingerprint"] = json!("c".repeat(64));
+        second["bus_entry_fingerprint"] = first["bus_entry_fingerprint"].clone();
+        second["content_source"] =
+            json!({"window":"11","instance_generation":"7","pid":123,"press":"3","release":"4"});
+        let instance = l.instances.get_mut(&1).unwrap();
+        instance.process = Some(Process {
+            pid: 321,
+            start: 456,
+            handle: 1,
+        });
+        assert_eq!(
+            l.prepare_plan(1, &second, 1).unwrap_err(),
+            "launch_instance_conflict"
+        );
+
+        l.instances.get_mut(&1).unwrap().bus_app_id = Some("org.luma.Fixture".into());
+        let mut wrong = second.clone();
+        wrong["bus_entry_fingerprint"] = json!("d".repeat(64));
+        assert_eq!(
+            l.prepare_plan(1, &wrong, 1).unwrap_err(),
+            "launch_instance_conflict"
+        );
+        assert_eq!(
+            l.prepare_plan(1, &second, 1).unwrap()["instance_generation"],
+            "1"
+        );
+        assert_eq!(
+            l.prepare_plan(1, &wrong, 1).unwrap_err(),
+            "launch_plan_conflict"
+        );
+        let (second_id, _) = accept(&mut l, &second);
+        assert_ne!(id, second_id);
+        assert_eq!(
+            l.claim_plan(1, &claim(&second)).unwrap()["execution_mode"],
+            "existing"
+        );
+        assert_eq!(
+            l.launches[&second_id]
+                .content_source
+                .as_ref()
+                .unwrap()
+                .public(),
+            second["content_source"]
+        );
+        assert!(!l.consume_foreground(1, Some(origin())));
+        assert_eq!(l.launches[&second_id].foreground, "pending");
+        assert_eq!(
+            l.complete_bus_invocation(1, second_id, id, true)
+                .unwrap_err(),
+            "launch_claim_mismatch"
+        );
+        assert_eq!(
+            l.complete_bus_invocation(1, second_id, second_id, true)
+                .unwrap(),
+            1
+        );
+        assert!(l.consume_foreground(1, Some(origin())));
+        assert!(!l.consume_foreground(1, Some(origin())));
+    }
+    #[test]
+    fn a_thousand_shows_reclaim_history_without_losing_spawn_owner() {
+        let mut l = ledger();
+        let first = packet(1, 1);
+        l.prepare_plan(1, &first, 1).unwrap();
+        let (id, a) = accept(&mut l, &first);
+        assert_eq!(
+            l.claim_plan(1, &claim(&first)).unwrap()["execution_mode"],
+            "spawn_once"
+        );
+        let i = l.instances.get_mut(&1).unwrap();
+        i.process = Some(Process {
+            pid: 123,
+            start: 456,
+            handle: 1,
+        });
+        i.status = "running".into();
+        l.finish_foreground(&a, ActionState::Applied);
+        assert!(l
+            .finish_plan(1, &finish(&first, Some(id), "executed"), |_, _, _| true)
+            .unwrap()
+            .reply["retired"]
+            .as_bool()
+            .unwrap());
+        assert!(!l.activation_valid(&a));
+        for seq in 2..=1001 {
+            let mut p = packet(seq, 1);
+            p["mode"] = json!("existing");
+            p["trusted_existing_instance_generation"] = json!("1");
+            l.prepare_plan(1, &p, 1).unwrap();
+            let (id, a) = accept(&mut l, &p);
+            assert_eq!(
+                l.claim_plan(1, &claim(&p)).unwrap()["execution_mode"],
+                "existing"
+            );
+            l.finish_foreground(&a, ActionState::Applied);
+            assert_eq!(
+                l.finish_plan(1, &finish(&p, Some(id), "reused"), |_, _, _| true)
+                    .unwrap()
+                    .reply["retired"],
+                true
+            );
+            assert!(l.plans.is_empty() && l.launches.is_empty());
+            assert_eq!(l.instances[&1].workspace, Some(1));
+            assert_eq!(l.instances.len(), 1);
+            assert_eq!(l.instances[&1].claim, Some(1));
+            assert!(!l.activation_valid(&a));
+            assert!(l.claim_plan(1, &claim(&p)).is_err());
+            assert_eq!(l.prepare_plan(1, &p, 1).unwrap_err(), "launch_plan_retired");
+        }
+    }
+    #[test]
+    fn oldest_unclaimed_plan_does_not_pin_later_completed_history() {
+        let mut l = ledger();
+        let first = packet(1, 1);
+        l.prepare_plan(1, &first, 1).unwrap();
+        let (old, _) = accept(&mut l, &first);
+        for seq in 2..=1001 {
+            let p = packet(seq, 2);
+            l.prepare_plan(1, &p, 1).unwrap();
+            let (id, a) = accept(&mut l, &p);
+            l.claim_plan(1, &claim(&p)).unwrap();
+            let instance = l.launches[&id].instance;
+            let i = l.instances.get_mut(&instance).unwrap();
+            i.process = Some(Process {
+                pid: 222,
+                start: 333,
+                handle: 2,
+            });
+            i.status = "running".into();
+            l.finish_foreground(&a, ActionState::Applied);
+            l.finish_plan(1, &finish(&p, Some(id), "executed"), |_, _, _| true)
+                .unwrap();
+            assert_eq!(l.plans.len(), 1);
+            assert_eq!(l.launches.len(), 1);
+            assert_eq!(l.instances.len(), 2);
+        }
+        assert_eq!(
+            l.finish_plan(1, &finish(&first, None, "unaccepted"), |_, _, _| true)
+                .unwrap()
+                .reply["state"],
+            "accepted_unclaimed"
+        );
+        assert_eq!(l.plans[&sequence_id(1, 1)].accepted, Some(old));
+    }
+    #[test]
+    fn five_hundred_exited_and_expired_instances_release_capacity() {
+        let mut l = ledger();
+        for seq in 1..=500 {
+            let p = packet(seq, seq);
+            l.prepare_plan(1, &p, 1).unwrap();
+            let (id, a) = accept(&mut l, &p);
+            l.claim_plan(1, &claim(&p)).unwrap();
+            let instance = l.launches[&id].instance;
+            let i = l.instances.get_mut(&instance).unwrap();
+            i.process = Some(Process {
+                pid: 123,
+                start: seq,
+                handle: seq,
+            });
+            i.status = "exited".into();
+            l.finish_foreground(&a, ActionState::Cancelled);
+            l.finish_plan(1, &finish(&p, Some(id), "exited"), |_, _, _| true)
+                .unwrap();
+            assert_eq!(l.instances.len(), 1, "status exited is not a retire ACK");
+            let retired = json!({"worker_generation":"1","instance_generation":instance.to_string(),"pid":123,"start_ticks":seq.to_string()});
+            l.retire_instance(1, &retired).unwrap();
+            assert_eq!(
+                l.retire_instance(1, &retired).unwrap()["already_retired"],
+                true
+            );
+            assert!(l.instances.is_empty());
+            assert_eq!(l.instance_for_pid(123, 1000), None);
+        }
+        for seq in 501..=1000 {
+            let p = packet(seq, seq);
+            l.prepare_plan(1, &p, 1).unwrap();
+            l.plans.get_mut(&sequence_id(1, seq)).unwrap().prepared = Instant::now() - HOST_TTL;
+            assert_eq!(
+                l.finish_plan(1, &finish(&p, None, "unaccepted"), |_, _, _| true)
+                    .unwrap()
+                    .reply["retired"],
+                true
+            );
+            assert!(l.instances.is_empty());
+        }
+        let mut reused = packet(1001, 1);
+        assert_eq!(
+            l.prepare_plan(1, &reused, 1).unwrap_err(),
+            "launch_instance_retired"
+        );
+        reused["instance"] = json!(sequence_id(1, 1001));
+        assert!(l.prepare_plan(1, &reused, 1).is_ok());
+    }
+    #[test]
+    fn unknown_execution_and_claimed_foreground_are_not_reclaimed() {
+        let mut l = ledger();
+        let p = packet(1, 1);
+        l.prepare_plan(1, &p, 1).unwrap();
+        let (id, a) = accept(&mut l, &p);
+        assert_eq!(
+            l.finish_plan(1, &finish(&p, Some(id), "executed"), |_, _, _| true)
+                .unwrap()
+                .reply["state"],
+            "accepted_unclaimed"
+        );
+        l.claim_plan(1, &claim(&p)).unwrap();
+        assert_eq!(
+            l.finish_plan(1, &finish(&p, Some(id), "executed"), |_, _, _| true)
+                .unwrap()
+                .reply["state"],
+            "execution_pending"
+        );
+        l.instances.get_mut(&1).unwrap().status = "exec_failed".into();
+        l.launches.get_mut(&id).unwrap().foreground = "claimed";
+        assert_eq!(
+            l.finish_plan(1, &finish(&p, Some(id), "exec_failed"), |_, _, _| true)
+                .unwrap()
+                .reply["state"],
+            "foreground_pending"
+        );
+        l.finish_foreground(&a, ActionState::Cancelled);
+        assert_eq!(
+            l.finish_plan(1, &finish(&p, Some(id), "exec_failed"), |_, _, _| false)
+                .unwrap()
+                .reply["state"],
+            "foreground_pending"
+        );
+        assert_eq!(
+            l.finish_plan(1, &finish(&p, Some(id), "exec_failed"), |_, _, _| true)
+                .unwrap()
+                .reply["retired"],
+            true
+        );
+        assert!(!l.activation_valid(&a));
+    }
+    #[test]
+    fn repeated_claim_does_not_turn_unknown_spawn_into_completed_reuse() {
+        let mut l = ledger();
+        let p = packet(1, 1);
+        l.prepare_plan(1, &p, 1).unwrap();
+        let (id, a) = accept(&mut l, &p);
+        let first = l.claim_plan(1, &claim(&p)).unwrap();
+        assert_eq!(first["execution_mode"], "spawn_once");
+        l.instances.get_mut(&1).unwrap().process = Some(Process {
+            pid: 123,
+            start: 456,
+            handle: 1,
+        });
+        l.finish_foreground(&a, ActionState::Cancelled);
+        let again = l.claim_plan(1, &claim(&p)).unwrap();
+        assert_eq!(again["already_claimed"], true);
+        assert_eq!(again["execution_mode"], "spawn_once");
+        assert_eq!(
+            l.finish_plan(1, &finish(&p, Some(id), "executed"), |_, _, _| true)
+                .unwrap()
+                .reply["state"],
+            "execution_pending"
+        );
+    }
+    #[test]
+    fn immutable_actor_sequence_and_validation_failures_do_not_advance_watermarks() {
+        let mut l = ledger();
+        let mut p = packet(1, 1);
+        p["entry_fingerprint"] = json!("bad");
+        assert!(l.prepare_plan(1, &p, 1).is_err());
+        assert_eq!(l.worker.as_ref().unwrap().plan_high_water, 0);
+        assert!(l.instances.is_empty());
+        p = packet(1, 1);
+        l.prepare_plan(1, &p, 1).unwrap();
+        let target = l.plans[&sequence_id(1, 1)].target.clone();
+        assert!(l
+            .check_plan_actor(&target, "a".repeat(32).as_str(), origin())
+            .is_err());
+        let mut other = origin();
+        other.shell.generation = 2;
+        assert!(l
+            .check_plan_actor(&target, p["action_id"].as_str().unwrap(), other)
+            .is_err());
+        let mut changed = p.clone();
+        changed["shell_generation"] = json!("2");
+        assert_eq!(
+            l.prepare_plan(1, &changed, 1).unwrap_err(),
+            "launch_plan_conflict"
+        );
+        let newer = packet(u64::MAX, 2);
+        l.prepare_plan(1, &newer, 1).unwrap();
+        assert!(
+            l.prepare_plan(1, &p, 1).is_ok(),
+            "old live exception remains valid below high water"
+        );
+        assert_eq!(
+            l.prepare_plan(1, &packet(2, 3), 1).unwrap_err(),
+            "launch_plan_retired"
+        );
     }
 }

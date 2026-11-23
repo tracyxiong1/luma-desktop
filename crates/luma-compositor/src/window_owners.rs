@@ -27,83 +27,6 @@ struct ClientOwner {
     process_generation: u64,
 }
 
-#[cfg(test)]
-mod tests {
-    use super::*;
-    fn packet() -> Value {
-        json!({"client_resource_base":4194304,"pid":100,"start_ticks":"1000","process_handle_generation":"1"})
-    }
-    #[test]
-    fn same_pid_different_x_clients_do_not_share_a_modal_owner() {
-        let a = ClientOwner::parse(&packet(), 1, 2).unwrap();
-        let mut other = packet();
-        other["client_resource_base"] = json!(8388608);
-        assert_ne!(a, ClientOwner::parse(&other, 1, 2).unwrap());
-    }
-    #[test]
-    fn owner_identity_keeps_process_worker_and_display_incarnations() {
-        let a = ClientOwner::parse(&packet(), 1, 2).unwrap();
-        assert_ne!(a, ClientOwner::parse(&packet(), 2, 2).unwrap());
-        assert_ne!(a, ClientOwner::parse(&packet(), 1, 3).unwrap());
-        for key in ["start_ticks", "process_handle_generation"] {
-            let mut v = packet();
-            v[key] = json!("2");
-            assert_ne!(a, ClientOwner::parse(&v, 1, 2).unwrap());
-        }
-    }
-    #[test]
-    fn owner_wire_rejects_zero_float_and_lossy_identity() {
-        for key in ["pid", "client_resource_base"] {
-            for value in [
-                json!(0),
-                json!(-1),
-                json!(true),
-                json!(1.5),
-                json!(4294967296_u64),
-            ] {
-                let mut v = packet();
-                v[key] = value;
-                assert!(ClientOwner::parse(&v, 1, 2).is_err());
-            }
-        }
-        for key in ["start_ticks", "process_handle_generation"] {
-            for value in [
-                json!(1),
-                json!("01"),
-                json!("0"),
-                json!("18446744073709551616"),
-            ] {
-                let mut v = packet();
-                v[key] = value;
-                assert!(ClientOwner::parse(&v, 1, 2).is_err());
-            }
-        }
-    }
-    #[test]
-    fn query_challenge_cannot_cross_worker_display_or_deadline() {
-        let c = Challenge {
-            id: 3,
-            worker: 1,
-            xwayland: 2,
-            created: Instant::now(),
-        };
-        assert!(c.valid(3, 1, 2));
-        assert!(!c.valid(4, 1, 2));
-        assert!(!c.valid(3, 2, 2));
-        assert!(!c.valid(3, 1, 3));
-        let expired = Challenge {
-            created: Instant::now() - CHALLENGE_TTL,
-            ..c
-        };
-        assert!(!expired.valid(3, 1, 2));
-    }
-    #[test]
-    fn unknown_owner_payload_fields_are_rejected() {
-        let v = json!({"command":"worker_bind_window_owner","worker_generation":"1","owner_binding":"1"});
-        assert!(fields(&v, &["owner_binding"]).is_ok());
-        assert!(fields(&v, &[]).is_err());
-    }
-}
 impl ClientOwner {
     fn parse(v: &Value, worker: u64, xwayland: u64) -> Result<Self, &'static str> {
         Ok(Self {
@@ -545,5 +468,83 @@ impl Luma {
             }
             _ => Err("unsupported_owner_command"),
         }
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    fn packet() -> Value {
+        json!({"client_resource_base":4194304,"pid":100,"start_ticks":"1000","process_handle_generation":"1"})
+    }
+    #[test]
+    fn same_pid_different_x_clients_do_not_share_a_modal_owner() {
+        let a = ClientOwner::parse(&packet(), 1, 2).unwrap();
+        let mut other = packet();
+        other["client_resource_base"] = json!(8388608);
+        assert_ne!(a, ClientOwner::parse(&other, 1, 2).unwrap());
+    }
+    #[test]
+    fn owner_identity_keeps_process_worker_and_display_incarnations() {
+        let a = ClientOwner::parse(&packet(), 1, 2).unwrap();
+        assert_ne!(a, ClientOwner::parse(&packet(), 2, 2).unwrap());
+        assert_ne!(a, ClientOwner::parse(&packet(), 1, 3).unwrap());
+        for key in ["start_ticks", "process_handle_generation"] {
+            let mut v = packet();
+            v[key] = json!("2");
+            assert_ne!(a, ClientOwner::parse(&v, 1, 2).unwrap());
+        }
+    }
+    #[test]
+    fn owner_wire_rejects_zero_float_and_lossy_identity() {
+        for key in ["pid", "client_resource_base"] {
+            for value in [
+                json!(0),
+                json!(-1),
+                json!(true),
+                json!(1.5),
+                json!(4294967296_u64),
+            ] {
+                let mut v = packet();
+                v[key] = value;
+                assert!(ClientOwner::parse(&v, 1, 2).is_err());
+            }
+        }
+        for key in ["start_ticks", "process_handle_generation"] {
+            for value in [
+                json!(1),
+                json!("01"),
+                json!("0"),
+                json!("18446744073709551616"),
+            ] {
+                let mut v = packet();
+                v[key] = value;
+                assert!(ClientOwner::parse(&v, 1, 2).is_err());
+            }
+        }
+    }
+    #[test]
+    fn query_challenge_cannot_cross_worker_display_or_deadline() {
+        let c = Challenge {
+            id: 3,
+            worker: 1,
+            xwayland: 2,
+            created: Instant::now(),
+        };
+        assert!(c.valid(3, 1, 2));
+        assert!(!c.valid(4, 1, 2));
+        assert!(!c.valid(3, 2, 2));
+        assert!(!c.valid(3, 1, 3));
+        let expired = Challenge {
+            created: Instant::now() - CHALLENGE_TTL,
+            ..c
+        };
+        assert!(!expired.valid(3, 1, 2));
+    }
+    #[test]
+    fn unknown_owner_payload_fields_are_rejected() {
+        let v = json!({"command":"worker_bind_window_owner","worker_generation":"1","owner_binding":"1"});
+        assert!(fields(&v, &["owner_binding"]).is_ok());
+        assert!(fields(&v, &[]).is_err());
     }
 }

@@ -1821,17 +1821,19 @@ mod tests {
         }
     }
     fn ledger() -> (LaunchIntents, LaunchTarget) {
-        let mut l = LaunchIntents::default();
-        l.worker = Some(Worker {
-            peer: 7,
-            pid: 42,
-            generation: 1,
-            incarnation: "test".into(),
-            plan_high_water: 1,
-            slot_high_water: 1,
-            adopted_names: HashSet::new(),
-            portal_high_water: 0,
-        });
+        let mut l = LaunchIntents {
+            worker: Some(Worker {
+                peer: 7,
+                pid: 42,
+                generation: 1,
+                incarnation: "test".into(),
+                plan_high_water: 1,
+                slot_high_water: 1,
+                adopted_names: HashSet::new(),
+                portal_high_water: 0,
+            }),
+            ..Default::default()
+        };
         let target = LaunchTarget {
             plan: "a".repeat(32),
             worker: 1,

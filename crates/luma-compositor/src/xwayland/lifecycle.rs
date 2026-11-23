@@ -122,10 +122,9 @@ impl Luma {
                     Ok(PostAction::Remove)
                 },
             )
-            .map_err(|error| {
+            .inspect_err(|_| {
                 self.loop_handle.remove(source);
                 let _ = pidfd_send_signal(&process, Signal::KILL);
-                error
             })?;
         let deadline = self
             .loop_handle
@@ -141,11 +140,10 @@ impl Luma {
                 state.retire_xwayland_process();
                 TimeoutAction::Drop
             })
-            .map_err(|error| {
+            .inspect_err(|_| {
                 self.loop_handle.remove(exited);
                 self.loop_handle.remove(source);
                 let _ = pidfd_send_signal(&process, Signal::KILL);
-                error
             })?;
         self.xwayland_runtime.as_mut().unwrap().server = Some(Server {
             pid,

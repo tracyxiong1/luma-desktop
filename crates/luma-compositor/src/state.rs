@@ -414,6 +414,11 @@ impl ClientState {
     }
 }
 
+impl ClientData for ClientState {
+    fn initialized(&self, _client_id: ClientId) {}
+    fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {}
+}
+
 #[cfg(test)]
 mod placement_tests {
     use super::ClientState;
@@ -428,9 +433,4 @@ mod placement_tests {
         assert_eq!(client.placement_instance.load(Ordering::Relaxed), 2);
         assert_eq!(client.launch_instance.load(Ordering::Relaxed), 0);
     }
-}
-
-impl ClientData for ClientState {
-    fn initialized(&self, _client_id: ClientId) {}
-    fn disconnected(&self, _client_id: ClientId, _reason: DisconnectReason) {}
 }
