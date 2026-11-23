@@ -1,0 +1,173 @@
+#!/usr/bin/env python3
+"""Measure browser audio while a native Qt window redraws over the same link."""
+
+import argparse
+from contextlib import ExitStack
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import sys
+import tempfile
+import time
+from urllib.parse import urlsplit
+
+from playwright.sync_api import TimeoutError as BrowserTimeout, sync_playwright
+
+from control_client import ControlClient
+from network_fault import FaultProxy
+from qt_runtime import prepare
+from validation import wait
+
+ROOT = Path(__file__).resolve().parents[1]
+AUDIO = runpy.run_path(str(ROOT/'scripts/verify-remote-audio.py'))
+MOTION_SECONDS = 20
+READ_MOTION = """(canvas, [x, y]) => {
+    const row = canvas.getContext('2d').getImageData(x, y, 852, 1).data;
+    for (let i = 0; i < row.length; i += 4) {
+        if (row[i] === 169 && row[i + 1] === 72 && row[i + 2] === 38) return i / 4;
+    }
+    return null;
+}"""
+
+
+def downstream(relay):
+    # An audio request can reuse a connection initially opened for an asset.
+    with relay.lock:
+        return {kind: sum(row['sent_down'] for row in relay.connections if row['websocket'] == websocket)
+                for kind, websocket in (('rfb', True), ('http', False))}
+
+
+def render_fixture(scope, product, session, control, home, log):
+    environment, _ = prepare(dict(os.environ, HOME=str(home), XDG_RUNTIME_DIR=session['runtime'],
+        WAYLAND_DISPLAY=session['wayland_display'], DBUS_SESSION_BUS_ADDRESS=session['dbus_address'],
+        QT_QPA_PLATFORM='wayland', QT_QUICK_BACKEND='software', QT_WAYLAND_DISABLE_WINDOWDECORATION='1',
+        QT_IM_MODULE='none', LUMA_QT_RUNTIME_PREFIX=str(product/'.local/qt-wayland')), 'luma')
+    fixture = scope.enter_context(AUDIO['owned_process'](
+        [str(product/'.local/venv/bin/python'), str(ROOT/'tests/clients/render_probe.py'), '--continuous-motion'],
+        env=environment, stdout=log, stderr=log))
+    geometry = wait(lambda: next((window for window in control.state()['state']['windows']
+                                  if window['pid'] == fixture.pid and window['visible'] and window['buffer']), None),
+                    'native animated window')
+    scale = control.state()['state']['outputs'][0]['scale']
+    assert scale == 1, 'the fixture runs on one unscaled output'
+    offset = geometry['geometry_offset']
+    return [geometry['x'] - offset['x'] + 24, geometry['y'] - offset['y'] + 488]
+
+
+def monitor(desk, relay, pcm, position, result):
+    page = desk.page
+    canvas = page.locator('#desktop canvas')
+    initial_lease = desk.leases[-1]
+    time.sleep(2)
+    pcm_start = pcm.stat().st_size // 4 * 4
+    sent = downstream(relay)
+    start = time.monotonic()
+    samples = []
+    while time.monotonic() - start < MOTION_SECONDS and desk.status_snapshot()['state'] == 'connected':
+        try:
+            pixel = canvas.evaluate(READ_MOTION, position, timeout=1000)
+        except BrowserTimeout:
+            if desk.status_snapshot()['state'] == 'connected':
+                raise
+            break
+        samples.append([round(time.monotonic() - start, 3), pixel])
+        time.sleep(.2)
+    pcm_end = pcm.stat().st_size // 4 * 4
+    owner = desk.owner()
+    result.update(observed_seconds=round(time.monotonic() - start, 3), motion_samples=samples,
+                  downstream_bytes={kind: count - sent[kind] for kind, count in downstream(relay).items()},
+                  final_browser=desk.status_snapshot(), final_owner_phase=owner['phase'],
+                  same_lease=owner.get('browser_lease') == initial_lease,
+                  browser_connection_events=list(desk.connection_events))
+    with pcm.open('rb') as stream:
+        stream.seek(pcm_start)
+        raw = stream.read(pcm_end - pcm_start)
+    block = AUDIO['FRAME_BYTES'] * 5
+    powers = [AUDIO['tone_powers'](raw[i:i + block]) for i in range(0, len(raw) - block + 1, block)]
+    if result['profile'] == 'voice':
+        matches = [all(min(channel) > 1500 for channel in row) for row in powers]
+    else:
+        matches = [AUDIO['stereo_present'](row) for row in powers]
+    result.update(windows_100ms=len(matches), matching_windows_100ms=sum(matches),
+                  silent_seconds=[i // 10 for i in range(0, len(matches) - 9, 10) if not any(matches[i:i + 10])])
+
+
+def exercise(base, args, result):
+    releases = AUDIO['Releases'](args.bundle_store.resolve(strict=True))
+    product, manifest = releases.validate(args.bundle)
+    result['commit'] = manifest['commit']
+    launcher = [sys.executable, str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
+                'launch', '--bundle', args.bundle, '--']
+    home, run, tone, pcm = (base/name for name in ('home', 'session', 'tone.pcm', 'browser.pcm'))
+    home.mkdir(mode=0o700)
+    AUDIO['generate_tone'](tone)
+    with sync_playwright() as playwright, ExitStack() as scope:
+        _, session = scope.enter_context(AUDIO['LAUNCH'](
+            run, home, None, demo=False, remote=True, extra_args=['--with-remote-audio'],
+            session_root=product, launcher=launcher))
+        control = scope.enter_context(ControlClient(session['runtime']))
+        browser, speaker, log = scope.enter_context(AUDIO['audio_browser'](base, run, playwright))
+        source = runpy.run_path(str(product/'scripts/remote_audio.py'))['AudioRuntime'](session['runtime'])
+        relay = FaultProxy(urlsplit(session['remote']['url']).port, delay=.075,
+                           bits_per_second=args.link_kbps * 1000, shared_rate=True)
+        scope.callback(relay.close)
+        link = relay.url((run/'remote-url').read_text().strip())
+        desk = AUDIO['Viewer'](browser.page, run, session, control, link=link)
+        browser.focus()
+        position = render_fixture(scope, product, session, control, home, log)
+        canvas = browser.page.locator('#desktop canvas')
+        wait(lambda: canvas.evaluate(READ_MOTION, position) is not None, 'animated pixels reach the browser', 10)
+        startup_rate = browser.page.locator('#bandwidth-saving').get_attribute('data-startup-bits-per-second')
+        result.update(browser_version=browser.browser.version,
+                      profile='voice' if desk.voice.is_checked() else 'stereo',
+                      startup_bits_per_second=int(startup_rate) if startup_rate else None,
+                      audio_status_codes=[])
+        browser.page.on('response', lambda response: result['audio_status_codes'].append(response.status)
+                        if urlsplit(response.url).path == '/audio' else None)
+        with AUDIO['capture_speech'](speaker, pcm), AUDIO['playing_tone'](source, tone, log):
+            desk.start()
+            capture = wait(lambda: AUDIO['remote_capture'](source), 'remote monitor capture')
+            result['capture_sample_specification'] = capture['sample_specification']
+            monitor(desk, relay, pcm, position, result)
+        if result['final_browser']['state'] == 'connected':
+            browser.page.screenshot(path=str(base/'motion-and-audio.png'))
+    assert releases.validate(args.bundle) == (product, manifest)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--bundle-store', type=Path, required=True)
+    parser.add_argument('--bundle', required=True)
+    parser.add_argument('--link-kbps', type=int, default=1000)
+    parser.add_argument('--expect', choices=['voice', 'stereo'], required=True)
+    args = parser.parse_args()
+    if args.link_kbps <= 0:
+        parser.error('--link-kbps must be positive')
+    base = Path(tempfile.mkdtemp(prefix='remote-audio-motion-', dir=ROOT/'.local'))
+    print(base, flush=True)
+    result = dict(passed=False, bundle=args.bundle, shared_link_kbps=args.link_kbps, one_way_delay_ms=75,
+                  source_sha256={name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in (
+                      'scripts/verify-remote-audio-motion.py', 'scripts/verify-remote-audio.py',
+                      'scripts/network_fault.py', 'tests/clients/render_probe.py', 'tests/clients/RenderProbe.qml')})
+    try:
+        exercise(base, args, result)
+        assert result['same_lease'] and result['final_owner_phase'] == 'active'
+        assert result['final_browser']['state'] == 'connected', result['final_browser']
+        assert result['profile'] == args.expect, result['profile']
+        specification = 's16le 1ch 24000Hz' if args.expect == 'voice' else 's16le 2ch 48000Hz'
+        assert result['capture_sample_specification'] == specification
+        assert len({pixel for _, pixel in result['motion_samples'] if pixel is not None}) > 1
+        assert 200 in result['audio_status_codes'] and all(result['downstream_bytes'].values())
+        assert result['windows_100ms'] >= (MOTION_SECONDS - 1) * 10 and not result['silent_seconds'], result
+        result['passed'] = True
+    except Exception as error:
+        result['error'] = str(error) or repr(error)
+        raise
+    finally:
+        (base/'result.json').write_text(json.dumps(result, ensure_ascii=False, indent=2)+'\n')
+
+
+if __name__ == '__main__':
+    main()
