@@ -203,26 +203,61 @@ ApplicationWindow {
             Rectangle {
                 Layout.fillWidth: true; Layout.fillHeight: true; color: theme.tokens.colors.panel
                 ListView {
-                    id: listing; anchors.fill: parent; clip: true; focus: true; model: browser; currentIndex: browser.selectedRow
+                    id: listing
+                    anchors.fill: parent
+                    clip: true
+                    focus: true
+                    activeFocusOnTab: true
+                    model: browser
+                    currentIndex: browser.selectedRow
+                    Accessible.role: Accessible.List
+                    Accessible.name: "Files in this folder"
+                    readonly property bool _lumaReportsAccessibleSelection: true
+                    readonly property bool interactionAllowed: root.active && !chooser.confirming
                     boundsBehavior: Flickable.StopAtBounds
-                    onCurrentIndexChanged: positionViewAtIndex(currentIndex, ListView.Contain)
+                    onCurrentIndexChanged: if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain)
+                    FileSelectionEvents {
+                        id: selectionEvents
+                        browser: listing.model
+                        view: listing
+                        publishAllowed: listing.interactionAllowed
+                    }
                     Keys.onDownPressed: event => { browser.stepModified(1, chooser.multiple ? event.modifiers : 0); event.accepted = true; }
                     Keys.onUpPressed: event => { browser.stepModified(-1, chooser.multiple ? event.modifiers : 0); event.accepted = true; }
-                    Keys.onReturnPressed: chooser.activate(browser.selectedRow)
                     Keys.onPressed: event => {
-                        if (event.key === Qt.Key_Home) { browser.select(0); event.accepted = true; }
+                        if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                            if (!event.isAutoRepeat)
+                                chooser.activate(browser.selectedRow, true);
+                            event.accepted = true;
+                        }
+                        else if (event.key === Qt.Key_Home) { browser.select(0); event.accepted = true; }
                         else if (event.key === Qt.Key_End) { browser.select(count - 1); event.accepted = true; }
                         else if (event.key === Qt.Key_A && (event.modifiers & Qt.ControlModifier) && chooser.multiple) { chooser.selectAll(); event.accepted = true; }
                     }
                     delegate: Rectangle {
                         id: row
                         required property int index; required property var entryInfo
+                        property bool selectionEventsReady: false
                         width: ListView.view.width; height: 36
                         color: entryInfo.selected ? theme.tokens.colors.selection : theme.tokens.colors.transparent
                         border.width: listing.activeFocus && listing.currentIndex === index ? 2 : 0; border.color: theme.tokens.colors.focus
-                        Label { anchors.fill: parent; anchors.leftMargin: 8; verticalAlignment: Text.AlignVCenter; text: (entryInfo.directory ? "▸ " : "") + entryInfo.name; textFormat: Text.PlainText; elide: Text.ElideMiddle; color: theme.tokens.colors.text }
-                        MouseArea { anchors.fill: parent; onClicked: mouse => { listing.forceActiveFocus(); chooser.pick(row.index, mouse.modifiers); }; onDoubleClicked: chooser.activate(row.index) }
-                        Accessible.role: Accessible.ListItem; Accessible.name: entryInfo.name; Accessible.selected: entryInfo.selected
+                        Label { anchors.fill: parent; anchors.leftMargin: 8; verticalAlignment: Text.AlignVCenter; text: (entryInfo.directory ? "▸ " : "") + entryInfo.name; textFormat: Text.PlainText; elide: Text.ElideMiddle; color: theme.tokens.colors.text; Accessible.ignored: true }
+                        MouseArea { anchors.fill: parent; onClicked: mouse => { listing.forceActiveFocus(); chooser.pick(row.index, mouse.modifiers); }; onDoubleClicked: chooser.activate(row.index, false) }
+                        Accessible.role: Accessible.ListItem
+                        Accessible.name: entryInfo.name
+                        Accessible.description: entryInfo.directory ? "Folder" : ""
+                        Accessible.focusable: true
+                        Accessible.selectable: true
+                        Accessible.selected: entryInfo.selected
+                        Accessible.onSelectedChanged: if (selectionEventsReady && listing.interactionAllowed)
+                            selectionEvents.queue(row, entryInfo.selected)
+                        Accessible.onPressAction: {
+                            if (listing.interactionAllowed && !chooser.busy && !browser.busy) {
+                                chooser.pick(row.index, 0);
+                                listing.forceActiveFocus();
+                            }
+                        }
+                        Component.onCompleted: selectionEventsReady = true
                     }
                     ScrollBar.vertical: ScrollBar {}
                 }

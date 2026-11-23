@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
 import signal
 import subprocess
 import sys
@@ -24,6 +25,9 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--remote-input',action='store_true');parser.add_argument('--document-portal',action='store_true')
     parser.add_argument('--contrast', action='store_true', help='exercise both high contrast palettes in the live chooser')
     parser.add_argument('--accent', action='store_true', help='exercise painted accent selection in the live chooser')
+    parser.add_argument('--accessibility', action='store_true', help='exercise keyboard and AT-SPI through an actual portal request')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args=parser.parse_args()
     if args.document_portal:
         from document_portal_validation import enter_namespace, reap_adopted
@@ -38,18 +42,36 @@ def main():
     sources=[Path(__file__),ROOT/'tests/clients/portal_qt.py',*sorted((ROOT/'files').glob('*.*')),*sorted((ROOT/'portal').glob('*')),*sorted((ROOT/'dependencies/portal').glob('*')),
         ROOT/'ui/tokens.json', ROOT/'scripts/appearance.py', *sorted((ROOT/'ui/Luma').glob('*')),
         *[ROOT/'scripts'/name for name in ('appearance_preferences.py','portal_settings.py','portal_backend.py','portal_ui.py','portal_runtime.py','portal_frontend.py','portal_probe.py','portal_documents.py','portal_sandbox.py','document_portal_probe.py','document_portal_control.py','document_portal_validation.py','display_lease.py','run-session.py','run-session.sh','qt_runtime.py','content_handlers.py','mime_associations.py','desktop_catalog.py','validation_remote.py','verify-remote-input-integration.py','validation.py','control_client.py','capture.py')]]
+    if args.accessibility:
+        sources.extend((ROOT/'scripts/verify-shell-accessibility.py', ROOT/'tests/clients/atspi_probe.py'))
     result=dict(scope='actual private standard portal frontend, real Qt Quick chooser input and caller responses; '+('real app-scoped FUSE clients and filtered bus proxies'if args.document_portal else'no sandbox document export acceptance'),remote=args.remote_input,document_portal=args.document_portal,
         contrast=args.contrast, accent=args.accent, checks=[],sources={str(p.relative_to(ROOT)):sha(p)for p in sources},references=_transport.reference_processes(),gpu_validation=False)
     clients=[];session=None;launcher=None;remote=None;uis={};readers={};document_suite=None
+    actor = None
     display_pins=ExitStack()
     display_paths={}
     def read(path):return json.loads(path.read_text())if path.exists()else{}
     def record(name):result['checks'].append(dict(name=name,passed=True));print(name,flush=True)
     try:
-        command=[str(ROOT/'scripts/run-session.sh'),'--with-portal','--output-dir',str(desktop)]
+        if args.installed_bundle:
+            from releasectl import Releases
+            store, name = args.installed_bundle
+            releases = Releases(Path(store))
+            product, bundle = releases.validate(name)
+            result['bundle_commit'] = bundle['commit']
+            result['chooser_qml_sha256'] = sha(product/'files/Chooser.qml')
+            command = ['/usr/bin/python3', str(ROOT/'scripts/releasectl.py'), '--store',
+                       str(releases.store), 'launch', '--bundle', name, '--']
+        else:
+            result['chooser_qml_sha256'] = sha(ROOT/'files/Chooser.qml')
+            command = [str(ROOT/'scripts/run-session.sh'), '--profile', args.profile]
+        command += ['--with-portal', '--output-dir', str(desktop)]
         if args.document_portal:command.append('--with-document-portal')
         if args.remote_input:command.append('--with-remote')
-        launcher=subprocess.Popen(command,env=dict(os.environ,HOME=str(home)),stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+        environment = dict(os.environ, HOME=str(home))
+        if args.accessibility:
+            environment['QT_LINUX_ACCESSIBILITY_ALWAYS_ON'] = '1'
+        launcher=subprocess.Popen(command,env=environment,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
         def ready():
             if launcher.poll()is not None:raise RuntimeError(launcher.communicate())
             return (desktop/'session.json').exists()
@@ -127,6 +149,80 @@ def main():
                 click('listing');ev('key','Home')
                 for _ in range(index):ev('key','Down')
                 wait(lambda:ui()['selected']==index,'actual chooser row '+name)
+            if args.accessibility:
+                first, second = '01 <b>中文.txt', '02-other.txt'
+                request(multiple=True)
+                accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+                actor = accessibility(session, run)
+                wait(lambda: actor.request('retarget', pid=current['pid']), 'actual chooser on private AT-SPI bus')
+                # A caller without a parent window has no activation token.
+                click('listing')
+                wait(lambda: ui()['ui']['active'], 'standalone chooser has keyboard focus')
+                ev('key', 'ctrl+l')
+                wait(lambda: ui()['ui']['addressFocused'], 'keyboard focus on Folder path')
+                ev('type', '--clearmodifiers', str(folder))
+                ev('key', 'Return')
+                settled(folder)
+                ev('key', 'Home', 'Down')
+                actor.node(first, 'list item', focused=True, selected=True)
+                after = max((event['sequence'] for event in actor.request('events')), default=0)
+                ev('key', 'shift+Down')
+                wait(lambda: (value := ui())['rows'][value['selected']]['name'] == second,
+                     'keyboard focus on the end of the selected range')
+                nodes = {node['name']: node for node in actor.snapshot() if not node.get('error')}
+                listing_node, first_node, second_node = (nodes.get(label) for label in
+                    ('Files in this folder', first, second))
+                assert listing_node and listing_node['role'] == 'list'
+                for node in (first_node, second_node):
+                    assert node and node['role'] == 'list item'
+                    assert node['parent'] == [listing_node['service'], listing_node['path']]
+                    assert {'selectable', 'selected'} <= set(node['states'])
+                assert 'focused' not in first_node['states'] and 'focused' in second_node['states']
+
+                def range_events():
+                    events = [event for event in actor.request('events', after=after)
+                              if event['sender'] == listing_node['service']]
+                    row_events = [event for event in events if event['path'] == second_node['path']
+                                  and event['member'] == 'StateChanged' and event['args'][:2] == ['selected', 1]]
+                    if row_events:
+                        list_events = [event for event in events if event['path'] == listing_node['path']
+                                       and event['member'] == 'SelectionChanged'
+                                       and event['sequence'] > row_events[-1]['sequence']]
+                        if list_events:
+                            return row_events + list_events
+                    return None
+
+                events = wait(range_events, 'AT-SPI delivers row and aggregate selection changes')
+                assert len(events) == 2
+                result['accessibility_before_submit'] = dict(listing=listing_node, rows=[first_node, second_node],
+                                                              selection_events=events)
+                record('AT-SPI exposes row focus, selection states and one aggregate selection notification')
+                ev('key', 'shift+Tab')
+                wait(lambda: not ui()['ui']['listingFocused'], 'reverse Tab leaves the file list')
+                ev('key', 'Tab')
+                actor.node(second, 'list item', focused=True, selected=True)
+                record('Tab returns to the focused file after visiting the preceding control')
+                ev('key', 'Return')
+                result['keyboard_response'] = response(0)
+                assert result['keyboard_response']['uris'] == [(folder/label).as_uri() for label in (first, second)]
+                record('keyboard-only range selection returns both files using Return')
+                request()
+                wait(lambda: actor.request('retarget', pid=current['pid']), 'next chooser on private AT-SPI bus')
+                navigate(folder)
+                ev('key', 'Home', 'Return')
+                settled(folder/'Nested')
+                ev('key', 'alt+Up')
+                settled(folder)
+                record('Return enters the focused directory and Alt+Up returns to its parent')
+                ev('key', 'ctrl+l')
+                wait(lambda: ui()['ui']['addressFocused'], 'returned chooser address focus')
+                node = actor.press(second, 'list item')
+                focused = actor.node(second, 'list item', selected=True, focused=True)
+                assert node['path'] == focused['path']
+                ev('key', 'KP_Enter')
+                assert response(0)['uris'] == [(folder/second).as_uri()]
+                record('AT-SPI Press selects and focuses a file before keypad Enter sends its URI')
+
             direct_code='''import asyncio,json,sys
 from pathlib import Path
 sys.path.insert(0,str(Path.cwd()/'scripts'))
@@ -448,6 +544,8 @@ asyncio.run(probe())
                 result['portal_after_crash']=latest['portal_status']
                 request();click('cancel');response(1)
                 record('actual backend SIGKILL retires the original chooser and a fresh request reaches the replacement behind the original frontend')
+            if args.installed_bundle:
+                assert releases.validate(name)[1] == bundle
             result['passed']=True
     except BaseException:
         result.update(passed=False,error=traceback.format_exc());print(result['error'],flush=True)
@@ -459,6 +557,8 @@ asyncio.run(probe())
             try:capture(session['display'],session['xauthority'],run/'failure.png',session['host_window'])
             except Exception:pass
     finally:
+        if actor:
+            actor.close()
         if document_suite:
             try:document_suite.close()
             except BaseException as error:result['document_cleanup_error']=repr(error)

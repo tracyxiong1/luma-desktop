@@ -108,11 +108,18 @@ class Chooser(QObject):
         if self.mode=='save'and 0<=index<len(self.browser.current.rows):
             row=self.browser.current.rows[index]
             if not row['directory']:self._name=row['_name'];self.changed.emit()
-    @Slot(int)
-    def activate(self,index):
-        if not 0<=index<len(self.browser.current.rows):return
-        if self.browser.current.rows[index]['directory']:self.browser.activate(index)
-        elif self.mode not in ('directory','save-files'):self.pick(index,0);self.accept(False)
+    @Slot(int, bool)
+    def activate(self, index, keep_selection):
+        tab = self.browser.current
+        if self.busy or self.browser.busy or not 0 <= index < len(tab.rows):
+            return
+        entry = tab.rows[index]
+        if entry['directory']:
+            self.browser.activate(index)
+        elif self.mode not in ('directory', 'save-files'):
+            if not (keep_selection and self.multiple and entry['_name'] in tab.selection):
+                self.pick(index, 0)
+            self.accept(False)
 
     @Slot()
     def selectAll(self):
