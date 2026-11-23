@@ -243,10 +243,9 @@ def multiple_formats(desk, source, raw, record, evidence, *, baseline):
         assert raw.property_value(requestor, prop)[:2] == (raw.atom('INCR'), 32)
         wait(lambda: property_event(raw, requestor, prop), 'incremental batch header')
         evidence[mime] = finish_transfer(raw, requestor, mime, prop, content)
-        assert not notice_for(raw, requestor, 'CLIPBOARD', mime)
     raw.delete(requestor, table)
     assert raw.owner() == owner and not raw.errors
-    assert not notice_for(raw, requestor, 'CLIPBOARD', 'MULTIPLE')
+    assert raw.take(31, lambda event: event.requestor == requestor) is None
     record('both incremental formats complete without individual notifications')
 
     raw.change(requestor, table, raw.atom('ATOM_PAIR'), pairs, 32)
@@ -279,6 +278,7 @@ def multiple_formats(desk, source, raw, record, evidence, *, baseline):
     assert raw.property_value(requestor, table) == (raw.atom('ATOM_PAIR'), 32, pair)
     assert raw.property_value(requestor, primary_prop) == (raw.atom('UTF8_STRING'), 8, primary)
     assert raw.owner('PRIMARY') == owner and not raw.errors
+    assert raw.take(31, lambda event: event.requestor == requestor) is None
     evidence['primary'] = {'bytes': len(primary), 'sha256': hashlib.sha256(primary).hexdigest()}
     record('a batch also returns a short UTF-8 primary selection with an ATOM request list')
 
@@ -315,6 +315,7 @@ def main():
                                  '--store', str(releases.store), 'launch', '--bundle', name, '--'])
     before = tuple(map(path_identity, REFERENCE))
     result = dict(passed=False, remote=args.remote_input, baseline=args.expect_canceled_format or args.expect_unsupported_batch,
+                  verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
                   bundle_commit=package.get('commit'), checks=[], evidence={})
 
     def record(check):
