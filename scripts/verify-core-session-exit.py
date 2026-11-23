@@ -16,6 +16,7 @@ from urllib.parse import urlsplit
 from urllib.request import Request, urlopen
 
 from control_client import ControlClient
+from releasectl import Releases
 from validation import path_identity, pin_paths, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
@@ -65,11 +66,13 @@ def session_code(url, *, cookie=None, token=None):
             return error.code
 
 
-def verify_exit(run, fault, previous, remote_input):
+def verify_exit(run, fault, previous, remote_input, launcher, session_root):
     remote_flags = ['--with-remote'] if remote_input else []
-    process = subprocess.Popen([str(ROOT/'scripts/run-session.sh'), '--with-demo', '--with-gtk',
+    process = subprocess.Popen([*launcher, '--with-demo', '--with-gtk',
                                 '--with-chromium', '--with-x11', *remote_flags, '--output-dir', str(run)],
-                               cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+                               cwd=session_root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    operator_stop = fault == 'stop-stalled-core'
+    failed = fault is not None and not operator_stop
     client = None
     descriptors = {}
     display_pins = ExitStack()
@@ -162,22 +165,40 @@ def verify_exit(run, fault, previous, remote_input):
                 send('type', '--clearmodifiers', '--', '-after-brief-pause')
                 wait(lambda: (run/'input.txt').read_text() == text+'-after-brief-pause',
                      'original Notes receives input after a short Core pause')
+            if operator_stop:
+                signal.pidfd_send_signal(core_pidfd, signal.SIGSTOP)
+                wait(core_stopped, 'Core is paused before requesting stop')
             fired_ns = time.monotonic_ns()
             if fault == 'core_stall':
                 signal.pidfd_send_signal(core_pidfd, signal.SIGSTOP)
                 wait(core_stopped, 'Core stays stopped until the watchdog acts')
-            elif fault:
+            elif failed:
                 target = 'compositor_pid' if fault == 'compositor' else 'xvfb_pid'
                 signal.pidfd_send_signal(descriptors[target], signal.SIGKILL)
             else:
                 status(run, 'stop').check_returncode()
             websocket_elapsed_ns = None
+            listener_elapsed_ns = None
             if client:
-                wait(lambda: not client.socket.thread.is_alive(), 'original authenticated WebSocket closes', 9)
-                websocket_elapsed_ns = time.monotonic_ns() - fired_ns
-        _, error = process.communicate(timeout=18)
+                address = urlsplit(url)
+                assert address.hostname == '127.0.0.1'
+                listening = f'0100007F:{address.port:04X}'
+
+                def ingress_closed():
+                    nonlocal websocket_elapsed_ns, listener_elapsed_ns
+                    if websocket_elapsed_ns is None and not client.socket.thread.is_alive():
+                        websocket_elapsed_ns = time.monotonic_ns() - fired_ns
+                    if listener_elapsed_ns is None:
+                        # Observe the socket without adding connections to the gateway's accept queue.
+                        rows = (line.split() for line in Path('/proc/net/tcp').read_text().splitlines()[1:])
+                        if not any(row[1] == listening and row[3] == '0A' for row in rows):
+                            listener_elapsed_ns = time.monotonic_ns() - fired_ns
+                    return websocket_elapsed_ns is not None and listener_elapsed_ns is not None
+
+                wait(ingress_closed, 'original authenticated WebSocket and kernel listener close', 12)
+        _, error = process.communicate(timeout=24)
         (run/'supervisor-stderr.log').write_bytes(error)
-        assert process.returncode == (1 if fault else 0), error.decode(errors='replace')
+        assert process.returncode == (1 if failed else 0), error.decode(errors='replace')
         elapsed_ns = time.monotonic_ns() - fired_ns
         for name, fd in descriptors.items():
             wait(lambda: select.select([fd], [], [], 0)[0], name + ' original process exited', 5)
@@ -194,7 +215,7 @@ def verify_exit(run, fault, previous, remote_input):
         command = status(run)
         command.check_returncode()
         terminal = json.loads(command.stdout)
-        assert terminal['session_status'] == ('failed' if fault else 'stopped')
+        assert terminal['session_status'] == ('failed' if failed else 'stopped')
         assert terminal['remote_status'] == ('source_blocked' if remote_input else 'disabled')
         assert terminal['remote'] is None and terminal['remote_pids'] == []
         assert terminal['shell_status'] == 'stopped' and terminal['shell_ready_ns'] is None
@@ -202,7 +223,7 @@ def verify_exit(run, fault, previous, remote_input):
         assert status(run, 'restart-shell').returncode != 0
         remote = json.loads((run/'remote-supervisor.json').read_text())['source_failures'][-1] if remote_input else {}
         failure = terminal['session_failure']
-        if fault:
+        if failed:
             assert failure['exit_code'] == -signal.SIGKILL
             assert fired_ns <= failure['detected_ns'] <= terminal['session_finished_ns']
             if fault == 'core_stall':
@@ -222,10 +243,17 @@ def verify_exit(run, fault, previous, remote_input):
         else:
             assert failure is None
             if remote_input:
-                assert remote['reason'] == 'session_shutdown' and remote['acknowledged']
+                assert remote['reason'] == 'session_shutdown' and remote['acknowledged'] is not operator_stop
+        if operator_stop:
+            assert (run/'input.txt').read_text() == text
+            observation = dict(websocket_closed_ns=websocket_elapsed_ns, listener_closed_ns=listener_elapsed_ns,
+                               finished_ns=elapsed_ns, remote_fence_acknowledged=remote['acknowledged'],
+                               terminal_status=terminal['session_status'])
+            (run/'shutdown-observation.json').write_text(json.dumps(observation, indent=2)+'\n')
+            assert max(websocket_elapsed_ns, listener_elapsed_ns) < 2_000_000_000, observation
         return dict(scenario=fault or 'normal_stop', input='RFB' if remote_input else 'Native XTEST',
                     exit=process.returncode, finished_ns=elapsed_ns, fired_ns=fired_ns,
-                    websocket_closed_ns=websocket_elapsed_ns, failure=failure,
+                    websocket_closed_ns=websocket_elapsed_ns, listener_closed_ns=listener_elapsed_ns, failure=failure,
                     remote_reason=remote.get('reason'), remote_fence_acknowledged=remote.get('acknowledged'),
                     tested_pids=resolved_pids, prior_credentials_rejected=len(previous),
                     source_sha256=original['compositor_build']['sha256'], cleanup=True), credentials
@@ -245,25 +273,43 @@ def verify_exit(run, fault, previous, remote_input):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--core-stall', action='store_true')
+    scenarios_option = parser.add_mutually_exclusive_group()
+    scenarios_option.add_argument('--core-stall', action='store_true')
+    scenarios_option.add_argument('--operator-stop', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
-    scope = 'core-stall' if args.core_stall else 'core-session-exit'
+    session_root = ROOT
+    launcher = [str(ROOT/'scripts/run-session.sh')]
+    package = {}
+    if args.installed_bundle:
+        store, name = args.installed_bundle
+        releases = Releases(Path(store))
+        session_root, package = releases.validate(name)
+        launcher = ['/usr/bin/python3', str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
+                    'launch', '--bundle', name, '--']
+    scope = 'core-stall' if args.core_stall else 'operator-stop' if args.operator_stop else 'core-session-exit'
     root = ROOT/'.local/verification'/f"{scope}-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     root.mkdir(parents=True, mode=0o700)
-    result = dict(passed=False, source_hashes=sources(), checks=[])
+    result = dict(passed=False, source_hashes=sources(), bundle_commit=package.get('commit'), checks=[])
     reference = reference_display()
     previous = []
-    scenarios = (('core_stall', False), ('core_stall', True), (None, True)) if args.core_stall else (
-        ('compositor', True), ('display_backend', True), (None, True))
+    if args.core_stall:
+        scenarios = (('core_stall', False), ('core_stall', True), (None, True))
+    elif args.operator_stop:
+        scenarios = ((None, True), ('stop-stalled-core', True))
+    else:
+        scenarios = (('compositor', True), ('display_backend', True), (None, True))
     try:
         for fault, remote_input in scenarios:
             name = (fault or 'normal-stop') + ('-rfb' if remote_input else '-native')
-            entry, old = verify_exit(root/name, fault, previous, remote_input)
+            entry, old = verify_exit(root/name, fault, previous, remote_input, launcher, session_root)
             result['checks'].append(entry)
             if old:
                 previous.append(old)
             print(name, 'verified', flush=True)
         assert reference_display() == reference
+        if args.installed_bundle:
+            assert releases.validate(args.installed_bundle[1])[1] == package
         result['reference_unchanged'] = True
         assert sources() == result['source_hashes']
         result['passed'] = True

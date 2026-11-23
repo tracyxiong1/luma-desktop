@@ -102,13 +102,15 @@ def stop_connection(server, connection):
     connection.stop.set()
     with server.state_lock:
         lease, raw_socket = connection.lease, connection.socket
-    if lease is not None:
-        server.input_owner.mark_retiring(lease, 'client_disconnect')
-    if raw_socket is not None:
-        try:
-            raw_socket.shutdown(socket.SHUT_RDWR)
-        except OSError:
-            pass
+    try:
+        if lease is not None:
+            server.input_owner.mark_retiring(lease, 'client_disconnect')
+    finally:
+        if raw_socket is not None:
+            try:
+                raw_socket.shutdown(socket.SHUT_RDWR)
+            except OSError:
+                pass
 
 
 def stop_video(server, connection):
@@ -972,8 +974,10 @@ def main():
         record('gateway_control_lost')
         sys.exit(os.EX_TEMPFAIL)
     finally:
-        link.unlink(missing_ok=True)
         server.stopping.set()
+        # Stop accepting TCP connections before waiting on lease and media cleanup.
+        server.server_close()
+        link.unlink(missing_ok=True)
         with server.state_lock:
             connection = server.connection
         if connection is not None:
@@ -985,7 +989,6 @@ def main():
         server.input_owner.close()
         if connection is not None:
             connection.done.wait(.25)
-        server.server_close()
 
 
 if __name__ == '__main__':

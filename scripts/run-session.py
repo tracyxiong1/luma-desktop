@@ -1157,10 +1157,10 @@ def launch_generation(parser, args, core_recovery=None):
         def remote_pids():
             return [process.pid for process in (exporter, gateway) if process is not None and process.poll() is None]
 
-        def stop_gateway():
+        def stop_gateway(*, signalled=False):
             nonlocal gateway
             if gateway is not None:
-                if gateway.poll() is None:
+                if not signalled and gateway.poll() is None:
                     gateway.terminate()
                 try:
                     gateway.wait(timeout=3)
@@ -1659,6 +1659,15 @@ def launch_generation(parser, args, core_recovery=None):
     finally:
         signal.signal(signal.SIGTERM, core_recovery.request_stop if core_recovery else signal.SIG_IGN)
         signal.signal(signal.SIGINT, core_recovery.request_stop if core_recovery else signal.SIG_IGN)
+        gateway_signalled = False
+        if gateway is not None:
+            try:
+                # Close browser ingress while the supervisor still waits for the Core fence.
+                if gateway.poll() is None:
+                    gateway.terminate()
+                gateway_signalled = True
+            except OSError as error:
+                print(f'Cannot begin remote gateway shutdown: {error}', file=sys.stderr)
         if widget_host:
             widget_host.close()
             if manifest is not None:
@@ -1706,7 +1715,7 @@ def launch_generation(parser, args, core_recovery=None):
                 supervisor.close()
         if gateway is not None:
             try:
-                stop_gateway()
+                stop_gateway(signalled=gateway_signalled)
             except OSError as error:
                 print(f'Cannot close remote gateway during shutdown: {error}', file=sys.stderr)
         if remote_files is not None and gateway is None:
