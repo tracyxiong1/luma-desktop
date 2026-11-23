@@ -25,7 +25,9 @@ use smithay::wayland::selection::data_device::{
 use smithay::wayland::selection::primary_selection::{
     set_primary_focus, PrimarySelectionHandler, PrimarySelectionState,
 };
-use smithay::wayland::selection::{SelectionHandler, SelectionSource, SelectionTarget};
+use smithay::wayland::selection::{
+    clear_destroyed_client_selection, SelectionHandler, SelectionSource, SelectionTarget,
+};
 use smithay::{delegate_data_device, delegate_output, delegate_primary_selection, delegate_seat};
 
 impl SeatHandler for Luma {
@@ -90,6 +92,13 @@ impl SelectionHandler for Luma {
             SelectionTarget::Primary => self.primary_generation += 1,
         }
         self.publish_xwayland_selection(target, mimes);
+    }
+
+    fn selection_source_destroyed(&mut self, target: SelectionTarget, source: SelectionSource) {
+        let seat = self.seat.clone();
+        if clear_destroyed_client_selection(&self.display_handle, &seat, target, &source) {
+            self.new_selection(target, None, seat);
+        }
     }
 
     fn send_selection(

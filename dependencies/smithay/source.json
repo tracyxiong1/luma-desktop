@@ -143,6 +143,10 @@
     {
       "path": "dependencies/smithay/0035-xwayland-recovery-inputs.patch",
       "sha256": "9a9b00fcfec7f37a60b7a21e46833891c3e744fe8d1a533cb1d915070c59a92c"
+    },
+    {
+      "path": "dependencies/smithay/0036-retire-wayland-selection-sources.patch",
+      "sha256": "954a67ff9f167c8d362ec0097fd64c052128bc204a46ed1318b8a2fd43aa69b0"
     }
   ]
 }

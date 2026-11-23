@@ -370,7 +370,7 @@ static void command(char *line) {
     } else if (!strcmp(words[0], "pause") && count == 1) {
         if (receiving) reading = false; else snprintf(command_error, sizeof command_error, "no active receive");
     } else if (!strcmp(words[0], "cancel") && count == 1) receive_close();
-    else if (!strcmp(words[0], "offer") && (count == 3 || count == 4)) {
+    else if ((!strcmp(words[0], "offer") || !strcmp(words[0], "transient-offer")) && (count == 3 || count == 4)) {
         if (!keyboard_focus || !input_serial) snprintf(command_error, sizeof command_error, "offer requires a real focused key/button press");
         else {
             struct stat statbuf; int fd = open(words[2], O_RDONLY | O_CLOEXEC | O_NONBLOCK);
@@ -391,6 +391,10 @@ static void command(char *line) {
                     wl_data_source_offer(value->object, value->mime);
                     if (count == 4) wl_data_source_offer(value->object, words[3]);
                     wl_data_device_set_selection(device, value->object, input_serial);
+                    if (!strcmp(words[0], "transient-offer")) {
+                        wl_data_source_destroy(value->object);
+                        value->object = NULL;
+                    }
                 }
             }
         }
