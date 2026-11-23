@@ -37,7 +37,7 @@ OpenURI 和 OpenFile 的 D-Bus 处理器通过 `busctl` 在本会话的私有总
 
 文档模式通过 `run-session.sh` 进入私有用户／挂载命名空间，再创建本会话 D-Bus；已处于兼容的私有命名空间时复用该映射。内部 UID 0 仅映射当前调用用户，挂载传播为 private。它不授予宿主 root 权限；该模式需要可用的 user namespace、`/dev/fuse` 和 FUSE 挂载能力。普通应用应由该独立会话启动，以使用兼容的 D-Bus UID 映射与文档视图。直接运行 Python 入口而缺少所需命名空间会拒绝启动。
 
-启动器先等待原 Document Portal PID 的总线所有权、GetMountPoint 和实际 `fuse.portal` 挂载，再启动 FileChooser frontend。状态记录包含文档 PID、挂载身份和命名空间。文档服务意外死亡时标记 failed，停止原 FileChooser backend，使待处理及后续选择返回失败；Core/Shell 保持。当前没有自动重启文档服务。
+启动器先核对 Document Portal PID 的总线所有权、GetMountPoint 和实际 `fuse.portal` 挂载，再启动 FileChooser frontend。文档服务退出时，监督器停止原后端并等待原挂载退役，再启动锁定版本的文档服务和后端。替代挂载就绪后，重开的沙箱应用可以使用已保存的授权。旧沙箱进程仍绑定已断开的挂载。故障空档内导出失败会返回失败码并清空返回的 URI。[崩溃恢复验证](../../docs/verification/2026-11-18-m2-document-portal.md#文档服务崩溃后的重新挂载)
 
 显示编号锁使用映射前的同一用户协调键，并跨命名空间继承 `LUMA_DISPLAY_LEASE_UID`。目录和文件的实际所有权检查仍使用当前命名空间 UID；协调键不作为身份凭据。原生会话、文档会话和浏览器夹具在 X socket 出现前也共享保留锁。
 
