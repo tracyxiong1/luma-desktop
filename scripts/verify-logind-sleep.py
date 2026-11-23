@@ -102,7 +102,7 @@ class DelayedInhibitorService(SleepService):
 
 
 def exercise_monitor_recovery(bus, service, session, run, commands, control, remote_input, record, hints, result,
-                              stall):
+                              stall, retry_root=None):
     hint = hints(FIRST) if hints else None
 
     def receive(peer, message):
@@ -158,6 +158,19 @@ def exercise_monitor_recovery(bus, service, session, run, commands, control, rem
     bus.bindings[(owner.unique_name, core)] = FIRST
     bus.claim(owner)
     wait(lambda: READ(run/'logind-lock.json').get('sleep') == 'armed', 'original monitor has its inhibitor')
+    if retry_root and session.get('logind_lock_retry_supported'):
+        healthy = HELPERS['command'](run, 'restart-logind', session_root=retry_root)
+        assert healthy.returncode != 0 and 'not waiting for a retry' in healthy.stderr
+        assert READ(run/'session.json')['logind_lock_pid'] == monitor
+        record('an explicit retry request leaves the healthy monitor running')
+        stale = run/'stale-control'
+        stale.mkdir()
+        (stale/'session.json').write_text(json.dumps(dict(
+            session, logind_lock_status='restart_limited', session_start_ticks='0')))
+        rejected = HELPERS['command'](stale, 'restart-logind', session_root=retry_root)
+        assert rejected.returncode != 0 and 'no longer running' in rejected.stderr
+        assert READ(run/'session.json')['logind_lock_pid'] == monitor
+        record('a stale session owner identity cannot receive a retry request')
     if stall:
         supervisor = session['session_pid']
         pause(monitor)
@@ -249,8 +262,13 @@ def exercise_monitor_recovery(bus, service, session, run, commands, control, rem
         wait(lambda: control.request('metrics')['session_lock'] == 'locked', 'the binding still accepts a system Lock')
         record('an awake crash closes the old delay FD, obtains a new one and restores actual logind Lock')
 
+        if retry_root:
+            service.signal(bus, owner, True)
+            wait(lambda: READ(run/'logind-lock.json').get('sleep') == 'covered'
+                 and service.closed(service.inhibitors[2]), 'the retry limit is reached while Core is covered')
+            wait(lambda: control.request('metrics')['sleep_lock'] == 'covered', 'Core confirms the protected state')
         kill(third)
-        fourth = replacement(third, 3, 'armed')
+        fourth = replacement(third, 3, 'covered' if retry_root else 'armed')
         kill(fourth)
         wait(lambda: READ(run/'session.json').get('logind_lock_status') == 'restart_limited',
              'the monitor hits its retry limit')
@@ -258,8 +276,60 @@ def exercise_monitor_recovery(bus, service, session, run, commands, control, rem
         assert terminal['logind_lock_pid'] is None and terminal['logind_lock_restarts'] == 3
         assert terminal['compositor_pid'] == core and terminal['shell_pid'] == session['shell_pid']
         assert terminal['session_status'] == 'running'
-        assert control.request('metrics')['session_lock'] == 'locked'
+        assert control.request('metrics')['session_lock'] == ('sleep_protected' if retry_root else 'locked')
         record('the monitor crash loop stops at its retry limit and leaves the original session locked and running')
+        if retry_root:
+            for marker in commands.iterdir():
+                marker.unlink()
+            service.signal(bus, owner, False)
+            assert frame('03-wake-without-monitor').getextrema() == ((0, 0),)*3
+            assert not (commands/'pid').exists() and len(service.inhibitors) == 3
+            if remote:
+                assert LOCK['REMOTE_STRIP'](remote, 80, 384, 96, y=120).getextrema() == ((0, 0),)*3
+            record('wake while the monitor is absent leaves the same desktop and input protected')
+
+            requested = HELPERS['command'](run, 'restart-logind', session_root=retry_root)
+            if not terminal.get('logind_lock_retry_supported'):
+                assert requested.returncode != 0
+                compatible = HELPERS['command'](run, 'restart-logind', session_root=ROOT)
+                assert compatible.returncode != 0 and 'does not support logind retry' in compatible.stderr
+                result['previous_bundle'] = dict(command_status=requested.returncode,
+                                                 new_cli_refused=True,
+                                                 terminal=terminal['logind_lock_status'])
+                assert READ(run/'session.json')['logind_lock_status'] == 'restart_limited'
+                assert control.request('metrics')['sleep_lock'] == 'covered'
+                raise AssertionError('the installed launcher has no manual logind retry')
+            requested.check_returncode()
+            fifth = replacement(fourth, 4, 'armed')
+            assert monitor_socket(fifth) != initial_socket and len(service.inhibitors) == 4
+            assert not service.closed(service.inhibitors[3])
+            wait(lambda: (commands/'locked').is_file(), 'recovered monitor opens a new locker for the real wake state')
+            (commands/'draw').touch()
+            wait(lambda: frame('04-manual-retry-locker').getpixel((125, 125)) == color
+                 and (commands/'keyboard').is_file(), 'new lock surface appears without exposing the desktop')
+            assert control.request('metrics')['presented_windows'] == []
+            if hint:
+                assert hint.values()[-1] is True
+            record('the sessionctl retry reopens the bridge, obtains a new inhibitor and retains authentication')
+
+            desk.send('key', 'z', 'Return')
+            wait(lambda: (commands/'rejected').is_file(), 'the new lock still rejects incorrect credentials')
+            assert control.request('metrics')['session_lock'] == 'locked'
+            desk.send('key', 'a', 'Return')
+            wait(lambda: control.request('metrics')['session_lock'] == 'unlocked'
+                 and READ(run/'qt-ime.json').get('focused') is True, 'authentication returns focus to the same Notes')
+            restored = desk.window('org.luma.Probe')
+            assert (restored['pid'], restored['id']) == (notes['pid'], notes['id'])
+            desk.send('type', '--clearmodifiers', '--', ' retry')
+            wait(lambda: READ(run/'qt-ime.json').get('text') == 'before after retry',
+                 'the same application and input connection work after explicit retry')
+            record('valid authentication resumes the original Notes window and input connection after manual retry')
+
+            kill(fifth)
+            sixth = replacement(fifth, 5, 'armed')
+            assert len(service.inhibitors) == 5 and service.closed(service.inhibitors[3])
+            assert not service.closed(service.inhibitors[4]) and Path(f'/proc/{sixth}').exists()
+            record('a later fault uses the reopened automatic retry budget')
     finally:
         if remote:
             remote.close(control)
@@ -559,6 +629,7 @@ def main():
     scenario.add_argument('--inhibitor-delay', action='store_true')
     scenario.add_argument('--monitor-recovery', action='store_true')
     scenario.add_argument('--monitor-stall', action='store_true')
+    scenario.add_argument('--monitor-retry', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     options = {}
@@ -580,7 +651,7 @@ def main():
         ROOT/'tests/clients/session-lock.c']
     result = dict(passed=False, remote_input=args.remote_input, hint=args.with_hint, checks=[],
                   inhibitor_delay=args.inhibitor_delay, monitor_recovery=args.monitor_recovery,
-                  monitor_stall=args.monitor_stall,
+                  monitor_stall=args.monitor_stall, monitor_retry=args.monitor_retry,
                   bundle_commit=bundle['commit'] if bundle else None,
                   source_sha256={str(path.relative_to(ROOT)): LOCK['digest'](path) for path in files})
     reference = tuple(map(Path, ('/tmp/.X11-unix/X1', '/tmp/.X1-lock', '/run/dbus/system_bus_socket')))
@@ -613,9 +684,10 @@ def main():
                     if args.inhibitor_delay:
                         exercise_inhibitor_delay(bus, service, session, run, commands, control, args.remote_input,
                                                  record, hints, result)
-                    elif args.monitor_recovery or args.monitor_stall:
+                    elif args.monitor_recovery or args.monitor_stall or args.monitor_retry:
                         exercise_monitor_recovery(bus, service, session, run, commands, control, args.remote_input,
-                                                  record, hints, result, args.monitor_stall)
+                                                  record, hints, result, args.monitor_stall,
+                                                  options.get('session_root', ROOT) if args.monitor_retry else None)
                     else:
                         exercise(bus, service, session, run, commands, control, args.remote_input, record, hints)
             finally:

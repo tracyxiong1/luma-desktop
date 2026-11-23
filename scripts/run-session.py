@@ -619,6 +619,8 @@ def launch_generation(parser, args, core_recovery=None):
     ime_restart_requested = False
     remote_restart_requested = False
     xwayland_retry_requested = False
+    logind_retry_requests = 0
+    handled_logind_retry_requests = 0
 
     def request_shell_restart(_signum, _frame):
         nonlocal restart_requested
@@ -636,12 +638,17 @@ def launch_generation(parser, args, core_recovery=None):
         nonlocal xwayland_retry_requested
         xwayland_retry_requested = True
 
+    def request_logind_retry(_signum, _frame):
+        nonlocal logind_retry_requests
+        logind_retry_requests += 1
+
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     signal.signal(signal.SIGUSR1, request_shell_restart)
     signal.signal(signal.SIGUSR2, request_ime_restart)
     signal.signal(signal.SIGRTMIN, request_remote_restart)
     signal.signal(signal.SIGRTMIN + 1, request_xwayland_retry)
+    signal.signal(signal.SIGRTMIN + 2, request_logind_retry)
     try:
         if core_recovery and core_recovery.stopping:
             raise KeyboardInterrupt
@@ -1280,6 +1287,7 @@ def launch_generation(parser, args, core_recovery=None):
                     "logind_lock": args.with_logind_lock,
                     "logind_sleep_lock": args.with_logind_sleep_lock,
                     "logind_locked_hint": args.with_logind_locked_hint,
+                    "logind_lock_retry_supported": logind_monitor is not None,
                     **(logind_monitor.snapshot() if logind_monitor else
                        dict(logind_lock_pid=None, logind_lock_status='disabled')),
                     "dbus_pid": session_bus.pid,
@@ -1422,7 +1430,10 @@ def launch_generation(parser, args, core_recovery=None):
                 except (BlockingIOError, ConnectionError):
                     core_probe_written = False
                 core_probe_sent_ns = core_check_ns
-            if logind_monitor and logind_monitor.tick():
+            pending_logind_retries = logind_retry_requests
+            retry_logind = pending_logind_retries != handled_logind_retry_requests
+            handled_logind_retry_requests = pending_logind_retries
+            if logind_monitor and logind_monitor.tick(retry_requested=retry_logind):
                 manifest.update(logind_monitor.snapshot())
                 save_manifest()
             if restart_requested:

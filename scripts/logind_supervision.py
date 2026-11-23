@@ -96,7 +96,11 @@ class LogindMonitor:
             self.health.channel.close()
             self.health = None
 
-    def tick(self):
+    def tick(self, *, retry_requested=False):
+        if retry_requested and self.status == 'restart_limited':
+            self.attempts.clear()
+            self.retry_at = 0
+            self.status = 'recovering'
         now = time.monotonic()
         if self.process is not None:
             exit_code = self.process.poll()
