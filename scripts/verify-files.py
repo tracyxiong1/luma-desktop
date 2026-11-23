@@ -59,6 +59,7 @@ def main():
     parser.add_argument('--preview', action='store_true')
     parser.add_argument('--preview-keyboard', action='store_true', help='verify keyboard and AT-SPI in Quick Preview')
     parser.add_argument('--preview-navigation', action='store_true', help='verify keyboard zoom and panning in Quick Preview')
+    parser.add_argument('--preview-anchor', action='store_true', help='verify the preview retains its reading position across zoom and resize')
     parser.add_argument('--preview-layout', action='store_true', help='verify Quick Preview stays within the client during output changes')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'),
@@ -75,6 +76,8 @@ def main():
     if args.batch_keyboard_caret and not args.batch_status:
         parser.error('--batch-keyboard-caret requires --batch-status')
     args.tasks = args.tasks or args.batch_status
+    args.preview_navigation = args.preview_navigation or args.preview_anchor
+    args.preview_layout = args.preview_layout or args.preview_anchor
     args.preview_keyboard = args.preview_keyboard or args.preview_navigation
     args.preview = args.preview or args.preview_keyboard or args.preview_layout
     args.batch_tasks = args.batch_tasks or args.batch_status
@@ -1575,6 +1578,37 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     blue = viewport_color((0,0,255),'preview-pan-right.png')
                     bottom = pan_to_edge('Down', 'y', True)
                     top = pan_to_edge('Up', 'y', False)
+                    if args.preview_anchor:
+                        def image_center(ui):
+                            box, scroll, painted = (ui[k] for k in
+                                ('previewViewport', 'previewImageScroll', 'previewImagePainted'))
+                            return [(scroll[axis] + box[size]/2 - (scroll[size] - painted[size])/2)/painted[size]
+                                    for axis, size in (('x','width'),('y','height'))]
+
+                        def check_center(ui, intended):
+                            current = image_center(ui)
+                            for i, dimension in enumerate(('width', 'height')):
+                                limit = min(.5, ui['previewViewport'][dimension] / (2*ui['previewImagePainted'][dimension]))
+                                expected = max(limit, min(1-limit, intended[i]))
+                                assert abs(current[i]-expected)<.012, (intended, current, ui['previewImageScroll'])
+                            return current
+
+                        pan_to_edge('Right', 'x', True)
+                        pan_to_edge('Down', 'y', True)
+                        before = image_center(files()['ui'])
+                        zoom *= 1.5
+                        ui = preview_zoom('ctrl+equal', zoom)
+                        after_zoom = check_center(ui, before)
+                        viewport_color((0,0,255),'preview-anchor-zoom.png')
+                        previous = files()['preview']['generation']
+                        preview_output(800, 560, 1.5)
+                        wait(lambda: files()['preview']['generation'] > previous, 'new raster after output resize')
+                        value = preview_ready('02-image.png', 'image')
+                        after_resize = check_center(value['ui'], after_zoom)
+                        viewport_color((0,0,255),'preview-anchor-resize.png')
+                        result['preview_reading_position'] = dict(before=before, after_zoom=after_zoom,
+                                                                  after_resize=after_resize)
+                        record('zoom and live output resize preserve the same image reading region and visible pixels')
                     preview_zoom('ctrl+minus', zoom / 1.5)
                     fit = preview_zoom('ctrl+0', 1)
                     assert fit['previewImageScroll']['x'] == fit['previewImageScroll']['y'] == 0
@@ -1642,6 +1676,22 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     if args.preview_navigation:
                         preview_zoom('ctrl+equal', 1.5)
                         bottom = pan_to_edge('Down', 'y', True)
+                        if args.preview_anchor:
+                            ev('key', 'Page_Down')
+                            wait(lambda: files()['preview']['page'] == 2, 'PDF traverses to the next page')
+                            value = preview_ready('03-pages.pdf', 'pdf')
+                            assert value['ui']['previewZoom'] == 1.5
+                            wait(lambda: files()['ui']['previewImageScroll']['y'] == 0, 'new page starts at the top')
+                            assert actor.node('03-pages.pdf, page 2 of 2', 'graphic', focused=True)['path'] == second['path']
+                            pan_to_edge('Down', 'y', True)
+                            click('previewNext')
+                            preview_ready('04-binary.bin', status='unsupported')
+                            click('previewPrevious')
+                            value = preview_ready('03-pages.pdf', 'pdf')
+                            assert value['ui']['previewZoom'] == 1.5 and value['preview']['page'] == 1
+                            wait(lambda: files()['ui']['previewImageScroll']['y'] == 0, 'returning to the PDF starts at the top')
+                            assert actor.request('focus', path=second['path'])
+                            record('paging and switching files reset the PDF viewport to the destination top')
                         top = pan_to_edge('Up', 'y', False)
                         preview_zoom('ctrl+0', 1)
                         assert actor.node('03-pages.pdf, page 1 of 2', 'graphic', focused=True)['path'] == second['path']

@@ -163,7 +163,11 @@ ApplicationWindow {
         function changeZoom(value) {
             zoom = Math.max(0.5, Math.min(8, value))
         }
-        function updatePreviewViewport() { filePreview.viewport(Math.round(previewViewport.width * previewViewport.Screen.devicePixelRatio * zoom), Math.round(previewViewport.height * previewViewport.Screen.devicePixelRatio * zoom)); }
+        function updatePreviewViewport() {
+            previewImageScroll.reframe()
+            filePreview.viewport(Math.round(previewViewport.width * previewViewport.Screen.devicePixelRatio * zoom),
+                                 Math.round(previewViewport.height * previewViewport.Screen.devicePixelRatio * zoom))
+        }
         contentItem: ColumnLayout {
             id: previewPane
             focus: true
@@ -230,25 +234,68 @@ ApplicationWindow {
                 onHeightChanged: if (previewDialog.visible) Qt.callLater(previewDialog.updatePreviewViewport)
                 Flickable {
                     id: previewImageScroll
-                    anchors.fill: parent
+                    property var viewMetrics: null
+                    width: viewMetrics ? viewMetrics.width : 0
+                    height: viewMetrics ? viewMetrics.height : 0
                     visible: filePreview.kind === "image" || filePreview.kind === "pdf"
                     clip: true
-                    contentWidth: Math.max(width, previewImage.paintedWidth)
-                    contentHeight: Math.max(height, previewImage.paintedHeight)
-                    onContentWidthChanged: contentX = Math.max(0, (contentWidth - width) / 2)
-                    onContentHeightChanged: contentY = filePreview.kind === "pdf" ? 0 : Math.max(0, (contentHeight - height) / 2)
+                    contentWidth: viewMetrics ? viewMetrics.contentWidth : 0
+                    contentHeight: viewMetrics ? viewMetrics.contentHeight : 0
+                    function positionWithinBounds(x, y) {
+                        contentX = originX + Math.max(0, Math.min(contentWidth - width, x))
+                        contentY = originY + Math.max(0, Math.min(contentHeight - height, y))
+                    }
                     function pan(dx, dy) {
                         cancelFlick()
-                        contentX = Math.max(originX, Math.min(originX + contentWidth - width, contentX + dx))
-                        contentY = Math.max(originY, Math.min(originY + contentHeight - height, contentY + dy))
+                        positionWithinBounds(contentX - originX + dx, contentY - originY + dy)
+                    }
+                    function reframe() {
+                        if (!visible || previewViewport.width <= 0 || previewViewport.height <= 0)
+                            return
+                        const old = viewMetrics
+                        const revision = filePreview.viewRevision
+                        const sameView = old && old.revision === revision
+                        // Keep usable geometry while the renderer is replacing the image.
+                        let aspect
+                        if (previewImage.status === Image.Ready && filePreview.status === "ready")
+                            aspect = previewImage.sourceSize.width / previewImage.sourceSize.height
+                        else if (sameView)
+                            aspect = old.aspect
+                        else
+                            return
+                        const w = previewViewport.width
+                        const h = previewViewport.height
+                        const zoom = previewDialog.zoom
+                        if (sameView && old.width === w && old.height === h && old.aspect === aspect && old.zoom === zoom)
+                            return
+                        let centerX = 0.5
+                        let centerY = filePreview.kind === "pdf" ? 0 : 0.5
+                        if (sameView) {
+                            const oldLeft = (old.contentWidth - old.imageWidth) / 2
+                            const oldTop = (old.contentHeight - old.imageHeight) / 2
+                            centerX = (contentX - originX + old.width / 2 - oldLeft) / old.imageWidth
+                            centerY = (contentY - originY + old.height / 2 - oldTop) / old.imageHeight
+                        }
+                        const imageWidth = Math.min(w, h * aspect) * zoom
+                        const imageHeight = Math.min(h, w / aspect) * zoom
+                        const nextWidth = Math.max(w, imageWidth)
+                        const nextHeight = Math.max(h, imageHeight)
+                        cancelFlick()
+                        viewMetrics = {width: w, height: h, contentWidth: nextWidth, contentHeight: nextHeight,
+                                       imageWidth, imageHeight, aspect, zoom, revision}
+                        positionWithinBounds(centerX * imageWidth + (nextWidth - imageWidth - w) / 2,
+                                             centerY * imageHeight + (nextHeight - imageHeight - h) / 2)
                     }
                     Image {
                         id: previewImage
                         x: (previewImageScroll.contentWidth - width) / 2
                         y: (previewImageScroll.contentHeight - height) / 2
-                        width: previewViewport.width * previewDialog.zoom
-                        height: previewViewport.height * previewDialog.zoom
+                        width: previewImageScroll.viewMetrics ? previewImageScroll.viewMetrics.imageWidth : 0
+                        height: previewImageScroll.viewMetrics ? previewImageScroll.viewMetrics.imageHeight : 0
                         source: filePreview.imageUrl
+                        onSourceChanged: Qt.callLater(previewImageScroll.reframe)
+                        onStatusChanged: Qt.callLater(previewImageScroll.reframe)
+                        onSourceSizeChanged: Qt.callLater(previewImageScroll.reframe)
                         cache: false
                         fillMode: Image.PreserveAspectFit
                         smooth: true

@@ -35,6 +35,8 @@ class Preview(QObject):
         self._result={};self._name='';self._source=None;self._signature=None
         self._copying=False;self._copy_message=''
         self._kind_hint='';self._pages_hint=0
+        self._view_key = None
+        self._view_revision = 0
         self._page=0;self._width=1024;self._height=768;self._image_url='';self.closing=False
         self._resize=QTimer(self);self._resize.setSingleShot(True);self._resize.setInterval(100);self._resize.timeout.connect(self.refresh)
         browser.changed.connect(self.selection_changed)
@@ -59,6 +61,8 @@ class Preview(QObject):
     def text(self):return self._result.get('text','')
     @Property(str,notify=changed)
     def imageUrl(self):return self._image_url
+    @Property(int, notify=changed)
+    def viewRevision(self):return self._view_revision
     @Property(int,notify=changed)
     def page(self):return self._page+1
     @Property(int,notify=changed)
@@ -121,6 +125,7 @@ class Preview(QObject):
     @Slot()
     def close(self):
         self.cancel();self._opened=False;self._generation+=1;self._result={};self._image_url='';self._kind_hint='';self._pages_hint=0
+        self._view_key = None
         self._copy_message=''
         self.provider.image=QImage();self.provider.key='';self.changed.emit()
 
@@ -157,6 +162,10 @@ class Preview(QObject):
     def start(self,row,*,copy_image):
         self.cancel();self._generation+=1;generation=self._generation
         signature=self.signature(row)
+        view_key = (signature, self._page)
+        if view_key != self._view_key:
+            self._view_key = view_key
+            self._view_revision += 1
         if signature!=self._signature:self._kind_hint='';self._pages_hint=0;self._copy_message=''
         self._signature=signature;self._name=row['name'];self._source=row['_path']
         if copy_image:
