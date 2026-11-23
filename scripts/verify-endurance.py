@@ -16,6 +16,8 @@ import traceback
 
 from capture import capture
 from control_client import ControlClient
+from profile_record import write_private_json
+from releasectl import Releases
 from validation import path_identity, wait
 from validation_dock import activate_window
 from validation_remote import RemoteInput
@@ -36,12 +38,6 @@ def log_sample(path, value):
         stream.write(json.dumps(value, separators=(',', ':')) + '\n')
         stream.flush()
         os.fsync(stream.fileno())
-
-
-def write_result(path, value):
-    staging = path.with_suffix('.tmp')
-    staging.write_text(json.dumps(value, indent=2) + '\n')
-    staging.replace(path)
 
 
 def chromium_input_tail(path):
@@ -220,12 +216,14 @@ def memory_summary(samples):
                 slope_kib_per_hour=round(slope*3600, 2))
 
 
-def exercise(args, run, home, result):
-    flags = ('--with-gtk', '--with-chromium', '--with-x11', '--profile', args.profile)
+def exercise(args, run, home, result, product, launch_options):
+    flags = ('--with-gtk', '--with-chromium', '--with-x11')
+    if not args.installed_bundle:
+        flags += ('--profile', args.profile)
     rfb = args.input == 'rfb'
     environment = {'LUMA_CHROMIUM_INPUT_TRACE': '1'} if args.chromium_trace else None
     with SESSION['launch'](run, home, None, remote=rfb, extra_args=flags,
-                           extra_env=environment) as (process, session):
+                           extra_env=environment, **launch_options) as (process, session):
         ids = (*SERVICE_PIDS, *CLIENTS.values())
         roots = {key.removesuffix('_pid'): session[key] for key in ids}
         if rfb:
@@ -234,6 +232,8 @@ def exercise(args, run, home, result):
         assert len(set(roots.values())) == len(roots)
         result.update(compositor_build=session['compositor_build'], qt_build=session['qt_build'], roots=roots)
         binary = Path(f"/proc/{roots['compositor']}/exe")
+        assert session['compositor_build']['profile'] == args.profile
+        assert binary.resolve() == product/'target'/args.profile/'luma-compositor'
         assert RESOURCE['digest'](binary) == session['compositor_build']['sha256']
         with ControlClient(session['runtime']) as control, ExitStack() as stack:
             desk = SESSION['Desktop'](run, session, control)
@@ -363,12 +363,25 @@ def main():
     parser.add_argument('--warmup', type=int, default=5, help='number of cycles before steady measurement')
     parser.add_argument('--input', choices=('native', 'rfb'), default='native')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'),
+                        help='launch an explicitly named and verified installation')
     parser.add_argument('--chromium-trace', action='store_true',
                         help='record Wayland keyboard and DOM input in the private Chromium fixture')
     parser.add_argument('--report-dir', type=Path, help='new directory for the isolated run and measurements')
     args = parser.parse_args()
     if min(args.seconds, args.period, args.warmup) < 1:
         parser.error('seconds, period and warmup must be positive')
+    product = ROOT
+    bundle = None
+    launch_options = {}
+    if args.installed_bundle:
+        store, name = args.installed_bundle
+        releases = Releases(Path(store))
+        product, bundle = releases.validate(name)
+        args.profile = bundle['profile']
+        launch_options = dict(session_root=product, launcher=[
+            '/usr/bin/python3', str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
+            'launch', '--bundle', name, '--'])
     signal.signal(signal.SIGTERM, interrupt)
     if args.report_dir:
         base = args.report_dir.resolve()
@@ -381,14 +394,18 @@ def main():
     home.mkdir(mode=0o700)
     identities = [path_identity(p) for p in REFERENCE]
     result = dict(status='running', started_ns=time.time_ns(), requested_seconds=args.seconds, input=args.input,
+                  host_boot_id=Path('/proc/sys/kernel/random/boot_id').read_text().strip(),
                   warmup_cycles=args.warmup, period_seconds=args.period, driver_pid=os.getpid(),
                   chromium_trace=args.chromium_trace,
                   driver_start_ticks=RESOURCE['process_stat'](os.getpid())[0],
                   driver_sha256=RESOURCE['digest'](Path(__file__)))
-    write_result(report, result)
+    if bundle:
+        result['installed_bundle'] = dict(name=name, commit=bundle['commit'], profile=bundle['profile'],
+                                          payload_sha256=bundle['payload']['sha256'], store=str(releases.store))
+    write_private_json(report, result)
     print(base, flush=True)
     try:
-        exercise(args, run, home, result)
+        exercise(args, run, home, result, product, launch_options)
         assert result['elapsed_seconds'] >= args.seconds
         assert [path_identity(p) for p in REFERENCE] == identities, 'reference display changed'
         result['status'] = 'finished'
@@ -407,8 +424,17 @@ def main():
                               session_finished_ns=session.get('session_finished_ns'))
         except (OSError, ValueError, KeyError) as error:
             result['session_report_error'] = repr(error)
+        if bundle:
+            try:
+                sealed = releases.validate(name) == (product, bundle)
+            except (OSError, ValueError, RuntimeError) as error:
+                sealed = False
+                result['bundle_validation_error'] = repr(error)
+            result['installed_bundle']['sealed_after_run'] = sealed
+            if not sealed and result['status'] == 'finished':
+                result.update(status='failed', error='Installed bundle changed during the run')
         result['completed_ns'] = time.time_ns()
-        write_result(report, result)
+        write_private_json(report, result)
     print(result['status'], result.get('error', ''), flush=True)
     if result['status'] != 'finished':
         raise SystemExit(1)
