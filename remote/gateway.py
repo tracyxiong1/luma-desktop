@@ -157,7 +157,10 @@ class Handler(ProxyRequestHandler):
         self.wfile.write(body)
 
     def end_headers(self):
-        self.send_header('Cache-Control', 'no-store')
+        # The root document is a static shell. Pagehide tears down its live
+        # connection and clears the clipboard dialog before history restoration.
+        viewer = self.command == 'GET' and urlsplit(self.path).path == '/'
+        self.send_header('Cache-Control', 'private, no-cache' if viewer else 'no-store')
         self.send_header('Referrer-Policy', 'no-referrer')
         self.send_header('X-Content-Type-Options', 'nosniff')
         self.send_header('Content-Security-Policy', "default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
