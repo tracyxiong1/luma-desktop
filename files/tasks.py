@@ -11,6 +11,9 @@ from file_clipboard import MAX_FILES
 from scan import display
 
 
+BATCH_REVIEW_MESSAGE = 'Some batch items need review. Open Queue for individual results.'
+
+
 class FileTasks(QObject):
     changed=Signal()
     settled=Signal()
@@ -72,19 +75,34 @@ class FileTasks(QObject):
     def taskAnnouncement(self):
         if self.closing:
             return ''
+        batch = None
+        if self._request_operation == 'run_batch':
+            batch = next((row for row in self._batches if row['id'] == self._request_target), None)
         if self.process is not None and self._request_operation == 'run_batch':
+            if batch and batch['total'] > 1:
+                operation = batch['operation'].capitalize()
+                return f"{operation} batch. {batch['finished']} of {batch['total']} processed."
             operation = self._task.get('operation', '').capitalize()
             return f'{operation} in progress.' if operation else ''
         if self.mutating:
             return ''
-        if self._request_operation == 'run_batch':
-            batch = next((batch for batch in self._batches if batch['id'] == self._request_target), None)
-            if batch:
-                operation = batch['operation'].capitalize()
-                if batch['state'] == 'cancelled' and self.message in ('', 'Cancelled'):
-                    return f'{operation} cancelled.'
-                if batch['state'] == 'completed' and not self.message:
-                    return f'{operation} completed.'
+        if batch:
+            operation = batch['operation'].capitalize()
+            if batch['total'] > 1 and batch['state'] in ('completed', 'partial', 'failed', 'skipped', 'cancelled', 'needs_attention'):
+                counts = batch['counts']
+                labels = (('completed', 'completed'), ('skipped', 'skipped'), ('failed', 'failed'),
+                          ('cancelled', 'cancelled'), ('needs_attention', 'awaiting review'),
+                          ('queued', 'unstarted'), ('recovered', 'recovered'), ('undone', 'undone'))
+                outcomes = ', '.join(f'{counts[state]} {label}' for state, label in labels if counts.get(state))
+                if outcomes:
+                    summary = f'{operation} batch. {outcomes}.'
+                    if self.message not in ('', BATCH_REVIEW_MESSAGE, display(self._task.get('message', ''))):
+                        summary += ' ' + self.message
+                    return summary
+            if batch['state'] == 'cancelled' and self.message in ('', 'Cancelled'):
+                return f'{operation} cancelled.'
+            if batch['state'] == 'completed' and not self.message:
+                return f'{operation} completed.'
         return self.message
 
     @Property(float,notify=changed)
@@ -438,7 +456,7 @@ class FileTasks(QObject):
         elif kind in ('batch','batch_accepted','batch_resumed'):
             value=event['batch'];self._batches=[value]+[b for b in self._batches if b['id']!=value['id']]
             if kind=='batch' and value['state'] in ('partial','failed','needs_attention') and not self._message:
-                self._message='Some batch items need review. Open Queue for individual results.'
+                self._message=BATCH_REVIEW_MESSAGE
             if kind=='batch_resumed':
                 self._accepted.add(value['id'])
                 if self.closing:self.cancelBatch(value['id'])
