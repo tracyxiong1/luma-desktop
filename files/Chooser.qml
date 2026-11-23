@@ -46,6 +46,27 @@ ApplicationWindow {
                 visible: chooser.modeName === "save-files"; Layout.fillWidth: true
                 Layout.preferredHeight: Math.min(reviewColumn.implicitHeight, Math.max(60, root.height / 3))
                 contentWidth: availableWidth; clip: true
+                FontMetrics { id: reviewFont; font: root.font }
+                WheelHandler {
+                    target: null
+                    acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                    onWheel: event => {
+                        const rowHeight = reviewFont.height + reviewColumn.spacing;
+                        const delta = event.pixelDelta.y
+                            || event.angleDelta.y / 120 * Qt.styleHints.wheelScrollLines * rowHeight;
+                        if (!delta) {
+                            event.accepted = false;
+                            return;
+                        }
+                        // Apply detents directly so a wheel step can expose the
+                        // last name even when it immediately follows a click.
+                        const view = reviewScroll.contentItem;
+                        const top = view.originY;
+                        const bottom = top + Math.max(0, view.contentHeight - reviewScroll.availableHeight);
+                        view.cancelFlick();
+                        view.contentY = Math.max(top, Math.min(bottom, view.contentY - delta));
+                    }
+                }
                 ColumnLayout {
                     id: reviewColumn; width: parent.width
                     Repeater { id: reviewRepeater; model: chooser.reviewNames; Label { required property string modelData; Layout.fillWidth: true; text: modelData; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere } }

@@ -245,13 +245,27 @@ asyncio.run(probe())
             if remote:
                 for name in ('overwriteYes','overwriteNo'):
                     b=proof['ui'][name];assert b['enabled']and b['x']>=0 and b['y']>=0 and b['x']+b['width']<=proof['ui']['width']+1 and b['y']+b['height']<=proof['ui']['height']+1,(name,b)
+            def review_name_visible(index):
+                value = ui()['ui']
+                viewport = value['review']
+                label = value['reviewLabels'][index]['geometry']
+                return (label['y'] >= viewport['y'] - 1
+                        and label['y'] + label['height'] <= viewport['y'] + viewport['height'] + 1)
+
+            initially_clipped = not review_name_visible(-1)
             capture(session['display'],session['xauthority'],run/'chooser-savefiles-review.png',session['host_window'])
             click('review');ev('click',5)
-            def reviewed_last_name():
-                value=ui()['ui'];viewport=value['review'];last=value['reviewLabels'][-1]['geometry']
-                return value if last['y']>=viewport['y']-1 and last['y']+last['height']<=viewport['y']+viewport['height']+1 else None
-            wait(reviewed_last_name,'actual final batch name is fully inside the scrolled review viewport')
+            wait(lambda: review_name_visible(-1), 'actual final batch name is fully inside the scrolled review viewport')
             capture(session['display'],session['xauthority'],run/'chooser-savefiles-review-end.png',session['host_window'])
+            if initially_clipped:
+                assert not review_name_visible(0)
+                ev('click', 4)
+                wait(lambda: review_name_visible(0) and not review_name_visible(-1),
+                     'a single actual wheel step brings the review back to the first name')
+                ev('click', 5)
+                wait(lambda: review_name_visible(-1) and not review_name_visible(0),
+                     'a single actual wheel step brings the review back to the last name')
+                record('actual wheel steps in both directions reveal the clipped SaveFiles names one step at a time')
             ev('key','Escape');wait(lambda:not ui()['ui'].get('overwriteVisible'),'Escape rejects only batch review')
             assert'response'not in read(current['client_state'])
             click('currentFolder');wait(lambda:ui()['ui'].get('overwriteVisible'),'batch review reopened');click('overwriteYes');value=response(0)
