@@ -579,9 +579,25 @@ ApplicationWindow {
                     contentWidth: trail.implicitWidth
                     clip: true
                     boundsBehavior: Flickable.StopAtBounds
-                    function revealEnd() { cancelFlick(); contentX = Math.max(0, contentWidth - width); }
-                    onContentWidthChanged: Qt.callLater(revealEnd)
-                    onWidthChanged: Qt.callLater(revealEnd)
+                    function reveal(button) {
+                        const right = button.x + button.width
+                        const nextX = button.x < contentX ? button.x : Math.max(contentX, right - width)
+                        if (nextX !== contentX) {
+                            cancelFlick()
+                            contentX = Math.max(0, Math.min(nextX, contentWidth - width))
+                        }
+                    }
+                    function updateViewport() {
+                        const focused = root.activeFocusItem
+                        if (focused && focused.parent === trail) {
+                            reveal(focused)
+                        } else {
+                            cancelFlick()
+                            contentX = Math.max(0, contentWidth - width)
+                        }
+                    }
+                    onContentWidthChanged: Qt.callLater(updateViewport)
+                    onWidthChanged: Qt.callLater(updateViewport)
                     Row {
                         id: trail
                         Repeater {
@@ -592,9 +608,20 @@ ApplicationWindow {
                                 required property var modelData
                                 readonly property string dropMode: crumbDrop.showingTarget ? crumbDrop.mode : ""
                                 text: modelData.label === "/" ? "Filesystem" : modelData.label
+                                width: Math.min(implicitWidth, breadcrumbs.width)
                                 Accessible.name: "Go to " + text
+                                onActiveFocusChanged: {
+                                    if (activeFocus && focusReason !== Qt.MouseFocusReason)
+                                        breadcrumbs.reveal(crumbButton)
+                                }
                                 onClicked: { Qt.callLater(root.focusFiles); browser.crumb(modelData.depth); }
-                                contentItem: Label { text: crumbButton.text; textFormat: Text.PlainText; color: theme.tokens.colors.text; horizontalAlignment: Text.AlignHCenter }
+                                contentItem: Label {
+                                    text: crumbButton.text
+                                    textFormat: Text.PlainText
+                                    color: theme.tokens.colors.text
+                                    horizontalAlignment: Text.AlignHCenter
+                                    elide: Text.ElideRight
+                                }
                                 Rectangle {
                                     anchors.fill: parent
                                     color: "transparent"

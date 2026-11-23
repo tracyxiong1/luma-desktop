@@ -38,6 +38,7 @@ def main():
     parser.add_argument('--directory-size', type=int, default=2500, help='number of entries for --large-directory')
     parser.add_argument('--sort-trials', type=int, default=1, help='sort reversals to measure with --large-directory')
     parser.add_argument('--scan-stability', action='store_true', help='verify file row identity across real directory scans')
+    parser.add_argument('--breadcrumb-focus', action='store_true', help='verify keyboard focus reveals clipped path buttons')
     parser.add_argument('--recovery', action='store_true')
     parser.add_argument('--contrast', action='store_true', help='exercise high contrast during Files recovery')
     parser.add_argument('--accent', action='store_true', help='exercise the chosen accent on a real Files row')
@@ -118,7 +119,7 @@ def main():
     try:
         flags=['--with-remote']if args.remote_input else['--max-output-size','3200x2400']
         environment = (dict(os.environ, QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1')
-                       if args.orca_runtime or args.scan_stability or args.batch_status else None)
+                       if args.orca_runtime or args.scan_stability or args.batch_status or args.breadcrumb_focus else None)
         process=subprocess.Popen([*launch,'--with-demo',*flags,'--output-dir',str(run)], env=environment,
             stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
         def ready():
@@ -410,6 +411,52 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
             loaded(fixture)
             wait(lambda:files()['ui']['listingFocused']and files()['ui']['nativeFocused'],'breadcrumb navigation returns actual content focus')
             record('actual pointer double-click, sidebar location and breadcrumb buttons navigate the real directory tree')
+            if args.breadcrumb_focus:
+                target = fixture/'Keyboard ancestor'
+                long_name = 'long-alpha-' * 16
+                deep = target/long_name/('long-beta-' * 7)/'Current folder'
+                deep.mkdir(parents=True)
+                ev('key', 'ctrl+l')
+                ev('type', '--clearmodifiers', str(deep))
+                ev('key', 'Return')
+                loaded(deep)
+
+                def crumb_in_view(label):
+                    ui = files()['ui']
+                    viewport = ui['listing']
+                    box = next((c['geometry'] for c in ui['crumbs'] if c['label'] == label), None)
+                    return box if box and box['focused'] and viewport['x'] - 0.5 <= box['x'] and (
+                        box['x'] + box['width'] <= viewport['x'] + viewport['width'] + 0.5) else None
+
+                ui = files()['ui']
+                ancestor = next(c['geometry'] for c in ui['crumbs'] if c['label'] == target.name)
+                assert ancestor['x'] + ancestor['width'] <= ui['listing']['x'], ancestor
+                accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+                actor = accessibility(session, run)
+                wait(lambda: actor.request('retarget', pid=app_pid), 'Files AT-SPI application')
+                sort_node = actor.node('Sort files')
+                assert actor.request('focus', path=sort_node['path'])
+                actor.node('Sort files', focused=True)
+                for component in (deep, deep.parent, deep.parent.parent, target):
+                    ev('key', 'shift+Tab')
+                    wait(lambda: crumb_in_view(component.name), 'keyboard focus reveals ' + component.name)
+                    actor.node(f'Go to {component.name}', focused=True)
+                capture(session['display'], session['xauthority'], run/'breadcrumb-focus.png', session['host_window'])
+                ev('key', 'Tab')
+                long_button = wait(lambda: crumb_in_view(long_name), 'Tab reveals the full width of the long button')
+                assert abs(long_button['width'] - files()['ui']['listing']['width']) < 0.5
+                actor.node('Go to ' + long_name, focused=True)
+                record('the wide path button fits the viewport and keeps its full accessible name')
+                ev('key', 'shift+Tab')
+                wait(lambda: crumb_in_view(target.name), 'Shift+Tab returns to the revealed ancestor')
+                ev('key', 'space')
+                loaded(target)
+                wait(lambda: files()['ui']['listingFocused'], 'keyboard breadcrumb navigation returns to the file list')
+                record('reverse Tab reveals the clipped ancestor and Space opens the actual directory')
+                actor.close()
+                actor = None
+                ev('key', 'alt+Up')
+                loaded(fixture)
             choose('Folder link');assert[r['name']for r in loaded(fixture/'Folder link')['rows']]==['note.txt']
             ev('key','alt+Left');loaded(fixture)
             choose('raw-�');assert[r['name']for r in loaded(str(fixture)+'/raw-�')['rows']]==['inside.txt']
