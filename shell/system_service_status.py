@@ -9,9 +9,10 @@ DBUS = 'org.freedesktop.DBus'
 class SystemServiceStatus(QObject):
     changed = Signal()
 
-    def __init__(self, service, parent):
+    def __init__(self, service, parent, *, address=None):
         super().__init__(parent)
         self._service = service
+        self._address = address
         self._owner = None
         self._bus = None
         self._watcher = None
@@ -32,7 +33,8 @@ class SystemServiceStatus(QObject):
         self._active = active
         if active:
             if self._bus is None:
-                self._bus = QDBusConnection.systemBus()
+                self._bus = (QDBusConnection.connectToBus(self._address, 'luma:'+self._service)
+                             if self._address else QDBusConnection.systemBus())
                 self._watcher = QDBusServiceWatcher(self._service, self._bus, parent=self)
                 self._watcher.serviceOwnerChanged.connect(self._owner_changed)
             self._timer.start()

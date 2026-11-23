@@ -245,6 +245,8 @@ def session_options():
     parser.add_argument("--audio-socket", type=Path, help="use this PulseAudio-compatible Unix socket for this session")
     parser.add_argument("--power-profiles-socket", type=Path,
                         help="send this session's power profile controls to a specified D-Bus Unix socket")
+    parser.add_argument("--bluetooth-socket", type=Path,
+                        help="use a specified D-Bus Unix socket for this session's Bluetooth controls")
     parser.add_argument("--profile", choices=("debug", "release"), default="debug")
     parser.add_argument("--session-profile", type=Path, help="reuse a private desktop settings, data and state directory")
     parser.add_argument("--recover-core", action="store_true",
@@ -532,6 +534,7 @@ def launch_generation(parser, args, core_recovery=None):
     env.pop("LUMA_NOTIFICATION_FD", None)
     env.pop("LUMA_AUDIO_SERVER", None)
     env.pop("LUMA_POWER_PROFILES_ADDRESS", None)
+    env.pop("LUMA_BLUETOOTH_ADDRESS", None)
     env.pop("LUMA_XWAYLAND_XIM", None)
     audio_server = f'unix:{args.audio_socket.absolute()}' if args.audio_socket else None
     if audio_server:
@@ -947,6 +950,8 @@ def launch_generation(parser, args, core_recovery=None):
             shell_env['LUMA_AUDIO_SERVER'] = audio_server
         if args.power_profiles_socket:
             shell_env['LUMA_POWER_PROFILES_ADDRESS'] = 'unix:path=' + quote(str(args.power_profiles_socket.absolute()))
+        if args.bluetooth_socket:
+            shell_env['LUMA_BLUETOOTH_ADDRESS'] = 'unix:path=' + quote(str(args.bluetooth_socket.absolute()))
         for key in ('LUMA_QT_GUI_LIBRARY', 'LUMA_QT_GUI_LIBRARY_SHA256',
                     'LUMA_QT_XDG_SHELL_PLUGIN', 'LUMA_QT_XDG_SHELL_PLUGIN_SHA256'):
             shell_env[key] = shell_qt_environment[key]

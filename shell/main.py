@@ -165,6 +165,11 @@ class AudioDeviceModel(WindowModel):
         return {self.WindowRole: b"audioDevice"}
 
 
+class BluetoothAdapterModel(WindowModel):
+    def roleNames(self):
+        return {self.WindowRole: b"bluetoothAdapter"}
+
+
 class ApplicationDirectory(QObject):
     changed = Signal()
     requestFinished = Signal(str, str, object, object)
@@ -2226,7 +2231,7 @@ def main():
         engine.rootContext().setContextProperty('wallpapers', wallpapers)
         engine.rootContext().setContextProperty("desktop", desktop)
         engine.rootContext().setContextProperty("audioOutput", AudioOutput(desktop, AudioDeviceModel(desktop)))
-        engine.rootContext().setContextProperty("bluetoothStatus", BluetoothStatus(desktop))
+        engine.rootContext().setContextProperty("bluetoothStatus", BluetoothStatus(desktop, BluetoothAdapterModel(desktop)))
         engine.rootContext().setContextProperty("networkStatus", NetworkStatus(desktop))
         engine.rootContext().setContextProperty("powerStatus", PowerStatus(desktop))
         engine.rootContext().setContextProperty("powerProfiles", PowerProfiles(desktop))

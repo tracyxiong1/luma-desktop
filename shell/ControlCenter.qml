@@ -21,6 +21,7 @@ Popup {
     readonly property var mode: profiles.view
     property bool devicesExpanded: false
     property bool clipboardOpen: false
+    property bool bluetoothOpen: false
     signal clipboardDiagnosticsChanged()
     readonly property var clipboard: bridge.clipboardHistory
     readonly property var nativeMenuWindow: contentItem.Window.window
@@ -80,6 +81,7 @@ Popup {
     }
     onClosed: {
         closeClipboard()
+        bluetoothOpen = false
         devicesExpanded = false
         lockRequest = ""
         lockRejected = false
@@ -254,8 +256,10 @@ Popup {
 
     background: PopupBackdrop { appearance: theme }
     contentItem: Item {
-        implicitWidth: controls.clipboardOpen ? clipboardPage.implicitWidth : controlPage.implicitWidth
-        implicitHeight: controls.clipboardOpen ? clipboardPage.implicitHeight : controlPage.implicitHeight
+        implicitWidth: controls.clipboardOpen ? clipboardPage.implicitWidth
+            : controls.bluetoothOpen ? bluetoothPage.implicitWidth : controlPage.implicitWidth
+        implicitHeight: controls.clipboardOpen ? clipboardPage.implicitHeight
+            : controls.bluetoothOpen ? bluetoothPage.implicitHeight : controlPage.implicitHeight
     }
     ClipboardHistoryPage {
         id: clipboardPage
@@ -269,10 +273,96 @@ Popup {
         }
     }
     ColumnLayout {
+        id: bluetoothPage
+        parent: controls.contentItem
+        width: parent.width
+        visible: controls.bluetoothOpen
+        spacing: theme.tokens.space.sm
+        RowLayout {
+            Layout.fillWidth: true
+            ReceiptButton {
+                id: bluetoothBack
+                text: qsTr("Back")
+                Accessible.name: qsTr("Back to Control Center")
+                onSubmit: {
+                    controls.bluetoothOpen = false
+                    if (bluetoothButton.visible) bluetoothButton.forceActiveFocus(Qt.TabFocusReason)
+                    else controls.contentItem.forceActiveFocus()
+                }
+            }
+            Label {
+                text: qsTr("Bluetooth adapters")
+                color: theme.tokens.colors.text
+                font.pixelSize: theme.tokens.font.subtitle
+                font.bold: true
+                Accessible.role: Accessible.Heading
+            }
+        }
+        ScrollView {
+            id: adapterScroll
+            visible: controls.radio.adapterCount > 0
+            Layout.fillWidth: true
+            Layout.preferredHeight: Math.min(adapterRows.implicitHeight, 220,
+                Math.max(40, controls.bridge.outputHeight - 200))
+            contentWidth: availableWidth
+            clip: true
+            focusPolicy: Qt.NoFocus
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            Column {
+                id: adapterRows
+                width: adapterScroll.availableWidth
+                spacing: theme.tokens.space.xs
+                Repeater {
+                    model: controls.bluetooth.adapters
+                    ReceiptButton {
+                        id: adapter
+                        required property var bluetoothAdapter
+                        readonly property string adapterName: bluetoothAdapter.name
+                            ? qsTr("%1 (%2)").arg(bluetoothAdapter.name).arg(bluetoothAdapter.label)
+                            : bluetoothAdapter.label
+                        width: adapterRows.width
+                        text: checked ? qsTr("%1 · On").arg(adapterName) : qsTr("%1 · Off").arg(adapterName)
+                        checked: bluetoothAdapter.powered
+                        targetRevision: controls.radio.revision ?? ""
+                        Accessible.name: adapterName
+                        Accessible.role: Accessible.CheckBox
+                        Accessible.checkable: true
+                        Accessible.checked: checked
+                        onSubmit: accessible => controls.bluetooth.togglePower(
+                            controls, bluetoothAdapter.id, targetRevision, accessible)
+                        onActiveFocusChanged: if (activeFocus) {
+                            const flick = adapterScroll.contentItem
+                            if (y < flick.contentY) flick.contentY = y
+                            else if (y + height > flick.contentY + flick.height) flick.contentY = y + height - flick.height
+                        }
+                    }
+                }
+            }
+        }
+        Label {
+            Layout.fillWidth: true
+            visible: text.length > 0
+            text: {
+                const radio = controls.radio
+                if (radio.changing) return qsTr("Changing Bluetooth power…")
+                if (radio.error === "denied") return qsTr("Permission denied for Bluetooth power changes.")
+                if (radio.error === "changed") return qsTr("Bluetooth adapter changed. Check its state and try again.")
+                if (radio.error === "failed") return qsTr("Could not confirm the Bluetooth power change.")
+                if (radio.status === "loading") return qsTr("Checking Bluetooth status…")
+                if (radio.status === "absent") return qsTr("No Bluetooth adapter")
+                return radio.adapterCount ? "" : qsTr("Bluetooth power controls unavailable")
+            }
+            wrapMode: Text.WordWrap
+            color: controls.radio.error ? theme.tokens.colors.errorStrong : theme.tokens.colors.muted
+            onTextChanged: if (visible && controls.bluetoothOpen && controls.radio.error)
+                Accessible.announce(text, Accessible.Polite)
+        }
+    }
+    ColumnLayout {
         id: controlPage
         parent: controls.contentItem
         width: parent.width
-        visible: !controls.clipboardOpen
+        visible: !controls.clipboardOpen && !controls.bluetoothOpen
         spacing: theme.tokens.space.sm
         Label {
             text: qsTr("Control Center")
@@ -548,10 +638,21 @@ Popup {
         RowLayout {
             Layout.fillWidth: true
             Label {
+                visible: !bluetoothButton.visible
                 text: qsTr("Bluetooth")
                 color: theme.tokens.colors.text
                 font.bold: true
                 Accessible.role: Accessible.Heading
+            }
+            ReceiptButton {
+                id: bluetoothButton
+                visible: controls.radio.writable === true && controls.radio.adapterCount > 0
+                text: qsTr("Bluetooth")
+                Accessible.name: qsTr("Bluetooth adapters")
+                onSubmit: {
+                    controls.bluetoothOpen = true
+                    bluetoothBack.forceActiveFocus(Qt.TabFocusReason)
+                }
             }
             Label {
                 Layout.fillWidth: true

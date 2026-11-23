@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import shutil
 import signal
 import subprocess
 import sys
@@ -14,6 +15,7 @@ import time
 
 from capture import capture
 from control_client import ControlClient
+from releasectl import Releases
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
@@ -28,8 +30,13 @@ DEVICE = 'org.bluez.Device1'
 A, B = '/org/bluez/hci0', '/org/bluez/hci1'
 
 
-def adapter(powered):
-    return {ADAPTER: {'Powered': ['b', powered]}}
+def adapter(powered, address=None, alias=None):
+    properties = {'Powered': ['b', powered]}
+    if address is not None:
+        properties['Address'] = ['s', address]
+    if alias is not None:
+        properties['Alias'] = ['s', alias]
+    return {ADAPTER: properties}
 
 
 def device(parent, connected, alias=None, name=None):
@@ -63,10 +70,10 @@ class BluezFixture:
         self.processes.append(bus)
         wait(lambda: self.socket.exists() and bus.poll() is None, 'private BlueZ test bus')
 
-    def publish(self, owner, objects, *, tag='', hold=False, invalid=False):
+    def publish(self, owner, objects, *, tag='', hold=False, invalid=False, power=''):
         path = self.directory/f'{owner}.json'
         temporary = path.with_suffix('.tmp')
-        temporary.write_text(json.dumps(dict(objects=objects, hold=hold, tag=tag, invalid=invalid)))
+        temporary.write_text(json.dumps(dict(objects=objects, hold=hold, tag=tag, invalid=invalid, power=power)))
         temporary.replace(path)
         return path
 
@@ -84,6 +91,10 @@ class BluezFixture:
         return path.exists() and any(json.loads(line) == dict(event=event, tag=tag)
                                      for line in path.read_text().splitlines())
 
+    def writes(self, owner):
+        path = self.directory/f'{owner}.observations'
+        return [row for line in path.read_text().splitlines() if (row := json.loads(line))['event'] == 'set']
+
     def ready(self, owner):
         return (self.directory/f'{owner}.ready').exists()
 
@@ -95,7 +106,7 @@ class BluezFixture:
             stop(process)
 
 
-def exercise(desk, a11y, fixture, record):
+def exercise(desk, a11y, fixture, record, power):
     run, send = desk.run, desk.send
 
     def panel():
@@ -122,6 +133,9 @@ def exercise(desk, a11y, fixture, record):
     open_controls()
     a11y.node('Bluetooth', 'heading')
     a11y.node('Bluetooth service unavailable', 'label')
+    if power:
+        exercise_power(desk, a11y, fixture, record, open_controls, close_controls)
+        return
     record('an unowned BlueZ name is distinguishable from an absent adapter')
 
     first = fixture.serve('first', {'/org/bluez': {'org.bluez.AgentManager1': {}}})
@@ -198,7 +212,8 @@ def exercise(desk, a11y, fixture, record):
         desk.remote.configure_output(640, 480, 1.5)
         wait(lambda: desk.state()['outputs'][0]['width'] == 640 and desk.state()['outputs'][0]['scale'] == 1.5,
              'real fractional output')
-    fixture.serve('third', {A: adapter(True), A+'/dev_01': device(A, True)})
+    fixture.serve('third', {A: adapter(True, '02:00:00:00:00:01', 'Fixture Adapter'),
+                            A+'/dev_01': device(A, True)})
     open_controls()
     x, y, width, height = a11y.node('Unnamed device', 'label')['rect']
     output = desk.state()['outputs'][0]
@@ -206,17 +221,172 @@ def exercise(desk, a11y, fixture, record):
                     desk.session['host_window'])
     assert frame.size == (output['physical_width'], output['physical_height'])
     assert 0 <= x < x+width <= output['width'] and 0 <= y < y+height <= output['height']
+    if desk.remote:
+        assert not a11y.find('Bluetooth adapters', 'push button')
+        assert not fixture.writes('third')
+        record('a remote session without a private Bluetooth socket displays status and offers no power controls')
     close_controls()
     send('key', 'f')
     wait(lambda: helpers.read(run/'qt-ime.json').get('text') == 'f', 'Notes accepts typing after Controls')
     record('reopening shows current unnamed-device state inside the output and restores Notes input')
 
 
+def exercise_power(desk, a11y, fixture, record, open_controls, close_controls):
+    send = desk.send
+    first_address, second_address = '02:00:00:00:00:01', '02:00:00:00:00:02'
+    first_name, second_name = 'Desk radio (hci0)', 'Headset radio (hci1)'
+    moved_name = 'Replacement radio (hci0)'
+
+    def objects(first=False, second=True, *, moved=False):
+        return {A: adapter(first, '02:00:00:00:00:03' if moved else first_address,
+                           'Replacement radio' if moved else 'Desk radio'),
+                B: adapter(second, second_address, 'Headset radio'),
+                B+'/dev_00': device(B, True, 'Headset')}
+
+    def point(name, role):
+        x, y, w, h = a11y.node(name, role)['rect']
+        scale = desk.state()['outputs'][0]['scale']
+        return round((x+w/2)*scale), round((y+h/2)*scale)
+
+    def click(name, role='push button'):
+        send('mousemove', *point(name, role), 'click', 1)
+
+    def checked(name, value, *, focused=False):
+        def state():
+            node = a11y.find(name, 'check box', focused=focused)
+            return node if node and ('checked' in node['states']) == value else None
+        return wait(state, (name, value, focused))
+
+    def open_adapters():
+        click('Bluetooth adapters')
+        a11y.node('Bluetooth adapters', 'heading')
+        a11y.node('Back to Control Center', 'push button', focused=True)
+
+    def close_adapters():
+        click('Back to Control Center')
+        a11y.node('Bluetooth adapters', 'push button', focused=True)
+
+    first = fixture.serve('writer', objects())
+    open_adapters()
+    checked(first_name, False)
+    checked(second_name, True)
+    if desk.remote:
+        a11y.press(first_name, 'check box')
+        assert not fixture.writes('writer')
+        checked(first_name, False)
+    send('key', 'Tab')
+    checked(first_name, False, focused=True)
+    send('key', 'space')
+    checked(first_name, True, focused=True)
+    checked(second_name, True)
+    assert [(x['path'], x['enabled']) for x in fixture.writes('writer')] == [(A, True)]
+    close_adapters()
+    a11y.node('1 device connected', 'label')
+    a11y.node('Headset', 'label')
+    record('keyboard powers only the selected adapter, preserves its focus, and leaves the other connection visible')
+
+    open_adapters()
+    if desk.remote:
+        click(first_name, 'check box')
+    else:
+        a11y.press(first_name, 'check box')
+    checked(first_name, False)
+    assert [(x['path'], x['enabled']) for x in fixture.writes('writer')] == [(A, True), (A, False)]
+    record('native AT-SPI or authenticated pointer writes the inverse value and the switch follows readback')
+
+    snapshot = fixture.publish('writer', objects(), power='deny', tag='denied')
+    click(first_name, 'check box')
+    a11y.node('Permission denied for Bluetooth power changes.', 'label')
+    checked(first_name, False)
+    assert json.loads(snapshot.read_text())['objects'][A][ADAPTER]['Powered'] == ['b', False]
+    record('a BlueZ authorization failure is displayed and the adapter remains off')
+
+    fixture.publish('writer', objects(), power='ack', tag='unconfirmed')
+    click(first_name, 'check box')
+    a11y.node('Could not confirm the Bluetooth power change.', 'label')
+    checked(first_name, False)
+    assert fixture.writes('writer')[-1]['tag'] == 'unconfirmed'
+    record('a successful method reply without matching readback does not report success')
+
+    writes = fixture.writes('writer')
+    send('mousemove', *point(first_name, 'check box'), 'mousedown', 1)
+    wait(lambda: (node := a11y.find(first_name, 'check box')) and 'pressed' in node['states'],
+         'the original adapter receives a held press')
+    fixture.publish('writer', objects(moved=True))
+    checked(moved_name, False)
+    send('mouseup', 1)
+    wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 0, 'the original release drains')
+    checked(moved_name, False)
+    assert fixture.writes('writer') == writes
+    record('reusing an adapter path with a different hardware address invalidates the old pressed action')
+
+    fixture.publish('writer', objects(moved=True), tag='before-preflight')
+    wait(lambda: fixture.observed('writer', 'sent', 'before-preflight'), 'known old state was just read')
+    send('mousemove', *point(moved_name, 'check box'), 'mousedown', 1)
+    wait(lambda: (node := a11y.find(moved_name, 'check box')) and 'pressed' in node['states'],
+         'the selected adapter receives a held press')
+    fixture.publish('writer', objects(), tag='preflight')
+    send('mouseup', 1)
+    a11y.node('Bluetooth adapter changed. Check its state and try again.', 'label')
+    checked(first_name, False)
+    assert fixture.observed('writer', 'sent', 'preflight') and fixture.writes('writer') == writes
+    record('a fresh preflight rejects a changed adapter before the next displayed poll')
+
+    fixture.publish('writer', objects(), hold=True, tag='held-owner')
+    wait(lambda: fixture.observed('writer', 'requested', 'held-owner'), 'the original service holds an observation')
+    click(first_name, 'check box')
+    a11y.node('Changing Bluetooth power…', 'label')
+    second = fixture.serve('replacement', objects())
+    wait(lambda: fixture.ready('replacement'), 'replacement BlueZ service owns the name')
+    fixture.release('writer')
+    checked(first_name, False)
+    checked(second_name, True)
+    assert fixture.writes('writer') == writes and not fixture.writes('replacement')
+    stop(first)
+    record('a pending power selection is discarded on BlueZ owner replacement')
+
+    close_adapters()
+    close_controls()
+    if desk.remote:
+        desk.remote.configure_output(640, 480, 1.5)
+        wait(lambda: desk.state()['outputs'][0]['width'] == 640 and desk.state()['outputs'][0]['scale'] == 1.5,
+             'real fractional output')
+    open_controls()
+    open_adapters()
+    item = checked(first_name, False)
+    x, y, width, height = item['rect']
+    output = desk.state()['outputs'][0]
+    assert 0 <= x < x+width <= output['width'] and 0 <= y < y+height <= output['height']
+    click(first_name, 'check box')
+    checked(first_name, True)
+    assert [(row['path'], row['enabled']) for row in fixture.writes('replacement')] == [(A, True)]
+    capture(desk.session['display'], desk.session['xauthority'], desk.run/'bluetooth-power-controls.png',
+            desk.session['host_window'])
+    close_adapters()
+    close_controls()
+    send('key', 'b')
+    wait(lambda: helpers.read(desk.run/'qt-ime.json').get('text') == 'b', 'Notes accepts input after the adapter page')
+    assert second.poll() is None
+    record('the replacement accepts a fresh action on the scaled desktop and returning restores the editor')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--power', action='store_true', help='verify adapter power controls on a private BlueZ socket')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
-    base = ROOT/'.local/verification'/f'bluetooth-status-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
+    options = dict(extra_args=('--profile', args.profile))
+    if args.installed_bundle:
+        store, name = args.installed_bundle
+        releases = Releases(Path(store))
+        product, bundle = releases.validate(name)
+        options = dict(session_root=product, extra_args=(),
+                       launcher=[sys.executable, str(ROOT/'scripts/releasectl.py'), '--store',
+                                 str(releases.store), 'launch', '--bundle', name, '--'])
+    feature = 'bluetooth-power' if args.power else 'bluetooth-status'
+    base = ROOT/'.local/verification'/f'{feature}-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home = base/'home'
     home.mkdir(parents=True, mode=0o700)
     paths = [Path(__file__), CLIENT, ROOT/'dependencies/portal/source.json',
@@ -230,6 +400,8 @@ def main():
              ROOT/'tests/clients/atspi_probe.py', *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
     result = dict(passed=False, remote=args.remote_input, checks=[], source_sha256={
         str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths})
+    if args.installed_bundle:
+        result['installed_bundle'] = dict(name=name, commit=bundle['commit'], payload_sha256=bundle['payload']['sha256'])
 
     def record(name):
         result['checks'].append(dict(name=name, passed=True))
@@ -243,16 +415,20 @@ def main():
             try:
                 fixture.start_bus()
                 run = base/'session'
+                system_address = fixture.address
+                if args.power and args.remote_input:
+                    options['extra_args'] += ('--bluetooth-socket', str(fixture.socket))
+                    system_address = f'unix:path={fixture.directory / "no-system-bus"}'
                 with helpers.launch(run, home, base/'profile', remote=args.remote_input,
-                                    extra_env={'DBUS_SYSTEM_BUS_ADDRESS': fixture.address,
-                                               'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (proc, session):
+                                    extra_env={'DBUS_SYSTEM_BUS_ADDRESS': system_address,
+                                               'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}, **options) as (proc, session):
                     result['running_core_sha256'] = session['compositor_build']['sha256']
                     with ControlClient(session['runtime']) as control:
                         remote = RemoteInput(session, run, control) if args.remote_input else None
                         a11y = Accessibility(session, run)
                         try:
                             wait(lambda: a11y.request('locate'), 'shell AT-SPI registration')
-                            exercise(helpers.Desktop(run, session, control, remote), a11y, fixture, record)
+                            exercise(helpers.Desktop(run, session, control, remote), a11y, fixture, record, args.power)
                         finally:
                             a11y.close()
                             if remote:
@@ -260,7 +436,11 @@ def main():
                 assert proc.returncode == 0
             finally:
                 fixture.close()
+                for observed in fixture.directory.glob('*.observations'):
+                    shutil.copyfile(observed, base/observed.name)
         assert not fixture.socket.exists() and [path_identity(path) for path in references] == original
+        if args.installed_bundle:
+            assert releases.validate(name) == (product, bundle)
         record('private services and session exit and the reference display and system bus remain intact')
         result['passed'] = True
     finally:

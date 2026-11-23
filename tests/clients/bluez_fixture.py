@@ -16,11 +16,28 @@ async def serve(address, snapshot, observations):
     bus = await MessageBus(bus_address=address).connect()
     responses = set()
 
-    def observe(event, value):
+    def observe(event, value, **fields):
         with observations.open('a') as stream:
-            stream.write(json.dumps(dict(event=event, tag=value['tag'])) + '\n')
+            stream.write(json.dumps(dict(event=event, tag=value['tag'], **fields)) + '\n')
 
     def receive(message):
+        if (message.message_type == MessageType.METHOD_CALL and message.member == 'Set'
+                and message.interface == 'org.freedesktop.DBus.Properties'):
+            current = json.loads(snapshot.read_text())
+            target = current['objects'].get(message.path, {}).get('org.bluez.Adapter1')
+            if (target is None or message.signature != 'ssv'
+                    or message.body[:2] != ['org.bluez.Adapter1', 'Powered'] or message.body[2].signature != 'b'):
+                return Message.new_error(message, 'org.freedesktop.DBus.Error.InvalidArgs', 'Unexpected power operation')
+            enabled = message.body[2].value
+            observe('set', current, path=message.path, enabled=enabled)
+            if current.get('power') == 'deny':
+                return Message.new_error(message, 'org.bluez.Error.NotAuthorized', 'Fixture refuses this operation')
+            if current.get('power') != 'ack':
+                target['Powered'] = ['b', enabled]
+                replacement = snapshot.with_suffix('.updated')
+                replacement.write_text(json.dumps(current))
+                replacement.replace(snapshot)
+            return Message.new_method_return(message)
         if (message.message_type != MessageType.METHOD_CALL or message.path != '/'
                 or message.interface != 'org.freedesktop.DBus.ObjectManager'
                 or message.member != 'GetManagedObjects'):
