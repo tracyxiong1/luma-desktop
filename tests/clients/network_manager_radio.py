@@ -20,6 +20,8 @@ DEVICE = f'{SERVICE}.Device'
 WIRELESS = f'{DEVICE}.Wireless'
 ACCESS_POINT = f'{SERVICE}.AccessPoint'
 SETTINGS = f'{SERVICE}.Settings.Connection'
+SETTINGS_MANAGER = f'{SERVICE}.Settings'
+SETTINGS_PATH = f'{MANAGER}/Settings'
 WIFI_ACTIVE = f'{MANAGER}/ActiveConnection/42'
 JOINED_PROFILE = f'{MANAGER}/Settings/42'
 
@@ -82,6 +84,25 @@ async def serve(address, config, events):
             return None
         model = state()
         profiles = model.get('profiles', {})
+        if (message.path == SETTINGS_PATH and message.interface == SETTINGS_MANAGER
+                and message.member == 'ListConnections' and not message.signature):
+            record(operation='profiles', tag=model['tag'])
+            if model.get('list_mode') == 'deny':
+                return Message.new_error(message, 'org.freedesktop.DBus.Error.AccessDenied', 'settings denied')
+            return Message.new_method_return(message, 'ao', [list(profiles)])
+        if message.interface == SETTINGS and message.member == 'Delete' and not message.signature:
+            record(operation='delete', path=message.path, tag=model['tag'],
+                   interactive=bool(message.flags & MessageFlag.ALLOW_INTERACTIVE_AUTHORIZATION))
+            if model.get('delete_mode') == 'deny':
+                return Message.new_error(message, f'{SERVICE}.PermissionDenied', 'delete denied')
+            if model.get('delete_mode') == 'hold':
+                return True
+            if message.path not in profiles:
+                return Message.new_error(message, 'org.freedesktop.DBus.Error.UnknownObject', 'profile missing')
+            return Message.new_method_return(message)
+        if message.interface == SETTINGS and message.member == 'GetSecrets':
+            record(operation='secrets', path=message.path, tag=model['tag'])
+            return Message.new_error(message, 'org.freedesktop.DBus.Error.AccessDenied', 'secrets unavailable')
         if message.interface == SETTINGS and message.member == 'GetSettings' and message.path in profiles:
             record(operation='settings', path=message.path, tag=model['tag'])
             saved = profiles[message.path]
@@ -143,6 +164,11 @@ async def serve(address, config, events):
         if message.interface != PROPERTIES:
             return None
         if message.member == 'GetAll' and message.signature == 's':
+            if message.body[0] == SETTINGS and message.path in profiles:
+                saved = profiles[message.path]
+                result = {'Flags': Variant('u', saved.get('flags', 0)),
+                          'Filename': Variant('s', saved.get('filename', ''))}
+                return Message.new_method_return(message, 'a{sv}', [result])
             if message.body[0] == f'{SERVICE}.Connection.Active' and message.path == WIFI_ACTIVE:
                 record(operation='active-read', tag=model['tag'])
             if message.path == MANAGER and message.body[0] == SERVICE:

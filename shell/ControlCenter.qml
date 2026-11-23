@@ -26,6 +26,7 @@ Popup {
     property bool bluetoothOpen: false
     property bool networksOpen: false
     property bool joinOpen: false
+    property bool savedNetworksOpen: false
     property bool discoveryOpen: false
     property bool pairingOpen: false
     property bool pairedOpen: false
@@ -89,6 +90,11 @@ Popup {
         networksPage.selectedPath = ""
         networksPage.selectedNetwork = ""
     }
+    function closeSavedNetworks() {
+        savedNetworksPage.clearConfirmation()
+        network.networks.watchSaved(false)
+        savedNetworksOpen = false
+    }
     onOpened: {
         contentItem.forceActiveFocus()
         audio.watch(true)
@@ -99,6 +105,7 @@ Popup {
     }
     onClosed: {
         closeClipboard()
+        closeSavedNetworks()
         closeNetworks()
         pairingOpen = false
         managedOpen = false
@@ -288,6 +295,7 @@ Popup {
             : controls.pairingOpen ? pairingPage.implicitWidth
             : controls.discoveryOpen ? discoveryPage.implicitWidth
             : controls.joinOpen ? joinPage.implicitWidth
+            : controls.savedNetworksOpen ? savedNetworksPage.implicitWidth
             : controls.networksOpen ? networksPage.implicitWidth
             : controls.bluetoothOpen ? bluetoothPage.implicitWidth : controlPage.implicitWidth
         implicitHeight: controls.clipboardOpen ? clipboardPage.implicitHeight
@@ -296,6 +304,7 @@ Popup {
             : controls.pairingOpen ? pairingPage.implicitHeight
             : controls.discoveryOpen ? discoveryPage.implicitHeight
             : controls.joinOpen ? joinPage.implicitHeight
+            : controls.savedNetworksOpen ? savedNetworksPage.implicitHeight
             : controls.networksOpen ? networksPage.implicitHeight
             : controls.bluetoothOpen ? bluetoothPage.implicitHeight : controlPage.implicitHeight
     }
@@ -511,6 +520,168 @@ Popup {
                                 onActiveFocusChanged: if (activeFocus) networksPage.reveal(profileButton)
                             }
                         }
+                    }
+                }
+            }
+        }
+    }
+    ColumnLayout {
+        id: savedNetworksPage
+        parent: controls.contentItem
+        width: parent.width
+        visible: controls.savedNetworksOpen
+        spacing: theme.tokens.space.sm
+        property string token: ""
+        property string name: ""
+        property string ssid: ""
+        property string revision: ""
+        readonly property bool confirming: token.length > 0
+        readonly property bool current: confirming && revision === controls.wifiNetworks.revision
+            && controls.wifiNetworks.saved.some(profile => profile.token === token)
+
+        function clearConfirmation() {
+            controls.network.networks.cancelForget()
+            token = ""
+            name = ""
+            ssid = ""
+            revision = ""
+        }
+
+        function choose(profile, accessible) {
+            const version = controls.wifiNetworks.revision
+            if (controls.network.networks.prepareForget(controls, profile.token, version, accessible)) {
+                name = profile.name
+                ssid = profile.ssid
+                revision = version
+                token = profile.token
+                keepNetwork.forceActiveFocus(Qt.TabFocusReason)
+            }
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            ReceiptButton {
+                id: savedNetworksBack
+                text: qsTr("Back")
+                Accessible.name: qsTr("Back to Control Center")
+                onSubmit: {
+                    controls.closeSavedNetworks()
+                    savedNetworksEntry.forceActiveFocus(Qt.TabFocusReason)
+                }
+            }
+            Label {
+                text: qsTr("Saved Wi-Fi Networks")
+                Accessible.role: Accessible.Heading
+                color: theme.tokens.colors.text
+                font.bold: true
+            }
+        }
+        Label {
+            id: savedNetworksMessage
+            Layout.fillWidth: true
+            visible: !savedNetworksPage.confirming && text.length > 0
+            wrapMode: Text.WordWrap
+            text: {
+                const state = controls.wifiNetworks.state
+                if (state === "loading") return qsTr("Loading saved Wi-Fi networks…")
+                if (state === "unavailable" || state === "off") return qsTr("Saved Wi-Fi networks unavailable.")
+                if (state === "forgetting") return qsTr("Forgetting Wi-Fi profile…")
+                if (state === "forgotten") return qsTr("Wi-Fi profile removed.")
+                if (state === "forget_denied") return qsTr("Permission denied for removing this Wi-Fi profile.")
+                if (state === "forget_failed") return qsTr("Could not remove the Wi-Fi profile.")
+                if (state === "forget_timeout") return qsTr("Could not confirm removal of the Wi-Fi profile.")
+                if (state === "forget_changed") return qsTr("Saved Wi-Fi profile changed. Choose it again.")
+                return controls.wifiNetworks.saved.length ? "" : qsTr("No saved Wi-Fi networks.")
+            }
+            color: theme.tokens.colors.muted
+            onTextChanged: if (savedNetworksPage.visible && visible)
+                Accessible.announce(text, Accessible.Polite)
+        }
+        ScrollView {
+            id: savedNetworksScroll
+            visible: !savedNetworksPage.confirming && controls.wifiNetworks.saved.length > 0
+            Layout.fillWidth: true
+            Layout.preferredHeight: Math.min(savedNetworkRows.implicitHeight, 220,
+                Math.max(40, controls.bridge.outputHeight - 180))
+            contentWidth: availableWidth
+            clip: true
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            Column {
+                id: savedNetworkRows
+                width: savedNetworksScroll.availableWidth
+                spacing: theme.tokens.space.xs
+                Repeater {
+                    model: controls.wifiNetworks.saved
+                    RowLayout {
+                        id: savedRow
+                        required property var modelData
+                        width: savedNetworkRows.width
+                        Label {
+                            Layout.fillWidth: true
+                            text: savedRow.modelData.name === savedRow.modelData.ssid ? savedRow.modelData.name
+                                : qsTr("%1 · %2").arg(savedRow.modelData.name).arg(savedRow.modelData.ssid)
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                            color: theme.tokens.colors.text
+                        }
+                        ReceiptButton {
+                            id: forgetEntry
+                            text: qsTr("Forget…")
+                            Accessible.name: qsTr("Forget %1").arg(savedRow.modelData.name)
+                            enabled: !controls.wifiNetworks.busy
+                            targetRevision: [controls.wifiNetworks.revision, savedRow.modelData.token].join("/")
+                            onSubmit: accessible => savedNetworksPage.choose(savedRow.modelData, accessible)
+                            onActiveFocusChanged: {
+                                if (!activeFocus) return
+                                const flick = savedNetworksScroll.contentItem
+                                const at = savedRow.y
+                                if (at < flick.contentY) flick.contentY = at
+                                else if (at + savedRow.height > flick.contentY + flick.height)
+                                    flick.contentY = at + savedRow.height - flick.height
+                            }
+                        }
+                    }
+                }
+            }
+        }
+        Label {
+            visible: savedNetworksPage.confirming
+            Layout.fillWidth: true
+            wrapMode: Text.WordWrap
+            textFormat: Text.PlainText
+            text: qsTr("Forget %1 (%2)?").arg(savedNetworksPage.name).arg(savedNetworksPage.ssid)
+            color: theme.tokens.colors.text
+        }
+        Label {
+            visible: savedNetworksPage.confirming
+            Layout.fillWidth: true
+            wrapMode: Text.WordWrap
+            text: savedNetworksPage.current
+                ? qsTr("This removes the saved settings for this profile. Devices using it may disconnect.")
+                : qsTr("Saved Wi-Fi profile changed. Choose it again.")
+            color: theme.tokens.colors.muted
+        }
+        RowLayout {
+            visible: savedNetworksPage.confirming
+            Layout.fillWidth: true
+            ReceiptButton {
+                id: keepNetwork
+                text: qsTr("Keep Network")
+                onSubmit: {
+                    savedNetworksPage.clearConfirmation()
+                    savedNetworksBack.forceActiveFocus(Qt.TabFocusReason)
+                }
+            }
+            Item { Layout.fillWidth: true }
+            ReceiptButton {
+                text: qsTr("Forget Network")
+                enabled: savedNetworksPage.current && !controls.wifiNetworks.busy
+                targetRevision: [savedNetworksPage.revision, savedNetworksPage.token].join("/")
+                onSubmit: accessible => {
+                    if (controls.network.networks.requestForget(controls, savedNetworksPage.token,
+                            savedNetworksPage.revision, accessible)) {
+                        savedNetworksPage.clearConfirmation()
+                        savedNetworksBack.forceActiveFocus(Qt.TabFocusReason)
                     }
                 }
             }
@@ -1296,6 +1467,7 @@ Popup {
         parent: controls.contentItem
         width: parent.width
         visible: !controls.clipboardOpen && !controls.bluetoothOpen && !controls.networksOpen
+            && !controls.savedNetworksOpen
         spacing: theme.tokens.space.sm
         Label {
             text: qsTr("Control Center")
@@ -1601,6 +1773,17 @@ Popup {
                 controls.networksOpen = true
                 controls.network.networks.watch(true)
                 networksBack.forceActiveFocus(Qt.TabFocusReason)
+            }
+        }
+        ReceiptButton {
+            id: savedNetworksEntry
+            Layout.fillWidth: true
+            visible: controls.network.canManageSavedWifi
+            text: qsTr("Saved Wi-Fi Networks…")
+            onSubmit: {
+                controls.savedNetworksOpen = true
+                controls.network.networks.watchSaved(true)
+                savedNetworksBack.forceActiveFocus(Qt.TabFocusReason)
             }
         }
         Rectangle {

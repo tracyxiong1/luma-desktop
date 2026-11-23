@@ -12,7 +12,8 @@ from system_bus import BUS_ERRORS, call, system_bus
 from network_manager import (ACCESS_POINT, ACTIVE, DEVICE, PROPERTIES, ROOT, SERVICE, WIRELESS,
                              name_owner, properties, value)
 from wifi_join import connection_settings, join_mode, valid_password
-from wifi_profiles import MAX_CHOICES, SavedProfile, read_profile, read_profiles
+from wifi_profiles import (MAX_CHOICES, SavedProfile, forget_profile, read_profile, read_profiles,
+                           stored_profiles)
 
 from dbus_next import MessageType
 
@@ -22,7 +23,7 @@ MAX_ACCESS_POINTS = 48
 MAX_NETWORKS = 24
 SCAN_SECONDS = 12
 CONNECT_SECONDS = 20
-BUSY_STATES = ('scanning', 'connecting', 'disconnecting')
+BUSY_STATES = ('scanning', 'connecting', 'disconnecting', 'forgetting')
 
 
 @dataclass(frozen=True)
@@ -105,6 +106,13 @@ class WifiOperation:
     @property
     def status_prefix(self):
         return {'disconnecting': 'disconnect_', 'connecting': 'connection_', 'scanning': ''}[self.working]
+
+
+@dataclass(frozen=True)
+class ProfileRemoval:
+    profile: SavedProfile
+    working = 'forgetting'
+    status_prefix = 'forget_'
 
 
 def display_text(text):
@@ -357,13 +365,28 @@ async def deactivate(bus, owner, adapter, target, stop):
     return 'disconnect_changed' if stop.is_set() else 'disconnect_timeout'
 
 
-async def transact(address, owner, operation, stop, include_profiles):
-    timeout = CONNECT_SECONDS + 12 if operation and operation.choice else SCAN_SECONDS + 5 if operation else 3
+async def transact(address, owner, operation, stop, include_profiles, managing):
+    timeout = (CONNECT_SECONDS + 12 if isinstance(operation, ProfileRemoval) or (operation and operation.choice)
+               else SCAN_SECONDS + 5 if operation else 3)
     async with system_bus(address, timeout=timeout) as bus:
         changed = operation.status_prefix+'changed' if operation else 'changed'
         if await name_owner(bus) != owner or stop.is_set():
             return None, changed
         status = ''
+        if managing:
+            if not include_profiles:
+                return None, changed
+            if operation:
+                status = await forget_profile(bus, owner, operation.profile, stop)
+            if stop.is_set() or await name_owner(bus) != owner:
+                return None, changed
+            profiles = await stored_profiles(bus, owner)
+            if stop.is_set() or await name_owner(bus) != owner:
+                return None, changed
+            if status == 'forgotten' and (profiles is None or any(
+                    profile.uuid == operation.profile.uuid for profile in profiles)):
+                status = changed
+            return profiles, status
         if operation:
             choice = operation.choice
             if isinstance(choice, DisconnectTarget):
@@ -390,8 +413,8 @@ def connected_to(entry, network):
     return entry and any(point.connected and point.network == network for point, _ in entry[1])
 
 
-async def observe(address, owner, operation, stop, include_profiles):
-    task = asyncio.create_task(transact(address, owner, operation, stop, include_profiles))
+async def observe(address, owner, operation, stop, include_profiles, managing):
+    task = asyncio.create_task(transact(address, owner, operation, stop, include_profiles, managing))
     try:
         while not stop.is_set():
             if (await asyncio.wait([task], timeout=.1))[0]:
@@ -413,10 +436,13 @@ class WifiNetworks(QObject):
         self.desktop = network.desktop
         self.address = address
         self.active = False
+        self.managing = False
         self.owner = None
         self.generation = 0
         self.revision = 0
         self.adapters = {}
+        self.saved = []
+        self.forget_confirmation = None
         self.state = 'loading'
         self.operation_path = ''
         self.confirmed_network = None
@@ -426,6 +452,7 @@ class WifiNetworks(QObject):
         self.timer = QTimer(self, interval=2000)
         self.timer.timeout.connect(self._refresh)
         self.network.wifiChanged.connect(self._radio_changed)
+        self.network.ownerChanged.connect(self._radio_changed)
 
     @Property('QVariantMap', notify=changed)
     def view(self):
@@ -442,9 +469,22 @@ class WifiNetworks(QObject):
 
         adapters = [dict(path=adapter.path, name=display_text(adapter.interface), canScan=adapter.can_scan,
                          networks=[network(*row) for row in rows]) for adapter, rows in self.adapters.values()]
-        return dict(adapters=adapters, state=self.state, operationPath=self.operation_path,
+        names = [display_text(profile.name[:96]).strip() or profile.uuid for profile in self.saved]
+        counts = Counter(names)
+        saved = [dict(name=name if counts[name] == 1 else f'{name} ({profile.uuid[-8:]})',
+                      ssid=display_text(profile.ssid.decode(errors='replace')), token=profile.token)
+                 for name, profile in zip(names, self.saved)]
+        return dict(adapters=adapters, saved=saved, state=self.state, operationPath=self.operation_path,
                     revision=str(self.revision), writable=self.network._writable(),
                     busy=self.state in BUSY_STATES)
+
+    @Slot(bool)
+    def watchSaved(self, active):
+        if self.managing != active:
+            self.watch(False)
+            self.managing = active
+            if active:
+                self.watch(True)
 
     @Slot(bool)
     def watch(self, active):
@@ -466,6 +506,8 @@ class WifiNetworks(QObject):
             self.running.set()
         self.pending = None
         self.adapters = {}
+        self.saved = []
+        self.forget_confirmation = None
         self.state = state
         self.operation_path = ''
         self.confirmed_network = None
@@ -475,9 +517,11 @@ class WifiNetworks(QObject):
         if not self.active:
             return
         radio = self.network.radio()
-        owner = radio.owner if radio and radio.enabled and radio.hardware_enabled else None
-        if owner != self.owner or (not owner and self.state != ('off' if radio else 'unavailable')):
-            self._reset(owner, 'loading' if owner else 'off' if radio else 'unavailable')
+        owner = self.network._owner if self.managing else (
+            radio.owner if radio and radio.enabled and radio.hardware_enabled else None)
+        absent = 'off' if radio and not self.managing else 'unavailable'
+        if owner != self.owner or (not owner and self.state != absent):
+            self._reset(owner, 'loading' if owner else absent)
         if owner:
             self._refresh()
 
@@ -518,6 +562,33 @@ class WifiNetworks(QObject):
         return self._request(popup, WifiOperation(entry[0], NewConnection(point, mode, password, remember)),
                              revision, accessible)
 
+    @Slot(QObject, str, str, bool, result=bool)
+    def prepareForget(self, popup, token, revision, accessible):
+        if self.managing and self._saved_profile(token):
+            opening = self._input_opening(popup, revision, accessible)
+            if opening:
+                self.forget_confirmation = popup, opening, token
+                return True
+        return False
+
+    @Slot()
+    def cancelForget(self):
+        self.forget_confirmation = None
+
+    @Slot(QObject, str, str, bool, result=bool)
+    def requestForget(self, popup, token, revision, accessible):
+        profile = self._saved_profile(token)
+        if (not self.managing or not profile
+                or self.forget_confirmation != (popup, self.desktop.windowMenuOpening(popup), token)):
+            return False
+        if not self._request(popup, ProfileRemoval(profile), revision, accessible):
+            return False
+        self.cancelForget()
+        return True
+
+    def _saved_profile(self, token):
+        return next((profile for profile in self.saved if profile.token == token), None)
+
     @staticmethod
     def _choice(entry, token):
         return next((choice for _, choices in entry[1] for choice in choices if choice.token == token), None)
@@ -531,7 +602,7 @@ class WifiNetworks(QObject):
         return next((point.disconnect for point, _ in entry[1]
                      if point.disconnect and point.disconnect.token == token), None)
 
-    def _request(self, popup, operation, revision, accessible):
+    def _input_opening(self, popup, revision, accessible):
         if (not self.active or not self.network._writable()
                 or self.state in BUSY_STATES or revision != str(self.revision)
                 or not self.desktop.windowMenuFocused(popup)):
@@ -544,8 +615,17 @@ class WifiNetworks(QObject):
                 return False
         elif not self.desktop.captureInput():
             return False
+        return opening
+
+    def _request(self, popup, operation, revision, accessible):
+        removing = isinstance(operation, ProfileRemoval)
+        if self.managing != removing:
+            return False
+        opening = self._input_opening(popup, revision, accessible)
+        if not opening:
+            return False
         self.state = operation.working
-        self.operation_path = operation.adapter.path
+        self.operation_path = '' if removing else operation.adapter.path
         self.confirmed_network = None
         self.changed.emit()
         if self.running is None:
@@ -557,44 +637,55 @@ class WifiNetworks(QObject):
     def _start(self, operation=None):
         stop = self.running = threading.Event()
         threading.Thread(target=self._work,
-                         args=(self.generation, self.owner, operation, stop, self.network._writable()),
+                         args=(self.generation, self.owner, operation, stop, self.network._writable(), self.managing),
                          daemon=True, name='luma-wifi-networks').start()
 
-    def _work(self, generation, owner, operation, stop, include_profiles):
+    def _work(self, generation, owner, operation, stop, include_profiles, managing):
         prefix = operation.status_prefix if operation else ''
         try:
-            adapters, status = asyncio.run(observe(self.address, owner, operation, stop, include_profiles))
+            data, status = asyncio.run(observe(self.address, owner, operation, stop, include_profiles, managing))
         except TimeoutError:
-            adapters, status = None, prefix+'timeout' if operation else ''
+            data, status = None, prefix+'timeout' if operation else ''
         except BUS_ERRORS:
-            adapters, status = None, prefix+'failed' if operation else ''
+            data, status = None, prefix+'failed' if operation else ''
         confirmed = operation.choice.point.network if status == 'connected' else None
-        self.completed.emit((generation, operation is not None, confirmed), adapters, status)
+        self.completed.emit((generation, operation is not None, confirmed), data, status)
+
+    def _pending_current(self, request):
+        if isinstance(request, ProfileRemoval):
+            return self._saved_profile(request.profile.token) == request.profile
+        current = self.adapters.get(request.adapter.path)
+        if not current or current[0] != request.adapter:
+            return False
+        choice = request.choice
+        if isinstance(choice, SavedChoice):
+            return self._choice(current, choice.token)
+        if isinstance(choice, NewConnection):
+            return self._join_point(current, choice.point.token)
+        if isinstance(choice, DisconnectTarget):
+            return self._disconnect_target(current, choice.token)
+        return choice is None
 
     @Slot(object, object, str)
-    def _finished(self, operation, adapters, status):
+    def _finished(self, operation, data, status):
         generation, completed_request, confirmed = operation
         self.running = None
         if generation != self.generation:
             self._refresh()
             return
 
-        previous, previous_state = self.adapters, self.state
-        self.adapters = adapters or {}
+        previous, previous_saved, previous_state = self.adapters, self.saved, self.state
+        if self.managing:
+            self.saved = data or []
+        else:
+            self.adapters = data or {}
         if [pair[0] for pair in previous.values()] != [pair[0] for pair in self.adapters.values()]:
             self.revision += 1
         if self.pending:
             request, popup, opening = self.pending
             self.pending = None
-            current = self.adapters.get(request.adapter.path)
-            choice = request.choice
-            still_available = current and (
-                (isinstance(choice, SavedChoice) and self._choice(current, choice.token))
-                or (isinstance(choice, NewConnection) and self._join_point(current, choice.point.token))
-                or (isinstance(choice, DisconnectTarget) and self._disconnect_target(current, choice.token))
-                or choice is None)
-            if (current and current[0] == request.adapter and self.desktop.windowMenuOpening(popup) == opening
-                    and self.desktop.windowMenuFocused(popup) and still_available):
+            if (self._pending_current(request) and self.desktop.windowMenuOpening(popup) == opening
+                    and self.desktop.windowMenuFocused(popup)):
                 self._start(request)
                 self.changed.emit()
                 return
@@ -602,7 +693,7 @@ class WifiNetworks(QObject):
         elif completed_request:
             self.state = status
             self.confirmed_network = confirmed
-        elif adapters is None:
+        elif data is None:
             self.state = 'unavailable'
         elif self.state == 'connected' and not connected_to(
                 self.adapters.get(self.operation_path), self.confirmed_network):
@@ -610,5 +701,5 @@ class WifiNetworks(QObject):
             self.confirmed_network = None
         elif self.state in ('loading', 'off', 'unavailable'):
             self.state = 'ready'
-        if (previous, previous_state) != (self.adapters, self.state):
+        if (previous, previous_saved, previous_state) != (self.adapters, self.saved, self.state):
             self.changed.emit()

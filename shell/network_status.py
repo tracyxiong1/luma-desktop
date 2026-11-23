@@ -31,6 +31,7 @@ class WifiRadio:
 
 class NetworkStatus(SystemServiceStatus):
     wifiChanged = Signal()
+    ownerChanged = Signal()
 
     def __init__(self, desktop):
         super().__init__(SERVICE, desktop, address=os.environ.get('LUMA_NETWORK_MANAGER_ADDRESS'))
@@ -47,6 +48,10 @@ class NetworkStatus(SystemServiceStatus):
 
     def radio(self):
         return self._wifi
+
+    @Property(bool, notify=ownerChanged)
+    def canManageSavedWifi(self):
+        return self._owner is not None and self._writable()
 
     def _writable(self):
         return bool(self._address or self.desktop._dock_actions.native_accessibility)
@@ -65,14 +70,20 @@ class NetworkStatus(SystemServiceStatus):
             self.wifiChanged.emit()
 
     def _discard_pending(self):
+        had_owner = self._owner is not None
         super()._discard_pending()
         changed = self._active and (self._wifi_changing or self._wifi_error == 'changed')
         self._publish_wifi(None, error='changed' if changed else '')
+        if had_owner:
+            self.ownerChanged.emit()
 
     def _resolved(self, owner):
         if self._owner and owner != self._owner:
             self._discard_pending()
+        previous = self._owner
         super()._resolved(owner)
+        if self._owner != previous:
+            self.ownerChanged.emit()
 
     def _read_wifi(self, finished):
         owner = self._owner

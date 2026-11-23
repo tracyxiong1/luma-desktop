@@ -82,7 +82,7 @@ class RadioFixture:
 
 
 def exercise(desk, a11y, radio, record, *, read_only=False, baseline=False, networks=False, saved=False, join=False,
-             disconnect=False):
+             disconnect=False, forget=False):
     run, send = desk.run, desk.send
     if desk.remote:
         desk.remote.configure_output(640, 480, 1.5)
@@ -102,6 +102,8 @@ def exercise(desk, a11y, radio, record, *, read_only=False, baseline=False, netw
     send('key', 'Down')
     wait(lambda: panel().get('control_center', {}).get('native_focused'), 'Controls popup focus')
 
+    if forget:
+        return exercise_forget(desk, a11y, radio, record, read_only, baseline)
     if disconnect:
         return exercise_disconnect(desk, a11y, radio, record, read_only, baseline)
     if join:
@@ -887,6 +889,148 @@ def exercise_disconnect(desk, a11y, radio, record, read_only, baseline):
     record('a replacement NetworkManager owner repopulates the active link without replaying deactivation')
 
 
+def forget_topology():
+    topology = saved_topology()
+    profiles = topology['profiles']
+    profiles[SETTINGS+'5'] = dict(profiles[SETTINGS+'4'], uuid=UUID_PREFIX+'0005', ssid=list(b'Other SSID'))
+    profiles[SETTINGS+'6'] = dict(profiles[SETTINGS+'4'], uuid=UUID_PREFIX+'0006', id='Temporary', flags=5)
+    profiles[SETTINGS+'7'] = dict(profiles[SETTINGS+'4'], uuid=UUID_PREFIX+'0007', id='Ethernet', type='802-3-ethernet')
+    profiles[SETTINGS+'8'] = dict(profiles[SETTINGS+'4'], uuid=UUID_PREFIX+'0008', id='Dirty saved profile', flags=1,
+                                  filename='/fixture/dirty.nmconnection')
+    return dict(topology, enabled=False, hardware=False, flags=0)
+
+
+def exercise_forget(desk, a11y, radio, record, read_only, baseline):
+    entry = 'Saved Wi-Fi Networks…'
+    title = 'Saved Wi-Fi Networks'
+    confirm = 'Forget Network'
+    pending = 'Forgetting Wi-Fi profile…'
+    successful = 'Wi-Fi profile removed.'
+    changed = 'Saved Wi-Fi profile changed. Choose it again.'
+    first = 'Other network ('+(UUID_PREFIX+'0004')[-8:]+')'
+    second = 'Other network ('+(UUID_PREFIX+'0005')[-8:]+')'
+    target = SETTINGS+'4'
+
+    def click(name):
+        x, y, w, h = a11y.node(name, 'push button')['rect']
+        output = desk.state()['outputs'][0]
+        assert w > 0 and h > 0 and 0 <= x < x+w <= output['width'] and 0 <= y < y+h <= output['height']
+        scale = output['scale']
+        desk.send('mousemove', round((x+w/2)*scale), round((y+h/2)*scale), 'click', 1)
+
+    def deleted():
+        return [e for e in radio.read_events() if e['operation'] == 'delete']
+
+    def choose(name=first):
+        click('Forget '+name)
+        a11y.node('Keep Network', 'push button', focused=True)
+        a11y.node(confirm, 'push button')
+
+    def confirm_request(tag, mode='ack', *, accessible=False, expected=target):
+        radio.publish(**forget_topology(), tag=tag, delete_mode=mode)
+        if accessible:
+            a11y.press(confirm, 'push button')
+        else:
+            click(confirm)
+        event = wait(lambda: next((e for e in deleted() if e['tag'] == tag), None), tag)
+        assert event['path'] == expected and event['interactive']
+
+    a11y.node('Internet available', 'label')
+    assert not a11y.find(TITLE, ROLE)
+    assert not a11y.find('Wi-Fi Networks…')
+    if baseline or read_only:
+        assert not a11y.find(entry) and not any(e['operation'] == 'profiles' for e in radio.read_events())
+        record('the prior release or default remote route does not enumerate stored Wi-Fi profiles')
+        return
+
+    click(entry)
+    a11y.node(title, 'heading')
+    a11y.node(first+' · Different', 'label')
+    a11y.node(second+' · Other SSID', 'label')
+    a11y.node('Forget Dirty saved profile', 'push button')
+    assert not a11y.find('Forget Temporary') and not a11y.find('Forget Ethernet')
+    assert not any(e['operation'] == 'inventory' for e in radio.read_events())
+    record('with no available adapter at startup, the list shows out-of-range and dirty file-backed profiles')
+
+    radio.publish(**forget_topology(), list_mode='deny')
+    a11y.node('Saved Wi-Fi networks unavailable.', 'label')
+    assert not a11y.find('No saved Wi-Fi networks.') and not a11y.find('Forget '+first)
+    radio.publish(**(forget_topology() | {'flags': 1}))
+    click('Back to Control Center')
+    a11y.node(TITLE, ROLE)
+    assert not a11y.find('Wi-Fi Networks…')
+    click(entry)
+    a11y.node('Forget '+first, 'push button')
+    record('the settings list recovers with Wi-Fi off and a read error never appears as an empty list')
+
+    if desk.remote:
+        a11y.press('Forget '+first, 'push button')
+        assert not a11y.find(confirm) and not deleted()
+        record('remote AT-SPI cannot prepare a destructive confirmation')
+
+    choose()
+    a11y.node('Forget '+first+' (Different)?', 'label')
+    capture(desk.session['display'], desk.session['xauthority'], desk.run/'wifi-forget.png', desk.session['host_window'])
+    click('Keep Network')
+    a11y.node('Forget '+first, 'push button')
+    assert not deleted()
+    record('the confirmation identifies the exact duplicate by profile and SSID, and Keep Network performs no write')
+
+    choose()
+    if desk.remote:
+        a11y.press(confirm, 'push button')
+        assert not deleted() and a11y.find(confirm)
+        record('remote AT-SPI cannot commit a confirmation opened by physical input')
+    confirm_request('denied', 'deny', accessible=not desk.remote)
+    a11y.node('Permission denied for removing this Wi-Fi profile.', 'label')
+    a11y.node('Forget '+first, 'push button')
+    record('authorization denial retains the original profile and offers another attempt')
+
+    choose()
+    confirm_request('accepted')
+    a11y.node(pending, 'label')
+    wait(lambda: sum(e['operation'] == 'profiles' and e['tag'] == 'accepted'
+                     for e in radio.read_events()) >= 3, 'successful Delete reply while profile is still listed')
+    a11y.node(pending, 'label')
+    assert not a11y.find(successful)
+    updated = forget_topology()
+    updated['profiles'].pop(target)
+    radio.publish(**updated)
+    a11y.node(successful, 'label')
+    a11y.node('Other network · Other SSID', 'label')
+    assert not a11y.find(first+' · Different') and len(deleted()) == 2
+    record('only readback of the removed profile confirms success while the other saved configuration remains')
+
+    radio.publish(**forget_topology())
+    choose()
+    replacement = forget_topology()
+    replacement['profiles'][target]['uuid'] = UUID_PREFIX+'beef'
+    radio.publish(**replacement)
+    a11y.node(changed, 'label')
+    assert 'enabled' not in a11y.node(confirm, 'push button')['states']
+    click('Keep Network')
+    assert len(deleted()) == 2
+    record('reusing a profile path for a new UUID invalidates the open confirmation')
+
+    radio.publish(**forget_topology())
+    choose()
+    confirm_request('stuck')
+    wait(lambda: a11y.find('Could not confirm removal of the Wi-Fi profile.', 'label'), 'unconfirmed deletion', 20)
+    a11y.node('Forget '+first, 'push button')
+    record('a successful method reply without deletion readback times out with the profile still present')
+
+    choose()
+    confirm_request('old-owner', 'hold')
+    a11y.node(pending, 'label')
+    assert not any(e['operation'] in ('secrets', 'deactivate', 'scan', 'set') for e in radio.read_events())
+    radio.stop_service()
+    a11y.node('Saved Wi-Fi networks unavailable.', 'label')
+    radio.serve('replacement', **forget_topology())
+    a11y.node('Forget '+first, 'push button')
+    assert not deleted() and not a11y.find(pending)
+    record('NetworkManager replacement drops the pending request without replay or secret retrieval')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--profile', choices=('debug','release'), default='release')
@@ -898,6 +1042,7 @@ def main():
     cases.add_argument('--saved', action='store_true', help='exercise activation of saved Wi-Fi profiles')
     cases.add_argument('--join', action='store_true', help='exercise first-time Wi-Fi connections')
     cases.add_argument('--disconnect', action='store_true', help='exercise deactivation of an active Wi-Fi link')
+    cases.add_argument('--forget', action='store_true', help='exercise removing a selected saved Wi-Fi profile')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE','NAME'))
     args = parser.parse_args()
     if args.read_only and (not args.remote_input or args.baseline):
@@ -913,6 +1058,7 @@ def main():
                                  str(releases.store), 'launch', '--bundle', name, '--'])
 
     suite, topology_for = next(((name, topology) for selected, name, topology in (
+        (args.forget, 'wifi-forget', forget_topology),
         (args.disconnect, 'wifi-disconnect', disconnect_topology), (args.join, 'wifi-join', join_topology),
         (args.saved, 'wifi-saved', saved_topology), (args.networks, 'wifi-networks', wifi_topology),
     ) if selected), ('wifi-radio', dict))
@@ -920,7 +1066,8 @@ def main():
     home = base/'home'
     home.mkdir(parents=True, mode=0o700)
     result = dict(passed=False, remote=args.remote_input, baseline=args.baseline, read_only=args.read_only,
-                  networks=args.networks, saved=args.saved, join=args.join, disconnect=args.disconnect, checks=[])
+                  networks=args.networks, saved=args.saved, join=args.join, disconnect=args.disconnect,
+                  forget=args.forget, checks=[])
     sources = (Path(__file__), CLIENT, *(ROOT/p for p in ('shell/network_status.py', 'shell/ControlCenter.qml',
                'shell/system_service_status.py', 'shell/system_bus.py', 'shell/wifi_networks.py',
                'shell/network_manager.py', 'shell/wifi_profiles.py', 'shell/wifi_join.py', 'scripts/run-session.py')))
@@ -956,7 +1103,7 @@ def main():
                             wait(lambda: a11y.request('locate'), 'Shell AT-SPI registration')
                             exercise(helpers.Desktop(run, session, control, remote), a11y, radio, record,
                                      baseline=args.baseline, read_only=args.read_only, networks=args.networks,
-                                     saved=args.saved, join=args.join, disconnect=args.disconnect)
+                                     saved=args.saved, join=args.join, disconnect=args.disconnect, forget=args.forget)
                         finally:
                             a11y.close()
                             if remote:
