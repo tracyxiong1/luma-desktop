@@ -47,6 +47,7 @@ def main():
     parser.add_argument('--task-recovery', action='store_true')
     parser.add_argument('--orca-runtime', type=Path, help='verify spoken file task feedback')
     parser.add_argument('--batch-tasks', action='store_true')
+    parser.add_argument('--batch-status', action='store_true', help='verify accessible multi-file task outcomes')
     parser.add_argument('--retry-file-item', action='store_true', help='retry one failed item through Queue Details')
     parser.add_argument('--undo-file-batch', action='store_true', help='undo completed items through Queue')
     parser.add_argument('--preview', action='store_true')
@@ -57,8 +58,11 @@ def main():
         parser.error('--directory-size requires at least two entries and --sort-trials a positive count')
     if not args.large_directory and (args.directory_size != 2500 or args.sort_trials != 1):
         parser.error('--directory-size and --sort-trials require --large-directory')
-    if args.orca_runtime and not (args.tasks and args.task_recovery):
-        parser.error('--orca-runtime requires --tasks and --task-recovery')
+    if args.orca_runtime and not (args.batch_status or (args.tasks and args.task_recovery)):
+        parser.error('--orca-runtime requires --batch-status or --tasks and --task-recovery')
+    args.tasks = args.tasks or args.batch_status
+    args.batch_tasks = args.batch_tasks or args.batch_status
+    task_speech = bool(args.orca_runtime and args.task_recovery)
     args.recovery = args.recovery or args.contrast or args.accent
     product_root = ROOT
     bundle = None
@@ -106,7 +110,7 @@ def main():
     try:
         flags=['--with-remote']if args.remote_input else['--max-output-size','3200x2400']
         environment = (dict(os.environ, QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1')
-                       if args.orca_runtime or args.scan_stability else None)
+                       if args.orca_runtime or args.scan_stability or args.batch_status else None)
         process=subprocess.Popen([*launch,'--with-demo',*flags,'--output-dir',str(run)], env=environment,
             stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
         def ready():
@@ -681,7 +685,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     wait(lambda:files()['ui']['scale']==1.5 and window()['width']<=640 and window()['height']<=state()['outputs'][0]['work_area']['height'] and not window()['layout_pending'],'actual narrow task work area')
                     loaded(fixture)
                 wait(lambda:not files().get('task_busy',True),'initial task history worker settles')
-                if args.orca_runtime:
+                if task_speech:
                     from validation_orca import OrcaSpeech
 
                     accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
@@ -916,7 +920,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 record('actual dialog refuses a changed original selection and preserves later file edits')
                 click('taskHistory')
                 wait(lambda:files()['ui'].get('historyVisible')
-                     and files()['ui'].get('historyCount',0)==len(earlier_tasks)+7+bool(args.orca_runtime)==len(files().get('task_history',[]))
+                     and files()['ui'].get('historyCount',0)==len(earlier_tasks)+7+task_speech==len(files().get('task_history',[]))
                      and not files().get('task_busy',True),'actual persisted task history rows')
                 ev('key','Escape');wait(lambda:not files()['ui'].get('historyVisible'),'actual History close')
                 record('actual History displays persisted completed, undone, cancelled and failed tasks')
@@ -1057,8 +1061,14 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     else:click('destination');ev('key','ctrl+a');ev('type','--clearmodifiers',str(destination_path));ev('key','Return')
                 def batch_settled(total=3,state_name='completed'):
                     return wait(lambda:files() if not files()['task_busy'] and any(b['total']==total and b['state']==state_name for b in files()['batches']) else None,'real batch settles with individual results')
+                if args.batch_status:
+                    accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+                    actor = accessibility(session, run)
+                    wait(lambda: actor.request('retarget', pid=app_pid), 'Files AT-SPI application for batch results')
                 select_three();submit_batch('copy',out);batch_settled()
                 assert all((out/n).read_bytes()==(batch_folder/n).read_bytes()for n in names)
+                if args.batch_status:
+                    assert 'focusable' in actor.node('Copy batch. 3 completed.', 'label')['states']
                 copied_batch=next(b for b in files()['batches']if b['total']==3 and b['state']=='completed')
                 click('queueButton');wait(lambda:files()['ui'].get('queueVisible'),'actual queue view')
                 def batch_button(prefix,batch_id):
@@ -1084,12 +1094,61 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     click('undoTask');wait(lambda:not files()['task_busy'] and(batch_folder/name).exists(),'actual independent trashed item Undo')
                 record('actual three-item Move and Trash retain per-item Undo and restore each original file')
                 (out/names[0]).write_text('old first');(out/names[2]).write_text('old third')
+                if args.batch_status and args.orca_runtime and not orca:
+                    from validation_orca import OrcaSpeech
+                    orca = OrcaSpeech(args.orca_runtime, session, run)
+                    record('Orca and the private synthesizer are running for batch results', speech=orca.start())
                 select_three();submit_batch('copy',out)
                 wait(lambda:files()['ui'].get('conflictVisible') and files()['task'].get('conflict',{}).get('name')==names[0],'original first conflict');click('keepBoth')
-                wait(lambda:files()['ui'].get('conflictVisible') and files()['task'].get('conflict',{}).get('name')==names[2],'original later conflict');click('skipTask')
+                wait(lambda:files()['ui'].get('conflictVisible') and files()['task'].get('conflict',{}).get('name')==names[2],'original later conflict')
+                if args.batch_status:
+                    progress = actor.node('File task progress', 'progress bar')
+                    assert progress['description'] == 'Copy batch. 2 of 3 processed.', progress
+                    record('the progress bar exposes the actual number of processed batch items')
+                click('skipTask')
                 wait(lambda:not files()['task_busy'] and any(b['total']==3 and b['counts'].get('completed')==2 and b['counts'].get('skipped')==1 for b in files()['batches']),'actual mixed batch results')
                 assert(out/'01-one (2).txt').read_text()=='batch original 0'and(out/names[0]).read_text()=='old first'and(out/names[2]).read_text()=='old third'
                 record('real per-item Keep both and Skip preserve original conflicts and later batch items')
+                if args.batch_status:
+                    outcome = 'Copy batch. 2 completed, 1 skipped.'
+                    nodes = actor.snapshot()
+                    result['batch_accessible_before_check'] = [
+                        node['name'] for node in nodes if node.get('role') in ('label', 'notification')
+                        and node.get('name', '').startswith(('Copy batch.', 'Some batch items'))]
+                    summary = actor.node(outcome, 'label')
+                    assert 'focusable' in summary['states']
+                    if orca:
+                        actor.node(outcome, 'notification')
+                        queue = actor.node('Queue', 'push button')
+                        queue_mark = orca.checkpoint()
+                        assert actor.request('focus', path=queue['path'])
+                        # Confirm that the reader has followed focus before asking it to read the status.
+                        orca.hear(queue_mark, 'Queue', timeout=20)
+                    mark = orca.checkpoint() if orca else None
+                    assert actor.request('focus', path=summary['path'])
+                    actor.node(outcome, 'label', focused=True)
+                    if orca:
+                        record('Orca reads both the completed and skipped counts from the actual batch',
+                               speech=orca.hear(mark, '2 completed, 1 skipped', timeout=20))
+                    else:
+                        record('the focusable Files result gives both completed and skipped counts')
+                    previous_ids = {batch['id'] for batch in files()['batches']}
+                    previous_files = {name: (out/name).read_bytes() for name in names}
+                    select_three();submit_batch('copy',out)
+                    for name in names:
+                        wait(lambda: files()['ui']['conflictVisible']
+                             and files()['task'].get('conflict', {}).get('name') == name,
+                             'the original destination conflicts before Skip')
+                        click('skipTask')
+                    wait(lambda: not files()['task_busy'] and any(
+                        batch['id'] not in previous_ids and batch['state'] == 'skipped'
+                        and batch['counts'].get('skipped') == 3 for batch in files()['batches']),
+                        'all three original items are skipped')
+                    assert {name: (out/name).read_bytes() for name in names} == previous_files
+                    assert 'focusable' in actor.node('Copy batch. 3 skipped.', 'label')['states']
+                    record('the all-skipped batch exposes its outcome and keeps all destinations')
+                    actor.close()
+                    actor = None
                 for cancel_queued in (True,False):
                     (task_gate/'held.json').unlink(missing_ok=True);(task_gate/'arm').write_text('hold native publish')
                     loaded(batch_folder);choose(names[0],False)
