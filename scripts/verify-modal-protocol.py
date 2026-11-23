@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Prove compositor routing without a toolkit's own modal input filters."""
 import argparse
-from contextlib import ExitStack
+from contextlib import contextmanager, ExitStack
 import hashlib
 import json
 import os
@@ -13,6 +13,7 @@ import traceback
 
 from capture import capture
 from control_client import ControlClient
+from releasectl import Releases
 from validation import path_identity, wait
 from validation_dock import activate_window_menu, open_window_menu
 from validation_remote import RemoteInput
@@ -23,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     run = ROOT / '.local/verification' / f"modal-protocol-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     build = ROOT / '.local' / ('build-' + run.name)
@@ -47,7 +49,16 @@ def main():
                         '-l:libwayland-client.so.0', '-o', str(binary)], check=True)
         result['client_sha256'] = hashlib.sha256(binary.read_bytes()).hexdigest()
         flags = ['--with-remote'] if args.remote_input else []
-        process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-demo', '--output-dir', str(run), *flags],
+        launcher = [str(ROOT/'scripts/run-session.sh')]
+        bundle = None
+        if args.installed_bundle:
+            store, name = args.installed_bundle
+            releases = Releases(Path(store))
+            product, bundle = releases.validate(name)
+            launcher = ['/usr/bin/python3', str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
+                        'launch', '--bundle', name, '--']
+            result['bundle_commit'] = bundle['commit']
+        process = subprocess.Popen([*launcher, '--with-demo', '--output-dir', str(run), *flags],
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
         def ready():
             if process.poll() is not None:
@@ -56,6 +67,10 @@ def main():
         wait(ready, 'session', 30)
         session = json.loads((run / 'session.json').read_text())
         result['compositor_build'] = session['compositor_build']
+        if bundle:
+            executable = Path(f"/proc/{session['compositor_pid']}/exe").resolve(strict=True)
+            assert executable == product/'target'/bundle['profile']/'luma-compositor'
+            assert hashlib.sha256(executable.read_bytes()).hexdigest() == session['compositor_build']['sha256']
         # The session manifest precedes the independently launched demo's first
         # buffer. Finish setup before asserting focus transitions in this client.
         with ControlClient(session['runtime']) as control:
@@ -132,6 +147,32 @@ def main():
             def click(index):
                 w = window(index)
                 ev('mousemove', w['x'] + 16, w['y'] + 16, 'click', 1)
+
+            def system_keys():
+                return control.request('metrics')['system_keys']
+
+            def dock_keyboard():
+                return control.state()['state']['dock_keyboard']
+
+            @contextmanager
+            def held_super():
+                ev('keydown', 'Super_L')
+                try:
+                    wait(lambda: system_keys()['pending_prefix'] == 1, 'real Super prefix still buffered')
+                    yield
+                finally:
+                    ev('keyup', 'Super_L')
+                    wait(lambda: not system_keys()['physical_keys'], 'real Super release processed')
+
+            def modal_handoff():
+                command('create 3 0 1')
+                wait(lambda: window(3) and window(3)['active'] and state()['keyboard'] == 3,
+                     'new modal takes keyboard focus between the shortcut edges')
+                return system_keys()
+
+            def key_counts():
+                command('sync')
+                return [(w['keys'], w['key_releases']) for w in state()['windows']]
 
             def dock_ready():
                 path = run/'shell-state.json'
@@ -417,7 +458,91 @@ def main():
             press(0, state()['windows'][0]['keys'] + 1)
             record('fullscreen exit restores geometry; the remapped floating role leaves Notes focused until explicit activation')
 
+            count = key_counts()
+            generation = dock_keyboard()['generation']
+            with held_super():
+                crossed = modal_handoff()
+                ev('key', 'F6')
+            result['dock_prefix_after_modal'] = crossed
+            def entered_dock():
+                dock = dock_keyboard()
+                shell = json.loads((run/'shell-state.json').read_text())
+                notice = shell['dock_entry']['last'] or {}
+                return (dock['active'] and int(dock['generation']) == int(generation) + 1
+                        and dock['return_window'] == window(3)['id'] and shell['shell_root_focused']
+                        and notice.get('entry_generation') == dock['generation'])
+            wait(entered_dock, 'Super+F6 survives the verified modal handoff')
+            ev('key', 'Escape')
+            wait(lambda: window(3)['active'] and state()['keyboard'] == 3, 'Dock returns to the new modal')
+            assert key_counts() == count, 'shortcut edges must stay outside both client surfaces'
+            press(3, count[3][0] + 1)
+            command('destroy 3')
+            wait(lambda: state()['keyboard'] == 0, 'closing modal returns to original parent')
+            record('fresh Super+F6 across a modal handoff opens the real Dock and restores focus to the modal',
+                   keys_after_handoff=crossed)
+
+            count = key_counts()
+            with held_super():
+                modal_handoff()
+                ev('key', 'z')
+            assert key_counts() == count, 'an ordinary chord must not move to the modal'
+            press(3, count[3][0] + 1)
+            command('destroy 3')
+            wait(lambda: state()['keyboard'] == 0, 'ordinary chord cancellation leaves no held input')
+            record('an ordinary chord split by modal focus delivers neither presses nor releases to the client')
+
+            count = key_counts()
+            with held_super():
+                modal_handoff()
+                ev('key', 'Tab')
+                wait(lambda: control.state()['state']['switcher']['active'], 'real global switcher opens')
+                ev('key', 'Escape')
+                wait(lambda: not control.state()['state']['switcher']['active'], 'cancel the actual switcher')
+            assert state()['keyboard'] == 3 and key_counts() == count
+            command('destroy 3')
+            wait(lambda: state()['keyboard'] == 0, 'modal closes after switcher cancellation')
+            record('fresh Super+Tab across modal focus still enters the switcher without delivering client keys')
+
+            generation = dock_keyboard()['generation']
+            with held_super():
+                command('hide 0')
+                wait(lambda: any(w['id'] == note['id'] and w['active']
+                                 for w in control.state()['state']['windows']), 'unrelated Notes takes focus')
+                assert system_keys()['pending_prefix'] == 0
+                ev('key', 'F6')
+            assert dock_keyboard()['generation'] == generation and not dock_keyboard()['active']
+            command('show 0 -1 0')
+            wait(lambda: window(0), 'original client remaps for remaining checks')
             activate(0)
+            record('focus fallback to a different application still cancels the unfinished shortcut')
+
+            if remote:
+                generation = dock_keyboard()['generation']
+                ev('keydown', 'Super_L')
+                wait(lambda: system_keys()['pending_prefix'] == 1, 'old lease has a buffered Super press')
+                crossed = modal_handoff()
+                assert crossed['shortcut_only_prefix']
+                terminal = remote.close(control)
+                assert terminal['phase'] == 'fenced'
+                assert system_keys()['pending_prefix'] == 0 and system_keys()['physical_keys'] == 0
+                retired_lease = remote.lease
+                remote = RemoteInput(session, run, control)
+                input_stack.callback(remote.close, control)
+                assert remote.lease != retired_lease
+                wait(lambda: window(3)['active'] and state()['keyboard'] == 3, 'new lease resumes the modal')
+                before = state()['windows'][3]['keys']
+                ev('key', 'F6')
+                wait(lambda: state()['windows'][3]['keys'] == before + 1, 'new unmodified F6 reaches the modal')
+                assert dock_keyboard()['generation'] == generation
+                with held_super():
+                    ev('key', 'F6')
+                wait(entered_dock, 'fresh chord from the replacement lease enters Dock')
+                ev('key', 'Escape')
+                wait(lambda: state()['keyboard'] == 3, 'replacement lease restores focus to its modal')
+                command('destroy 3')
+                wait(lambda: state()['keyboard'] == 0, 'original parent keeps input after lease replacement')
+                record('retiring a real RFB lease drops its modal prefix and the replacement requires a fresh chord')
+
             command('create 3 0 1')
             wait(lambda: window(3), 'second modal')
             activate(0, 3)

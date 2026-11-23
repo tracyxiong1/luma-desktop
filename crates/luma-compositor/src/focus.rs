@@ -391,7 +391,7 @@ impl Luma {
         if previous != self.active_window {
             self.cancel_work_rail_keyboard();
             self.revoke_client_activation();
-            self.cancel_switcher_input();
+            self.cancel_switcher_on_focus_change(previous.as_ref());
         }
         if let Some(window) = self.active_window.as_ref().filter(|w| !self.is_shell(w)) {
             if self.grouped_work.enabled && self.grouped_work_window(window) {

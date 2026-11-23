@@ -1,7 +1,10 @@
 //! Arbitrate a fresh Super prefix before keys reach XKB or the asynchronous IME.
 use std::collections::HashSet;
 
-use smithay::backend::input::{KeyState, Keycode};
+use smithay::{
+    backend::input::{KeyState, Keycode},
+    desktop::Window,
+};
 
 use crate::{
     dock_keyboard::ShellEntryTarget,
@@ -29,6 +32,9 @@ pub struct SystemKeys {
     physical: HashSet<Keycode>,
     consumed: HashSet<Keycode>,
     prefix: Vec<KeyEvent>,
+    // A buffered chord may finish through a verified modal handoff, but its
+    // original key edges must never be flushed to the new application surface.
+    shortcut_only_prefix: bool,
     // Once ordinary input has received a modifier, do not take it back later.
     passthrough: bool,
     // Claimed modifiers drain without ever entering the seat or IME.
@@ -42,6 +48,7 @@ impl Default for SystemKeys {
             physical: HashSet::new(),
             consumed: HashSet::new(),
             prefix: Vec::new(),
+            shortcut_only_prefix: false,
             passthrough: false,
             gesture: false,
             cancel_key: std::env::var("LUMA_REMOTE_CANCEL_KEY")
@@ -70,6 +77,7 @@ impl SystemKeys {
             "physical_keys": self.physical.len(),
             "consumed_keys": self.consumed.len(),
             "pending_prefix": self.prefix.len(),
+            "shortcut_only_prefix": self.shortcut_only_prefix,
             "prefix_limit": PREFIX_LIMIT,
             "passthrough": self.passthrough,
             "gesture": self.gesture,
@@ -79,16 +87,28 @@ impl SystemKeys {
 
     pub(crate) fn claim_workspace_boundary(&mut self) {
         self.consumed.extend(self.physical.iter().copied());
-        self.prefix.clear();
+        self.clear_prefix();
         self.passthrough = false;
         self.gesture = self.physical.iter().any(|key| prefix_modifier(*key));
     }
     pub fn reset(&mut self) {
         self.physical.clear();
         self.consumed.clear();
-        self.prefix.clear();
+        self.clear_prefix();
         self.passthrough = false;
         self.gesture = false;
+    }
+
+    fn clear_prefix(&mut self) {
+        self.prefix.clear();
+        self.shortcut_only_prefix = false;
+    }
+
+    fn cancel_prefix(&mut self) {
+        if !self.prefix.is_empty() {
+            self.gesture = self.physical.iter().any(|key| prefix_modifier(*key));
+            self.clear_prefix();
+        }
     }
 }
 
@@ -96,17 +116,29 @@ impl Luma {
     /// Safe inside a focus callback: never locks the seat or emits input.
     pub fn cancel_switcher_input(&mut self) {
         self.cancel_switcher();
-        if !self.system_keys.prefix.is_empty() {
-            self.system_keys.gesture = self
-                .system_keys
-                .physical
-                .iter()
-                .any(|key| prefix_modifier(*key));
-            self.system_keys.prefix.clear();
+        self.system_keys.cancel_prefix();
+    }
+
+    pub(crate) fn cancel_switcher_on_focus_change(&mut self, previous: Option<&Window>) {
+        let modal_handoff = !self.system_keys.prefix.is_empty()
+            && previous
+                .zip(self.active_window.as_ref())
+                .is_some_and(|(previous, next)| {
+                    self.mapped_windows.contains(previous) && self.modal_target(previous) == *next
+                });
+        if modal_handoff {
+            self.cancel_switcher();
+            self.system_keys.shortcut_only_prefix = true;
+        } else {
+            self.cancel_switcher_input();
         }
     }
 
     pub fn flush_system_prefix(&mut self) {
+        if self.system_keys.shortcut_only_prefix {
+            self.system_keys.cancel_prefix();
+            return;
+        }
         let pending = std::mem::take(&mut self.system_keys.prefix);
         if pending.is_empty() {
             return;
@@ -269,7 +301,7 @@ impl Luma {
             // Do not carry held Space (or its later real release) into the app.
             // A queued Super prefix is cancelled too. Its release is consumed
             // below, so no claimed-prefix state may be left waiting for it.
-            self.system_keys.prefix.clear();
+            self.system_keys.clear_prefix();
             self.system_keys.gesture = false;
             self.system_keys.passthrough = false;
             self.system_keys
@@ -331,7 +363,7 @@ impl Luma {
                 })
         }) {
             if self.start_overview(scope) {
-                self.system_keys.prefix.clear();
+                self.system_keys.clear_prefix();
                 self.system_keys.gesture = true;
                 self.system_keys.consumed.insert(event.code);
                 self.note_input_focus_choice(event.gesture);
@@ -360,7 +392,7 @@ impl Luma {
         }) {
             // Claim before set_focus: its synchronous callback cancels prefix
             // queues, and neither shortcut edge may enter XKB or the IME.
-            self.system_keys.prefix.clear();
+            self.system_keys.clear_prefix();
             self.system_keys.gesture = true;
             self.system_keys.consumed.insert(event.code);
             self.enter_dock_keyboard(event, kind);
@@ -391,7 +423,7 @@ impl Luma {
             })
             && (event.code.raw() != WORK_RAIL_SHORTCUT || self.start_work_rail_keyboard())
         {
-            self.system_keys.prefix.clear();
+            self.system_keys.clear_prefix();
             self.system_keys.gesture = true;
             self.system_keys.consumed.insert(event.code);
             self.note_input_focus_choice(event.gesture);
@@ -420,6 +452,14 @@ impl Luma {
             && logo_down
             && !self.system_keys.prefix.is_empty()
             && matches!(event.code.raw(), 23 | 49)
+            && (!self.system_keys.shortcut_only_prefix
+                || (self
+                    .shell_input
+                    .fresh_key_press(event, self.capture_shell_input_origin())
+                    && self.system_keys.prefix.iter().all(|prefix| {
+                        self.shell_input
+                            .fresh_key_press(*prefix, self.capture_shell_input_origin())
+                    })))
         {
             let mode = if event.code.raw() == 23 {
                 "applications"
@@ -427,11 +467,18 @@ impl Luma {
                 "windows"
             };
             if self.start_switcher(mode, reverse, true) {
-                self.system_keys.prefix.clear();
+                self.system_keys.clear_prefix();
                 self.system_keys.gesture = true;
                 self.system_keys.consumed.insert(event.code);
                 return true;
             }
+        }
+        if self.system_keys.shortcut_only_prefix {
+            self.system_keys.cancel_prefix();
+            if pressed {
+                self.system_keys.consumed.insert(event.code);
+            }
+            return pressed;
         }
         // Preserve ordinary combinations in their original event order.
         self.flush_system_prefix();

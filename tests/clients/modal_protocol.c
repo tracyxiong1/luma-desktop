@@ -19,7 +19,7 @@ struct window {
     struct xdg_toplevel *top;
     struct xdg_dialog_v1 *dialog;
     struct wl_buffer *buffer;
-    unsigned keys, presses, releases, configures;
+    unsigned keys, key_releases, presses, releases, configures;
     uint32_t first_held, last_held;
     bool hold_configures;
     int width, height;
@@ -49,8 +49,8 @@ static void save(void) {
     if (!out) abort();
     fprintf(out, "{\"sequence\":%d,\"keyboard\":%d,\"pointer\":%d,\"windows\":[", sequence, keyboard_focus, pointer_focus);
     for (int i = 0; i < 4; i++) {
-        fprintf(out, "%s{\"keys\":%u,\"presses\":%u,\"releases\":%u,\"active\":%s,\"visible\":%s,\"resizing\":%s,\"configures\":%u}",
-                i ? "," : "", windows[i].keys, windows[i].presses, windows[i].releases,
+        fprintf(out, "%s{\"keys\":%u,\"key_releases\":%u,\"presses\":%u,\"releases\":%u,\"active\":%s,\"visible\":%s,\"resizing\":%s,\"configures\":%u}",
+                i ? "," : "", windows[i].keys, windows[i].key_releases, windows[i].presses, windows[i].releases,
                 windows[i].active ? "true" : "false", windows[i].visible ? "true" : "false",
                 windows[i].resizing ? "true" : "false", windows[i].configures);
     }
@@ -68,7 +68,10 @@ static void key_leave(void *d, struct wl_keyboard *k, uint32_t serial, struct wl
 }
 static void key(void *d, struct wl_keyboard *k, uint32_t serial, uint32_t time, uint32_t code, uint32_t state) {
     (void)d; (void)k; (void)serial; (void)time; (void)code;
-    if (keyboard_focus >= 0 && state == WL_KEYBOARD_KEY_STATE_PRESSED) windows[keyboard_focus].keys++;
+    if (keyboard_focus >= 0) {
+        if (state == WL_KEYBOARD_KEY_STATE_PRESSED) windows[keyboard_focus].keys++;
+        else windows[keyboard_focus].key_releases++;
+    }
     save();
 }
 static void modifiers(void *d, struct wl_keyboard *k, uint32_t s, uint32_t a, uint32_t b, uint32_t c, uint32_t g) {
