@@ -1,9 +1,7 @@
 const START_DELAY = 0.06;
 const MAX_SCHEDULED = 0.18;
-const DELIVERY_SAMPLE_SECONDS = 0.2;
-const MIN_STEREO_DELIVERY = 0.9;
-const STEREO_CREDIT_SECONDS = 0.04;
-const STEREO_DEFICIT_SECONDS = 0.34;
+const DELIVERY_WINDOW_MS = 1000;
+const MIN_STEREO_DELIVERY = 0.8;
 
 export class RemoteAudio {
   constructor(button, status, voice, preferVoice) {
@@ -142,9 +140,9 @@ export class RemoteAudio {
     const reader = response.body.getReader();
     const frame = new Uint8Array(samples * channels * 2);
     const monitor = this.voiceFormat && !voice && this.voicePreference === null;
-    let windowStarted = playback.context.currentTime;
+    let windowStarted = performance.now();
     let windowBytes = 0;
-    let stereoBalance = 0;
+    let slowWindows = 0;
     let filled = 0;
     try {
       while (this.playback === playback) {
@@ -152,15 +150,12 @@ export class RemoteAudio {
         if (done || this.playback !== playback) break;
         if (monitor) {
           windowBytes += value.byteLength;
-          const now = playback.context.currentTime;
+          const now = performance.now();
           const elapsed = now - windowStarted;
-          if (elapsed >= DELIVERY_SAMPLE_SECONDS) {
-            // Account for bursts in media seconds and bound the credit a fast
-            // link can accumulate before conditions change.
-            const delivered = windowBytes / (rate * channels * 2);
-            stereoBalance = Math.min(STEREO_CREDIT_SECONDS,
-              stereoBalance + delivered - elapsed * MIN_STEREO_DELIVERY);
-            if (stereoBalance <= -STEREO_DEFICIT_SECONDS) return true;
+          if (elapsed >= DELIVERY_WINDOW_MS) {
+            const expected = elapsed / 1000 * rate * channels * 2;
+            slowWindows = windowBytes < expected * MIN_STEREO_DELIVERY ? slowWindows + 1 : 0;
+            if (slowWindows >= 2) return true;
             windowStarted = now;
             windowBytes = 0;
           }
