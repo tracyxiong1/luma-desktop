@@ -69,7 +69,12 @@ def exercise(desk, seat, reconnect, record):
 
     def xim_candidate(pinyin):
         type_text(pinyin)
-        candidate = wait(popup, 'mapped Fcitx XIM candidate window')
+        def owned_popup():
+            candidate = popup()
+            owner = candidate['x11_owner'] if candidate else None
+            return candidate if isinstance(owner, dict) and owner['pid'] == current_input_method() else None
+
+        candidate = wait(owned_popup, 'mapped Fcitx XIM candidate with confirmed process ownership')
         owner = candidate['x11_owner']
         bounds = desk.state()['outputs'][0]
         assert candidate['backend'] == 'x11' and candidate['role'] == 'popup'

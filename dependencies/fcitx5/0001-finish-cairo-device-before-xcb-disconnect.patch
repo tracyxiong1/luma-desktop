@@ -1,0 +1,76 @@
+Backport the Cairo XCB device lifetime fix from Fcitx 5.1.7.
+Upstream: https://github.com/fcitx/fcitx5/blob/8274ece8224c78d338b5773f8a035b2b8eeb80a3/src/ui/classic/xcbui.cpp
+SPDX-License-Identifier: LGPL-2.1-or-later
+
+--- a/src/ui/classic/xcbui.h
++++ b/src/ui/classic/xcbui.h
+@@ -7,6 +7,7 @@
+ #ifndef _FCITX_UI_CLASSIC_XCBUI_H_
+ #define _FCITX_UI_CLASSIC_XCBUI_H_
+
++#include <cairo.h>
+ #include <pango/pangocairo.h>
+ #include "fcitx-utils/rect.h"
+ #include "classicui.h"
+@@ -46,6 +47,7 @@
+     int defaultScreen() const { return defaultScreen_; }
+     xcb_colormap_t colorMap() const { return colorMap_; }
+     xcb_visualid_t visualId() const;
++    void setCairoDevice(cairo_device_t *device);
+     void update(UserInterfaceComponent component,
+                 InputContext *inputContext) override;
+     void updateCursor(InputContext *inputContext) override;
+@@ -66,6 +68,7 @@
+     void initScreen();
+     void updateTray();
+     void scheduleUpdateScreen();
++    static void finishCairoDevice(cairo_device_t *device);
+
+     ClassicUI *parent_;
+     std::string name_;
+@@ -77,6 +80,8 @@
+     bool needFreeColorMap_ = false;
+     std::unique_ptr<XCBInputWindow> inputWindow_;
+     std::unique_ptr<XCBTrayWindow> trayWindow_;
++    std::unique_ptr<cairo_device_t, decltype(&finishCairoDevice)> device_{
++        nullptr, &finishCairoDevice};
+     bool enableTray_ = false;
+
+     std::string iconThemeName_;
+--- a/src/ui/classic/xcbui.cpp
++++ b/src/ui/classic/xcbui.cpp
+@@ -290,7 +290,23 @@
+     refreshManager();
+ }
+
+-XCBUI::~XCBUI() {}
++XCBUI::~XCBUI() {
++    inputWindow_.reset();
++    trayWindow_.reset();
++    device_.reset();
++}
++
++void XCBUI::finishCairoDevice(cairo_device_t *device) {
++    // Drop Cairo's cached reference while the XCB connection still exists.
++    cairo_device_finish(device);
++    cairo_device_destroy(device);
++}
++
++void XCBUI::setCairoDevice(cairo_device_t *device) {
++    if (device && device_.get() != device) {
++        device_.reset(cairo_device_reference(device));
++    }
++}
+
+ void XCBUI::initScreen() {
+     auto *screen = xcb_aux_get_screen(conn_, defaultScreen_);
+--- a/src/ui/classic/xcbwindow.cpp
++++ b/src/ui/classic/xcbwindow.cpp
+@@ -97,6 +97,7 @@
+         vid ? xcb_aux_find_visual_by_id(screen, vid)
+             : xcb_aux_find_visual_by_id(screen, screen->root_visual),
+         width_, height_));
++    ui_->setCairoDevice(cairo_surface_get_device(surface_.get()));
+     contentSurface_.reset();
+
+     postCreateWindow();

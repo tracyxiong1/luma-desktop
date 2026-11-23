@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Build and select versioned, user-local Luma desktop bundles."""
 import argparse
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import fcntl
 import hashlib
 import json
@@ -82,17 +82,31 @@ def bundle_environment():
     return env
 
 
-def prepare_fcitx_gtk4(candidate, runtime):
-    checker = candidate/'scripts/fcitx_gtk4_runtime.py'
-    builds = runtime/'fcitx-gtk4'
-    if not checker.is_file() or not builds.is_dir():
+def prepare_fcitx_addon(candidate, runtime, addon):
+    checker = candidate/f'scripts/fcitx_{addon}_runtime.py'
+    if not checker.is_file():
         return
+    runtime_name = f'fcitx-{addon}'
     command = ['/usr/bin/python3', '-EBs', str(checker)]
     env = bundle_environment()
     directory = Path(subprocess.check_output(command, cwd=candidate, env=env, text=True).strip())
-    if directory.parent != candidate/'.local/fcitx-gtk4' or not re.fullmatch(r'[0-9a-f]{64}', directory.name):
-        raise ValueError('Invalid Fcitx GTK4 build directory in the selected revision')
-    shutil.copytree(builds/directory.name, directory)
+    if directory.parent != candidate/'.local'/runtime_name or not re.fullmatch(r'[0-9a-f]{64}', directory.name):
+        raise ValueError(f'Invalid Fcitx {addon} build directory in the selected revision')
+    source = runtime/runtime_name/directory.name
+    if source.is_dir() or (addon == 'gtk4' and source.parent.is_dir()):
+        shutil.copytree(source, directory)
+    elif addon == 'classicui' and (candidate/'.local/compat').is_dir():
+        caches = ('gtk3-downloads', 'fcitx-gtk4-downloads', 'fcitx-classicui-downloads')
+        with ExitStack() as cache_links:
+            for name in caches:
+                (runtime/name).mkdir(parents=True, exist_ok=True)
+                link = candidate/'.local'/name
+                link.symlink_to(runtime/name, target_is_directory=True)
+                cache_links.callback(link.unlink)
+            subprocess.run(['bash', 'scripts/bootstrap-fcitx-classicui.sh'], cwd=candidate,
+                           env=env, check=True, stdout=sys.stderr)
+    else:
+        return
     subprocess.run([*command, '--check'], cwd=candidate, env=env, check=True, stdout=subprocess.DEVNULL)
 
 
@@ -143,7 +157,8 @@ def prepare_runtime(candidate):
     # Use the archived revision's own Qt lock and wheel before building Rust.
     subprocess.run(['/usr/bin/python3', '-EBs', 'scripts/qt_runtime.py'], cwd=candidate,
                    env=bundle_environment(), check=True, stdout=subprocess.DEVNULL)
-    prepare_fcitx_gtk4(candidate, runtime)
+    for addon in ('gtk4', 'classicui'):
+        prepare_fcitx_addon(candidate, runtime, addon)
     font = (runtime/'fonts-current').resolve(strict=True)
     shutil.copytree(font, local/'font-builds'/font.name)
     for name in BUILD_CACHE:

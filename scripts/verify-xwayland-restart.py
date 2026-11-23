@@ -27,9 +27,10 @@ ROOT = Path(__file__).resolve().parents[1]
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
-    parser.add_argument('--case', choices=('restore', 'limit', 'core-exit'), default='restore')
+    parser.add_argument('--case', choices=('restore', 'limit', 'core-exit', 'ime'), default='restore')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    recover_ime = args.case == 'ime'
     product, launcher, bundle = ROOT, None, None
     if args.installed_bundle:
         from releasectl import Releases
@@ -49,6 +50,10 @@ def main():
                                    'scripts/sessionctl.py', 'dependencies/smithay/source.json',
                                    'dependencies/smithay/0035-xwayland-recovery-inputs.patch',
                                    'scripts/verify-xwayland-restart.py')]
+    if recover_ime:
+        sources.extend(product/p for p in ('scripts/launch-ime.py', 'scripts/restore-x11-ime.py',
+                                           'scripts/fcitx_classicui_runtime.py',
+                                           'dependencies/fcitx5/0001-finish-cairo-device-before-xcb-disconnect.patch'))
     sources.extend(sorted((product/'crates/luma-compositor/src').rglob('*.rs')))
 
     def fingerprints():
@@ -66,8 +71,9 @@ def main():
     try:
         with ExitStack() as resources:
             references = resources.enter_context(pin_paths(paths))
+            ime_flags = ('--with-ime', '--with-x11-ime') if recover_ime else ()
             with helpers['launch'](run, home, None, remote=args.remote_input,
-                                   extra_args=('--with-x11', '--with-gtk'), session_root=product,
+                                   extra_args=('--with-x11', '--with-gtk', *ime_flags), session_root=product,
                                    launcher=launcher) as (process, session):
                 if bundle:
                     verify_compositor(session, product, bundle)
@@ -162,6 +168,39 @@ def main():
                     fd, generation = capture_generation(session)
                     note_text = 'before-X11-loss'
 
+                    if recover_ime:
+                        classicui = runpy.run_path(str(product/'scripts/fcitx_classicui_runtime.py'))['load']()
+                        module = classicui/'libclassicui.so'
+                        ime_pid = session['ime_pid']
+                        maps = Path('/proc', str(ime_pid), 'maps').read_text()
+                        assert any(line.endswith(str(module)) for line in maps.splitlines())
+                        result['classicui_sha256'] = hashlib.sha256(module.read_bytes()).hexdigest()
+                        qt_ime = run/'qt-ime.json'
+                        wait(lambda: desk.state()['input_method_keyboard_grabbed'], 'native Fcitx keyboard grab')
+                        desk.send('key', 'ctrl+space')
+                        desk.send('type', '--clearmodifiers', '--', 'nihao')
+                        def composing():
+                            return helpers['read'](qt_ime).get('preedit', '').replace(' ', '') == 'nihao'
+
+                        wait(composing, 'native Notes has an uncommitted Pinyin composition')
+                        fd, generation = restart(fd, generation)
+                        assert window(x11_title) is None
+                        env = dict(os.environ, DISPLAY=session['xwayland_display'], XAUTHORITY=session['xwayland_authority'])
+
+                        def xim_registered():
+                            reply = subprocess.run(['xprop', '-root', 'XIM_SERVERS'], env=env,
+                                                   capture_output=True, text=True, timeout=3)
+                            return reply.returncode == 0 and '@server=fcitx' in reply.stdout
+
+                        wait(xim_registered, 'the original Fcitx publishes XIM on the replacement server')
+                        assert manifest()['ime_pid'] == desk.state()['input_method_pid'] == ime_pid
+                        assert composing() and input_log.read_text() == note_text
+                        assert window(notes_title)['id'] == note['id']
+                        desk.send('key', 'space')
+                        note_text += '你好'
+                        wait(lambda: input_log.read_text() == note_text, 'native Notes commits the original composition')
+                        record('XWayland recovery restores XIM without interrupting the original Wayland preedit')
+
                     if args.case == 'limit':
                         for _ in range(3):
                             fd, generation = restart(fd, generation)
@@ -187,23 +226,24 @@ def main():
                         assert command.returncode != 0 and b'not waiting for a retry' in command.stderr
                         record('sessionctl explicitly restores XWayland after the retry limit')
                     else:
-                        edit_entry('gtk', gtk_title, ('type', '--clearmodifiers', '--', 'wayland-clipboard'),
-                                   'wayland-clipboard')
-                        clipboard = control.request('metrics')['clipboard_generation']
-                        desk.send('key', 'ctrl+a', 'ctrl+c')
-                        wait(lambda: control.request('metrics')['clipboard_generation'] > clipboard,
-                             'Wayland clipboard offer')
-                        edit_entry('gtk', gtk_title, ('key', 'ctrl+a', 'BackSpace', 'type', '--clearmodifiers',
-                                                      '--', 'wayland-primary'), 'wayland-primary')
-                        primary = control.request('metrics')['primary_generation']
-                        desk.send('key', 'ctrl+a')
-                        wait(lambda: control.request('metrics')['primary_generation'] > primary, 'Wayland primary offer')
-                        selections = control.request('metrics')
-                        fd, generation = restart(fd, generation)
-                        assert window(x11_title) is None
-                        for key in ('clipboard_generation', 'primary_generation'):
-                            assert control.request('metrics')[key] == selections[key]
-                        record('the original X11 window is retired and the new server keeps the display, cookie and native selections')
+                        if not recover_ime:
+                            edit_entry('gtk', gtk_title, ('type', '--clearmodifiers', '--', 'wayland-clipboard'),
+                                       'wayland-clipboard')
+                            clipboard = control.request('metrics')['clipboard_generation']
+                            desk.send('key', 'ctrl+a', 'ctrl+c')
+                            wait(lambda: control.request('metrics')['clipboard_generation'] > clipboard,
+                                 'Wayland clipboard offer')
+                            edit_entry('gtk', gtk_title, ('key', 'ctrl+a', 'BackSpace', 'type', '--clearmodifiers',
+                                                          '--', 'wayland-primary'), 'wayland-primary')
+                            primary = control.request('metrics')['primary_generation']
+                            desk.send('key', 'ctrl+a')
+                            wait(lambda: control.request('metrics')['primary_generation'] > primary, 'Wayland primary offer')
+                            selections = control.request('metrics')
+                            fd, generation = restart(fd, generation)
+                            assert window(x11_title) is None
+                            for key in ('clipboard_generation', 'primary_generation'):
+                                assert control.request('metrics')[key] == selections[key]
+                            record('the original X11 window is retired and the new server keeps the display, cookie and native selections')
 
                         desktop = 'org.luma.X11RecoveryProbe.desktop'
                         compat = product/'.local/compat/usr/lib'
@@ -214,6 +254,9 @@ def main():
                                         GI_TYPELIB_PATH=str(compat/'x86_64-linux-gnu/girepository-1.0'),
                                         LD_LIBRARY_PATH=str(compat/'x86_64-linux-gnu'))
                         apply_gtk3(settings, session['gtk3_runtime'])
+                        if recover_ime:
+                            settings['GTK_IM_MODULE'] = 'xim'
+
                         install_fixture_entry(run/'data', desktop, 'X11 Recovery Probe',
                             ['/usr/bin/env', *(key+'='+value for key, value in settings.items()),
                              '/usr/bin/python3', str(product/'tests/clients/gtk_probe.py')],
@@ -223,18 +266,47 @@ def main():
                         recovered = activate(title)
                         assert recovered['backend'] == 'x11' and recovered['pid'] != original_x11['pid']
                         assert int(recovered['xwayland_generation']) == generation
-                        edit_entry('recovered', title, (), 'wayland-primary', button=2)
-                        edit_entry('recovered', title, ('key', 'ctrl+a', 'ctrl+v'), 'wayland-clipboard')
-                        edit_entry('recovered', title, ('type', '--clearmodifiers', '--', '-new'), 'wayland-clipboard-new')
-                        clipboard = control.request('metrics')['clipboard_generation']
-                        desk.send('key', 'ctrl+a', 'ctrl+c')
-                        wait(lambda: control.request('metrics')['clipboard_generation'] > clipboard,
-                             'the replacement X11 client publishes the clipboard before focus moves')
-                        edit_entry('gtk', gtk_title, ('key', 'ctrl+a', 'ctrl+v'), 'wayland-clipboard-new')
-                        record('the normal Launcher opens an X11 app on the replacement and both clipboard directions work')
+                        if recover_ime:
+                            edit_entry('recovered', title, (), '')
+                            desk.send('key', 'ctrl+space')
+                            desk.send('type', '--clearmodifiers', '--', 'nihao')
+
+                            def x11_candidates():
+                                return next((w for w in desk.state()['windows']
+                                             if w['title'] == 'Fcitx5 Input Window' and w['backend'] == 'x11'
+                                             and w['visible'] and w['buffer']
+                                             and (w['x11_owner'] or {}).get('pid') == ime_pid), None)
+
+                            candidate = wait(x11_candidates, 'replacement server renders the original IME candidate')
+                            assert int(candidate['xwayland_generation']) == generation
+                            assert not desk.state()['input_method_keyboard_grabbed']
+                            desk.send('key', '1')
+                            wait(lambda: helpers['read'](run/'recovered-state.json').get('text') == '你好',
+                                 'the replacement X11 Gtk entry commits Chinese')
+                            record('a fresh X11 app presents candidates from the original Fcitx and commits Chinese')
+                            desk.send('type', '--clearmodifiers', '--', 'ceshi')
+                            wait(x11_candidates, 'the recovered X11 app starts another composition')
+                            fd, generation = restart(fd, generation)
+                            wait(xim_registered, 'Fcitx re-registers again with its original PID')
+                            assert manifest()['ime_pid'] == desk.state()['input_method_pid'] == ime_pid
+                            assert window(title) is None and not x11_candidates()
+                            assert helpers['read'](run/'recovered-state.json').get('text') == '你好'
+                            record('another server loss withdraws its X11 candidate without committing stale text')
+                        else:
+                            edit_entry('recovered', title, (), 'wayland-primary', button=2)
+                            edit_entry('recovered', title, ('key', 'ctrl+a', 'ctrl+v'), 'wayland-clipboard')
+                            edit_entry('recovered', title, ('type', '--clearmodifiers', '--', '-new'), 'wayland-clipboard-new')
+                            clipboard = control.request('metrics')['clipboard_generation']
+                            desk.send('key', 'ctrl+a', 'ctrl+c')
+                            wait(lambda: control.request('metrics')['clipboard_generation'] > clipboard,
+                                 'the replacement X11 client publishes the clipboard before focus moves')
+                            edit_entry('gtk', gtk_title, ('key', 'ctrl+a', 'ctrl+v'), 'wayland-clipboard-new')
+                            record('the normal Launcher opens an X11 app on the replacement and both clipboard directions work')
 
                     current_note = activate(notes_title)
                     assert (current_note['id'], current_note['pid']) == (note['id'], note['pid'])
+                    if recover_ime:
+                        desk.send('key', 'ctrl+space')
                     desk.send('type', '--clearmodifiers', '--', '-still-usable')
                     wait(lambda: input_log.read_text() == note_text+'-still-usable',
                          'original Notes still accepts text')

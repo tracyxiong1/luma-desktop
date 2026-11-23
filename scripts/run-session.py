@@ -810,6 +810,10 @@ def main():
             appmenu_registrar = registrar_ready()
         notification_broker = NotificationBroker(bus_address, Path(env['XDG_CONFIG_HOME'])/'luma/notification-quiet')
         ime = None
+        xim_rebind = None
+        xim_requested = None
+        xim_deadline_ns = None
+        ime_started_xwayland_generation = None
         if args.with_ime:
             config = Path(env['XDG_CONFIG_HOME']) / 'fcitx5'
             config.mkdir(parents=True, exist_ok=True)
@@ -833,6 +837,8 @@ def main():
                     state = control.state()['state']
                     return state['input_method_pid'] == ime.pid and state['input_method_connected']
             wait_until(ime_ready, children)
+            if args.with_x11_ime:
+                ime_started_xwayland_generation = xwayland_state['xwayland_generation']
             if not args.with_x11_ime:
                 env['GTK_IM_MODULE'] = 'wayland'
         qt_env = dict(env)
@@ -1432,6 +1438,9 @@ def main():
                     ime_restarts.append(now)
                     children.remove(ime)
                     ime = launch(ime_command, f"ime-{manifest['ime_restarts'] + 1}", ime_env)
+                    if args.with_x11_ime:
+                        ime_started_xwayland_generation = (xwayland_state['xwayland_generation']
+                                                           if xwayland_state['xwayland_status'] == 'running' else None)
                     manifest['ime_pid'] = ime.pid
                     manifest['ime_restarts'] += 1
                     manifest['ime_status'] = 'restarting'
@@ -1443,6 +1452,25 @@ def main():
             elif ime and ime.poll() is None and manifest['ime_status'] != 'running':
                 manifest['ime_status'] = 'running'
                 save_manifest()
+            if args.with_x11_ime:
+                target = None
+                if (xwayland_state['xwayland_status'] == 'running' and ime.poll() is None
+                        and xwayland_state['xwayland_generation'] != ime_started_xwayland_generation):
+                    target = (xwayland_state['xwayland_generation'], ime.pid)
+                if xim_rebind:
+                    if target != xim_requested or now_ns >= xim_deadline_ns:
+                        if xim_rebind.poll() is None:
+                            with suppress(ProcessLookupError):
+                                os.killpg(xim_rebind.pid, signal.SIGKILL)
+                    if xim_rebind.poll() is not None:
+                        children.remove(xim_rebind)
+                        xim_rebind = None
+                if target and target != xim_requested and xim_rebind is None:
+                    generation, pid = target
+                    xim_rebind = launch(['/usr/bin/python3', 'scripts/restore-x11-ime.py'],
+                                        f'xim-rebind-{generation}-{pid}', ime_env)
+                    xim_requested = target
+                    xim_deadline_ns = now_ns + 5_000_000_000
             if supervisor is not None and not remote_source_failed:
                 try:
                     supervisor.check_connection()
