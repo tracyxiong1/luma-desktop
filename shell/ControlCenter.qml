@@ -23,9 +23,11 @@ Popup {
     property bool clipboardOpen: false
     property bool bluetoothOpen: false
     property bool discoveryOpen: false
+    property bool pairingOpen: false
     signal clipboardDiagnosticsChanged()
     readonly property var clipboard: bridge.clipboardHistory
     readonly property var discovery: bluetooth.discovery
+    readonly property var pairing: bluetooth.pairing
     readonly property var nativeMenuWindow: contentItem.Window.window
     property string lockRequest: ""
     property bool lockRejected: false
@@ -83,8 +85,10 @@ Popup {
     }
     onClosed: {
         closeClipboard()
+        pairingOpen = false
         discoveryOpen = false
         bluetoothOpen = false
+        bluetooth.clearPairing()
         bluetooth.clearDiscovery()
         devicesExpanded = false
         lockRequest = ""
@@ -261,9 +265,11 @@ Popup {
     background: PopupBackdrop { appearance: theme }
     contentItem: Item {
         implicitWidth: controls.clipboardOpen ? clipboardPage.implicitWidth
+            : controls.pairingOpen ? pairingPage.implicitWidth
             : controls.discoveryOpen ? discoveryPage.implicitWidth
             : controls.bluetoothOpen ? bluetoothPage.implicitWidth : controlPage.implicitWidth
         implicitHeight: controls.clipboardOpen ? clipboardPage.implicitHeight
+            : controls.pairingOpen ? pairingPage.implicitHeight
             : controls.discoveryOpen ? discoveryPage.implicitHeight
             : controls.bluetoothOpen ? bluetoothPage.implicitHeight : controlPage.implicitHeight
     }
@@ -389,7 +395,7 @@ Popup {
         id: discoveryPage
         parent: controls.contentItem
         width: parent.width
-        visible: controls.discoveryOpen
+        visible: controls.discoveryOpen && !controls.pairingOpen
         spacing: theme.tokens.space.sm
         RowLayout {
             Layout.fillWidth: true
@@ -457,31 +463,205 @@ Popup {
                 spacing: theme.tokens.space.xs
                 Repeater {
                     model: controls.bluetooth.devices
-                    Label {
+                    RowLayout {
+                        id: deviceRow
                         required property var bluetoothDevice
                         width: deviceResults.width
                         readonly property string name: bluetoothDevice.name || bluetoothDevice.address || qsTr("Unnamed device")
-                        text: bluetoothDevice.connected ? qsTr("%1 · Connected").arg(name)
-                            : bluetoothDevice.paired ? qsTr("%1 · Paired").arg(name) : name
-                        textFormat: Text.PlainText
-                        elide: Text.ElideRight
-                        Accessible.name: text
-                        Accessible.focusable: true
-                        activeFocusOnTab: true
-                        background: Rectangle {
-                            visible: parent.activeFocus
-                            radius: theme.tokens.radius.small
-                            color: theme.tokens.colors.selection
-                            border.color: theme.tokens.colors.focus
-                        }
-                        onActiveFocusChanged: if (activeFocus) {
+                        function reveal() {
                             const flick = discoveryScroll.contentItem
                             if (y < flick.contentY) flick.contentY = y
                             else if (y + height > flick.contentY + flick.height) flick.contentY = y + height - flick.height
                         }
-                        color: theme.tokens.colors.text
+                        Label {
+                            Layout.fillWidth: true
+                            text: deviceRow.bluetoothDevice.connected ? qsTr("%1 · Connected").arg(deviceRow.name)
+                                : deviceRow.bluetoothDevice.paired ? qsTr("%1 · Paired").arg(deviceRow.name) : deviceRow.name
+                            textFormat: Text.PlainText
+                            elide: Text.ElideRight
+                            Accessible.name: text
+                            Accessible.focusable: true
+                            activeFocusOnTab: true
+                            background: Rectangle {
+                                visible: parent.activeFocus
+                                radius: theme.tokens.radius.small
+                                color: theme.tokens.colors.selection
+                                border.color: theme.tokens.colors.focus
+                            }
+                            onActiveFocusChanged: if (activeFocus) deviceRow.reveal()
+                            color: theme.tokens.colors.text
+                        }
+                        ReceiptButton {
+                            visible: deviceRow.bluetoothDevice.pairable
+                            enabled: !controls.pairing.busy && !controls.radio.changing
+                            text: qsTr("Pair")
+                            Accessible.name: qsTr("Pair %1").arg(deviceRow.name)
+                            targetRevision: [controls.radio.revision, controls.discovery.serial,
+                                deviceRow.bluetoothDevice.id, deviceRow.bluetoothDevice.address,
+                                deviceRow.bluetoothDevice.address_type].join("/")
+                            onSubmit: accessible => {
+                                const device = deviceRow.bluetoothDevice
+                                if (controls.bluetooth.startPairing(controls, device.id, device.address,
+                                        controls.discovery.serial, controls.radio.revision, accessible)) {
+                                    controls.pairingOpen = true
+                                    Qt.callLater(pairingPage.focusPrompt)
+                                }
+                            }
+                            onActiveFocusChanged: if (activeFocus) deviceRow.reveal()
+                        }
                     }
                 }
+            }
+        }
+    }
+    ColumnLayout {
+        id: pairingPage
+        parent: controls.contentItem
+        width: parent.width
+        visible: controls.pairingOpen
+        spacing: theme.tokens.space.sm
+        readonly property bool entryRequired: controls.pairing.kind === "pin" || controls.pairing.kind === "passkey"
+        readonly property int codeLimit: controls.pairing.kind === "pin" ? 16 : 6
+        readonly property bool submitAllowed: entryRequired ? enteredCode.length > 0
+            : controls.pairing.kind === "confirm" || controls.pairing.kind === "authorize"
+        property string enteredCode: ""
+        property string previousPrompt: ""
+        onVisibleChanged: if (!visible) enteredCode = ""
+
+        function focusPrompt() {
+            if (!visible) return
+            const prompt = [controls.pairing.serial, controls.pairing.challenge, controls.pairing.state].join("/")
+            if (prompt === previousPrompt) return
+            previousPrompt = prompt
+            enteredCode = ""
+            if (entryRequired) pinField.forceActiveFocus(Qt.TabFocusReason)
+            else pairClose.forceActiveFocus(Qt.TabFocusReason)
+        }
+        function submit(accessible) {
+            controls.bluetooth.respondPairing(controls, controls.radio.revision, controls.pairing.serial,
+                controls.pairing.challenge, entryRequired ? enteredCode : "", accessible)
+        }
+        function editCode(event) {
+            let first = pinField.selectionStart
+            let last = pinField.selectionEnd
+            let replacement = ""
+            if (event.key === Qt.Key_Backspace) {
+                if (first === last) first = Math.max(0, first - 1)
+            } else if (event.key === Qt.Key_Delete) {
+                if (first === last) last = Math.min(enteredCode.length, last + 1)
+            } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                if (submitAllowed) submit(false)
+                event.accepted = true
+                return
+            } else {
+                const allowed = controls.pairing.kind === "pin" ? /^[ -~]+$/ : /^[0-9]+$/
+                if ((event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))
+                        || !allowed.test(event.text)) return
+                replacement = event.text
+            }
+            const next = enteredCode.slice(0, first) + replacement + enteredCode.slice(last)
+            if (next.length <= codeLimit) {
+                enteredCode = next
+                pinField.cursorPosition = first + replacement.length
+            }
+            event.accepted = true
+        }
+        Connections {
+            target: controls.bluetooth
+            function onPairChanged() { Qt.callLater(pairingPage.focusPrompt) }
+        }
+        Label {
+            text: qsTr("Pair Bluetooth device")
+            color: theme.tokens.colors.text
+            font.bold: true
+            Accessible.role: Accessible.Heading
+        }
+        Label {
+            Layout.fillWidth: true
+            text: controls.pairing.name ?? ""
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            color: theme.tokens.colors.text
+        }
+        Label {
+            id: pairingInstructions
+            Layout.fillWidth: true
+            wrapMode: Text.WordWrap
+            text: {
+                switch (controls.pairing.kind) {
+                case "confirm": return qsTr("Confirm that this code matches the one on the device.")
+                case "authorize": return qsTr("Allow pairing with this Bluetooth device?")
+                case "pin": return qsTr("Enter the PIN from the device.")
+                case "passkey": return qsTr("Enter the numeric passkey from the device.")
+                case "display-pin":
+                case "display-passkey": return qsTr("Enter this code on the Bluetooth device.")
+                }
+                switch (controls.pairing.state) {
+                case "preparing": return qsTr("Preparing pairing…")
+                case "paired": return qsTr("Device paired.")
+                case "canceled": return qsTr("Pairing canceled.")
+                case "rejected": return qsTr("Pairing rejected.")
+                case "timeout": return qsTr("Pairing timed out.")
+                case "changed": return qsTr("Bluetooth device unavailable.")
+                case "failed": return qsTr("Could not confirm pairing.")
+                default: return qsTr("Pairing…")
+                }
+            }
+            color: theme.tokens.colors.muted
+        }
+        Label {
+            visible: text.length > 0
+            text: controls.pairing.code ?? ""
+            textFormat: Text.PlainText
+            font.bold: true
+            font.pixelSize: theme.tokens.font.subtitle
+            color: theme.tokens.colors.text
+        }
+        Label {
+            visible: controls.pairing.kind === "display-passkey"
+            text: qsTr("%1 of 6 digits entered").arg(controls.pairing.entered ?? 0)
+            color: theme.tokens.colors.muted
+        }
+        TextField {
+            id: pinField
+            visible: pairingPage.entryRequired
+            Layout.fillWidth: true
+            placeholderText: controls.pairing.kind === "pin" ? qsTr("Bluetooth PIN") : qsTr("Bluetooth passkey")
+            Accessible.description: placeholderText
+            Accessible.labelledBy: pairingInstructions
+            Accessible.role: Accessible.EditableText
+            Accessible.passwordEdit: true
+            // Qt reports raw TextChanged contents for password edits. The
+            // accessible control must only hold the rendered mask.
+            readOnly: true
+            selectByMouse: true
+            text: "•".repeat(pairingPage.enteredCode.length)
+            Keys.onPressed: event => pairingPage.editCode(event)
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            ReceiptButton {
+                id: pairClose
+                text: controls.pairing.busy ? qsTr("Cancel Pairing") : qsTr("Done")
+                targetRevision: [controls.radio.revision, controls.pairing.serial, controls.pairing.busy].join("/")
+                onSubmit: accessible => {
+                    if (controls.pairing.busy)
+                        controls.bluetooth.cancelPairing(controls, controls.radio.revision, controls.pairing.serial, accessible)
+                    else {
+                        controls.bluetooth.clearPairing()
+                        controls.pairingOpen = false
+                        discoveryBack.forceActiveFocus(Qt.TabFocusReason)
+                    }
+                }
+            }
+            Item { Layout.fillWidth: true }
+            ReceiptButton {
+                visible: pairingPage.entryRequired || controls.pairing.kind === "confirm"
+                    || controls.pairing.kind === "authorize"
+                enabled: pairingPage.submitAllowed
+                text: pairingPage.entryRequired ? qsTr("Submit Code") : qsTr("Confirm Pairing")
+                targetRevision: [controls.radio.revision, controls.pairing.serial, controls.pairing.challenge].join("/")
+                onSubmit: accessible => pairingPage.submit(accessible)
             }
         }
     }

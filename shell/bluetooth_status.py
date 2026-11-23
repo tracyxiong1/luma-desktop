@@ -1,50 +1,21 @@
 """Observe BlueZ and change a selected adapter's power state."""
 import asyncio
-from dataclasses import dataclass
 import os
+from queue import SimpleQueue
 import threading
 
 from PySide6.QtCore import QObject, Property, Signal, Slot
 
+from bluez import ADAPTER, DEVICE, MANAGER, SERVICE, adapter_rows, current_owner, managed_objects, property_value
+from bluetooth_pairing import PairTarget, pair_device
 from system_bus import BUS_ERRORS, call, system_bus
 from system_service_status import DBUS, SystemServiceStatus
 
 from dbus_next import MessageType, Variant
 
-SERVICE = 'org.bluez'
-ADAPTER = f'{SERVICE}.Adapter1'
-DEVICE = f'{SERVICE}.Device1'
-MANAGER = 'org.freedesktop.DBus.ObjectManager'
-OBJECTS_SIGNATURE = 'a{oa{sa{sv}}}'
 SCAN_SECONDS = 20
 MAX_OBSERVED_DEVICES = 256
 MAX_VISIBLE_DEVICES = 32
-
-
-@dataclass(frozen=True)
-class Adapter:
-    path: str
-    address: str
-    name: str
-    powered: bool
-
-
-def property_value(properties, name, signature):
-    prop = properties.get(name)
-    return prop.value if prop is not None and prop.signature == signature else None
-
-
-def adapter_rows(objects):
-    rows = {}
-    for path, interfaces in objects.items():
-        properties = interfaces.get(ADAPTER, {})
-        address = property_value(properties, 'Address', 's')
-        powered = property_value(properties, 'Powered', 'b')
-        if not address or powered is None:
-            continue
-        name = property_value(properties, 'Alias', 's') or property_value(properties, 'Name', 's') or ''
-        rows[path] = Adapter(path, address, ' '.join(name.split())[:128], powered)
-    return rows
 
 
 def read_view(objects):
@@ -65,19 +36,6 @@ def read_view(objects):
         names.append(' '.join(name.split())[:128])
     names.sort(key=str.casefold)
     return dict(status='on', count=len(names), names=names[:3])
-
-
-async def managed_objects(bus, owner):
-    reply = await call(bus, owner, '/', MANAGER, 'GetManagedObjects')
-    if (reply.message_type == MessageType.METHOD_RETURN and reply.sender == owner
-            and reply.signature == OBJECTS_SIGNATURE):
-        return reply.body[0]
-    return None
-
-
-async def current_owner(bus):
-    reply = await call(bus, DBUS, '/org/freedesktop/DBus', DBUS, 'GetNameOwner', 's', [SERVICE])
-    return reply.body[0] if reply.message_type == MessageType.METHOD_RETURN and reply.signature == 's' else None
 
 
 async def transact(address, owner, expected):
@@ -116,6 +74,9 @@ def discovery_rows(objects, observed, adapter):
         name = property_value(device, 'Alias', 's') or property_value(device, 'Name', 's') or ''
         address = property_value(device, 'Address', 's') or ''
         rows.append(dict(id=path, name=' '.join(name.split())[:128], address=address[:48],
+                         address_type=property_value(device, 'AddressType', 's') or '',
+                         pairable=bool(address and property_value(device, 'Paired', 'b') is False
+                                       and property_value(device, 'Blocked', 'b') is not True),
                          paired=property_value(device, 'Paired', 'b') is True,
                          connected=property_value(device, 'Connected', 'b') is True))
     rows.sort(key=lambda row: (not row['connected'], not row['paired'], row['name'].casefold(), row['id']))
@@ -217,6 +178,9 @@ class BluetoothStatus(SystemServiceStatus):
     scanChanged = Signal()
     scanUpdated = Signal(int, object)
     scanFinished = Signal(int, str)
+    pairChanged = Signal()
+    pairUpdated = Signal(int, object)
+    pairFinished = Signal(int, str, object)
 
     def __init__(self, desktop, model, devices):
         super().__init__(SERVICE, desktop, address=os.environ.get('LUMA_BLUETOOTH_ADDRESS'))
@@ -237,6 +201,14 @@ class BluetoothStatus(SystemServiceStatus):
         self._scan_stop = None
         self.scanUpdated.connect(self._scan_update)
         self.scanFinished.connect(self._scan_finished)
+        self._pair_state = {}
+        self._pair_serial = 0
+        self._pair_stop = None
+        self._pair_queued = None
+        self._pair_target = None
+        self._pair_commands = None
+        self.pairUpdated.connect(self._pair_update)
+        self.pairFinished.connect(self._pair_finished)
 
     @Property(QObject, constant=True)
     def adapters(self):
@@ -253,6 +225,10 @@ class BluetoothStatus(SystemServiceStatus):
         return dict(state=self._scan_state, active=self._scan_stop is not None, count=len(self._devices.rows),
                     path=target.path if target else '', serial=str(self._scan_serial),
                     retry=bool(adapter and adapter.address == target.address and adapter.powered and self._writable()))
+
+    @Property('QVariantMap', notify=pairChanged)
+    def pairing(self):
+        return dict(self._pair_state, busy=self._pair_stop is not None, serial=str(self._pair_serial))
 
     def _writable(self):
         return bool(self._address or self.desktop._dock_actions.native_accessibility)
@@ -271,6 +247,7 @@ class BluetoothStatus(SystemServiceStatus):
         self._changing = False
         self._error = ''
         self._clear_scan('changed' if self._scan_target else 'idle')
+        self._clear_pair('changed')
 
     def _resolved(self, owner):
         if self._owner and owner != self._owner:
@@ -300,7 +277,7 @@ class BluetoothStatus(SystemServiceStatus):
     @Slot(QObject, str, str, bool)
     def togglePower(self, popup, path, revision, accessible):
         target = self._adapters.get(path)
-        if not target or self._scan_stop is not None:
+        if not target or self._scan_stop is not None or self._pair_stop is not None:
             return
         opening = self._action_opening(popup, revision, accessible)
         if not opening:
@@ -316,7 +293,7 @@ class BluetoothStatus(SystemServiceStatus):
     @Slot(QObject, str, str, bool, result=bool)
     def startDiscovery(self, popup, path, revision, accessible):
         target = self._adapters.get(path)
-        if (not target or not target.powered or self._scan_stop is not None
+        if (not target or not target.powered or self._scan_stop is not None or self._pair_stop is not None
                 or not self._action_opening(popup, revision, accessible)):
             return False
         self._scan_target = target
@@ -375,6 +352,112 @@ class BluetoothStatus(SystemServiceStatus):
             if state == 'changed':
                 self._devices.update([])
         self.scanChanged.emit()
+        if self._pair_queued:
+            self._start_pair()
+
+    @Slot(QObject, str, str, str, str, bool, result=bool)
+    def startPairing(self, popup, path, address, scan_serial, revision, accessible):
+        adapter = self._scan_target
+        if not adapter or self._pair_stop is not None or scan_serial != str(self._scan_serial):
+            return False
+        current = self._adapters.get(adapter.path)
+        device = next((row for row in self._devices.rows if row['id'] == path), None)
+        if (not current or current.address != adapter.address or not current.powered or not device
+                or not device['pairable'] or device['address'] != address):
+            return False
+        opening = self._action_opening(popup, revision, accessible)
+        if not opening:
+            return False
+        name = device['name'] or device['address']
+        self._pair_serial += 1
+        self._pair_target = PairTarget(path, address, device['address_type'], adapter)
+        self._pair_stop = threading.Event()
+        self._pair_commands = SimpleQueue()
+        self._pair_queued = (popup, opening, self._owner)
+        self._pair_state = dict(state='preparing', name=name)
+        self.pairChanged.emit()
+        if self._scan_stop is not None:
+            self._scan_stop.set()
+            self._scan_state = 'stopping'
+            self.scanChanged.emit()
+        else:
+            self._start_pair()
+        return True
+
+    def _start_pair(self):
+        popup, opening, owner = self._pair_queued
+        self._pair_queued = None
+        if (self._pair_stop.is_set() or self._owner != owner or not self._active or not self._writable()
+                or self.desktop.windowMenuOpening(popup) != opening or not self.desktop.windowMenuFocused(popup)):
+            self._pair_finished(self._pair_serial, 'changed', None)
+            return
+        self._pair_state['state'] = 'pairing'
+        self.pairChanged.emit()
+        threading.Thread(target=self._pair_device, name='luma-bluetooth-pairing',
+                         args=(self._pair_serial, owner, self._pair_target, self._pair_stop, self._pair_commands),
+                         daemon=True).start()
+
+    def _pair_device(self, serial, owner, target, stopping, commands):
+        try:
+            state, result = asyncio.run(pair_device(self._address, owner, target, stopping, commands,
+                                                     lambda prompt: self.pairUpdated.emit(serial, prompt)))
+        except BUS_ERRORS:
+            state, result = 'failed', None
+        self.pairFinished.emit(serial, state, result)
+
+    @Slot(QObject, str, str, str, str, bool)
+    def respondPairing(self, popup, revision, serial, challenge, value, accessible):
+        if (self._pair_stop is None or self._pair_stop.is_set() or serial != str(self._pair_serial)
+                or not challenge or challenge != self._pair_state.get('challenge')
+                or not self._action_opening(popup, revision, accessible)):
+            return
+        self._pair_commands.put((challenge, value))
+
+    @Slot(QObject, str, str, bool)
+    def cancelPairing(self, popup, revision, serial, accessible):
+        if (self._pair_stop is not None and serial == str(self._pair_serial)
+                and self._action_opening(popup, revision, accessible)):
+            self._clear_pair('canceled')
+
+    @Slot()
+    def clearPairing(self):
+        self._clear_pair('')
+
+    def _clear_pair(self, state):
+        if self._pair_stop is not None:
+            self._pair_stop.set()
+        if self._pair_queued:
+            self._pair_queued = None
+            self._pair_stop = None
+            self._pair_target = None
+            self._pair_commands = None
+        if self._pair_state:
+            self._pair_state = dict(state=state, name=self._pair_state['name']) if state else {}
+            self.pairChanged.emit()
+
+    @Slot(int, object)
+    def _pair_update(self, serial, prompt):
+        if (serial == self._pair_serial and self._pair_state
+                and self._pair_stop is not None and not self._pair_stop.is_set()):
+            self._pair_state = dict(state='pairing', name=self._pair_state['name'], **prompt)
+            self.pairChanged.emit()
+
+    @Slot(int, str, object)
+    def _pair_finished(self, serial, state, result):
+        if serial != self._pair_serial:
+            return
+        stopped = self._pair_stop and self._pair_stop.is_set()
+        self._pair_stop = None
+        if self._pair_state and not stopped:
+            self._pair_state = dict(state=state, name=self._pair_state['name'])
+            if result:
+                path = self._pair_target.path
+                self._devices.update([dict(row, **result, pairable=False) if row['id'] == path else row
+                                      for row in self._devices.rows])
+                self.scanChanged.emit()
+        self._pair_target = None
+        self._pair_commands = None
+        self.pairChanged.emit()
 
     def _start(self, expected=None):
         self._reading = True
@@ -416,6 +499,7 @@ class BluetoothStatus(SystemServiceStatus):
                 actual = adapters.get(target.path)
                 if not actual or actual.address != target.address or not actual.powered:
                     self._clear_scan('changed')
+                    self._clear_pair('changed')
                 else:
                     self.scanChanged.emit()
         self._publish(**(read_view(objects) if objects is not None else dict(status='unavailable')))

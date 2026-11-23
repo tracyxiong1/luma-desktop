@@ -16,6 +16,8 @@ DEVICE = 'org.bluez.Device1'
 DBUS = 'org.freedesktop.DBus'
 PROPERTIES = DBUS + '.Properties'
 MANAGER = DBUS + '.ObjectManager'
+AGENT = 'org.bluez.Agent1'
+AGENT_MANAGER = 'org.bluez.AgentManager1'
 
 
 def variants(properties):
@@ -26,10 +28,58 @@ async def serve(address, snapshot, observations):
     bus = await MessageBus(bus_address=address).connect()
     responses = set()
     clients = set()
+    agents = {}
+    pairs = {}
 
     def observe(event, value, **fields):
         with observations.open('a') as stream:
             stream.write(json.dumps(dict(event=event, tag=value['tag'], **fields)) + '\n')
+
+    async def do_pair(message, current):
+        mode = current.get('pair')
+        agent_path = agents[message.sender]
+
+        async def ask(member, signature, body, source=bus):
+            return await source.call(Message(destination=message.sender, path=agent_path, interface=AGENT,
+                                             member=member, signature=signature, body=body))
+
+        if mode == 'confirm':
+            wrong_target = await ask('RequestConfirmation', 'ou', [message.path + '_other', 991913])
+            impostor = await MessageBus(bus_address=address).connect()
+            try:
+                wrong_sender = await ask('RequestConfirmation', 'ou', [message.path, 991914], impostor)
+            finally:
+                impostor.disconnect()
+            assert wrong_target.error_name == wrong_sender.error_name == 'org.bluez.Error.Rejected'
+            observe('pair-unrelated-rejected', current, sender=message.sender, path=message.path)
+        prompts = {
+            'confirm': ('RequestConfirmation', 'ou', [4731], []),
+            'timeout': ('RequestConfirmation', 'ou', [4731], []),
+            'authorize': ('RequestAuthorization', 'o', [], []),
+            'pin': ('RequestPinCode', 'o', [], ['A74x']),
+            'passkey': ('RequestPasskey', 'o', [], [4731]),
+            'display-pin': ('DisplayPinCode', 'os', ['004731'], []),
+            'display-passkey': ('DisplayPasskey', 'ouq', [4731, 3], []),
+        }
+        if mode in prompts:
+            action, signature, fields, expected = prompts[mode]
+            reply = await ask(action, signature, [message.path, *fields])
+            accepted = reply.message_type == MessageType.METHOD_RETURN and reply.body == expected
+            observe('pair-prompt', current, action=action, accepted=accepted, path=message.path, sender=message.sender)
+            if not accepted:
+                bus.send(Message.new_error(message, 'org.bluez.Error.AuthenticationCanceled', 'Fixture pairing canceled'))
+                return
+            if mode.startswith('display-'):
+                while not snapshot.with_suffix('.pair-release').exists():
+                    await asyncio.sleep(.02)
+        if mode != 'ack':
+            latest = json.loads(snapshot.read_text())
+            device = latest['objects'][message.path][DEVICE]
+            device['Paired'] = ['b', True]
+            updated = snapshot.with_suffix('.paired')
+            updated.write_text(json.dumps(latest))
+            updated.replace(snapshot)
+        bus.send(Message.new_method_return(message))
 
     def receive(message):
         if message.message_type == MessageType.SIGNAL and message.interface == DBUS and message.member == 'NameOwnerChanged':
@@ -40,7 +90,41 @@ async def serve(address, snapshot, observations):
                     if sender == name:
                         clients.remove((sender, path))
                         observe('scan-disconnected', current, path=path, sender=sender)
+                if agents.pop(name, None):
+                    observe('pair-disconnected', current, sender=name)
+                for key in tuple(pairs):
+                    if key[0] == name:
+                        pairs.pop(key).cancel()
             return None
+        if message.message_type == MessageType.METHOD_CALL and message.interface == AGENT_MANAGER:
+            current = json.loads(snapshot.read_text())
+            if message.member == 'RegisterAgent' and message.signature == 'os' and message.body[1] == 'KeyboardDisplay':
+                agents[message.sender] = message.body[0]
+                observe('pair-register', current, sender=message.sender)
+                return Message.new_method_return(message)
+            if message.member == 'UnregisterAgent' and agents.get(message.sender) == message.body[0]:
+                del agents[message.sender]
+                observe('pair-unregister', current, sender=message.sender)
+                return Message.new_method_return(message)
+            observe('pair-unexpected-agent-method', current, method=message.member)
+            return Message.new_error(message, 'org.bluez.Error.NotAuthorized', 'No default agent in fixture')
+        if (message.message_type == MessageType.METHOD_CALL and message.interface == DEVICE
+                and message.member in ('Pair', 'CancelPairing')):
+            current = json.loads(snapshot.read_text())
+            key = (message.sender, message.path)
+            if message.member == 'CancelPairing':
+                observe('pair-cancel', current, path=message.path, sender=message.sender)
+                task = pairs.pop(key, None)
+                if task:
+                    task.cancel()
+                return Message.new_method_return(message)
+            if message.sender not in agents or DEVICE not in current['objects'].get(message.path, {}):
+                return Message.new_error(message, 'org.bluez.Error.NotAuthorized', 'Missing owned agent or device')
+            observe('pair-start', current, path=message.path, sender=message.sender)
+            task = asyncio.create_task(do_pair(message, current))
+            pairs[key] = task
+            task.add_done_callback(lambda _: pairs.pop(key, None))
+            return True
         if (message.message_type == MessageType.METHOD_CALL and message.interface == ADAPTER
                 and message.member == 'SetDiscoveryFilter'):
             current = json.loads(snapshot.read_text())
