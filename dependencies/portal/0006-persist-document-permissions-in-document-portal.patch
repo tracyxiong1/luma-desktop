@@ -1,0 +1,464 @@
+--- a/document-portal/document-portal.c
++++ b/document-portal/document-portal.c
+@@ -17,7 +17,6 @@
+ #include "document-store.h"
+ #include "src/xdp-utils.h"
+ #include "permission-db.h"
+-#include "permission-store-dbus.h"
+ #include "document-portal-fuse.h"
+ #include "file-transfer.h"
+ #include "document-portal.h"
+@@ -37,7 +36,7 @@
+
+ static GMainLoop *loop = NULL;
+ static PermissionDb *db = NULL;
+-static XdgPermissionStore *permission_store;
++static const char *db_path;
+ static int final_exit_status = 0;
+ static GError *exit_error = NULL;
+ static dev_t fuse_dev = 0;
+@@ -75,32 +74,86 @@
+   return (flags & DOCUMENT_ENTRY_FLAG_TRANSIENT) == 0;
+ }
+
++/* Called with db locked. Stage the entire request so FUSE readers only
++ * see permissions after the corresponding persistent entries are committed. */
++static GHashTable *
++begin_document_changes (void)
++{
++  return g_hash_table_new_full (g_str_hash, g_str_equal, g_free,
++                                (GDestroyNotify) permission_db_entry_unref);
++}
++
+ static void
+-do_set_permissions (PermissionDbEntry    *entry,
+-                    const char        *doc_id,
+-                    const char        *app_id,
++stage_document (GHashTable *originals,
++                const char *id,
++                PermissionDbEntry *entry)
++{
++  if (!g_hash_table_contains (originals, id))
++    g_hash_table_insert (originals, g_strdup (id), permission_db_lookup (db, id));
++  permission_db_set_entry (db, id, entry);
++}
++
++static gboolean
++commit_document_changes (GHashTable *originals,
++                         GError **error)
++{
++  GHashTableIter iter;
++  gpointer id, previous;
++  g_autoptr(PermissionDb) persistent = NULL;
++  g_autoptr(GError) io_error = NULL;
++
++  g_hash_table_iter_init (&iter, originals);
++  while (g_hash_table_iter_next (&iter, &id, &previous))
++    {
++      g_autoptr(PermissionDbEntry) entry = permission_db_lookup (db, id);
++
++      if (!(entry && persist_entry (entry)) && !(previous && persist_entry (previous)))
++        continue;
++
++      if (persistent == NULL)
++        {
++          g_autofree char *directory = g_path_get_dirname (db_path);
++          if (g_mkdir_with_parents (directory, 0700) == -1)
++            goto rollback;
++          persistent = permission_db_new (db_path, FALSE, &io_error);
++          if (persistent == NULL)
++            goto rollback;
++        }
++
++      permission_db_set_entry (persistent, id, entry && persist_entry (entry) ? entry : NULL);
++    }
++
++  if (persistent != NULL)
++    {
++      permission_db_update (persistent);
++      if (!permission_db_save_content (persistent, &io_error))
++        goto rollback;
++    }
++
++  return TRUE;
++
++rollback:
++  g_warning ("Cannot commit document authorization: %s",
++             io_error ? io_error->message : g_strerror (errno));
++  g_hash_table_iter_init (&iter, originals);
++  while (g_hash_table_iter_next (&iter, &id, &previous))
++    permission_db_set_entry (db, id, previous);
++  g_set_error_literal (error, XDG_DESKTOP_PORTAL_ERROR, XDG_DESKTOP_PORTAL_ERROR_FAILED,
++                       "Could not store document permissions");
++  return FALSE;
++}
++
++static void
++do_set_permissions (GHashTable *originals,
++                    PermissionDbEntry *entry,
++                    const char *doc_id,
++                    const char *app_id,
+                     DocumentPermissionFlags perms)
+ {
+   g_autofree const char **perms_s = xdg_unparse_permissions (perms);
+-
+-  g_autoptr(PermissionDbEntry) new_entry = NULL;
+-
+-  g_debug ("set_permissions %s %s %x", doc_id, app_id, perms);
+-
+-  new_entry = permission_db_entry_set_app_permissions (entry, app_id, perms_s);
+-  permission_db_set_entry (db, doc_id, new_entry);
+-
+-  if (persist_entry (new_entry))
+-    {
+-      xdg_permission_store_call_set_permission (permission_store,
+-                                                TABLE_NAME,
+-                                                FALSE,
+-                                                doc_id,
+-                                                app_id,
+-                                                perms_s,
+-                                                NULL,
+-                                                NULL, NULL);
+-    }
++  g_autoptr(PermissionDbEntry) new_entry = permission_db_entry_set_app_permissions (entry, app_id, perms_s);
++
++  stage_document (originals, doc_id, new_entry);
+ }
+
+ static void
+@@ -155,8 +208,14 @@
+         return;
+       }
+
+-    do_set_permissions (entry, id, target_app_id,
++    g_autoptr(GHashTable) originals = begin_document_changes ();
++    do_set_permissions (originals, entry, id, target_app_id,
+                         perms | document_entry_get_permissions_by_app_id (entry, target_app_id));
++    if (!commit_document_changes (originals, &error))
++      {
++        g_dbus_method_invocation_take_error (invocation, error);
++        return;
++      }
+   }
+
+   /* Invalidate with lock dropped to avoid deadlock */
+@@ -219,8 +278,14 @@
+         return;
+       }
+
+-    do_set_permissions (entry, id, target_app_id,
++    g_autoptr(GHashTable) originals = begin_document_changes ();
++    do_set_permissions (originals, entry, id, target_app_id,
+                         ~perms & document_entry_get_permissions_by_app_id (entry, target_app_id));
++    if (!commit_document_changes (originals, &error))
++      {
++        g_dbus_method_invocation_take_error (invocation, error);
++        return;
++      }
+   }
+
+   /* Invalidate with lock dropped to avoid deadlock */
+@@ -265,11 +330,14 @@
+
+     g_debug ("delete %s", id);
+
+-    permission_db_set_entry (db, id, NULL);
+-
+-    if (persist_entry (entry))
+-      xdg_permission_store_call_delete (permission_store, TABLE_NAME,
+-                                        id, NULL, NULL, NULL);
++    g_autoptr(GHashTable) originals = begin_document_changes ();
++    g_autoptr(GError) error = NULL;
++    stage_document (originals, id, NULL);
++    if (!commit_document_changes (originals, &error))
++      {
++        g_dbus_method_invocation_take_error (invocation, g_steal_pointer (&error));
++        return;
++      }
+   }
+
+   /* All i/o is done now, so drop the lock so we can invalidate the fuse caches */
+@@ -283,7 +351,7 @@
+ }
+
+ static char *
+-do_create_doc (struct stat *parent_st_buf, const char *path, gboolean reuse_existing, gboolean persistent, gboolean directory)
++do_create_doc (GHashTable *originals, struct stat *parent_st_buf, const char *path, gboolean reuse_existing, gboolean persistent, gboolean directory)
+ {
+   g_autoptr(GVariant) data = NULL;
+   g_autoptr(PermissionDbEntry) entry = NULL;
+@@ -328,18 +396,7 @@
+   g_debug ("create_doc %s", id);
+
+   entry = permission_db_entry_new (data);
+-  permission_db_set_entry (db, id, entry);
+-
+-  if (persistent)
+-    {
+-      xdg_permission_store_call_set (permission_store,
+-                                     TABLE_NAME,
+-                                     TRUE,
+-                                     id,
+-                                     g_variant_new_array (G_VARIANT_TYPE ("{sas}"), NULL, 0),
+-                                     g_variant_new_variant (data),
+-                                     NULL, NULL, NULL);
+-    }
++  stage_document (originals, id, entry);
+
+   return id;
+ }
+@@ -860,6 +917,7 @@
+       caller_write_perms |= DOCUMENT_PERMISSION_FLAGS_DELETE;
+
+     XDP_AUTOLOCK (db); /* Lock once for all ops */
++    g_autoptr(GHashTable) originals = begin_document_changes ();
+
+     for (i = 0; i < n_args; i++)
+       {
+@@ -876,7 +934,7 @@
+
+         if (g_ptr_array_index(ids,i) == NULL)
+           {
+-            char *id = do_create_doc (&real_dir_st_bufs[i], path, reuse_existing, persistent, is_dir);
++            char *id = do_create_doc (originals, &real_dir_st_bufs[i], path, reuse_existing, persistent, is_dir);
+             g_ptr_array_index(ids,i) = id;
+
+             if (app_id[0] != '\0' && strcmp (app_id, target_app_id) != 0)
+@@ -887,16 +945,19 @@
+                   caller_perms |= caller_write_perms;
+
+                 g_autoptr(PermissionDbEntry) entry = permission_db_lookup (db, id);;
+-                do_set_permissions (entry, id, app_id, caller_perms);
++                do_set_permissions (originals, entry, id, app_id, caller_perms);
+               }
+
+             if (target_app_id[0] != '\0' && target_perms != 0)
+               {
+                 g_autoptr(PermissionDbEntry) entry = permission_db_lookup (db, id);
+-                do_set_permissions (entry, id, target_app_id, target_perms);
++                do_set_permissions (originals, entry, id, target_app_id, target_perms);
+               }
+           }
+       }
++
++    if (!commit_document_changes (originals, error))
++      return NULL;
+   }
+
+   /* Invalidate with lock dropped to avoid deadlock */
+@@ -1028,6 +1089,7 @@
+       caller_perms |= DOCUMENT_PERMISSION_FLAGS_DELETE;
+
+     XDP_AUTOLOCK (db);
++    g_autoptr(GHashTable) originals = begin_document_changes ();
+
+     if (as_needed_by_app &&
+         app_has_file_access (target_app_id, target_perms, path))
+@@ -1036,19 +1098,25 @@
+       }
+     else
+       {
+-        id = do_create_doc (&parent_st_buf, path, reuse_existing, persistent, FALSE);
++        id = do_create_doc (originals, &parent_st_buf, path, reuse_existing, persistent, FALSE);
+
+         if (app_id[0] != '\0' && strcmp (app_id, target_app_id) != 0)
+           {
+             g_autoptr(PermissionDbEntry) entry = permission_db_lookup (db, id);;
+-            do_set_permissions (entry, id, app_id, caller_perms);
++            do_set_permissions (originals, entry, id, app_id, caller_perms);
+           }
+
+         if (target_app_id[0] != '\0' && target_perms != 0)
+           {
+             g_autoptr(PermissionDbEntry) entry = permission_db_lookup (db, id);
+-            do_set_permissions (entry, id, target_app_id, target_perms);
++            do_set_permissions (originals, entry, id, target_app_id, target_perms);
+           }
++      }
++
++    if (!commit_document_changes (originals, &error))
++      {
++        g_dbus_method_invocation_take_error (invocation, error);
++        return;
+       }
+   }
+
+@@ -1143,7 +1211,14 @@
+
+   XDP_AUTOLOCK (db);
+
+-  id = do_create_doc (&parent_st_buf, path, reuse_existing, persistent, FALSE);
++  g_autoptr(GHashTable) originals = begin_document_changes ();
++  id = do_create_doc (originals, &parent_st_buf, path, reuse_existing, persistent, FALSE);
++  if (!commit_document_changes (originals, &local_error))
++    {
++      g_free (id);
++      g_dbus_method_invocation_take_error (invocation, g_steal_pointer (&local_error));
++      return;
++    }
+
+   g_dbus_method_invocation_return_value (invocation,
+                                          g_variant_new ("(s)", id));
+@@ -1637,6 +1712,7 @@
+   loop = g_main_loop_new (NULL, FALSE);
+
+   path = g_build_filename (g_get_user_data_dir (), "flatpak/db", TABLE_NAME, NULL);
++  db_path = path;
+   db = permission_db_new (path, FALSE, &error);
+   if (db == NULL)
+     {
+@@ -1649,16 +1725,6 @@
+     {
+       g_printerr ("No session bus: %s", error->message);
+       exit (3);
+-    }
+-
+-  permission_store = xdg_permission_store_proxy_new_sync (session_bus, G_DBUS_PROXY_FLAGS_NONE,
+-                                                          "org.freedesktop.impl.portal.PermissionStore",
+-                                                          "/org/freedesktop/impl/portal/PermissionStore",
+-                                                          NULL, &error);
+-  if (permission_store == NULL)
+-    {
+-      g_print ("No permission store: %s", error->message);
+-      exit (4);
+     }
+
+   /* We want do do our custom post-mainloop exit */
+--- a/document-portal/permission-db.c
++++ b/document-portal/permission-db.c
+@@ -818,7 +818,9 @@
+     }
+
+   content = self->gvdb_contents;
+-  return g_file_set_contents (self->path, g_bytes_get_data (content, NULL), g_bytes_get_size (content), error);
++  return g_file_set_contents_full (self->path, g_bytes_get_data (content, NULL), g_bytes_get_size (content),
++                                   G_FILE_SET_CONTENTS_CONSISTENT | G_FILE_SET_CONTENTS_DURABLE,
++                                   0600, error);
+ }
+
+ static void
+--- a/document-portal/xdg-permission-store.c
++++ b/document-portal/xdg-permission-store.c
+@@ -52,7 +52,8 @@
+
+ static Table *
+ lookup_table (const char            *name,
+-              GDBusMethodInvocation *invocation)
++              GDBusMethodInvocation *invocation,
++              gboolean               writable)
+ {
+   Table *table;
+   PermissionDb *db;
+@@ -60,6 +61,31 @@
+   g_autofree char *path = NULL;
+
+   g_autoptr(GError) error = NULL;
++
++  if (*name == 0 || strchr (name, '/') != NULL ||
++      g_str_equal (name, ".") || g_str_equal (name, ".."))
++    {
++      g_dbus_method_invocation_return_error_literal (invocation,
++                                                     XDG_DESKTOP_PORTAL_ERROR,
++                                                     XDG_DESKTOP_PORTAL_ERROR_INVALID_ARGUMENT,
++                                                     "Invalid permission table name");
++      return NULL;
++    }
++
++  if (g_str_equal (name, "documents"))
++    {
++      /* Document Portal owns the durable table. Each read holds a fresh
++       * snapshot of its atomically replaced file. */
++      if (writable)
++        {
++          g_dbus_method_invocation_return_error (invocation,
++                                                 XDG_DESKTOP_PORTAL_ERROR,
++                                                 XDG_DESKTOP_PORTAL_ERROR_NOT_ALLOWED,
++                                                 "Modify documents through the Document Portal");
++          return NULL;
++        }
++      g_hash_table_remove (tables, name);
++    }
+
+   table = g_hash_table_lookup (tables, name);
+   if (table != NULL)
+@@ -82,7 +108,7 @@
+   table->name = g_strdup (name);
+   table->db = db;
+
+-  g_hash_table_insert (tables, table->name, table);
++  g_hash_table_insert (tables, g_strdup (name), table);
+
+   return table;
+ }
+@@ -153,7 +179,7 @@
+
+   g_auto(GStrv) ids = NULL;
+
+-  table = lookup_table (table_name, invocation);
++  table = lookup_table (table_name, invocation, FALSE);
+   if (table == NULL)
+     return TRUE;
+
+@@ -198,7 +224,7 @@
+   g_autoptr(GVariant) permissions = NULL;
+   g_autoptr(PermissionDbEntry) entry = NULL;
+
+-  table = lookup_table (table_name, invocation);
++  table = lookup_table (table_name, invocation, FALSE);
+   if (table == NULL)
+     return TRUE;
+
+@@ -270,7 +296,7 @@
+
+   g_autoptr(PermissionDbEntry) entry = NULL;
+
+-  table = lookup_table (table_name, invocation);
++  table = lookup_table (table_name, invocation, TRUE);
+   if (table == NULL)
+     return TRUE;
+
+@@ -303,7 +329,7 @@
+   g_autoptr(PermissionDbEntry) entry = NULL;
+   g_autoptr(PermissionDbEntry) new_entry = NULL;
+
+-  table = lookup_table (table_name, invocation);
++  table = lookup_table (table_name, invocation, TRUE);
+   if (table == NULL)
+     return TRUE;
+
+@@ -337,7 +363,7 @@
+   g_autoptr(PermissionDbEntry) entry = NULL;
+   g_autofree const char **permission = NULL;
+
+-  table = lookup_table (table_name, invocation);
++  table = lookup_table (table_name, invocation, FALSE);
+   if (table == NULL)
+     return TRUE;
+
+@@ -374,7 +400,7 @@
+   g_autoptr(PermissionDbEntry) old_entry = NULL;
+   g_autoptr(PermissionDbEntry) new_entry = NULL;
+
+-  table = lookup_table (table_name, invocation);
++  table = lookup_table (table_name, invocation, TRUE);
+   if (table == NULL)
+     return TRUE;
+
+@@ -429,7 +455,7 @@
+   g_autoptr(PermissionDbEntry) entry = NULL;
+   g_autoptr(PermissionDbEntry) new_entry = NULL;
+
+-  table = lookup_table (table_name, invocation);
++  table = lookup_table (table_name, invocation, TRUE);
+   if (table == NULL)
+     return TRUE;
+
+@@ -472,7 +498,7 @@
+   g_autoptr(PermissionDbEntry) entry = NULL;
+   g_autoptr(PermissionDbEntry) new_entry = NULL;
+
+-  table = lookup_table (table_name, invocation);
++  table = lookup_table (table_name, invocation, TRUE);
+   if (table == NULL)
+     return TRUE;
+

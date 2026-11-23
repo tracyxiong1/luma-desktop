@@ -87,13 +87,7 @@ class ScreenshotValidation(SandboxValidation):
             return set(permissions) == {self.a.app_id} and 'read' in permissions[self.a.app_id]
 
         uri, png, document = self.approve()
-        wait(lambda: recorded(document, only_requester_can_read), 'the original sandbox grant reaches Permission Store')
-        # Flush a write on the same table to establish that the original grant
-        # has reached disk, independently of the Document Portal's RAM cache.
-        permissions = lookup(document)[self.a.app_id]
-        asyncio.run(request(self.session['dbus_address'], PERMISSION_STORE, PERMISSION_STORE_PATH,
-                            PERMISSION_STORE, 'SetPermission', 'sbssas',
-                            ['documents', False, document, self.a.app_id, permissions]))
+        assert recorded(document, only_requester_can_read)
         self.record('the original screenshot grant is persisted in the private permission database')
 
         restart_store()
@@ -313,7 +307,8 @@ def main():
         'scripts/portal_frontend_build.py', 'scripts/build.sh',
         'crates/luma-compositor/src/screenshot.rs', 'portal/ScreenshotConsent.qml', 'portal/SelectRegion.qml',
         'dependencies/portal/frontend.json', 'dependencies/portal/frontend-source.json', 'dependencies/portal/sandbox.json',
-        'dependencies/portal/0001-screenshot-return-export-failure.patch')]]
+        'dependencies/portal/0001-screenshot-return-export-failure.patch',
+        'dependencies/portal/0006-persist-document-permissions-in-document-portal.patch')]]
     references = (Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock'))
     before = [path_identity(path) for path in references]
     documents_enabled = not args.without_document_portal

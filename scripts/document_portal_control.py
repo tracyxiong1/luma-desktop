@@ -7,10 +7,10 @@ from dbus_next import Message,MessageType
 from dbus_next.aio import MessageBus
 
 
-async def request(address,destination,path,interface,member,signature,body):
-    bus=await MessageBus(bus_address=address).connect()
+async def request(address,destination,path,interface,member,signature,body,*,unix_fds=None):
+    bus=await MessageBus(bus_address=address,negotiate_unix_fd=bool(unix_fds)).connect()
     try:
-        reply=await asyncio.wait_for(bus.call(Message(destination=destination,path=path,interface=interface,member=member,signature=signature,body=body)),5)
+        reply=await asyncio.wait_for(bus.call(Message(destination=destination,path=path,interface=interface,member=member,signature=signature,body=body,unix_fds=unix_fds or [])),5)
         if reply.message_type==MessageType.ERROR:raise RuntimeError((reply.error_name,reply.body))
         return reply.body
     finally:bus.disconnect()

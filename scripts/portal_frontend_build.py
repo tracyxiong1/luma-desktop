@@ -1,4 +1,4 @@
-"""Build the patched Debian portal frontend without modifying the host."""
+"""Build the pinned Debian portal executables without modifying the host."""
 from errno import EEXIST, ENOTEMPTY
 import hashlib
 import json
@@ -12,6 +12,11 @@ from urllib.request import urlopen
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCK = ROOT/'dependencies/portal/frontend-source.json'
+TARGETS = {
+    'xdg-desktop-portal': 'src/xdg-desktop-portal',
+    'xdg-document-portal': 'document-portal/xdg-document-portal',
+    'xdg-permission-store': 'document-portal/xdg-permission-store',
+}
 
 
 def digest(path):
@@ -27,8 +32,8 @@ def checked(path, checksum):
 
 def load():
     lock = json.loads(LOCK.read_text())
-    if lock['schema'] != 'luma.portal-frontend-source.v1':
-        raise ValueError('Unsupported portal frontend source lock')
+    if lock['schema'] != 'luma.portal-frontend-source.v2' or set(lock['binaries']) != set(TARGETS):
+        raise ValueError('Unsupported portal source lock')
     patches = [checked(LOCK.parent/name, checksum) for name, checksum in lock['patches'].items()]
     return lock, patches
 
@@ -40,11 +45,13 @@ def location():
 def verify():
     lock, _ = load()
     binary = location()
-    if not binary.exists():
-        raise RuntimeError('Patched portal frontend is missing. Run python3 scripts/portal_frontend.py.')
-    checked(binary, lock['binary_sha256'])
-    if binary.stat().st_mode & 0o7777 != 0o555:
-        raise RuntimeError('Patched portal frontend file mode mismatch')
+    for name, checksum in lock['binaries'].items():
+        path = binary.with_name(name)
+        if not path.exists():
+            raise RuntimeError('Patched portal executables are missing. Run python3 scripts/portal_frontend.py.')
+        checked(path, checksum)
+        if path.stat().st_mode & 0o7777 != 0o555:
+            raise RuntimeError(f'Patched portal file mode mismatch: {path}')
     return binary
 
 
@@ -109,24 +116,23 @@ def build(work, stock, sandbox, lock, patches):
                     '-Dflatpak-interfaces-dir='+str(sdk/'usr/share/dbus-1/interfaces'),
                     '-Dsystemd=enabled', '-Dpipewire=enabled', '-Dgeoclue=enabled',
                     '-Ddocbook-docs=disabled', '-Dlibportal=disabled'], env=environment, check=True)
-    target = 'src/xdg-desktop-portal'
-    subprocess.run([str(tools/'ninja'), '-C', str(build_dir), '-j', '8', target],
+    subprocess.run([str(tools/'ninja'), '-C', str(build_dir), '-j', '8', *TARGETS.values()],
                    env=environment, check=True)
-    binary = build_dir/target
     # Apply the same removal Meson uses for an installed executable.
     subprocess.run([sys.executable, '-c', """
 import sys
 from mesonbuild.scripts.depfixer import Elf
-path = sys.argv[1]
-with Elf(path, verbose=False) as elf:
-    directories = {entry.encode() for value in (elf.get_rpath(), elf.get_runpath())
-                   if value for entry in value.split(':')}
-    elf.fix_rpath(path, directories, b'')
-with Elf(path, verbose=False) as elf:
-    assert elf.get_rpath() is None and elf.get_runpath() is None
-""", str(binary)], env=environment, check=True)
-    subprocess.run(['/usr/bin/strip', '--strip-unneeded', str(binary)], check=True)
-    return binary
+for path in sys.argv[1:]:
+    with Elf(path, verbose=False) as elf:
+        directories = {entry.encode() for value in (elf.get_rpath(), elf.get_runpath())
+                       if value for entry in value.split(':')}
+        elf.fix_rpath(path, directories, b'')
+    with Elf(path, verbose=False) as elf:
+        assert elf.get_rpath() is None and elf.get_runpath() is None
+""", *(str(build_dir/target) for target in TARGETS.values())], env=environment, check=True)
+    binaries = {name: build_dir/target for name, target in TARGETS.items()}
+    subprocess.run(['/usr/bin/strip', '--strip-unneeded', *map(str, binaries.values())], check=True)
+    return binaries
 
 
 def prepare(stock, sandbox):
@@ -136,12 +142,13 @@ def prepare(stock, sandbox):
         return verify()
     with tempfile.TemporaryDirectory(prefix='portal-build-', dir=ROOT/'.local') as temp:
         work = Path(temp)
-        binary = checked(build(work, stock, sandbox, lock, patches), lock['binary_sha256'])
+        binaries = build(work, stock, sandbox, lock, patches)
         publish = work/'publish'
         publish.mkdir()
-        destination = publish/target.name
-        shutil.copyfile(binary, destination)
-        destination.chmod(0o555)
+        for name, binary in binaries.items():
+            destination = publish/name
+            shutil.copyfile(checked(binary, lock['binaries'][name]), destination)
+            destination.chmod(0o555)
         try:
             publish.rename(target.parent)
         except OSError as error:

@@ -1048,12 +1048,13 @@ def main():
             frontend_binary = portal_frontend_binary()
             permission_owner = PortalNameOwner('org.freedesktop.impl.portal.PermissionStore', portal_env)
             portal_permission = PortalProcess('permission',
-                ['setpriv', '--pdeathsig', 'TERM', str(portal_prefix/'usr/libexec/xdg-permission-store')],
+                ['setpriv', '--pdeathsig', 'TERM', str(frontend_binary.with_name('xdg-permission-store'))],
                 portal_env, None, launch, children, run, owner=permission_owner)
             wait_until(portal_permission.ready, children)
             if args.with_document_portal:
                 from portal_documents import ready as documents_ready
-                portal_documents=launch([str(portal_prefix/'usr/libexec/xdg-document-portal'),'--verbose'], 'portal-documents', portal_env)
+                portal_documents=launch([str(frontend_binary.with_name('xdg-document-portal')), '--verbose'],
+                                        'portal-documents', portal_env)
                 def document_ready():
                     nonlocal document_state
                     document_state=documents_ready(runtime,portal_documents,bus_address)

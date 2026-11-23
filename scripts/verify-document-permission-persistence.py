@@ -1,0 +1,251 @@
+#!/usr/bin/env python3
+"""Check durable grants, revocations and failed writes through real sandbox FUSE paths."""
+import argparse
+import asyncio
+from contextlib import ExitStack
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import signal
+import sys
+import tempfile
+
+from control_client import ControlClient
+from document_portal_control import request, sender_pid
+from document_portal_validation import SandboxValidation, enter_namespace, reap_adopted
+from portal_documents import mount_at
+from session_profile import SessionProfile
+from validation import path_identity, wait
+from validation_remote import RemoteInput
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
+DOCUMENTS = 'org.freedesktop.portal.Documents'
+DOCUMENTS_PATH = '/org/freedesktop/portal/documents'
+STORE = 'org.freedesktop.impl.portal.PermissionStore'
+STORE_PATH = '/org/freedesktop/impl/portal/PermissionStore'
+NOT_FOUND = 'org.freedesktop.portal.Error.NotFound'
+FAILED = 'org.freedesktop.portal.Error.Failed'
+
+
+def store(session, member, signature, body):
+    return asyncio.run(request(session['dbus_address'], STORE, STORE_PATH, STORE, member, signature, body))
+
+
+def expect_error(name, method, *args):
+    try:
+        method(*args)
+    except RuntimeError as error:
+        assert error.args[0][0] == name, error
+    else:
+        raise AssertionError(f'{method.__name__} unexpectedly succeeded')
+
+
+def add(session, paths, app_id, *, persistent=True):
+    with ExitStack() as files:
+        fds = []
+        for path in paths:
+            fd = os.open(path, os.O_PATH | os.O_CLOEXEC)
+            files.callback(os.close, fd)
+            fds.append(fd)
+        reply = asyncio.run(request(session['dbus_address'], DOCUMENTS, DOCUMENTS_PATH, DOCUMENTS,
+                                    'AddFull', 'ahusas',
+                                    [list(range(len(fds))), 2 if persistent else 0, app_id, ['read']],
+                                    unix_fds=fds))
+    return reply[0]
+
+
+def exported(session, document, path):
+    return str(Path(session['runtime'])/'doc'/document/path.name)
+
+
+def verify_store_process(session, pid, product):
+    proc = Path('/proc', str(pid))
+    assert sender_pid(session, STORE) == pid
+    assert proc.joinpath('cwd').resolve(strict=True) == product
+    exe = proc.joinpath('exe').resolve(strict=True)
+    assert exe.name == 'xdg-permission-store' and exe.is_relative_to(product/'.local/portal-builds')
+    assert int(proc.joinpath('stat').read_text().rsplit(') ', 1)[1].split()[1]) == session['session_pid']
+
+
+def first_session(desk, actors, home, database, product, record):
+    session = desk.session
+    a, b = actors.a, actors.b
+    source, deleted, transient, extra_a, extra_b = [home/name for name in (
+        'revoked.txt', 'deleted.txt', 'transient.txt', 'new-one.txt', 'new-two.txt')]
+    original, removed = add(session, [source, deleted], a.app_id)
+    ephemeral, = add(session, [transient], a.app_id, persistent=False)
+    original_uri = exported(session, original, source)
+    assert actors.access(a, 'digest', original_uri)['allowed']
+    assert not actors.access(b, 'digest', original_uri)['allowed']
+    entries, = store(session, 'List', 's', ['documents'])
+    assert set(entries) == {original, removed}
+    assert database.stat().st_mode & 0o777 == 0o600
+    expect_error('org.freedesktop.portal.Error.NotAllowed', store, session, 'SetPermission', 'sbssas',
+                 ['documents', False, original, b.app_id, ['read']])
+    expect_error('org.freedesktop.portal.Error.InvalidArgument', store, session, 'List', 's', ['./documents'])
+    record('the original persistent batch is committed and transient grants stay off disk')
+
+    mount = mount_at(Path(session['runtime'])/'doc')
+    assert mount and mount['filesystem'] == 'fuse.portal'
+    permission_pid = session['portal_permission_pid']
+    verify_store_process(session, permission_pid, product)
+    supervisor = session['session_pid']
+    with ExitStack() as handles:
+        worker, permission = os.pidfd_open(supervisor), os.pidfd_open(permission_pid)
+        handles.callback(os.close, worker)
+        handles.callback(os.close, permission)
+        signal.pidfd_send_signal(worker, signal.SIGSTOP)
+        try:
+            wait(lambda: Path('/proc', str(supervisor), 'stat').read_text().rsplit(') ', 1)[1][0] == 'T',
+                 'the owning supervisor is paused', 2)
+            signal.pidfd_send_signal(permission, signal.SIGKILL)
+
+            def owner_gone():
+                try:
+                    sender_pid(session, STORE)
+                except RuntimeError as error:
+                    return error.args[0][0] == 'org.freedesktop.DBus.Error.NameHasNoOwner'
+                return False
+
+            wait(owner_gone, 'the permission store is absent', 2)
+            actors.call('RevokePermissions', 'ssas', [original, a.app_id, ['read']])
+            actors.call('Delete', 's', [removed])
+            new_one, new_two = add(session, [extra_a, extra_b], b.app_id)
+            assert not actors.access(a, 'digest', original_uri)['allowed']
+            assert actors.access(b, 'digest', exported(session, new_two, extra_b))['allowed']
+            assert owner_gone()
+        finally:
+            signal.pidfd_send_signal(worker, signal.SIGCONT)
+    record('revocation, deletion and a new persistent batch all commit while the permission store is absent')
+
+    def recovered():
+        state = SESSION['read'](desk.run/'session.json')
+        return state if state.get('portal_status') == 'running' and state['portal_permission_pid'] != permission_pid else None
+
+    replacement = wait(recovered, 'the original session restores the permission store')
+    verify_store_process(session, replacement['portal_permission_pid'], product)
+    assert mount_at(Path(session['runtime'])/'doc') == mount
+    for field in ('portal_backend_pid', 'portal_documents_pid', 'portal_frontend_pid', 'compositor_pid', 'shell_pid'):
+        assert replacement[field] == session[field]
+    if desk.remote:
+        lease = desk.control.request('remote_input_status')['remote_input']
+        assert lease['phase'] == 'active' and lease['browser_lease'] == desk.remote.lease
+    assert store(session, 'Lookup', 'ss', ['documents', original])[0] == {}
+    expect_error(NOT_FOUND, store, session, 'Lookup', 'ss', ['documents', removed])
+    assert store(session, 'Lookup', 'ss', ['documents', new_one])[0] == {b.app_id: ['read']}
+    record('the replacement store reads the changes with the original FUSE mount and session still live')
+
+    source_dir = database.parent
+    saved_dir = source_dir.with_name(source_dir.name+'.saved')
+    old_bytes = database.read_bytes()
+    source_dir.rename(saved_dir)
+    try:
+        source_dir.touch()
+        expect_error(FAILED, actors.call, 'GrantPermissions', 'ssas', [original, a.app_id, ['read']])
+        before, = actors.call('List', 's', [''])
+        expect_error(FAILED, add, session, [source, deleted], a.app_id)
+        after, = actors.call('List', 's', [''])
+        assert before == after
+        assert not actors.access(a, 'digest', original_uri)['allowed']
+        assert actors.access(b, 'digest', exported(session, new_two, extra_b))['allowed']
+    finally:
+        source_dir.unlink(missing_ok=True)
+        saved_dir.rename(source_dir)
+    assert database.read_bytes() == old_bytes
+    record('a failed durable write rolls back a grant and every entry in a batch')
+    return [(original, source, False, False), (removed, deleted, False, False),
+            (ephemeral, transient, False, False), (new_one, extra_a, False, True), (new_two, extra_b, False, True)]
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    args = parser.parse_args()
+    enter_namespace(Path(__file__).resolve())
+    product, launcher, package = ROOT, None, None
+    if args.installed_bundle:
+        from releasectl import Releases
+        releases = Releases(Path(args.installed_bundle[0]))
+        package_name = args.installed_bundle[1]
+        product, package = releases.validate(package_name)
+        launcher = [sys.executable, str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
+                    'launch', '--bundle', package_name, '--']
+        verify_core = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))['verify_compositor']
+    base = Path(tempfile.mkdtemp(prefix='document-permission-persistence-', dir=ROOT/'.local/verification'))
+    print(base, flush=True)
+    home, profile = base/'home', base/'profile'
+    home.mkdir(mode=0o700)
+    SessionProfile(profile).close()
+    for name in ('revoked.txt', 'deleted.txt', 'transient.txt', 'new-one.txt', 'new-two.txt'):
+        (home/name).write_text(name+'\n')
+    database = profile/'data/flatpak/db/documents'
+    reference = (Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock'))
+    before = [path_identity(path) for path in reference]
+    sources = ('dependencies/portal/frontend-source.json', 'scripts/run-session.py',
+               'scripts/verify-document-permission-persistence.py',
+               'dependencies/portal/0006-persist-document-permissions-in-document-portal.patch')
+    result = dict(passed=False, remote=args.remote_input, checks=[],
+                  sources={path: hashlib.sha256((product/path).read_bytes()).hexdigest() for path in sources})
+
+    def record(check):
+        result['checks'].append(check)
+        print(check, flush=True)
+
+    try:
+        with SESSION['launch'](base/'first'/'session', home, profile, demo=False, remote=args.remote_input,
+                               extra_args=['--with-document-portal'], launcher=launcher, session_root=product) as (_, session):
+            if package:
+                verify_core(session, product, package)
+            exe = Path('/proc', str(session['portal_documents_pid']), 'exe').resolve(strict=True)
+            assert exe.name == 'xdg-document-portal' and exe.is_relative_to(product/'.local/portal-builds')
+            result['document_portal_sha256'] = hashlib.sha256(exe.read_bytes()).hexdigest()
+            with ControlClient(session['runtime']) as control:
+                remote = RemoteInput(session, base/'first'/'session', control) if args.remote_input else None
+                try:
+                    desk = SESSION['Desktop'](base/'first'/'session', session, control, remote)
+                    actors = SandboxValidation(session=session, run=base/'first', result={})
+                    try:
+                        actors.check_identities()
+                        expected = first_session(desk, actors, home, database, product, record)
+                    finally:
+                        actors.close()
+                finally:
+                    if remote:
+                        remote.close(control)
+        reap_adopted()
+        with SESSION['launch'](base/'second'/'session', home, profile, demo=False,
+                               extra_args=['--with-document-portal'], launcher=launcher, session_root=product) as (_, session):
+            actors = SandboxValidation(session=session, run=base/'second', result={})
+            try:
+                actors.check_identities()
+                for document, path, a_read, b_read in expected:
+                    uri = exported(session, document, path)
+                    assert actors.access(actors.a, 'digest', uri)['allowed'] == a_read
+                    assert actors.access(actors.b, 'digest', uri)['allowed'] == b_read
+            finally:
+                actors.close()
+        reap_adopted()
+        record('a fresh session with the same profile keeps revocation, deletion and durable grants in force')
+        assert before == [path_identity(path) for path in reference]
+        for run in (base/'first'/'session', base/'second'/'session'):
+            assert SESSION['read'](run/'document-cleanup.json')['unmounted']
+        record('both test mounts retire and the reference display is intact')
+        if package:
+            assert releases.validate(package_name)[1] == package
+            result['installed_bundle'] = dict(commit=package['commit'], sealed_after_run=True)
+            record('the installed package seal remains valid after the permission tests')
+        result['passed'] = True
+    except Exception as error:
+        result['error'] = repr(error)
+        raise
+    finally:
+        (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+
+
+if __name__ == '__main__':
+    main()
