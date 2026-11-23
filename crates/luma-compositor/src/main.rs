@@ -75,7 +75,7 @@ pub use state::Luma;
 fn main() -> Result<(), Box<dyn std::error::Error>> {
     let remote_input = remote_input::RemoteInput::from_env()?;
     // Block handled signals before rendering libraries create worker threads.
-    let signals = Signals::new(&[Signal::SIGTERM, Signal::SIGINT])?;
+    let signals = Signals::new(&[Signal::SIGTERM, Signal::SIGINT, Signal::SIGUSR1])?;
     if let Ok(env_filter) = tracing_subscriber::EnvFilter::try_from_default_env() {
         tracing_subscriber::fmt().with_env_filter(env_filter).init();
     } else {
@@ -110,11 +110,17 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     color_management::init(&data.display_handle);
     background_effect::init(&data.display_handle);
     data.control = Some(control::Control::new()?);
-    event_loop.handle().insert_source(signals, |_, _, state| {
-        state.loop_signal.stop();
-    })?;
+    event_loop
+        .handle()
+        .insert_source(signals, |event, _, state| {
+            if event.signal() == Signal::SIGUSR1 {
+                state.retry_xwayland();
+            } else {
+                state.loop_signal.stop();
+            }
+        })?;
     if std::env::var_os("LUMA_XWAYLAND_AUTH").is_some() {
-        xwayland::start(&mut event_loop, &mut data)?;
+        data.start_xwayland()?;
     }
 
     println!("LUMA_READY {}", data.socket_name.to_string_lossy());
@@ -143,16 +149,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         }
         schedule_redraw(data);
     });
-    // Revoke transfer callbacks and join the dedicated reader while our event
-    // loop is still alive. Socket shutdown also works with a stopped X server.
-    if let Some(mut xwm) = data.xwm.take() {
-        xwm.shutdown(&event_loop.handle());
-        tracing::info!("LUMA_XWM_SHUTDOWN_COMPLETE");
-    }
-    // The XWayland callback owns a loop handle; break its source/handle cycle.
-    if let Some(source) = data.xwayland_source.take() {
-        event_loop.handle().remove(source);
-    }
+    data.shutdown_xwayland();
     result?;
 
     Ok(())

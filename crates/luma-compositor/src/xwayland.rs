@@ -14,9 +14,8 @@ use smithay::{
         keyboard::{FilterResult, Keycode},
         pointer::{ClickGrab, Focus, GrabStartData},
     },
-    reexports::{
-        calloop::EventLoop,
-        wayland_server::protocol::{wl_data_device_manager::DndAction, wl_surface::WlSurface},
+    reexports::wayland_server::protocol::{
+        wl_data_device_manager::DndAction, wl_surface::WlSurface,
     },
     utils::{Logical, Point, Rectangle, Serial, SERIAL_COUNTER},
     wayland::{
@@ -25,10 +24,11 @@ use smithay::{
     },
     xwayland::{
         xwm::{Reorder, ResizeEdge as X11ResizeEdge, XdndImportEvent, XdndImportTarget, XwmId},
-        X11Surface, X11Wm, XWayland, XWaylandEvent, XwmHandler,
+        X11Surface, X11Wm, XwmHandler,
     },
 };
-use std::process::Stdio;
+mod lifecycle;
+pub(crate) use lifecycle::XwaylandRuntime;
 
 pub(crate) struct FileOffer {
     id: u64,
@@ -48,71 +48,6 @@ impl Luma {
             }
         }
     }
-}
-
-pub fn start(
-    event_loop: &mut EventLoop<'static, Luma>,
-    state: &mut Luma,
-) -> Result<(), Box<dyn std::error::Error>> {
-    let number = std::env::var("LUMA_XWAYLAND_DISPLAY")?.parse()?;
-    let xim = std::env::var("LUMA_XWAYLAND_XIM").as_deref() == Ok("1");
-    let environment = ["LUMA_XWAYLAND_AUTH", "LD_LIBRARY_PATH"]
-        .into_iter()
-        .filter_map(|name| {
-            std::env::var(name)
-                .ok()
-                .map(|value| (name.to_owned(), value))
-        });
-    let (server, client) = XWayland::spawn(
-        &state.display_handle,
-        Some(number),
-        environment,
-        false,
-        Stdio::inherit(),
-        Stdio::inherit(),
-        |_| (),
-    )?;
-    let handle = event_loop.handle();
-    let source = event_loop
-        .handle()
-        .insert_source(server, move |event, _, state| match event {
-            XWaylandEvent::Ready {
-                x11_socket,
-                display_number,
-            } => match X11Wm::start_wm(handle.clone(), x11_socket, client.clone()) {
-                Ok(mut wm) => {
-                    if xim {
-                        // Chromium's GTK XIM context can deliver forwarded
-                        // Latin events out of order. GTK can use XIM when
-                        // the Fcitx D-Bus module is absent from its registry.
-                        let settings = std::iter::once(("Gtk/IMModule".into(), String::from("fcitx:xim").into()));
-                        if let Err(error) = wm.set_xsettings(settings) {
-                            tracing::error!(%error, "Could not publish XWayland input method setting");
-                            state.loop_signal.stop();
-                            return;
-                        }
-                    }
-                    state.invalidate_window_owner_source();
-                    state.xwayland_generation = state
-                        .xwayland_generation
-                        .checked_add(1)
-                        .expect("Xwayland identity exhausted");
-                    state.xwm = Some(wm);
-                    state.xdisplay = Some(display_number);
-                    println!("LUMA_XWAYLAND_READY :{display_number}");
-                }
-                Err(error) => {
-                    tracing::error!(%error, "X11 WM startup failed");
-                    state.loop_signal.stop();
-                }
-            },
-            XWaylandEvent::Error => {
-                tracing::error!("XWayland startup failed");
-                state.loop_signal.stop();
-            }
-        })?;
-    state.xwayland_source = Some(source);
-    Ok(())
 }
 
 impl XWaylandShellHandler for Luma {
@@ -778,6 +713,7 @@ impl XwmHandler for Luma {
         self.cleared_selection(xwm, SelectionTarget::Clipboard);
         self.cleared_selection(xwm, SelectionTarget::Primary);
         self.xwm = None;
+        self.retire_xwayland_process();
         tracing::warn!("XWayland disconnected; native Wayland clients remain running");
     }
 }

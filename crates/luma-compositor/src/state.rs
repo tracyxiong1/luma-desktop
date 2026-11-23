@@ -133,7 +133,7 @@ pub struct Luma {
     pub(crate) external_startups: crate::x11_startup_notifications::ExternalStartups,
     pub(crate) xwayland_file_offer: Option<crate::xwayland::FileOffer>,
     pub xdisplay: Option<u32>,
-    pub xwayland_source: Option<smithay::reexports::calloop::RegistrationToken>,
+    pub(crate) xwayland_runtime: Option<crate::xwayland::XwaylandRuntime>,
 }
 
 impl Luma {
@@ -290,7 +290,7 @@ impl Luma {
             external_startups: Default::default(),
             xwayland_file_offer: None,
             xdisplay: None,
-            xwayland_source: None,
+            xwayland_runtime: None,
         }
     }
 

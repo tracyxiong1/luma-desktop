@@ -579,6 +579,8 @@ Shell 启动超过 10 秒仍未就绪时，会话监管器会替换它。连续�
 
 Shell 就绪后，Qt 主事件循环持续应答监管探测。探测等待超过 5 秒时，监管器记录 `health_timeout` 并替换 Shell。反复超时也会触发 `restart_limited`。[Shell 就绪后卡死验证](docs/verification/2026-11-19-m0-shell-health-timeout.md)
 
+XWayland 退出后，合成器会在原显示号启动新的 X11 服务。原有 Wayland 窗口可继续操作，已断开的 X11 应用可以重新打开。20 秒内达到三次自动重试后，`sessionctl status` 将 XWayland 标记为 `restart_limited`，可用 `sessionctl.py <会话目录> restart-xwayland` 手动恢复。
+
 合成器或私有显示后端退出时，监管器关闭远程入口并回收会话。收尾后仍可用 `sessionctl.py <会话目录> status` 查看 `session_failure` 或正常停止状态。需要重新使用桌面时，运行原启动命令创建新会话。[会话退出验证](docs/verification/2026-11-19-m0-core-session-exit.md)
 
 合成器主事件循环超过 5 秒未应答监管探测时，会话也会按故障流程收尾，并在终态记录 `health_timeout`。[合成器卡死验证](docs/verification/2026-11-19-m0-core-health-timeout.md)

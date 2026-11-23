@@ -39,6 +39,7 @@ from application_recovery import ApplicationRecovery
 from document_recovery import DocumentRecovery
 from notification_service import NotificationBroker
 from widget_host import DEFAULT_WIDGETS, WidgetHost, load_widgets
+from xwayland_supervision import XwaylandSupervisor
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -495,8 +496,8 @@ def main():
     remote_files = None
     exporter_identity = None
     manifest = None
-    xwayland_paths = {}
-    xwayland_pid = xwayland_pidfd = None
+    xwayland_supervisor = None
+    xwayland_state = dict(xwayland_status="disabled", xwayland_pid=None, xwayland_generation=None)
 
     display_leases = []
     session_profile = None
@@ -572,6 +573,7 @@ def main():
     restart_requested = False
     ime_restart_requested = False
     remote_restart_requested = False
+    xwayland_retry_requested = False
 
     def request_shell_restart(_signum, _frame):
         nonlocal restart_requested
@@ -585,11 +587,16 @@ def main():
         nonlocal remote_restart_requested
         remote_restart_requested = True
 
+    def request_xwayland_retry(_signum, _frame):
+        nonlocal xwayland_retry_requested
+        xwayland_retry_requested = True
+
     signal.signal(signal.SIGTERM, stop)
     signal.signal(signal.SIGINT, stop)
     signal.signal(signal.SIGUSR1, request_shell_restart)
     signal.signal(signal.SIGUSR2, request_ime_restart)
     signal.signal(signal.SIGRTMIN, request_remote_restart)
+    signal.signal(signal.SIGRTMIN + 1, request_xwayland_retry)
     try:
         if args.with_remote_files:
             remote_files = FileTransfer(run / 'remote-files')
@@ -669,6 +676,7 @@ def main():
             xdisplay_lease = DisplayLease(200, 300)
             display_leases.append(xdisplay_lease)
             xdisplay = xdisplay_lease.number
+            xwayland_supervisor = XwaylandSupervisor(runtime, xdisplay, ROOT/'.local/xwayland/bin/Xwayland')
             compositor_fds = (xdisplay_lease.fd,)
             env["LUMA_XWAYLAND_AUTH"] = str(run / "Xwayland-authority")
             env["LUMA_XWAYLAND_DISPLAY"] = str(xdisplay)
@@ -760,20 +768,12 @@ def main():
                                                    '--name', '^Luma Desktop$'], env=env, text=True).strip()
             if not host_window.isdecimal():
                 raise RuntimeError('Cannot identify the private compositor output window')
-        if with_xwayland:
-            wait_until(lambda: "LUMA_XWAYLAND_READY" in (run / "compositor.log").read_text(), children)
-            for path in [Path(f"/tmp/.X11-unix/X{xdisplay}"), Path(f"/tmp/.X{xdisplay}-lock")]:
-                stat = path.stat()
-                xwayland_paths[path] = (stat.st_dev, stat.st_ino, stat.st_uid)
-            child_ids = Path(f"/proc/{compositor.pid}/task/{compositor.pid}/children").read_text().split()
-            for child_id in child_ids:
-                command = Path(f"/proc/{child_id}/cmdline").read_bytes().split(b'\0')
-                if command[0] == os.fsencode(ROOT / '.local/xwayland/bin/Xwayland'):
-                    xwayland_pid = int(child_id)
-                    xwayland_pidfd = os.pidfd_open(xwayland_pid)
-                    break
-            if xwayland_pidfd is None:
-                raise RuntimeError('Cannot supervise the private XWayland process')
+        if xwayland_supervisor:
+            def xwayland_running():
+                nonlocal xwayland_state
+                xwayland_state = xwayland_supervisor.observe(compositor.pid)
+                return xwayland_state['xwayland_status'] == 'running'
+            wait_until(xwayland_running, children)
         # The daemon uses its initial XDG roots for service discovery and its
         # environment for cold-started apps. The Xvfb display belongs to Core.
         (Path(env['XDG_DATA_HOME'])/'dbus-1/services').mkdir(parents=True, exist_ok=True)
@@ -1223,7 +1223,7 @@ def main():
                     "gtk4_pid": gtk4.pid if gtk4 else None,
                     "x11_pid": x11.pid if x11 else None, "xwayland_display": f":{xdisplay}" if xdisplay is not None else None,
                     "xwayland_authority": env.get("LUMA_XWAYLAND_AUTH"),
-                    "xwayland_pid": xwayland_pid,
+                    **xwayland_state,
                     "ime_pid": ime.pid if ime else None, "ime_versions": ime_versions, "x11_ime": args.with_x11_ime,
                     "portal_backend_pid": portal_backend.pid if portal_backend else None,
                     "portal_frontend_pid": portal_frontend.pid if portal_frontend else None,
@@ -1288,6 +1288,16 @@ def main():
                     if process is session_bus:
                         raise RuntimeError(f"Session bus exited: {exit_code}")
                     raise RuntimeError(f"Core process {process.args[0]} exited: {exit_code}")
+            if xwayland_supervisor:
+                observed = xwayland_supervisor.observe(compositor.pid)
+                if observed != xwayland_state:
+                    xwayland_state = observed
+                    manifest.update(xwayland_state)
+                    save_manifest()
+                if xwayland_retry_requested:
+                    xwayland_retry_requested = False
+                    if observed['xwayland_status'] in ('failed', 'restart_limited'):
+                        compositor.send_signal(signal.SIGUSR1)
             now_ns = time.monotonic_ns()
             if widget_host:
                 widget_host.poll(now_ns)
@@ -1586,12 +1596,6 @@ def main():
         for process in children:
             if isinstance(process, OwnedApplicationProcess):
                 process.reap_authorized = True
-        # The server can outlive a crashed compositor; pidfd prevents PID reuse.
-        if xwayland_pidfd is not None:
-            try:
-                signal.pidfd_send_signal(xwayland_pidfd, signal.SIGTERM)
-            except ProcessLookupError:
-                pass
         # winit owns a live connection to this backend until the compositor has
         # exited. Closing it during the compositor's destruction can panic in
         # the X11 window destructor, even when all session processes are gone.
@@ -1610,20 +1614,8 @@ def main():
         if backend_paths is not None:
             cleanup = cleanup_xserver_paths(xvfb, backend_paths)
             (run / 'backend-display-cleanup.json').write_text(json.dumps(cleanup, indent=2) + '\n')
-        if xwayland_pidfd is not None:
-            if not select.select([xwayland_pidfd], [], [], 2)[0]:
-                signal.pidfd_send_signal(xwayland_pidfd, signal.SIGKILL)
-                select.select([xwayland_pidfd], [], [], 2)
-            os.close(xwayland_pidfd)
-        # SIGKILL cannot run the compositor's destructors. Remove only files
-        # recorded for this server, if their owner and inode still match.
-        for path, identity in xwayland_paths.items():
-            try:
-                stat = path.stat()
-                if identity == (stat.st_dev, stat.st_ino, stat.st_uid) and stat.st_uid == os.getuid():
-                    path.unlink()
-            except FileNotFoundError:
-                pass
+        if xwayland_supervisor is not None and compositor is not None:
+            xwayland_supervisor.close(compositor.pid)
         (run / 'remote-url').unlink(missing_ok=True)
         (run / 'remote.json').unlink(missing_ok=True)
         if args.with_document_portal:
@@ -1638,6 +1630,8 @@ def main():
         if manifest is not None:
             manifest['session_status'] = 'failed' if manifest['session_failure'] else 'stopped'
             manifest['session_finished_ns'] = time.monotonic_ns()
+            if xwayland_supervisor:
+                manifest.update(xwayland_status='stopped', xwayland_pid=None)
             manifest['remote_pids'] = []
             manifest['logind_lock_pid'] = None
             if supervisor is not None:

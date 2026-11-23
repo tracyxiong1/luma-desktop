@@ -139,6 +139,10 @@
     {
       "path": "dependencies/smithay/0034-x11-clipboard-owner-transition.patch",
       "sha256": "3cacc4c95e7052c60173d52b9a00d3bfcecdaf0fd5c7b28885924e3636109896"
+    },
+    {
+      "path": "dependencies/smithay/0035-xwayland-recovery-inputs.patch",
+      "sha256": "9a9b00fcfec7f37a60b7a21e46833891c3e744fe8d1a533cb1d915070c59a92c"
     }
   ]
 }

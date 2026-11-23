@@ -9,7 +9,8 @@ import signal
 
 parser = argparse.ArgumentParser()
 parser.add_argument("session", type=Path)
-parser.add_argument("command", choices=["status", "stop", "restart-shell", "restart-ime", "restart-remote"])
+parser.add_argument("command", choices=["status", "stop", "restart-shell", "restart-ime", "restart-remote",
+                                        "restart-xwayland"])
 args = parser.parse_args()
 manifest = json.loads((args.session / "session.json").read_text())
 status = manifest.get('session_status')
@@ -30,7 +31,9 @@ if args.command == "status":
     print(json.dumps(manifest, indent=2))
 elif status in ('stopping', 'stopped', 'failed'):
     raise SystemExit("Session is shutting down or has exited; no signal sent")
+elif args.command == 'restart-xwayland' and manifest.get('xwayland_status') not in ('failed', 'restart_limited'):
+    raise SystemExit("XWayland is not waiting for a retry")
 else:
     signals = {'stop': signal.SIGTERM, 'restart-shell': signal.SIGUSR1, 'restart-ime': signal.SIGUSR2,
-               'restart-remote': signal.SIGRTMIN}
+               'restart-remote': signal.SIGRTMIN, 'restart-xwayland': signal.SIGRTMIN + 1}
     os.kill(manifest["session_pid"], signals[args.command])
