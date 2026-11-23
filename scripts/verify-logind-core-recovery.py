@@ -24,6 +24,25 @@ HELPERS, LOCK, BLACK = (CORE[name] for name in ('HELPERS', 'LOCK', 'BLACK'))
 FIRST = SLEEP['FIRST']
 
 
+class DeferredSleepService(SLEEP['SleepService']):
+    def __init__(self):
+        super().__init__()
+        self.hold_state = False
+        self.pending_state = None
+        self.inhibits_while_preparing = 0
+
+    def receive(self, peer, message):
+        response = super().receive(peer, message)
+        if self.hold_state and response is not None and message.body == [SLEEP['MANAGER'], 'PreparingForSleep']:
+            self.pending_state = peer, response
+            return True
+        if self.preparing and message.interface == SLEEP['MANAGER'] and message.member == 'Inhibit':
+            self.inhibits_while_preparing += 1
+            # Keep the earliest erroneous wake visible while the monitor awaits this reply.
+            return True
+        return response
+
+
 def exercise(base, binary, bus, sleep, hint, remote_input, options, result):
     home, run, commands, profile = (base/name for name in ('home', 'run', 'commands', 'profile'))
     home.mkdir(mode=0o700)
@@ -48,6 +67,12 @@ def exercise(base, binary, bus, sleep, hint, remote_input, options, result):
 
     def status(directory):
         return HELPERS['read'](directory/'logind-lock.json')
+
+    def deliver_state(peer, reply):
+        async def send():
+            await peer.send(reply)
+
+        bus.run(send())
 
     def arm(directory, number):
         wait(lambda: status(directory).get('sleep') == 'armed' and len(sleep.inhibitors) == number,
@@ -123,13 +148,33 @@ def exercise(base, binary, bus, sleep, hint, remote_input, options, result):
                     assert LOCK['REMOTE_STRIP'](client, 80, 384, 96, y=120).getextrema() == BLACK
                 record('the unbound replacement shows only black and cannot start a locker or forward credentials')
 
+                sleep.hold_state = True
                 bus.bindings[(owner.unique_name, second_pid)] = FIRST
-                wait(lambda: status(second_dir).get('sleep') == 'covered'
-                     and metrics()['sleep_lock'] == 'covered', 'the authenticated preparing property is acknowledged')
+                peer, reply = wait(lambda: sleep.pending_state, 'live replacement query is held')
+                assert peer is owner and reply.body[0].value is True
+                sleep.signal(bus, owner, False)
+                sleep.signal(bus, owner, True)
+                sleep.hold_state = False
+                deliver_state(owner, reply)
+
+                def covered_or_early_wake():
+                    if sleep.inhibits_while_preparing:
+                        return 'early_wake'
+                    if status(second_dir).get('sleep') == 'covered' and metrics()['sleep_lock'] == 'covered':
+                        return 'covered'
+
+                result['binding_sleep_state'] = wait(covered_or_early_wake, 'binding reconciles to the current sleep')
+                if result['binding_sleep_state'] == 'early_wake':
+                    wait(lambda: (commands/'locked').is_file(), 'locker started from the obsolete wake')
+                    (commands/'draw').touch()
+                    wait(lambda: frame(second, '04-early-wake').getpixel((125, 125)) == LOCK['LOCK_COLOR'],
+                         'locker appeared while the newer sleep was pending')
+                    result['early_wake_locker_presented'] = True
+                assert result['binding_sleep_state'] == 'covered'
                 wait(lambda: hint.values() == [False, True, True], 'the replacement reports its locked frame')
                 assert len(sleep.inhibitors) == 1 and not (commands/'pid').exists()
                 assert frame(second, '04-replacement-covered').getextrema() == BLACK
-                record('binding while sleep is in progress reports the new protected frame without starting authentication')
+                record('a wake followed by another prepare during binding uses the latest sleep state and keeps protection')
 
                 sleep.signal(bus, owner, False)
                 new_inhibitor = arm(second_dir, 2)
@@ -160,15 +205,40 @@ def exercise(base, binary, bus, sleep, hint, remote_input, options, result):
         for marker in commands.iterdir():
             marker.unlink()
         with ControlClient(third['runtime']) as control:
+            third_dir = Path(third['run_directory'])
             assert control.request('metrics')['sleep_lock'] == 'waiting_for_logind'
             assert frame(third, '07-awake-unbound').getextrema() == BLACK
             assert not (commands/'pid').exists()
+            sleep.pending_state, sleep.hold_state = None, True
             bus.bindings[(owner.unique_name, third['compositor_pid'])] = FIRST
-            last_inhibitor = arm(Path(third['run_directory']), 3)
-            wait(lambda: (commands/'locked').is_file(), 'awake property starts the replacement locker')
+            peer, retired_reply = wait(lambda: sleep.pending_state, 'the original service holds the next lookup')
+            assert peer is owner and retired_reply.body[0].value is False
+            wait(lambda: hint.values() == [False, True, True, False, True],
+                 'the original service reports the new Core protected')
+            successor = bus.add(handler=receive)
+            bus.bindings[(successor.unique_name, third['compositor_pid'])] = FIRST
+            sleep.pending_state = None
+            bus.run(owner.release_name(SLEEP['LOGIN']))
+            bus.claim(successor)
+            peer, active_reply = wait(lambda: sleep.pending_state, 'the replacement service receives its own lookup')
+            assert peer is successor and active_reply.body[0].value is False
+            deliver_state(owner, retired_reply)
+            wait(lambda: hint.values() == [False, True, True, False, True, True],
+                 'the successor receives a new protected frame hint')
+            assert control.request('metrics')['sleep_lock'] == 'waiting_for_logind'
+            assert not (commands/'pid').exists() and frame(third, '08-retired-reply').getextrema() == BLACK
+            record('a late awake reply from the retired logind owner cannot start authentication')
+
+            sleep.signal(bus, successor, True)
+            sleep.signal(bus, successor, False)
+            sleep.hold_state = False
+            deliver_state(successor, active_reply)
+            last_inhibitor = arm(third_dir, 3)
+            assert status(third_dir)['owner'] == successor.unique_name
+            assert status(third_dir)['sleep_sequence'] == 1
+            wait(lambda: (commands/'locked').is_file(), 'the latest known awake state starts the replacement locker')
             assert control.request('metrics')['session_lock'] == 'locked'
-            wait(lambda: hint.values() == [False, True, True, False, True], 'awake recovery reports protected output')
-        record('binding when logind is already awake starts authentication without waiting for another sleep cycle')
+        record('a prepare and wake during the new lookup preserve the protection cycle and then start authentication')
 
         HELPERS['command'](run, 'stop', session_root=options['session_root']).check_returncode()
         assert process.wait(timeout=18) == 0
@@ -203,7 +273,7 @@ def main():
         binary, _ = LOCK['build_fixture'](base)
         with tempfile.TemporaryDirectory(prefix='luma-recovery-logind-') as temporary:
             bus = SLEEP['FixtureBus'](Path(temporary))
-            sleep, hint = SLEEP['SleepService'](), HINT['HintService'](FIRST)
+            sleep, hint = DeferredSleepService(), HINT['HintService'](FIRST)
             try:
                 bus.start_daemon()
                 bus.thread.start()

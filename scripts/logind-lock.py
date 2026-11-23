@@ -164,7 +164,7 @@ async def publish_hints(bus, owner, path, changed, replies, report, publish):
             publish()
 
 
-async def sleep_cycles(bus, owner, events, channel, replies, report, publish):
+async def sleep_cycles(bus, owner, changed, events, channel, replies, report, publish):
     loop = asyncio.get_running_loop()
     inhibitor = None
 
@@ -178,17 +178,34 @@ async def sleep_cycles(bus, owner, events, channel, replies, report, publish):
         report.sleep_state = state
         publish()
 
-    # Reconcile after reconnect. A signal delivered during this lookup enters
-    # the queue first, preserving even a short prepare/cancel pair.
+    async def prepare():
+        report.sleep_sequence += 1
+        token = report.sleep_sequence.to_bytes(8, 'big')
+        await loop.sock_sendall(channel, b'S'+token)
+        update('preparing')
+        return token
+
     property_value = await call(bus, owner, LOGIN_PATH, 'org.freedesktop.DBus.Properties',
                                 'Get', 'ss', [MANAGER, 'PreparingForSleep'], 'v')
     if property_value.signature != 'b':
         raise Unavailable('invalid_logind_sleep_state')
-    preparing = events.get_nowait() if not events.empty() else property_value.value
+    preparing = property_value.value
     try:
-        while True:
+        while not changed.is_set():
+            # A lookup or an earlier frame acknowledgement can leave several
+            # signals queued. Reconcile state before opening authentication,
+            # while still retiring old credentials after a completed sleep.
+            saw_prepare = preparing
+            while not events.empty():
+                preparing = events.get_nowait()
+                saw_prepare |= preparing
+            if saw_prepare and not preparing:
+                await prepare()
+                continue
             if not preparing:
-                await loop.sock_sendall(channel, b'W')
+                # This is a single nonblocking packet. If the channel is full,
+                # reconnect and reconcile again rather than queue an old wake.
+                channel.send(b'W')
                 try:
                     inhibitor = await call(bus, owner, LOGIN_PATH, MANAGER, 'Inhibit', 'ssss',
                                            ['sleep', 'Luma Desktop', 'Cover the session before sleep', 'delay'], 'h')
@@ -198,10 +215,9 @@ async def sleep_cycles(bus, owner, events, channel, replies, report, publish):
                     update('armed')
                 await until_signal(events, True)
 
-            report.sleep_sequence += 1
-            token = report.sleep_sequence.to_bytes(8, 'big')
-            await loop.sock_sendall(channel, b'S'+token)
-            update('preparing')
+            if changed.is_set():
+                return
+            token = await prepare()
             awake = asyncio.create_task(until_signal(events, False))
             frame = asyncio.create_task(replies.wait_frame(token))
             tasks = (awake, frame)
@@ -295,7 +311,7 @@ async def watch(address, pid, channel, report, sleep_enabled, hint_enabled):
             tasks.append(asyncio.create_task(replies.read()))
         if sleep_enabled:
             tasks.append(asyncio.create_task(sleep_cycles(
-                bus, owner, sleep_events, channel, replies, report, publish)))
+                bus, owner, changed, sleep_events, channel, replies, report, publish)))
         if hint_enabled:
             tasks.append(asyncio.create_task(publish_hints(bus, owner, path, changed, replies, report, publish)))
         done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
