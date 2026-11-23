@@ -1,5 +1,6 @@
 """Independent native Files application; directory I/O stays in scan workers."""
 import argparse
+from bisect import bisect_left, insort
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 import json
@@ -327,27 +328,35 @@ class Browser(QAbstractListModel):
         # Retain the positions of rows about to be removed. Reorder the existing
         # rows first, then emit ordinary insert and remove signals for the scan.
         ordered = [next(surviving) if name in files else name for name in previous_names]
+        if ordered == previous_names:
+            return previous_names
+
+        original_positions = {name: index for index, name in enumerate(previous_names)}
+        ordered_positions = [original_positions[name] for name in ordered]
+        placed = []
+        existing_rows = tab.rows
         root = QModelIndex()
         target = 0
         while target < len(ordered):
-            if previous_names[target] == ordered[target]:
-                target += 1
-                continue
-
-            first = previous_names.index(ordered[target], target + 1)
+            # The unplaced suffix still follows the original order. Subtract
+            # the positions already placed before the next source in that order.
+            position = ordered_positions[target]
+            first = target + position - bisect_left(placed, position)
             end = first + 1
-            while end < len(ordered) and previous_names[end] == ordered[target + end - first]:
+            while end < len(ordered) and existing_rows[end]['_name'] == ordered[target + end - first]:
                 end += 1
             # Qt Quick keeps the delegate with the file for a row move.
-            self.beginMoveRows(root, first, end - 1, root, target)
-            moved_rows, moved_names = tab.rows[first:end], previous_names[first:end]
-            del tab.rows[first:end]
-            del previous_names[first:end]
-            tab.rows[target:target] = moved_rows
-            previous_names[target:target] = moved_names
-            self.endMoveRows()
-            target += end - first
-        return previous_names
+            if first != target:
+                self.beginMoveRows(root, first, end - 1, root, target)
+                moved_rows = existing_rows[first:end]
+                del existing_rows[first:end]
+                existing_rows[target:target] = moved_rows
+                self.endMoveRows()
+            next_target = target + end - first
+            for placed_position in ordered_positions[target:next_target]:
+                insort(placed, placed_position)
+            target = next_target
+        return ordered
 
     def emit_entry_changes(self, indices):
         first = last = None

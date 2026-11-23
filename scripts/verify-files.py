@@ -10,6 +10,7 @@ from pathlib import Path
 import runpy
 import signal
 import socket
+import statistics
 import subprocess
 import sys
 import termios
@@ -33,6 +34,8 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--held-read', action='store_true')
     parser.add_argument('--large-directory', action='store_true')
+    parser.add_argument('--directory-size', type=int, default=2500, help='number of entries for --large-directory')
+    parser.add_argument('--sort-trials', type=int, default=1, help='sort reversals to measure with --large-directory')
     parser.add_argument('--scan-stability', action='store_true', help='verify file row identity across real directory scans')
     parser.add_argument('--recovery', action='store_true')
     parser.add_argument('--contrast', action='store_true', help='exercise high contrast during Files recovery')
@@ -49,6 +52,10 @@ def main():
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'),
                         help='verify the installed product and its sealed runtime')
     args = parser.parse_args()
+    if args.directory_size < 2 or args.sort_trials < 1:
+        parser.error('--directory-size requires at least two entries and --sort-trials a positive count')
+    if not args.large_directory and (args.directory_size != 2500 or args.sort_trials != 1):
+        parser.error('--directory-size and --sort-trials require --large-directory')
     if args.orca_runtime and not (args.tasks and args.task_recovery):
         parser.error('--orca-runtime requires --tasks and --task-recovery')
     args.recovery = args.recovery or args.contrast or args.accent
@@ -127,7 +134,7 @@ def main():
         (fixture/'Readonly').chmod(0o555)
         if args.large_directory:
             (fixture/'Many').mkdir()
-            for index in range(2500):(fixture/'Many'/f'item-{index:04d}.txt').write_text(str(index))
+            for index in range(args.directory_size):(fixture/'Many'/f'item-{index:04d}.txt').write_text(str(index))
         if args.held_read:
             (fixture/'Held').mkdir()
             (fixture/'Held/original.txt').write_text('original reader')
@@ -1235,29 +1242,39 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
             if args.large_directory:
                 ev('key','ctrl+l');ev('key','ctrl+a');ev('type','--clearmodifiers',str(fixture/'Many'));ev('key','Return')
                 many=loaded(fixture/'Many')
-                assert len(many['rows'])==2500 and {r['name']for r in many['rows']}=={f'item-{i:04d}.txt'for i in range(2500)}
-                list_focus();ev('key','End');wait(lambda:files()['selected']==2499,'real large-list End selection')
-                result['large_directory']=files()
-                previous = [row['name'] for row in result['large_directory']['rows']]
-                generation = result['large_directory']['generation']
-                started = time.monotonic()
-                click('descending')
+                size = args.directory_size
+                assert len(many['rows']) == size and {r['name'] for r in many['rows']} == {
+                    f'item-{i:04d}.txt' for i in range(size)}
+                list_focus()
+                ev('key', 'End')
+                wait(lambda: files()['selected'] == size - 1, 'real large-list End selection')
+                snapshot = result['large_directory'] = files()
+                selected = snapshot['rows'][-1]['name']
+                samples = []
+                for _ in range(args.sort_trials):
+                    names = [row['name'] for row in reversed(snapshot['rows'])]
+                    generation = snapshot['generation']
+                    selected_index = size - 1 - snapshot['selected']
+                    started = time.monotonic()
+                    click('descending')
 
-                def reversed_files():
-                    value = files()
-                    if (value['generation'] <= generation or value['busy']
-                            or value['ui']['generation'] != value['generation'] or value['ui']['busy']):
-                        return None
-                    return value if [row['name'] for row in value['rows']] == previous[::-1] else None
+                    def reversed_files():
+                        value = files()
+                        if (value['generation'] <= generation or value['busy']
+                                or value['ui']['generation'] != value['generation'] or value['ui']['busy']):
+                            return None
+                        return value if [row['name'] for row in value['rows']] == names else None
 
-                reordered = wait(reversed_files, 'all 2500 real file rows reverse order')
-                assert reordered['selected_rows'] == [0] and reordered['selected'] == 0
-                record('actual 2500-row sort reversal keeps the same selected file',
-                       elapsed_ms=round((time.monotonic()-started)*1000, 1), selected=previous[-1])
+                    snapshot = wait(reversed_files, f'all {size} real file rows reverse order')
+                    samples.append(round((time.monotonic()-started)*1000, 1))
+                    assert snapshot['selected_rows'] == [selected_index] and snapshot['selected'] == selected_index
+                    assert snapshot['rows'][selected_index]['name'] == selected
+                record(f'actual {size}-row sort reversal keeps the same selected file',
+                       elapsed_ms=statistics.median(samples), samples_ms=samples, selected=selected)
                 list_focus()
                 ev('key','Home');wait(lambda:files()['selected']==0,'real large-list Home selection')
                 ev('key','alt+Left');loaded(fixture)
-                record('actual 2500-entry directory is complete, sorted and keyboard-scrollable without truncation')
+                record(f'actual {size}-entry directory is complete, sorted and keyboard-scrollable without truncation')
             if args.held_read:
                 ev('key','ctrl+l');ev('key','ctrl+a');ev('type','--clearmodifiers',str(fixture/'Held'));ev('key','Return')
                 held=wait(lambda:read('reader-gate/held.json'),'actual read paused before original os.scandir')
