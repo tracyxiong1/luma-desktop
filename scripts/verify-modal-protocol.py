@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Prove compositor routing without a toolkit's own modal input filters."""
+import argparse
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -11,16 +13,24 @@ import traceback
 
 from capture import capture
 from control_client import ControlClient
-from validation import wait
+from validation import path_identity, wait
+from validation_dock import activate_window_menu, open_window_menu
+from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--remote-input', action='store_true')
+    args = parser.parse_args()
     run = ROOT / '.local/verification' / f"modal-protocol-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     build = ROOT / '.local' / ('build-' + run.name)
     build.mkdir(mode=0o700)
-    result = {'scope': 'real xdg-dialog-v1 with an unfiltered native shm client', 'checks': []}
+    result = {'scope': 'real xdg-dialog-v1 with an unfiltered native shm client',
+              'remote_input': args.remote_input, 'checks': []}
+    references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
+    host_identities = [path_identity(path) for path in references]
     process = fixture = session = None
     sources = [ROOT / 'tests/clients/modal_protocol.c', Path(__file__)]
     try:
@@ -36,7 +46,8 @@ def main():
                         str(sources[0]), str(build / 'xdg-shell.c'), str(build / 'xdg-dialog.c'),
                         '-l:libwayland-client.so.0', '-o', str(binary)], check=True)
         result['client_sha256'] = hashlib.sha256(binary.read_bytes()).hexdigest()
-        process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-demo', '--output-dir', str(run)],
+        flags = ['--with-remote'] if args.remote_input else []
+        process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-demo', '--output-dir', str(run), *flags],
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
         def ready():
             if process.poll() is not None:
@@ -65,20 +76,56 @@ def main():
             sequence += 1
             fixture.stdin.write((line + '\n').encode()); fixture.stdin.flush()
             wait(lambda: state()['sequence'] == sequence, 'protocol command ' + line)
-        def ev(*args):
-            subprocess.run(['xdotool', *map(str, args)], env=dict(os.environ, DISPLAY=session['display'],
-                XAUTHORITY=session['xauthority']), check=True, capture_output=True)
         def record(name, **details):
             result['checks'].append({'name': name, 'passed': True, **details})
             print(name, flush=True)
-        with ControlClient(session['runtime']) as control:
+        with ControlClient(session['runtime']) as control, ExitStack() as input_stack:
+            remote = RemoteInput(session, run, control) if args.remote_input else None
+            if remote:
+                input_stack.callback(remote.close, control)
+
+            def ev(*events):
+                if remote:
+                    remote.input(*events)
+                else:
+                    subprocess.run(['xdotool', *map(str, events)], env=dict(os.environ, DISPLAY=session['display'],
+                        XAUTHORITY=session['xauthority']), check=True, capture_output=True, timeout=5)
+
             def window(index):
                 return next((w for w in control.state()['state']['windows'] if w['title'] == f'Luma Protocol {index}'
                              and w['buffer'] and w['buffer']['width']), None)
+
+            def dock_activate(window_id, expected=None):
+                return activate_window_menu(control, run, window_id, ev, expected_window_id=expected)
+
             def activate(index, target=None):
-                assert control.request('activate', window=window(index)['id'])['status'] == 'accepted'
                 expected = index if target is None else target
+                dock_activate(window(index)['id'], window(expected)['id'])
                 wait(lambda: state()['keyboard'] == expected and window(expected)['active'], 'protocol keyboard focus')
+
+            def switch_application(window_id):
+                def selection():
+                    switcher = control.state()['state']['switcher']
+                    return switcher if switcher['active'] and switcher['selected'] else None
+
+                ev('keydown', 'Super_L', 'key', 'Tab')
+                try:
+                    preview = wait(selection, 'global switcher preview')
+                    entries = {entry['window']: entry['id'] for entry in preview['entries']}
+                    assert window_id in entries, 'switcher has the exact independent application'
+                    for _ in entries:
+                        previous = preview['selected']
+                        if previous == entries[window_id]:
+                            break
+                        ev('key', 'Tab')
+                        preview = wait(lambda: (s if (s := selection()) and s['selected'] != previous else None),
+                                       'real switcher selection advances')
+                    assert preview['selected'] == entries[window_id]
+                finally:
+                    ev('keyup', 'Super_L')
+                wait(lambda: any(w['id'] == window_id and w['active']
+                                 for w in control.state()['state']['windows']), 'confirmed switcher focus')
+
             def press(index, count):
                 ev('key', 'a')
                 wait(lambda: state()['windows'][index]['keys'] == count, 'unfiltered client key')
@@ -86,13 +133,25 @@ def main():
                 w = window(index)
                 ev('mousemove', w['x'] + 16, w['y'] + 16, 'click', 1)
 
+            def dock_ready():
+                path = run/'shell-state.json'
+                if not path.is_file() or not json.loads(path.read_text()).get('application_service_ready'):
+                    return False
+                presented = control.request('metrics')['presented_windows']
+                return any(w['shell_panel'] == 'dock' and w['id'] in presented
+                           for w in control.state()['state']['windows'])
+
             wait(lambda: window(0), 'protocol parent')
-            ev('search', '--name', '^Luma Desktop$', 'windowfocus', '--sync')
+            wait(dock_ready, 'the Dock registers and presents its first frame')
+            if not remote:
+                ev('windowfocus', '--sync', session['host_window'])
+                wait(lambda: control.request('metrics')['native_host_keys']['focused'], 'actual host keyboard focus')
             command('create 1 -1 0')
             wait(lambda: window(1), 'other root')
             activate(0)
             command('create 2 0 1')
-            wait(lambda: window(2), 'protocol dialog')
+            wait(lambda: window(2) and window(2)['active'] and state()['keyboard'] == 2,
+                 'first modal maps and receives keyboard focus')
             activate(0, 2)
             press(2, 1)
             click(0)
@@ -151,8 +210,8 @@ def main():
             command('create 3 2 1')
             wait(lambda: window(3) and window(3)['minimized'], 'new dialog of minimized parent')
             assert window(3)['parent'] == window(2)['id'] and state()['keyboard'] == 1
-            assert control.request('minimize', window=window(0)['id'])['status'] == 'accepted'
-            assert state()['keyboard'] == 1
+            command('minimize 0')
+            assert state()['keyboard'] == 1 and all(window(i)['minimized'] for i in (0, 2, 3))
             record('a newly mapped dialog joins its minimized parent without taking focus; repeat minimize is idempotent')
 
             activate(2, 3)
@@ -189,8 +248,12 @@ def main():
             before = state()['windows'][2]['keys']
             press(0, 2)
             assert state()['windows'][2]['keys'] == before
-            reply = control.request('activate', window=hidden_id)
-            assert reply['status'] == 'rejected' and reply['reason'] == 'unmapped_window', reply
+            popup, menu, _ = open_window_menu(control, run, window(0)['id'], ev)
+            assert all(item['window'] != str(hidden_id) for item in menu['items'])
+            ev('key', 'Escape')
+            wait(lambda: popup() is None, 'window menu closes before leaving Dock navigation')
+            ev('key', 'Escape')
+            wait(lambda: state()['keyboard'] == 0, 'Dock dismissal returns focus to the mapped parent')
             hidden = next(w for w in control.state()['state']['windows'] if w['id'] == hidden_id)
             assert not hidden['mapped'] and not hidden['active'] and not hidden['modal_hint']
             assert hidden['title'] == hidden['app_id'] == '' and hidden['parent'] is None
@@ -200,7 +263,7 @@ def main():
             command('show 2 0 1')
             wait(lambda: window(2) and state()['keyboard'] == 2, 'empty commit then configure remaps dialog')
             assert window(2)['id'] == hidden_id
-            record('null-buffer unmap restores parent input, rejects activation and remaps the same window identity',
+            record('null-buffer unmap restores parent input, removes the Dock item and remaps the same window identity',
                    hidden=hidden, remapped_id=window(2)['id'])
 
             for cycle in range(6):
@@ -330,7 +393,7 @@ def main():
             record('undersized alpha fullscreen is centered on black; hidden Dock receives no pointer or keyboard input')
 
             note=next(w for w in control.state()['state']['windows'] if w['title']=='Luma Notes')
-            control.request('activate',window=note['id'])
+            switch_application(note['id'])
             wait(lambda:any(w['role']=='shell' and w['visible'] for w in control.state()['state']['windows']), 'another app reveals desktop')
             assert window(0)['fullscreen']
             activate(0)
@@ -344,10 +407,15 @@ def main():
             wait(lambda:not window(0)['fullscreen'] and not window(0)['layout_pending'], 'raw fullscreen exit')
             assert {k:window(0)[k] for k in floating} == floating
             command('fullscreen 0');wait(lambda:window(0)['fullscreen'],'fullscreen before unmap')
+            root_id = window(0)['id']
             command('hide 0');wait(lambda:not window(0),'fullscreen client unmap')
-            command('show 0 -1 0');wait(lambda:window(0) and window(0)['active'],'remapped floating role')
-            assert not window(0)['fullscreen'] and not window(0)['maximized']
-            record('fullscreen exit restores the exact rectangle; null-buffer unmap clears the role layout state')
+            command('show 0 -1 0');wait(lambda:window(0), 'remapped floating role')
+            assert window(0)['id'] == root_id
+            assert not window(0)['fullscreen'] and not window(0)['maximized'] and not window(0)['active']
+            assert next(w for w in control.state()['state']['windows'] if w['id'] == note['id'])['active']
+            activate(0)
+            press(0, state()['windows'][0]['keys'] + 1)
+            record('fullscreen exit restores geometry; the remapped floating role leaves Notes focused until explicit activation')
 
             activate(0)
             command('create 3 0 1')
@@ -359,7 +427,7 @@ def main():
             assert 'invalid parent' in (run / 'client.log').read_text().lower()
             wait(lambda: not any(w['pid'] == fixture.pid for w in control.state()['state']['windows']), 'invalid client removed')
             note = next(w for w in control.state()['state']['windows'] if w['title'] == 'Luma Notes')
-            assert control.request('activate', window=note['id'])['status'] == 'accepted'
+            dock_activate(note['id'])
             ev('mousemove', note['x'] + 100, note['y'] + 180, 'click', 1)
             ev('type', '--clearmodifiers', 'after-invalid-parent')
             wait(lambda: (run / 'input.txt').read_text() == 'after-invalid-parent', 'surviving input')
@@ -370,7 +438,10 @@ def main():
         if session:
             try:
                 with ControlClient(session['runtime']) as control:
-                    result['failure_windows'] = control.state()['state']['windows']
+                    snapshot = control.state()['state']
+                    result['failure_windows'] = snapshot['windows']
+                    result['failure_dock_keyboard'] = snapshot['dock_keyboard']
+                    result['failure_metrics'] = control.request('metrics')
             except Exception as snapshot_error:
                 result['failure_snapshot_error'] = str(snapshot_error)
             if (run / 'client.json').exists():
@@ -386,9 +457,10 @@ def main():
             result['cleanup'] = not Path(session['runtime']).exists() and all(not Path(f'/proc/{pid}').exists() for pid in
                 [session['session_pid'], session['compositor_pid'], session['shell_pid'], session['demo_pid'],
                  *([fixture.pid] if fixture else [])])
-            result['passed'] = result.get('passed', False) and result['cleanup']
-        sources += [ROOT / 'shell/main.py', ROOT / 'dependencies/smithay/source.json',
-                    ROOT / 'dependencies/smithay/0001-x11-modal-state.patch']
+            result['host_display_preserved'] = [path_identity(path) for path in references] == host_identities
+            result['passed'] = result.get('passed', False) and result['cleanup'] and result['host_display_preserved']
+        sources += [ROOT / 'shell/main.py', ROOT / 'scripts/validation_dock.py', ROOT / 'scripts/validation_remote.py',
+                    ROOT / 'dependencies/smithay/source.json', ROOT / 'dependencies/smithay/0001-x11-modal-state.patch']
         sources += sorted((ROOT / 'crates/luma-compositor/src').rglob('*.rs'))
         result['source_sha256'] = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}
         run.mkdir(parents=True, exist_ok=True)
