@@ -1651,6 +1651,8 @@ def launch_generation(parser, args, core_recovery=None):
             appmenu.close()
         if core_health is not None:
             core_health.close()
+        if logind_monitor is not None:
+            logind_monitor.close()
         if logind_control is not None:
             logind_control.close()
         if screenshot_portal is not None:

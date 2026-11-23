@@ -101,7 +101,8 @@ class DelayedInhibitorService(SleepService):
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
-def exercise_monitor_recovery(bus, service, session, run, commands, control, remote_input, record, hints, result):
+def exercise_monitor_recovery(bus, service, session, run, commands, control, remote_input, record, hints, result,
+                              stall):
     hint = hints(FIRST) if hints else None
 
     def receive(peer, message):
@@ -125,7 +126,7 @@ def exercise_monitor_recovery(bus, service, session, run, commands, control, rem
         finally:
             os.close(descriptor)
 
-    def replacement(previous, count, sleep_state, *, timeout=10):
+    def replacement(previous, count, sleep_state, *, timeout=10, reason=None):
         def ready():
             manifest = READ(run/'session.json')
             status = READ(run/'logind-lock.json')
@@ -135,8 +136,21 @@ def exercise_monitor_recovery(bus, service, session, run, commands, control, rem
                 assert manifest['compositor_pid'] == session['compositor_pid']
                 assert manifest['shell_pid'] == session['shell_pid']
                 assert manifest['logind_lock_exit_code'] == -signal.SIGKILL
+                if reason is not None:
+                    assert manifest.get('logind_lock_exit_reason') == reason
                 return pid
         return wait(ready, f'replacement logind monitor {count} is {sleep_state}', timeout=timeout)
+
+    def monitor_stopped(pid):
+        try:
+            state = Path(f'/proc/{pid}/stat').read_text().rsplit(') ', 1)[1].split()[0]
+        except FileNotFoundError:
+            return False
+        return state in ('T', 't')
+
+    def pause(pid):
+        os.kill(pid, signal.SIGSTOP)
+        wait(lambda: monitor_stopped(pid), f'process {pid} has actually stopped')
 
     core, monitor = session['compositor_pid'], session['logind_lock_pid']
     initial_socket = monitor_socket(monitor)
@@ -144,6 +158,24 @@ def exercise_monitor_recovery(bus, service, session, run, commands, control, rem
     bus.bindings[(owner.unique_name, core)] = FIRST
     bus.claim(owner)
     wait(lambda: READ(run/'logind-lock.json').get('sleep') == 'armed', 'original monitor has its inhibitor')
+    if stall:
+        supervisor = session['session_pid']
+        pause(monitor)
+        try:
+            # Give the running supervisor time to send a probe, then withhold
+            # its observations beyond the normal probe timeout.
+            time.sleep(1.35)
+            pause(supervisor)
+            try:
+                time.sleep(5.35)
+            finally:
+                os.kill(supervisor, signal.SIGCONT)
+            time.sleep(.55)
+            assert READ(run/'session.json')['logind_lock_pid'] == monitor and monitor_stopped(monitor)
+        finally:
+            if monitor_stopped(monitor):
+                os.kill(monitor, signal.SIGCONT)
+        record('a supervisor observation gap gives the same briefly paused monitor time to answer')
     remote = RemoteInput(session, run, control) if remote_input else None
     try:
         desk = HELPERS['Desktop'](run, session, control, remote)
@@ -156,13 +188,27 @@ def exercise_monitor_recovery(bus, service, session, run, commands, control, rem
              and service.closed(service.inhibitors[0]), 'Core presents the first protected frame')
         if hint:
             wait(lambda: hint.values() == [False, True], 'the original monitor reports locked')
-        kill(monitor)
+        if stall:
+            pause(monitor)
+        else:
+            kill(monitor)
         try:
-            second = replacement(monitor, 1, 'covered', timeout=2.5)
+            second = replacement(monitor, 1, 'covered', timeout=9 if stall else 2.5,
+                                 reason='health_timeout' if stall else None)
         except AssertionError:
             result['monitor_exit'] = {key: value for key, value in READ(run/'session.json').items()
                                       if key.startswith('logind_lock')}
+            result['monitor_still_stopped'] = monitor_stopped(monitor)
             raise
+        finally:
+            if stall and monitor_stopped(monitor):
+                os.kill(monitor, signal.SIGCONT)
+        assert not Path(f'/proc/{monitor}').exists()
+        if stall:
+            failure = READ(run/'session.json')['logind_lock_health_failure']
+            assert failure['pid'] == monitor and failure['detected'] - failure['probe_sent'] >= 5
+            result['health_failure'] = failure
+            record('the watchdog diagnoses a sustained monitor stall and retires that exact process')
         assert monitor_socket(second) != initial_socket
         assert len(service.inhibitors) == 1
         assert frame('01-replacement-covered').getextrema() == ((0, 0),)*3
@@ -512,6 +558,7 @@ def main():
     scenario = parser.add_mutually_exclusive_group()
     scenario.add_argument('--inhibitor-delay', action='store_true')
     scenario.add_argument('--monitor-recovery', action='store_true')
+    scenario.add_argument('--monitor-stall', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     options = {}
@@ -533,6 +580,7 @@ def main():
         ROOT/'tests/clients/session-lock.c']
     result = dict(passed=False, remote_input=args.remote_input, hint=args.with_hint, checks=[],
                   inhibitor_delay=args.inhibitor_delay, monitor_recovery=args.monitor_recovery,
+                  monitor_stall=args.monitor_stall,
                   bundle_commit=bundle['commit'] if bundle else None,
                   source_sha256={str(path.relative_to(ROOT)): LOCK['digest'](path) for path in files})
     reference = tuple(map(Path, ('/tmp/.X11-unix/X1', '/tmp/.X1-lock', '/run/dbus/system_bus_socket')))
@@ -565,9 +613,9 @@ def main():
                     if args.inhibitor_delay:
                         exercise_inhibitor_delay(bus, service, session, run, commands, control, args.remote_input,
                                                  record, hints, result)
-                    elif args.monitor_recovery:
+                    elif args.monitor_recovery or args.monitor_stall:
                         exercise_monitor_recovery(bus, service, session, run, commands, control, args.remote_input,
-                                                  record, hints, result)
+                                                  record, hints, result, args.monitor_stall)
                     else:
                         exercise(bus, service, session, run, commands, control, args.remote_input, record, hints)
             finally:

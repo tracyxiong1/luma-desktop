@@ -354,8 +354,26 @@ async def monitor(bus_socket, pid, channel, report, sleep_enabled, hint_enabled)
         await asyncio.sleep(0.5)
 
 
+async def answer_health(channel):
+    loop = asyncio.get_running_loop()
+    while probe := await loop.sock_recv(channel, 8):
+        if len(probe) == 8:
+            await loop.sock_sendall(channel, probe)
+
+
+async def run_monitor(health, watch_logind):
+    tasks = (asyncio.create_task(answer_health(health)), asyncio.create_task(watch_logind))
+    try:
+        done, _ = await asyncio.wait(tasks, return_when=asyncio.FIRST_COMPLETED)
+        for task in done:
+            task.result()
+    finally:
+        await cancel_tasks(tasks)
+
+
 if __name__ == '__main__':
-    fd, pid, bus_socket, status, *features = sys.argv[1:]
-    with socket.socket(fileno=int(fd)) as channel:
+    fd, pid, bus_socket, status, health_fd, *features = sys.argv[1:]
+    with socket.socket(fileno=int(fd)) as channel, socket.socket(fileno=int(health_fd)) as health:
         channel.setblocking(False)
-        asyncio.run(monitor(bus_socket, int(pid), channel, Report(Path(status)), 'sleep' in features, 'hint' in features))
+        asyncio.run(run_monitor(health, monitor(
+            bus_socket, int(pid), channel, Report(Path(status)), 'sleep' in features, 'hint' in features)))
