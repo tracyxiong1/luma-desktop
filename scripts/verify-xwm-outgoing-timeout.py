@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check X11 acknowledgement deadlines without expiring unrelated selections."""
+"""Check X11 selection deadlines without expiring unrelated transfers."""
 import argparse
 from contextlib import closing
 import json
@@ -100,6 +100,117 @@ def cases(desk, fixture, raw, record, evidence, baseline):
     check_delayed_batch(fixture, raw, requestor, clipboard, prop_a, prop_b, record, evidence)
 
 
+def source_timeouts(desk, fixture, raw, record, evidence, baseline):
+    _, generation = SELECTION['offer_formats'](desk, fixture, raw,
+                                              {mime: PAYLOADS[mime] for mime in (HTML, MARKDOWN)})
+    _, primary = SELECTION['offer_formats'](desk, fixture, raw, {MARKDOWN: PAYLOADS[MARKDOWN]}, 'PRIMARY')
+    single = raw.create('X11 request before source sends')
+    batch = raw.create('X11 batch with a waiting member')
+    table_name, html_name, text_name = '_LUMA_BATCH', '_LUMA_READY_HTML', '_LUMA_WAITING_MARKDOWN'
+    table, html, markdown = map(raw.atom, (table_name, html_name, text_name))
+    pairs = [raw.atom(HTML), html, raw.atom(MARKDOWN), markdown]
+
+    def notice(window, target, selection='CLIPBOARD'):
+        return SELECTION['notice_for'](raw, window, selection, target)
+
+    def primary_notice():
+        return notice(single, MARKDOWN, 'PRIMARY')
+
+    fixture.command('hold-send', MARKDOWN)
+    before = set(SELECTION['jobs'](fixture))
+    began = time.monotonic()
+    raw.change(single, markdown, raw.atom('INTEGER'), [42], 32)
+    raw.convert(single, MARKDOWN, 'PRIMARY', property_name=text_name)
+    raw.change(batch, table, raw.atom('ATOM_PAIR'), pairs, 32)
+    raw.convert(batch, 'MULTIPLE', property_name=table_name)
+    wait(lambda: SELECTION['property_event'](raw, batch, html), 'independent HTML header')
+    assert raw.property_value(batch, html)[:2] == (raw.atom('INCR'), 32)
+
+    def conversions(status):
+        jobs = [job for job in status['send']['transfers'] if job['id'] not in before and job['active']
+                and job['source_generation'] in (generation, primary)]
+        return jobs if len(jobs) == 3 else None
+
+    jobs = fixture.wait(conversions, 'the three original conversions reach the Wayland source')
+    held = {job['source_generation']: job['id'] for job in jobs if job['bytes'] == 0}
+    assert held.keys() == {generation, primary}
+    assert primary_notice() is None and notice(batch, 'MULTIPLE') is None
+
+    if baseline:
+        time.sleep(max(0, began+TIMEOUT+.5-time.monotonic()))
+        assert primary_notice() is None and notice(batch, 'MULTIPLE') is None
+        assert all(SELECTION['jobs'](fixture)[job]['active'] for job in held.values())
+        evidence['initial_age_seconds'] = time.monotonic()-began
+        record('silent Wayland writers leave a single conversion and an independent batch unresolved beyond ten seconds')
+        fixture.command('resume-send')
+        wait(primary_notice, 'baseline single resumes')
+        wait(lambda: notice(batch, 'MULTIPLE'), 'baseline batch resumes')
+        raw.destroy(single)
+        raw.destroy(batch)
+    else:
+        notification = wait(primary_notice, 'unannounced source fails the single conversion', TIMEOUT+3)
+        elapsed = time.monotonic()-began
+        assert notification.property == 0 and TIMEOUT-.15 <= elapsed < TIMEOUT+3, elapsed
+        assert raw.property_value(single, markdown) == (raw.atom('INTEGER'), 32, [42])
+        response = wait(lambda: notice(batch, 'MULTIPLE'), 'the independent HTML conversion can now be returned')
+        assert response.property == table
+        assert raw.property_value(batch, table) == (raw.atom('ATOM_PAIR'), 32, pairs[:2]+[0, 0])
+        assert raw.property_value(batch, markdown) == (0, 0, b'')
+        record('a quiet source yields one single failure and marks only the unresolved MULTIPLE member')
+        evidence['initial'] = {'seconds': elapsed, 'batch': SELECTION['finish_transfer'](
+            raw, batch, HTML, html, PAYLOADS[HTML])}
+        fixture.command('resume-send')
+        fixture.wait(lambda s: all(any(job['id'] == identity and not job['active'] and job['error']
+                                       for job in s['send']['transfers']) for identity in held.values()),
+                     'both abandoned Wayland send descriptors are closed')
+        assert primary_notice() is None and notice(batch, 'MULTIPLE') is None
+        prop, _ = SELECTION['start_transfer'](raw, fixture, single, 'PRIMARY', MARKDOWN, primary, text_name)
+        evidence['initial']['retry'] = SELECTION['finish_transfer'](raw, single, MARKDOWN, prop, PAYLOADS[MARKDOWN])
+        record('the surviving batch stream and a fresh read both deliver the complete original bytes')
+
+    requestor = raw.create('X11 request acknowledged before producer pauses')
+    prop, identity = SELECTION['start_transfer'](raw, fixture, requestor, 'CLIPBOARD', MARKDOWN,
+                                                generation, '_LUMA_MID_STREAM')
+    fixture.command('hold-send', MARKDOWN)
+    raw.delete(requestor, prop)
+    deadline = time.monotonic()+1
+    partial = bytearray()
+    while time.monotonic() < deadline:
+        if SELECTION['property_event'](raw, requestor, prop):
+            kind, bits, data = raw.property_value(requestor, prop)
+            assert kind == raw.atom(MARKDOWN) and bits == 8 and data
+            partial.extend(data)
+            raw.delete(requestor, prop)
+            deadline = time.monotonic()+.25
+        else:
+            time.sleep(.01)
+    assert 0 < len(partial) < len(PAYLOADS[MARKDOWN])
+    assert bytes(partial) == PAYLOADS[MARKDOWN][:len(partial)]
+    time.sleep(TIMEOUT+.3)
+    assert SELECTION['property_event'](raw, requestor, prop) is None
+    assert notice(requestor, MARKDOWN) is None
+    fixture.command('resume-send')
+    if baseline:
+        wait(lambda: SELECTION['property_event'](raw, requestor, prop), 'baseline source pipe resumes after silence')
+        record('an announced transfer keeps the source pipe live after the X11 window has acknowledged its last chunk')
+        raw.destroy(requestor)
+    else:
+        fixture.wait(lambda s: any(job['id'] == identity and not job['active'] and job['error']
+                                   for job in s['send']['transfers']),
+                     'the original partially delivered transfer closes the source descriptor')
+        fixture.command('sync')
+        assert SELECTION['property_event'](raw, requestor, prop) is None
+        assert notice(requestor, MARKDOWN) is None
+        assert raw.property_value(requestor, prop) == (0, 0, b'')
+        again, _ = SELECTION['start_transfer'](raw, fixture, requestor, 'CLIPBOARD', MARKDOWN,
+                                               generation, '_LUMA_MID_STREAM')
+        assert again == prop
+        evidence['stream'] = {'partial_bytes': len(partial), 'retry': SELECTION['finish_transfer'](
+            raw, requestor, MARKDOWN, prop, PAYLOADS[MARKDOWN])}
+        record('a stalled producer stops after its last acknowledged chunk and the same X11 property can retry')
+    assert not raw.errors
+
+
 def check_delayed_batch(fixture, raw, requestor, generation, prop_a, prop_b, record, evidence):
     table_name = '_LUMA_TIMEOUT_BATCH'
     table = raw.atom(table_name)
@@ -118,6 +229,7 @@ def check_delayed_batch(fixture, raw, requestor, generation, prop_a, prop_b, rec
                      'the first batch is announced')
     assert announced.property == table
     stopped_after_notice = fixture.wait(blocked_html, 'the announced batch writer blocks')
+    time.sleep(2.75)
     fixture.command('hold-send', MARKDOWN)
     before = set(SELECTION['jobs'](fixture))
     pairs = [raw.atom(HTML), prop_a, raw.atom(MARKDOWN), prop_b]
@@ -129,7 +241,7 @@ def check_delayed_batch(fixture, raw, requestor, generation, prop_a, prop_b, rec
 
     first = fixture.wait(blocked_html, 'early HTML pipe blocks while the second source is held')
     began = time.monotonic()
-    time.sleep(TIMEOUT + .5)
+    time.sleep(TIMEOUT - 2)
     assert SELECTION['notice_for'](raw, requestor, 'CLIPBOARD', 'MULTIPLE') is None
     state = SELECTION['jobs'](fixture)
     expired = state[stopped_after_notice['id']]
@@ -144,7 +256,7 @@ def check_delayed_batch(fixture, raw, requestor, generation, prop_a, prop_b, rec
     assert reply.property == table
     assert raw.property_value(requestor, table) == (raw.atom('ATOM_PAIR'), 32, pairs)
     wait(lambda: SELECTION['property_event'](raw, requestor, prop_b), 'later Markdown header')
-    time.sleep(.3)
+    time.sleep(max(0, began+TIMEOUT+.35-time.monotonic()))
     assert SELECTION['jobs'](fixture)[first['id']]['active']
     evidence['batch'] = {
         'waiting_seconds': time.monotonic()-began,
@@ -159,15 +271,19 @@ def check_delayed_batch(fixture, raw, requestor, generation, prop_a, prop_b, rec
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--source-timeout', action='store_true', help='verify deadlines for silent Wayland producers')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--expect-unbounded-wait', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     options = {}
+    extra_args = ('--with-x11', '--profile', args.profile)
     package = None
     if args.installed_bundle:
         store, name = args.installed_bundle
         releases = Releases(Path(store))
         product, package = releases.validate(name)
+        extra_args = ('--with-x11',)
         options = dict(session_root=product, launcher=['/usr/bin/python3', str(ROOT/'scripts/releasectl.py'),
                                                        '--store', str(releases.store), 'launch', '--bundle', name, '--'])
     base = Path(tempfile.mkdtemp(prefix='selection-outgoing-timeout-', dir=ROOT/'.local/verification'))
@@ -176,6 +292,7 @@ def main():
     home.mkdir(mode=0o700)
     before = tuple(map(path_identity, REFERENCE))
     result = dict(passed=False, remote=args.remote_input, baseline=args.expect_unbounded_wait,
+                  source_timeout=args.source_timeout,
                   bundle_commit=package and package['commit'], checks=[], evidence={})
 
     def record(check):
@@ -185,20 +302,22 @@ def main():
     try:
         binary = build_client(base/'build')
         with SESSION['launch'](run, home, None, remote=args.remote_input, demo=False,
-                               extra_args=('--with-x11',), **options) as (_, session):
+                               extra_args=extra_args, **options) as (_, session):
             result['compositor_build'] = session['compositor_build']
             with ControlClient(session['runtime']) as control, SelectionFixture(binary, session, run) as fixture, \
                     closing(X11Selection(session['xwayland_display'], session['xwayland_authority'])) as raw:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
                     desktop = SESSION['Desktop'](run, session, control, remote)
-                    cases(desktop, fixture, raw, record, result['evidence'], args.expect_unbounded_wait)
+                    verify = source_timeouts if args.source_timeout else cases
+                    verify(desktop, fixture, raw, record, result['evidence'], args.expect_unbounded_wait)
                 finally:
                     if remote:
                         remote.close(control)
         assert before == tuple(map(path_identity, REFERENCE))
         if package:
             assert releases.validate(name)[1] == package
+            result['sealed_after_run'] = True
         result['passed'] = True
     except Exception as error:
         result['error'] = str(error)

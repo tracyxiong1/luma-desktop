@@ -1,0 +1,153 @@
+--- a/src/xwayland/xwm/mod.rs
++++ b/src/xwayland/xwm/mod.rs
+@@ -669,6 +669,7 @@
+     latin1: Option<selection_text::Latin1Encoder>,
+ 
+     property_set_at: Option<Instant>,
++    source_wait_since: Instant,
+     flush_property_on_delete: bool,
+     /// The final 0-byte data chunk has been sent, denoting the completion of this transfer
+     sent_finished: bool,
+@@ -683,6 +684,7 @@
+             .field("source_bytes", &self.source_data.len())
+             .field("request", &self.request)
+             .field("property_set_at", &self.property_set_at)
++            .field("source_wait_since", &self.source_wait_since)
+             .field("flush_property_on_delete", &self.flush_property_on_delete)
+             .finish()
+     }
+@@ -724,6 +726,15 @@
+ impl SelectionResponse {
+     fn is_multiple(&self) -> bool {
+         matches!(self, Self::Multiple { .. })
++    }
++
++    fn after_notification(&self, since: Instant) -> Option<Instant> {
++        match self {
++            Self::Single => Some(since),
++            Self::Multiple { batch, .. } => {
++                batch.lock().unwrap().notified_at.map(|notified| since.max(notified))
++            }
++        }
+     }
+ 
+     fn complete(
+@@ -770,18 +781,23 @@
+         let Some(written) = self.property_set_at else {
+             return false;
+         };
+-        let since = match &self.response {
+-            SelectionResponse::Single => written,
+-            SelectionResponse::Multiple { batch, .. } => {
+-                // The requestor can wait for the aggregate notification before
+-                // deleting any member property, including an already written INCR header.
+-                let Some(notified) = batch.lock().unwrap().notified_at else {
+-                    return false;
+-                };
+-                written.max(notified)
+-            }
++        // The requestor can wait for the aggregate notification before acknowledging a member.
++        self.response.after_notification(written).is_some_and(|since| {
++            now.saturating_duration_since(since) >= X11_SELECTION_REPLY_TIMEOUT
++        })
++    }
++
++    fn source_stalled(&self, now: Instant) -> bool {
++        if self.token.is_none() || self.property_set_at.is_some() {
++            return false;
++        }
++        let since = if self.incr {
++            self.response.after_notification(self.source_wait_since)
++        } else {
++            // Limit the time to deliver a direct response or an INCR header.
++            Some(self.source_wait_since)
+         };
+-        now.saturating_duration_since(since) >= X11_SELECTION_REPLY_TIMEOUT
++        since.is_some_and(|since| now.saturating_duration_since(since) >= X11_SELECTION_REPLY_TIMEOUT)
+     }
+ 
+     fn flush_data(&mut self) -> Result<usize, ReplyOrIdError> {
+@@ -1778,23 +1794,35 @@
+         Ok(())
+     }
+ 
+-    /// Close native send pipes for X11 requestors that stop acknowledging INCR.
++    /// Close outgoing selection pipes if the source or requestor stops progressing.
+     ///
+-    /// The X11 requestor owns its destination property. Leave the property as-is
+-    /// and avoid an extra SelectionNotify on an already announced transfer.
++    /// Before the first response, fail the conversion normally. An announced
++    /// INCR transfer has no abort marker: leave its property alone and do not
++    /// send a second notification or a successful end-of-stream marker.
+     pub fn expire_outgoing_selections<D>(&mut self, handle: &LoopHandle<'_, D>) {
+         let now = Instant::now();
+         for selection in [&mut self.clipboard, &mut self.primary] {
+             let mut index = 0;
+             while index < selection.outgoing.len() {
+-                if selection.outgoing[index].acknowledgement_expired(now) {
+-                    let transfer = selection.outgoing.remove(index);
++                let source_stalled = selection.outgoing[index].source_stalled(now);
++                if !source_stalled && !selection.outgoing[index].acknowledgement_expired(now) {
++                    index += 1;
++                    continue;
++                }
++                let mut transfer = selection.outgoing.remove(index);
++                if source_stalled {
++                    if !transfer.incr {
++                        if let Err(error) = transfer.complete(&self.atoms, false) {
++                            warn!(?error, "Could not return X11 selection conversion failure");
++                        }
++                    }
++                    warn!(target = ?selection.type_, requestor = transfer.request.requestor,
++                        property = transfer.request.property, "Wayland selection source timed out");
++                } else {
+                     warn!(target = ?selection.type_, requestor = transfer.request.requestor,
+                         property = transfer.request.property, "X11 selection acknowledgement timed out");
+-                    transfer.destroy(handle);
+-                } else {
+-                    index += 1;
+-                }
++                }
++                transfer.destroy(handle);
+             }
+         }
+     }
+@@ -2606,7 +2634,9 @@
+                 {
+                     let transfer = &mut selection.outgoing[index];
+ 
+-                    transfer.property_set_at = None;
++                    if transfer.property_set_at.take().is_some() {
++                        transfer.source_wait_since = Instant::now();
++                    }
+                     if transfer.flush_property_on_delete {
+                         transfer.flush_property_on_delete = false;
+                         let len = transfer.flush_data()?;
+@@ -3023,6 +3053,7 @@
+         response,
+         latin1: (request.target == u32::from(AtomEnum::STRING)).then(Default::default),
+         property_set_at: None,
++        source_wait_since: Instant::now(),
+         flush_property_on_delete: false,
+         sent_finished: false,
+     });
+@@ -3060,6 +3091,9 @@
+         len
+     );
+ 
++    if len > 0 && transfer.incr && transfer.property_set_at.is_none() {
++        transfer.source_wait_since = Instant::now();
++    }
+     if let Some(encoder) = &mut transfer.latin1 {
+         encoder.append(&buf[..offset + len], len == 0, &mut transfer.source_data);
+     } else {
+--- a/src/xwayland/xwm/xdnd.rs
++++ b/src/xwayland/xwm/xdnd.rs
+@@ -465,6 +465,7 @@
+                     source_data: Vec::new(),
+                     request,
+                     property_set_at: None,
++                    source_wait_since: Instant::now(),
+                     flush_property_on_delete: false,
+                     sent_finished: false,
+                 });

@@ -171,6 +171,10 @@
     {
       "path": "dependencies/smithay/0042-expire-unacknowledged-x11-selection-chunks.patch",
       "sha256": "b9b55f4a3b5c9ee103523b7eebfd022b54a2ea0cda39ef160e7637b8b0260268"
+    },
+    {
+      "path": "dependencies/smithay/0043-expire-stalled-wayland-selection-sources.patch",
+      "sha256": "1e7ca2d1e199f363c5a16c2c3ea44dcc7f7b94ea2b0791ba2077f769666156a6"
     }
   ]
 }
