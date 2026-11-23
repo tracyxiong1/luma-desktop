@@ -120,7 +120,7 @@ python3 scripts/verify-files.py --tasks --task-recovery --batch-tasks --tasks-na
 
 ## 快速预览
 
-在文件列表选择普通文件后按 Space 打开预览；Space、Escape 或 Close 关闭。Previous/Next 切换文件，PDF 提供翻页，图片和 PDF 提供缩放、滚动与 Fit。文本为只读 PlainText，可选择和复制，HTML 标记按文字显示。当前支持 UTF-8、带 BOM 的 UTF-16、Qt 支持的常见栅格图片及 PDF；动画图片仅显示首帧，SVG、二进制及特殊设备文件提示不支持。默认应用打开见上方“打开方式”。
+在文件列表选择普通文件后按 Space 打开预览。Space、Escape 或 Close 关闭。Previous/Next 切换文件。PDF 也可以用 Page Down 和 Page Up 翻页。图片和 PDF 提供缩放、滚动与 Fit。打开文本时，键盘焦点进入只读正文，可选择和复制，HTML 标记按文字显示。当前支持 UTF-8、带 BOM 的 UTF-16、Qt 支持的常见栅格图片及 PDF。动画图片只显示首帧，SVG、二进制及特殊设备文件提示不支持。默认应用打开见上方“打开方式”。
 
 在图片预览中使用 **Copy Image** 或 Ctrl+C，可将原分辨率的 PNG 放入会话剪贴板。复制保留图像透明度，动画图片复制首帧。PNG 上限为 4 MiB，超过上限时原剪贴板仍可使用。切换选中项、关闭预览、失去窗口焦点或有更新的剪贴板内容时，待完成的复制会取消。
 
