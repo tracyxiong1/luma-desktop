@@ -221,7 +221,7 @@ PAM。[锁屏读屏验证](docs/verification/2026-11-20-m1-lock-screen-orca.md)
 
 如需接收系统会话的锁定请求，可同时传入 `--with-logind-lock`。Luma 按 Core 进程的
 PID 解析所属的 logind 会话，只接收该会话的 Lock 信号。绑定状态记录在会话输出目录的
-`logind-lock.json`。监听进程退出或持续不回应事件循环探针时，启动器会在同一桌面会话内自动更换进程。故障达到重试上限时，`session.json` 会报告 `restart_limited`。[logind 接入验证](docs/verification/2026-11-20-m1-logind-lock.md)
+`logind-lock.json`。监听进程退出或持续不回应事件循环探针时，启动器会在同一桌面会话内自动更换进程。`session.json` 报告 `restart_limited` 后，可用 `sessionctl.py <会话目录> restart-logind` 在原会话发起新一轮重试。[logind 接入验证](docs/verification/2026-11-20-m1-logind-lock.md)
 
 由 Luma 管理整个登录会话时，可加 `--with-logind-locked-hint`。合成器提交锁屏或解锁后的
 桌面帧，再向 logind 回报对应的 `LockedHint`。[锁定状态回报验证](docs/verification/2026-11-20-m1-logind-locked-hint.md)
