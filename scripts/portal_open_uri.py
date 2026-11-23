@@ -84,7 +84,7 @@ class OpenURI:
         self.lock = asyncio.Lock()
         self.approved = {}
 
-    async def original_frontend(self, sender):
+    async def supervised_frontend(self, sender):
         reply = await self.backend.bus.call(Message(destination='org.freedesktop.DBus',
             path='/org/freedesktop/DBus', interface='org.freedesktop.DBus',
             member='GetConnectionUnixProcessID', signature='s', body=[sender]))
@@ -99,20 +99,23 @@ class OpenURI:
 
     def reap_approvals(self):
         now = time.monotonic()
-        self.approved = {handle: grant for handle, grant in self.approved.items() if grant[0] > now}
+        self.approved = {key: grant for key, grant in self.approved.items() if grant[0] > now}
+
+    def revoke(self, sender):
+        self.approved = {key: grant for key, grant in self.approved.items() if key[0] != sender}
 
     async def handle(self, message):
-        if not await self.original_frontend(message.sender):
-            return Message.new_error(message, 'org.freedesktop.DBus.Error.AccessDenied',
-                                     'OpenURI requires the original session portal frontend.')
         if message.interface == LAUNCH:
             *arguments, index = message.body
             if index != 0 or len(message.unix_fds) != 1:
                 raise ValueError('Portal launch requires one lifetime descriptor')
             reader = message.unix_fds[0]
             validate_reader(reader)
-            method = self.launch if message.member == 'Launch' else self.reveal
-            return Message.new_method_return(message, 'b', [await method(*arguments, reader)])
+            if message.member == 'Launch':
+                handled = await self.launch(message.sender, *arguments, reader)
+            else:
+                handled = await self.reveal(*arguments, reader)
+            return Message.new_method_return(message, 'b', [handled])
         if message.member == 'UpdateChoices':
             handle, choices = message.body
             value = self.backend.active.get(handle)
@@ -122,14 +125,14 @@ class OpenURI:
             return Message.new_method_return(message)
         return await self.choose(message)
 
-    async def launch(self, handle, desktop_id, uri, chosen, identities, reader):
+    async def launch(self, sender, handle, desktop_id, uri, chosen, identities, reader):
         if len(identities) > 1:
             return False
         content = portal_content(uri, identities[0] if identities else None)
         self.reap_approvals()
         fingerprint = ''
         if chosen:
-            grant = self.approved.pop(handle, None)
+            grant = self.approved.pop((sender, handle), None)
             if grant is None or grant[1:3] != (desktop_id, content):
                 return False
             fingerprint = grant[3]
@@ -263,7 +266,8 @@ class OpenURI:
                     elif choice in fingerprints and await backend.authorized(message) and not value['cancelled']:
                         self.reap_approvals()
                         if len(self.approved) < MAX_CHOICES:
-                            self.approved[handle] = (time.monotonic()+8, choice+'.desktop', content, fingerprints[choice])
+                            self.approved[(message.sender, handle)] = (
+                                time.monotonic()+8, choice+'.desktop', content, fingerprints[choice])
                             response, results = 0, {'choice': Variant('s', choice)}
             if value['cancelled']:
                 response = 1

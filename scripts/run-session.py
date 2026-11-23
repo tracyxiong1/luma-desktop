@@ -39,6 +39,7 @@ from application_recovery import ApplicationRecovery
 from appmenu_supervision import AppMenuSupervisor
 from document_recovery import DocumentRecovery
 from notification_service import NotificationBroker
+from portal_supervision import PortalFrontend
 from widget_host import DEFAULT_WIDGETS, WidgetHost, load_widgets
 from xwayland_supervision import XwaylandSupervisor
 
@@ -1063,8 +1064,8 @@ def main():
                                          *(['--screen-text'] if args.with_screen_text else [])],
                                         'portal-backend', qt_env, pass_fds=(screenshot_fd, launch_fd))
             wait_until(lambda:'LUMA_PORTAL_READY'in(run/'portal-backend.log').read_text(),children)
-            portal_frontend=launch([str(frontend_binary),'--verbose'], 'portal-frontend', portal_env)
-            wait_until(lambda:'org.freedesktop.portal.Desktop acquired'in(run/'portal-frontend.log').read_text(),children)
+            portal_frontend = PortalFrontend(frontend_binary, portal_env, launch, children, run)
+            wait_until(portal_frontend.ready, children)
         remote_generation = 0
         gateway_pids = set()
         remote_environment = None
@@ -1229,10 +1230,10 @@ def main():
                     **xwayland_state,
                     "ime_pid": ime.pid if ime else None, "ime_versions": ime_versions, "x11_ime": args.with_x11_ime,
                     "portal_backend_pid": portal_backend.pid if portal_backend else None,
-                    "portal_frontend_pid": portal_frontend.pid if portal_frontend else None,
                     "portal_permission_pid": portal_permission.pid if portal_permission else None,
                     "portal_documents_pid": portal_documents.pid if portal_documents else None,
-                    "portal_status": "running" if args.with_portal else "disabled",
+                    **(portal_frontend.state() if portal_frontend else
+                       dict(portal_status="disabled", portal_frontend_pid=None)),
                     "portal_documents": "running" if portal_documents else "not_started",
                     "portal_document_state": document_state,
                     "remote": remote_metadata, "remote_restarts": 0,
@@ -1276,11 +1277,21 @@ def main():
                 # successful fallback with unexported host locations.
                 if portal_backend.poll()is None:portal_backend.kill()
                 save_manifest()
-            if args.with_portal and any(p.poll()is not None for p in (portal_backend,portal_frontend,portal_permission,portal_documents)if p is not None):
-                if manifest['portal_status']!='failed':
-                    manifest['portal_status']='failed'
-                    manifest['portal_exits']={name:p.poll()for name,p in [('backend',portal_backend),('frontend',portal_frontend),('permission_store',portal_permission),('documents',portal_documents)]if p is not None}
+            if portal_frontend and manifest['portal_status'] != 'failed':
+                dependencies = {'backend': portal_backend, 'permission_store': portal_permission}
+                if portal_documents:
+                    dependencies['documents'] = portal_documents
+                exits = {name: process.poll() for name, process in dependencies.items()}
+                if any(code is not None for code in exits.values()):
+                    peer = portal_frontend.process
+                    exits['frontend'] = peer.poll() if peer is not None else portal_frontend.last_exit
+                    manifest.update(portal_status='failed', portal_exits=exits)
                     save_manifest()
+                else:
+                    portal_state = portal_frontend.tick()
+                    if any(manifest[key] != value for key, value in portal_state.items()):
+                        manifest.update(portal_state)
+                        save_manifest()
             for component, process in (('display_backend', xvfb), ('compositor', compositor), ('session_bus', session_bus)):
                 if process is None:
                     continue
@@ -1670,6 +1681,8 @@ def main():
             for key in ('ime_status', 'portal_status', 'portal_documents'):
                 if manifest[key] == 'running':
                     manifest[key] = 'stopped'
+            if manifest['portal_status'] in ('restarting', 'restart_limited'):
+                manifest['portal_status'] = 'stopped'
             publish_shutdown()
 
 

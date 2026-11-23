@@ -99,8 +99,10 @@ class Backend:
         task=asyncio.create_task(coroutine);self.tasks.add(task);task.add_done_callback(self.tasks.discard)
 
     async def authorized(self,message):
+        if self.open_uri and not await self.open_uri.supervised_frontend(message.sender):
+            return False
         reply=await self.bus.call(Message(destination='org.freedesktop.DBus',path='/org/freedesktop/DBus',interface='org.freedesktop.DBus',member='GetNameOwner',signature='s',body=[FRONTEND]))
-        return reply.message_type==MessageType.METHOD_RETURN and reply.body==[message.sender]
+        return reply.message_type == MessageType.METHOD_RETURN and reply.body == [message.sender]
 
     async def stop_request(self,value):
         value['cancelled']=True;process=value.get('process')
@@ -269,14 +271,20 @@ class Backend:
             for fd in message.unix_fds:
                 os.close(fd)
 
-    async def owner_gone(self,sender):
+    def owner_gone(self, sender):
+        if self.open_uri:
+            self.open_uri.revoke(sender)
         for value in list(self.active.values()):
-            if value['sender']==sender:await self.stop_request(value)
+            if value['sender'] == sender and not value['cancelled']:
+                value['cancelled'] = True
+                self.spawn(self.stop_request(value))
 
     def dispatch(self,message):
-        if message.message_type==MessageType.SIGNAL and message.interface=='org.freedesktop.DBus'and message.member=='NameOwnerChanged':
+        if (message.message_type == MessageType.SIGNAL and message.sender == 'org.freedesktop.DBus'
+                and message.interface == 'org.freedesktop.DBus' and message.member == 'NameOwnerChanged'):
             name,old,new=message.body
-            if name==FRONTEND and old and old!=new:self.spawn(self.owner_gone(old))
+            if name == FRONTEND and old and old != new:
+                self.owner_gone(old)
             return False
         if message.message_type!=MessageType.METHOD_CALL:return False
         launch_methods = {'Launch': portal_open_uri.LAUNCH_SIGNATURE, 'Reveal': portal_open_uri.REVEAL_SIGNATURE}
@@ -356,7 +364,7 @@ async def serve(output, screenshot_fd, open_uri_fd, frontend, screen_text_enable
     bus=await MessageBus(negotiate_unix_fd=True).connect();backend=Backend(bus,environment,output,screenshot,open_uri_fd,frontend);bus.add_message_handler(backend.dispatch)
     reply=await bus.request_name(BACKEND,NameFlag.DO_NOT_QUEUE)
     if reply!=RequestNameReply.PRIMARY_OWNER:raise RuntimeError('Another Luma portal backend already owns this bus')
-    await bus.call(Message(destination='org.freedesktop.DBus',path='/org/freedesktop/DBus',interface='org.freedesktop.DBus',member='AddMatch',signature='s',body=["type='signal',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='"+FRONTEND+"'"]))
+    await bus.call(Message(destination='org.freedesktop.DBus',path='/org/freedesktop/DBus',interface='org.freedesktop.DBus',member='AddMatch',signature='s',body=["type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='"+FRONTEND+"'"]))
     screen_text = None
     if screen_text_enabled:
         from portal_screen_text import ScreenTextService
