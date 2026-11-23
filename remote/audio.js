@@ -1,5 +1,7 @@
 const START_DELAY = 0.06;
 const MAX_SCHEDULED = 0.18;
+const DELIVERY_WINDOW_MS = 1000;
+const MIN_STEREO_DELIVERY = 0.8;
 
 export class RemoteAudio {
   constructor(button, status, voice, preferVoice) {
@@ -41,7 +43,7 @@ export class RemoteAudio {
     this.voice.dataset.mode = automatic ? 'automatic' : 'manual';
     this.voice.parentElement.hidden = !this.voiceFormat;
     this.voice.parentElement.title = automatic && this.voice.checked
-      ? '已根据页面下载速度启用语音省流。播放前可取消勾选。' : this.voiceDescription;
+      ? '已根据连接速度启用语音省流。播放前可取消勾选。' : this.voiceDescription;
     this.voice.disabled = this.button.disabled || !this.voiceFormat || Boolean(this.playback);
   }
 
@@ -69,8 +71,7 @@ export class RemoteAudio {
 
   async start() {
     const lease = this.lease;
-    const voice = this.voice.checked && this.voiceFormat;
-    const {rate, channels, frame_samples: samples} = voice || this.format;
+    let voice = this.voice.checked && this.voiceFormat;
     const playback = {controller: new AbortController(), next: 0};
     try {
       playback.context = new AudioContext();
@@ -82,54 +83,99 @@ export class RemoteAudio {
       return;
     }
     this.playback = playback;
-    this.render('正在连接声音…');
-    playback.timer = setTimeout(() => {
-      if (this.playback === playback) this.stop('声音连接超时，请重试。', true);
-    }, 3500);
     try {
-      await playback.context.resume();
-      if (this.playback !== playback) return;
+      let switching = false;
+      while (this.playback === playback) {
+        this.render(switching ? '连接变慢，正在切换语音省流…' : '正在连接声音…');
+        playback.timer = setTimeout(() => {
+          if (this.playback === playback) this.stop('声音连接超时，请重试。', true);
+        }, 3500);
+        if (!switching) await playback.context.resume();
+        if (this.playback !== playback) return;
+        const switchToVoice = await this.stream(playback, lease, voice, switching);
+        if (!switchToVoice || this.playback !== playback) return;
+
+        playback.controller.abort();
+        playback.controller = new AbortController();
+        this.preferVoice = true;
+        voice = this.voiceFormat;
+        switching = true;
+      }
+    } catch {
+      if (this.playback === playback) this.stop('声音暂时不可用，请重试。', true);
+    }
+  }
+
+  async openStream(playback, lease, voice, switching) {
+    for (let attempt = 0; this.playback === playback; attempt++) {
       const response = await fetch('/audio', {
         method: 'POST', headers: {'Content-Type': 'application/json'},
         body: JSON.stringify({lease, profile: voice ? 'voice' : undefined}), signal: playback.controller.signal,
       });
-      clearTimeout(playback.timer);
-      if (this.playback !== playback) return;
-      if (!response.ok) {
-        const {error} = await response.json();
-        if (this.playback === playback) this.stop(error === 'audio_locked' ?
-          '桌面已锁定，解锁后可开启声音。' : '声音暂时不可用，请重试。', true);
-        return;
+      if (this.playback !== playback) return null;
+      if (response.ok) return response;
+      const {error} = await response.json();
+      if (this.playback !== playback) return null;
+      // The aborted stereo request may still be releasing the recorder.
+      if (switching && error === 'audio_busy' && attempt < 2) {
+        await new Promise(resolve => setTimeout(resolve, 120));
+        continue;
       }
-      if (!response.body || response.headers.get('Content-Type') !== 'application/octet-stream') {
-        throw new Error('Invalid audio stream');
-      }
-      this.render(voice ? '正在播放远端桌面声音（语音省流）。' : '正在播放远端桌面声音。');
-      const reader = response.body.getReader();
-      const frame = new Uint8Array(samples * channels * 2);
-      let filled = 0;
-      try {
-        while (this.playback === playback) {
-          const {done, value} = await reader.read();
-          if (done || this.playback !== playback) break;
-          for (let offset = 0; offset < value.length;) {
-            const bytes = Math.min(frame.length - filled, value.length - offset);
-            frame.set(value.subarray(offset, offset + bytes), filled);
-            offset += bytes;
-            filled += bytes;
-            if (filled === frame.length) {
-              this.playFrame(playback, frame, rate, channels, samples);
-              filled = 0;
-            }
+      this.stop(error === 'audio_locked' ?
+        '桌面已锁定，解锁后可开启声音。' : '声音暂时不可用，请重试。', true);
+      return null;
+    }
+    return null;
+  }
+
+  async stream(playback, lease, voice, switching) {
+    const response = await this.openStream(playback, lease, voice, switching);
+    clearTimeout(playback.timer);
+    if (!response || this.playback !== playback) return false;
+    if (!response.body || response.headers.get('Content-Type') !== 'application/octet-stream') {
+      throw new Error('Invalid audio stream');
+    }
+    this.render(voice ? '正在播放远端桌面声音（语音省流）。' : '正在播放远端桌面声音。');
+    const {rate, channels, frame_samples: samples} = voice || this.format;
+    const reader = response.body.getReader();
+    const frame = new Uint8Array(samples * channels * 2);
+    const monitor = this.voiceFormat && !voice && this.voicePreference === null;
+    let windowStarted = performance.now();
+    let windowBytes = 0;
+    let slowWindows = 0;
+    let filled = 0;
+    try {
+      while (this.playback === playback) {
+        const {done, value} = await reader.read();
+        if (done || this.playback !== playback) break;
+        if (monitor) {
+          windowBytes += value.byteLength;
+          const now = performance.now();
+          const elapsed = now - windowStarted;
+          if (elapsed >= DELIVERY_WINDOW_MS) {
+            const expected = elapsed / 1000 * rate * channels * 2;
+            slowWindows = windowBytes < expected * MIN_STEREO_DELIVERY ? slowWindows + 1 : 0;
+            if (slowWindows >= 2) return true;
+            windowStarted = now;
+            windowBytes = 0;
           }
         }
-      } finally {
-        reader.releaseLock();
+        for (let offset = 0; offset < value.length;) {
+          const bytes = Math.min(frame.length - filled, value.length - offset);
+          frame.set(value.subarray(offset, offset + bytes), filled);
+          offset += bytes;
+          filled += bytes;
+          if (filled === frame.length) {
+            this.playFrame(playback, frame, rate, channels, samples);
+            filled = 0;
+          }
+        }
       }
-      if (this.playback === playback) this.stop('远端声音已停止，可手动重试。', true);
-    } catch {
-      if (this.playback === playback) this.stop('声音暂时不可用，请重试。', true);
+    } finally {
+      reader.releaseLock();
     }
+    if (this.playback === playback) this.stop('远端声音已停止，可手动重试。', true);
+    return false;
   }
 
   playFrame(playback, frame, rate, channels, samples) {
