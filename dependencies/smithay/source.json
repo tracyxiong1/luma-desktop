@@ -147,6 +147,10 @@
     {
       "path": "dependencies/smithay/0036-retire-wayland-selection-sources.patch",
       "sha256": "954a67ff9f167c8d362ec0097fd64c052128bc204a46ed1318b8a2fd43aa69b0"
+    },
+    {
+      "path": "dependencies/smithay/0037-expire-unanswered-x11-selection-reads.patch",
+      "sha256": "dd076e03848f180d0541395590a042c3cfa305ef70af16414a4d1decd6e2fc36"
     }
   ]
 }

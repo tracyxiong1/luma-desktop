@@ -1,0 +1,235 @@
+--- a/src/xwayland/xwm/mod.rs
++++ b/src/xwayland/xwm/mod.rs
+@@ -100,7 +100,11 @@
+     },
+ };
+ use atomic_float::AtomicF64;
+-use calloop::{generic::Generic, Interest, LoopHandle, Mode, PostAction, RegistrationToken};
++use calloop::{
++    generic::Generic,
++    timer::{TimeoutAction, Timer},
++    Interest, LoopHandle, Mode, PostAction, RegistrationToken,
++};
+ use rustix::fs::OFlags;
+ use std::{
+     cmp::Reverse,
+@@ -111,7 +115,7 @@
+         net::UnixStream,
+     },
+     sync::{atomic::{AtomicU32, Ordering}, Arc},
+-    time::Instant,
++    time::{Duration, Instant},
+ };
+ use tracing::{debug, debug_span, error, info, trace, warn};
+ use wayland_server::Resource;
+@@ -157,6 +161,7 @@
+ // copied from wlroots - docs say "maximum size can vary widely depending on the implementation"
+ // and there is no way to query the maximum size, you just get a non-descriptive `Length` error...
+ const INCR_CHUNK_SIZE: usize = 64 * 1024;
++const X11_SELECTION_REPLY_TIMEOUT: Duration = Duration::from_secs(10);
+ 
+ #[allow(missing_docs)]
+ mod atoms {
+@@ -537,6 +542,7 @@
+ struct IncomingTransfer {
+     conn: Arc<RustConnection>,
+     token: Option<RegistrationToken>,
++    reply_timer: Option<RegistrationToken>,
+     window: X11Window,
+     target: Atom,
+     notified: bool,
+@@ -560,6 +566,45 @@
+ }
+ 
+ impl IncomingTransfer {
++    fn await_reply<D: XwmHandler + 'static>(
++        &mut self,
++        handle: &LoopHandle<'_, D>,
++        xwm_id: XwmId,
++        target: SelectionTarget,
++    ) -> calloop::Result<()> {
++        self.cancel_reply_timer(handle);
++        let window = self.window;
++        let weak_handle = handle.downgrade();
++        let token = handle
++            .insert_source(Timer::from_duration(X11_SELECTION_REPLY_TIMEOUT), move |_, _, data| {
++                let Some(handle) = weak_handle.upgrade() else {
++                    return TimeoutAction::Drop;
++                };
++                let xwm = data.xwm_state(xwm_id);
++                let selection = match target {
++                    SelectionTarget::Clipboard => &mut xwm.clipboard,
++                    SelectionTarget::Primary => &mut xwm.primary,
++                };
++                if let Some(index) = selection.incoming.iter().position(|transfer| transfer.window == window) {
++                    warn!(?target, requestor = window, "X11 selection owner did not reply; closing transfer");
++                    let mut transfer = selection.incoming.remove(index);
++                    transfer.reply_timer.take(); // The running timer removes itself.
++                    transfer.destroy(&handle);
++                    let _ = selection.conn.flush();
++                }
++                TimeoutAction::Drop
++            })
++            .map_err(|err| err.error)?;
++        self.reply_timer = Some(token);
++        Ok(())
++    }
++
++    fn cancel_reply_timer<D>(&mut self, handle: &LoopHandle<'_, D>) {
++        if let Some(token) = self.reply_timer.take() {
++            handle.remove(token);
++        }
++    }
++
+     fn read_selection_prop(&mut self, reply: GetPropertyReply) {
+         self.source_data.extend(&reply.value)
+     }
+@@ -576,6 +621,7 @@
+     }
+ 
+     fn destroy<D>(mut self, handle: &LoopHandle<'_, D>) {
++        self.cancel_reply_timer(handle);
+         if let Some(token) = self.token.take() {
+             handle.remove(token);
+         }
+@@ -585,7 +631,7 @@
+ impl Drop for IncomingTransfer {
+     fn drop(&mut self) {
+         let _ = self.conn.destroy_window(self.window);
+-        if self.token.is_some() {
++        if self.token.is_some() || self.reply_timer.is_some() {
+             tracing::warn!(
+                 ?self,
+                 "IncomingTransfer freed before being removed from EventLoop"
+@@ -1536,6 +1582,17 @@
+             self.screen.root_visual,
+             &CreateWindowAux::new().event_mask(EventMask::PROPERTY_CHANGE),
+         )?;
++        let mut transfer = IncomingTransfer {
++            conn: self.conn.clone(),
++            token: None,
++            reply_timer: None,
++            window: incoming_window,
++            target: atom,
++            notified: false,
++            incr: false,
++            source_data: Vec::new(),
++            incr_done: false,
++        };
+         self.conn.convert_selection(
+             incoming_window,
+             selection.atom,
+@@ -1549,10 +1606,14 @@
+         }
+ 
+         let selection_type = selection.type_;
++        let write_handle = loop_handle.downgrade();
+         let token = loop_handle
+             .insert_source(
+                 Generic::new(fd, Interest::WRITE, Mode::Level),
+                 move |_, fd, data| {
++                    let Some(handle) = write_handle.upgrade() else {
++                        return Ok(PostAction::Remove);
++                    };
+                     let xwm = data.xwm_state(xwm_id);
+                     let conn = &xwm.conn;
+                     let atoms = &xwm.atoms;
+@@ -1560,48 +1621,41 @@
+                         SelectionTarget::Clipboard => &mut xwm.clipboard,
+                         SelectionTarget::Primary => &mut xwm.primary,
+                     };
+-                    if let Some(transfer) = selection
++                    if let Some(index) = selection
+                         .incoming
+-                        .iter_mut()
+-                        .find(|t| t.window == incoming_window)
++                        .iter()
++                        .position(|t| t.window == incoming_window)
+                     {
++                        let transfer = &mut selection.incoming[index];
+                         match write_selection_callback(fd.as_fd(), conn, atoms, transfer) {
+                             Ok(IncomingAction::WaitForWritable) => return Ok(PostAction::Continue),
+                             Ok(IncomingAction::WaitForProperty) if !transfer.incr_done => {
+-                                return Ok(PostAction::Disable)
+-                            }
+-                            Ok(_) | Err(_) => {
+-                                if let Some(pos) = selection
+-                                    .incoming
+-                                    .iter()
+-                                    .position(|t| t.window == incoming_window)
+-                                {
+-                                    // PostAction::Remove unregisters the source that
+-                                    // is currently dispatching; do not remove it twice.
+-                                    selection.incoming.remove(pos).token.take();
++                                match transfer.await_reply(&handle, xwm_id, selection_type) {
++                                    Ok(()) => return Ok(PostAction::Disable),
++                                    Err(error) => warn!(?error, "Failed to wait for X11 selection data"),
+                                 }
+                             }
+-                        };
++                            Ok(_) | Err(_) => {}
++                        }
++                        let mut transfer = selection.incoming.remove(index);
++                        transfer.token.take(); // PostAction::Remove unregisters this writer.
++                        transfer.destroy(&handle);
+                     }
+                     Ok(PostAction::Remove)
+                 },
+             )
+             .map_err(|err| err.error)?;
+-        loop_handle.disable(&token)?;
+-
+-        let transfer = IncomingTransfer {
+-            conn: self.conn.clone(),
+-            token: Some(token),
+-            window: incoming_window,
+-            target: atom,
+-            notified: false,
+-            incr: false,
+-            source_data: Vec::new(),
+-            incr_done: false,
+-        };
++        transfer.token = Some(token);
++        let registered = loop_handle
++            .disable(&token)
++            .and_then(|()| transfer.await_reply(&loop_handle, xwm_id, selection_type))
++            .map_err(SelectionError::from)
++            .and_then(|()| self.conn.flush().map_err(SelectionError::from));
++        if let Err(error) = registered {
++            transfer.destroy(&loop_handle);
++            return Err(error);
++        }
+         selection.incoming.push(transfer);
+-
+-        self.conn.flush()?;
+         Ok(())
+     }
+ 
+@@ -2238,11 +2292,18 @@
+                     selection.incoming.remove(pos).destroy(loop_handle);
+                     return Ok(());
+                 };
++                let target = selection.type_;
+                 let transfer = &mut selection.incoming[pos];
+                 if prop.type_ == xwm.atoms.INCR {
+                     // The initial INCR value describes size; it is not selection data.
+                     transfer.incr = true;
++                    if let Err(error) = transfer.await_reply(loop_handle, xwm_id, target) {
++                        warn!(?error, "Failed to wait for the first X11 selection chunk");
++                        selection.incoming.remove(pos).destroy(loop_handle);
++                        return Ok(());
++                    }
+                 } else {
++                    transfer.cancel_reply_timer(loop_handle);
+                     transfer.read_selection_prop(prop);
+                     if let Some(token) = transfer.token.as_ref() {
+                         let _ = loop_handle.enable(token);
+@@ -2490,6 +2551,8 @@
+                         .unwrap();
+                     if transfer.incr {
+                         if let Some(prop) = selection_property {
++                            // Stop the peer deadline while the native reader drains this chunk.
++                            transfer.cancel_reply_timer(loop_handle);
+                             if prop.value_len == 0 {
+                                 conn.delete_property(n.window, n.atom)?;
+                                 debug!(?transfer, "Incr Transfer complete!");
