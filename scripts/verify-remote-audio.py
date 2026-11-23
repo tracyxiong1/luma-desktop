@@ -776,6 +776,25 @@ def exercise_savefiles(desk, app, source, orca, browser_pcm, record, *, exporter
         record('browser keyboard confirmation returns every original SaveFiles location in order without creating files')
 
 
+def exercise_stereo_override(desk, source, record):
+    desk.button.click()
+    wait(lambda: not remote_capture(source), 'voice capture stops before switching to stereo')
+    desk.voice.uncheck()
+    expect(desk.voice).to_have_attribute('data-mode', 'manual')
+    desk.reconnect()
+    expect(desk.voice).to_have_attribute('data-mode', 'manual')
+    expect(desk.voice).not_to_be_checked()
+    desk.stopped()
+    assert not remote_capture(source)
+    desk.start()
+    capture = wait(lambda: remote_capture(source), 'a new gesture starts stereo capture')
+    assert capture['sample_specification'] == 's16le 2ch 48000Hz', capture
+    desk.button.click()
+    wait(lambda: not remote_capture(source), 'the stereo override capture stops')
+    record('a manual stereo override survives reconnect and waits for a new play gesture',
+           sample_specification=capture['sample_specification'])
+
+
 def orca_session(root, playwright, record, result, args):
     home, run = root/'home', root/'session'
     home.mkdir()
@@ -843,61 +862,48 @@ def orca_session(root, playwright, record, result, args):
             orca = OrcaSpeech(args.orca_runtime, session, run, pulse=source.client_environment())
             orca.directory.mkdir()
             browser_pcm = root/'browser.pcm'
-            with capture_speech(source, orca.pcm), capture_speech(speaker, browser_pcm):
-                try:
-                    record('Orca starts with the private PulseAudio output', speech=orca.start())
-                    exporter = session['remote_exporter'] if args.graphics_fault else None
-                    if args.savefiles:
-                        def verify_chooser(pid):
-                            release['BUNDLE']['verify_qt'](pid, product_root, 'scripts/portal_ui.py')
-                            record('the live SaveFiles dialog uses the sealed release Qt runtime')
+            try:
+                with capture_speech(source, orca.pcm), capture_speech(speaker, browser_pcm):
+                    try:
+                        record('Orca starts with the private PulseAudio output', speech=orca.start())
+                        exporter = session['remote_exporter'] if args.graphics_fault else None
+                        if args.savefiles:
+                            def verify_chooser(pid):
+                                release['BUNDLE']['verify_qt'](pid, product_root, 'scripts/portal_ui.py')
+                                record('the live SaveFiles dialog uses the sealed release Qt runtime')
 
-                        exercise_savefiles(desk, app, source, orca, browser_pcm, record, exporter=exporter,
-                                           verify_chooser=verify_chooser if release else None,
-                                           shared_relay=proxy if args.shared_link_kbps else None)
-                    else:
-                        exercise_orca(desk, app, source, orca, browser_pcm, record, exporter=exporter)
-                    profile = 'voice' if args.voice else args.expect_audio_profile
-                    if profile:
-                        sample_specification = ('s16le 1ch 24000Hz' if profile == 'voice' else 's16le 2ch 48000Hz')
-                        captures = [check['capture_sample_specification'] for check in result['checks']
-                                    if 'capture_sample_specification' in check]
-                        assert captures and set(captures) == {sample_specification}, captures
-                        expect(desk.voice).to_be_checked(checked=profile == 'voice')
-                        expect(desk.voice).to_be_disabled()
-                        record('all audible stages used the selected capture format, including after reconnect',
-                               profile=profile, sample_specification=sample_specification)
-                    if args.expect_audio_profile == 'voice':
-                        desk.button.click()
-                        wait(lambda: not remote_capture(source), 'voice capture stops before switching to stereo')
-                        desk.voice.uncheck()
-                        expect(desk.voice).to_have_attribute('data-mode', 'manual')
-                        desk.reconnect()
-                        expect(desk.voice).to_have_attribute('data-mode', 'manual')
-                        expect(desk.voice).not_to_be_checked()
-                        desk.stopped()
-                        assert not remote_capture(source)
-                        desk.start()
-                        capture = wait(lambda: remote_capture(source), 'a new gesture starts stereo capture')
-                        assert capture['sample_specification'] == 's16le 2ch 48000Hz', capture
-                        desk.button.click()
-                        wait(lambda: not remote_capture(source), 'the stereo override capture stops')
-                        record('a manual stereo override survives reconnect and waits for a new play gesture',
-                               sample_specification=capture['sample_specification'])
-                except Exception:
-                    with suppress(BrowserError):
-                        result['browser_failure'] = desk.status_snapshot()
-                    raise
-                finally:
-                    result['browser_connection_events'] = list(desk.connection_events)
-                    if proxy:
-                        result['audio_link'] = dict(limit_kbps=rate_kbps, shared=bool(args.shared_link_kbps),
-                            one_way_delay_ms=args.audio_delay_ms,
-                            connections=[{key: item[key] for key in (
-                                             'channel', 'sent_up', 'sent_down', 'peak_queued_down')}
-                                         for item in proxy.connections if item['delay'] or item['bits_per_second']])
-                    clean = orca.close()
-            assert clean
+                            exercise_savefiles(desk, app, source, orca, browser_pcm, record, exporter=exporter,
+                                               verify_chooser=verify_chooser if release else None,
+                                               shared_relay=proxy if args.shared_link_kbps else None)
+                        else:
+                            exercise_orca(desk, app, source, orca, browser_pcm, record, exporter=exporter)
+                        profile = 'voice' if args.voice else args.expect_audio_profile
+                        if profile:
+                            sample_specification = ('s16le 1ch 24000Hz' if profile == 'voice' else 's16le 2ch 48000Hz')
+                            captures = [check['capture_sample_specification'] for check in result['checks']
+                                        if 'capture_sample_specification' in check]
+                            assert captures and set(captures) == {sample_specification}, captures
+                            expect(desk.voice).to_be_checked(checked=profile == 'voice')
+                            expect(desk.voice).to_be_disabled()
+                            record('all audible stages used the selected capture format, including after reconnect',
+                                   profile=profile, sample_specification=sample_specification)
+                    finally:
+                        clean = orca.close()
+                assert clean, 'Orca and Speech Dispatcher exit after the last speech check'
+                if args.expect_audio_profile == 'voice':
+                    exercise_stereo_override(desk, source, record)
+            except Exception:
+                with suppress(BrowserError):
+                    result['browser_failure'] = desk.status_snapshot()
+                raise
+            finally:
+                result['browser_connection_events'] = list(desk.connection_events)
+                if proxy:
+                    result['audio_link'] = dict(limit_kbps=rate_kbps, shared=bool(args.shared_link_kbps),
+                        one_way_delay_ms=args.audio_delay_ms,
+                        connections=[{key: item[key] for key in (
+                                         'channel', 'sent_up', 'sent_down', 'peak_queued_down')}
+                                     for item in proxy.connections if item['delay'] or item['bits_per_second']])
             browser_version = browser.browser.version
         digest = hashlib.sha256(Path('/proc', str(session['compositor_pid']), 'exe').read_bytes()).hexdigest()
         assert digest == session['compositor_build']['sha256']
