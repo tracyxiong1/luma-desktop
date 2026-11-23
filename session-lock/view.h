@@ -8,6 +8,7 @@ enum view_status {
     VIEW_CHECKING,
     VIEW_DENIED,
     VIEW_UNAVAILABLE,
+    VIEW_TIMED_OUT,
 };
 
 struct lock_view {

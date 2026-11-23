@@ -212,11 +212,11 @@ Wayland 宿主提供直接触摸时，Luma 会把接触、移动和释放送给�
 
 在隔离会话里可用 `scripts/run-session.sh --with-lock-screen` 启用内置 **Super+L** 锁屏。
 也可从菜单栏的 **Controls → Lock Screen** 锁定会话。
-键入当前系统账号的密码并按 Enter，或按 Esc 清空。认证使用管理员配置的
+键入当前系统账号的密码并按 Enter。按 Esc 可清空输入或取消正在进行的认证。单次认证到 15 秒仍未完成时，会提示超时，可以重新输入密码。认证使用管理员配置的
 `/etc/pam.d/luma-lock`。构建和启动脚本保留宿主机的 PAM 配置。
 [内置锁屏配置与验证](docs/verification/2026-11-20-m1-pam-lock-screen.md)
 
-会话启用 Orca 时，内置锁屏可读出密码框、检查中、认证拒绝与认证不可用。密码仍通过键盘提交给
+会话启用 Orca 时，内置锁屏可读出密码框、检查中、认证拒绝、认证不可用与认证超时。密码仍通过键盘提交给
 PAM。[锁屏读屏验证](docs/verification/2026-11-20-m1-lock-screen-orca.md)
 
 如需接收系统会话的锁定请求，可同时传入 `--with-logind-lock`。Luma 按 Core 进程的

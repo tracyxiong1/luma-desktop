@@ -10,13 +10,11 @@
 #include <limits.h>
 #include <locale.h>
 #include <poll.h>
-#include <pthread.h>
 #include <pwd.h>
 #include <stdint.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
-#include <sys/eventfd.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
 #include <sys/socket.h>
@@ -26,6 +24,8 @@
 #include <xkbcommon/xkbcommon-compose.h>
 #include <xkbcommon/xkbcommon-keysyms.h>
 #include <xkbcommon/xkbcommon.h>
+
+#define AUTH_TIMEOUT_MS 15000
 
 struct locker;
 struct lock_output {
@@ -51,7 +51,8 @@ struct locker {
     struct xkb_state *keys;
     struct xkb_compose_state *compose;
     struct auth_attempt attempt;
-    pthread_t worker;
+    const char *account;
+    int64_t deadline_ms;
     int health_fd;
     char password[PASSWORD_CAPACITY];
     size_t length, entered;
@@ -87,7 +88,7 @@ static bool draw(struct lock_output *output)
         return false;
     }
     struct lock_view view = {
-        .account = locker->attempt.account,
+        .account = locker->account,
         .entered = locker->entered,
         .status = locker->status,
     };
@@ -183,20 +184,48 @@ static void clear_password(struct locker *locker)
     locker->dirty = true;
 }
 
+static int64_t monotonic_ms(void)
+{
+    struct timespec now;
+    if (clock_gettime(CLOCK_MONOTONIC, &now) < 0)
+        return -1;
+    return (int64_t)now.tv_sec*1000 + now.tv_nsec/1000000;
+}
+
 static void begin_authentication(struct locker *locker)
 {
     if (!locker->length)
         return;
-    memcpy(locker->attempt.password, locker->password, locker->length+1);
+    int64_t now = monotonic_ms();
+    bool started = now >= 0 && auth_start(&locker->attempt, locker->account, locker->password);
     clear_password(locker);
-    if (pthread_create(&locker->worker, NULL, auth_worker, &locker->attempt) != 0) {
-        explicit_bzero(locker->attempt.password, sizeof(locker->attempt.password));
-        locker->status = VIEW_UNAVAILABLE;
+    locker->authenticating = locker->attempt.pid > 0;
+    locker->cancelled_attempt = !started;
+    locker->deadline_ms = now + AUTH_TIMEOUT_MS;
+    locker->status = started ? VIEW_CHECKING : VIEW_UNAVAILABLE;
+}
+
+static void cancel_authentication(struct locker *locker, enum view_status status)
+{
+    if (!locker->authenticating || locker->cancelled_attempt)
         return;
+    locker->cancelled_attempt = true;
+    auth_cancel(&locker->attempt);
+    locker->status = status;
+    locker->dirty = true;
+}
+
+static int authentication_wait(struct locker *locker)
+{
+    if (!locker->authenticating || locker->cancelled_attempt)
+        return 1000;
+    int64_t now = monotonic_ms();
+    int64_t remaining = locker->deadline_ms - now;
+    if (now < 0 || remaining <= 0) {
+        cancel_authentication(locker, now < 0 ? VIEW_UNAVAILABLE : VIEW_TIMED_OUT);
+        return 0;
     }
-    locker->authenticating = true;
-    locker->cancelled_attempt = false;
-    locker->status = VIEW_CHECKING;
+    return remaining < 1000 ? (int)remaining : 1000;
 }
 
 static void keymap(void *data, struct wl_keyboard *keyboard, uint32_t format,
@@ -237,7 +266,7 @@ static void leave(void *data, struct wl_keyboard *keyboard, uint32_t serial,
     (void)keyboard; (void)serial; (void)surface;
     struct locker *locker = data;
     locker->focused = false;
-    locker->cancelled_attempt = true;
+    cancel_authentication(locker, VIEW_READY);
     clear_password(locker);
 }
 
@@ -269,12 +298,17 @@ static void key(void *data, struct wl_keyboard *keyboard, uint32_t serial,
 {
     (void)keyboard; (void)serial; (void)time;
     struct locker *locker = data;
-    if (!locker->locked || !locker->focused || !locker->keys || locker->authenticating ||
+    if (!locker->locked || !locker->focused || !locker->keys ||
         state != WL_KEYBOARD_KEY_STATE_PRESSED)
         return;
     xkb_keycode_t keycode = code+8;
     xkb_keysym_t symbol = xkb_state_key_get_one_sym(locker->keys, keycode);
     bool ctrl = xkb_state_mod_name_is_active(locker->keys, XKB_MOD_NAME_CTRL, XKB_STATE_MODS_EFFECTIVE) > 0;
+    if (locker->authenticating) {
+        if (symbol == XKB_KEY_Escape)
+            cancel_authentication(locker, VIEW_READY);
+        return;
+    }
     if (symbol == XKB_KEY_Escape || (ctrl && (symbol == XKB_KEY_u || symbol == XKB_KEY_U))) {
         clear_password(locker);
         return;
@@ -342,7 +376,7 @@ static void seat_capabilities(void *data, struct wl_seat *seat, uint32_t caps)
         wl_keyboard_release(locker->keyboard);
         locker->keyboard = NULL;
         locker->focused = false;
-        locker->cancelled_attempt = true;
+        cancel_authentication(locker, VIEW_READY);
         clear_password(locker);
     }
 }
@@ -446,11 +480,34 @@ static bool update(struct locker *locker)
     return true;
 }
 
+static bool finish_authentication(struct locker *locker)
+{
+    enum auth_result result;
+    if (!auth_finish(&locker->attempt, &result))
+        return true;
+    // Dispatch queued focus changes before using a successful credential.
+    if (!locker->cancelled_attempt && locker->focused && result == AUTH_APPROVED) {
+        if (wl_display_roundtrip(locker->display) < 0)
+            return false;
+        (void)authentication_wait(locker);
+    }
+    locker->authenticating = false;
+    if (locker->cancelled_attempt || !locker->focused)
+        return true;
+    if (result == AUTH_APPROVED) {
+        locker->approved = true;
+    } else {
+        locker->status = result == AUTH_DENIED ? VIEW_DENIED : VIEW_UNAVAILABLE;
+        locker->dirty = true;
+    }
+    return true;
+}
+
 static bool process_events(struct locker *locker)
 {
     struct pollfd events[] = {
         { .fd = wl_display_get_fd(locker->display), .events = POLLIN },
-        { .fd = locker->attempt.completed, .events = POLLIN },
+        { .fd = locker->attempt.pidfd, .events = POLLIN },
         { .fd = locker->health_fd, .events = POLLIN },
     };
     if (wl_display_flush(locker->display) < 0) {
@@ -458,30 +515,19 @@ static bool process_events(struct locker *locker)
             return false;
         events[0].events |= POLLOUT;
     }
-    int count = poll(events, sizeof(events)/sizeof(events[0]), 1000);
+    int count = poll(events, sizeof(events)/sizeof(events[0]), authentication_wait(locker));
     if (count < 0)
         return errno == EINTR;
     if (events[0].revents & (POLLERR | POLLHUP | POLLNVAL))
         return false;
     if ((events[0].revents & POLLIN) && wl_display_dispatch(locker->display) < 0)
         return false;
-    if (events[1].revents & POLLIN) {
-        eventfd_t result;
-        if (eventfd_read(events[1].fd, &result) < 0 || pthread_join(locker->worker, NULL) != 0)
-            return false;
-        if (locker->attempt.result == AUTH_APPROVED && wl_display_roundtrip(locker->display) < 0)
-            return false;
-        locker->authenticating = false;
-        if (locker->cancelled_attempt || !locker->focused) {
-            locker->status = VIEW_READY;
-            locker->dirty = true;
-        } else if (locker->attempt.result == AUTH_APPROVED) {
-            locker->approved = true;
-        } else {
-            locker->status = locker->attempt.result == AUTH_DENIED ? VIEW_DENIED : VIEW_UNAVAILABLE;
-            locker->dirty = true;
-        }
-    }
+    (void)authentication_wait(locker);
+    if (events[1].revents & (POLLERR | POLLNVAL))
+        return false;
+    if (locker->authenticating && (locker->attempt.pidfd < 0 || events[1].revents & (POLLIN | POLLHUP)) &&
+        !finish_authentication(locker))
+        return false;
     if (events[2].revents & (POLLERR | POLLHUP | POLLNVAL))
         return false;
     if (events[2].revents & POLLIN) {
@@ -509,7 +555,8 @@ int main(int argc, char **argv)
         return 0;
     if (!getenv("WAYLAND_SOCKET") || prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) == -1)
         return 1;
-    struct locker locker = { .attempt = { .account = strdup(account->pw_name) }, .health_fd = -1 };
+    struct locker locker = { .account = strdup(account->pw_name), .health_fd = -1,
+                             .attempt = { .pidfd = -1, .result_fd = -1, .cancel_fd = -1 } };
     const char *health = getenv("LUMA_LOCK_HEALTH_FD");
     if (health) {
         char *end;
@@ -518,14 +565,12 @@ int main(int argc, char **argv)
             return 1;
         locker.health_fd = (int)fd;
     }
-    if (!locker.attempt.account)
+    if (!locker.account)
         return 1;
     // The kernel may decline to lock memory in a constrained user session.
     (void)mlock(locker.password, sizeof(locker.password));
-    (void)mlock(locker.attempt.password, sizeof(locker.attempt.password));
-    locker.attempt.completed = eventfd(0, EFD_CLOEXEC | EFD_NONBLOCK);
     locker.xkb = xkb_context_new(XKB_CONTEXT_NO_FLAGS);
-    if (locker.attempt.completed < 0 || !locker.xkb)
+    if (!locker.xkb)
         return 1;
     const char *locale = setlocale(LC_CTYPE, "");
     struct xkb_compose_table *table = xkb_compose_table_new_from_locale(
@@ -559,6 +604,7 @@ int main(int argc, char **argv)
         if (!process_events(&locker))
             break;
     }
+    auth_cancel(&locker.attempt);
     lock_accessibility_close(&accessibility);
 
     clear_password(&locker);

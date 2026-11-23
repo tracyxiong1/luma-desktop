@@ -54,6 +54,7 @@ static const char *hint(enum view_status status)
     case VIEW_CHECKING: return "Checking password…";
     case VIEW_DENIED: return "Couldn’t unlock. Try again.";
     case VIEW_UNAVAILABLE: return "Authentication is unavailable.";
+    case VIEW_TIMED_OUT: return "Authentication timed out. Try again.";
     case VIEW_READY: return "Press Enter to unlock";
     }
     return "";

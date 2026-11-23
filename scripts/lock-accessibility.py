@@ -18,7 +18,8 @@ ROOT = '/org/a11y/atspi/accessible/root'
 NULL = ['', '/org/a11y/atspi/null']
 APP_NAME = 'Luma Lock Screen'
 STATUS_MESSAGES = ('Press Enter to unlock', 'Checking password…',
-                   'Couldn’t unlock. Try again.', 'Authentication is unavailable.')
+                   'Couldn’t unlock. Try again.', 'Authentication is unavailable.',
+                   'Authentication timed out. Try again.')
 CHECKING = 1
 STATE_BITS = dict(active=1, busy=3, editable=7, enabled=8, focusable=11,
                   focused=12, sensitive=24, showing=25, single_line=26, visible=30)

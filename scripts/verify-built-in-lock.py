@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import select
 import shlex
 import signal
 import subprocess
@@ -39,7 +40,10 @@ observations = Path(sys.argv[1])
 kind = os.environ.get('PAM_TYPE')
 if kind == 'auth':
     valid = sys.stdin.buffer.read(512) == b'Quartz7'
-    if (observations/'slow-auth').exists():
+    if (observations/'block-auth').exists():
+        (observations/'blocked-pam').write_text(str(os.getpid()) + '\\n')
+        time.sleep(45)
+    elif (observations/'slow-auth').exists():
         (observations/'auth-started').touch()
         time.sleep(6.5)
     else:
@@ -213,7 +217,7 @@ def lock_from_controls(desktop, entry, a11y, record):
     record('Control Center locks through the original '+entry+' activation')
 
 
-def exercise(desktop, run, observations, mode, record, entry, a11y, lock_a11y, stall):
+def exercise(desktop, run, observations, mode, record, entry, a11y, lock_a11y, stall, attempt_recovery):
     session, control, remote = desktop.session, desktop.control, desktop.remote
     assert session['display'] != ':1' and session['session_lock'] == 'pam'
     outputs = desktop.state()['outputs']
@@ -427,8 +431,86 @@ def exercise(desktop, run, observations, mode, record, entry, a11y, lock_a11y, s
     assert desktop.window('org.luma.Probe')['id'] == notes['id']
     record('the shipped locker recovers with an empty field and requires fresh PAM authentication')
 
+    if attempt_recovery:
+        (observations/'slow-auth').unlink(missing_ok=True)
+        for interruption in ('timeout', 'escape', 'locker-exit'):
+            cancel = interruption == 'escape'
+            locker_exit = interruption == 'locker-exit'
+            relock()
+            same_locker = wait(locker_child, 'the same locker will handle the next attempt')
+            marker = observations/'block-auth'
+            helper_file = observations/'blocked-pam'
+            helper_file.unlink(missing_ok=True)
+            marker.touch()
+            previous = events()
+            started = time.monotonic()
+            checkpoint = lock_a11y.orca.checkpoint() if lock_a11y else None
+            submit_correct()
+            pid = wait(lambda: helper_file.exists() and helper_file.read_text().strip(), 'real PAM helper blocked')
+            fd = os.pidfd_open(int(pid))
+            helper = select.poll()
+            helper.register(fd, select.POLLIN)
+            prefix = 'pam-attempt-'+interruption
+            try:
+                checking_pixels = checking.crop(status).tobytes()
+                wait(lambda: shot(prefix+'-checking').crop(status).tobytes() == checking_pixels,
+                     'the actual lock screen is checking')
+                if cancel:
+                    key('Escape')
+                if locker_exit:
+                    kill_process(same_locker)
+                    wait(lambda: (pid := locker_child()) and pid != same_locker
+                         and metric()['session_lock'] == 'locked', 'a new locker is confirmed')
+                    if lock_a11y:
+                        lock_a11y.attach()
+                expected = (lambda pixels: pixels == initial) if cancel or locker_exit else (
+                    lambda pixels: pixels not in (initial, checking_pixels, denied.crop(status).tobytes()))
+                image = wait(lambda: image if expected((image := shot(prefix)).crop(status).tobytes()) else None,
+                             'the password prompt returns' if cancel or locker_exit else 'PAM timeout is visible',
+                             timeout=3 if cancel or locker_exit else 18)
+                elapsed = time.monotonic() - started
+                if interruption == 'timeout':
+                    assert 14.5 <= elapsed < 19, elapsed
+                assert image.crop(field).tobytes() == prompt
+                assert helper.poll(1000), 'the abandoned PAM helper is still running'
+                if lock_a11y:
+                    message = 'Press Enter to unlock' if cancel or locker_exit else 'Authentication timed out. Try again.'
+                    wait(lambda: lock_a11y.state(message), 'AT-SPI announces the resulting authentication state')
+                    if interruption == 'timeout':
+                        lock_a11y.hear('timeout', checkpoint, 'Authentication timed out.')
+                remains = locker_child() == same_locker
+                assert remains != locker_exit and metric()['session_lock'] == 'locked'
+                assert not metric()['presented_windows'] and events() == previous and text() == 'beforec'
+                (run/(prefix+'-observation.json')).write_text(json.dumps(dict(
+                    elapsed=elapsed, same_locker=remains, helper_running=False, locked='locked', still_checking=False)))
+            except AssertionError:
+                (run/(prefix+'-observation.json')).write_text(json.dumps(dict(
+                    elapsed=time.monotonic()-started, same_locker=locker_child() == same_locker,
+                    helper_running=not helper.poll(0), locked=metric()['session_lock'],
+                    still_checking=shot(prefix+'-observed').crop(status).tobytes() == checking_pixels)))
+                raise
+            finally:
+                marker.unlink()
+                if not helper.poll(0):
+                    try:
+                        signal.pidfd_send_signal(fd, signal.SIGKILL)
+                    except ProcessLookupError:
+                        pass
+                os.close(fd)
+            record({'escape': 'Escape retires a blocked PAM helper without unlocking',
+                    'timeout': 'the authentication deadline retires the blocked helper and preserves the same locker',
+                    'locker-exit': 'an abrupt locker exit also retires its in-progress PAM helper'}[interruption])
+            if lock_a11y and interruption == 'timeout':
+                record('Orca reads the authentication timeout on the lock screen')
 
-def fixture(base, mode, record, entry, orca_runtime, stall, session_options):
+            submit_correct()
+            wait(lambda: metric()['session_lock'] == 'unlocked', 'a fresh PAM check unlocks the same session')
+            assert events() == previous + ['auth root password-ok', 'account root account-ok']
+            assert desktop.window('org.luma.Probe')['id'] == notes['id']
+            record('a fresh credential can unlock the same session after '+interruption)
+
+
+def fixture(base, mode, record, entry, orca_runtime, stall, attempt_recovery, session_options):
     launch_rejected(base, 'root-owned /etc/pam.d/luma-lock', session_options)
     record('launcher refuses a missing PAM policy before creating a display')
     observations = base/'pam-fixture'
@@ -472,7 +554,7 @@ def fixture(base, mode, record, entry, orca_runtime, stall, session_options):
             try:
                 desktop = HELPERS['Desktop'](run, session, control, remote)
                 lock_a11y = LockAccessibility(orca, session) if orca else None
-                exercise(desktop, run, observations, mode, record, entry, a11y, lock_a11y, stall)
+                exercise(desktop, run, observations, mode, record, entry, a11y, lock_a11y, stall, attempt_recovery)
             finally:
                 if lock_a11y:
                     (run/'orca-observations.json').write_text(json.dumps(lock_a11y.speech, indent=2)+'\n')
@@ -502,6 +584,7 @@ def main():
     parser.add_argument('--entry', choices=('shortcut', 'pointer', 'keyboard', 'accessibility'), default='shortcut')
     parser.add_argument('--orca-runtime', type=Path)
     parser.add_argument('--stall', action='store_true')
+    parser.add_argument('--attempt-recovery', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--private-run', type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -524,7 +607,8 @@ def main():
         def record(name):
             checks.append(name)
             print(name, flush=True)
-        fixture(args.private_run, args.mode, record, args.entry, args.orca_runtime, args.stall, session_options)
+        fixture(args.private_run, args.mode, record, args.entry, args.orca_runtime, args.stall,
+                args.attempt_recovery, session_options)
         (args.private_run/'checks.json').write_text(json.dumps(checks))
         return
 
@@ -541,6 +625,7 @@ def main():
                *(ROOT/'crates/luma-compositor/src'/name for name in ('control.rs', 'session_lock.rs',
                   'shell_actions.rs', 'shell_input/popup.rs'))]
     result = dict(mode=args.mode, entry=args.entry, orca=bool(args.orca_runtime), stall=args.stall,
+                  attempt_recovery=args.attempt_recovery,
                   bundle_commit=bundle.get('commit'), passed=False, checks=[],
                   core_sha256=digest(core), locker_sha256=digest(locker),
                   source_sha256={str(src.relative_to(ROOT)): digest(src) for src in sources})
@@ -550,6 +635,7 @@ def main():
                         'isolated-pam', base, '/usr/bin/python3', __file__, '--private-run', base,
                         '--mode', args.mode, '--entry', args.entry,
                         *(['--stall'] if args.stall else []),
+                        *(['--attempt-recovery'] if args.attempt_recovery else []),
                         *(['--installed-bundle', *args.installed_bundle] if args.installed_bundle else []),
                         *(['--orca-runtime', args.orca_runtime.resolve()] if args.orca_runtime else [])], check=True)
         if args.installed_bundle:

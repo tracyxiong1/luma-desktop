@@ -2,6 +2,7 @@
 #define LUMA_LOCK_AUTH_H
 
 #include <stdbool.h>
+#include <sys/types.h>
 
 #define PASSWORD_CAPACITY 512
 
@@ -12,13 +13,13 @@ enum auth_result {
 };
 
 struct auth_attempt {
-    const char *account;
-    int completed;
-    char password[PASSWORD_CAPACITY];
-    enum auth_result result;
+    pid_t pid;
+    int pidfd, result_fd, cancel_fd;
 };
 
 bool auth_ready(void);
-void *auth_worker(void *data);
+bool auth_start(struct auth_attempt *attempt, const char *account, char password[PASSWORD_CAPACITY]);
+void auth_cancel(struct auth_attempt *attempt);
+bool auth_finish(struct auth_attempt *attempt, enum auth_result *result);
 
 #endif
