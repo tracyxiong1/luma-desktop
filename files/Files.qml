@@ -411,7 +411,16 @@ ApplicationWindow {
         contentItem: ColumnLayout {
             Label { Layout.fillWidth: true; text: fileTasks.draftName; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere; maximumLineCount: 3; elide: Text.ElideMiddle }
             Label { Layout.fillWidth: true; text: operationDialog.operation === "trash" ? "You can undo this task from its history." : operationDialog.operation === "rename" ? "New name" : fileTasks.draftBatch ? "Destination folder for all selected items" : "Destination path, including the file name"; wrapMode: Text.WordWrap }
-            TextField { id: destination; objectName: "task-destination"; Layout.fillWidth: true; visible: operationDialog.operation !== "trash"; Accessible.name: "Task destination"; selectByMouse: true; onAccepted: operationDialog.accept() }
+            TextField {
+                id: destination
+                objectName: "task-destination"
+                Layout.fillWidth: true
+                visible: operationDialog.operation !== "trash"
+                Accessible.name: "Task destination"
+                selectByMouse: true
+                onTextEdited: taskNotice.destinationEdited()
+                onAccepted: operationDialog.accept()
+            }
         }
     }
     Dialog {
@@ -1181,25 +1190,56 @@ ApplicationWindow {
         visible: false
         readonly property string status: fileTasks.taskAnnouncement
         property string publishedText: ""
+        property int destinationEdits: 0
+        property bool waitingForInput: false
         Accessible.role: Accessible.Notification
         Accessible.name: publishedText
         Accessible.focusable: false
         onStatusChanged: {
+            waitingForInput = false
             visible = false
-            if (root.active && status.length) taskNoticeDelay.restart()
-            else taskNoticeDelay.stop()
+            if (root.active && status.length) {
+                // Closing the task dialog can queue focus and selection events before a legacy notification.
+                taskNoticeDelay.interval = !fileTasks.mutating && !browser.has_announcement_listener() ? 1200 : 350
+                taskNoticeDelay.restart()
+            } else {
+                taskNoticeDelay.stop()
+            }
+        }
+        function destinationEdited() {
+            destinationEdits += 1
+            legacyInputQuiet.restart()
+        }
+        function publishNotice() {
+            if (!root.active || !status.length) return
+            // Keep progress out of the same announcement stream as the final result.
+            if (!fileTasks.mutating) {
+                if (browser.has_announcement_listener()) {
+                    footerText.Accessible.announce(status, Accessible.Polite)
+                    return
+                }
+                if (destinationEdits >= 24 && legacyInputQuiet.running) {
+                    waitingForInput = true
+                    return
+                }
+            }
+            publishedText = status
+            visible = true
         }
         Timer {
             id: taskNoticeDelay
             interval: 350
+            onTriggered: taskNotice.publishNotice()
+        }
+        Timer {
+            id: legacyInputQuiet
+            // A burst of path edits can keep a legacy reader echoing keys after the task settles.
+            interval: 6000
             onTriggered: {
-                if (!root.active || !taskNotice.status.length) return
-                // Keep progress out of the same announcement stream as the final result.
-                if (!fileTasks.mutating && browser.has_announcement_listener()) {
-                    footerText.Accessible.announce(taskNotice.status, Accessible.Polite)
-                } else {
-                    taskNotice.publishedText = taskNotice.status
-                    taskNotice.visible = true
+                taskNotice.destinationEdits = 0
+                if (taskNotice.waitingForInput) {
+                    taskNotice.waitingForInput = false
+                    taskNotice.publishNotice()
                 }
             }
         }
@@ -1208,6 +1248,7 @@ ApplicationWindow {
             function onActiveChanged() {
                 if (!root.active) {
                     taskNoticeDelay.stop()
+                    taskNotice.waitingForInput = false
                     taskNotice.visible = false
                 }
             }
