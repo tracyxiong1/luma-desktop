@@ -727,7 +727,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     wait(lambda:not files().get('task_busy',True) and any(t['id']==task_id and t['state']=='undone'for t in files().get('task_history',[])),'actual Undo completes')
                     loaded(fixture)
                 def cancel_staged_copy():
-                    nonlocal actor, speech
+                    nonlocal actor, speech, orca
                     arm_copy = task_gate/'arm-copy'
                     cancelled_target = fixture/'cancelled-before-publish.txt'
                     source = fixture/'a.txt'
@@ -859,6 +859,12 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                                speech=speech.hear(cancel_mark, 'Copy cancelled', timeout=20))
                         assert not actor.find('File task progress', 'progress bar')
                         assert not actor.find('Cancel file task', 'push button')
+                        if not args.batch_status:
+                            queue_button = actor.node('Queue', 'push button')
+                            # Wake Orca's AT-SPI event loop after SIGTERM while the desktop is still alive.
+                            result['orca_cleanup'] = orca.close(
+                                wake=lambda: actor.request('focus', path=queue_button['path']))
+                            orca = None
                         actor.close()
                         actor = None
                         speech = None

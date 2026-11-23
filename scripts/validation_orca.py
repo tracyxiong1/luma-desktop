@@ -122,11 +122,13 @@ pcm.!default {{ type file slave.pcm "sink" file {sink} format "raw" }}
 
         return wait(utterance, f'Orca synthesizes {phrase!r}', timeout)
 
-    def close(self):
+    def close(self, *, wake=None):
         cleaned = True
-        for child in reversed(self.children):
+        for index, child in enumerate(reversed(self.children)):
             if child.poll() is None:
                 child.terminate()
+                if index == 0 and wake:
+                    wake()
             try:
                 child.wait(timeout=10)
             except subprocess.TimeoutExpired:
