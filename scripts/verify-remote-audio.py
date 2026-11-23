@@ -634,7 +634,8 @@ def exercise_orca(desk, app, source, orca, browser_pcm, record, *, exporter=None
         record('a new gesture restores browser playback after graphics loss', **recovered)
 
 
-def exercise_savefiles(desk, app, source, orca, browser_pcm, record, *, exporter=None, verify_chooser=None):
+def exercise_savefiles(desk, app, source, orca, browser_pcm, record, *, exporter=None,
+                       verify_chooser=None, shared_relay=None):
     folder = desk.run.parent/'destination'
     folder.mkdir(mode=0o700)
     names = [f'review-{number:02}.txt' for number in range(28)]
@@ -673,12 +674,44 @@ def exercise_savefiles(desk, app, source, orca, browser_pcm, record, *, exporter
                     and box['y'] >= viewport['y'] - 1
                     and box['y'] + box['height'] <= viewport['y'] + viewport['height'] + 1)
 
+        def painted_review():
+            window = app.window('org.luma.FileChooser')
+            output = app.state()['outputs'][0]
+            box = frame()['review']
+            scale = output['scale']
+            offset = window['geometry_offset']
+            x = round((window['x'] - output['x'] - offset['x'] + box['x']) * scale)
+            y = round((window['y'] - output['y'] - offset['y'] + box['y']) * scale)
+            size = [round(box[axis] * scale) for axis in ('width', 'height')]
+            return app.canvas.evaluate('''(canvas, rectangle) => {
+                const pixels = canvas.getContext('2d').getImageData(...rectangle).data;
+                let checksum = 0;
+                for (let i = 0; i < pixels.length; i += 16) {
+                    checksum = Math.imul(checksum, 31) + pixels[i] + 3 * pixels[i + 1] + 7 * pixels[i + 2] | 0;
+                }
+                return checksum;
+            }''', [x, y, *size])
+
+        def delivered_bytes():
+            with shared_relay.lock:
+                return {path: sum(row['sent_down'] for row in shared_relay.connections if row['channel'] == path)
+                        for path in ('/audio', '/websocket')}
+
         def key_speech(key, index, *, audible, timeout=8):
             desk.page.locator('canvas').focus()
+            observe_shared = shared_relay is not None and audible
+            if observe_shared:
+                old_pixels = painted_review()
+                old_bytes = delivered_bytes()
             observation = browser_speech(desk, source, orca, browser_pcm, lambda: desk.page.keyboard.press(key),
                                          names[index] + '.', audible=audible, timeout=timeout)
             wait(lambda: active_row(index), 'actual focus matches the spoken file name')
             assert app.window('org.luma.FileChooser')['id'] == original['id']
+            if observe_shared:
+                wait(lambda: painted_review() != old_pixels, 'the browser canvas repaints the driven review')
+                received = {path: count - old_bytes[path] for path, count in delivered_bytes().items()}
+                assert all(count > 0 for count in received.values()), received
+                observation['shared_downstream_bytes'] = received
             return observation
 
         button = wait(lambda: button if (button := frame().get('currentFolder', {})).get('enabled') else None,
@@ -778,14 +811,21 @@ def orca_session(root, playwright, record, result, args):
         ):
             assert source.socket != speaker.socket
             proxy = link = None
-            if args.audio_limit_kbps or args.audio_delay_ms:
+            rate_kbps = args.shared_link_kbps or args.audio_limit_kbps
+            if rate_kbps or args.audio_delay_ms:
                 proxy = FaultProxy(urlsplit(session['remote']['url']).port, delay=args.audio_delay_ms / 1000,
-                                   bits_per_second=args.audio_limit_kbps * 1000 if args.audio_limit_kbps else None,
-                                   path='/audio')
+                                   bits_per_second=rate_kbps * 1000 if rate_kbps else None,
+                                   path=None if args.shared_link_kbps else '/audio',
+                                   shared_rate=bool(args.shared_link_kbps))
                 cleanup.callback(proxy.close)
                 link = proxy.url((run/'remote-url').read_text().strip())
             desk = Viewer(browser.page, run, session, control, link=link)
             browser.focus()
+            if args.shared_link_kbps:
+                bandwidth = desk.page.locator('#bandwidth-saving')
+                record('the browser opens the desktop through a shared audio and graphics bottleneck',
+                       mode=bandwidth.get_attribute('data-mode'), lossless=bandwidth.is_checked(),
+                       handshake_ms=bandwidth.get_attribute('data-handshake-ms'))
             if args.voice:
                 assert desk.page.request.get(desk.base+'/session').json()['audio_voice'] == VOICE_AUDIO_FORMAT
                 assert desk.post(profile='unavailable') == (400, {'error': 'audio_profile'})
@@ -807,7 +847,8 @@ def orca_session(root, playwright, record, result, args):
                             record('the live SaveFiles dialog uses the sealed release Qt runtime')
 
                         exercise_savefiles(desk, app, source, orca, browser_pcm, record, exporter=exporter,
-                                           verify_chooser=verify_chooser if release else None)
+                                           verify_chooser=verify_chooser if release else None,
+                                           shared_relay=proxy if args.shared_link_kbps else None)
                     else:
                         exercise_orca(desk, app, source, orca, browser_pcm, record, exporter=exporter)
                     if args.voice:
@@ -824,9 +865,10 @@ def orca_session(root, playwright, record, result, args):
                 finally:
                     result['browser_connection_events'] = list(desk.connection_events)
                     if proxy:
-                        result['audio_link'] = dict(limit_kbps=args.audio_limit_kbps,
+                        result['audio_link'] = dict(limit_kbps=rate_kbps, shared=bool(args.shared_link_kbps),
                             one_way_delay_ms=args.audio_delay_ms,
-                            connections=[{key: item[key] for key in ('sent_down', 'peak_queued_down')}
+                            connections=[{key: item[key] for key in (
+                                             'channel', 'sent_up', 'sent_down', 'peak_queued_down')}
                                          for item in proxy.connections if item['delay'] or item['bits_per_second']])
                     clean = orca.close()
             assert clean
@@ -850,16 +892,22 @@ def main():
     parser.add_argument('--graphics-fault', action='store_true', help='pause the private exporter during Orca playback')
     parser.add_argument('--savefiles', action='store_true', help='exercise SaveFiles review instead of Settings search')
     parser.add_argument('--voice', action='store_true', help='enable the browser voice bandwidth option')
-    parser.add_argument('--audio-limit-kbps', type=int, help='limit each audio connection in the loopback relay')
-    parser.add_argument('--audio-delay-ms', type=int, default=0, help='one-way propagation delay for the loopback audio relay')
+    relay = parser.add_mutually_exclusive_group()
+    relay.add_argument('--audio-limit-kbps', type=int, help='limit each audio connection in the loopback relay')
+    relay.add_argument('--shared-link-kbps', type=int, help='set one shared bit rate per direction for all connections')
+    parser.add_argument('--audio-delay-ms', '--link-delay-ms', type=int, default=0,
+                        help='one-way propagation delay for the shaped connections')
     parser.add_argument('--session-root', type=Path, default=ROOT, help='launch the checkout with the pinned runtime')
     parser.add_argument('--profile', choices=['debug', 'release'], default='debug')
     args = parser.parse_args()
     if (args.firefox_executable or args.graphics_fault or args.savefiles or args.voice
-            or args.audio_limit_kbps is not None or args.audio_delay_ms) and not args.orca_runtime:
+            or args.audio_limit_kbps is not None or args.shared_link_kbps is not None
+            or args.audio_delay_ms) and not args.orca_runtime:
         parser.error('voice, relay and other Orca scenario options require --orca-runtime')
-    if args.audio_delay_ms < 0 or (args.audio_limit_kbps is not None and args.audio_limit_kbps <= 0):
-        parser.error('audio relay delay must be nonnegative and its bandwidth limit must be positive')
+    if args.audio_delay_ms < 0 or any(
+        rate is not None and rate <= 0 for rate in (args.audio_limit_kbps, args.shared_link_kbps)
+    ):
+        parser.error('relay delay must be nonnegative and its bandwidth limit must be positive')
     if args.bundle and not args.bundle_store:
         parser.error('--bundle requires --bundle-store')
     prefix = 'remote-audio-orca-' if args.orca_runtime else 'remote-audio-'

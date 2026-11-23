@@ -1,5 +1,6 @@
 """Test-only loopback TCP relay; never changes host routes or firewall rules."""
 from collections import deque
+from contextlib import nullcontext
 import select
 import socket
 import threading
@@ -7,11 +8,14 @@ import time
 
 
 class FaultProxy:
-    def __init__(self, target_port, *, delay=0, bits_per_second=None, path=None):
+    def __init__(self, target_port, *, delay=0, bits_per_second=None, path=None, shared_rate=False):
+        if shared_rate and not (bits_per_second and bits_per_second > 0):
+            raise ValueError('a shared relay requires a positive bit rate')
         self.target_port = target_port
         self.delay = delay
         self.bits_per_second = bits_per_second
         self.path = path.encode('ascii') if path else None
+        self.shared_clock = {'up': 0, 'down': 0} if shared_rate else None
         self.block_http = False
         self.listener = socket.socket()
         self.listener.bind(('127.0.0.1', 0))
@@ -64,8 +68,7 @@ class FaultProxy:
             state['websocket'] = b'upgrade: websocket' in request.lower()
             request_line = request.split(b'\r\n', 1)[0].split()
             path = request_line[1].split(b'?', 1)[0] if len(request_line) == 3 else b''
-            if path in (b'/websocket', b'/microphone'):
-                state['channel'] = path.decode('ascii')
+            state['channel'] = path.decode('ascii', errors='replace')
             if self.path and path != self.path:
                 state['delay'], state['bits_per_second'] = 0, None
             # Tests can also blackhole new HTTP control requests while the
@@ -85,11 +88,35 @@ class FaultProxy:
                 return
             server = socket.create_connection(('127.0.0.1', self.target_port), timeout=3)
             server.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-            server.sendall(request)
+            queues = {'up': deque(), 'down': deque()}
+            available_at = self.shared_clock if self.shared_clock is not None else {'up': 0, 'down': 0}
+            clock_lock = self.lock if self.shared_clock is not None else nullcontext()
+
+            def enqueue(direction, data):
+                queued = 'queued_' + direction
+                peak = 'peak_' + queued
+                state[queued] += len(data)
+                state[peak] = max(state[peak], state[queued])
+                if state[queued] > 4 * 1024 * 1024:
+                    raise RuntimeError('test relay buffer limit')
+                rate = state['bits_per_second']
+                if not rate:
+                    queues[direction].append((data, time.monotonic() + state['delay']))
+                    return
+                # Reserve serialization before propagation. In a shared
+                # relay, simultaneous TCP connections use the same timeline.
+                with clock_lock:
+                    for offset in range(0, len(data), 4096):
+                        part = data[offset:offset + 4096]
+                        available_at[direction] = max(time.monotonic(), available_at[direction]) + len(part) * 8 / rate
+                        queues[direction].append((part, available_at[direction] + state['delay']))
+
+            if self.shared_clock is not None and state['bits_per_second']:
+                enqueue('up', request)
+            else:
+                server.sendall(request)
             client.setblocking(False)
             server.setblocking(False)
-            queues = {'up': deque(), 'down': deque()}
-            available_at = {'up': 0, 'down': 0}
             while not self.stopped.is_set():
                 now = time.monotonic()
                 blocked = set(state['blocked'])
@@ -121,22 +148,7 @@ class FaultProxy:
                             state['server_eof'] = True
                             continue
                         return
-                    state['queued_' + direction] += len(data)
-                    key = 'peak_queued_' + direction
-                    state[key] = max(state[key], state['queued_' + direction])
-                    if state['queued_' + direction] > 4 * 1024 * 1024:
-                        raise RuntimeError('test relay buffer limit')
-                    # Serialize at a declared per-direction bit rate before
-                    # adding propagation delay. Small chunks bound pacing
-                    # bursts; no host traffic controls are changed.
-                    rate = state['bits_per_second']
-                    if rate:
-                        for offset in range(0, len(data), 4096):
-                            part = data[offset:offset + 4096]
-                            available_at[direction] = max(time.monotonic(), available_at[direction]) + len(part) * 8 / rate
-                            queues[direction].append((part, available_at[direction] + state['delay']))
-                    else:
-                        queues[direction].append((data, time.monotonic() + state['delay']))
+                    enqueue(direction, data)
                 for direction, destination in (('up', server), ('down', client)):
                     if destination not in writable:
                         continue
