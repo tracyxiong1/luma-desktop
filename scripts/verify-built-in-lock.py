@@ -14,6 +14,7 @@ import time
 
 from capture import capture
 from control_client import ControlClient
+from releasectl import Releases
 from validation import path_identity, wait
 from validation_orca import OrcaSpeech
 from validation_remote import RemoteInput
@@ -38,7 +39,11 @@ observations = Path(sys.argv[1])
 kind = os.environ.get('PAM_TYPE')
 if kind == 'auth':
     valid = sys.stdin.buffer.read(512) == b'Quartz7'
-    time.sleep(.70)
+    if (observations/'slow-auth').exists():
+        (observations/'auth-started').touch()
+        time.sleep(6.5)
+    else:
+        time.sleep(.70)
     result = 'password-ok' if valid else 'password-denied'
 elif kind == 'account':
     valid = not (observations/'account-disabled').exists()
@@ -128,9 +133,9 @@ class LockAccessibility:
         self.speech[event] = self.orca.hear(checkpoint, phrase)
 
 
-def launch_rejected(base, message):
+def launch_rejected(base, message, options):
     run = base/'invalid'
-    cmd = [ROOT/'scripts/run-session.sh', '--output-dir', run, '--with-lock-screen']
+    cmd = [*options.get('launcher', [ROOT/'scripts/run-session.sh']), '--output-dir', run, '--with-lock-screen']
     failed = subprocess.run(cmd, text=True, capture_output=True, timeout=15)
     assert failed.returncode == 2 and message in failed.stderr, failed.stderr
     assert not run.exists()
@@ -208,7 +213,7 @@ def lock_from_controls(desktop, entry, a11y, record):
     record('Control Center locks through the original '+entry+' activation')
 
 
-def exercise(desktop, run, observations, mode, record, entry, a11y, lock_a11y):
+def exercise(desktop, run, observations, mode, record, entry, a11y, lock_a11y, stall):
     session, control, remote = desktop.session, desktop.control, desktop.remote
     assert session['display'] != ':1' and session['session_lock'] == 'pam'
     outputs = desktop.state()['outputs']
@@ -374,12 +379,33 @@ def exercise(desktop, run, observations, mode, record, entry, a11y, lock_a11y):
     relock()
     locker_pid = wait(locker_child, 'the shipped locker child is alive')
     update('08-pam-before-crash', lambda img: img.crop(field).tobytes() == prompt)
+    if stall:
+        os.kill(locker_pid, signal.SIGSTOP)
+        try:
+            time.sleep(1.25)
+            assert locker_child() == locker_pid
+        finally:
+            os.kill(locker_pid, signal.SIGCONT)
+        record('a brief pause preserves the same healthy authentication process')
     key('x')
     update('09-pam-partial-before-crash', lambda img: img.crop(field).tobytes() != prompt)
     old_application = lock_a11y.application if lock_a11y else None
-    kill_process(locker_pid)
-    wait(lambda: not Path(f'/proc/{locker_pid}').exists(), 'old locker is retired')
-    wait(locker_child, 'the shipped locker was replaced')
+    if stall:
+        os.kill(locker_pid, signal.SIGSTOP)
+    else:
+        kill_process(locker_pid)
+    try:
+        wait(lambda: not Path(f'/proc/{locker_pid}').exists(), 'old locker is retired', timeout=9)
+    except AssertionError:
+        state = Path(f'/proc/{locker_pid}/status').read_text().split('State:')[1].split()[0]
+        (run/'stall-observation.json').write_text(json.dumps(dict(
+            old_pid=locker_pid, process_state=state, session_lock=metric()['session_lock'])))
+        raise
+    successor = wait(locker_child, 'the shipped locker was replaced')
+    assert successor != locker_pid
+    if stall:
+        assert 'health_timeout' in (run/'compositor.log').read_text()
+        record('the built-in locker’s stalled event loop is identified and replaced')
     wait(lambda: metric()['session_lock'] == 'locked', 'replacement lock is confirmed')
     update('10-pam-after-crash', lambda img: all(rgb == (17, 30, 51) for rgb in panel_colors(img))
            and img.crop(field).tobytes() == prompt)
@@ -389,14 +415,21 @@ def exercise(desktop, run, observations, mode, record, entry, a11y, lock_a11y):
         lock_a11y.attach()
         record('locker failure replaces the AT-SPI application')
     assert not metric()['presented_windows'] and text() == 'beforec'
+    if stall:
+        (observations/'slow-auth').touch()
     submit_correct()
+    if stall:
+        wait(lambda: (observations/'auth-started').exists(), 'the actual PAM worker started waiting')
+        time.sleep(5.3)
+        assert locker_child() == successor and metric()['session_lock'] == 'locked'
+        record('a slow PAM check does not retire a responsive lock screen')
     wait(lambda: metric()['session_lock'] == 'unlocked', 'fresh PAM authentication unlocks the same Core')
     assert desktop.window('org.luma.Probe')['id'] == notes['id']
     record('the shipped locker recovers with an empty field and requires fresh PAM authentication')
 
 
-def fixture(base, mode, record, entry, orca_runtime):
-    launch_rejected(base, 'root-owned /etc/pam.d/luma-lock')
+def fixture(base, mode, record, entry, orca_runtime, stall, session_options):
+    launch_rejected(base, 'root-owned /etc/pam.d/luma-lock', session_options)
     record('launcher refuses a missing PAM policy before creating a display')
     observations = base/'pam-fixture'
     observations.mkdir(0o700)
@@ -415,7 +448,7 @@ def fixture(base, mode, record, entry, orca_runtime):
                       f'account [success=1 default=ignore] {module} quiet quiet_log {path}\n'
                       f'account requisite {deny}\naccount required {permit}\n')
     POLICY.chmod(0o666)
-    launch_rejected(base, 'root-owned /etc/pam.d/luma-lock')
+    launch_rejected(base, 'root-owned /etc/pam.d/luma-lock', session_options)
     record('launcher refuses a policy writable by ordinary group or other users')
     POLICY.chmod(0o644)
 
@@ -428,7 +461,8 @@ def fixture(base, mode, record, entry, orca_runtime):
     accessibility = (runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
                      if entry != 'shortcut' else None)
     env = {'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'} if accessibility else None
-    with HELPERS['launch'](run, home, None, remote=remote_mode, extra_args=options, extra_env=env) as (_, session):
+    with HELPERS['launch'](run, home, None, remote=remote_mode, extra_args=options, extra_env=env,
+                           **session_options) as (_, session):
         assert session['display'] != ':1'
         with ControlClient(session['runtime']) as control:
             remote = RemoteInput(session, run, control) if remote_mode else None
@@ -438,7 +472,7 @@ def fixture(base, mode, record, entry, orca_runtime):
             try:
                 desktop = HELPERS['Desktop'](run, session, control, remote)
                 lock_a11y = LockAccessibility(orca, session) if orca else None
-                exercise(desktop, run, observations, mode, record, entry, a11y, lock_a11y)
+                exercise(desktop, run, observations, mode, record, entry, a11y, lock_a11y, stall)
             finally:
                 if lock_a11y:
                     (run/'orca-observations.json').write_text(json.dumps(lock_a11y.speech, indent=2)+'\n')
@@ -450,7 +484,7 @@ def fixture(base, mode, record, entry, orca_runtime):
                     remote.close(control)
     if mode == 'native' and entry == 'pointer':
         disabled_run = base/'disabled'
-        with HELPERS['launch'](disabled_run, home, None) as (_, session):
+        with HELPERS['launch'](disabled_run, home, None, **session_options) as (_, session):
             with ControlClient(session['runtime']) as control:
                 assert not control.state()['state']['session_lock_available']
                 desktop = HELPERS['Desktop'](disabled_run, session, control)
@@ -467,8 +501,22 @@ def main():
     parser.add_argument('--mode', choices=('native', 'remote', 'dual'), default='native')
     parser.add_argument('--entry', choices=('shortcut', 'pointer', 'keyboard', 'accessibility'), default='shortcut')
     parser.add_argument('--orca-runtime', type=Path)
+    parser.add_argument('--stall', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--private-run', type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
+    session_options, bundle = {}, {}
+    core, locker = CORE, LOCKER
+    if args.installed_bundle:
+        store, name = args.installed_bundle
+        releases = Releases(Path(store))
+        product, bundle = releases.validate(name)
+        session_options = dict(session_root=product, launcher=[
+            '/usr/bin/python3', str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
+            'launch', '--bundle', name, '--',
+        ])
+        core = product/'target'/bundle['profile']/'luma-compositor'
+        locker = product/'.local/session-lock/luma-lock'
     if args.private_run:
         # The fixture only writes to the bind-mounted empty directory created by its parent.
         assert Path('/etc/pam.d').samefile(args.private_run/'private-pam')
@@ -476,7 +524,7 @@ def main():
         def record(name):
             checks.append(name)
             print(name, flush=True)
-        fixture(args.private_run, args.mode, record, args.entry, args.orca_runtime)
+        fixture(args.private_run, args.mode, record, args.entry, args.orca_runtime, args.stall, session_options)
         (args.private_run/'checks.json').write_text(json.dumps(checks))
         return
 
@@ -492,13 +540,17 @@ def main():
                ROOT/'shell/main.py',
                *(ROOT/'crates/luma-compositor/src'/name for name in ('control.rs', 'session_lock.rs',
                   'shell_actions.rs', 'shell_input/popup.rs'))]
-    result = dict(mode=args.mode, entry=args.entry, orca=bool(args.orca_runtime), passed=False, checks=[], core_sha256=digest(CORE), locker_sha256=digest(LOCKER),
+    result = dict(mode=args.mode, entry=args.entry, orca=bool(args.orca_runtime), stall=args.stall,
+                  bundle_commit=bundle.get('commit'), passed=False, checks=[],
+                  core_sha256=digest(core), locker_sha256=digest(locker),
                   source_sha256={str(src.relative_to(ROOT)): digest(src) for src in sources})
     try:
         subprocess.run(['unshare', '--user', '--map-root-user', '--mount', '--propagation', 'private', '--',
                         '/bin/sh', '-c', 'mount --bind "$1/private-pam" /etc/pam.d && shift && exec "$@"',
                         'isolated-pam', base, '/usr/bin/python3', __file__, '--private-run', base,
                         '--mode', args.mode, '--entry', args.entry,
+                        *(['--stall'] if args.stall else []),
+                        *(['--installed-bundle', *args.installed_bundle] if args.installed_bundle else []),
                         *(['--orca-runtime', args.orca_runtime.resolve()] if args.orca_runtime else [])], check=True)
         assert before == tuple(map(path_identity, REFERENCE))
         result['checks'] = json.loads((base/'checks.json').read_text()) + [

@@ -478,6 +478,7 @@ def launch_generation(parser, args, core_recovery=None):
     env.pop('LUMA_CORE_HEALTH_FD', None)
     env.pop('LUMA_SHELL_HEALTH_FD', None)
     env.pop('LUMA_SESSION_LOCKER', None)
+    env.pop('LUMA_BUILTIN_LOCKER_WATCHDOG', None)
     env.pop('LUMA_RECOVERY_START_LOCKED', None)
     env.pop('LUMA_LOCK_ACCESSIBILITY_HELPER', None)
     env.pop('LUMA_LOCK_ACCESSIBILITY_BUS', None)
@@ -762,6 +763,7 @@ def launch_generation(parser, args, core_recovery=None):
                 compositor_env['LUMA_RECOVERY_START_LOCKED'] = (
                     'wait_for_logind' if args.with_logind_sleep_lock else '1')
         if args.with_lock_screen:
+            compositor_env['LUMA_BUILTIN_LOCKER_WATCHDOG'] = '1'
             compositor_env['LUMA_LOCK_ACCESSIBILITY_HELPER'] = str(ROOT/'scripts/lock-accessibility.py')
             compositor_env['LUMA_LOCK_ACCESSIBILITY_BUS'] = f'unix:path={runtime / "bus"}'
         compositor_env.pop('LUMA_VIRTUAL_DUAL_OUTPUT', None)

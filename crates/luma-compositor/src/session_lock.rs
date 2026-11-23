@@ -3,7 +3,10 @@ use std::{
     io,
     os::{
         fd::{AsRawFd, BorrowedFd, OwnedFd},
-        unix::{net::UnixStream, process::CommandExt},
+        unix::{
+            net::{UnixDatagram, UnixStream},
+            process::CommandExt,
+        },
     },
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
@@ -44,6 +47,100 @@ use crate::{focus::KeyboardFocus, state::ClientState, Luma};
 const LOCKER_RESTART_LIMIT: usize = 3;
 const LOCKER_RESTART_WINDOW: Duration = Duration::from_secs(30);
 const LOCKER_RESTART_DELAY: Duration = Duration::from_millis(250);
+const LOCKER_START_TIMEOUT: Duration = Duration::from_secs(10);
+const LOCKER_PROBE_INTERVAL: Duration = Duration::from_secs(1);
+const LOCKER_PROBE_TIMEOUT: Duration = Duration::from_secs(5);
+
+struct LockerDeadline {
+    timeout: Duration,
+    expires_at: Instant,
+    observed_at: Instant,
+    extended: bool,
+}
+
+impl LockerDeadline {
+    fn new(now: Instant, timeout: Duration) -> Self {
+        Self {
+            timeout,
+            expires_at: now + timeout,
+            observed_at: now,
+            extended: false,
+        }
+    }
+
+    fn expired(&mut self, now: Instant) -> bool {
+        if !self.extended && now.duration_since(self.observed_at) >= LOCKER_PROBE_INTERVAL {
+            // Give the same locker an observed interval after Core was delayed.
+            self.expires_at = now + self.timeout;
+            self.extended = true;
+        }
+        self.observed_at = now;
+        now >= self.expires_at
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn locker_deadline_extends_once_after_an_observation_gap() {
+        let start = Instant::now();
+        let mut deadline = LockerDeadline::new(start, LOCKER_PROBE_TIMEOUT);
+        let resume = start + LOCKER_PROBE_TIMEOUT + Duration::from_secs(1);
+        assert!(!deadline.expired(resume));
+        let final_deadline = resume + LOCKER_PROBE_TIMEOUT;
+        assert!(!deadline.expired(final_deadline - Duration::from_millis(1)));
+        assert!(deadline.expired(final_deadline));
+        assert!(deadline.expired(final_deadline + Duration::from_secs(2)));
+    }
+}
+
+struct LockerWatchdog {
+    startup: Option<LockerDeadline>,
+    channel: Option<UnixDatagram>,
+    probe: Option<LockerDeadline>,
+    next_probe: Instant,
+    sequence: u64,
+}
+
+impl LockerWatchdog {
+    fn new(channel: Option<UnixDatagram>) -> Self {
+        let now = Instant::now();
+        Self {
+            startup: Some(LockerDeadline::new(now, LOCKER_START_TIMEOUT)),
+            channel,
+            probe: None,
+            next_probe: now,
+            sequence: 0,
+        }
+    }
+
+    fn failure(&mut self) -> Option<&'static str> {
+        let now = Instant::now();
+        if let Some(startup) = self.startup.as_mut() {
+            return startup.expired(now).then_some("startup_timeout");
+        }
+        let channel = self.channel.as_ref()?;
+        if let Some(probe) = self.probe.as_mut() {
+            let mut response = [0; 8];
+            if matches!(channel.recv(&mut response), Ok(8))
+                && response == self.sequence.to_be_bytes()
+            {
+                self.probe = None;
+                self.next_probe = now + LOCKER_PROBE_INTERVAL;
+                return None;
+            }
+            return probe.expired(now).then_some("health_timeout");
+        }
+        if now >= self.next_probe {
+            self.sequence += 1;
+            let _ = channel.send(&self.sequence.to_be_bytes());
+            self.probe = Some(LockerDeadline::new(now, LOCKER_PROBE_TIMEOUT));
+        }
+        None
+    }
+}
 
 enum LockerRetry {
     Idle,
@@ -65,6 +162,8 @@ pub(crate) struct SessionProtection {
     manager: SessionLockManagerState,
     executable: Option<PathBuf>,
     child: Option<Child>,
+    watchdog: Option<LockerWatchdog>,
+    probe_locker: bool,
     connection: Option<ClientId>,
     active: bool,
     owner: Option<ExtSessionLockV1>,
@@ -88,6 +187,8 @@ impl SessionProtection {
             }),
             executable: std::env::var_os("LUMA_SESSION_LOCKER").map(PathBuf::from),
             child: None,
+            watchdog: None,
+            probe_locker: std::env::var_os("LUMA_BUILTIN_LOCKER_WATCHDOG").is_some(),
             connection: None,
             active: false,
             owner: None,
@@ -115,8 +216,13 @@ fn configure(surface: &LockSurface, size: Size<i32, Logical>) {
     surface.send_configure();
 }
 
-fn spawn(executable: &Path, socket: &UnixStream) -> io::Result<Child> {
+fn spawn(
+    executable: &Path,
+    socket: &UnixStream,
+    health: Option<&UnixDatagram>,
+) -> io::Result<Child> {
     let fd = socket.as_raw_fd();
+    let health_fd = health.map(AsRawFd::as_raw_fd);
     let parent = rustix::process::getpid();
     let mut command = Command::new(executable);
     command.env_clear();
@@ -140,6 +246,9 @@ fn spawn(executable: &Path, socket: &UnixStream) -> io::Result<Child> {
     command
         .env("WAYLAND_SOCKET", fd.to_string())
         .stdin(Stdio::null());
+    if let Some(health_fd) = health_fd {
+        command.env("LUMA_LOCK_HEALTH_FD", health_fd.to_string());
+    }
     // SAFETY: after fork, make only async-signal-safe syscalls. The parent
     // retains close-on-exec and the locker must retire with its Core.
     unsafe {
@@ -151,6 +260,12 @@ fn spawn(executable: &Path, socket: &UnixStream) -> io::Result<Child> {
                 ));
             }
             rustix::io::fcntl_setfd(BorrowedFd::borrow_raw(fd), rustix::io::FdFlags::empty())?;
+            if let Some(health_fd) = health_fd {
+                rustix::io::fcntl_setfd(
+                    BorrowedFd::borrow_raw(health_fd),
+                    rustix::io::FdFlags::empty(),
+                )?;
+            }
             Ok(())
         });
     }
@@ -209,7 +324,15 @@ impl Luma {
         }
         let started = (|| {
             let (server, client) = UnixStream::pair()?;
-            let mut child = spawn(&executable, &client)?;
+            let (health, child_health) = if self.session_lock.probe_locker {
+                let (parent, child) = UnixDatagram::pair()?;
+                parent.set_nonblocking(true)?;
+                child.set_nonblocking(true)?;
+                (Some(parent), Some(child))
+            } else {
+                (None, None)
+            };
+            let mut child = spawn(&executable, &client, child_health.as_ref())?;
             let client_state = Arc::new(ClientState {
                 locker: true,
                 ..Default::default()
@@ -223,6 +346,7 @@ impl Luma {
                 }
             };
             self.session_lock.child = Some(child);
+            self.session_lock.watchdog = Some(LockerWatchdog::new(health));
             self.session_lock.connection = Some(connection.id());
             Ok::<(), io::Error>(())
         })();
@@ -233,6 +357,7 @@ impl Luma {
     }
 
     fn retire_locker_connection(&mut self) {
+        self.session_lock.watchdog = None;
         if let Some(connection) = self.session_lock.connection.take() {
             self.display_handle
                 .backend_handle()
@@ -307,7 +432,15 @@ impl Luma {
                 .get_client_data(id.clone())
                 .is_err()
         });
-        if exited || disconnected {
+        let stalled = self
+            .session_lock
+            .watchdog
+            .as_mut()
+            .and_then(LockerWatchdog::failure);
+        if exited || disconnected || stalled.is_some() {
+            if let Some(reason) = stalled {
+                tracing::warn!(reason, "Replacing an unresponsive session locker");
+            }
             self.retire_locker_connection();
             if let Some(mut child) = self.session_lock.child.take() {
                 if !exited {
@@ -377,6 +510,9 @@ impl Luma {
         if let Some(pending) = self.session_lock.pending.take() {
             if pending.ext_session_lock().is_alive() {
                 pending.lock();
+                if let Some(watchdog) = self.session_lock.watchdog.as_mut() {
+                    watchdog.startup = None;
+                }
             }
         }
         if self.session_locked() {
@@ -509,6 +645,7 @@ impl SessionLockHandler for Luma {
         self.session_lock.surfaces.clear();
         self.session_lock.active = false;
         self.session_lock.retry = LockerRetry::Idle;
+        self.session_lock.watchdog = None;
         if self.remote_input.allows_input() {
             if let Some(window) = self.session_lock.restore_focus.take() {
                 self.restore_remote_focus(window);

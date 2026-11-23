@@ -6,6 +6,8 @@
 #include "view.h"
 
 #include <errno.h>
+#include <fcntl.h>
+#include <limits.h>
 #include <locale.h>
 #include <poll.h>
 #include <pthread.h>
@@ -17,6 +19,7 @@
 #include <sys/eventfd.h>
 #include <sys/mman.h>
 #include <sys/prctl.h>
+#include <sys/socket.h>
 #include <time.h>
 #include <unistd.h>
 #include <wayland-client.h>
@@ -49,6 +52,7 @@ struct locker {
     struct xkb_compose_state *compose;
     struct auth_attempt attempt;
     pthread_t worker;
+    int health_fd;
     char password[PASSWORD_CAPACITY];
     size_t length, entered;
     bool dirty, locked, finished, approved, authenticating;
@@ -447,6 +451,7 @@ static bool process_events(struct locker *locker)
     struct pollfd events[] = {
         { .fd = wl_display_get_fd(locker->display), .events = POLLIN },
         { .fd = locker->attempt.completed, .events = POLLIN },
+        { .fd = locker->health_fd, .events = POLLIN },
     };
     if (wl_display_flush(locker->display) < 0) {
         if (errno != EAGAIN)
@@ -477,6 +482,16 @@ static bool process_events(struct locker *locker)
             locker->dirty = true;
         }
     }
+    if (events[2].revents & (POLLERR | POLLHUP | POLLNVAL))
+        return false;
+    if (events[2].revents & POLLIN) {
+        uint8_t probe[8];
+        ssize_t length = recv(locker->health_fd, probe, sizeof(probe), MSG_DONTWAIT);
+        if (length == (ssize_t)sizeof(probe) &&
+            send(locker->health_fd, probe, sizeof(probe), MSG_DONTWAIT | MSG_NOSIGNAL) < 0 &&
+            errno != EAGAIN && errno != EINTR)
+            return false;
+    }
     return true;
 }
 
@@ -494,7 +509,15 @@ int main(int argc, char **argv)
         return 0;
     if (!getenv("WAYLAND_SOCKET") || prctl(PR_SET_DUMPABLE, 0, 0, 0, 0) == -1)
         return 1;
-    struct locker locker = { .attempt = { .account = strdup(account->pw_name) } };
+    struct locker locker = { .attempt = { .account = strdup(account->pw_name) }, .health_fd = -1 };
+    const char *health = getenv("LUMA_LOCK_HEALTH_FD");
+    if (health) {
+        char *end;
+        long fd = strtol(health, &end, 10);
+        if (fd < 3 || fd > INT_MAX || *end || fcntl((int)fd, F_SETFD, FD_CLOEXEC) < 0)
+            return 1;
+        locker.health_fd = (int)fd;
+    }
     if (!locker.attempt.account)
         return 1;
     // The kernel may decline to lock memory in a constrained user session.

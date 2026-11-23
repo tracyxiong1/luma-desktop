@@ -7,6 +7,7 @@
 #include <linux/input-event-codes.h>
 #include <stdbool.h>
 #include <stdint.h>
+#include <signal.h>
 #include <stdio.h>
 #include <string.h>
 #include <sys/mman.h>
@@ -60,6 +61,16 @@ static bool commanded(const char *name)
     char path[PATH_MAX];
     path_for(name, path);
     return access(path, F_OK) == 0;
+}
+
+static bool take_command(const char *name)
+{
+    char path[PATH_MAX];
+    path_for(name, path);
+    if (unlink(path) == 0)
+        return true;
+    assert(errno == ENOENT);
+    return false;
 }
 
 static void keymap(void *data, struct wl_keyboard *keyboard, uint32_t format,
@@ -300,6 +311,10 @@ int main(int argc, char **argv)
     bool probe = strcmp(argv[1], "--probe") == 0;
     if (!probe)
         directory = argv[1];
+    if (!probe && take_command("stall-startup")) {
+        mark("stalled");
+        raise(SIGSTOP);
+    }
     display = wl_display_connect(NULL);
     assert(display);
     struct wl_registry *registry = wl_display_get_registry(display);
@@ -324,10 +339,7 @@ int main(int argc, char **argv)
         return 0;
     }
     while (!unlocked && !finished && wl_display_roundtrip(display) >= 0) {
-        if (locked && commanded("disconnect")) {
-            char path[PATH_MAX];
-            path_for("disconnect", path);
-            assert(unlink(path) == 0);
+        if (locked && take_command("disconnect")) {
             wl_display_disconnect(display);
             for (;;)
                 pause();

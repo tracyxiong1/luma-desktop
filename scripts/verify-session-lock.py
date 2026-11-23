@@ -47,7 +47,7 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def exercise(base, binary, *, remote_input, dual, record, result, options, premature=False):
+def exercise(base, binary, *, remote_input, dual, record, result, options, premature=False, startup_timeout=False):
     home, run, commands = base/'home', base/'live', base/'commands'
     home.mkdir(0o700, parents=True)
     commands.mkdir(0o700)
@@ -72,13 +72,13 @@ def exercise(base, binary, *, remote_input, dual, record, result, options, prema
             remote = RemoteInput(session, run, control) if remote_input else None
             try:
                 desktop = HELPERS['Desktop'](run, session, control, remote)
-                verify_lock(desktop, run, commands, binary, dual, record, result, premature)
+                verify_lock(desktop, run, commands, binary, dual, record, result, premature, startup_timeout)
             finally:
                 if remote:
                     remote.close(control)
 
 
-def verify_lock(desktop, run, commands, binary, dual, record, result, premature):
+def verify_lock(desktop, run, commands, binary, dual, record, result, premature, startup_timeout):
     session, control, remote = desktop.session, desktop.control, desktop.remote
     app_env = dict(os.environ, XDG_RUNTIME_DIR=session['runtime'],
                    WAYLAND_DISPLAY=session['wayland_display'])
@@ -139,6 +139,37 @@ def verify_lock(desktop, run, commands, binary, dual, record, result, premature)
         assert metric()['presented_windows'] == [] and text() == 'before'
         record('a premature protocol unlock is rejected and cannot expose the desktop')
         return
+    if startup_timeout:
+        (commands/'stall-startup').touch()
+        desktop.send('keydown', 'Super_L', 'key', 'l', 'keyup', 'Super_L')
+        original = int(mark('stalled'))
+        assert Path(f'/proc/{original}/status').read_text().split('State:')[1].split()[0] == 'T'
+        assert metric()['session_lock'] == 'locking'
+        solid('01-stalled-locker', BLACK)
+        try:
+            replacement = wait(lambda: (commands/'locked').is_file() and (commands/'locked').read_text().strip(),
+                               'an external locker that never requested the lock is replaced', timeout=14)
+        except AssertionError:
+            result['at_startup_timeout'] = dict(state=metric()['session_lock'],
+                                                stalled_pid_alive=Path(f'/proc/{original}').exists())
+            raise
+        assert int(replacement) != original and not Path(f'/proc/{original}').exists()
+        solid('02-replacement-protected', BLACK)
+        assert text() == 'before' and not metric()['presented_windows']
+        record('a live external client that stalls before confirming the lock is replaced behind black frames')
+        (commands/'draw').touch()
+        solid('03-recovered-credential', LOCK_COLOR)
+        assert int(mark('keyboard')) == int(replacement)
+        desktop.send('key', 'Return')
+        assert int(mark('rejected')) == int(replacement)
+        desktop.send('key', 'a', 'Return')
+        wait(lambda: metric()['session_lock'] == 'unlocked'
+             and HELPERS['read'](run/'qt-ime.json').get('focused') is True, 'fresh credentials restore Notes')
+        desktop.send('key', 'c')
+        wait(lambda: text() == 'beforec', 'same Note accepts input')
+        record('fresh authentication on the replacement returns input to the original application')
+        return
+
     lock()
     solid('01-black-at-confirmation', BLACK)
     record('the confirmed lock frame replaces the entire desktop before the locker paints')
@@ -245,6 +276,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--dual-output', action='store_true')
+    parser.add_argument('--startup-timeout', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     options, bundle = {}, {}
@@ -266,6 +298,7 @@ def main():
         'winit.rs', 'winit/render.rs', 'xwayland.rs',
     ))
     result = dict(passed=False, remote_input=args.remote_input, dual_output=args.dual_output,
+                  startup_timeout=args.startup_timeout,
                   compositor_builds=[], checks=[], bundle_commit=bundle.get('commit'),
                   bundle_profile=bundle.get('profile'),
                   source_sha256={str(path.relative_to(ROOT)): digest(path) for path in files})
@@ -281,8 +314,8 @@ def main():
         result['fixture_sha256'] = digest(binary)
         result['protocol_sha256'] = digest(protocol)
         exercise(base, binary, remote_input=args.remote_input, dual=args.dual_output, record=record,
-                 result=result, options=options)
-        if not (args.remote_input or args.dual_output):
+                 result=result, options=options, startup_timeout=args.startup_timeout)
+        if not (args.remote_input or args.dual_output or args.startup_timeout):
             exercise(base/'premature', binary, remote_input=False, dual=False, record=record,
                      result=result, options=options, premature=True)
         assert original == tuple(map(path_identity, reference))
