@@ -11,6 +11,8 @@ from notification_service import MAX_SNAPSHOT
 class Notifications(QObject):
     changed = Signal()
     centerChanged = Signal()
+    historyChanging = Signal()
+    historyChanged = Signal()
 
     def __init__(self, desktop, history, parent=None):
         super().__init__(parent)
@@ -55,12 +57,18 @@ class Notifications(QObject):
         if notice != self.current:
             self.current = notice
             self.changed.emit()
-        self.history.update(snapshot.get('history', []))
+        rows = snapshot.get('history', [])
+        history_changed = self.history.rows != rows
+        if history_changed:
+            self.historyChanging.emit()
+            self.history.update(rows)
         state = (snapshot.get('quiet', False), snapshot.get('has_history', False),
                  bool(snapshot), snapshot.get('preference_error', ''))
         if state != (self.quiet, self.has_closed, self.available, self.preference_error):
             self.quiet, self.has_closed, self.available, self.preference_error = state
             self.centerChanged.emit()
+        if history_changed:
+            self.historyChanged.emit()
 
     @Property('QVariantMap', notify=changed)
     def banner(self):

@@ -14,6 +14,7 @@ Popup {
     property bool historyMounted: false
     property bool previousQuiet: controller.doNotDisturb
     property string quietAnnouncement: ""
+    property var historyFocus: null
     signal diagnosticsChanged()
     popupType: Popup.Window
     focus: true
@@ -49,6 +50,8 @@ Popup {
     }
     Connections {
         target: center.controller
+        function onHistoryChanging() { center.historyFocus = center.captureHistoryFocus() }
+        function onHistoryChanged() { center.restoreHistoryFocus() }
         function onCenterChanged() {
             if (center.previousQuiet === center.controller.doNotDisturb) return
             center.previousQuiet = center.controller.doNotDisturb
@@ -66,6 +69,7 @@ Popup {
     }
     onClosed: {
         quietStatus.visible = false
+        historyFocus = null
         historyMounted = false
         diagnosticsChanged()
     }
@@ -88,6 +92,39 @@ Popup {
         if (!opened || !quietButton.enabled || !nativeMenuWindow) return
         const item = nativeMenuWindow.activeFocusItem
         if (!item || item === centerContent || item === scroll.contentItem) quietButton.forceActiveFocus()
+    }
+
+    function captureHistoryFocus() {
+        if (!opened || !historyMounted || !bridge.windowMenuFocused(center) || !nativeMenuWindow) return null
+        const item = nativeMenuWindow.activeFocusItem
+        if (!item) return null
+        for (let index = 0; index < history.count; ++index) {
+            const row = history.itemAt(index)
+            const part = row ? row.focusPart(item) : null
+            if (part) return {id: row.notificationInfo.id, index, part}
+        }
+        return null
+    }
+
+    function restoreHistoryFocus() {
+        const anchor = historyFocus
+        historyFocus = null
+        if (!anchor || !opened || !bridge.windowMenuFocused(center)) return
+        let target = null
+        for (let index = 0; index < history.count; ++index) {
+            const row = history.itemAt(index)
+            if (row && row.notificationInfo.id === anchor.id) {
+                target = row.focusTarget(anchor.part)
+                break
+            }
+        }
+        if (!target && history.count) {
+            const neighbor = history.itemAt(Math.min(anchor.index, history.count - 1))
+            if (neighbor) target = neighbor.focusTarget({operation: "summary"})
+        }
+        if (!target) target = quietButton.enabled ? quietButton : centerContent
+        if (!target.activeFocus) target.forceActiveFocus(Qt.TabFocusReason)
+        if (target !== quietButton && target !== centerContent) Qt.callLater(center.reveal, target)
     }
 
     component CenterButton: Button {
@@ -217,6 +254,25 @@ Popup {
                         spacing: theme.tokens.space.xs
                         required property var notificationInfo
                         readonly property string title: notificationInfo.title || qsTr("Untitled notification")
+                        function focusPart(item) {
+                            if (item === summary) return {operation: "summary"}
+                            if (item === removeButton) return {operation: "dismiss"}
+                            for (let index = 0; index < noticeActions.count; ++index) {
+                                const action = noticeActions.itemAt(index)
+                                if (action && item === action) return {operation: "invoke", key: action.key}
+                            }
+                            return null
+                        }
+                        function focusTarget(part) {
+                            if (part.operation === "dismiss" && removeButton.enabled) return removeButton
+                            if (part.operation === "invoke") {
+                                for (let index = 0; index < noticeActions.count; ++index) {
+                                    const action = noticeActions.itemAt(index)
+                                    if (action && action.enabled && action.key === part.key) return action
+                                }
+                            }
+                            return summary
+                        }
                         Label {
                             Layout.fillWidth: true
                             Layout.topMargin: theme.tokens.space.sm
@@ -271,6 +327,7 @@ Popup {
                                         }
                                     }
                                     CenterButton {
+                                        id: removeButton
                                         text: "×"
                                         Layout.preferredWidth: 28
                                         Layout.preferredHeight: 26

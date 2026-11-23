@@ -15,6 +15,7 @@ import time
 from capture import capture
 from control_client import ControlClient
 from portal_runtime import verify
+from releasectl import Releases
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
 from validation_orca import OrcaSpeech
@@ -413,6 +414,47 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
     leave_center()
     record('history clear preserves live IDs, removal closes its ID, and a held action cannot dismiss a replacement')
 
+    open_mouse()
+    send('key', 'space')
+    wait(lambda: checked(True), 'Quiet for focus checks')
+    older = await notify('Older focus neighbor')
+    selected = await notify('Focused live notice', actions=['open', 'Open focused notice'])
+    a11y.node('Open focused notice', 'push button')
+    send('key', 'Tab', 'Tab', 'Tab')
+    a11y.node('Open focused notice', 'push button', focused=True)
+    newer = await notify('Newer focus neighbor', app='Fixture B')
+    a11y.node('Newer focus neighbor', 'label')
+    a11y.node('Open focused notice', 'push button', focused=True)
+    assert await notify('Focused replacement', replaces=selected, actions=['open', 'Open replacement']) == selected
+    a11y.node('Open replacement', 'push button', focused=True)
+    send('key', 'space')
+    await event(('ActionInvoked', selected, 'open'))
+    await event(('NotificationClosed', selected, 2))
+    a11y.node('Luma fixture. Focused replacement. Literal <b>body</b>', focused=True)
+    record('arrivals and replacements keep focus on the same action, and archiving focuses its summary')
+
+    send('key', 'Tab')
+    a11y.node('Remove Focused replacement', 'push button', focused=True)
+    send('key', 'space')
+    a11y.node('Fixture B. Newer focus neighbor. Literal <b>body</b>', focused=True)
+    send('key', 'Tab', 'space')
+    await event(('NotificationClosed', newer, 2))
+    a11y.node('Luma fixture. Older focus neighbor. Literal <b>body</b>', focused=True)
+
+    transient = await notify('Focused transient notice', timeout=3000,
+                             hints={'transient': Variant('b', True)})
+    a11y.node('Focused transient notice', 'label')
+    send('key', 'Shift_L+Tab')
+    a11y.node('Remove Focused transient notice', 'push button', focused=True)
+    await event(('NotificationClosed', transient, 1))
+    a11y.node('Luma fixture. Older focus neighbor. Literal <b>body</b>', focused=True)
+    send('key', 'Tab', 'space')
+    await event(('NotificationClosed', older, 2))
+    a11y.node('No notifications', 'label')
+    a11y.node('Do Not Disturb', 'check box', focused=True)
+    leave_center()
+    record('dismissing or expiring a focused row selects its neighbor and an empty list returns to Quiet')
+
     if desk.remote:
         desk.remote.configure_output(640, 480, 1.5)
         wait(lambda: next((output for output in state()['outputs'] if output['width'] == 640
@@ -438,9 +480,14 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
     output = state()['outputs'][0]
     _, y, _, h = item['rect']
     assert center()['y'] < y and y + h <= output['height'], item
+    send('key', 'space')
+    next_row = a11y.node('Luma fixture. Archive sample 55. Archive witness', focused=True)
+    _, y, _, h = next_row['rect']
+    assert center()['y'] < y and y + h <= output['height'], next_row
     leave_center()
-    record('closed history evicts its oldest entries and keyboard navigation scrolls the focused row into view',
-           output={key: output[key] for key in ('width', 'height', 'scale')}, focused_button=item['rect'])
+    record('bounded history scrolls to focused rows during navigation and after removal',
+           output={key: output[key] for key in ('width', 'height', 'scale')},
+           focused_button=item['rect'], next_row=next_row['rect'])
 
 
 async def exercise_recovery(desk, a11y, record, notify, close, event, banner, shown, note,
@@ -741,6 +788,8 @@ def main():
     mode.add_argument('--recovery', action='store_true', help='test supervised Shell replacement and profile recovery')
     mode.add_argument('--orca-runtime', type=Path, help='test actual Orca speech with the private runtime')
     parser.add_argument('--dual-output', action='store_true', help='run Orca with a focused editor on a scaled secondary')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     if args.orca_runtime and args.remote_input:
         parser.error('Orca uses the isolated native input session')
@@ -771,17 +820,27 @@ def main():
     phases = ('replace-shell', 'reuse-profile', 'bad-preference') if args.recovery else (None,)
     output_args = ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.5',
                    '--max-output-size', '3200x2400') if args.dual_output else ()
+    options = dict(extra_args=(*output_args, '--profile', args.profile))
+    if args.installed_bundle:
+        store, name = args.installed_bundle
+        releases = Releases(Path(store))
+        product, bundle = releases.validate(name)
+        options = dict(session_root=product, extra_args=output_args,
+                       launcher=[sys.executable, str(ROOT/'scripts/releasectl.py'), '--store',
+                                 str(releases.store), 'launch', '--bundle', name, '--'])
+        result['installed_bundle'] = dict(name=name, commit=bundle['commit'], payload_sha256=bundle['payload']['sha256'])
     try:
         for index, phase in enumerate(phases):
             phase_run = run if not index else base/phase
             if phase == 'bad-preference':
                 preference.write_bytes(b'invalid\n')
             with helpers.launch(phase_run, home, profile, remote=args.remote_input,
-                                extra_args=output_args,
-                                extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (process, session):
+                                extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}, **options) as (process, session):
                 verify_session(session, phase_run, args, result, record, phase, preference)
             assert process.returncode == 0 and [path_identity(path) for path in references] == original
         record('private notification sessions exit and leave the reference display intact')
+        if args.installed_bundle:
+            assert releases.validate(name) == (product, bundle)
         result['passed'] = True
     finally:
         (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
