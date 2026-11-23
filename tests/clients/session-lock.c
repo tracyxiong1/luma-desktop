@@ -93,6 +93,7 @@ static void key(void *data, struct wl_keyboard *keyboard, uint32_t serial,
         return;
     if (code != KEY_ENTER) {
         credential = credential == 0 ? code : UINT32_MAX;
+        mark("credential-started");
         return;
     }
     if (credential == KEY_A) {
@@ -323,6 +324,14 @@ int main(int argc, char **argv)
         return 0;
     }
     while (!unlocked && !finished && wl_display_roundtrip(display) >= 0) {
+        if (locked && commanded("disconnect")) {
+            char path[PATH_MAX];
+            path_for("disconnect", path);
+            assert(unlink(path) == 0);
+            wl_display_disconnect(display);
+            for (;;)
+                pause();
+        }
         if (locked && !drawn && commanded("draw")) {
             draw();
             drawn = true;

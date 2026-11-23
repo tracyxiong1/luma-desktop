@@ -154,10 +154,13 @@ def exercise(bus, service, session, run, commands, control, remote_input, record
 
         locker_pid = int((commands/'pid').read_text())
         assert f'PPid:\t{pid}\n' in Path(f'/proc/{locker_pid}/status').read_text()
+        (commands/'draw').unlink(missing_ok=True)
+        (commands/'locked').unlink()
         os.kill(locker_pid, signal.SIGKILL)
-        wait(lambda: metrics()['session_lock'] == 'locker_unavailable', 'original child reaped')
+        wait(lambda: (commands/'locked').is_file() and (commands/'locked').read_text().strip()
+             and int((commands/'locked').read_text()) != locker_pid, 'replacement locker is confirmed')
         assert black('04-locker-lost') and rebound.values() == [True] and status()['locked_hint'] is True
-        record('loss of the locker does not clear the hint while the compositor keeps the desktop black')
+        record('replacing the locker keeps the desktop black and does not clear the locked hint')
     finally:
         if remote:
             remote.close(control)

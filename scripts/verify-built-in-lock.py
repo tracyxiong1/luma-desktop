@@ -344,14 +344,15 @@ def exercise(desktop, run, observations, mode, record, entry, a11y, lock_a11y):
     shot('07-desktop-restored')
     record('password and account approval are both required to restore Notes and its keyboard focus')
 
-    if lock_a11y:
-        def relock():
-            desktop.send('keydown', 'Super_L', 'key', 'l', 'keyup', 'Super_L')
-            wait(lambda: metric()['session_lock'] == 'locked', 'replacement lock screen')
+    def relock():
+        desktop.send('keydown', 'Super_L', 'key', 'l', 'keyup', 'Super_L')
+        wait(lambda: metric()['session_lock'] == 'locked', 'replacement lock screen')
+        if lock_a11y:
             lock_a11y.attach()
-            return lock_a11y.publisher_pid()
 
-        publisher = relock()
+    if lock_a11y:
+        relock()
+        publisher = lock_a11y.publisher_pid()
         kill_process(publisher)
         wait(lambda: lock_a11y.find_lock() is None, 'dead publisher application removed')
         assert metric()['session_lock'] == 'locked' and not metric()['presented_windows']
@@ -359,15 +360,39 @@ def exercise(desktop, run, observations, mode, record, entry, a11y, lock_a11y):
         wait(lambda: metric()['session_lock'] == 'unlocked', 'PAM unlocks after publisher failure')
         record('loss of the AT-SPI publisher preserves screen protection and the normal PAM unlock path')
 
-        publisher = relock()
-        process_status = Path(f'/proc/{publisher}/status').read_text().splitlines()
-        locker_pid = int(next(line.split()[1] for line in process_status if line.startswith('PPid:')))
-        assert Path(f'/proc/{locker_pid}/comm').read_text().strip() == 'luma-lock'
-        kill_process(locker_pid)
-        wait(lambda: metric()['session_lock'] == 'locker_unavailable', 'failed locker remains protected')
-        wait(lambda: lock_a11y.find_lock() is None, 'publisher retires after locker failure')
-        assert not metric()['presented_windows']
-        record('the lock application leaves AT-SPI on locker failure and Core keeps the desktop protected')
+    core = session['compositor_pid']
+
+    def locker_child():
+        for pid in Path(f'/proc/{core}/task/{core}/children').read_text().split():
+            try:
+                if Path(f'/proc/{pid}/comm').read_text().strip() == 'luma-lock':
+                    return int(pid)
+            except FileNotFoundError:
+                continue
+        return None
+
+    relock()
+    locker_pid = wait(locker_child, 'the shipped locker child is alive')
+    update('08-pam-before-crash', lambda img: img.crop(field).tobytes() == prompt)
+    key('x')
+    update('09-pam-partial-before-crash', lambda img: img.crop(field).tobytes() != prompt)
+    old_application = lock_a11y.application if lock_a11y else None
+    kill_process(locker_pid)
+    wait(lambda: not Path(f'/proc/{locker_pid}').exists(), 'old locker is retired')
+    wait(locker_child, 'the shipped locker was replaced')
+    wait(lambda: metric()['session_lock'] == 'locked', 'replacement lock is confirmed')
+    update('10-pam-after-crash', lambda img: all(rgb == (17, 30, 51) for rgb in panel_colors(img))
+           and img.crop(field).tobytes() == prompt)
+    if lock_a11y:
+        wait(lambda: (app := lock_a11y.find_lock()) and app[0] != old_application,
+             'the replacement locker publishes a fresh AT-SPI application')
+        lock_a11y.attach()
+        record('locker failure replaces the AT-SPI application')
+    assert not metric()['presented_windows'] and text() == 'beforec'
+    submit_correct()
+    wait(lambda: metric()['session_lock'] == 'unlocked', 'fresh PAM authentication unlocks the same Core')
+    assert desktop.window('org.luma.Probe')['id'] == notes['id']
+    record('the shipped locker recovers with an empty field and requires fresh PAM authentication')
 
 
 def fixture(base, mode, record, entry, orca_runtime):

@@ -8,6 +8,7 @@ use std::{
     path::{Path, PathBuf},
     process::{Child, Command, Stdio},
     sync::Arc,
+    time::{Duration, Instant},
 };
 
 use smithay::{
@@ -40,6 +41,16 @@ use smithay::{
 
 use crate::{focus::KeyboardFocus, state::ClientState, Luma};
 
+const LOCKER_RESTART_LIMIT: usize = 3;
+const LOCKER_RESTART_WINDOW: Duration = Duration::from_secs(30);
+const LOCKER_RESTART_DELAY: Duration = Duration::from_millis(250);
+
+enum LockerRetry {
+    Idle,
+    WaitingFrame,
+    Scheduled(Instant),
+}
+
 enum SleepProtection {
     Awake,
     WaitingForLogind,
@@ -61,6 +72,8 @@ pub(crate) struct SessionProtection {
     surfaces: Vec<(Output, LockSurface)>,
     restore_focus: Option<Window>,
     sleep: SleepProtection,
+    retry: LockerRetry,
+    restarts: Vec<Instant>,
 }
 
 impl SessionProtection {
@@ -82,6 +95,8 @@ impl SessionProtection {
             surfaces: Vec::new(),
             restore_focus: None,
             sleep: SleepProtection::Awake,
+            retry: LockerRetry::Idle,
+            restarts: Vec::new(),
         }
     }
 }
@@ -176,6 +191,7 @@ impl Luma {
         self.session_lock.restore_focus = self.remote_focus_target();
         self.quarantine_seat(false);
         self.session_lock.active = true;
+        self.session_lock.restarts.clear();
         self.session_lock.generation = self.session_lock.generation.saturating_add(1);
         self.revoke_screenshot_on_lock();
         self.dock_thumbnail = None;
@@ -186,6 +202,7 @@ impl Luma {
         let Some(executable) = self.session_lock.executable.clone() else {
             return;
         };
+        self.retire_locker_connection();
         if let Some(mut previous) = self.session_lock.child.take() {
             let _ = previous.kill();
             let _ = previous.wait();
@@ -211,6 +228,26 @@ impl Luma {
         })();
         if let Err(error) = started {
             tracing::warn!(%error, "Session remains locked after the locker could not start");
+            self.retry_locker_after_frame();
+        }
+    }
+
+    fn retire_locker_connection(&mut self) {
+        if let Some(connection) = self.session_lock.connection.take() {
+            self.display_handle
+                .backend_handle()
+                .kill_client(connection, DisconnectReason::ConnectionClosed);
+        }
+    }
+
+    fn retry_locker_after_frame(&mut self) {
+        let now = Instant::now();
+        self.session_lock
+            .restarts
+            .retain(|started| now.duration_since(*started) < LOCKER_RESTART_WINDOW);
+        if self.session_lock.restarts.len() < LOCKER_RESTART_LIMIT {
+            self.session_lock.retry = LockerRetry::WaitingFrame;
+            self.needs_redraw = true;
         }
     }
 
@@ -227,11 +264,8 @@ impl Luma {
         self.session_lock.owner = None;
         self.session_lock.pending = None;
         self.session_lock.surfaces.clear();
-        if let Some(connection) = self.session_lock.connection.take() {
-            self.display_handle
-                .backend_handle()
-                .kill_client(connection, DisconnectReason::ConnectionClosed);
-        }
+        self.session_lock.retry = LockerRetry::Idle;
+        self.retire_locker_connection();
         if let Some(child) = self.session_lock.child.as_mut() {
             let _ = child.kill();
         }
@@ -274,7 +308,7 @@ impl Luma {
                 .is_err()
         });
         if exited || disconnected {
-            self.session_lock.connection = None;
+            self.retire_locker_connection();
             if let Some(mut child) = self.session_lock.child.take() {
                 if !exited {
                     let _ = child.kill();
@@ -287,13 +321,30 @@ impl Luma {
                 self.session_lock.surfaces.clear();
                 self.quarantine_seat(false);
                 self.needs_redraw = true;
+                if matches!(self.session_lock.sleep, SleepProtection::Awake) {
+                    self.retry_locker_after_frame();
+                }
             }
         }
-        if matches!(self.session_lock.sleep, SleepProtection::Resuming)
-            && self.session_lock.child.is_none()
-        {
-            self.session_lock.sleep = SleepProtection::Awake;
-            self.launch_session_locker();
+        if self.session_locked() && self.session_lock.child.is_none() {
+            match self.session_lock.sleep {
+                SleepProtection::Resuming => {
+                    self.session_lock.sleep = SleepProtection::Awake;
+                    self.session_lock.restarts.clear();
+                    self.launch_session_locker();
+                }
+                SleepProtection::Awake => {
+                    if let LockerRetry::Scheduled(at) = self.session_lock.retry {
+                        let now = Instant::now();
+                        if now >= at {
+                            self.session_lock.retry = LockerRetry::Idle;
+                            self.session_lock.restarts.push(now);
+                            self.launch_session_locker();
+                        }
+                    }
+                }
+                _ => {}
+            }
         }
         let surface_count = self.session_lock.surfaces.len();
         let space = &self.space;
@@ -330,6 +381,9 @@ impl Luma {
         }
         if self.session_locked() {
             self.focus_locker();
+        }
+        if locked && matches!(self.session_lock.retry, LockerRetry::WaitingFrame) {
+            self.session_lock.retry = LockerRetry::Scheduled(Instant::now() + LOCKER_RESTART_DELAY);
         }
         self.session_lock.frame_hint.submitted(locked);
     }
@@ -410,6 +464,8 @@ impl Luma {
             "unlocked"
         } else if !matches!(self.session_lock.sleep, SleepProtection::Awake) {
             "sleep_protected"
+        } else if !matches!(self.session_lock.retry, LockerRetry::Idle) {
+            "locker_recovering"
         } else if self.session_lock.child.is_none() {
             "locker_unavailable"
         } else if self.session_lock.owner.is_none() || self.session_lock.pending.is_some() {
@@ -452,6 +508,7 @@ impl SessionLockHandler for Luma {
         self.session_lock.owner = None;
         self.session_lock.surfaces.clear();
         self.session_lock.active = false;
+        self.session_lock.retry = LockerRetry::Idle;
         if self.remote_input.allows_input() {
             if let Some(window) = self.session_lock.restore_focus.take() {
                 self.restore_remote_focus(window);

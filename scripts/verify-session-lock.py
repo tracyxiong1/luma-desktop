@@ -14,6 +14,7 @@ import time
 
 from capture import capture
 from control_client import ControlClient
+from releasectl import Releases
 from validation import path_identity, wait
 from validation_remote import RemoteInput
 
@@ -46,7 +47,7 @@ def digest(path):
     return hashlib.sha256(path.read_bytes()).hexdigest()
 
 
-def exercise(base, binary, *, remote_input, dual, record, premature=False):
+def exercise(base, binary, *, remote_input, dual, record, result, options, premature=False):
     home, run, commands = base/'home', base/'live', base/'commands'
     home.mkdir(0o700, parents=True)
     commands.mkdir(0o700)
@@ -59,19 +60,25 @@ def exercise(base, binary, *, remote_input, dual, record, premature=False):
     if dual:
         extra += ['--with-virtual-dual-output', '--virtual-secondary-scale', '1.25']
 
-    with HELPERS['launch'](run, home, None, remote=remote_input, extra_args=extra) as (_, session):
+    with HELPERS['launch'](run, home, None, remote=remote_input, extra_args=extra, **options) as (_, session):
         assert session['display'] != ':1'
+        exe = Path(f"/proc/{session['compositor_pid']}/exe")
+        if result['bundle_commit']:
+            assert exe.resolve() == options['session_root']/'target'/result['bundle_profile']/'luma-compositor'
+        build = digest(exe)
+        assert build == session['compositor_build']['sha256']
+        result['compositor_builds'].append(build)
         with ControlClient(session['runtime']) as control:
             remote = RemoteInput(session, run, control) if remote_input else None
             try:
                 desktop = HELPERS['Desktop'](run, session, control, remote)
-                verify_lock(desktop, run, commands, binary, dual, record, premature)
+                verify_lock(desktop, run, commands, binary, dual, record, result, premature)
             finally:
                 if remote:
                     remote.close(control)
 
 
-def verify_lock(desktop, run, commands, binary, dual, record, premature):
+def verify_lock(desktop, run, commands, binary, dual, record, result, premature):
     session, control, remote = desktop.session, desktop.control, desktop.remote
     app_env = dict(os.environ, XDG_RUNTIME_DIR=session['runtime'],
                    WAYLAND_DISPLAY=session['wayland_display'])
@@ -109,6 +116,17 @@ def verify_lock(desktop, run, commands, binary, dual, record, premature):
         mark('locked')
         wait(lambda: metric()['session_lock'] == 'locked', 'confirmed lock state')
         assert metric()['presented_windows'] == []
+
+    def reset_commands():
+        for entry in commands.iterdir():
+            entry.unlink()
+
+    def kill(pid):
+        descriptor = os.pidfd_open(pid)
+        try:
+            signal.pidfd_send_signal(descriptor, signal.SIGKILL)
+        finally:
+            os.close(descriptor)
 
     desktop.send('mousemove', *notes_spot, 'click', 1, 'type', '--clearmodifiers', '--', 'before')
     wait(lambda: text() == 'before', 'real Notes input')
@@ -153,28 +171,91 @@ def verify_lock(desktop, run, commands, binary, dual, record, premature):
     wait(lambda: text() == 'beforec', 'restored keyboard focus')
     record('the confirmed locker can unlock and the previously focused Notes receives new input')
 
-    for entry in commands.iterdir():
-        entry.unlink()
+    reset_commands()
     lock()
     (commands/'draw').touch()
     solid('05-second-lock', LOCK_COLOR)
     pid = int(mark('pid'))
     info = Path(f'/proc/{pid}/status').read_text()
     assert f'PPid:\t{session["compositor_pid"]}\n' in info
-    os.kill(pid, signal.SIGKILL)
-    wait(lambda: metric()['session_lock'] == 'locker_unavailable', 'reaped locker')
+    desktop.send('key', 'a')
+    assert int(mark('credential-started')) == pid
+    reset_commands()
+    kill(pid)
+    wait(lambda: not Path(f'/proc/{pid}').exists(), 'original locker is reaped')
     desktop.send('mousemove', *notes_spot, 'click', 1, 'key', 'a', 'Return', 'd')
     solid('06-locker-killed', BLACK)
-    time.sleep(.2)
-    assert text() == 'beforec' and metric()['presented_windows'] == []
-    record('a killed locker leaves black frames and subsequent input cannot reach the desktop')
+    try:
+        successor = int(wait(lambda: (commands/'locked').is_file() and (commands/'locked').read_text().strip(),
+                             'a fresh authenticated lock role after the crash', timeout=3))
+    except AssertionError:
+        result['after_crash'] = dict(state=metric()['session_lock'], windows=metric()['presented_windows'])
+        raise
+    assert successor != pid and text() == 'beforec' and metric()['presented_windows'] == []
+    assert not (commands/'keyboard').exists()
+    (commands/'draw').touch()
+    solid('07-locker-recovered', LOCK_COLOR)
+    assert int(mark('keyboard')) == successor and mark('enter-keys') == '0'
+    desktop.send('key', 'Return')
+    assert int(mark('rejected')) == successor and metric()['session_lock'] == 'locked'
+    record('a killed locker is replaced after a black frame and the old partial credential is discarded')
+
+    reset_commands()
+    (commands/'disconnect').touch()
+    wait(lambda: not Path(f'/proc/{successor}').exists(), 'disconnected locker is reaped')
+    solid('08-disconnected-locker', BLACK)
+    newest = int(mark('locked'))
+    assert newest not in (pid, successor)
+    (commands/'draw').touch()
+    solid('09-fresh-locker', LOCK_COLOR)
+    assert int(mark('keyboard')) == newest
+    desktop.send('key', 'a', 'Return')
+    assert int(mark('unlocked')) == newest
+    wait(lambda: metric()['session_lock'] == 'unlocked'
+         and HELPERS['read'](run/'qt-ime.json').get('focused') is True, 'same Notes regains focus')
+    assert desktop.window(notes)['id'] == window['id']
+    desktop.send('key', 'e')
+    wait(lambda: text() == 'beforece', 'original application receives fresh input')
+    record('a lost private connection also replaces the locker and only fresh authentication restores the original app')
+
+    reset_commands()
+    lock()
+    retired = set()
+    for _ in range(3):
+        current = int(mark('locked'))
+        assert current not in retired
+        retired.add(current)
+        reset_commands()
+        kill(current)
+        wait(lambda: (commands/'locked').is_file(), 'the next retry confirms a real lock')
+    final = int(mark('locked'))
+    assert final not in retired
+    reset_commands()
+    kill(final)
+    wait(lambda: not Path(f'/proc/{final}').exists() and metric()['session_lock'] == 'locker_unavailable',
+         'the last allowed replacement has exited')
+    solid('10-restart-limited', BLACK)
+    desktop.send('key', 'a', 'Return')
+    time.sleep(.4)
+    assert not (commands/'pid').exists() and text() == 'beforece' and metric()['presented_windows'] == []
+    record('three unsuccessful restarts in a new lock episode stop the crash loop with the desktop still covered')
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--dual-output', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    options, bundle = {}, {}
+    if args.installed_bundle:
+        store, name = args.installed_bundle
+        releases = Releases(Path(store))
+        product, bundle = releases.validate(name)
+        options = dict(session_root=product, launcher=[
+            '/usr/bin/python3', str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
+            'launch', '--bundle', name, '--',
+        ])
     base = Path(tempfile.mkdtemp(prefix='session-lock-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     files = [Path(__file__).resolve(), CLIENT, ROOT/'dependencies/smithay/0026-session-lock-lifecycle.patch',
@@ -185,7 +266,8 @@ def main():
         'winit.rs', 'winit/render.rs', 'xwayland.rs',
     ))
     result = dict(passed=False, remote_input=args.remote_input, dual_output=args.dual_output,
-                  compositor_sha256=digest(CORE), checks=[],
+                  compositor_builds=[], checks=[], bundle_commit=bundle.get('commit'),
+                  bundle_profile=bundle.get('profile'),
                   source_sha256={str(path.relative_to(ROOT)): digest(path) for path in files})
     reference = tuple(map(Path, ('/tmp/.X11-unix/X1', '/tmp/.X1-lock')))
     original = tuple(map(path_identity, reference))
@@ -198,9 +280,11 @@ def main():
         binary, protocol = build_fixture(base)
         result['fixture_sha256'] = digest(binary)
         result['protocol_sha256'] = digest(protocol)
-        exercise(base, binary, remote_input=args.remote_input, dual=args.dual_output, record=record)
+        exercise(base, binary, remote_input=args.remote_input, dual=args.dual_output, record=record,
+                 result=result, options=options)
         if not (args.remote_input or args.dual_output):
-            exercise(base/'premature', binary, remote_input=False, dual=False, record=record, premature=True)
+            exercise(base/'premature', binary, remote_input=False, dual=False, record=record,
+                     result=result, options=options, premature=True)
         assert original == tuple(map(path_identity, reference))
         record('the reference display socket and lock retained their identity')
         result['passed'] = True
