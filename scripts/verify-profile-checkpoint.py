@@ -76,7 +76,8 @@ def main():
                 appearance(desk, 'dark', change=True)
                 WALLPAPER['settings_page'](desk)
                 WALLPAPER['choose_first_image'](desk)
-                wait(lambda: WALLPAPER['background'](desk), 'the original wallpaper surface is rendered')
+                wait(lambda: (profile/IMAGE).is_file() and WALLPAPER['background'](desk),
+                     'the selected wallpaper is saved and its surface is rendered')
                 unavailable = base/'busy-checkpoint'
                 error = checkpoint(profile, unavailable, failure='already in use')
                 assert not unavailable.exists()
@@ -149,8 +150,12 @@ def main():
                     appearance(desk, 'light', change=True)
                     WALLPAPER['settings_page'](desk)
                     WALLPAPER['click'](desk, 'clear')
-                    wait(lambda: not (branch/IMAGE).exists() and WALLPAPER['background'](desk) is None,
-                         'the restored session removes only its own wallpaper')
+                    wait(lambda: not (branch/IMAGE).exists()
+                         and WALLPAPER['ui'](desk)['wallpaper']['using_default'],
+                         'the restored session selects the bundled wallpaper')
+                    WALLPAPER['key'](desk, 'd')
+                    wait(lambda: desk.state()['workspaces']['desktop_shown'], 'expose the restored default wallpaper')
+                    WALLPAPER['default_pixels'](desk, 'checkpoint-default-wallpaper')
                 finally:
                     client.close(ctl)
         assert launcher.returncode == 0

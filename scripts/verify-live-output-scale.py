@@ -93,6 +93,9 @@ def main():
                 record('the output command rejects the primary, unknown output and unsupported scale')
 
                 probe = desk.open_app('Output Probe', dual.APP)
+                wait(lambda: (w := desk.window(dual.APP)) and w['active']
+                     and probe['id'] in control.request('metrics')['presented_windows'],
+                     'actual probe is active and presented before the drag')
                 dual.drag(desk, probe, 1400, 650)
                 original = wait(lambda: w if (w := desk.window(dual.APP)) and w['x'] > 960 and w['y'] > 480
                                 else None, 'real probe is near the bottom right')
