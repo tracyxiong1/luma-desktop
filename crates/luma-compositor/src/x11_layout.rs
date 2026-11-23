@@ -106,6 +106,7 @@ impl Luma {
             layout.floating = self.retained_geometry(window);
         }
         self.cancel_window_interactions(window);
+        layout.save_on_commit = true;
         self.window_layouts.insert(window.clone(), layout);
         self.configure_x11_layout(window);
     }
@@ -297,11 +298,11 @@ impl Luma {
                 current.save_on_commit = false;
             }
         }
-        if layout.save_on_commit && !follow_pointer {
-            self.save_committed_window_layout(window, &layout);
-        }
         if layout.minimize_on_commit {
             self.minimize_window_state(window);
+        }
+        if layout.save_on_commit && !follow_pointer {
+            self.save_committed_window_layout(window, &layout);
         }
         self.layout_shell();
         self.refresh_modal_pointer();

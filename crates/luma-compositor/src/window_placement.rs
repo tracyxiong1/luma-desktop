@@ -61,7 +61,24 @@ enum BaseLayout {
     #[default]
     Floating,
     Maximized,
+    MaximizedHorizontal,
+    MaximizedVertical,
     Tiled(Tile),
+}
+
+impl BaseLayout {
+    fn maximized_axes(self) -> (bool, bool) {
+        match self {
+            Self::Maximized => (true, true),
+            Self::MaximizedHorizontal => (true, false),
+            Self::MaximizedVertical => (false, true),
+            _ => (false, false),
+        }
+    }
+
+    fn single_axis(self) -> bool {
+        matches!(self, Self::MaximizedHorizontal | Self::MaximizedVertical)
+    }
 }
 
 #[derive(Clone, Copy, Default, PartialEq, Eq, Serialize, Deserialize)]
@@ -96,6 +113,13 @@ struct Placement {
 }
 
 impl Placement {
+    fn without_single_axis(mut self) -> Self {
+        if self.layout.base.single_axis() {
+            self.layout.base = BaseLayout::Floating;
+        }
+        self
+    }
+
     fn valid(self) -> bool {
         self.workspace != 0
             && (-32768..=32768).contains(&self.x)
@@ -168,6 +192,11 @@ fn document_path(path: &Path) -> PathBuf {
 struct PlacementStorage {
     base: Option<Document>,
     documents: Vec<DocumentPlacement>,
+    x11_axes: Vec<DocumentPlacement>,
+}
+
+fn x11_axis_path(path: &Path) -> PathBuf {
+    path.with_file_name("window-x11-axis-placements.json")
 }
 
 impl PlacementStorage {
@@ -207,7 +236,35 @@ impl PlacementStorage {
                 state.remember_document(record);
             }
         }
-        Ok((Self { base, documents }, state))
+        let x11_axes = match profile_storage::load::<DocumentPlacements>(
+            &x11_axis_path(path),
+            MAX_PLACEMENT_BYTES,
+        ) {
+            Ok(Some(extension))
+                if extension.version == DOCUMENT_PLACEMENT_VERSION
+                    && valid_document_placements(&extension.document_windows)
+                    && extension
+                        .document_windows
+                        .iter()
+                        .all(|entry| entry.placement.layout.base.single_axis()) =>
+            {
+                extension.document_windows
+            }
+            Ok(None) => Vec::new(),
+            Ok(Some(_)) | Err(_) => {
+                tracing::warn!("Ignoring unreadable X11 single-axis window placements");
+                Vec::new()
+            }
+        };
+        state.overlay_x11_axes(&x11_axes);
+        Ok((
+            Self {
+                base,
+                documents,
+                x11_axes,
+            },
+            state,
+        ))
     }
 
     fn needs_migration(&self) -> bool {
@@ -217,12 +274,28 @@ impl PlacementStorage {
     }
 
     fn save(&mut self, state: &Document, path: &Path) -> io::Result<()> {
-        if self.documents != state.document_windows
-            || (self.needs_migration() && !state.document_windows.is_empty())
-        {
+        let mut documents = state.document_windows.clone();
+        let mut x11_axes = Vec::new();
+        for entry in &mut documents {
+            if entry.placement.layout.base.single_axis() {
+                x11_axes.push(entry.clone());
+                entry.placement = entry.placement.without_single_axis();
+            }
+        }
+        if self.x11_axes != x11_axes {
             let extension = DocumentPlacements {
                 version: DOCUMENT_PLACEMENT_VERSION,
-                document_windows: state.document_windows.clone(),
+                document_windows: x11_axes,
+            };
+            // Publish supplemental state first. Until its matching fallback
+            // exists, an interrupted write safely reopens the base layout.
+            profile_storage::save(&extension, &x11_axis_path(path))?;
+            self.x11_axes = extension.document_windows;
+        }
+        if self.documents != documents || (self.needs_migration() && !documents.is_empty()) {
+            let extension = DocumentPlacements {
+                version: DOCUMENT_PLACEMENT_VERSION,
+                document_windows: documents,
             };
             // Keep the combined file intact until the extracted records are durable.
             profile_storage::save(&extension, &document_path(path))?;
@@ -245,6 +318,19 @@ impl PlacementStorage {
 }
 
 impl Document {
+    fn overlay_x11_axes(&mut self, x11_axes: &[DocumentPlacement]) {
+        for record in &mut self.document_windows {
+            // A rollback can update the ordinary checkpoint. Only extend the
+            // exact fallback record that was written alongside this axis.
+            if let Some(axis) = x11_axes.iter().find(|axis| {
+                axis.fingerprint == record.fingerprint
+                    && axis.placement.without_single_axis() == record.placement
+            }) {
+                record.placement = axis.placement;
+            }
+        }
+    }
+
     fn valid(&self) -> bool {
         matches!(self.version, 1..=LEGACY_COMBINED_VERSION)
             && (self.version >= 2 || self.files_windows.is_empty())
@@ -487,7 +573,16 @@ impl Luma {
             .get(key, None)
             .filter(|_| self.restores_window_layout(window))
         else {
-            self.remember_initial_profile_placement(window);
+            if let Some(layout) = self.window_layouts.get_mut(window) {
+                if layout.is_pending() {
+                    layout.save_on_commit = true;
+                } else {
+                    let layout = layout.clone();
+                    self.save_committed_window_layout(window, &layout);
+                }
+            } else {
+                self.remember_initial_profile_placement(window);
+            }
             return;
         };
         self.relocate_window_group(window, placement.workspace);
@@ -498,25 +593,30 @@ impl Luma {
         if size_refusal(window, floating.size).is_some() {
             floating.size = window.geometry().size;
         }
-        let mut saved = placement.layout;
-        let tile = match saved.base {
+        let saved = placement.layout;
+        let mut tile = match saved.base {
             BaseLayout::Tiled(tile) => Some(tile),
             _ => None,
         };
-        let target = if saved.fullscreen {
-            self.window_output_rect(window)
-        } else {
-            Some(tile.map_or(area, |tile| tile.rect(area)))
-        };
-        if target.is_some_and(|rect| size_refusal(window, rect.size).is_some()) {
-            saved = SavedLayout::default();
-        }
-        let mut layout = WindowLayout::restored(
-            floating,
-            saved.base == BaseLayout::Maximized,
-            saved.fullscreen,
-            tile.filter(|_| !saved.is_floating()),
+        let mut axes = saved.base.maximized_axes();
+        let base_size = tile.map_or_else(
+            || {
+                Size::from((
+                    if axes.0 { area.size.w } else { floating.size.w },
+                    if axes.1 { area.size.h } else { floating.size.h },
+                ))
+            },
+            |tile| tile.rect(area).size,
         );
+        if size_refusal(window, base_size).is_some() {
+            axes = (false, false);
+            tile = None;
+        }
+        let fullscreen = saved.fullscreen
+            && self
+                .window_output_rect(window)
+                .is_some_and(|rect| size_refusal(window, rect.size).is_none());
+        let mut layout = WindowLayout::restored(floating, axes, fullscreen, tile);
         // Iconification withdraws the X11 buffer. Finish the configure while
         // the client can still paint, then apply the saved minimized state.
         layout.minimize_on_commit = placement.minimized;
@@ -581,7 +681,10 @@ impl Luma {
                     window.clone(),
                     WindowLayout::restored(
                         floating,
-                        saved.base == BaseLayout::Maximized,
+                        (
+                            saved.base == BaseLayout::Maximized,
+                            saved.base == BaseLayout::Maximized,
+                        ),
                         saved.fullscreen,
                         tile,
                     ),
@@ -643,7 +746,7 @@ impl Luma {
             return;
         }
         // Use the same X11 configure and buffer acknowledgement as a tile.
-        let mut layout = WindowLayout::restored(rect, false, false, None);
+        let mut layout = WindowLayout::restored(rect, (false, false), false, None);
         layout.save_on_commit = true;
         self.window_layouts.insert(window.clone(), layout);
         self.configure_x11_layout(window);
@@ -698,10 +801,11 @@ impl Luma {
     }
 
     pub(crate) fn save_committed_window_layout(&mut self, window: &Window, layout: &WindowLayout) {
-        let base = if layout.maximized == (true, true) {
-            BaseLayout::Maximized
-        } else {
-            layout.tile.map_or(BaseLayout::Floating, BaseLayout::Tiled)
+        let base = match layout.maximized {
+            (true, true) => BaseLayout::Maximized,
+            (true, false) => BaseLayout::MaximizedHorizontal,
+            (false, true) => BaseLayout::MaximizedVertical,
+            (false, false) => layout.tile.map_or(BaseLayout::Floating, BaseLayout::Tiled),
         };
         let saved = SavedLayout {
             base,
@@ -776,6 +880,38 @@ impl Luma {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn a_rollback_edit_of_the_fallback_does_not_revive_an_old_x11_axis() {
+        let mut document = Document::default();
+        let key = Key::Document([b'a'; 64]);
+        let partial = Placement {
+            workspace: 1,
+            x: 90,
+            y: 140,
+            width: 420,
+            height: 230,
+            layout: SavedLayout {
+                base: BaseLayout::MaximizedHorizontal,
+                fullscreen: true,
+            },
+            minimized: false,
+        };
+        let sidecar = [DocumentPlacement {
+            fingerprint: "a".repeat(64),
+            placement: partial,
+        }];
+        let fallback = partial.without_single_axis();
+        assert!(fallback.layout.base == BaseLayout::Floating && fallback.layout.fullscreen);
+        document.set(key, None, fallback);
+        document.overlay_x11_axes(&sidecar);
+        assert!(document.get(key, None) == Some(partial));
+
+        let moved_by_old_version = Placement { x: 200, ..fallback };
+        document.set(key, None, moved_by_old_version);
+        document.overlay_x11_axes(&sidecar);
+        assert!(document.get(key, None) == Some(moved_by_old_version));
+    }
 
     #[test]
     fn document_placements_keep_recent_keys_and_preserve_builtin_geometry() {

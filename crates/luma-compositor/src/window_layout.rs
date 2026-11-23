@@ -56,13 +56,13 @@ impl WindowLayout {
 
     pub(crate) fn restored(
         floating: Rectangle<i32, Logical>,
-        maximized: bool,
+        maximized: (bool, bool),
         fullscreen: bool,
         tile: Option<Tile>,
     ) -> Self {
         Self {
             floating: Some(floating),
-            maximized: (maximized, maximized),
+            maximized,
             fullscreen,
             tile,
             ..Self::default()

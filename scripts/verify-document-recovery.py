@@ -30,7 +30,7 @@ DESKTOP = APP+'.desktop'
 SETTINGS = 'org.luma.Settings'
 
 
-def install_reader(base, profile, backend):
+def install_reader(base, profile, backend, *, product=ROOT, initially_maximized=None):
     reader = base/'reader.py'
     if backend == 'x11':
         reader.write_text('''import sys
@@ -61,18 +61,33 @@ def press(window, event):
     return False
 
 def key(window, event):
-    if event.state & Gdk.ModifierType.CONTROL_MASK and event.keyval == Gdk.KEY_q:
-        window.close()
+    if event.keyval == Gdk.KEY_F11:
+        if window.get_window().get_state() & Gdk.WindowState.FULLSCREEN:
+            window.unfullscreen()
+        else:
+            window.fullscreen()
         return True
-    return False
+    if not event.state & Gdk.ModifierType.CONTROL_MASK:
+        return False
+    if event.keyval == Gdk.KEY_q:
+        window.close()
+    elif event.keyval == Gdk.KEY_m:
+        window.maximize()
+    elif event.keyval == Gdk.KEY_u:
+        window.unmaximize()
+    else:
+        return False
+    return True
 
 window.connect('button-press-event', press)
 window.connect('key-press-event', key)
 window.connect('destroy', Gtk.main_quit)
+if window.get_title() == INITIALLY_MAXIMIZED:
+    window.maximize()
 window.show_all()
 Gtk.main()
-'''.replace('APP_ID', repr(APP)))
-        compat = ROOT/'.local/compat/usr/lib'
+'''.replace('APP_ID', repr(APP)).replace('INITIALLY_MAXIMIZED', repr(initially_maximized)))
+        compat = product/'.local/compat/usr/lib'
         native = compat/'x86_64-linux-gnu'
         argv = ['/usr/bin/env', 'GDK_BACKEND=x11',
                 f'PYTHONPATH={compat/"python3/dist-packages"}',
