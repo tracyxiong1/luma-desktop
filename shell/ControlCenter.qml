@@ -85,6 +85,7 @@ Popup {
         network.networks.watch(false)
         networksOpen = false
         networksPage.selectedPath = ""
+        networksPage.selectedNetwork = ""
     }
     onOpened: {
         contentItem.forceActiveFocus()
@@ -312,8 +313,16 @@ Popup {
         visible: controls.networksOpen
         spacing: theme.tokens.space.sm
         property string selectedPath: ""
+        property string selectedNetwork: ""
         readonly property var adapters: controls.wifiNetworks.adapters
         readonly property var adapter: adapters.find(item => item.path === selectedPath) ?? adapters[0] ?? null
+        function reveal(item) {
+            const flick = networksScroll.contentItem
+            const at = item.mapToItem(networkRows, 0, 0).y
+            if (at < flick.contentY) flick.contentY = at
+            else if (at + item.height > flick.contentY + flick.height)
+                flick.contentY = at + item.height - flick.height
+        }
 
         RowLayout {
             Layout.fillWidth: true
@@ -346,11 +355,12 @@ Popup {
             ReceiptButton {
                 text: qsTr("Next Adapter")
                 visible: networksPage.adapters.length > 1
-                enabled: controls.wifiNetworks.state !== "scanning"
+                enabled: !controls.wifiNetworks.busy
                 onSubmit: {
                     const rows = networksPage.adapters
                     const selected = rows.findIndex(item => item.path === networksPage.adapter.path)
                     networksPage.selectedPath = rows[(selected + 1) % rows.length].path
+                    networksPage.selectedNetwork = ""
                 }
             }
             ReceiptButton {
@@ -358,7 +368,7 @@ Popup {
                 text: qsTr("Scan")
                 visible: networksPage.adapter !== null
                 enabled: controls.wifiNetworks.writable && (networksPage.adapter?.canScan ?? false)
-                    && controls.wifiNetworks.state !== "scanning"
+                    && !controls.wifiNetworks.busy
                 targetRevision: [controls.wifiNetworks.revision, networksPage.adapter?.path ?? ""].join("/")
                 onSubmit: accessible => controls.network.networks.requestScan(
                     controls, networksPage.adapter.path, controls.wifiNetworks.revision, accessible)
@@ -371,7 +381,8 @@ Popup {
             wrapMode: Text.WordWrap
             text: {
                 const current = controls.wifiNetworks
-                const state = current.scanPath && networksPage.adapter && current.scanPath !== networksPage.adapter.path
+                const state = current.operationPath && networksPage.adapter
+                    && current.operationPath !== networksPage.adapter.path
                     ? "ready" : current.state
                 if (state === "loading") return qsTr("Loading Wi-Fi networks…")
                 if (state === "off") return qsTr("Wi-Fi is off or hardware blocked.")
@@ -381,6 +392,12 @@ Popup {
                 if (state === "changed") return qsTr("Wi-Fi adapter changed. Try scanning again.")
                 if (state === "failed") return qsTr("Could not scan for Wi-Fi networks.")
                 if (state === "timeout") return qsTr("Wi-Fi scan timed out.")
+                if (state === "connecting") return qsTr("Connecting to Wi-Fi…")
+                if (state === "connected") return qsTr("Wi-Fi connection active.")
+                if (state === "connection_denied") return qsTr("Permission denied for this Wi-Fi connection.")
+                if (state === "connection_failed") return qsTr("Could not connect using the saved profile.")
+                if (state === "connection_timeout") return qsTr("Wi-Fi connection timed out.")
+                if (state === "connection_changed") return qsTr("Wi-Fi network or saved profile changed. Try again.")
                 if (!networksPage.adapter?.networks.length) return qsTr("No Wi-Fi networks found.")
                 if (state === "finished") return qsTr("Wi-Fi scan complete.")
                 return ""
@@ -404,15 +421,60 @@ Popup {
                 spacing: theme.tokens.space.xs
                 Repeater {
                     model: networksPage.adapter?.networks ?? []
-                    Label {
+                    Column {
+                        id: networkRow
                         required property var modelData
                         width: networkRows.width
-                        text: qsTr("%1 · %2 · %3%").arg(modelData.name)
-                            .arg(modelData.protected ? qsTr("Protected") : qsTr("Open")).arg(modelData.strength)
-                            + (modelData.connected ? qsTr(" · Connected") : "")
-                        textFormat: Text.PlainText
-                        elide: Text.ElideRight
-                        color: theme.tokens.colors.text
+                        spacing: theme.tokens.space.xs
+                        readonly property bool expanded: networksPage.selectedNetwork === modelData.token
+                        RowLayout {
+                            width: parent.width
+                            Label {
+                                Layout.fillWidth: true
+                                text: qsTr("%1 · %2 · %3%").arg(networkRow.modelData.name)
+                                    .arg(networkRow.modelData.protected ? qsTr("Protected") : qsTr("Open"))
+                                    .arg(networkRow.modelData.strength)
+                                    + (networkRow.modelData.connected ? qsTr(" · Connected") : "")
+                                textFormat: Text.PlainText
+                                elide: Text.ElideRight
+                                color: theme.tokens.colors.text
+                            }
+                            ReceiptButton {
+                                id: profileListButton
+                                visible: networkRow.modelData.profiles.length > 0
+                                enabled: !controls.wifiNetworks.busy
+                                text: networkRow.expanded ? qsTr("Hide Profiles") : qsTr("Saved Profiles…")
+                                Accessible.name: qsTr("Saved profiles for %1 (%2)").arg(networkRow.modelData.name)
+                                    .arg(networkRow.modelData.protected ? qsTr("Protected") : qsTr("Open"))
+                                targetRevision: networkRow.modelData.token
+                                onSubmit: networksPage.selectedNetwork = networkRow.expanded ? "" : networkRow.modelData.token
+                                onActiveFocusChanged: if (activeFocus) networksPage.reveal(profileListButton)
+                            }
+                        }
+                        Repeater {
+                            model: networkRow.expanded ? networkRow.modelData.profiles : []
+                            ReceiptButton {
+                                id: profileButton
+                                required property var modelData
+                                width: networkRow.width
+                                enabled: controls.wifiNetworks.writable && !controls.wifiNetworks.busy
+                                text: qsTr("Connect with %1").arg(modelData.name)
+                                targetRevision: [controls.wifiNetworks.revision, networksPage.adapter?.path ?? "",
+                                    modelData.token].join("/")
+                                contentItem: Label {
+                                    text: profileButton.text
+                                    textFormat: Text.PlainText
+                                    horizontalAlignment: Text.AlignHCenter
+                                    verticalAlignment: Text.AlignVCenter
+                                    elide: Text.ElideRight
+                                    color: theme.tokens.colors.text
+                                }
+                                onSubmit: accessible => controls.network.networks.requestConnect(
+                                    controls, networksPage.adapter.path, modelData.token,
+                                    controls.wifiNetworks.revision, accessible)
+                                onActiveFocusChanged: if (activeFocus) networksPage.reveal(profileButton)
+                            }
+                        }
                     }
                 }
             }

@@ -81,7 +81,7 @@ class RadioFixture:
             stop(self.bus)
 
 
-def exercise(desk, a11y, radio, record, *, read_only=False, baseline=False, networks=False):
+def exercise(desk, a11y, radio, record, *, read_only=False, baseline=False, networks=False, saved=False):
     run, send = desk.run, desk.send
     if desk.remote:
         desk.remote.configure_output(640, 480, 1.5)
@@ -101,6 +101,8 @@ def exercise(desk, a11y, radio, record, *, read_only=False, baseline=False, netw
     send('key', 'Down')
     wait(lambda: panel().get('control_center', {}).get('native_focused'), 'Controls popup focus')
 
+    if saved:
+        return exercise_saved(desk, a11y, radio, record, read_only, baseline)
     if networks:
         return exercise_networks(desk, a11y, radio, record, read_only, baseline)
 
@@ -388,13 +390,193 @@ def exercise_networks(desk, a11y, radio, record, read_only, baseline):
     record('Escape returns focus to the original Notes window')
 
 
+SETTINGS = '/org/freedesktop/NetworkManager/Settings/'
+WIFI_ACTIVE = '/org/freedesktop/NetworkManager/ActiveConnection/42'
+UUID_PREFIX = 'cf13a252-5f41-42fa-92ca-bd0cc3ab'
+
+
+def saved_topology():
+    topology = wifi_topology()
+    device = topology['devices'][DEVICE+'1']
+    device.update(state=30, active='/', profiles=[SETTINGS+str(i) for i in (1, 2, 3, 4)])
+    topology['points'][AP+'1']['bssid'] = '02:00:00:00:00:01'
+    topology['points'][AP+'2']['bssid'] = '02:00:00:00:00:02'
+
+    def profile(number, name, ssid, *, security='wpa-psk', bssid=b''):
+        return dict(id=name, uuid=UUID_PREFIX+f'{number:04x}', type='802-11-wireless',
+                    ssid=list(ssid), security=security, bssid=list(bssid))
+
+    topology['profiles'] = {
+        SETTINGS+'1': profile(1, 'Office Portable', b'Studio <Lab>'),
+        SETTINGS+'2': profile(2, 'Office <Fixed>', b'Studio <Lab>', bssid=bytes.fromhex('020000000001')),
+        SETTINGS+'3': profile(3, 'Open Lab', b'Studio <Lab>', security=''),
+        SETTINGS+'4': profile(4, 'Other network', b'Different'),
+    }
+    return topology
+
+
+def exercise_saved(desk, a11y, radio, record, read_only, baseline):
+    send = desk.send
+    heading = 'Wi-Fi Networks'
+    protected = 'Saved profiles for Studio <Lab> (Protected)'
+    public = 'Saved profiles for Studio <Lab> (Open)'
+    portable = 'Connect with Office Portable'
+    fixed = 'Connect with Office <Fixed>'
+    joining = 'Connecting to Wi-Fi…'
+    changed = 'Wi-Fi network or saved profile changed. Try again.'
+
+    def point(name):
+        x, y, w, h = a11y.node(name, 'push button')['rect']
+        output = desk.state()['outputs'][0]
+        assert w > 0 and h > 0 and 0 <= x < x+w <= output['width'] and 0 <= y < y+h <= output['height']
+        scale = output['scale']
+        return round((x+w/2)*scale), round((y+h/2)*scale)
+
+    def click(name):
+        send('mousemove', *point(name), 'click', 1)
+
+    def activations():
+        return [event for event in radio.read_events() if event['operation'] == 'activate']
+
+    def requested(tag, profile, ap):
+        event = wait(lambda: next((e for e in activations() if e['tag'] == tag), None), tag)
+        assert (event['profile'], event['device'], event['ap']) == (profile, DEVICE+'1', ap)
+        assert event['interactive']
+        return event
+
+    def activation(profile, state, uuid=None):
+        return dict(profile=profile, state=state, device=DEVICE+'1',
+                    uuid=uuid or topology['profiles'][profile]['uuid'])
+
+    def expand():
+        if not a11y.find(portable, 'push button'):
+            click(protected)
+        a11y.node(portable, 'push button')
+        a11y.node(fixed, 'push button')
+
+    click('Wi-Fi Networks…')
+    a11y.node(heading, 'heading')
+    a11y.node('Studio <Lab> · Protected · 89%', 'label')
+    a11y.node('Studio <Lab> · Open · 91%', 'label')
+    if baseline or read_only:
+        assert not a11y.find(protected) and not a11y.find(public) and not activations()
+        assert not any(e['operation']=='settings' for e in radio.read_events())
+        record('the previous release or default remote route exposes the network list without saved profiles')
+        return
+
+    click(public)
+    a11y.node('Connect with Open Lab', 'push button')
+    assert not a11y.find(portable) and not a11y.find('Connect with Other network')
+    expand()
+    assert not a11y.find('Connect with Open Lab')
+    capture(desk.session['display'], desk.session['xauthority'], desk.run/'wifi-saved.png', desk.session['host_window'])
+    record('saved choices match exact SSID and security and preserve two compatible profiles')
+
+    if desk.remote:
+        a11y.press(fixed, 'push button')
+        assert not activations()
+        record('remote AT-SPI cannot activate a saved profile on the configured bus')
+
+    topology = saved_topology()
+    selected = SETTINGS+'2'
+    radio.publish(**topology, activation=activation(selected,1), tag='authorized')
+    if desk.remote:
+        click(fixed)
+    else:
+        a11y.press(fixed, 'push button')
+    requested('authorized',selected,AP+'1')
+    a11y.node(joining, 'label')
+    assert not a11y.find('Wi-Fi connection active.')
+    record('the chosen BSSID-bound profile reaches NetworkManager and an acknowledgement stays pending')
+
+    connected = saved_topology()
+    connected['devices'][DEVICE+'1'].update(state=100, active=AP+'1', active_connection=WIFI_ACTIVE)
+    radio.publish(**connected, activation=activation(selected,2), tag='active')
+    a11y.node('Wi-Fi connection active.', 'label')
+    a11y.node('Studio <Lab> · Protected · 42% · Connected', 'label')
+    assert len(activations()) == 1
+    record('matching connection, device and wireless State confirm success and update the active row')
+
+    open_profile = SETTINGS+'3'
+    radio.publish(**connected, activation=activation(open_profile,1), tag='open-profile')
+    click(public)
+    click('Connect with Open Lab')
+    requested('open-profile', open_profile, AP+'3')
+    a11y.node(joining, 'label')
+    open_connected = saved_topology()
+    open_connected['devices'][DEVICE+'1'].update(state=100, active=AP+'3', active_connection=WIFI_ACTIVE)
+    radio.publish(**open_connected, activation=activation(open_profile,2), tag='open-active')
+    a11y.node('Studio <Lab> · Open · 91% · Connected', 'label')
+    a11y.node('Wi-Fi connection active.', 'label')
+    record('a saved open profile activates only the open access point with the same SSID')
+
+    radio.publish(**topology, activate_mode='deny', tag='denied')
+    a11y.node('Studio <Lab> · Protected · 89%', 'label')
+    assert not a11y.find('Wi-Fi connection active.')
+    expand()
+    click(portable)
+    requested('denied',SETTINGS+'1',AP+'2')
+    a11y.node('Permission denied for this Wi-Fi connection.', 'label')
+    a11y.node(portable, 'push button')
+    record('authorization refusal keeps the saved choices available to the user')
+
+    radio.publish(**topology, activation=activation(selected,1), tag='wrong-profile')
+    click(fixed)
+    requested('wrong-profile',selected,AP+'1')
+    a11y.node(joining, 'label')
+    radio.publish(**topology, activation=activation(selected,2,UUID_PREFIX+'ffff'), tag='wrong-uuid')
+    a11y.node(changed, 'label')
+    assert not a11y.find('Wi-Fi connection active.')
+    record('an active object with a different profile UUID cannot confirm the original request')
+
+    radio.publish(**topology, activation=activation(selected,1), tag='failure')
+    click(fixed)
+    requested('failure',selected,AP+'1')
+    radio.publish(**topology, activation=activation(selected,4), tag='deactivated')
+    a11y.node('Could not connect using the saved profile.', 'label')
+    record('a deactivated target reports failure after the initial method acknowledgement')
+
+    before = activations()
+    radio.publish(**topology, tag='old-profile')
+    send('mousemove', *point(fixed), 'mousedown', 1)
+    wait(lambda: (node:=a11y.find(fixed,'push button')) and 'pressed' in node['states'], 'original profile press')
+    replacement = saved_topology()
+    replacement['profiles'][selected].update(id='Replaced profile', uuid=UUID_PREFIX+'ffee')
+    radio.publish(**replacement, tag='replacement-uuid')
+    a11y.node('Connect with Replaced profile', 'push button')
+    send('mouseup', 1)
+    wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 0, 'old press release drains')
+    assert activations() == before
+    record('a held press becomes invalid if a saved object path is reused for another UUID')
+
+    radio.publish(**replacement, activate_mode='hold', tag='old-owner')
+    click('Connect with Replaced profile')
+    requested('old-owner',selected,AP+'1')
+    a11y.node(joining, 'label')
+    radio.stop_service()
+    a11y.node('Wi-Fi networks unavailable.', 'label')
+    radio.serve('replacement', **topology)
+    a11y.node('Studio <Lab> · Protected · 89%', 'label')
+    assert not activations() and not a11y.find(joining)
+    record('NetworkManager replacement discards the old pending activation without replay')
+
+    send('key','Escape')
+    wait(lambda: not helpers.read(desk.run/'shell-state.json').get('top_panel', {})
+         .get('control_center', {}).get('visible'), 'Controls closes')
+    send('key','Escape')
+    wait(lambda: helpers.read(desk.run/'qt-ime.json').get('focused'), 'Notes regains edit focus')
+    record('leaving the Wi-Fi page restores the original editing focus')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--profile', choices=('debug','release'), default='release')
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--read-only', action='store_true')
     parser.add_argument('--baseline', action='store_true')
-    parser.add_argument('--networks', action='store_true', help='exercise discovery and explicit scans')
+    cases = parser.add_mutually_exclusive_group()
+    cases.add_argument('--networks', action='store_true', help='exercise discovery and explicit scans')
+    cases.add_argument('--saved', action='store_true', help='exercise activation of saved Wi-Fi profiles')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE','NAME'))
     args = parser.parse_args()
     if args.read_only and (not args.remote_input or args.baseline):
@@ -409,13 +591,14 @@ def main():
                        launcher=[sys.executable, str(ROOT/'scripts/releasectl.py'), '--store',
                                  str(releases.store), 'launch', '--bundle', name, '--'])
 
-    suite = 'wifi-networks' if args.networks else 'wifi-radio'
+    suite = 'wifi-saved' if args.saved else 'wifi-networks' if args.networks else 'wifi-radio'
     base = ROOT/'.local/verification'/f'{suite}-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home = base/'home'
     home.mkdir(parents=True, mode=0o700)
-    result = dict(passed=False, remote=args.remote_input, baseline=args.baseline, read_only=args.read_only, networks=args.networks, checks=[])
+    result = dict(passed=False, remote=args.remote_input, baseline=args.baseline, read_only=args.read_only, networks=args.networks, saved=args.saved, checks=[])
     sources = (Path(__file__), CLIENT, *(ROOT/p for p in ('shell/network_status.py', 'shell/ControlCenter.qml',
-               'shell/system_service_status.py', 'shell/system_bus.py', 'shell/wifi_networks.py', 'scripts/run-session.py')))
+               'shell/system_service_status.py', 'shell/system_bus.py', 'shell/wifi_networks.py',
+               'shell/network_manager.py', 'shell/wifi_profiles.py', 'scripts/run-session.py')))
     result['source_sha256'] = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}
     if bundle:
         result['bundle_commit'] = bundle['commit']
@@ -432,7 +615,8 @@ def main():
             run = base/'session'
             try:
                 radio.start_bus()
-                radio.serve('original', **(wifi_topology() if args.networks else {}))
+                topology = saved_topology() if args.saved else wifi_topology() if args.networks else {}
+                radio.serve('original', **topology)
                 address = radio.address
                 if args.remote_input and not args.read_only and not args.baseline:
                     options['extra_args'] += ('--network-manager-socket', str(radio.socket))
@@ -447,7 +631,7 @@ def main():
                         try:
                             wait(lambda: a11y.request('locate'), 'Shell AT-SPI registration')
                             exercise(helpers.Desktop(run, session, control, remote), a11y, radio, record,
-                                     baseline=args.baseline, read_only=args.read_only, networks=args.networks)
+                                     baseline=args.baseline, read_only=args.read_only, networks=args.networks, saved=args.saved)
                         finally:
                             a11y.close()
                             if remote:

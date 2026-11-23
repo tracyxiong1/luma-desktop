@@ -19,6 +19,8 @@ ACTIVE = f'{MANAGER}/ActiveConnection/1'
 DEVICE = f'{SERVICE}.Device'
 WIRELESS = f'{DEVICE}.Wireless'
 ACCESS_POINT = f'{SERVICE}.AccessPoint'
+SETTINGS = f'{SERVICE}.Settings.Connection'
+WIFI_ACTIVE = f'{MANAGER}/ActiveConnection/42'
 
 
 async def serve(address, config, events):
@@ -48,10 +50,17 @@ async def serve(address, config, events):
             }
         if path == ACTIVE and interface == f'{SERVICE}.Connection.Active':
             return {'State': ('u', 2), 'Id': ('s', 'Luma Wired'), 'Type': ('s', '802-3-ethernet')}
+        if path == WIFI_ACTIVE and interface == f'{SERVICE}.Connection.Active':
+            active = model.get('activation')
+            if active:
+                return {'State': ('u', active['state']), 'Connection': ('o', active['profile']),
+                        'Uuid': ('s', active['uuid']), 'Devices': ('ao', [active['device']])}
         if path in devices and interface == DEVICE:
             dev = devices[path]
             return {'DeviceType': ('u', dev['type']), 'Interface': ('s', dev['name']),
-                    'Udi': ('s', dev['udi']), 'State': ('u', dev['state']), 'Managed': ('b', dev['managed'])}
+                    'Udi': ('s', dev['udi']), 'State': ('u', dev['state']), 'Managed': ('b', dev['managed']),
+                    'AvailableConnections': ('ao', dev.get('profiles', [])),
+                    'ActiveConnection': ('o', dev.get('active_connection', '/'))}
         if path in devices and interface == WIRELESS:
             dev = devices[path]
             return {'ActiveAccessPoint': ('o', dev['active']), 'AccessPoints': ('ao', dev['points']),
@@ -59,13 +68,34 @@ async def serve(address, config, events):
         if path in points and interface == ACCESS_POINT:
             point = points[path]
             return {'Ssid': ('ay', bytes(point['ssid'])), 'Strength': ('y', point['strength']),
-                    'Flags': ('u', point['privacy']), 'WpaFlags': ('u', 0), 'RsnFlags': ('u', point['rsn'])}
+                    'Flags': ('u', point['privacy']), 'WpaFlags': ('u', 0), 'RsnFlags': ('u', point['rsn']),
+                    'Mode': ('u', 2), 'HwAddress': ('s', point.get('bssid', ''))}
         return {}
 
     def receive(message):
         if message.message_type != MessageType.METHOD_CALL:
             return None
         model = state()
+        profiles = model.get('profiles', {})
+        if message.interface == SETTINGS and message.member == 'GetSettings' and message.path in profiles:
+            record(operation='settings', path=message.path, tag=model['tag'])
+            saved = profiles[message.path]
+            settings = {'connection': {key: Variant('s', saved[key]) for key in ('id', 'uuid', 'type')},
+                        '802-11-wireless': {'ssid': Variant('ay', bytes(saved['ssid']))}}
+            if saved['bssid']:
+                settings['802-11-wireless']['bssid'] = Variant('ay', bytes(saved['bssid']))
+            if saved['security']:
+                settings['802-11-wireless-security'] = {'key-mgmt': Variant('s', saved['security'])}
+            return Message.new_method_return(message, 'a{sa{sv}}', [settings])
+        if (message.path == MANAGER and message.interface == SERVICE and message.member == 'ActivateConnection'
+                and message.signature == 'ooo'):
+            record(operation='activate', profile=message.body[0], device=message.body[1], ap=message.body[2],
+                   tag=model['tag'], interactive=bool(message.flags & MessageFlag.ALLOW_INTERACTIVE_AUTHORIZATION))
+            if model.get('activate_mode') == 'deny':
+                return Message.new_error(message, f'{SERVICE}.PermissionDenied', 'activation denied')
+            if model.get('activate_mode') == 'hold':
+                return True
+            return Message.new_method_return(message, 'o', [WIFI_ACTIVE])
         if (message.interface == WIRELESS and message.member == 'RequestScan'
                 and message.path in model.get('devices', {}) and message.signature == 'a{sv}'
                 and message.body == [{}]):

@@ -6,9 +6,9 @@ from PySide6.QtCore import QObject, Property, Signal, Slot
 from PySide6.QtDBus import QDBusMessage, QDBusObjectPath, QDBusVariant
 
 from system_service_status import DBUS, SystemServiceStatus
-from wifi_networks import ROOT, SERVICE, WifiNetworks
+from network_manager import ACTIVE, ROOT, SERVICE
+from wifi_networks import WifiNetworks
 
-ACTIVE = f'{SERVICE}.Connection.Active'
 PROPERTIES = ('State', 'NetworkingEnabled', 'Connectivity', 'ConnectivityCheckEnabled', 'PrimaryConnection')
 WIFI_PROPERTIES = ('RadioFlags', 'WirelessEnabled', 'WirelessHardwareEnabled')
 WLAN_AVAILABLE = 1

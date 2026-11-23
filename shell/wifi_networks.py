@@ -1,5 +1,6 @@
 """Observe NetworkManager access points and request scans from the Wi-Fi page."""
 import asyncio
+from collections import Counter
 from dataclasses import dataclass
 import threading
 import time
@@ -8,21 +9,18 @@ import unicodedata
 from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot
 
 from system_bus import BUS_ERRORS, call, system_bus
-from system_service_status import DBUS
+from network_manager import (ACCESS_POINT, ACTIVE, DEVICE, PROPERTIES, ROOT, SERVICE, WIRELESS,
+                             name_owner, properties, value)
+from wifi_profiles import MAX_CHOICES, SavedProfile, read_profile, read_profiles
 
 from dbus_next import MessageType
 
-SERVICE = 'org.freedesktop.NetworkManager'
-ROOT = '/org/freedesktop/NetworkManager'
-DEVICE = f'{SERVICE}.Device'
-WIRELESS = f'{DEVICE}.Wireless'
-ACCESS_POINT = f'{SERVICE}.AccessPoint'
-PROPERTIES = f'{DBUS}.Properties'
 MAX_DEVICES = 64
 MAX_ADAPTERS = 8
 MAX_ACCESS_POINTS = 48
 MAX_NETWORKS = 24
 SCAN_SECONDS = 12
+CONNECT_SECONDS = 20
 
 
 @dataclass(frozen=True)
@@ -37,26 +35,47 @@ class Adapter:
         return self.path, self.interface, self.udi
 
 
-def value(properties, key, signature, default=None):
-    item = properties.get(key)
-    return item.value if item and item.signature == signature else default
+@dataclass(frozen=True)
+class AccessPoint:
+    path: str
+    ssid: bytes
+    privacy: bool
+    wpa: int
+    rsn: int
+    bssid: bytes
+    infrastructure: bool
+    strength: int
+    connected: bool
+
+    @property
+    def network(self):
+        return self.ssid, self.privacy, self.wpa, self.rsn
+
+    @property
+    def token(self):
+        return f'{self.path}:{self.ssid.hex()}:{int(self.privacy)}:{self.wpa}:{self.rsn}:{self.bssid.hex()}'
+
+
+@dataclass(frozen=True)
+class SavedChoice:
+    profile: SavedProfile
+    point: AccessPoint
+
+    @property
+    def token(self):
+        profile = self.profile
+        return (f'{profile.path}:{profile.uuid}:{profile.key_management}:{profile.bssid.hex()}:'
+                f'{self.point.token}:{profile.name}')
+
+
+@dataclass(frozen=True)
+class WifiOperation:
+    adapter: Adapter
+    choice: SavedChoice | None = None
 
 
 def display_text(text):
     return ''.join('�' if unicodedata.category(character).startswith('C') else character for character in text)
-
-
-async def name_owner(bus):
-    reply = await call(bus, DBUS, '/org/freedesktop/DBus', DBUS, 'GetNameOwner', 's', [SERVICE])
-    if reply.message_type == MessageType.METHOD_RETURN and reply.signature == 's':
-        return reply.body[0]
-
-
-async def properties(bus, owner, path, interface):
-    reply = await call(bus, owner, path, PROPERTIES, 'GetAll', 's', [interface])
-    if reply.message_type == MessageType.METHOD_RETURN and reply.sender == owner and reply.signature == 'a{sv}':
-        return reply.body[0]
-    return {}
 
 
 async def read_adapter(bus, owner, path):
@@ -68,37 +87,58 @@ async def read_adapter(bus, owner, path):
     if not interface:
         return None
     state = value(facts, 'State', 'u', 0)
-    return Adapter(path, interface, udi, 30 <= state <= 100), state == 100
+    return Adapter(path, interface, udi, 30 <= state <= 100), facts
 
 
-async def read_networks(bus, owner, adapter, connected):
+async def read_point(bus, owner, path, active='/'):
+    point = await properties(bus, owner, path, ACCESS_POINT)
+    ssid = value(point, 'Ssid', 'ay', b'')
+    strength = value(point, 'Strength', 'y')
+    flags = value(point, 'Flags', 'u')
+    wpa = value(point, 'WpaFlags', 'u')
+    rsn = value(point, 'RsnFlags', 'u')
+    if not 0 < len(ssid) <= 32 or None in (strength, flags, wpa, rsn):
+        return None
+    try:
+        bssid = bytes.fromhex(value(point, 'HwAddress', 's', '').replace(':', ''))
+    except ValueError:
+        bssid = b''
+    return AccessPoint(path, bytes(ssid), bool(flags & 1), wpa, rsn, bssid,
+                       value(point, 'Mode', 'u') == 2, min(strength, 100), path == active)
+
+
+async def read_networks(bus, owner, adapter, facts, profiles):
     radio = await properties(bus, owner, adapter.path, WIRELESS)
+    connected = value(facts, 'State', 'u') == 100
     active = value(radio, 'ActiveAccessPoint', 'o', '/') if connected else '/'
     paths = value(radio, 'AccessPoints', 'ao', [])[:MAX_ACCESS_POINTS]
     paths = tuple(dict.fromkeys(path for path in (active, *paths) if path != '/'))
-    points = await asyncio.gather(*(properties(bus, owner, path, ACCESS_POINT) for path in paths))
+    points = await asyncio.gather(*(read_point(bus, owner, path, active) for path in paths))
+    available = set(value(facts, 'AvailableConnections', 'ao', []))
     groups = {}
-    for path, point in zip(paths, points):
-        ssid = value(point, 'Ssid', 'ay', b'')
-        strength = value(point, 'Strength', 'y')
-        flags = value(point, 'Flags', 'u')
-        wpa = value(point, 'WpaFlags', 'u')
-        rsn = value(point, 'RsnFlags', 'u')
-        if not 0 < len(ssid) <= 32 or None in (strength, flags, wpa, rsn):
-            continue
-        protected = bool(flags & 1 or wpa or rsn)
-        key = (bytes(ssid), bool(flags & 1), wpa, rsn)
-        rank = (path == active, min(strength, 100))
-        if rank > groups.get(key, (False, -1, False))[:2]:
-            groups[key] = (*rank, protected)
-    rows = [dict(name=display_text(ssid.decode(errors='replace')), connected=active,
-                 strength=strength, protected=protected)
-            for (ssid, _, _, _), (active, strength, protected) in groups.items()]
-    rows.sort(key=lambda row: (not row['connected'], -row['strength'], row['name'].casefold()))
+    for point in points:
+        if point:
+            groups.setdefault(point.network, []).append(point)
+    rows = []
+    for group in groups.values():
+        group.sort(key=lambda point: (not point.connected, -point.strength, point.path))
+        representative = group[0]
+        choices = []
+        if not representative.connected:
+            for profile in profiles:
+                if profile.path not in available:
+                    continue
+                point = next((item for item in group if item.infrastructure and profile.matches(item)), None)
+                if point:
+                    choices.append(SavedChoice(profile, point))
+                    if len(choices) == MAX_CHOICES:
+                        break
+        rows.append((representative, choices))
+    rows.sort(key=lambda row: (not row[0].connected, -row[0].strength, row[0].ssid.lower()))
     return rows[:MAX_NETWORKS]
 
 
-async def inventory(bus, owner):
+async def inventory(bus, owner, include_profiles):
     manager = await properties(bus, owner, ROOT, SERVICE)
     paths = value(manager, 'Devices', 'ao')
     if (paths is None or value(manager, 'WirelessEnabled', 'b') is not True
@@ -106,8 +146,13 @@ async def inventory(bus, owner):
         return None
     results = await asyncio.gather(*(read_adapter(bus, owner, path) for path in paths[:MAX_DEVICES]))
     adapters = sorted((item for item in results if item), key=lambda item: item[0].interface)[:MAX_ADAPTERS]
-    lists = await asyncio.gather(*(read_networks(bus, owner, adapter, connected)
-                                  for adapter, connected in adapters))
+    profiles = []
+    if include_profiles:
+        profile_paths = tuple(dict.fromkeys(path for _, facts in adapters
+                                           for path in value(facts, 'AvailableConnections', 'ao', [])))
+        profiles = await read_profiles(bus, owner, profile_paths)
+    lists = await asyncio.gather(*(read_networks(bus, owner, adapter, facts, profiles)
+                                  for adapter, facts in adapters))
     return {adapter.path: (adapter, rows) for (adapter, _), rows in zip(adapters, lists)}
 
 
@@ -143,24 +188,91 @@ async def scan(bus, owner, adapter, stop):
     return 'changed' if stop.is_set() else 'timeout'
 
 
-async def transact(address, owner, adapter, stop):
-    async with system_bus(address, timeout=SCAN_SECONDS + 5 if adapter else 3) as bus:
+async def activate_saved(bus, owner, adapter, choice, stop):
+    device, manager, wireless, profile, point = await asyncio.gather(
+        read_adapter(bus, owner, adapter.path),
+        properties(bus, owner, ROOT, SERVICE),
+        properties(bus, owner, adapter.path, WIRELESS),
+        read_profile(bus, owner, choice.profile.path),
+        read_point(bus, owner, choice.point.path),
+    )
+    if (not device or device[0] != adapter or profile != choice.profile
+            or profile.path not in value(device[1], 'AvailableConnections', 'ao', [])
+            or not point or point.token != choice.point.token or not point.infrastructure
+            or point.path not in value(wireless, 'AccessPoints', 'ao', [])
+            or value(manager, 'WirelessEnabled', 'b') is not True
+            or value(manager, 'WirelessHardwareEnabled', 'b') is not True
+            or await name_owner(bus) != owner or stop.is_set()):
+        return 'connection_changed'
+    reply = await call(bus, owner, ROOT, SERVICE, 'ActivateConnection', 'ooo',
+                       [profile.path, adapter.path, point.path], interactive=True)
+    if reply.message_type == MessageType.ERROR:
+        name = reply.error_name.rsplit('.', 1)[-1]
+        return 'connection_denied' if name in ('AccessDenied', 'PermissionDenied', 'NotAuthorized') else 'connection_failed'
+    if reply.message_type != MessageType.METHOD_RETURN or reply.sender != owner or reply.signature != 'o':
+        return 'connection_failed'
+    active = reply.body[0]
+    if active == '/':
+        return 'connection_failed'
+
+    deadline = time.monotonic() + CONNECT_SECONDS
+    while not stop.is_set() and time.monotonic() < deadline:
+        if await name_owner(bus) != owner:
+            return 'connection_changed'
+        facts = await properties(bus, owner, active, ACTIVE)
+        state = value(facts, 'State', 'u')
+        if state in (3, 4):
+            return 'connection_failed'
+        if state == 2:
+            if (value(facts, 'Connection', 'o') != profile.path or value(facts, 'Uuid', 's') != profile.uuid
+                    or adapter.path not in value(facts, 'Devices', 'ao', [])):
+                return 'connection_changed'
+            current = await read_adapter(bus, owner, adapter.path)
+            radio = await properties(bus, owner, adapter.path, WIRELESS)
+            ap_path = value(radio, 'ActiveAccessPoint', 'o', '/')
+            observed = await read_point(bus, owner, ap_path) if ap_path != '/' else None
+            if not current or current[0].identity != adapter.identity:
+                return 'connection_changed'
+            if (value(current[1], 'ActiveConnection', 'o') == active and value(current[1], 'State', 'u') == 100
+                    and observed and observed.infrastructure
+                    and observed.network == point.network and profile.matches(observed)):
+                return 'connected'
+        await asyncio.sleep(.25)
+    return 'connection_changed' if stop.is_set() else 'connection_timeout'
+
+
+async def transact(address, owner, operation, stop, include_profiles):
+    connecting = bool(operation and operation.choice)
+    timeout = CONNECT_SECONDS + 12 if connecting else SCAN_SECONDS + 5 if operation else 3
+    async with system_bus(address, timeout=timeout) as bus:
+        changed = 'connection_changed' if connecting else 'changed'
         if await name_owner(bus) != owner or stop.is_set():
-            return None, 'changed'
-        status = await scan(bus, owner, adapter, stop) if adapter else ''
+            return None, changed
+        status = ''
+        if connecting:
+            status = await activate_saved(bus, owner, operation.adapter, operation.choice, stop)
+        elif operation:
+            status = await scan(bus, owner, operation.adapter, stop)
         if stop.is_set() or await name_owner(bus) != owner:
-            return None, 'changed'
-        current = await inventory(bus, owner)
+            return None, changed
+        current = await inventory(bus, owner, include_profiles)
         if await name_owner(bus) != owner or stop.is_set():
-            return None, 'changed'
-        if adapter and (not current or adapter.path not in current
-                        or current[adapter.path][0].identity != adapter.identity):
-            return current, 'changed'
+            return None, changed
+        if operation:
+            adapter = operation.adapter
+            if not current or adapter.path not in current or current[adapter.path][0].identity != adapter.identity:
+                return current, changed
+            if status == 'connected' and not connected_to(current[adapter.path], operation.choice.point.network):
+                return current, changed
         return current, status
 
 
-async def observe(address, owner, adapter, stop):
-    task = asyncio.create_task(transact(address, owner, adapter, stop))
+def connected_to(entry, network):
+    return entry and any(point.connected and point.network == network for point, _ in entry[1])
+
+
+async def observe(address, owner, operation, stop, include_profiles):
+    task = asyncio.create_task(transact(address, owner, operation, stop, include_profiles))
     try:
         while not stop.is_set():
             if (await asyncio.wait([task], timeout=.1))[0]:
@@ -187,7 +299,8 @@ class WifiNetworks(QObject):
         self.revision = 0
         self.adapters = {}
         self.state = 'loading'
-        self.scan_path = ''
+        self.operation_path = ''
+        self.confirmed_network = None
         self.running = None
         self.pending = None
         self.completed.connect(self._finished)
@@ -197,10 +310,20 @@ class WifiNetworks(QObject):
 
     @Property('QVariantMap', notify=changed)
     def view(self):
+        def network(point, choices):
+            names = [display_text(choice.profile.name[:96]).strip() or choice.profile.uuid for choice in choices]
+            counts = Counter(names)
+            profiles = [dict(name=name if counts[name] == 1 else f'{name} ({choice.profile.uuid[-8:]})',
+                             token=choice.token) for name, choice in zip(names, choices)]
+            return dict(name=display_text(point.ssid.decode(errors='replace')), connected=point.connected,
+                        strength=point.strength, protected=bool(point.privacy or point.wpa or point.rsn),
+                        token=point.token, profiles=profiles)
+
         adapters = [dict(path=adapter.path, name=display_text(adapter.interface), canScan=adapter.can_scan,
-                         networks=rows) for adapter, rows in self.adapters.values()]
-        return dict(adapters=adapters, state=self.state, scanPath=self.scan_path, revision=str(self.revision),
-                    writable=self.network._writable())
+                         networks=[network(*row) for row in rows]) for adapter, rows in self.adapters.values()]
+        return dict(adapters=adapters, state=self.state, operationPath=self.operation_path,
+                    revision=str(self.revision), writable=self.network._writable(),
+                    busy=self.state in ('scanning', 'connecting'))
 
     @Slot(bool)
     def watch(self, active):
@@ -223,7 +346,8 @@ class WifiNetworks(QObject):
         self.pending = None
         self.adapters = {}
         self.state = state
-        self.scan_path = ''
+        self.operation_path = ''
+        self.confirmed_network = None
         self.changed.emit()
 
     def _radio_changed(self):
@@ -243,8 +367,25 @@ class WifiNetworks(QObject):
     @Slot(QObject, str, str, bool)
     def requestScan(self, popup, path, revision, accessible):
         entry = self.adapters.get(path)
-        if (not self.active or not entry or not entry[0].can_scan or not self.network._writable()
-                or self.state == 'scanning' or revision != str(self.revision)
+        if entry and entry[0].can_scan:
+            self._request(popup, WifiOperation(entry[0]), revision, accessible)
+
+    @Slot(QObject, str, str, str, bool)
+    def requestConnect(self, popup, path, token, revision, accessible):
+        entry = self.adapters.get(path)
+        if not entry or not entry[0].can_scan:
+            return
+        choice = self._choice(entry, token)
+        if choice:
+            self._request(popup, WifiOperation(entry[0], choice), revision, accessible)
+
+    @staticmethod
+    def _choice(entry, token):
+        return next((choice for _, choices in entry[1] for choice in choices if choice.token == token), None)
+
+    def _request(self, popup, operation, revision, accessible):
+        if (not self.active or not self.network._writable()
+                or self.state in ('scanning', 'connecting') or revision != str(self.revision)
                 or not self.desktop.windowMenuFocused(popup)):
             return
         opening = self.desktop.windowMenuOpening(popup)
@@ -255,31 +396,34 @@ class WifiNetworks(QObject):
                 return
         elif not self.desktop.captureInput():
             return
-        self.state = 'scanning'
-        self.scan_path = path
+        self.state = 'connecting' if operation.choice else 'scanning'
+        self.operation_path = operation.adapter.path
+        self.confirmed_network = None
         self.changed.emit()
         if self.running is None:
-            self._start(entry[0])
+            self._start(operation)
         else:
-            self.pending = entry[0], popup, opening
+            self.pending = operation, popup, opening
 
-    def _start(self, adapter=None):
+    def _start(self, operation=None):
         stop = self.running = threading.Event()
-        threading.Thread(target=self._work, args=(self.generation, self.owner, adapter, stop),
+        threading.Thread(target=self._work,
+                         args=(self.generation, self.owner, operation, stop, self.network._writable()),
                          daemon=True, name='luma-wifi-networks').start()
 
-    def _work(self, generation, owner, adapter, stop):
+    def _work(self, generation, owner, operation, stop, include_profiles):
+        prefix = 'connection_' if operation and operation.choice else ''
         try:
-            adapters, status = asyncio.run(observe(self.address, owner, adapter, stop))
+            adapters, status = asyncio.run(observe(self.address, owner, operation, stop, include_profiles))
         except TimeoutError:
-            adapters, status = None, 'timeout' if adapter else ''
+            adapters, status = None, prefix+'timeout' if operation else ''
         except BUS_ERRORS:
-            adapters, status = None, 'failed' if adapter else ''
-        self.completed.emit((generation, adapter is not None), adapters, status)
+            adapters, status = None, prefix+'failed' if operation else ''
+        self.completed.emit((generation, operation), adapters, status)
 
     @Slot(object, object, str)
     def _finished(self, operation, adapters, status):
-        generation, scan_requested = operation
+        generation, completed_request = operation
         self.running = None
         if generation != self.generation:
             self._refresh()
@@ -290,19 +434,26 @@ class WifiNetworks(QObject):
         if [pair[0] for pair in previous.values()] != [pair[0] for pair in self.adapters.values()]:
             self.revision += 1
         if self.pending:
-            adapter, popup, opening = self.pending
+            request, popup, opening = self.pending
             self.pending = None
-            current = self.adapters.get(adapter.path)
-            if (current and current[0] == adapter and self.desktop.windowMenuOpening(popup) == opening
-                    and self.desktop.windowMenuFocused(popup)):
-                self._start(adapter)
+            current = self.adapters.get(request.adapter.path)
+            if (current and current[0] == request.adapter and self.desktop.windowMenuOpening(popup) == opening
+                    and self.desktop.windowMenuFocused(popup)
+                    and (not request.choice or self._choice(current, request.choice.token))):
+                self._start(request)
                 self.changed.emit()
                 return
-            self.state = 'changed'
-        elif scan_requested:
+            self.state = 'connection_changed' if request.choice else 'changed'
+        elif completed_request:
             self.state = status
+            if status == 'connected':
+                self.confirmed_network = completed_request.choice.point.network
         elif adapters is None:
             self.state = 'unavailable'
+        elif self.state == 'connected' and not connected_to(
+                self.adapters.get(self.operation_path), self.confirmed_network):
+            self.state = 'ready'
+            self.confirmed_network = None
         elif self.state in ('loading', 'off', 'unavailable'):
             self.state = 'ready'
         if (previous, previous_state) != (self.adapters, self.state):
