@@ -15,7 +15,7 @@ scripts/run-session.sh --with-portal
 scripts/run-session.sh --with-document-portal
 ```
 
-默认 bootstrap 准备依赖，默认 build 校验并按需构建前端。`--with-portal` 启用 FileChooser、Settings、Screenshot，以及 OpenURI 接口的外部链接、OpenFile 和 OpenDirectory。`--with-document-portal` 隐含 `--with-portal`，并启用 FUSE 文档导出。
+默认 bootstrap 准备依赖，默认 build 校验并按需构建门户可执行文件。`--with-portal` 启用 FileChooser、Settings、Screenshot，以及 OpenURI 接口的外部链接、OpenFile 和 OpenDirectory。`--with-document-portal` 隐含 `--with-portal`，并启用 FUSE 文档导出。
 
 OpenURI 和 OpenFile 的 D-Bus 处理器通过 `busctl` 在本会话的私有总线上启动并接收 `Open` 调用。系统仍按桌面条目选择默认处理器或显示选择器。[D-Bus 门户验证](../../docs/verification/2026-11-20-m1-portal-dbus-open.md)
 
@@ -23,9 +23,9 @@ OpenURI 和 OpenFile 的 D-Bus 处理器通过 `busctl` 在本会话的私有总
 
 `source.json` 锁定 dbus-next 0.2.3 的纯 Python wheel、下载地址、SHA-256 和 30 个文件。安装器先验证 wheel，再逐文件核对，发布只读 `.local/portal-runtimes/<wheel-sha256>`；保留 MIT 许可证和元数据。
 
-`frontend.json` 锁定 Debian 12 amd64 的 xdg-desktop-portal 1.16.0-2，以及 libjson-glib、libpipewire、libfuse3 和 fuse3 共五个包的版本、归档摘要、74 个文件或链接。文档服务、权限存储和 fusermount3 来自该锁。发布目录为 `.local/portal-builds/<lock-sha256>`，去除 setuid 权限并保留包内版权和文档。
+`frontend.json` 锁定 Debian 12 amd64 的 xdg-desktop-portal 1.16.0-2，以及 libjson-glib、libpipewire、libfuse3 和 fuse3 共五个包的版本、归档摘要、74 个文件或链接。运行库及 fusermount3 来自该锁。发布目录为 `.local/portal-builds/<lock-sha256>`，去除 setuid 权限并保留包内版权和文档。
 
-`frontend-source.json` 锁定同版本的 Debian 源码及补丁、编译 SDK、Luma 补丁和前端二进制摘要。本地构建使用 Debian 12 amd64 工具链，已在 GCC 12.2.0 与 Binutils 2.40 上复现。前端发布到 `.local/portal-builds/source-<lock-sha256>/xdg-desktop-portal`。启动时核对成品摘要与权限，每次构建仅替换前端可执行文件。[导出失败验证](../../docs/verification/2026-11-20-m1-screenshot-export-failure.md)
+`frontend-source.json` 锁定同版本的 Debian 源码、编译 SDK、Luma 补丁和三个成品摘要。本地构建使用 Debian 12 amd64 工具链。前端、Document Portal 和 Permission Store 发布到 `.local/portal-builds/source-<lock-sha256>/`。启动时核对三个文件的摘要和权限。[授权持久化验证](../../docs/verification/2026-11-20-m1-screenshot-portal.md#文档授权的持久化)
 
 `sandbox.json` 为真实沙箱验证另锁定 bubblewrap `0.8.0-2+deb12u1` 和 xdg-dbus-proxy `0.1.4-3+deb12u1` 两个包与 18 个文件，发布只读 `.local/portal-sandboxes/<lock-sha256>`。sysctl 文件只作为包内容保留，不安装或应用。验证不使用宿主 PATH 中同名工具，不安装 Flatpak。
 
@@ -41,7 +41,7 @@ OpenURI 和 OpenFile 的 D-Bus 处理器通过 `busctl` 在本会话的私有总
 
 显示编号锁使用映射前的同一用户协调键，并跨命名空间继承 `LUMA_DISPLAY_LEASE_UID`。目录和文件的实际所有权检查仍使用当前命名空间 UID；协调键不作为身份凭据。原生会话、文档会话和浏览器夹具在 X socket 出现前也共享保留锁。
 
-会话退出时先结束并等待自有进程，再检查原挂载已移除；若仍存在，只对匹配原身份的私有 FUSE 挂载执行卸载。不会卸载宿主或身份已变化的挂载。导出授权与数据库属于该隔离会话的私有 XDG 数据目录，跨独立会话恢复仍未验收。
+会话退出时先等待自有进程退出，再检查原挂载已移除。若仍存在，只对匹配原身份的私有 FUSE 挂载执行卸载。Document Portal 在返回成功前原子写入持久授权，Permission Store 的 Documents 表提供只读查询。通过公共 Documents API 授权或撤销。重开同一会话配置时读回已保存的授权与撤销，临时授权随原挂载退出。
 
 ## 实际授权验证
 
@@ -53,7 +53,7 @@ python3 scripts/verify-display-lease-namespace.py
 
 验证器使用真实 bubblewrap 根目录、PID/网络等命名空间、零有效 capabilities、只读 `/.flatpak-info`，以及只允许公共 Desktop/Documents 的真实过滤代理。原宿主路径不挂入客户端；客户端的文档目录只绑定 `by-app/<app-id>` 视图。标准 frontend 从代理原进程的实际根目录识别应用，不由测试注入授权结果。客户端经公共 FileChooser 请求，用户输入由真实 Qt 窗口／RFB 产生，再实际读取或创建返回的 FUSE 文件；另核对系统 Documents 的 Info/List 和撤销结果。
 
-验证范围覆盖使用 Flatpak 兼容元数据的隔离客户端。完整 Flatpak／第三方应用、恶意同用户进程、所有沙箱和权限矩阵、跨会话持久恢复、父窗口／完整模态、AT/Orca 与资源预算仍开放。Settings、Screenshot、外部链接 OpenURI、OpenFile 和 OpenDirectory 已有分项验证，录屏仍待实现。[目录定位验证](../../docs/verification/2026-11-20-m1-portal-open-directory.md)
+验证范围覆盖使用 Flatpak 兼容元数据的隔离客户端。完整 Flatpak／第三方应用、恶意同用户进程、所有沙箱和权限矩阵、父窗口／完整模态、AT/Orca 与资源预算仍开放。Settings、Screenshot、外部链接 OpenURI、OpenFile 和 OpenDirectory 已有分项验证，录屏仍待实现。[目录定位验证](../../docs/verification/2026-11-20-m1-portal-open-directory.md)
 
 ## 来源
 
