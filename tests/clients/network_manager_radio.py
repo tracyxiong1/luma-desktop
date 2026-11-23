@@ -129,8 +129,10 @@ async def serve(address, config, events):
             wireless = settings['802-11-wireless']
             security = settings.get('802-11-wireless-security', {})
             password = security.get('psk')
+            hidden = wireless.get('hidden')
             record(operation='join', device=device, ap=point, tag=model['tag'],
                    ssid=list(wireless['ssid'].value), uuid=connection['uuid'].value,
+                   hidden=hidden is not None and hidden.signature == 'b' and hidden.value,
                    autoconnect=connection['autoconnect'].value, persist=options['persist'].value,
                    mode=security['key-mgmt'].value if security else 'open',
                    proto=security['proto'].value if security else [],

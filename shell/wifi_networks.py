@@ -11,7 +11,7 @@ from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot
 from system_bus import BUS_ERRORS, call, system_bus
 from network_manager import (ACCESS_POINT, ACTIVE, DEVICE, PROPERTIES, ROOT, SERVICE, WIRELESS,
                              name_owner, properties, value)
-from wifi_join import connection_settings, join_mode, valid_password
+from wifi_join import connection_settings, hidden_ssid, join_mode, supports_mode, valid_password
 from wifi_profiles import (MAX_CHOICES, SavedProfile, forget_profile, read_profile, read_profiles,
                            stored_profiles)
 
@@ -93,9 +93,25 @@ class NewConnection:
 
 
 @dataclass(frozen=True)
+class HiddenNetwork:
+    ssid: bytes
+    mode: str
+
+    def matches(self, point):
+        return point.ssid == self.ssid and supports_mode(point, self.mode)
+
+
+@dataclass(frozen=True)
+class HiddenConnection:
+    network: HiddenNetwork
+    password: str = field(repr=False)
+    remember: bool
+
+
+@dataclass(frozen=True)
 class WifiOperation:
     adapter: Adapter
-    choice: SavedChoice | NewConnection | DisconnectTarget | None = None
+    choice: SavedChoice | NewConnection | HiddenConnection | DisconnectTarget | None = None
 
     @property
     def working(self):
@@ -244,34 +260,54 @@ async def scan(bus, owner, adapter, stop):
     return 'changed' if stop.is_set() else 'timeout'
 
 
+def activation_network(choice):
+    return choice.network if isinstance(choice, HiddenConnection) else choice.point.network
+
+
+def matches_network(point, network):
+    return point.infrastructure and (network.matches(point) if isinstance(network, HiddenNetwork)
+                                     else point.network == network)
+
+
 async def activate(bus, owner, adapter, choice, stop):
-    device, manager, wireless, point = await asyncio.gather(
+    hidden = isinstance(choice, HiddenConnection)
+    device, manager, wireless = await asyncio.gather(
         read_adapter(bus, owner, adapter.path),
         properties(bus, owner, ROOT, SERVICE),
         properties(bus, owner, adapter.path, WIRELESS),
-        read_point(bus, owner, choice.point.path),
     )
-    if (not device or device[0] != adapter or not point or point.token != choice.point.token or not point.infrastructure
-            or point.path not in value(wireless, 'AccessPoints', 'ao', [])
+    access_points = value(wireless, 'AccessPoints', 'ao')
+    if (not device or device[0] != adapter or access_points is None
             or value(manager, 'WirelessEnabled', 'b') is not True
             or value(manager, 'WirelessHardwareEnabled', 'b') is not True):
         return 'connection_changed'
     available = value(device[1], 'AvailableConnections', 'ao', [])
+    network = activation_network(choice)
+    if hidden:
+        # NetworkManager probes for the supplied SSID when no AP path is known.
+        ssid, mode, point_path = choice.network.ssid, choice.network.mode, '/'
+    else:
+        point = await read_point(bus, owner, choice.point.path)
+        if not point or point.token != choice.point.token or not point.infrastructure or point.path not in access_points:
+            return 'connection_changed'
+        ssid, point_path = point.ssid, point.path
     if isinstance(choice, SavedChoice):
         profile = await read_profile(bus, owner, choice.profile.path)
         if profile != choice.profile or profile.path not in available or not profile.matches(point):
             return 'connection_changed'
         name, signature = 'ActivateConnection', 'ooo'
-        body = [profile.path, adapter.path, point.path]
+        body = [profile.path, adapter.path, point_path]
         uuid = profile.uuid
     else:
-        if (join_mode(point) != choice.mode or value(wireless, 'ActiveAccessPoint', 'o') == point.path
-                or any(profile.matches(point) for profile in await read_profiles(bus, owner, available))):
-            return 'connection_changed'
-        label = display_text(point.ssid.decode(errors='replace')).strip() or point.ssid.hex()
-        uuid, settings, options = connection_settings(point, label, choice.mode, choice.password, choice.remember)
+        if not hidden:
+            mode = choice.mode
+            if (join_mode(point) != mode or value(wireless, 'ActiveAccessPoint', 'o') == point_path
+                    or any(profile.matches(point) for profile in await read_profiles(bus, owner, available))):
+                return 'connection_changed'
+        label = display_text(ssid.decode(errors='replace')).strip() or ssid.hex()
+        uuid, settings, options = connection_settings(ssid, label, mode, choice.password, choice.remember, hidden=hidden)
         name, signature = 'AddAndActivateConnection2', 'a{sa{sv}}ooa{sv}'
-        body = [settings, adapter.path, point.path, options]
+        body = [settings, adapter.path, point_path, options]
     if await name_owner(bus) != owner or stop.is_set():
         return 'connection_changed'
     reply = await call(bus, owner, ROOT, SERVICE, name, signature, body, interactive=True)
@@ -282,7 +318,7 @@ async def activate(bus, owner, adapter, choice, stop):
         return 'connection_failed'
     if isinstance(choice, SavedChoice) and reply.signature == 'o':
         profile_path, active = profile.path, reply.body[0]
-    elif isinstance(choice, NewConnection) and reply.signature == 'ooa{sv}':
+    elif not isinstance(choice, SavedChoice) and reply.signature == 'ooa{sv}':
         profile_path, active, _ = reply.body
     else:
         return 'connection_failed'
@@ -308,7 +344,7 @@ async def activate(bus, owner, adapter, choice, stop):
             if not current or current[0].identity != adapter.identity:
                 return 'connection_changed'
             if (value(current[1], 'ActiveConnection', 'o') == active and value(current[1], 'State', 'u') == 100
-                    and observed and observed.infrastructure and observed.network == point.network
+                    and observed and matches_network(observed, network)
                     and (not isinstance(choice, SavedChoice) or profile.matches(observed))):
                 return 'connected'
         await asyncio.sleep(.25)
@@ -404,13 +440,13 @@ async def transact(address, owner, operation, stop, include_profiles, managing):
             adapter = operation.adapter
             if not current or adapter.path not in current or current[adapter.path][0].identity != adapter.identity:
                 return current, changed
-            if status == 'connected' and not connected_to(current[adapter.path], operation.choice.point.network):
+            if status == 'connected' and not connected_to(current[adapter.path], activation_network(operation.choice)):
                 return current, changed
         return current, status
 
 
 def connected_to(entry, network):
-    return entry and any(point.connected and point.network == network for point, _ in entry[1])
+    return entry and any(point.connected and matches_network(point, network) for point, _ in entry[1])
 
 
 async def observe(address, owner, operation, stop, include_profiles, managing):
@@ -562,6 +598,16 @@ class WifiNetworks(QObject):
         return self._request(popup, WifiOperation(entry[0], NewConnection(point, mode, password, remember)),
                              revision, accessible)
 
+    @Slot(QObject, str, str, str, str, str, str, bool, bool, result=bool)
+    def requestHiddenJoin(self, popup, path, revision, opening, name, mode, password, remember, accessible):
+        entry = self.adapters.get(path)
+        ssid = hidden_ssid(name)
+        if (not entry or not entry[0].can_scan or not ssid or not valid_password(mode, password)
+                or self.desktop.windowMenuOpening(popup) != opening):
+            return False
+        choice = HiddenConnection(HiddenNetwork(ssid, mode), password, remember)
+        return self._request(popup, WifiOperation(entry[0], choice), revision, accessible)
+
     @Slot(QObject, str, str, bool, result=bool)
     def prepareForget(self, popup, token, revision, accessible):
         if self.managing and self._saved_profile(token):
@@ -648,7 +694,7 @@ class WifiNetworks(QObject):
             data, status = None, prefix+'timeout' if operation else ''
         except BUS_ERRORS:
             data, status = None, prefix+'failed' if operation else ''
-        confirmed = operation.choice.point.network if status == 'connected' else None
+        confirmed = activation_network(operation.choice) if status == 'connected' else None
         self.completed.emit((generation, operation is not None, confirmed), data, status)
 
     def _pending_current(self, request):
@@ -664,6 +710,8 @@ class WifiNetworks(QObject):
             return self._join_point(current, choice.point.token)
         if isinstance(choice, DisconnectTarget):
             return self._disconnect_target(current, choice.token)
+        if isinstance(choice, HiddenConnection):
+            return current[0].can_scan
         return choice is None
 
     @Slot(object, object, str)

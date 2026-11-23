@@ -1,4 +1,4 @@
-"""Construct first-connection settings for visible Wi-Fi networks."""
+"""Construct first-connection settings for Wi-Fi networks."""
 import re
 from uuid import uuid4
 
@@ -32,7 +32,24 @@ def valid_password(mode, password):
     return mode in ('open', 'owe') and not password
 
 
-def connection_settings(point, name, mode, password, remember):
+def hidden_ssid(name):
+    try:
+        data = name.encode('utf-8')
+    except UnicodeEncodeError:
+        return None
+    if 1 <= len(data) <= 32 and b'\0' not in data:
+        return data
+
+
+def supports_mode(point, mode):
+    if not point.infrastructure:
+        return False
+    if mode == 'open':
+        return not (point.privacy or point.wpa or point.rsn)
+    return bool(point.rsn & {'wpa-psk': RSN_PSK, 'sae': RSN_SAE, 'owe': RSN_OWE}.get(mode, 0))
+
+
+def connection_settings(ssid, name, mode, password, remember, *, hidden=False):
     uuid = str(uuid4())
     settings = {
         'connection': {
@@ -42,10 +59,12 @@ def connection_settings(point, name, mode, password, remember):
             'autoconnect': Variant('b', remember),
         },
         '802-11-wireless': {
-            'ssid': Variant('ay', point.ssid),
+            'ssid': Variant('ay', ssid),
             'mode': Variant('s', 'infrastructure'),
         },
     }
+    if hidden:
+        settings['802-11-wireless']['hidden'] = Variant('b', True)
     if mode != 'open':
         security = {'key-mgmt': Variant('s', mode), 'proto': Variant('as', ['rsn'])}
         if mode in ('wpa-psk', 'sae'):

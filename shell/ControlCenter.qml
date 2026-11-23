@@ -387,6 +387,14 @@ Popup {
                     controls, networksPage.adapter.path, controls.wifiNetworks.revision, accessible)
             }
         }
+        ReceiptButton {
+            Layout.fillWidth: true
+            visible: controls.wifiNetworks.writable && networksPage.adapter !== null
+            enabled: (networksPage.adapter?.canScan ?? false) && !controls.wifiNetworks.busy
+            text: qsTr("Join Hidden Network…")
+            targetRevision: [controls.wifiNetworks.revision, networksPage.adapter?.path ?? ""].join("/")
+            onSubmit: joinPage.openFor(networksPage.adapter.path, null)
+        }
         Label {
             id: networksMessage
             Layout.fillWidth: true
@@ -697,6 +705,7 @@ Popup {
         property string token: ""
         property string revision: ""
         property string opening: ""
+        property bool hidden: false
         property string networkName: ""
         property string mode: ""
         property string entered: ""
@@ -706,36 +715,57 @@ Popup {
         readonly property bool passwordRequired: mode === "wpa-psk" || mode === "sae"
         readonly property bool current: visible && controls.wifiNetworks.revision === revision
             && controls.wifiNetworks.adapters.some(adapter => adapter.path === path && adapter.canScan
-                && adapter.networks.some(row => row.token === token && row.joinMode === mode))
-        readonly property bool passwordValid: mode === "wpa-psk"
+                && (hidden || adapter.networks.some(row => row.token === token && row.joinMode === mode)))
+        readonly property bool passwordValid: mode === "" ? false : mode === "wpa-psk"
             ? /^([ -~]{8,63}|[a-fA-F0-9]{64})$/.test(entered)
             : mode === "sae" ? entered.length > 0 : entered.length === 0
-        onCurrentChanged: if (!current) entered = ""
+        readonly property bool ssidValid: !hidden || validSsid(hiddenSsid.text)
+        onCurrentChanged: {
+            if (!current) {
+                entered = ""
+                hiddenSsid.text = ""
+            }
+        }
+        onModeChanged: { entered = ""; rejected = false }
         onEnteredChanged: { editRevision += 1; rejected = false }
 
+        function validSsid(name) {
+            if (!name.length || name.includes("\x00")) return false
+            try {
+                return encodeURIComponent(name).match(/%[0-9a-f]{2}|./gi).length <= 32
+            } catch (error) {
+                return false
+            }
+        }
         function openFor(adapter, network) {
             opening = controls.bridge.windowMenuOpening(controls)
             if (!opening.length) return
             path = adapter
-            token = network.token
+            hidden = network === null
+            token = hidden ? "" : network.token
             revision = controls.wifiNetworks.revision
-            networkName = network.name
-            mode = network.joinMode
+            networkName = hidden ? "" : network.name
+            mode = hidden ? "" : network.joinMode
             controls.joinOpen = true
-            if (passwordRequired) wifiPassword.forceActiveFocus(Qt.TabFocusReason)
+            if (hidden) hiddenSsid.forceActiveFocus(Qt.TabFocusReason)
+            else if (passwordRequired) wifiPassword.forceActiveFocus(Qt.TabFocusReason)
             else joinConfirm.forceActiveFocus(Qt.TabFocusReason)
         }
         function close() {
             entered = ""
             remember = false
             rejected = false
+            hiddenSsid.text = ""
             controls.joinOpen = false
             opening = ""
         }
         function submit(accessible) {
-            if (!current || !passwordValid || controls.wifiNetworks.busy) return
-            const submitted = controls.network.networks.requestJoin(
-                controls, path, token, revision, opening, entered, remember, accessible)
+            if (!current || !ssidValid || !passwordValid || controls.wifiNetworks.busy) return
+            const submitted = hidden
+                ? controls.network.networks.requestHiddenJoin(
+                    controls, path, revision, opening, hiddenSsid.text, mode, entered, remember, accessible)
+                : controls.network.networks.requestJoin(
+                    controls, path, token, revision, opening, entered, remember, accessible)
             entered = ""
             if (submitted) {
                 close()
@@ -792,7 +822,7 @@ Popup {
                 }
             }
             Label {
-                text: qsTr("Join Wi-Fi Network")
+                text: joinPage.hidden ? qsTr("Join Hidden Network") : qsTr("Join Wi-Fi Network")
                 color: theme.tokens.colors.text
                 font.bold: true
                 Accessible.role: Accessible.Heading
@@ -800,6 +830,7 @@ Popup {
         }
         Label {
             Layout.fillWidth: true
+            visible: !joinPage.hidden
             text: joinPage.networkName
             textFormat: Text.PlainText
             elide: Text.ElideRight
@@ -807,10 +838,46 @@ Popup {
         }
         Label {
             Layout.fillWidth: true
+            visible: !joinPage.hidden
             text: joinPage.mode === "sae" ? qsTr("WPA3 Personal")
                 : joinPage.mode === "wpa-psk" ? qsTr("WPA2 Personal")
                 : joinPage.mode === "owe" ? qsTr("Enhanced Open") : qsTr("Open network")
             color: theme.tokens.colors.muted
+        }
+        TextField {
+            id: hiddenSsid
+            Layout.fillWidth: true
+            visible: joinPage.hidden && joinPage.current
+            maximumLength: 128
+            placeholderText: qsTr("Network name (SSID)")
+            Accessible.name: placeholderText
+            onTextChanged: joinPage.rejected = false
+        }
+        Label {
+            visible: joinPage.hidden
+            text: qsTr("Security")
+            color: theme.tokens.colors.muted
+        }
+        GridLayout {
+            Layout.fillWidth: true
+            visible: joinPage.hidden && joinPage.current
+            columns: 2
+            Repeater {
+                model: [
+                    {name: qsTr("Open"), mode: "open"}, {name: qsTr("Enhanced Open"), mode: "owe"},
+                    {name: qsTr("WPA2 Personal"), mode: "wpa-psk"}, {name: qsTr("WPA3 Personal"), mode: "sae"}
+                ]
+                ReceiptButton {
+                    required property var modelData
+                    Layout.fillWidth: true
+                    text: modelData.name
+                    checked: joinPage.mode === modelData.mode
+                    Accessible.role: Accessible.RadioButton
+                    Accessible.checkable: true
+                    Accessible.checked: checked
+                    onSubmit: joinPage.mode = modelData.mode
+                }
+            }
         }
         TextField {
             id: wifiPassword
@@ -833,6 +900,8 @@ Popup {
             wrapMode: Text.WordWrap
             text: !joinPage.current ? qsTr("Wi-Fi network changed. Choose it again.")
                 : joinPage.rejected ? qsTr("Could not submit the Wi-Fi connection.")
+                : joinPage.hidden && hiddenSsid.text.length && !joinPage.ssidValid
+                    ? qsTr("Use a network name between 1 and 32 UTF-8 bytes.")
                 : joinPage.mode === "wpa-psk" && joinPage.entered.length && !joinPage.passwordValid
                     ? qsTr("Use 8–63 ASCII characters or 64 hexadecimal digits.") : ""
             color: theme.tokens.colors.muted
@@ -852,8 +921,9 @@ Popup {
             ReceiptButton {
                 id: joinConfirm
                 text: qsTr("Connect")
-                enabled: joinPage.current && joinPage.passwordValid && !controls.wifiNetworks.busy
-                targetRevision: [joinPage.revision, joinPage.token, joinPage.remember, joinPage.editRevision].join("/")
+                enabled: joinPage.current && joinPage.ssidValid && joinPage.passwordValid && !controls.wifiNetworks.busy
+                targetRevision: JSON.stringify([joinPage.revision, joinPage.token, joinPage.hidden,
+                    hiddenSsid.text, joinPage.mode, joinPage.remember, joinPage.editRevision])
                 onSubmit: accessible => joinPage.submit(accessible)
             }
         }

@@ -82,7 +82,7 @@ class RadioFixture:
 
 
 def exercise(desk, a11y, radio, record, *, read_only=False, baseline=False, networks=False, saved=False, join=False,
-             disconnect=False, forget=False):
+             disconnect=False, forget=False, hidden=False):
     run, send = desk.run, desk.send
     if desk.remote:
         desk.remote.configure_output(640, 480, 1.5)
@@ -102,6 +102,8 @@ def exercise(desk, a11y, radio, record, *, read_only=False, baseline=False, netw
     send('key', 'Down')
     wait(lambda: panel().get('control_center', {}).get('native_focused'), 'Controls popup focus')
 
+    if hidden:
+        return exercise_hidden(desk, a11y, radio, record, read_only, baseline)
     if forget:
         return exercise_forget(desk, a11y, radio, record, read_only, baseline)
     if disconnect:
@@ -1031,6 +1033,175 @@ def exercise_forget(desk, a11y, radio, record, read_only, baseline):
     record('NetworkManager replacement drops the pending request without replay or secret retrieval')
 
 
+def hidden_topology():
+    topology = wifi_topology()
+    for number in (1, 2):
+        topology['devices'][DEVICE+str(number)].update(state=30, active='/', points=[])
+    topology['points'] = {}
+    return topology
+
+
+def exercise_hidden(desk, a11y, radio, record, read_only, baseline):
+    entry = 'Join Hidden Network…'
+    heading = 'Join Hidden Network'
+    network = 'Network name (SSID)'
+    password_field = 'Wi-Fi password'
+    connect = 'Connect'
+    back = 'Back to Wi-Fi networks'
+    pending = 'Connecting to Wi-Fi…'
+    successful = 'Wi-Fi connection active.'
+    chosen = DEVICE+'2'
+
+    def click(name):
+        x, y, w, h = a11y.node(name)['rect']
+        output = desk.state()['outputs'][0]
+        assert w > 0 and h > 0 and 0 <= x < x+w <= output['width'] and 0 <= y < y+h <= output['height']
+        scale = output['scale']
+        desk.send('mousemove', round((x+w/2)*scale), round((y+h/2)*scale), 'click', 1)
+
+    def enabled(name, status):
+        return wait(lambda: (node := a11y.find(name)) and ('enabled' in node['states']) == status,
+                    f'{name} enabled={status}')
+
+    def joins():
+        return [event for event in radio.read_events() if event['operation'] == 'join']
+
+    def start():
+        click(entry)
+        a11y.node(heading, 'heading')
+        a11y.node(network, focused=True)
+
+    def type_field(field, text):
+        if not a11y.find(field, focused=True):
+            click(field)
+        desk.send('type', '--clearmodifiers', '--', text)
+        shown = '•'*len(text) if field == password_field else text
+        wait(lambda: (node := a11y.find(field)) and node.get('text') == shown, f'{field} contains the expected text')
+
+    def choose(security):
+        click(security)
+        wait(lambda: (node := a11y.find(security, 'radio button')) and 'checked' in node['states'],
+             security+' selected')
+
+    def activate(name, mode, rsn, *, password='', remember=False, check_mismatch=False, deny=False):
+        offset = len(joins())
+        radio.publish(**hidden_topology(), expected_password=password, tag=mode,
+                      activate_mode='deny' if deny else 'apply')
+        enabled(connect, True)
+        click(connect)
+        event = wait(lambda: next((item for item in joins()[offset:] if item['tag'] == mode), None), mode+' activation')
+        raw = name.encode()
+        assert (event['device'], event['ap'], event['ssid'], event['hidden']) == (chosen, '/', list(raw), True)
+        assert event['mode'] == mode and event['proto'] == ([] if mode == 'open' else ['rsn'])
+        assert event['interactive'] and event['password_present'] == bool(password) and event['password_matches']
+        assert event['persist'] == ('disk' if remember else 'volatile') and event['autoconnect'] == remember
+        if deny:
+            a11y.node('Permission denied for this Wi-Fi connection.', 'label')
+            return
+
+        a11y.node(pending, 'label')
+        assert not a11y.find(successful)
+        connected = hidden_topology()
+        connected['devices'][chosen].update(state=100, active=AP+'7', active_connection=WIFI_ACTIVE)
+        connected['points'][AP+'7'] = dict(ssid=list(raw), strength=78, privacy=int(bool(rsn)), rsn=rsn)
+        facts = dict(profile=SETTINGS+'42', state=2, uuid=event['uuid'], device=chosen)
+        if check_mismatch:
+            mismatch = hidden_topology()
+            mismatch['devices'][chosen] = connected['devices'][chosen]
+            mismatch['points'][AP+'7'] = dict(ssid=list(raw), strength=78, privacy=1, rsn=0x400)
+            radio.publish(**mismatch, activation=facts, tag='wrong-security')
+            wait(lambda: sum(e['operation'] == 'active-read' and e['tag'] == 'wrong-security'
+                             for e in radio.read_events()) >= 2, 'active object exists with the wrong AP security')
+            a11y.node(pending, 'label')
+            assert not a11y.find(successful)
+        radio.publish(**connected, activation=facts)
+        a11y.node(successful, 'label')
+        radio.publish(**hidden_topology())
+        a11y.node('No Wi-Fi networks found.', 'label')
+        wait(lambda: not a11y.find(successful), 'detaching the hidden AP clears the success status')
+
+    click('Wi-Fi Networks…')
+    a11y.node('No Wi-Fi networks found.', 'label')
+    if baseline or read_only:
+        assert not a11y.find(entry) and not joins()
+        record('the previous release or default remote route exposes no manual hidden-network join action')
+        return
+
+    click('Next Adapter')
+    a11y.node('Adapter · wlan1', 'label')
+    start()
+    enabled(connect, False)
+    choose('Open')
+    enabled(connect, False)
+    type_field(network, 'n'*33)
+    a11y.node('Use a network name between 1 and 32 UTF-8 bytes.', 'label')
+    enabled(connect, False)
+    ssid_path = a11y.node(network)['path']
+    exact = '界'*10+'é'
+    assert a11y.request('set_text', path=ssid_path, text=exact)
+    enabled(connect, True)
+    assert a11y.request('set_text', path=ssid_path, text=exact+'x')
+    enabled(connect, False)
+    click(back)
+    start()
+    assert a11y.node(network).get('text') == '' and not joins()
+    record('the form rejects empty and oversized SSIDs, counts UTF-8 bytes, and clears the draft on Back')
+
+    name = ' Hidden Lab '
+    type_field(network, name)
+    enabled(connect, False)
+    choose('WPA2 Personal')
+    type_field(password_field, 'fixturepass')
+    click('Open')
+    assert not a11y.find(password_field)
+    choose('WPA2 Personal')
+    assert a11y.node(password_field).get('text') == ''
+    type_field(password_field, 'fixturepass')
+    capture(desk.session['display'], desk.session['xauthority'], desk.run/'wifi-hidden.png', desk.session['host_window'])
+    if desk.remote:
+        a11y.press(connect, 'push button')
+        a11y.node('Could not submit the Wi-Fi connection.', 'label')
+        assert not joins()
+        type_field(password_field, 'fixturepass')
+        record('remote AT-SPI cannot submit manually entered Wi-Fi credentials')
+    activate(name, 'wpa-psk', 0x500, password='fixturepass', check_mismatch=True)
+    record('WPA2 retains exact raw SSID and selected adapter, clears credentials on security change, and waits for compatible AP security')
+
+    start()
+    type_field(network, 'Hidden SAE')
+    choose('WPA3 Personal')
+    type_field(password_field, 'mesh')
+    click('Remember Network')
+    wait(lambda: (node := a11y.find('Remember Network', 'check box')) and 'checked' in node['states'], 'remember selected')
+    activate('Hidden SAE', 'sae', 0x400, password='mesh', remember=True)
+    record('WPA3 submits SAE and persists the profile only after Remember Network is selected')
+
+    start()
+    type_field(network, 'Denied hidden')
+    choose('Open')
+    activate('Denied hidden', 'open', 0, deny=True)
+    record('authorization denial returns to the original adapter with the hidden-join entry available')
+
+    for label, mode, rsn in (('Open', 'open', 0), ('Enhanced Open', 'owe', 0x800)):
+        start()
+        type_field(network, 'Hidden '+label)
+        choose(label)
+        assert not a11y.find(password_field)
+        activate('Hidden '+label, mode, rsn)
+    record('Open and Enhanced Open use distinct security settings and no password')
+
+    start()
+    type_field(network, 'Changed adapter')
+    choose('Open')
+    replaced = hidden_topology()
+    replaced['devices'][chosen]['udi'] = 'fixture:replacement'
+    radio.publish(**replaced)
+    a11y.node('Wi-Fi network changed. Choose it again.', 'label')
+    enabled(connect, False)
+    assert not a11y.find(network) and len(joins()) == 5
+    record('a replacement adapter invalidates the open form before it can issue a write')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--profile', choices=('debug','release'), default='release')
@@ -1043,6 +1214,7 @@ def main():
     cases.add_argument('--join', action='store_true', help='exercise first-time Wi-Fi connections')
     cases.add_argument('--disconnect', action='store_true', help='exercise deactivation of an active Wi-Fi link')
     cases.add_argument('--forget', action='store_true', help='exercise removing a selected saved Wi-Fi profile')
+    cases.add_argument('--hidden', action='store_true', help='exercise manually joining a hidden Wi-Fi network')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE','NAME'))
     args = parser.parse_args()
     if args.read_only and (not args.remote_input or args.baseline):
@@ -1058,6 +1230,7 @@ def main():
                                  str(releases.store), 'launch', '--bundle', name, '--'])
 
     suite, topology_for = next(((name, topology) for selected, name, topology in (
+        (args.hidden, 'wifi-hidden', hidden_topology),
         (args.forget, 'wifi-forget', forget_topology),
         (args.disconnect, 'wifi-disconnect', disconnect_topology), (args.join, 'wifi-join', join_topology),
         (args.saved, 'wifi-saved', saved_topology), (args.networks, 'wifi-networks', wifi_topology),
@@ -1067,7 +1240,7 @@ def main():
     home.mkdir(parents=True, mode=0o700)
     result = dict(passed=False, remote=args.remote_input, baseline=args.baseline, read_only=args.read_only,
                   networks=args.networks, saved=args.saved, join=args.join, disconnect=args.disconnect,
-                  forget=args.forget, checks=[])
+                  forget=args.forget, hidden=args.hidden, checks=[])
     sources = (Path(__file__), CLIENT, *(ROOT/p for p in ('shell/network_status.py', 'shell/ControlCenter.qml',
                'shell/system_service_status.py', 'shell/system_bus.py', 'shell/wifi_networks.py',
                'shell/network_manager.py', 'shell/wifi_profiles.py', 'shell/wifi_join.py', 'scripts/run-session.py')))
@@ -1103,7 +1276,8 @@ def main():
                             wait(lambda: a11y.request('locate'), 'Shell AT-SPI registration')
                             exercise(helpers.Desktop(run, session, control, remote), a11y, radio, record,
                                      baseline=args.baseline, read_only=args.read_only, networks=args.networks,
-                                     saved=args.saved, join=args.join, disconnect=args.disconnect, forget=args.forget)
+                                     saved=args.saved, join=args.join, disconnect=args.disconnect, forget=args.forget,
+                                     hidden=args.hidden)
                         finally:
                             a11y.close()
                             if remote:
