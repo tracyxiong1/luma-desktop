@@ -39,6 +39,7 @@ def main():
     parser.add_argument('--sort-trials', type=int, default=1, help='sort reversals to measure with --large-directory')
     parser.add_argument('--scan-stability', action='store_true', help='verify file row identity across real directory scans')
     parser.add_argument('--breadcrumb-focus', action='store_true', help='verify keyboard focus reveals clipped path buttons')
+    parser.add_argument('--breadcrumb-wheel', action='store_true', help='verify a wheel can reach clipped path buttons')
     parser.add_argument('--recovery', action='store_true')
     parser.add_argument('--contrast', action='store_true', help='exercise high contrast during Files recovery')
     parser.add_argument('--accent', action='store_true', help='exercise the chosen accent on a real Files row')
@@ -71,6 +72,7 @@ def main():
         parser.error('--batch-keyboard-caret requires --batch-status')
     args.tasks = args.tasks or args.batch_status
     args.batch_tasks = args.batch_tasks or args.batch_status
+    args.breadcrumb_focus = args.breadcrumb_focus or args.breadcrumb_wheel
     task_speech = bool(args.orca_runtime and args.task_recovery)
     args.recovery = args.recovery or args.contrast or args.accent
     product_root = ROOT
@@ -412,6 +414,10 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
             wait(lambda:files()['ui']['listingFocused']and files()['ui']['nativeFocused'],'breadcrumb navigation returns actual content focus')
             record('actual pointer double-click, sidebar location and breadcrumb buttons navigate the real directory tree')
             if args.breadcrumb_focus:
+                if args.breadcrumb_wheel and remote:
+                    remote.configure_output(640, 480, 1.5)
+                    wait(lambda: files()['ui']['scale'] == 1.5 and window()['width'] <= 640
+                         and not window()['layout_pending'], 'the Files window fits the narrow output')
                 target = fixture/'Keyboard ancestor'
                 long_name = 'long-alpha-' * 16
                 deep = target/long_name/('long-beta-' * 7)/'Current folder'
@@ -421,16 +427,52 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 ev('key', 'Return')
                 loaded(deep)
 
-                def crumb_in_view(label):
+                def crumb_geometry(label):
+                    return next((c['geometry'] for c in files()['ui']['crumbs'] if c['label'] == label), None)
+
+                def crumb_in_view(label, *, focused=True):
                     ui = files()['ui']
                     viewport = ui['listing']
                     box = next((c['geometry'] for c in ui['crumbs'] if c['label'] == label), None)
-                    return box if box and box['focused'] and viewport['x'] - 0.5 <= box['x'] and (
+                    return box if box and (box['focused'] or not focused) and viewport['x'] - 0.5 <= box['x'] and (
                         box['x'] + box['width'] <= viewport['x'] + viewport['width'] + 0.5) else None
 
-                ui = files()['ui']
-                ancestor = next(c['geometry'] for c in ui['crumbs'] if c['label'] == target.name)
-                assert ancestor['x'] + ancestor['width'] <= ui['listing']['x'], ancestor
+                wait(lambda: crumb_in_view(deep.name, focused=False), 'the last path button starts in view')
+                ancestor = crumb_geometry(target.name)
+                assert ancestor['x'] + ancestor['width'] <= files()['ui']['listing']['x'], ancestor
+                if args.breadcrumb_wheel:
+                    ev('mousemove', *box_point(crumb_geometry(deep.name)), 'click', 4)
+                    first = wait(lambda: (box := crumb_geometry(target.name))['x'] > ancestor['x'] + 1 and box,
+                                 'one upward wheel detent scrolls towards the hidden ancestor')
+                    ev('click', 5)
+                    wait(lambda: abs(crumb_geometry(target.name)['x'] - ancestor['x']) < 0.5,
+                         'one downward detent returns the breadcrumb strip to its end')
+                    for _ in range(24):
+                        if visible := crumb_in_view(target.name, focused=False):
+                            break
+                        previous_x = crumb_geometry(target.name)['x']
+                        ev('click', 4)
+                        wait(lambda: crumb_geometry(target.name)['x'] > previous_x + 1,
+                             'each wheel detent moves the path strip')
+                    else:
+                        visible = wait(lambda: crumb_in_view(target.name, focused=False),
+                                       'multiple detents reveal the actual ancestor')
+                    assert first['x'] > ancestor['x'] and files()['path'] == str(deep)
+                    capture(session['display'], session['xauthority'], run/'breadcrumb-wheel.png', session['host_window'])
+                    click_box(visible)
+                    loaded(target)
+                    wait(lambda: files()['ui']['listingFocused'], 'clicking the revealed ancestor returns list focus')
+                    record('real vertical wheel detents expose an off-screen ancestor and a click opens it')
+                    ev('key', 'alt+Left')
+                    loaded(deep)
+                    wait(lambda: crumb_in_view(deep.name, focused=False), 'returning to the deep path reveals its end')
+                    ev('mousemove', *box_point(crumb_geometry(deep.name)), 'click', 6)
+                    wait(lambda: crumb_geometry(target.name)['x'] > ancestor['x'] + 1
+                         and not files()['ui']['breadcrumbsMoving'], 'horizontal wheel input reveals earlier path buttons')
+                    ev('click', 7)
+                    wait(lambda: abs(crumb_geometry(target.name)['x'] - ancestor['x']) < 0.5
+                         and not files()['ui']['breadcrumbsMoving'], 'horizontal wheel input returns to the path end')
+                    record('actual horizontal wheel input still scrolls the same path strip in both directions')
                 accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
                 actor = accessibility(session, run)
                 wait(lambda: actor.request('retarget', pid=app_pid), 'Files AT-SPI application')
@@ -457,6 +499,10 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 actor = None
                 ev('key', 'alt+Up')
                 loaded(fixture)
+                if args.breadcrumb_wheel and remote:
+                    remote.configure_output(1280, 800, 1.0)
+                    wait(lambda: files()['ui']['scale'] == 1.0 and not window()['layout_pending'],
+                         'the Files window returns to the regular output')
             choose('Folder link');assert[r['name']for r in loaded(fixture/'Folder link')['rows']]==['note.txt']
             ev('key','alt+Left');loaded(fixture)
             choose('raw-�');assert[r['name']for r in loaded(str(fixture)+'/raw-�')['rows']]==['inside.txt']

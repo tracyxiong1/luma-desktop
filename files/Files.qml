@@ -577,27 +577,44 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     implicitHeight: 36
                     contentWidth: trail.implicitWidth
+                    readonly property real endX: Math.max(0, contentWidth - width)
                     clip: true
                     boundsBehavior: Flickable.StopAtBounds
+                    function scrollTo(x) {
+                        cancelFlick()
+                        contentX = Math.max(0, Math.min(x, endX))
+                    }
                     function reveal(button) {
                         const right = button.x + button.width
                         const nextX = button.x < contentX ? button.x : Math.max(contentX, right - width)
-                        if (nextX !== contentX) {
-                            cancelFlick()
-                            contentX = Math.max(0, Math.min(nextX, contentWidth - width))
-                        }
+                        if (nextX !== contentX)
+                            scrollTo(nextX)
                     }
                     function updateViewport() {
                         const focused = root.activeFocusItem
-                        if (focused && focused.parent === trail) {
+                        if (focused && focused.parent === trail)
                             reveal(focused)
-                        } else {
-                            cancelFlick()
-                            contentX = Math.max(0, contentWidth - width)
-                        }
+                        else
+                            scrollTo(endX)
                     }
                     onContentWidthChanged: Qt.callLater(updateViewport)
                     onWidthChanged: Qt.callLater(updateViewport)
+                    WheelHandler {
+                        target: null
+                        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                        onWheel: event => {
+                            if (!breadcrumbs.endX || event.pixelDelta.x || event.angleDelta.x) {
+                                event.accepted = false
+                                return
+                            }
+                            const delta = event.pixelDelta.y
+                                || event.angleDelta.y / 120 * Qt.styleHints.wheelScrollLines * breadcrumbs.height
+                            if (delta)
+                                breadcrumbs.scrollTo(breadcrumbs.contentX - delta)
+                            else
+                                event.accepted = false
+                        }
+                    }
                     Row {
                         id: trail
                         Repeater {
