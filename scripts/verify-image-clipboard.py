@@ -174,6 +174,7 @@ def exercise(desk, folder, original, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     args = parser.parse_args()
     base = ROOT/'.local/verification'/f'image-clipboard-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
@@ -197,7 +198,7 @@ def main():
 
     try:
         with helpers.launch(run, home, base/'profile', remote=args.remote_input, demo=False,
-                            extra_args=('--with-gtk', '--with-x11', '--with-chromium'),
+                            extra_args=('--with-gtk', '--with-x11', '--with-chromium', '--profile', args.profile),
                             extra_env={'LUMA_GTK_IMAGE_CLIPBOARD': '1'}) as (_, session):
             result['running_core_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
