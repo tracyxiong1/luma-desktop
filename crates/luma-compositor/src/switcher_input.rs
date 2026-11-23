@@ -14,6 +14,7 @@ use crate::{
 };
 
 const PREFIX_LIMIT: usize = 32;
+const POINTER_CANCEL_KEY: u32 = 200; // Private remote F22.
 const SHOW_DESKTOP_KEY: u32 = 40; // D on the current US host mapping.
 const SEPARATE_WORK_APP_KEY: u32 = 95; // F11
 const GROUPED_WORK_KEY: u32 = 96; // F12
@@ -69,7 +70,8 @@ impl SystemKeys {
     }
 
     pub(crate) fn is_cancel_marker(&self, key: Keycode) -> bool {
-        self.cancel_key == Some(key.raw())
+        self.cancel_key
+            .is_some_and(|code| key.raw() == code || key.raw() == POINTER_CANCEL_KEY)
     }
 
     pub fn snapshot(&self) -> serde_json::Value {
@@ -163,10 +165,20 @@ impl Luma {
         let pressed = event.state == KeyState::Pressed;
         if self.system_keys.is_cancel_marker(event.code) {
             if pressed {
-                self.screen_keyboard.cancel_pointer();
-                self.cancel_work_rail_keyboard();
-                self.cancel_switcher_input();
-                self.cancel_overview();
+                if event.code.raw() == POINTER_CANCEL_KEY {
+                    if self.pressed_pointer_buttons.contains(&0x110) {
+                        // Withdraw the target before the browser's synthetic release.
+                        self.retire_xwayland_file_drag_input(event.time);
+                        self.cancel_client_drag(event.time);
+                        self.cancel_tile_drag();
+                        self.clear_dock_folder_release();
+                    }
+                } else {
+                    self.screen_keyboard.cancel_pointer();
+                    self.cancel_work_rail_keyboard();
+                    self.cancel_switcher_input();
+                    self.cancel_overview();
+                }
             }
             return true;
         }

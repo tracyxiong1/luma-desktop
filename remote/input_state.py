@@ -26,13 +26,13 @@ def configure_remote_keys():
     print('Applying XKB layout', flush=True)
     subprocess.run(['setxkbmap', '-layout', 'us', '-variant', 'altgr-intl'], check=True)
     print('Applying remote key mapping', flush=True)
-    subprocess.run(['xmodmap', '-e', 'keycode 201 = F23', '-e', 'keycode 202 = F24',
+    subprocess.run(['xmodmap', '-e', 'keycode 200 = F22', '-e', 'keycode 201 = F23', '-e', 'keycode 202 = F24',
                     '-e', 'keycode 203 = Mode_switch', '-e', 'add mod5 = Mode_switch'], check=True)
     print('Checking remote key mapping', flush=True)
     with open_display() as (x11, display):
         x11.XKeysymToKeycode.argtypes = [ctypes.c_void_p, ctypes.c_ulong]
         x11.XKeysymToKeycode.restype = ctypes.c_ubyte
-        for name, symbol, code in (('F23', 0xffd4, 201), ('F24', 0xffd5, 202),
+        for name, symbol, code in (('F22', 0xffd3, 200), ('F23', 0xffd4, 201), ('F24', 0xffd5, 202),
                                    ('Mode_switch', 0xff7e, 203)):
             if x11.XKeysymToKeycode(display, symbol) != code:
                 raise RuntimeError(f'Private remote {name} mapping does not resolve to keycode {code}')

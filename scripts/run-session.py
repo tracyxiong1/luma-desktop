@@ -478,7 +478,7 @@ def main():
     audio_server = f'unix:{args.audio_socket.absolute()}' if args.audio_socket else None
     if audio_server:
         env['PULSE_SERVER'] = audio_server
-    # Native sessions must not consume F24 as a private remote control marker.
+    # Native sessions must not consume F22 or F24 as private remote control markers.
     env.pop("LUMA_REMOTE_CANCEL_KEY", None)
     env.pop("LUMA_REMOTE_INPUT_SOURCE", None)
     env.pop("LUMA_REMOTE_INPUT_SUPERVISED", None)

@@ -1,5 +1,6 @@
 import RFB from '/novnc/core/rfb.js';
 import { encodings } from '/novnc/core/encodings.js';
+import GestureHandler from '/novnc/core/input/gesturehandler.js';
 import { releaseCapture } from '/novnc/core/util/events.js';
 import { ConnectionHealth } from '/connection-health.js';
 import { RemoteVideo } from '/video.js';
@@ -36,9 +37,69 @@ function startupDownloadRate() {
 
 const SUPPORTED_MESSAGES = -131071; // LibVNCServer's 0xfffe0001 pseudo-encoding.
 
+class BrowserGestures extends GestureHandler {
+  constructor(interrupt, discarding = false) {
+    super();
+    this.interrupt = interrupt;
+    this.discarding = discarding;
+    this.contactsRemain = discarding;
+  }
+
+  _eventHandler(event) {
+    this.contactsRemain = Array.from(event.touches).some(touch => touch.target === this._target);
+    if (this.discarding || event.type === 'touchcancel') {
+      event.stopPropagation();
+      event.preventDefault();
+      if (this.discarding) this.discarding = this.contactsRemain;
+      else this.interrupt();
+      return;
+    }
+    super._eventHandler(event);
+  }
+}
+
 // noVNC 1.3 has no public encoding-order option. The pinned exporter keeps
 // Tight lossless when the client omits JPEG quality settings.
 class ClearRFB extends RFB {
+  _connect() {
+    this._gestures = new BrowserGestures(() => this.cancelTouchInput());
+    this.touchButtonMask = 0;
+    super._connect();
+  }
+
+  resetTouchGestures() {
+    const gestures = this._gestures;
+    const target = gestures._target;
+    // A fresh recognizer discards timers, tracked fingers and partial gestures.
+    // Fingers still down must all lift before the next gesture can begin.
+    gestures.detach();
+    this._gestures = new BrowserGestures(() => this.cancelTouchInput(), gestures.contactsRemain);
+    if (target) this._gestures.attach(target);
+    this._gestureLastTapTime = null;
+  }
+
+  _handleGesture(event) {
+    const before = this._mouseButtonMask;
+    super._handleGesture(event);
+    if (event.type === 'gesturestart' && ['drag', 'longpress'].includes(event.detail.type)) {
+      this.touchButtonMask |= this._mouseButtonMask & ~before;
+    } else if (event.type === 'gestureend') {
+      this.touchButtonMask &= this._mouseButtonMask;
+    }
+  }
+
+  cancelTouchInput() {
+    this.resetTouchGestures();
+    this.clearPendingMouseMove();
+    const touch = this.touchButtonMask;
+    this.touchButtonMask = 0;
+    this._mouseButtonMask &= ~touch;
+    if (touch && this.lastPointer && this.inputConnected() && this.health?.check()) {
+      this.cancelInputGesture(Boolean(touch & 1));
+      RFB.messages.pointerEvent(this._sock, ...this.lastPointer, this._mouseButtonMask);
+    }
+  }
+
   _initMsg() {
     if (this._rfbInitState === 'ClientInitialisation') this.clientInitSentAt = performance.now();
     return super._initMsg();
@@ -153,11 +214,17 @@ class ClearRFB extends RFB {
       this.lastPointer = [this._display.absX(x), this._display.absY(y)];
     }
   }
-  cancelInputGesture() {
+  cancelInputGesture(releaseLeft = false) {
     // The private X display maps F24 to the core's cancellation marker.
     // Keep it in the same RFB stream, before the synthetic releases.
     RFB.messages.keyEvent(this._sock, 0xffd5, 1);
     RFB.messages.keyEvent(this._sock, 0xffd5, 0);
+    if (releaseLeft) {
+      // F22 explicitly withdraws a held drag. A key-only recovery must not
+      // cancel the user's still-held pointer or a later physical drop.
+      RFB.messages.keyEvent(this._sock, 0xffd3, 1);
+      RFB.messages.keyEvent(this._sock, 0xffd3, 0);
+    }
   }
   clearPendingMouseMove() {
     if (this._mouseMoveTimer !== null) clearTimeout(this._mouseMoveTimer);
@@ -189,11 +256,11 @@ class ClearRFB extends RFB {
       if (event.type === 'pointerdown') buttons &= ~changed;
       if (event.type === 'pointerup') buttons |= changed;
       const observed = (buttons & 1) | ((buttons & 4) >> 1) | ((buttons & 2) << 1);
-      mask &= observed | ~7;
+      mask &= observed | this.touchButtonMask | ~7;
     }
     if (!stale.length && mask === this._mouseButtonMask) return;
     if (!this.health?.check()) return;
-    this.cancelInputGesture();
+    this.cancelInputGesture(Boolean(this._mouseButtonMask & 1) && !(mask & 1));
     for (const code of stale) this._keyboard._sendKeyEvent(keys[code], code, false);
     if (mask !== this._mouseButtonMask) {
       this.clearPendingMouseMove();
@@ -203,10 +270,11 @@ class ClearRFB extends RFB {
       if (mask === 0) releaseCapture();
     }
   }
-  releaseInput() {
+  releaseInput(cancelTouch = true) {
+    if (cancelTouch && this._gestures.contactsRemain) this.resetTouchGestures();
     const canSend = this.inputConnected() && this.health?.check();
     if (canSend) {
-      this.cancelInputGesture();
+      this.cancelInputGesture(Boolean(this._mouseButtonMask & 1));
       this._keyboard._allKeysUp();
     } else {
       // A lost/view-only client must clear local state without queuing input.
@@ -216,6 +284,7 @@ class ClearRFB extends RFB {
       finally { this._keyboard.onkeyevent = onkeyevent; }
     }
     this.clearPendingMouseMove();
+    this.touchButtonMask = 0;
     this._mouseButtonMask = 0;
     if (canSend && this.inputConnected() && Number.isFinite(this._mousePos.x)) {
       this._sendMouse(this._mousePos.x, this._mousePos.y, 0);
@@ -653,10 +722,10 @@ function watchPixelRatio() {
 watchPixelRatio();
 new ResizeObserver(() => scheduleOutput()).observe(desktop);
 
-function release() {
+function release(cancelTouch = true) {
   const client = rfb;
   if (!connected || !client || !lease) return false;
-  client.releaseInput();
+  client.releaseInput(cancelTouch);
   return connected && rfb === client;
 }
 
@@ -911,7 +980,7 @@ ime.addEventListener('click', () => {
 });
 // noVNC registers a bubbling blur handler that also calls _allKeysUp(). Run
 // cancellation first and empty that key list before its handler can run.
-window.addEventListener('blur', release, true);
+window.addEventListener('blur', event => release(event.target === window || event.target === rfb?._canvas), true);
 document.addEventListener('visibilitychange', () => { if (document.hidden) release(); }, true);
 // A browser can miss focus loss or the hardware release while another window
 // owns focus. Reconcile at the next trusted event, before noVNC handles it.
