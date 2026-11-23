@@ -11,7 +11,7 @@ mod x11_startup;
 use serde_json::{json, Value};
 use smithay::{
     desktop::Window, reexports::wayland_server::Resource, utils::IsAlive,
-    wayland::seat::WaylandFocus,
+    wayland::seat::WaylandFocus, xwayland::xwm::WmWindowType,
 };
 
 use crate::{shell_gestures::HOST_TTL, shell_input::InputOrigin, Luma};
@@ -580,6 +580,34 @@ impl Luma {
         profile.fingerprint.as_bytes().try_into().ok()
     }
 
+    fn x11_document_instance(&self, window: &Window) -> Option<&Instance> {
+        let surface = window.x11_surface()?;
+        if surface.is_override_redirect()
+            || surface.is_transient_for().is_some()
+            || !matches!(surface.window_type(), None | Some(WmWindowType::Normal))
+        {
+            return None;
+        }
+        let (worker, pid, start) = self.verified_x11_owner_process(window)?;
+        let instance = self.workspace_owner_instance(window)?;
+        let instance = self.launch_intents.instances.get(&instance)?;
+        let process = instance.process.as_ref()?;
+        (!instance.retired && (worker, pid, start) == (instance.worker, process.pid, process.start))
+            .then_some(instance)
+    }
+
+    pub(crate) fn x11_document_window_key(&self, window: &Window) -> Option<[u8; 64]> {
+        let profile = self
+            .x11_document_instance(window)?
+            .document_window_profile
+            .as_ref()?;
+        let class = window.x11_surface()?.class();
+        if !profile.app_ids.contains(&class) {
+            return None;
+        }
+        profile.fingerprint.as_bytes().try_into().ok()
+    }
+
     pub(crate) fn content_input_window(
         &self,
         surface: &smithay::reexports::wayland_server::protocol::wl_surface::WlSurface,
@@ -696,6 +724,11 @@ impl Luma {
     }
 
     pub(crate) fn restores_window_layout(&self, window: &Window) -> bool {
+        if window.x11_surface().is_some() {
+            return self
+                .x11_document_instance(window)
+                .is_some_and(|instance| instance.restore_layout);
+        }
         self.launch_window_instance(window)
             .and_then(|id| self.launch_intents.instances.get(&id))
             .is_some_and(|instance| instance.restore_layout)

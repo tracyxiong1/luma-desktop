@@ -1266,13 +1266,21 @@ class ApplicationService(NativeWindowOwners):
         mapped_documents = set()
         for window in self.core_state['windows']:
             slot = apps.get(window['application'])
-            if (slot and window['role'] == 'application' and window['mapped'] and window['buffer']
-                    and window['pid'] == slot.identity.pid and not window.get('parent')):
-                if slot.document and window['app_id'] in slot.app_ids:
+            if not slot or window['role'] != 'application' or not window['mapped']:
+                continue
+            if window['backend'] == 'x11':
+                # Iconified X11 windows stay mapped in Core but release their buffer.
+                if (slot.document and window.get('x11_document_root')
+                        and (window['minimized'] or (window['buffer'] or {}).get('width'))):
                     mapped_documents.add(slot.instance)
-                if (builtins and builtins.available and slot.content is None and slot.desktop_id in builtins.entries
-                        and (slot.argv, window['app_id']) == builtins.entries[slot.desktop_id]):
-                    mapped.add(slot.desktop_id)
+                continue
+            if not window['buffer'] or window['pid'] != slot.identity.pid or window.get('parent'):
+                continue
+            if slot.document and window['app_id'] in slot.app_ids:
+                mapped_documents.add(slot.instance)
+            if (builtins and builtins.available and slot.content is None and slot.desktop_id in builtins.entries
+                    and (slot.argv, window['app_id']) == builtins.entries[slot.desktop_id]):
+                mapped.add(slot.desktop_id)
         if builtins and builtins.available:
             builtins.observe(mapped)
         if documents and documents.available:

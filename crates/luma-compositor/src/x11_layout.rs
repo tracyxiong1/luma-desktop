@@ -290,9 +290,18 @@ impl Luma {
             x11.apply_cached = false;
             x11.maximized = layout.maximized;
             x11.fullscreen = layout.fullscreen;
+            current.minimize_on_commit = false;
             if follow_pointer {
                 self.configure_x11_layout(window);
+            } else {
+                current.save_on_commit = false;
             }
+        }
+        if layout.save_on_commit && !follow_pointer {
+            self.save_committed_window_layout(window, &layout);
+        }
+        if layout.minimize_on_commit {
+            self.minimize_window_state(window);
         }
         self.layout_shell();
         self.refresh_modal_pointer();

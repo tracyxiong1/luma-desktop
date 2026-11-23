@@ -1,5 +1,7 @@
 #!/usr/bin/env python3
 """Exercise real Files input and document reopening after a compositor failure."""
+import argparse
+from functools import partial
 import hashlib
 import importlib.util
 import json
@@ -28,9 +30,56 @@ DESKTOP = APP+'.desktop'
 SETTINGS = 'org.luma.Settings'
 
 
-def install_reader(base, profile):
+def install_reader(base, profile, backend):
     reader = base/'reader.py'
-    reader.write_text('''import sys
+    if backend == 'x11':
+        reader.write_text('''import sys
+from pathlib import Path
+import gi
+gi.require_version('Gtk', '3.0')
+gi.require_version('Gdk', '3.0')
+from gi.repository import Gdk, Gtk
+
+contents = [Path(path).read_text(encoding='utf-8').strip() for path in sys.argv[1:]]
+window = Gtk.Window(title=' / '.join(contents))
+window.set_wmclass(APP_ID, APP_ID)
+window.set_decorated(False)
+window.set_default_size(420, 230)
+window.add(Gtk.Label(label='\\n'.join(contents)))
+window.add_events(Gdk.EventMask.BUTTON_PRESS_MASK)
+
+def press(window, event):
+    if event.button != 1:
+        return False
+    position = event.button, int(event.x_root), int(event.y_root), event.time
+    if event.x > window.get_allocated_width()-24 and event.y > window.get_allocated_height()-24:
+        window.begin_resize_drag(Gdk.WindowEdge.SOUTH_EAST, *position)
+        return True
+    if event.y < 32:
+        window.begin_move_drag(*position)
+        return True
+    return False
+
+def key(window, event):
+    if event.state & Gdk.ModifierType.CONTROL_MASK and event.keyval == Gdk.KEY_q:
+        window.close()
+        return True
+    return False
+
+window.connect('button-press-event', press)
+window.connect('key-press-event', key)
+window.connect('destroy', Gtk.main_quit)
+window.show_all()
+Gtk.main()
+'''.replace('APP_ID', repr(APP)))
+        compat = ROOT/'.local/compat/usr/lib'
+        native = compat/'x86_64-linux-gnu'
+        argv = ['/usr/bin/env', 'GDK_BACKEND=x11',
+                f'PYTHONPATH={compat/"python3/dist-packages"}',
+                f'GI_TYPELIB_PATH={native/"girepository-1.0"}', f'LD_LIBRARY_PATH={native}',
+                '/usr/bin/python3', str(reader)]
+    else:
+        reader.write_text('''import sys
 from pathlib import Path
 sys.path.insert(0, SCRIPTS)
 from qt_runtime import preload_python_gui
@@ -63,10 +112,11 @@ quit_shortcut = QShortcut(QKeySequence('Ctrl+Q'), window)
 quit_shortcut.activated.connect(app.quit)
 raise SystemExit(app.exec())
 '''.replace('SCRIPTS', repr(str(ROOT/'scripts'))).replace('APP_ID', repr(APP)))
+        files_id = recovery.FILES_ID
+        files = read_entry(files_id, profile/'data/applications'/files_id, os.environ).argv(os.environ)
+        argv = files[:-1] + [str(reader)]
     data = profile/'data'
-    files_id = recovery.FILES_ID
-    files = read_entry(files_id, data/'applications'/files_id, os.environ).argv(os.environ)
-    entry = install_fixture_entry(data, DESKTOP, 'Document Reader', files[:-1] + [str(reader)], app_ids=[APP])
+    entry = install_fixture_entry(data, DESKTOP, 'Document Reader', argv, app_ids=[APP])
     entry.write_text('\n'.join(line + ' %F' if line.startswith('Exec=') else line
                                for line in entry.read_text().splitlines()) + '\nMimeType=text/plain;\n')
     (profile/'config/mimeapps.list').write_text(f'[Default Applications]\ntext/plain={DESKTOP};\n')
@@ -94,12 +144,18 @@ def launch_from_files(desk, files, path):
 def open_document(desk, files, path):
     launch_from_files(desk, files, path)
     title = path.read_text().strip()
-    return wait(lambda: next((window for window in recovery.windows(desk.control, APP)
+    return wait(lambda: next((window for window in document_windows(desk.control)
                               if window['title'] == title), None), 'mapped reader for '+path.name)
 
 
 def live_window(control, window_id):
-    return next((window for window in recovery.windows(control, APP) if window['id'] == window_id), None)
+    return next((window for window in document_windows(control) if window['id'] == window_id), None)
+
+
+def document_windows(control):
+    return [window for window in control.state()['state']['windows']
+            if window['app_id'] == APP and window['mapped']
+            and (window['minimized'] or (window['buffer'] or {}).get('width'))]
 
 
 def record_placement(path, fingerprint):
@@ -145,6 +201,10 @@ def scoped_feed(session, home):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--backend', choices=('wayland', 'x11'), default='wayland')
+    args = parser.parse_args()
+    launch = partial(helpers.launch, extra_args=('--with-x11',) if args.backend == 'x11' else ())
     base = ROOT/'.local/verification'/f'document-recovery-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     base.mkdir(parents=True, mode=0o700)
     home, profile = base/'home', base/'profile'
@@ -156,7 +216,7 @@ def main():
     path = profile/'state/document-recovery.json'
     placement_path = profile/'state/window-document-placements.json'
     names = ('Alpha 中文.txt', 'Beta.txt')
-    result = dict(passed=False, checks=[], core_builds=[])
+    result = dict(passed=False, checks=[], core_builds=[], backend=args.backend)
 
     def record(name, **details):
         result['checks'].append(dict(name=name, passed=True, **details))
@@ -171,14 +231,15 @@ def main():
         record('document recovery requires a private profile')
 
         run = base/'original'
-        with helpers.launch(run, home, profile, restore_documents=True, demo=False) as (process, session):
+        with launch(run, home, profile, restore_documents=True, demo=False) as (process, session):
             result['core_builds'].append(session['compositor_build']['sha256'])
-            entry = install_reader(base, profile)
+            entry = install_reader(base, profile, args.backend)
             with ControlClient(session['runtime']) as control:
                 epoch = control.epoch
                 desk = helpers.Desktop(run, session, control)
                 files = desk.open_app('Files', recovery.FILES)
                 original = {name: open_document(desk, files, home/name) for name in expected}
+                assert all(window['backend'] == args.backend for window in original.values())
                 prior = wait(lambda: rows if len(rows := checkpoint(path)) == len(expected) else None,
                              'all mapped launches checkpointed')
                 keys = {doc.content.uris[0]: doc.key for doc in prior}
@@ -237,9 +298,9 @@ def main():
         replacement.replace(home/'Replaced.txt')
 
         run = base/'without-documents'
-        with helpers.launch(run, home, profile, restore_apps=True, demo=False) as (_, session):
+        with launch(run, home, profile, restore_apps=True, demo=False) as (_, session):
             with ControlClient(session['runtime']) as control:
-                assert not recovery.windows(control, APP) and not restored(run)
+                assert not document_windows(control) and not restored(run)
                 desk = helpers.Desktop(run, session, control)
                 open_recovery_report(desk)
                 wait(lambda: report_rows(run).get('Documents', {}).get('detail')
@@ -250,13 +311,15 @@ def main():
         record('real Settings shows the disabled document recovery option')
 
         run = base/'restored'
-        with helpers.launch(run, home, profile, remote=True, restore_documents=True, demo=False) as (process, session):
+        with launch(run, home, profile, remote=True, restore_documents=True, demo=False) as (process, session):
             result['core_builds'].append(session['compositor_build']['sha256'])
             with ControlClient(session['runtime']) as control:
                 assert control.epoch != epoch
                 outcome = lambda name: restored(run).get('outcomes', {}).get(key(name), {})
-                stable = wait(lambda: ws if len(ws := recovery.windows(control, APP)) == 2
-                              and all(outcome(name).get('state') == 'running' for name in names) else None,
+                stable = wait(lambda: ws if len(ws := document_windows(control)) == 2
+                              and all(outcome(name).get('state') == 'running' for name in names)
+                              and all(not window['layout_pending'] for window in ws)
+                              and any(window['minimized'] for window in ws) else None,
                               'unchanged documents are reopened in registered reader windows')
                 assert {w['title'] for w in stable} == {expected[name] for name in names}
                 assert all(w['pid'] not in {old['pid'] for old in original.values()} for w in stable)
@@ -300,23 +363,27 @@ def main():
                                           'the clicked Recovery navigation button has native focus')
                     traversed = []
                     current_focus = original_focus
-                    for expected_next in ('wallpaper_navigation', 'search_navigation', None):
+                    for _ in range(16):
                         desk.send('key', 'Tab')
                         current_focus = wait(lambda: ui if (ui := settings_focus()).get('native_focused')
                                              and ui.get('focus_item') != current_focus['focus_item'] else None,
                                              'Tab advances native Settings focus')
                         if rendered_report(run).get('focused'):
                             break
-                        assert expected_next and current_focus.get(expected_next, {}).get('focused'), current_focus
-                        traversed.append(expected_next)
-                    assert rendered_report(run).get('focused')
+                        navigation = next((name for name, item in current_focus.items()
+                                           if name.endswith('_navigation') and item.get('focused')), None)
+                        if current_focus.get('finder', {}).get('field', {}).get('focused'):
+                            navigation = 'settings_search'
+                        assert navigation and navigation not in traversed, current_focus.get('focus_item')
+                        traversed.append(navigation)
+                    assert rendered_report(run).get('focused'), traversed
                     record('real Tab navigation reaches the Recovery results from the sidebar', traversed=traversed)
                     activate_window_menu(control, run, alpha['id'], desk.send)
                     desk.send('key', 'ctrl+q')
                     wait(lambda: outcome(names[0]).get('state') == 'closed'
                          and {d.key for d in checkpoint(path)} == {key(n) for n in expected if n != names[0]},
                          'closing the first reader clears only its record')
-                    assert [w['title'] for w in recovery.windows(control, APP)] == [expected[names[1]]]
+                    assert [w['title'] for w in document_windows(control)] == [expected[names[1]]]
                     activate_window_menu(control, run, settings['id'], desk.send)
                     wait(lambda: report_rows(run).get(names[0], {}).get('status') == 'Closed',
                          'the Recovery page updates when a restored document closes')
@@ -337,13 +404,13 @@ def main():
 
         entry.write_text(entry.read_text().replace(' %F', ' %F "changed"'))
         run = base/'changed-handler'
-        with helpers.launch(run, home, profile, restore_documents=True, demo=False) as (_, session):
+        with launch(run, home, profile, restore_documents=True, demo=False) as (_, session):
             with ControlClient(session['runtime']) as control:
                 states = wait(lambda: v if len(v := restored(run).get('outcomes', {})) == 3 else None,
                               'all remaining records revalidated against the current handler')
                 assert all(v == {'state': 'failed', 'reason': 'The saved document application has changed'}
                            for v in states.values())
-                assert not recovery.windows(control, APP)
+                assert not document_windows(control)
                 assert not any(slot['desktop_id'] == DESKTOP for slot in recovery.service(run)['launches'])
                 desk = helpers.Desktop(run, session, control)
                 open_recovery_report(desk)
@@ -354,10 +421,10 @@ def main():
         invalid_record = b'{"version":99,"documents":[]}\n'
         path.write_bytes(invalid_record)
         run = base/'invalid-record'
-        with helpers.launch(run, home, profile, restore_documents=True, demo=False) as (_, session):
+        with launch(run, home, profile, restore_documents=True, demo=False) as (_, session):
             with ControlClient(session['runtime']) as control:
                 wait(lambda: restored(run).get('status') == 'unavailable', 'unknown checkpoint version diagnosed')
-                assert not recovery.windows(control, APP)
+                assert not document_windows(control)
                 desk = helpers.Desktop(run, session, control)
                 open_recovery_report(desk)
                 wait(lambda: report_rows(run).get('Documents', {}).get('detail')

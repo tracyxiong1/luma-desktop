@@ -44,7 +44,8 @@ pub struct WindowLayout {
     waiting_for_tile_buffer: bool,
     pub(crate) applied_tile: Option<(Tile, Rectangle<i32, Logical>)>,
     pub(crate) drag_restore: Option<TileDrag>,
-    save_on_commit: bool,
+    pub(crate) save_on_commit: bool,
+    pub(crate) minimize_on_commit: bool,
     pub(crate) output: Option<Output>,
 }
 

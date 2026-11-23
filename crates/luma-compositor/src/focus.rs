@@ -503,7 +503,11 @@ impl Luma {
             self.raise_window_ancestors(&active);
             self.layout_shell();
         }
-        self.remember_initial_profile_placement(window);
+        if window.x11_surface().is_some() {
+            self.restore_x11_document_placement(window);
+        } else {
+            self.remember_initial_profile_placement(window);
+        }
         self.enforce_modal_focus();
     }
 

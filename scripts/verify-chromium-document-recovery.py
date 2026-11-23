@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Open real local pages through Files and recover their Chromium windows."""
+import argparse
 import hashlib
 import importlib.util
 import json
@@ -11,6 +12,7 @@ import time
 
 from application_model import install_fixture_entry, process_start
 from control_client import ControlClient
+from releasectl import Releases
 from validation import wait
 from validation_remote import RemoteInput
 
@@ -43,31 +45,48 @@ document.querySelector("input").addEventListener("input", event => {{
 ''', encoding='utf-8')
 
 
-def install_browser(base, profile, chromium):
+def install_browser(base, profile, chromium, backend):
     wrapper = base/'chromium-document.py'
     wrapper.write_text('''import os
 import sys
 
-chromium = sys.argv[1]
+chromium, backend = sys.argv[1:3]
 os.execv(chromium, [
-    chromium, '--ozone-platform=wayland', '--disable-gpu', '--no-first-run',
+    chromium, '--ozone-platform=' + backend, '--disable-gpu', '--no-first-run',
     '--no-default-browser-check', '--disable-background-networking',
     '--disable-component-update', '--password-store=basic', '--new-window',
     '--user-data-dir=' + os.path.join(os.environ['LUMA_APPLICATION_STATE_DIR'], 'browser-profile'),
-    '--window-size=560,420', *sys.argv[2:],
+    '--window-size=560,420', '--class=chromium', *sys.argv[3:],
 ])
 ''')
-    entry = install_fixture_entry(profile/'data', DESKTOP, 'Chromium', ['/usr/bin/python3', str(wrapper), chromium])
+    entry = install_fixture_entry(profile/'data', DESKTOP, 'Chromium',
+                                  ['/usr/bin/python3', str(wrapper), chromium, backend])
     entry.write_text('\n'.join(line + ' %U' if line.startswith('Exec=') else line
                                for line in entry.read_text().splitlines()) + '\nMimeType=text/html;\n')
     (profile/'config/mimeapps.list').write_text(f'[Default Applications]\ntext/html={DESKTOP};\n')
 
 
 def browser_window(control, title):
-    return next((window for window in recovery.windows(control, APP_ID) if window['title'].startswith(title)), None)
+    return next((window for window in control.state()['state']['windows']
+                 if window['app_id'] == APP_ID and window['mapped'] and window['title'].startswith(title)
+                 and (window['minimized'] or (window['buffer'] or {}).get('width'))), None)
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--backend', choices=('wayland', 'x11'), default='wayland')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    args = parser.parse_args()
+    session_flags = ('--with-x11',) if args.backend == 'x11' else ()
+    product, bundle, launcher = ROOT, None, None
+    if args.installed_bundle:
+        store, name = args.installed_bundle
+        releases = Releases(Path(store))
+        product, bundle = releases.validate(name)
+        launcher = ['/usr/bin/python3', str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
+                    'launch', '--bundle', name, '--']
+    session_options = dict(restore_documents=True, demo=False, extra_args=session_flags,
+                           session_root=product, launcher=launcher)
     chromium = shutil.which('chromium')
     if not chromium:
         raise RuntimeError('Chromium is required for the installed-browser recovery validation')
@@ -87,7 +106,18 @@ def main():
         file = ROOT/'scripts'/name
         sources[str(file.relative_to(ROOT))] = hashlib.sha256(file.read_bytes()).hexdigest()
     version = subprocess.check_output([chromium, '--version'], text=True, timeout=5).strip()
-    result = dict(passed=False, checks=[], core_builds=[], source_sha256=sources, chromium_version=version)
+    result = dict(passed=False, checks=[], core_builds=[], source_sha256=sources,
+                  chromium_version=version, backend=args.backend)
+    if bundle:
+        result['bundle_commit'] = bundle['commit']
+
+    def record_build(session):
+        digest = session['compositor_build']['sha256']
+        if bundle:
+            image = Path(f"/proc/{session['compositor_pid']}/exe").resolve(strict=True)
+            assert image == product/'target'/bundle['profile']/'luma-compositor'
+            assert hashlib.sha256(image.read_bytes()).hexdigest() == digest
+        result['core_builds'].append(digest)
 
     def record(name):
         result['checks'].append(dict(name=name, passed=True))
@@ -95,9 +125,9 @@ def main():
 
     try:
         run = base/'original'
-        with helpers.launch(run, home, profile, restore_documents=True, demo=False) as (process, session):
-            result['core_builds'].append(session['compositor_build']['sha256'])
-            install_browser(base, profile, chromium)
+        with helpers.launch(run, home, profile, **session_options) as (process, session):
+            record_build(session)
+            install_browser(base, profile, chromium, args.backend)
             with ControlClient(session['runtime']) as control:
                 epoch = control.epoch
                 desk = helpers.Desktop(run, session, control)
@@ -111,11 +141,12 @@ def main():
                 by_uri = {item.content.uris[0]: item for item in checkpoints}
                 assert set(by_uri) == {(home/name).as_uri() for name, _ in paths}
                 assert all(item.desktop_id == DESKTOP for item in checkpoints)
-                assert all(window['backend'] == 'wayland' for window in browser.values())
+                assert all(window['backend'] == args.backend for window in browser.values())
                 old_pids = {window['pid'] for window in browser.values()}
                 assert len(old_pids) == 2
-                floating = {title: placement.rect(window) for title, window in browser.items()}
                 record('real Files default-open starts two independent Chromium processes that load local HTML')
+
+                floating = {title: placement.rect(window) for title, window in browser.items()}
 
                 for (name, title), side in zip(paths, ('left', 'right'), strict=True):
                     documents.window_action(desk, browser[title], 'tile_'+side)
@@ -129,6 +160,25 @@ def main():
                 geometry = {title: placement.rect(browser_window(control, title)) for _, title in paths}
                 assert geometry[ALPHA] != geometry[BETA]
                 record('the two installed browser windows commit and save different tiled layouts')
+                if args.backend == 'x11':
+                    beta = browser_window(control, BETA)
+                    assert beta['x11_document_root'] and beta['x11_owner']['pid'] == beta['pid']
+                    recovery.choose_desktop(desk, 'New Desktop')
+                    recovery.choose_desktop(desk, 'Switch to Desktop 1')
+                    documents.window_action(desk, beta)
+                    recovery.choose_desktop(desk, 'Send current window to Desktop 2')
+                    recovery.choose_desktop(desk, 'Switch to Desktop 2')
+                    documents.window_action(desk, beta, 'minimize')
+                    recovery.choose_desktop(desk, 'Switch to Desktop 1')
+                    wait(lambda: (w := browser_window(control, BETA)) and w['minimized']
+                         and w['workspace'] == '2' and not (w['buffer'] or {}).get('width'),
+                         'iconified XWayland document withdraws its buffer on Desktop 2')
+                    fingerprint = by_uri[(home/paths[1][0]).as_uri()].fingerprint
+                    wait(lambda: (saved := documents.record_placement(layout, fingerprint)) and saved['workspace'] == 2
+                         and saved.get('minimized') and desk.state()['window_placement_storage']['status'] == 'saved',
+                         'workspace and minimization persist with the document tile')
+                    assert {doc.key for doc in documents.checkpoint(intent)} == {doc.key for doc in checkpoints}
+                    record('an iconified XWayland document retains its reopen record after withdrawing the buffer')
                 application_pids = {row['pid'] for row in recovery.service(run)['launches']
                                     if row['desktop_id'] == DESKTOP and row['pid'] in old_pids}
                 assert application_pids == old_pids
@@ -140,14 +190,18 @@ def main():
             assert process_start(pid) != start
 
         run = base/'restored'
-        with helpers.launch(run, home, profile, restore_documents=True, remote=True, demo=False) as (_, session):
-            result['core_builds'].append(session['compositor_build']['sha256'])
+        with helpers.launch(run, home, profile, remote=True, **session_options) as (_, session):
+            record_build(session)
             with ControlClient(session['runtime']) as control:
                 assert control.epoch != epoch
                 def restored(title):
                     window = browser_window(control, title)
                     status = recovery.service(run).get('document_restore', {}).get('outcomes', {})
-                    if (window and not window['layout_pending'] and placement.rect(window) == geometry[title]
+                    iconified = args.backend == 'x11' and title == BETA
+                    if (window and not window['layout_pending']
+                            and [window['x'], window['y']] == geometry[title][:2]
+                            and (iconified or placement.rect(window) == geometry[title])
+                            and (not iconified or window['minimized'] and window['workspace'] == '2')
                             and status.get(given[title], {}).get('state') == 'running'):
                         return window
                 alpha, beta = (wait(lambda: restored(title), f'{title} restored in saved tile', 30) for _, title in paths)
@@ -155,11 +209,17 @@ def main():
                 assert {alpha['pid'], beta['pid']}.isdisjoint(old_pids)
                 assert control.state()['state']['launch_intents']['total_accepted'] == '0'
                 record('authenticated RFB reopens both real Chromium documents into the saved tiles before input')
+                if args.backend == 'x11':
+                    assert not beta['visible'] and beta['minimized'] and beta['x11_document_root']
+                    record('the original XWayland workspace and iconification return before input')
 
                 remote = RemoteInput(session, run, control)
                 try:
                     desk = helpers.Desktop(run, session, control, remote)
                     documents.window_action(desk, beta)
+                    wait(lambda: (window := browser_window(control, BETA)) and window['active']
+                         and window['visible'] and placement.rect(window) == geometry[BETA],
+                         'Dock activates the original tiled document rectangle')
                     desk.click(browser_window(control, BETA), dict(x=120, y=155, width=8, height=8))
                     desk.send('type', '--clearmodifiers', '--', 'verified beta')
                     wait(lambda: browser_window(control, BETA+' | verified beta'), 'real Chromium DOM receives remote input')

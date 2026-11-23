@@ -218,6 +218,12 @@ fn fields(v: &Value, allowed: &[&str]) -> Result<(), &'static str> {
     Ok(())
 }
 impl Luma {
+    pub(crate) fn verified_x11_owner_process(&self, window: &Window) -> Option<(u64, i32, u64)> {
+        let owner = &self.window_owners.bindings.get(window)?.owner;
+        self.window_workspace_admitted(window)
+            .then_some((owner.worker, owner.pid, owner.start))
+    }
+
     pub(crate) fn window_workspace_admitted(&self, window: &Window) -> bool {
         if window.x11_surface().is_none() {
             return self.is_shell(window)
@@ -338,6 +344,7 @@ impl Luma {
                     }
                 }
             }
+            self.restore_x11_document_placement(&w);
         }
         self.enforce_workspace_admission();
         self.enforce_modal_focus();

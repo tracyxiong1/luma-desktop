@@ -1201,6 +1201,9 @@ impl Luma {
                 "tile_refusals":tile_refusals,
                 "layout_pending":self.window_layouts.get(window).is_some_and(|layout| layout.is_pending()),
                 "active":self.active_window.as_ref() == Some(window)});
+                if window.x11_surface().is_some() {
+                    value["x11_document_root"] = json!(self.x11_document_window_key(window).is_some());
+                }
                 if surface.as_deref().is_some_and(crate::color_management::explicit_srgb) {
                     value["explicit_srgb"] = json!(true);
                 }

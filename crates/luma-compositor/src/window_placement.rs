@@ -430,8 +430,14 @@ impl WindowPlacements {
 
 impl Luma {
     fn placement_key(&self, window: &Window) -> Option<(Key, Option<String>)> {
+        if !self.window_placements.enabled() {
+            return None;
+        }
+        if window.x11_surface().is_some() {
+            return Some((Key::Document(self.x11_document_window_key(window)?), None));
+        }
         let top = window.toplevel()?;
-        if !self.window_placements.enabled() || top.parent().is_some() || self.is_shell(window) {
+        if top.parent().is_some() || self.is_shell(window) {
             return None;
         }
         let desktop = self.trusted_root_desktop(window)?;
@@ -460,6 +466,77 @@ impl Luma {
             let identity = (!slot.identity.is_empty()).then(|| slot.identity.clone());
             Some((Key::Slot(app, slot.slot), identity))
         })
+    }
+
+    pub(crate) fn restore_x11_document_placement(&mut self, window: &Window) {
+        if !self.mapped_windows.contains(window) {
+            return;
+        }
+        let Some((key, _)) = self.placement_key(window) else {
+            return;
+        };
+        let std::collections::btree_map::Entry::Vacant(owner) =
+            self.window_placements.owners.entry(key)
+        else {
+            return;
+        };
+        owner.insert(window.clone());
+        let Some(placement) = self
+            .window_placements
+            .document
+            .get(key, None)
+            .filter(|_| self.restores_window_layout(window))
+        else {
+            self.remember_initial_profile_placement(window);
+            return;
+        };
+        self.relocate_window_group(window, placement.workspace);
+        let Some(area) = self.window_work_area(window) else {
+            return;
+        };
+        let mut floating = placement.floating_rect(area);
+        if size_refusal(window, floating.size).is_some() {
+            floating.size = window.geometry().size;
+        }
+        let mut saved = placement.layout;
+        let tile = match saved.base {
+            BaseLayout::Tiled(tile) => Some(tile),
+            _ => None,
+        };
+        let target = if saved.fullscreen {
+            self.window_output_rect(window)
+        } else {
+            Some(tile.map_or(area, |tile| tile.rect(area)))
+        };
+        if target.is_some_and(|rect| size_refusal(window, rect.size).is_some()) {
+            saved = SavedLayout::default();
+        }
+        let mut layout = WindowLayout::restored(
+            floating,
+            saved.base == BaseLayout::Maximized,
+            saved.fullscreen,
+            tile.filter(|_| !saved.is_floating()),
+        );
+        // Iconification withdraws the X11 buffer. Finish the configure while
+        // the client can still paint, then apply the saved minimized state.
+        layout.minimize_on_commit = placement.minimized;
+        if let Some(previous) = self.window_layouts.get(window) {
+            layout.x11 = previous.x11.clone();
+        }
+        self.window_layouts.insert(window.clone(), layout);
+        self.configure_x11_layout(window);
+        if !self.on_current_workspace(window) {
+            if let Some(output) = self.window_output(window) {
+                // Let the initial buffer release its frame callback even when
+                // this window never appears on the current workspace.
+                window.send_frame(
+                    output,
+                    self.start_time.elapsed(),
+                    Some(std::time::Duration::ZERO),
+                    |_, _| Some(output.clone()),
+                );
+            }
+        }
     }
 
     pub(crate) fn prepare_window_placement(&mut self, window: &Window) {
@@ -552,6 +629,24 @@ impl Luma {
         {
             self.save_profile_geometry(window, None, SavedLayout::default());
         }
+    }
+
+    pub(crate) fn checkpoint_x11_document_resize(
+        &mut self,
+        window: &Window,
+        rect: Rectangle<i32, Logical>,
+    ) {
+        let Some((key, _)) = self.placement_key(window) else {
+            return;
+        };
+        if self.window_placements.owners.get(&key) != Some(window) {
+            return;
+        }
+        // Use the same X11 configure and buffer acknowledgement as a tile.
+        let mut layout = WindowLayout::restored(rect, false, false, None);
+        layout.save_on_commit = true;
+        self.window_layouts.insert(window.clone(), layout);
+        self.configure_x11_layout(window);
     }
 
     pub(crate) fn save_window_workspace(&mut self, window: &Window) {

@@ -71,6 +71,17 @@ impl ResizeSurfaceGrab {
         &self.window
     }
 
+    fn x11_rect(&self) -> Rectangle<i32, Logical> {
+        let mut location = self.initial_rect.loc;
+        if self.edges.intersects(ResizeEdge::LEFT) {
+            location.x += self.initial_rect.size.w - self.last_window_size.w;
+        }
+        if self.edges.intersects(ResizeEdge::TOP) {
+            location.y += self.initial_rect.size.h - self.last_window_size.h;
+        }
+        Rectangle::new(location, self.last_window_size)
+    }
+
     pub fn start(
         start_data: PointerGrabStartData<Luma>,
         window: Window,
@@ -171,15 +182,9 @@ impl PointerGrab<Luma> for ResizeSurfaceGrab {
         ));
 
         if let Some(x11) = self.window.x11_surface() {
-            let mut location = self.initial_rect.loc;
-            if self.edges.intersects(ResizeEdge::LEFT) {
-                location.x += self.initial_rect.size.w - self.last_window_size.w;
-            }
-            if self.edges.intersects(ResizeEdge::TOP) {
-                location.y += self.initial_rect.size.h - self.last_window_size.h;
-            }
-            let _ = x11.configure(Rectangle::new(location, self.last_window_size));
-            data.map_window_with_scale(&self.window, location);
+            let rect = self.x11_rect();
+            let _ = x11.configure(rect);
+            data.map_window_with_scale(&self.window, rect.loc);
             return;
         }
         let xdg = self.window.toplevel().unwrap();
@@ -218,6 +223,9 @@ impl PointerGrab<Luma> for ResizeSurfaceGrab {
             handle.unset_grab(self, data, event.serial, event.time, true);
 
             let Some(xdg) = self.window.toplevel() else {
+                if self.last_window_size != self.initial_rect.size {
+                    data.checkpoint_x11_document_resize(&self.window, self.x11_rect());
+                }
                 return;
             };
             xdg.with_pending_state(|state| {
