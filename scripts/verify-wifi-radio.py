@@ -81,7 +81,8 @@ class RadioFixture:
             stop(self.bus)
 
 
-def exercise(desk, a11y, radio, record, *, read_only=False, baseline=False, networks=False, saved=False, join=False):
+def exercise(desk, a11y, radio, record, *, read_only=False, baseline=False, networks=False, saved=False, join=False,
+             disconnect=False):
     run, send = desk.run, desk.send
     if desk.remote:
         desk.remote.configure_output(640, 480, 1.5)
@@ -101,6 +102,8 @@ def exercise(desk, a11y, radio, record, *, read_only=False, baseline=False, netw
     send('key', 'Down')
     wait(lambda: panel().get('control_center', {}).get('native_focused'), 'Controls popup focus')
 
+    if disconnect:
+        return exercise_disconnect(desk, a11y, radio, record, read_only, baseline)
     if join:
         return exercise_join(desk, a11y, radio, record, read_only, baseline)
     if saved:
@@ -733,6 +736,157 @@ def exercise_join(desk, a11y, radio, record, read_only, baseline):
     record('the accessibility trace, Shell log and recorded D-Bus events omit fixture passwords')
 
 
+SECOND_ACTIVE = '/org/freedesktop/NetworkManager/ActiveConnection/43'
+NEW_ACTIVE = '/org/freedesktop/NetworkManager/ActiveConnection/44'
+
+
+def disconnect_topology():
+    topology = saved_topology()
+    topology['devices'][DEVICE+'1'].update(state=100, active=AP+'1', active_connection=WIFI_ACTIVE)
+    topology['devices'][DEVICE+'2'].update(state=100, active=AP+'6', active_connection=SECOND_ACTIVE)
+    topology['activation'] = dict(profile=SETTINGS+'2', state=2, device=DEVICE+'1', uuid=UUID_PREFIX+'0002')
+    topology['other_activations'] = {
+        SECOND_ACTIVE: dict(profile=SETTINGS+'6', state=2, device=DEVICE+'2', uuid=UUID_PREFIX+'0006'),
+    }
+    return topology
+
+
+def exercise_disconnect(desk, a11y, radio, record, read_only, baseline):
+    button = 'Disconnect Studio <Lab>'
+    annex = 'Disconnect Annex'
+    pending = 'Disconnecting from Wi-Fi…'
+    finished = 'Selected Wi-Fi connection ended.'
+    connected = 'Studio <Lab> · Protected · 42% · Connected'
+
+    def point(name):
+        x, y, w, h = a11y.node(name, 'push button')['rect']
+        output = desk.state()['outputs'][0]
+        assert w > 0 and h > 0 and 0 <= x < x+w <= output['width'] and 0 <= y < y+h <= output['height']
+        scale = output['scale']
+        return round((x+w/2)*scale), round((y+h/2)*scale)
+
+    def click(name):
+        desk.send('mousemove', *point(name), 'click', 1)
+
+    def writes():
+        return [event for event in radio.read_events() if event['operation'] in ('deactivate', 'set', 'activate', 'join')]
+
+    def request(tag, mode='apply', *, accessible=False):
+        radio.publish(**disconnect_topology(), tag=tag, deactivate_mode=mode)
+        if accessible:
+            a11y.press(button, 'push button')
+        else:
+            click(button)
+        event = wait(lambda: next((event for event in writes() if event['tag'] == tag), None), tag)
+        assert event['operation'] == 'deactivate' and event['active'] == WIFI_ACTIVE and event['interactive']
+
+    def restore():
+        radio.publish(**disconnect_topology())
+        a11y.node(connected, 'label')
+        a11y.node(button, 'push button')
+
+    click('Wi-Fi Networks…')
+    a11y.node(connected, 'label')
+    if read_only or baseline:
+        assert not a11y.find(button) and not writes()
+        record('the prior release or default remote route shows the active Wi-Fi without a disconnect action')
+        return
+
+    a11y.node(button, 'push button')
+    assert not a11y.find(annex)
+    capture(desk.session['display'], desk.session['xauthority'],
+            desk.run/'wifi-disconnect.png', desk.session['host_window'])
+    if desk.remote:
+        a11y.press(button, 'push button')
+        assert not writes() and not a11y.find(pending)
+        record('remote AT-SPI cannot deactivate an active connection on the configured bus')
+
+    request('denied', 'deny', accessible=not desk.remote)
+    a11y.node('Permission denied for disconnecting Wi-Fi.', 'label')
+    a11y.node(connected, 'label')
+    record('permission denial keeps the selected link and its disconnect action available')
+
+    request('malformed', 'malformed')
+    a11y.node('Could not disconnect from Wi-Fi.', 'label')
+    a11y.node(connected, 'label')
+    record('a malformed method reply does not confirm a disconnection')
+
+    request('accepted')
+    a11y.node(pending, 'label')
+    a11y.node(connected, 'label')
+    assert not a11y.find(finished)
+    half = disconnect_topology()
+    half['devices'][DEVICE+'1'].update(state=30, active='/', active_connection='/')
+    radio.publish(**half, tag='device-only')
+    wait(lambda: sum(e['operation'] == 'active-read' and e['tag'] == 'device-only'
+                     for e in radio.read_events()) >= 2, 'device released while active object remains')
+    a11y.node(pending, 'label')
+    assert not a11y.find(finished)
+    half.pop('activation')
+    radio.publish(**half, tag='gone')
+    a11y.node(finished, 'label')
+    a11y.node('Studio <Lab> · Protected · 89%', 'label')
+    a11y.node('Saved profiles for Studio <Lab> (Protected)', 'push button')
+    assert not a11y.find(button)
+    click('Next Adapter')
+    a11y.node('Annex · Protected · 78% · Connected', 'label')
+    a11y.node(annex, 'push button')
+    a11y.node('Wi-Fi Networks', 'heading')
+    assert not a11y.find(finished)
+    click('Next Adapter')
+    a11y.node(finished, 'label')
+    record('only verified deactivation ends the selected link while the profile and second adapter stay available')
+
+    restore()
+    request('handoff')
+    a11y.node(pending, 'label')
+    replacement = disconnect_topology()
+    replacement['devices'][DEVICE+'1'].update(active=AP+'3', active_connection=NEW_ACTIVE)
+    replacement['activation']['state'] = 4
+    replacement['other_activations'][NEW_ACTIVE] = dict(profile=SETTINGS+'3', state=2, device=DEVICE+'1',
+                                                        uuid=UUID_PREFIX+'0003')
+    radio.publish(**replacement, tag='next-link')
+    a11y.node(finished, 'label')
+    a11y.node('Studio <Lab> · Open · 91% · Connected', 'label')
+    a11y.node(button, 'push button')
+    assert [event['active'] for event in writes()] == [WIFI_ACTIVE]*4
+    record('a newly activated profile on the same adapter stays connected as the targeted object deactivates')
+    radio.publish(**half)
+    a11y.node('Studio <Lab> · Open · 91%', 'label')
+    restore()
+
+    before = writes()
+    desk.send('mousemove', *point(button), 'mousedown', 1)
+    wait(lambda: (node := a11y.find(button, 'push button')) and 'pressed' in node['states'], 'disconnect press held')
+    reused = disconnect_topology()
+    reused['activation']['uuid'] = UUID_PREFIX+'0abc'
+    radio.publish(**reused, tag='stale-press')
+    wait(lambda: (node := a11y.find(button, 'push button')) and 'pressed' not in node['states'],
+         'a different active identity replaces the held button')
+    desk.send('mouseup', 1)
+    wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 0, 'stale release drains')
+    assert writes() == before
+    record('a held press cannot deactivate a replacement active UUID using the same object path')
+
+    radio.publish(**half)
+    a11y.node('Studio <Lab> · Protected · 89%', 'label')
+    restore()
+    request('stuck')
+    a11y.node(pending, 'label')
+    wait(lambda: a11y.find('Wi-Fi disconnection timed out.', 'label'), 'disconnect timeout', 28)
+    a11y.node(connected, 'label')
+    record('acknowledgement without a change of active state times out with the connection still shown')
+
+    request('old-service', 'hold')
+    a11y.node(pending, 'label')
+    radio.stop_service()
+    a11y.node('Wi-Fi networks unavailable.', 'label')
+    radio.serve('replacement', **disconnect_topology())
+    a11y.node(button, 'push button')
+    assert not writes() and not a11y.find(pending)
+    record('a replacement NetworkManager owner repopulates the active link without replaying deactivation')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--profile', choices=('debug','release'), default='release')
@@ -743,6 +897,7 @@ def main():
     cases.add_argument('--networks', action='store_true', help='exercise discovery and explicit scans')
     cases.add_argument('--saved', action='store_true', help='exercise activation of saved Wi-Fi profiles')
     cases.add_argument('--join', action='store_true', help='exercise first-time Wi-Fi connections')
+    cases.add_argument('--disconnect', action='store_true', help='exercise deactivation of an active Wi-Fi link')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE','NAME'))
     args = parser.parse_args()
     if args.read_only and (not args.remote_input or args.baseline):
@@ -757,12 +912,15 @@ def main():
                        launcher=[sys.executable, str(ROOT/'scripts/releasectl.py'), '--store',
                                  str(releases.store), 'launch', '--bundle', name, '--'])
 
-    suite = 'wifi-join' if args.join else 'wifi-saved' if args.saved else 'wifi-networks' if args.networks else 'wifi-radio'
+    suite, topology_for = next(((name, topology) for selected, name, topology in (
+        (args.disconnect, 'wifi-disconnect', disconnect_topology), (args.join, 'wifi-join', join_topology),
+        (args.saved, 'wifi-saved', saved_topology), (args.networks, 'wifi-networks', wifi_topology),
+    ) if selected), ('wifi-radio', dict))
     base = ROOT/'.local/verification'/f'{suite}-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home = base/'home'
     home.mkdir(parents=True, mode=0o700)
     result = dict(passed=False, remote=args.remote_input, baseline=args.baseline, read_only=args.read_only,
-                  networks=args.networks, saved=args.saved, join=args.join, checks=[])
+                  networks=args.networks, saved=args.saved, join=args.join, disconnect=args.disconnect, checks=[])
     sources = (Path(__file__), CLIENT, *(ROOT/p for p in ('shell/network_status.py', 'shell/ControlCenter.qml',
                'shell/system_service_status.py', 'shell/system_bus.py', 'shell/wifi_networks.py',
                'shell/network_manager.py', 'shell/wifi_profiles.py', 'shell/wifi_join.py', 'scripts/run-session.py')))
@@ -782,9 +940,7 @@ def main():
             run = base/'session'
             try:
                 radio.start_bus()
-                topology = (join_topology() if args.join else saved_topology() if args.saved
-                            else wifi_topology() if args.networks else {})
-                radio.serve('original', **topology)
+                radio.serve('original', **topology_for())
                 address = radio.address
                 if args.remote_input and not args.read_only and not args.baseline:
                     options['extra_args'] += ('--network-manager-socket', str(radio.socket))
@@ -800,7 +956,7 @@ def main():
                             wait(lambda: a11y.request('locate'), 'Shell AT-SPI registration')
                             exercise(helpers.Desktop(run, session, control, remote), a11y, radio, record,
                                      baseline=args.baseline, read_only=args.read_only, networks=args.networks,
-                                     saved=args.saved, join=args.join)
+                                     saved=args.saved, join=args.join, disconnect=args.disconnect)
                         finally:
                             a11y.close()
                             if remote:

@@ -402,6 +402,12 @@ Popup {
                 if (state === "connection_failed") return qsTr("Could not connect to Wi-Fi.")
                 if (state === "connection_timeout") return qsTr("Wi-Fi connection timed out.")
                 if (state === "connection_changed") return qsTr("Wi-Fi network or saved profile changed. Try again.")
+                if (state === "disconnecting") return qsTr("Disconnecting from Wi-Fi…")
+                if (state === "disconnected") return qsTr("Selected Wi-Fi connection ended.")
+                if (state === "disconnect_denied") return qsTr("Permission denied for disconnecting Wi-Fi.")
+                if (state === "disconnect_failed") return qsTr("Could not disconnect from Wi-Fi.")
+                if (state === "disconnect_timeout") return qsTr("Wi-Fi disconnection timed out.")
+                if (state === "disconnect_changed") return qsTr("Active Wi-Fi connection changed. Try again.")
                 if (!networksPage.adapter?.networks.length) return qsTr("No Wi-Fi networks found.")
                 if (state === "finished") return qsTr("Wi-Fi scan complete.")
                 return ""
@@ -464,6 +470,21 @@ Popup {
                                     networkRow.modelData.token].join("/")
                                 onSubmit: joinPage.openFor(networksPage.adapter.path, networkRow.modelData)
                                 onActiveFocusChanged: if (activeFocus) networksPage.reveal(joinEntry)
+                            }
+                            ReceiptButton {
+                                id: disconnectEntry
+                                visible: controls.wifiNetworks.writable && networkRow.modelData.disconnectToken.length > 0
+                                enabled: !controls.wifiNetworks.busy
+                                text: qsTr("Disconnect")
+                                Accessible.name: qsTr("Disconnect %1").arg(networkRow.modelData.name)
+                                targetRevision: [controls.wifiNetworks.revision, networksPage.adapter?.path ?? "",
+                                    networkRow.modelData.disconnectToken].join("/")
+                                onSubmit: accessible => {
+                                    if (controls.network.networks.requestDisconnect(controls, networksPage.adapter.path,
+                                            networkRow.modelData.disconnectToken, controls.wifiNetworks.revision, accessible))
+                                        networksBack.forceActiveFocus(Qt.TabFocusReason)
+                                }
+                                onActiveFocusChanged: if (activeFocus) networksPage.reveal(disconnectEntry)
                             }
                         }
                         Repeater {

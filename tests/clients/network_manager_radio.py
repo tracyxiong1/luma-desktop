@@ -37,6 +37,9 @@ async def serve(address, config, events):
 
     def values(path, interface, model):
         devices, points = model.get('devices', {}), model.get('points', {})
+        activations = dict(model.get('other_activations', {}))
+        if model.get('activation'):
+            activations[WIFI_ACTIVE] = model['activation']
         if path == MANAGER and interface == SERVICE:
             return {
                 'State': ('u', 70),
@@ -48,14 +51,15 @@ async def serve(address, config, events):
                 'WirelessEnabled': ('b', model['enabled']),
                 'WirelessHardwareEnabled': ('b', model['hardware']),
                 'Devices': ('ao', list(devices)),
+                'ActiveConnections': ('ao', [ACTIVE, *activations]),
             }
         if path == ACTIVE and interface == f'{SERVICE}.Connection.Active':
             return {'State': ('u', 2), 'Id': ('s', 'Luma Wired'), 'Type': ('s', '802-3-ethernet')}
-        if path == WIFI_ACTIVE and interface == f'{SERVICE}.Connection.Active':
-            active = model.get('activation')
-            if active:
-                return {'State': ('u', active['state']), 'Connection': ('o', active['profile']),
-                        'Uuid': ('s', active['uuid']), 'Devices': ('ao', [active['device']])}
+        if path in activations and interface == f'{SERVICE}.Connection.Active':
+            active = activations[path]
+            return {'State': ('u', active['state']), 'Connection': ('o', active['profile']),
+                    'Type': ('s', active.get('type', '802-11-wireless')),
+                    'Uuid': ('s', active['uuid']), 'Devices': ('ao', active.get('devices', [active['device']]))}
         if path in devices and interface == DEVICE:
             dev = devices[path]
             return {'DeviceType': ('u', dev['type']), 'Interface': ('s', dev['name']),
@@ -115,6 +119,17 @@ async def serve(address, config, events):
             if model.get('activate_mode') == 'deny':
                 return Message.new_error(message, f'{SERVICE}.PermissionDenied', 'activation denied')
             return Message.new_method_return(message, 'ooa{sv}', [JOINED_PROFILE, WIFI_ACTIVE, {}])
+        if (message.path == MANAGER and message.interface == SERVICE
+                and message.member == 'DeactivateConnection' and message.signature == 'o'):
+            record(operation='deactivate', active=message.body[0], tag=model['tag'],
+                   interactive=bool(message.flags & MessageFlag.ALLOW_INTERACTIVE_AUTHORIZATION))
+            if model.get('deactivate_mode') == 'deny':
+                return Message.new_error(message, f'{SERVICE}.PermissionDenied', 'deactivation denied')
+            if model.get('deactivate_mode') == 'hold':
+                return True
+            if model.get('deactivate_mode') == 'malformed':
+                return Message.new_method_return(message, 'b', [True])
+            return Message.new_method_return(message)
         if (message.interface == WIRELESS and message.member == 'RequestScan'
                 and message.path in model.get('devices', {}) and message.signature == 'a{sv}'
                 and message.body == [{}]):
@@ -128,6 +143,8 @@ async def serve(address, config, events):
         if message.interface != PROPERTIES:
             return None
         if message.member == 'GetAll' and message.signature == 's':
+            if message.body[0] == f'{SERVICE}.Connection.Active' and message.path == WIFI_ACTIVE:
+                record(operation='active-read', tag=model['tag'])
             if message.path == MANAGER and message.body[0] == SERVICE:
                 record(operation='inventory', tag=model['tag'])
             result = {key: Variant(*prop) for key, prop in values(message.path, message.body[0], model).items()}

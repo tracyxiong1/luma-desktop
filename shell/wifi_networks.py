@@ -1,7 +1,7 @@
-"""Observe NetworkManager access points and request scans from the Wi-Fi page."""
+"""Observe and operate NetworkManager Wi-Fi connections from the network list."""
 import asyncio
 from collections import Counter
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 import threading
 import time
 import unicodedata
@@ -22,6 +22,7 @@ MAX_ACCESS_POINTS = 48
 MAX_NETWORKS = 24
 SCAN_SECONDS = 12
 CONNECT_SECONDS = 20
+BUSY_STATES = ('scanning', 'connecting', 'disconnecting')
 
 
 @dataclass(frozen=True)
@@ -37,6 +38,18 @@ class Adapter:
 
 
 @dataclass(frozen=True)
+class DisconnectTarget:
+    path: str
+    profile: str
+    uuid: str
+    point_token: str
+
+    @property
+    def token(self):
+        return f'{self.path}:{self.profile}:{self.uuid}:{self.point_token}'
+
+
+@dataclass(frozen=True)
 class AccessPoint:
     path: str
     ssid: bytes
@@ -47,6 +60,7 @@ class AccessPoint:
     infrastructure: bool
     strength: int
     connected: bool
+    disconnect: DisconnectTarget | None = None
 
     @property
     def network(self):
@@ -80,7 +94,17 @@ class NewConnection:
 @dataclass(frozen=True)
 class WifiOperation:
     adapter: Adapter
-    choice: SavedChoice | NewConnection | None = None
+    choice: SavedChoice | NewConnection | DisconnectTarget | None = None
+
+    @property
+    def working(self):
+        if isinstance(self.choice, DisconnectTarget):
+            return 'disconnecting'
+        return 'connecting' if self.choice else 'scanning'
+
+    @property
+    def status_prefix(self):
+        return {'disconnecting': 'disconnect_', 'connecting': 'connection_', 'scanning': ''}[self.working]
 
 
 def display_text(text):
@@ -116,7 +140,19 @@ async def read_point(bus, owner, path, active='/'):
                        value(point, 'Mode', 'u') == 2, min(strength, 100), path == active)
 
 
-async def read_networks(bus, owner, adapter, facts, profiles):
+async def disconnect_target(bus, owner, adapter, device, point):
+    path = value(device, 'ActiveConnection', 'o', '/')
+    if path == '/' or value(device, 'State', 'u') != 100 or not point or not point.connected:
+        return None
+    facts = await properties(bus, owner, path, ACTIVE)
+    profile = value(facts, 'Connection', 'o', '/')
+    uuid = value(facts, 'Uuid', 's')
+    if (profile != '/' and uuid and value(facts, 'Type', 's') == '802-11-wireless'
+            and value(facts, 'State', 'u') == 2 and value(facts, 'Devices', 'ao') == [adapter.path]):
+        return DisconnectTarget(path, profile, uuid, point.token)
+
+
+async def read_networks(bus, owner, adapter, facts, profiles, writable):
     radio = await properties(bus, owner, adapter.path, WIRELESS)
     connected = value(facts, 'State', 'u') == 100
     active = value(radio, 'ActiveAccessPoint', 'o', '/') if connected else '/'
@@ -127,6 +163,9 @@ async def read_networks(bus, owner, adapter, facts, profiles):
     groups = {}
     for point in points:
         if point:
+            if writable and point.connected:
+                target = await disconnect_target(bus, owner, adapter, facts, point)
+                point = replace(point, disconnect=target)
             groups.setdefault(point.network, []).append(point)
     rows = []
     for group in groups.values():
@@ -160,7 +199,7 @@ async def inventory(bus, owner, include_profiles):
         profile_paths = tuple(dict.fromkeys(path for _, facts in adapters
                                            for path in value(facts, 'AvailableConnections', 'ao', [])))
         profiles = await read_profiles(bus, owner, profile_paths)
-    lists = await asyncio.gather(*(read_networks(bus, owner, adapter, facts, profiles)
+    lists = await asyncio.gather(*(read_networks(bus, owner, adapter, facts, profiles, include_profiles)
                                   for adapter, facts in adapters))
     return {adapter.path: (adapter, rows) for (adapter, _), rows in zip(adapters, lists)}
 
@@ -268,18 +307,71 @@ async def activate(bus, owner, adapter, choice, stop):
     return 'connection_changed' if stop.is_set() else 'connection_timeout'
 
 
+async def deactivate(bus, owner, adapter, target, stop):
+    device, manager, wireless = await asyncio.gather(
+        read_adapter(bus, owner, adapter.path),
+        properties(bus, owner, ROOT, SERVICE),
+        properties(bus, owner, adapter.path, WIRELESS),
+    )
+    point_path = value(wireless, 'ActiveAccessPoint', 'o', '/')
+    if (not device or device[0] != adapter or point_path == '/'
+            or value(manager, 'WirelessEnabled', 'b') is not True
+            or value(manager, 'WirelessHardwareEnabled', 'b') is not True):
+        return 'disconnect_changed'
+    point = await read_point(bus, owner, point_path, point_path)
+    if (await disconnect_target(bus, owner, adapter, device[1], point) != target
+            or await name_owner(bus) != owner or stop.is_set()):
+        return 'disconnect_changed'
+
+    # The active connection path limits the write to the selected link even
+    # if the adapter begins activating another profile after preflight.
+    reply = await call(bus, owner, ROOT, SERVICE, 'DeactivateConnection', 'o', [target.path], interactive=True)
+    if reply.message_type == MessageType.ERROR:
+        name = reply.error_name.rsplit('.', 1)[-1]
+        return 'disconnect_denied' if name in ('AccessDenied', 'PermissionDenied', 'NotAuthorized') else 'disconnect_failed'
+    if reply.message_type != MessageType.METHOD_RETURN or reply.sender != owner or reply.signature:
+        return 'disconnect_failed'
+
+    deadline = time.monotonic() + CONNECT_SECONDS
+    while not stop.is_set() and time.monotonic() < deadline:
+        if await name_owner(bus) != owner:
+            return 'disconnect_changed'
+        current, active = await asyncio.gather(
+            read_adapter(bus, owner, adapter.path), properties(bus, owner, target.path, ACTIVE))
+        if not current or current[0].identity != adapter.identity:
+            return 'disconnect_changed'
+        current_path = value(current[1], 'ActiveConnection', 'o')
+        uuid = value(active, 'Uuid', 's')
+        profile = value(active, 'Connection', 'o')
+        if (uuid is not None and uuid != target.uuid) or (profile is not None and profile != target.profile):
+            return 'disconnect_changed'
+        if current_path is not None and current_path != target.path:
+            if value(active, 'State', 'u') == 4 and uuid == target.uuid and profile == target.profile:
+                return 'disconnected'
+            if not active:
+                manager = await properties(bus, owner, ROOT, SERVICE)
+                active_paths = value(manager, 'ActiveConnections', 'ao')
+                if active_paths is not None and target.path not in active_paths:
+                    return 'disconnected'
+        await asyncio.sleep(.25)
+    return 'disconnect_changed' if stop.is_set() else 'disconnect_timeout'
+
+
 async def transact(address, owner, operation, stop, include_profiles):
-    connecting = bool(operation and operation.choice)
-    timeout = CONNECT_SECONDS + 12 if connecting else SCAN_SECONDS + 5 if operation else 3
+    timeout = CONNECT_SECONDS + 12 if operation and operation.choice else SCAN_SECONDS + 5 if operation else 3
     async with system_bus(address, timeout=timeout) as bus:
-        changed = 'connection_changed' if connecting else 'changed'
+        changed = operation.status_prefix+'changed' if operation else 'changed'
         if await name_owner(bus) != owner or stop.is_set():
             return None, changed
         status = ''
-        if connecting:
-            status = await activate(bus, owner, operation.adapter, operation.choice, stop)
-        elif operation:
-            status = await scan(bus, owner, operation.adapter, stop)
+        if operation:
+            choice = operation.choice
+            if isinstance(choice, DisconnectTarget):
+                status = await deactivate(bus, owner, operation.adapter, choice, stop)
+            elif choice:
+                status = await activate(bus, owner, operation.adapter, choice, stop)
+            else:
+                status = await scan(bus, owner, operation.adapter, stop)
         if stop.is_set() or await name_owner(bus) != owner:
             return None, changed
         current = await inventory(bus, owner, include_profiles)
@@ -345,13 +437,14 @@ class WifiNetworks(QObject):
             return dict(name=display_text(point.ssid.decode(errors='replace')), connected=point.connected,
                         strength=point.strength, protected=bool(point.privacy or point.wpa or point.rsn),
                         token=point.token, profiles=profiles,
+                        disconnectToken=point.disconnect.token if point.disconnect else '',
                         joinMode=join_mode(point) if not profiles and self.network._writable() else '')
 
         adapters = [dict(path=adapter.path, name=display_text(adapter.interface), canScan=adapter.can_scan,
                          networks=[network(*row) for row in rows]) for adapter, rows in self.adapters.values()]
         return dict(adapters=adapters, state=self.state, operationPath=self.operation_path,
                     revision=str(self.revision), writable=self.network._writable(),
-                    busy=self.state in ('scanning', 'connecting'))
+                    busy=self.state in BUSY_STATES)
 
     @Slot(bool)
     def watch(self, active):
@@ -407,6 +500,12 @@ class WifiNetworks(QObject):
         if choice:
             self._request(popup, WifiOperation(entry[0], choice), revision, accessible)
 
+    @Slot(QObject, str, str, str, bool, result=bool)
+    def requestDisconnect(self, popup, path, token, revision, accessible):
+        entry = self.adapters.get(path)
+        target = self._disconnect_target(entry, token) if entry else None
+        return bool(target and self._request(popup, WifiOperation(entry[0], target), revision, accessible))
+
     @Slot(QObject, str, str, str, str, str, bool, bool, result=bool)
     def requestJoin(self, popup, path, token, revision, opening, password, remember, accessible):
         entry = self.adapters.get(path)
@@ -427,9 +526,14 @@ class WifiNetworks(QObject):
     def _join_point(entry, token):
         return next((point for point, choices in entry[1] if not choices and point.token == token), None)
 
+    @staticmethod
+    def _disconnect_target(entry, token):
+        return next((point.disconnect for point, _ in entry[1]
+                     if point.disconnect and point.disconnect.token == token), None)
+
     def _request(self, popup, operation, revision, accessible):
         if (not self.active or not self.network._writable()
-                or self.state in ('scanning', 'connecting') or revision != str(self.revision)
+                or self.state in BUSY_STATES or revision != str(self.revision)
                 or not self.desktop.windowMenuFocused(popup)):
             return False
         opening = self.desktop.windowMenuOpening(popup)
@@ -440,7 +544,7 @@ class WifiNetworks(QObject):
                 return False
         elif not self.desktop.captureInput():
             return False
-        self.state = 'connecting' if operation.choice else 'scanning'
+        self.state = operation.working
         self.operation_path = operation.adapter.path
         self.confirmed_network = None
         self.changed.emit()
@@ -457,7 +561,7 @@ class WifiNetworks(QObject):
                          daemon=True, name='luma-wifi-networks').start()
 
     def _work(self, generation, owner, operation, stop, include_profiles):
-        prefix = 'connection_' if operation and operation.choice else ''
+        prefix = operation.status_prefix if operation else ''
         try:
             adapters, status = asyncio.run(observe(self.address, owner, operation, stop, include_profiles))
         except TimeoutError:
@@ -487,13 +591,14 @@ class WifiNetworks(QObject):
             still_available = current and (
                 (isinstance(choice, SavedChoice) and self._choice(current, choice.token))
                 or (isinstance(choice, NewConnection) and self._join_point(current, choice.point.token))
+                or (isinstance(choice, DisconnectTarget) and self._disconnect_target(current, choice.token))
                 or choice is None)
             if (current and current[0] == request.adapter and self.desktop.windowMenuOpening(popup) == opening
                     and self.desktop.windowMenuFocused(popup) and still_available):
                 self._start(request)
                 self.changed.emit()
                 return
-            self.state = 'connection_changed' if request.choice else 'changed'
+            self.state = request.status_prefix+'changed'
         elif completed_request:
             self.state = status
             self.confirmed_network = confirmed
