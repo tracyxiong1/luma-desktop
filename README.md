@@ -282,6 +282,8 @@ scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-x11
 
 附近设备可通过 **Pair** 发起配对。控制中心显示设备要求的确认步骤或代码输入。按 **Cancel Pairing** 或 Esc 可取消当前请求。[蓝牙配对验证](docs/verification/2026-11-24-m3-bluetooth-pair.md)
 
+从 **Controls → Bluetooth → Paired Devices** 可重连或断开已配对设备。选择 **Forget Device…** 后需确认解除绑定。[蓝牙设备管理验证](docs/verification/2026-11-24-m3-bluetooth-manage.md)
+
 控制中心可切换 power-profiles-daemon 提供的电源模式。认证 RFB 默认只显示当前模式，启动时配置 `--power-profiles-socket PATH` 可为该会话启用切换。[电源模式验证](docs/verification/2026-11-20-m3-power-profiles.md)
 
 点击菜单栏 **Notifications** 打开通知中心。键盘可按 **Super+F2**，用左右方向键选中 **Notifications** 后按 **↓**，用 **Tab** 选择控件、**Space** 执行。通知按应用名称分组，仍有效的通知可在中心执行动作。**Do Not Disturb** 会收起横幅并保留可回看的通知。**Clear history** 清除已关闭的记录。Shell 重启会恢复当前会话的通知与历史。复用同一会话 profile 时可恢复勿扰偏好。Orca 会读出横幅和勿扰状态。在中心按 **Tab** 可逐条听取通知摘要并选择动作。[通知中心验证](docs/verification/2026-11-19-m3-notification-center.md) · [通知恢复验证](docs/verification/2026-11-19-m3-notification-recovery.md) · [通知 Orca 验证](docs/verification/2026-11-19-m3-notification-orca.md)
