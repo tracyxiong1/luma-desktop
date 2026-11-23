@@ -56,10 +56,10 @@ class RadioFixture:
     def current(self):
         return json.loads(self.config.read_text())
 
-    def publish(self, *, enabled=True, hardware=True, flags=1, mode='apply', hold=False, tag=''):
+    def publish(self, *, enabled=True, hardware=True, flags=1, mode='apply', hold=False, tag='', **topology):
         temporary = self.config.with_suffix('.tmp-test')
         temporary.write_text(json.dumps(dict(enabled=enabled, hardware=hardware, flags=flags,
-                                             mode=mode, hold=hold, tag=tag)))
+                                             mode=mode, hold=hold, tag=tag, **topology)))
         temporary.replace(self.config)
 
     def read_events(self):
@@ -81,7 +81,7 @@ class RadioFixture:
             stop(self.bus)
 
 
-def exercise(desk, a11y, radio, record, *, read_only=False, baseline=False):
+def exercise(desk, a11y, radio, record, *, read_only=False, baseline=False, networks=False):
     run, send = desk.run, desk.send
     if desk.remote:
         desk.remote.configure_output(640, 480, 1.5)
@@ -100,6 +100,9 @@ def exercise(desk, a11y, radio, record, *, read_only=False, baseline=False):
     wait(lambda: panel().get('control_button', {}).get('focused'), 'Controls selected')
     send('key', 'Down')
     wait(lambda: panel().get('control_center', {}).get('native_focused'), 'Controls popup focus')
+
+    if networks:
+        return exercise_networks(desk, a11y, radio, record, read_only, baseline)
 
     def shown_wired():
         a11y.node('Internet available', 'label')
@@ -221,12 +224,177 @@ def exercise(desk, a11y, radio, record, *, read_only=False, baseline=False):
     record('closing Controls restores ordinary typing to the original window')
 
 
+DEVICE = '/org/freedesktop/NetworkManager/Devices/'
+AP = '/org/freedesktop/NetworkManager/AccessPoint/'
+
+
+def wifi_topology():
+    def sample(name, strength, *, secured=True):
+        return dict(ssid=list(name), strength=strength, privacy=int(secured), rsn=0x100 if secured else 0)
+
+    return dict(devices={
+        DEVICE+'1': dict(type=2, name='wlan0', udi='fixture:radio-one', state=100, managed=True,
+                         active=AP+'1', points=[AP+str(i) for i in (1,2,3,4,5)], last=-1),
+        DEVICE+'2': dict(type=2, name='wlan1', udi='fixture:radio-two', state=30, managed=True,
+                         active='/', points=[AP+'6'], last=-1),
+        DEVICE+'3': dict(type=1, name='eth0', udi='fixture:wired', state=100, managed=True,
+                         active='/', points=[], last=-1),
+    }, points={
+        AP+'1': sample(b'Studio <Lab>', 42),
+        AP+'2': sample(b'Studio <Lab>', 89),
+        AP+'3': sample(b'Studio <Lab>', 91, secured=False),
+        AP+'4': sample(b'', 99),
+        AP+'5': sample(b'Control\x01\xff', 23),
+        AP+'6': sample(b'Annex', 78),
+    })
+
+
+def exercise_networks(desk, a11y, radio, record, read_only, baseline):
+    send = desk.send
+    entry, heading = 'Wi-Fi Networks…', 'Wi-Fi Networks'
+
+    def point(name, role='push button'):
+        x, y, w, h = a11y.node(name, role)['rect']
+        output = desk.state()['outputs'][0]
+        assert w > 0 and h > 0 and 0 <= x < x+w <= output['width'] and 0 <= y < y+h <= output['height']
+        scale = output['scale']
+        return round((x+w/2)*scale), round((y+h/2)*scale)
+
+    def click(name):
+        send('mousemove', *point(name), 'click', 1)
+
+    def scans():
+        return [(event['path'], event['tag']) for event in radio.read_events() if event['operation'] == 'scan']
+
+    def open_page():
+        click(entry)
+        a11y.node(heading, 'heading')
+        a11y.node('Back to Control Center', 'push button', focused=True)
+
+    if baseline:
+        a11y.node(TITLE, ROLE)
+        assert not a11y.find(entry) and not scans()
+        record('previous installation exposes the Wi-Fi switch without a network list')
+        return
+
+    open_page()
+    active = 'Studio <Lab> · Protected · 42% · Connected'
+    a11y.node(active, 'label')
+    a11y.node('Studio <Lab> · Open · 91%', 'label')
+    a11y.node('Control�� · Protected · 23%', 'label')
+    assert not a11y.find('Studio <Lab> · Protected · 89%') and not scans()
+    assert not a11y.find(' · Protected · 99%')
+    assert not a11y.find('Adapter · eth0')
+    record('cached results group duplicate APs, retain open and protected variants, and display the active signal')
+    capture(desk.session['display'], desk.session['xauthority'], desk.run/'wifi-networks.png', desk.session['host_window'])
+
+    if read_only:
+        assert 'enabled' not in a11y.node('Scan', 'push button')['states']
+        assert not scans()
+        record('default authenticated RFB can read cached results with Scan disabled')
+        return
+
+    if desk.remote:
+        a11y.press('Scan', 'push button')
+        assert not scans()
+        record('remote AT-SPI cannot submit a scan on the explicitly configured bus')
+
+    click('Next Adapter')
+    a11y.node('Adapter · wlan1', 'label')
+    a11y.node('Annex · Protected · 78%', 'label')
+    assert not a11y.find(active)
+    topology = wifi_topology()
+    radio.publish(**topology, tag='accepted')
+    if desk.remote:
+        click('Scan')
+    else:
+        a11y.press('Scan', 'push button')
+    wait(lambda: scans() == [(DEVICE+'2','accepted')], 'scan goes to the selected adapter')
+    assert next(e for e in radio.read_events() if e['operation'] == 'scan')['interactive']
+    a11y.node('Scanning for Wi-Fi networks…', 'label')
+    assert 'enabled' not in a11y.node('Scan', 'push button')['states']
+    record('the selected adapter receives one request and its acknowledgement leaves the scan pending')
+
+    topology['points'][AP+'6']['ssid'] = list(b'New Annex')
+    topology['devices'][DEVICE+'2']['last'] = 1
+    radio.publish(**topology, tag='old-time')
+    wait(lambda: any(e['operation']=='last-scan' and e['tag']=='old-time' for e in radio.read_events()),
+         'NetworkManager reports a stale scan time')
+    a11y.node('Scanning for Wi-Fi networks…', 'label')
+    assert not a11y.find('New Annex · Protected · 78%')
+    topology['devices'][DEVICE+'2']['last'] = time.clock_gettime_ns(time.CLOCK_BOOTTIME)//1_000_000
+    radio.publish(**topology, tag='completed')
+    a11y.node('New Annex · Protected · 78%', 'label')
+    a11y.node('Wi-Fi scan complete.', 'label')
+    assert not a11y.find('Annex · Protected · 78%') and not a11y.find('Scanning for Wi-Fi networks…')
+    record('only a scan timestamp at or after submission refreshes the visible list')
+
+    click('Next Adapter')
+    a11y.node(active, 'label')
+    assert not a11y.find('Wi-Fi scan complete.')
+    click('Next Adapter')
+    a11y.node('New Annex · Protected · 78%', 'label')
+    a11y.node('Wi-Fi scan complete.', 'label')
+    record('the completion notice remains scoped to the adapter that was scanned')
+
+    radio.publish(**topology, scan='deny', tag='denied')
+    click('Scan')
+    a11y.node('Permission denied for Wi-Fi scans.', 'label')
+    a11y.node('New Annex · Protected · 78%', 'label')
+    assert scans()[-1] == (DEVICE+'2','denied')
+    record('NetworkManager authorization denial keeps the cached results visible')
+
+    radio.publish(**topology, tag='timeout')
+    click('Scan')
+    a11y.node('Scanning for Wi-Fi networks…', 'label')
+    a11y.node('Wi-Fi scan timed out.', 'label')
+    assert scans()[-1] == (DEVICE+'2','timeout')
+    record('a scan with an unchanged LastScan reaches a visible timeout')
+
+    radio.publish(**topology, scan='hold', tag='close-page')
+    click('Scan')
+    wait(lambda: scans()[-1] == (DEVICE+'2','close-page'), 'old scan has been sent')
+    click('Back to Control Center')
+    a11y.node(entry, 'push button', focused=True)
+    assert not a11y.find(heading, 'heading')
+    open_page()
+    a11y.node(active, 'label')
+    events = [e for e in radio.read_events() if e.get('tag') == 'close-page']
+    submitted = next(e['monotonic_ns'] for e in events if e['operation'] == 'scan')
+    reopened = next(e['monotonic_ns'] for e in events
+                    if e['operation'] == 'inventory' and e['monotonic_ns'] > submitted)
+    assert (reopened - submitted) / 1e9 < 14, (reopened - submitted) / 1e9
+    assert not a11y.find('Scanning for Wi-Fi networks…')
+    assert scans()[-1] == (DEVICE+'2','close-page')
+    record('closing the page stops observing the old scan and reopening starts from the current cache')
+
+    radio.publish(**topology, tag='retiring-service')
+    click('Scan')
+    wait(lambda: scans()[-1] == (DEVICE+'1','retiring-service'), 'old service received the scan')
+    radio.stop_service()
+    a11y.node('Wi-Fi networks unavailable.', 'label')
+    assert not a11y.find(active)
+    topology['points'][AP+'1']['ssid'] = list(b'Replacement AP')
+    radio.serve('replacement', **topology)
+    a11y.node('Replacement AP · Protected · 42% · Connected', 'label')
+    assert not scans() and not a11y.find(active)
+    record('a new NetworkManager owner replaces the old cache without replaying the request')
+
+    send('key', 'Escape')
+    wait(lambda: not helpers.read(desk.run/'shell-state.json').get('top_panel', {})
+         .get('control_center', {}).get('visible'), 'Controls closes')
+    send('key', 'Escape')
+    wait(lambda: helpers.read(desk.run/'qt-ime.json').get('focused'), 'Notes editing focus returns')
+    record('Escape returns focus to the original Notes window')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--profile', choices=('debug','release'), default='release')
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--read-only', action='store_true')
     parser.add_argument('--baseline', action='store_true')
+    parser.add_argument('--networks', action='store_true', help='exercise discovery and explicit scans')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE','NAME'))
     args = parser.parse_args()
     if args.read_only and (not args.remote_input or args.baseline):
@@ -241,12 +409,13 @@ def main():
                        launcher=[sys.executable, str(ROOT/'scripts/releasectl.py'), '--store',
                                  str(releases.store), 'launch', '--bundle', name, '--'])
 
-    base = ROOT/'.local/verification'/f'wifi-radio-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
+    suite = 'wifi-networks' if args.networks else 'wifi-radio'
+    base = ROOT/'.local/verification'/f'{suite}-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home = base/'home'
     home.mkdir(parents=True, mode=0o700)
-    result = dict(passed=False, remote=args.remote_input, baseline=args.baseline, read_only=args.read_only, checks=[])
+    result = dict(passed=False, remote=args.remote_input, baseline=args.baseline, read_only=args.read_only, networks=args.networks, checks=[])
     sources = (Path(__file__), CLIENT, *(ROOT/p for p in ('shell/network_status.py', 'shell/ControlCenter.qml',
-               'shell/system_service_status.py', 'scripts/run-session.py')))
+               'shell/system_service_status.py', 'shell/system_bus.py', 'shell/wifi_networks.py', 'scripts/run-session.py')))
     result['source_sha256'] = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}
     if bundle:
         result['bundle_commit'] = bundle['commit']
@@ -263,7 +432,7 @@ def main():
             run = base/'session'
             try:
                 radio.start_bus()
-                radio.serve('original')
+                radio.serve('original', **(wifi_topology() if args.networks else {}))
                 address = radio.address
                 if args.remote_input and not args.read_only and not args.baseline:
                     options['extra_args'] += ('--network-manager-socket', str(radio.socket))
@@ -278,7 +447,7 @@ def main():
                         try:
                             wait(lambda: a11y.request('locate'), 'Shell AT-SPI registration')
                             exercise(helpers.Desktop(run, session, control, remote), a11y, radio, record,
-                                     baseline=args.baseline, read_only=args.read_only)
+                                     baseline=args.baseline, read_only=args.read_only, networks=args.networks)
                         finally:
                             a11y.close()
                             if remote:

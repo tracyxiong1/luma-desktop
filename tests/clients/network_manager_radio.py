@@ -3,6 +3,7 @@ import asyncio
 import json
 from pathlib import Path
 import sys
+import time
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[2]/'scripts'))
 from portal_runtime import verify
@@ -15,6 +16,9 @@ SERVICE = 'org.freedesktop.NetworkManager'
 MANAGER = '/org/freedesktop/NetworkManager'
 PROPERTIES = 'org.freedesktop.DBus.Properties'
 ACTIVE = f'{MANAGER}/ActiveConnection/1'
+DEVICE = f'{SERVICE}.Device'
+WIRELESS = f'{DEVICE}.Wireless'
+ACCESS_POINT = f'{SERVICE}.AccessPoint'
 
 
 async def serve(address, config, events):
@@ -25,12 +29,13 @@ async def serve(address, config, events):
 
     def record(**event):
         with events.open('a') as stream:
-            stream.write(json.dumps(event)+'\n')
+            stream.write(json.dumps(dict(event, monotonic_ns=time.monotonic_ns()))+'\n')
             stream.flush()
 
-    def property_value(message, interface, key, model):
-        if message.path == MANAGER and interface == SERVICE:
-            values = {
+    def values(path, interface, model):
+        devices, points = model.get('devices', {}), model.get('points', {})
+        if path == MANAGER and interface == SERVICE:
+            return {
                 'State': ('u', 70),
                 'NetworkingEnabled': ('b', True),
                 'Connectivity': ('u', 4),
@@ -39,26 +44,57 @@ async def serve(address, config, events):
                 'RadioFlags': ('u', model['flags']),
                 'WirelessEnabled': ('b', model['enabled']),
                 'WirelessHardwareEnabled': ('b', model['hardware']),
+                'Devices': ('ao', list(devices)),
             }
-        elif message.path == ACTIVE and interface == f'{SERVICE}.Connection.Active':
-            values = {'State': ('u', 2), 'Id': ('s', 'Luma Wired'), 'Type': ('s', '802-3-ethernet')}
-        else:
-            values = {}
-        if key not in values:
-            return Message.new_error(message, f'{PROPERTIES.rsplit(".", 1)[0]}.Error.UnknownProperty', key)
-        return Message.new_method_return(message, 'v', [Variant(*values[key])])
+        if path == ACTIVE and interface == f'{SERVICE}.Connection.Active':
+            return {'State': ('u', 2), 'Id': ('s', 'Luma Wired'), 'Type': ('s', '802-3-ethernet')}
+        if path in devices and interface == DEVICE:
+            dev = devices[path]
+            return {'DeviceType': ('u', dev['type']), 'Interface': ('s', dev['name']),
+                    'Udi': ('s', dev['udi']), 'State': ('u', dev['state']), 'Managed': ('b', dev['managed'])}
+        if path in devices and interface == WIRELESS:
+            dev = devices[path]
+            return {'ActiveAccessPoint': ('o', dev['active']), 'AccessPoints': ('ao', dev['points']),
+                    'LastScan': ('x', dev['last'])}
+        if path in points and interface == ACCESS_POINT:
+            point = points[path]
+            return {'Ssid': ('ay', bytes(point['ssid'])), 'Strength': ('y', point['strength']),
+                    'Flags': ('u', point['privacy']), 'WpaFlags': ('u', 0), 'RsnFlags': ('u', point['rsn'])}
+        return {}
 
     def receive(message):
-        if message.message_type != MessageType.METHOD_CALL or message.interface != PROPERTIES:
+        if message.message_type != MessageType.METHOD_CALL:
             return None
         model = state()
+        if (message.interface == WIRELESS and message.member == 'RequestScan'
+                and message.path in model.get('devices', {}) and message.signature == 'a{sv}'
+                and message.body == [{}]):
+            record(operation='scan', path=message.path, tag=model['tag'],
+                   interactive=bool(message.flags & MessageFlag.ALLOW_INTERACTIVE_AUTHORIZATION))
+            if model.get('scan') == 'deny':
+                return Message.new_error(message, f'{SERVICE}.PermissionDenied', 'scan denied')
+            if model.get('scan') == 'hold':
+                return True
+            return Message.new_method_return(message)
+        if message.interface != PROPERTIES:
+            return None
+        if message.member == 'GetAll' and message.signature == 's':
+            if message.path == MANAGER and message.body[0] == SERVICE:
+                record(operation='inventory', tag=model['tag'])
+            result = {key: Variant(*prop) for key, prop in values(message.path, message.body[0], model).items()}
+            return Message.new_method_return(message, 'a{sv}', [result])
         if message.member == 'Get' and message.signature == 'ss':
             interface, key = message.body
+            if key == 'LastScan' and interface == WIRELESS:
+                record(operation='last-scan', tag=model['tag'])
             if message.path == MANAGER and key == 'WirelessEnabled':
                 record(operation='read', tag=model['tag'])
                 if model['hold']:
                     return True
-            return property_value(message, interface, key, model)
+            prop = values(message.path, interface, model).get(key)
+            if prop is None:
+                return Message.new_error(message, 'org.freedesktop.DBus.Error.UnknownProperty', key)
+            return Message.new_method_return(message, 'v', [Variant(*prop)])
         if (message.member == 'Set' and message.path == MANAGER and message.signature == 'ssv'
                 and message.body[:2] == [SERVICE, 'WirelessEnabled']
                 and message.body[2].signature == 'b'):

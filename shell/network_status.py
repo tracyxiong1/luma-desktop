@@ -6,9 +6,8 @@ from PySide6.QtCore import QObject, Property, Signal, Slot
 from PySide6.QtDBus import QDBusMessage, QDBusObjectPath, QDBusVariant
 
 from system_service_status import DBUS, SystemServiceStatus
+from wifi_networks import ROOT, SERVICE, WifiNetworks
 
-SERVICE = 'org.freedesktop.NetworkManager'
-ROOT = '/org/freedesktop/NetworkManager'
 ACTIVE = f'{SERVICE}.Connection.Active'
 PROPERTIES = ('State', 'NetworkingEnabled', 'Connectivity', 'ConnectivityCheckEnabled', 'PrimaryConnection')
 WIFI_PROPERTIES = ('RadioFlags', 'WirelessEnabled', 'WirelessHardwareEnabled')
@@ -40,6 +39,14 @@ class NetworkStatus(SystemServiceStatus):
         self._wifi_revision = 0
         self._wifi_changing = False
         self._wifi_error = ''
+        self._networks = WifiNetworks(self, self._address)
+
+    @Property(QObject, constant=True)
+    def networks(self):
+        return self._networks
+
+    def radio(self):
+        return self._wifi
 
     def _writable(self):
         return bool(self._address or self.desktop._dock_actions.native_accessibility)

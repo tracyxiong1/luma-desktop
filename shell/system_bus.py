@@ -24,7 +24,10 @@ async def system_bus(address=None, timeout=1):
         bus.disconnect()
 
 
-async def call(bus, service, path, interface, member, signature='', body=None):
+async def call(bus, service, path, interface, member, signature='', body=None, *, interactive=False):
+    flags = MessageFlag.NO_AUTOSTART
+    if interactive:
+        flags |= MessageFlag.ALLOW_INTERACTIVE_AUTHORIZATION
     return await bus.call(Message(destination=service, path=path, interface=interface, member=member,
                                   signature=signature, body=[] if body is None else body,
-                                  flags=MessageFlag.NO_AUTOSTART))
+                                  flags=flags))

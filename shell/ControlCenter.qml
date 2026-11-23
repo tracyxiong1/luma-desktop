@@ -18,11 +18,13 @@ Popup {
     readonly property var radio: bluetooth.view
     readonly property var connection: network.view
     readonly property var wifi: network.wifi
+    readonly property var wifiNetworks: network.networks.view
     readonly property var supply: power.view
     readonly property var mode: profiles.view
     property bool devicesExpanded: false
     property bool clipboardOpen: false
     property bool bluetoothOpen: false
+    property bool networksOpen: false
     property bool discoveryOpen: false
     property bool pairingOpen: false
     property bool pairedOpen: false
@@ -79,6 +81,11 @@ Popup {
         clipboard.watch(false)
         Qt.callLater(clipboardDiagnosticsChanged)
     }
+    function closeNetworks() {
+        network.networks.watch(false)
+        networksOpen = false
+        networksPage.selectedPath = ""
+    }
     onOpened: {
         contentItem.forceActiveFocus()
         audio.watch(true)
@@ -89,6 +96,7 @@ Popup {
     }
     onClosed: {
         closeClipboard()
+        closeNetworks()
         pairingOpen = false
         managedOpen = false
         pairedOpen = false
@@ -276,12 +284,14 @@ Popup {
             : controls.pairedOpen ? pairedPage.implicitWidth
             : controls.pairingOpen ? pairingPage.implicitWidth
             : controls.discoveryOpen ? discoveryPage.implicitWidth
+            : controls.networksOpen ? networksPage.implicitWidth
             : controls.bluetoothOpen ? bluetoothPage.implicitWidth : controlPage.implicitWidth
         implicitHeight: controls.clipboardOpen ? clipboardPage.implicitHeight
             : controls.managedOpen ? managedPage.implicitHeight
             : controls.pairedOpen ? pairedPage.implicitHeight
             : controls.pairingOpen ? pairingPage.implicitHeight
             : controls.discoveryOpen ? discoveryPage.implicitHeight
+            : controls.networksOpen ? networksPage.implicitHeight
             : controls.bluetoothOpen ? bluetoothPage.implicitHeight : controlPage.implicitHeight
     }
     ClipboardHistoryPage {
@@ -293,6 +303,119 @@ Popup {
         onBack: {
             controls.closeClipboard()
             clipboardButton.forceActiveFocus(Qt.TabFocusReason)
+        }
+    }
+    ColumnLayout {
+        id: networksPage
+        parent: controls.contentItem
+        width: parent.width
+        visible: controls.networksOpen
+        spacing: theme.tokens.space.sm
+        property string selectedPath: ""
+        readonly property var adapters: controls.wifiNetworks.adapters
+        readonly property var adapter: adapters.find(item => item.path === selectedPath) ?? adapters[0] ?? null
+
+        RowLayout {
+            Layout.fillWidth: true
+            ReceiptButton {
+                id: networksBack
+                text: qsTr("Back")
+                Accessible.name: qsTr("Back to Control Center")
+                onSubmit: {
+                    controls.closeNetworks()
+                    networksEntry.forceActiveFocus(Qt.TabFocusReason)
+                }
+            }
+            Label {
+                text: qsTr("Wi-Fi Networks")
+                Accessible.role: Accessible.Heading
+                color: theme.tokens.colors.text
+                font.bold: true
+            }
+        }
+        Label {
+            Layout.fillWidth: true
+            visible: networksPage.adapter !== null
+            text: networksPage.adapter ? qsTr("Adapter · %1").arg(networksPage.adapter.name) : ""
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            color: theme.tokens.colors.muted
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            ReceiptButton {
+                text: qsTr("Next Adapter")
+                visible: networksPage.adapters.length > 1
+                enabled: controls.wifiNetworks.state !== "scanning"
+                onSubmit: {
+                    const rows = networksPage.adapters
+                    const selected = rows.findIndex(item => item.path === networksPage.adapter.path)
+                    networksPage.selectedPath = rows[(selected + 1) % rows.length].path
+                }
+            }
+            ReceiptButton {
+                Layout.fillWidth: true
+                text: qsTr("Scan")
+                visible: networksPage.adapter !== null
+                enabled: controls.wifiNetworks.writable && (networksPage.adapter?.canScan ?? false)
+                    && controls.wifiNetworks.state !== "scanning"
+                targetRevision: [controls.wifiNetworks.revision, networksPage.adapter?.path ?? ""].join("/")
+                onSubmit: accessible => controls.network.networks.requestScan(
+                    controls, networksPage.adapter.path, controls.wifiNetworks.revision, accessible)
+            }
+        }
+        Label {
+            id: networksMessage
+            Layout.fillWidth: true
+            visible: text.length > 0
+            wrapMode: Text.WordWrap
+            text: {
+                const current = controls.wifiNetworks
+                const state = current.scanPath && networksPage.adapter && current.scanPath !== networksPage.adapter.path
+                    ? "ready" : current.state
+                if (state === "loading") return qsTr("Loading Wi-Fi networks…")
+                if (state === "off") return qsTr("Wi-Fi is off or hardware blocked.")
+                if (state === "unavailable") return qsTr("Wi-Fi networks unavailable.")
+                if (state === "scanning") return qsTr("Scanning for Wi-Fi networks…")
+                if (state === "denied") return qsTr("Permission denied for Wi-Fi scans.")
+                if (state === "changed") return qsTr("Wi-Fi adapter changed. Try scanning again.")
+                if (state === "failed") return qsTr("Could not scan for Wi-Fi networks.")
+                if (state === "timeout") return qsTr("Wi-Fi scan timed out.")
+                if (!networksPage.adapter?.networks.length) return qsTr("No Wi-Fi networks found.")
+                if (state === "finished") return qsTr("Wi-Fi scan complete.")
+                return ""
+            }
+            color: theme.tokens.colors.muted
+            onTextChanged: if (networksPage.visible && networksMessage.text.length)
+                Accessible.announce(networksMessage.text, Accessible.Polite)
+        }
+        ScrollView {
+            id: networksScroll
+            Layout.fillWidth: true
+            visible: (networksPage.adapter?.networks.length ?? 0) > 0
+            Layout.preferredHeight: Math.min(networkRows.implicitHeight, 220,
+                Math.max(40, controls.bridge.outputHeight - 210))
+            contentWidth: availableWidth
+            clip: true
+            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            Column {
+                id: networkRows
+                width: networksScroll.availableWidth
+                spacing: theme.tokens.space.xs
+                Repeater {
+                    model: networksPage.adapter?.networks ?? []
+                    Label {
+                        required property var modelData
+                        width: networkRows.width
+                        text: qsTr("%1 · %2 · %3%").arg(modelData.name)
+                            .arg(modelData.protected ? qsTr("Protected") : qsTr("Open")).arg(modelData.strength)
+                            + (modelData.connected ? qsTr(" · Connected") : "")
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
+                        color: theme.tokens.colors.text
+                    }
+                }
+            }
         }
     }
     ColumnLayout {
@@ -903,7 +1026,7 @@ Popup {
         id: controlPage
         parent: controls.contentItem
         width: parent.width
-        visible: !controls.clipboardOpen && !controls.bluetoothOpen
+        visible: !controls.clipboardOpen && !controls.bluetoothOpen && !controls.networksOpen
         spacing: theme.tokens.space.sm
         Label {
             text: qsTr("Control Center")
@@ -1199,6 +1322,17 @@ Popup {
             color: controls.wifi.error ? theme.tokens.colors.errorStrong : theme.tokens.colors.muted
             wrapMode: Text.WordWrap
             onTextChanged: if (controls.opened && controls.wifi.error) Accessible.announce(text, Accessible.Polite)
+        }
+        ReceiptButton {
+            id: networksEntry
+            Layout.fillWidth: true
+            visible: controls.wifi.available && controls.wifi.enabled && controls.wifi.hardwareEnabled
+            text: qsTr("Wi-Fi Networks…")
+            onSubmit: {
+                controls.networksOpen = true
+                controls.network.networks.watch(true)
+                networksBack.forceActiveFocus(Qt.TabFocusReason)
+            }
         }
         Rectangle {
             Layout.fillWidth: true
