@@ -518,7 +518,7 @@ def main():
     core_unresponsive = False
     xvfb = None
     backend_paths = None
-    portal_documents=None;document_state=None;portal_prefix=None
+    portal_documents = document_mount = portal_prefix = None
     worker_capability = secrets.token_hex(32)
     shell_health = None
     shell_started_ns = None
@@ -781,6 +781,9 @@ def main():
         # The daemon uses its initial XDG roots for service discovery and its
         # environment for cold-started apps. The Xvfb display belongs to Core.
         (Path(env['XDG_DATA_HOME'])/'dbus-1/services').mkdir(parents=True, exist_ok=True)
+        if args.with_document_portal:
+            from portal_documents import reserve_bus_activation
+            reserve_bus_activation(runtime)
         bus_socket = runtime/'bus'
         bus_address = f'unix:path={bus_socket}'
         env['DBUS_SESSION_BUS_ADDRESS'] = bus_address
@@ -1052,15 +1055,12 @@ def main():
                 portal_env, None, launch, children, run, owner=permission_owner)
             wait_until(portal_permission.ready, children)
             if args.with_document_portal:
-                from portal_documents import ready as documents_ready
-                portal_documents=launch([str(frontend_binary.with_name('xdg-document-portal')), '--verbose'],
-                                        'portal-documents', portal_env)
-                def document_ready():
-                    nonlocal document_state
-                    document_state=documents_ready(runtime,portal_documents,bus_address)
-                    return document_state
-                wait_until(document_ready,children)
-                (run/'document-state.json').write_text(json.dumps(document_state,indent=2)+'\n')
+                from portal_documents import DocumentMount, DocumentPortal
+                document_mount = DocumentMount(runtime, portal_prefix, bus_address, run)
+                portal_documents = DocumentPortal('documents',
+                    ['setpriv', '--pdeathsig', 'TERM', str(frontend_binary.with_name('xdg-document-portal')), '--verbose'],
+                    portal_env, None, launch, children, run, owner=document_mount)
+                wait_until(portal_documents.ready, children)
             screenshot_fd = screenshot_portal.fileno()
             launch_fd = portal_launcher.fileno()
             portal_backend = PortalProcess('backend',
@@ -1075,13 +1075,16 @@ def main():
             wait_until(portal_frontend.ready, children)
 
         def portal_state():
+            documents = (portal_documents.state() if portal_documents else
+                         dict(portal_documents='not_started', portal_documents_pid=None, portal_document_state=None))
             if not portal_backend:
                 return dict(portal_status='disabled', portal_backend_pid=None, portal_frontend_pid=None,
-                            portal_permission_pid=None)
-            status = next((component.status for component in (portal_permission, portal_backend, portal_frontend)
-                           if component.status != 'running'), 'running')
+                            portal_permission_pid=None, **documents)
+            status = next((component.status for component in (portal_documents, portal_permission, portal_backend,
+                                                                portal_frontend)
+                           if component is not None and component.status != 'running'), 'running')
             return dict(portal_status=status, **portal_permission.state(), **portal_backend.state(),
-                        **portal_frontend.state())
+                        **portal_frontend.state(), **documents)
         remote_generation = 0
         gateway_pids = set()
         remote_environment = None
@@ -1245,10 +1248,7 @@ def main():
                     "xwayland_authority": env.get("LUMA_XWAYLAND_AUTH"),
                     **xwayland_state,
                     "ime_pid": ime.pid if ime else None, "ime_versions": ime_versions, "x11_ime": args.with_x11_ime,
-                    "portal_documents_pid": portal_documents.pid if portal_documents else None,
                     **portal_state(),
-                    "portal_documents": "running" if portal_documents else "not_started",
-                    "portal_document_state": document_state,
                     "remote": remote_metadata, "remote_restarts": 0,
                     "remote_restart_requests": 0, "remote_restart_request_outcome": None,
                     "remote_status": initial_remote_status, "remote_error": initial_remote_error,
@@ -1284,31 +1284,25 @@ def main():
                 (runtime/'usage-time.ready').unlink(missing_ok=True)
                 manifest['usage_time_pid'] = None
                 save_manifest()
-            if portal_documents and portal_documents.poll()is not None and manifest['portal_documents']!='failed':
-                manifest['portal_documents']='failed'
-                # A dead store must not turn later sandbox requests into a
-                # successful fallback with unexported host locations.
-                if (peer := portal_backend.process) is not None and peer.poll() is None:
-                    peer.kill()
-                save_manifest()
-            if portal_frontend and manifest['portal_status'] != 'failed':
-                if portal_documents and portal_documents.poll() is not None:
-                    exits = {'documents': portal_documents.returncode}
-                    for name, managed in (('frontend', portal_frontend), ('backend', portal_backend),
-                                          ('permission_store', portal_permission)):
-                        peer = managed.process
-                        exits[name] = peer.poll() if peer is not None else managed.last_exit
-                    manifest.update(portal_status='failed', portal_exits=exits)
+            if portal_frontend:
+                portal_permission.tick()
+                permission_ready = portal_permission.status == 'running'
+                documents_ready = True
+                if portal_documents:
+                    peer = portal_backend.process
+                    if (portal_documents.process is None or portal_documents.process.poll() is not None):
+                        # End all requests owned by the old mount generation before restarting.
+                        if peer is not None and peer.poll() is None:
+                            peer.kill()
+                    portal_documents.tick(enabled=permission_ready)
+                    documents_ready = portal_documents.status == 'running'
+                dependencies_ready = permission_ready and documents_ready
+                portal_backend.tick(enabled=dependencies_ready)
+                portal_frontend.tick(enabled=dependencies_ready and portal_backend.status == 'running')
+                observed_portal = portal_state()
+                if any(manifest[key] != value for key, value in observed_portal.items()):
+                    manifest.update(observed_portal)
                     save_manifest()
-                else:
-                    portal_permission.tick()
-                    permission_ready = portal_permission.status == 'running'
-                    portal_backend.tick(enabled=permission_ready)
-                    portal_frontend.tick(enabled=permission_ready and portal_backend.status == 'running')
-                    observed_portal = portal_state()
-                    if any(manifest[key] != value for key, value in observed_portal.items()):
-                        manifest.update(observed_portal)
-                        save_manifest()
             for component, process in (('display_backend', xvfb), ('compositor', compositor), ('session_bus', session_bus)):
                 if process is None:
                     continue
@@ -1679,7 +1673,9 @@ def main():
         (run / 'remote.json').unlink(missing_ok=True)
         if args.with_document_portal:
             from portal_documents import unmount as unmount_documents
-            cleanup=unmount_documents(runtime,portal_prefix,document_state)
+            if document_mount is not None:
+                document_mount.close()
+            cleanup=unmount_documents(runtime,portal_prefix,document_mount.state if document_mount else None)
             (run/'document-cleanup.json').write_text(json.dumps(cleanup,indent=2)+'\n')
         shutil.rmtree(runtime)
         for lease in display_leases:
@@ -1700,8 +1696,9 @@ def main():
             for key in ('ime_status', 'portal_status', 'portal_documents'):
                 if manifest[key] == 'running':
                     manifest[key] = 'stopped'
-            if manifest['portal_status'] in ('restarting', 'restart_limited'):
-                manifest['portal_status'] = 'stopped'
+            for key in ('portal_status', 'portal_documents'):
+                if manifest[key] in ('restarting', 'restart_limited'):
+                    manifest[key] = 'stopped'
             publish_shutdown()
 
 

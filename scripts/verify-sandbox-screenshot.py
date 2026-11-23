@@ -260,14 +260,30 @@ class ScreenshotValidation(SandboxValidation):
             os.close(process)
         assert not self.response(self.a, handle, 2)
         self.no_prompt()
-        wait(lambda: json.loads((self.desktop.run/'session.json').read_text())['portal_documents'] == 'failed',
-             'supervisor reports the original document service failure')
-        handle = self.request(self.a)
-        assert not self.response(self.a, handle, 2)
         assert not self.access(self.a, 'digest', full_uri)['allowed']
         assert set(self.images.iterdir()) == images
         assert self.desktop.state()['shell_connected']
-        self.record('original document service loss fails pending and later requests and fresh opens, with Shell still live')
+        self.record('document service loss cancels the pending screenshot without publishing a file')
+
+        replacement = self.replacement(self.desktop.run)
+        if self.desktop.remote:
+            lease = self.desktop.control.request('remote_input_status')['remote_input']
+            assert lease['phase'] == 'active' and lease['browser_lease'] == self.desktop.remote.lease
+        fresh_run = self.run/'replacement'
+        fresh_run.mkdir(mode=0o700)
+        fresh = ScreenshotValidation(session=replacement, run=fresh_run, result={},
+                                     desktop=self.desktop, record=self.record)
+        try:
+            fresh.images = self.images
+            fresh.check_identities()
+            assert fresh.access(fresh.a, 'digest', full_uri)['sha256'] == sha(full)
+            assert not fresh.access(fresh.b, 'digest', full_uri)['allowed']
+            assert not fresh.access(fresh.a, 'digest', uri)['allowed']
+            assert not self.access(self.a, 'digest', full_uri)['allowed']
+            fresh.approve()
+        finally:
+            fresh.close()
+        self.record('a new scoped sandbox can read its durable grant and capture a new screenshot after remount')
 
 
 def sha(path):

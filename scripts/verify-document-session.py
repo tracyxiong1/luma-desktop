@@ -20,7 +20,7 @@ ROOT=Path(__file__).resolve().parents[1]
 def main():
     assert ctypes.CDLL(None).prctl(36,1,0,0,0)==0
     run=ROOT/'.local/verification'/f'document-session-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}';run.mkdir(parents=True)
-    paths=[Path(__file__),*[ROOT/'scripts'/n for n in ('run-session.py','run-session.sh','display_lease.py','portal_documents.py','portal_frontend.py','control_client.py','validation.py','validation_remote.py','verify-remote-input-integration.py')],ROOT/'dependencies/portal/frontend.json']
+    paths=[Path(__file__),*[ROOT/'scripts'/n for n in ('run-session.py','run-session.sh','display_lease.py','portal_documents.py','portal_frontend.py','control_client.py','validation.py','validation_remote.py','verify-remote-input-integration.py')],ROOT/'dependencies/portal/frontend-source.json']
     digest=lambda p:hashlib.sha256(p.read_bytes()).hexdigest()
     result=dict(scope='actual standalone wrapper, independent kernel mount inspection and original normal session shutdown',checks=[],sources={str(p.relative_to(ROOT)):digest(p)for p in paths},references=_transport.reference_processes())
     parent_namespace=os.readlink('/proc/self/ns/mnt');parent_mounts=Path('/proc/self/mountinfo').read_text();session=None;process=None
@@ -36,8 +36,8 @@ def main():
         assert original['mount']['raw']in mounts and original['mount']['filesystem']=='fuse.portal'
         child_namespace=os.readlink('/proc/'+str(session['session_pid'])+'/ns/mnt')
         assert(child_namespace==parent_namespace)==bool(expected_reuse)
-        binary=Path('/proc',str(session['portal_documents_pid']),'exe');lock=json.loads((ROOT/'dependencies/portal/frontend.json').read_text())
-        assert digest(binary)==lock['files']['usr/libexec/xdg-document-portal']['sha256']
+        binary=Path('/proc',str(session['portal_documents_pid']),'exe');lock=json.loads((ROOT/'dependencies/portal/frontend-source.json').read_text())
+        assert digest(binary)==lock['binaries']['xdg-document-portal']
         result['checks'].append(dict(name='standalone entry establishes or reuses the required private namespace and the original locked daemon owns an actual kernel FUSE mount',passed=True,child_mount_namespace=child_namespace,reused=bool(expected_reuse),binary_sha256=digest(binary)))
         with ControlClient(session['runtime'])as control:
             snapshot=wait(lambda:(s if(s:=control.state()['state'])['shell_connected']else None),'original Shell connection becomes ready')

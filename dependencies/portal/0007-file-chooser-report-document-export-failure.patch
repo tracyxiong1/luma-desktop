@@ -1,0 +1,16 @@
+--- a/src/file-chooser.c
++++ b/src/file-chooser.c
+@@ -124,8 +124,11 @@
+
+           if (ruri == NULL)
+             {
+-              g_warning ("Failed to register %s: %s", uris[i], error->message);
+-              continue;
++              g_warning ("Failed to register %s: %s", uris[i], error ? error->message : "Unknown error");
++              response = 2;
++              g_variant_builder_clear (&ruris);
++              g_variant_builder_init (&ruris, G_VARIANT_TYPE_STRING_ARRAY);
++              break;
+             }
+           g_debug ("convert uri %s -> %s\n", uris[i], ruri);
+           g_variant_builder_add (&ruris, "s", ruri);

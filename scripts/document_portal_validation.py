@@ -9,6 +9,7 @@ import sys
 from urllib.parse import urlsplit,unquote_to_bytes
 from portal_sandbox import Client
 from document_portal_control import documents,sender_pid
+from portal_documents import mount_at
 from validation import wait
 from validation_remote import _transport
 from capture import capture
@@ -110,6 +111,27 @@ class SandboxValidation:
             self.result['documents']['clients'][client.app_id]=dict(ready=ready,proxy_pid=pid,proxy_process=tree[pid],proxy_metadata=metadata)
             assert not self.access(client,'writable','/.flatpak-info')['allowed']
 
+    def replacement(self, session_directory):
+        original = self.session
+
+        def current_session():
+            current = json.loads((session_directory/'session.json').read_text())
+            if current['portal_status'] == 'running' and current['portal_documents_pid'] != original['portal_documents_pid']:
+                return current
+            return None
+
+        current = wait(current_session, 'the new document mount and portal backend are ready', 25)
+        new_mount = mount_at(Path(original['runtime'])/'doc')
+        assert new_mount and new_mount['filesystem'] == 'fuse.portal'
+        assert new_mount != original['portal_document_state']['mount']
+        assert new_mount == current['portal_document_state']['mount']
+        assert current['portal_documents_pid'] == sender_pid(original, 'org.freedesktop.portal.Documents')
+        assert current['portal_backend_pid'] != original['portal_backend_pid']
+        assert current['portal_last_documents_exit'] == -signal.SIGKILL
+        for field in ('portal_permission_pid', 'portal_frontend_pid', 'shell_pid', 'compositor_pid'):
+            assert current[field] == original[field]
+        return current
+
     def close(self):
         original=descendants([p.pid for c in self.clients for p in c.processes])
         for client in reversed(self.clients):client.close()
@@ -182,16 +204,45 @@ class Validation(SandboxValidation):
         self.document_birth=_transport.identity(self.session['portal_documents_pid']);assert self.document_birth
 
     def fault(self):
-        h=self.request(self.a);pid=self.session['portal_documents_pid'];fd=os.pidfd_open(pid)
+        h = self.request(self.a)
+        pid = self.session['portal_documents_pid']
+        supervisor = self.session['session_pid']
+        fd, supervisor_fd = os.pidfd_open(pid), os.pidfd_open(supervisor)
         try:
-            assert _transport.identity(pid)['start_ticks']==self.document_birth['start_ticks']
-            signal.pidfd_send_signal(fd,signal.SIGKILL)
-        finally:os.close(fd)
-        self.response(self.a,h,2)
-        wait(lambda:json.loads((self.run/'desktop/session.json').read_text())['portal_documents']=='failed','actual document component failure')
+            signal.pidfd_send_signal(supervisor_fd, signal.SIGSTOP)
+            try:
+                wait(lambda: _transport.identity(supervisor)['state'] == 'T', 'the replacing supervisor is paused', 2)
+                assert _transport.identity(pid)['start_ticks'] == self.document_birth['start_ticks']
+                signal.pidfd_send_signal(fd, signal.SIGKILL)
+
+                def document_owner_gone():
+                    try:
+                        sender_pid(self.session, 'org.freedesktop.portal.Documents')
+                    except RuntimeError as error:
+                        return error.args[0][0] == 'org.freedesktop.DBus.Error.NameHasNoOwner'
+                    return False
+
+                wait(document_owner_gone, 'the document service has left the bus', 2)
+                self.choose('02-other.txt')
+                self.click('accept')
+                assert not self.response(self.a, h, 2).get('uris')
+            finally:
+                signal.pidfd_send_signal(supervisor_fd, signal.SIGCONT)
+        finally:
+            os.close(fd)
+            os.close(supervisor_fd)
         assert not self.access(self.a,'read',self.saved_uri)['allowed']
         assert self.control.state()['state']['shell_connected']and _transport.identity(self.session['compositor_pid'])
-        self.record('actual original Document Portal SIGKILL fails the pending real chooser, blocks fresh exported-file access and leaves Core and Shell alive with explicit failed status')
-        n=self.a.send('request');h=self.event(self.a,'request',n)['handle'];event=self.event(self.a,'response',handle=h)
-        assert event['response']==2,event
-        self.record('a later sandbox request after document-store loss returns frontend failure and cannot fall back to a successful raw host location')
+        self.record('accepting a file while Document Portal is gone reports export failure and no host path')
+        replacement = self.replacement(self.run/'desktop')
+        fresh_run = self.run/'replacement'
+        fresh_run.mkdir(mode=0o700)
+        fresh = SandboxValidation(session=replacement, run=fresh_run, result={})
+        try:
+            fresh.check_identities()
+            assert fresh.access(fresh.a, 'read', self.saved_uri)['allowed']
+            assert not fresh.access(fresh.b, 'read', self.saved_uri)['allowed']
+            assert not self.access(self.a, 'read', self.saved_uri)['allowed']
+        finally:
+            fresh.close()
+        self.record('the replacement mount restores the saved file for a new instance of its requesting application')
