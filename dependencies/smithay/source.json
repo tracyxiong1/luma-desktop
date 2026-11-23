@@ -159,6 +159,10 @@
     {
       "path": "dependencies/smithay/0039-key-outgoing-selection-by-property.patch",
       "sha256": "53a7e468e4c878eafd8cea9bad82f2e557451fe48c8dc2b2f17e22a536691579"
+    },
+    {
+      "path": "dependencies/smithay/0040-support-multiple-selection-conversions.patch",
+      "sha256": "fa0191f8165c4b0d18a3f0ecd3e3d0c8d344cd5a96dadfb4297788c4bac60d27"
     }
   ]
 }

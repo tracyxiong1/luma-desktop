@@ -1,0 +1,694 @@
+--- a/src/xwayland/xwm/mod.rs
++++ b/src/xwayland/xwm/mod.rs
+@@ -108,13 +108,13 @@
+ use rustix::fs::OFlags;
+ use std::{
+     cmp::Reverse,
+-    collections::{BinaryHeap, HashMap},
++    collections::{BinaryHeap, HashMap, HashSet},
+     fmt,
+     os::unix::{
+         io::{AsFd, BorrowedFd, OwnedFd},
+         net::UnixStream,
+     },
+-    sync::{atomic::{AtomicU32, Ordering}, Arc},
++    sync::{atomic::{AtomicU32, Ordering}, Arc, Mutex},
+     time::{Duration, Instant},
+ };
+ use tracing::{debug, debug_span, error, info, trace, warn};
+@@ -240,6 +240,8 @@
+             CLIPBOARD,
+             PRIMARY,
+             TARGETS,
++            MULTIPLE,
++            ATOM_PAIR,
+             TIMESTAMP,
+             INCR,
+             DELETE,
+@@ -647,6 +649,7 @@
+     incr: bool,
+     source_data: Vec<u8>,
+     request: SelectionRequestEvent,
++    response: SelectionResponse,
+ 
+     property_set: bool,
+     flush_property_on_delete: bool,
+@@ -668,7 +671,70 @@
+     }
+ }
+ 
++#[derive(Debug)]
++struct MultipleResponse {
++    request: SelectionRequestEvent,
++    pairs: Vec<Atom>,
++    pending: usize,
++}
++
++impl MultipleResponse {
++    fn notify(&self, conn: &RustConnection, atoms: &Atoms) -> Result<(), ReplyOrIdError> {
++        conn.change_property32(
++            PropMode::REPLACE,
++            self.request.requestor,
++            self.request.property,
++            atoms.ATOM_PAIR,
++            &self.pairs,
++        )?;
++        send_selection_notify_resp(conn, &self.request, true)
++    }
++}
++
++#[derive(Debug)]
++enum SelectionResponse {
++    Single,
++    Multiple(Option<(Arc<Mutex<MultipleResponse>>, usize)>),
++}
++
++impl SelectionResponse {
++    fn is_multiple(&self) -> bool {
++        matches!(self, Self::Multiple(_))
++    }
++
++    fn complete(
++        &mut self,
++        conn: &RustConnection,
++        atoms: &Atoms,
++        request: &SelectionRequestEvent,
++        success: bool,
++    ) -> Result<(), ReplyOrIdError> {
++        match self {
++            Self::Single => send_selection_notify_resp(conn, request, success),
++            Self::Multiple(entry) => {
++                let Some((batch, index)) = entry.take() else {
++                    return Ok(());
++                };
++                let mut batch = batch.lock().unwrap();
++                if !success {
++                    // ICCCM marks the target; GTK clients also use a None destination.
++                    batch.pairs[index..index + 2].fill(x11rb::NONE);
++                }
++                batch.pending -= 1;
++                if batch.pending == 0 {
++                    batch.notify(conn, atoms)?;
++                }
++                Ok(())
++            }
++        }
++    }
++}
++
+ impl OutgoingTransfer {
++    fn complete(&mut self, atoms: &Atoms, success: bool) -> Result<(), ReplyOrIdError> {
++        self.response.complete(&self.conn, atoms, &self.request, success)
++    }
++
+     fn uses_property(&self, requestor: X11Window, property: Atom) -> bool {
+         self.request.requestor == requestor && self.request.property == property
+     }
+@@ -1769,6 +1835,7 @@
+         source_mime_atoms,
+         offered_targets,
+         requested_mime,
++        multiple,
+         randr_primary,
+         xdnd_uri_list,
+     } = prepared;
+@@ -2344,173 +2411,50 @@
+                 return Ok(());
+             }
+ 
+-            if allow_access {
+-                match n.target {
+-                    x if x == xwm.atoms.TARGETS => {
+-                        if selection.mime_types.is_empty() {
+-                            send_selection_notify_resp(&conn, &n, false)?;
+-                            return Ok(());
+-                        }
+-
+-                        let Some((mimes, targets)) =
+-                            offered_targets.filter(|(mimes, _)| *mimes == selection.mime_types)
+-                        else {
+-                            // A newer Wayland offer must never expose stale prepared targets.
+-                            send_selection_notify_resp(&conn, &n, false)?;
+-                            return Ok(());
+-                        };
+-                        let _ = mimes;
+-                        trace!(requstor = n.requestor, ?targets, "Sending TARGETS");
+-                        conn.change_property32(
+-                            PropMode::REPLACE,
+-                            n.requestor,
+-                            n.property,
+-                            AtomEnum::ATOM,
+-                            &targets,
+-                        )?;
+-                        send_selection_notify_resp(&conn, &n, true)?;
++            if !allow_access {
++                send_selection_notify_resp(&conn, &n, false)?;
++                return Ok(());
++            }
++            drop(_guard);
++
++            if n.target != xwm.atoms.MULTIPLE {
++                let work = stage_selection_conversion(xwm, loop_handle, selection_type, offered_targets.as_ref(),
++                                                      n, requested_mime, SelectionResponse::Single)?;
++                if let Some((mime, fd)) = work {
++                    state.send_selection(xwm_id, selection_type, mime, fd);
++                }
++            } else {
++                let Some(entries) = multiple else {
++                    send_selection_notify_resp(&conn, &n, false)?;
++                    return Ok(());
++                };
++                let batch = MultipleResponse {
++                    request: n,
++                    pending: entries.len(),
++                    pairs: entries.iter().flat_map(|entry| [entry.target, entry.property]).collect(),
++                };
++                if entries.is_empty() {
++                    batch.notify(&conn, &xwm.atoms)?;
++                    return Ok(());
++                }
++                let batch = Arc::new(Mutex::new(batch));
++                let mut destinations = HashSet::new();
++                let mut work = Vec::new();
++                for (index, entry) in entries.into_iter().enumerate() {
++                    let request = SelectionRequestEvent { target: entry.target, property: entry.property, ..n };
++                    let mut response = SelectionResponse::Multiple(Some((Arc::clone(&batch), index * 2)));
++                    if !entry.valid_property || !destinations.insert(entry.property) {
++                        response.complete(&conn, &xwm.atoms, &request, false)?;
++                        continue;
+                     }
+-                    x if x == xwm.atoms.TIMESTAMP => {
+-                        trace!(
+-                            requestor = n.requestor,
+-                            timestamp = selection.timestamp,
+-                            "Sending TIMESTAMP",
+-                        );
+-                        conn.change_property32(
+-                            PropMode::REPLACE,
+-                            n.requestor,
+-                            n.property,
+-                            AtomEnum::INTEGER,
+-                            &[selection.timestamp],
+-                        )?;
+-                        send_selection_notify_resp(&conn, &n, true)?;
++                    if let Some(send) = stage_selection_conversion(xwm, loop_handle, selection_type, offered_targets.as_ref(),
++                                                                   request, entry.mime, response)? {
++                        work.push(send);
+                     }
+-                    x if x == xwm.atoms.DELETE => {
+-                        send_selection_notify_resp(&conn, &n, true)?;
+-                    }
+-                    target => {
+-                        let mime_type = match target {
+-                            x if x == xwm.atoms.TEXT => "text/plain".to_string(),
+-                            x if x == xwm.atoms.UTF8_STRING => "text/plain;charset=utf-8".to_string(),
+-                            x => {
+-                                let Some(mime) = requested_mime else {
+-                                    debug!("Unable to determine mime type from atom: {}", x);
+-                                    send_selection_notify_resp(&conn, &n, false)?;
+-                                    return Ok(());
+-                                };
+-
+-                                if !selection.mime_types.contains(&mime) {
+-                                    warn!(mime, "Mime type requested by X client not offered",);
+-                                    send_selection_notify_resp(&conn, &n, false)?;
+-                                    return Ok(());
+-                                }
+-
+-                                mime
+-                            }
+-                        };
+-
+-                        let (recv_fd, send_fd) = rustix::pipe::pipe_with(
+-                            rustix::pipe::PipeFlags::CLOEXEC | rustix::pipe::PipeFlags::NONBLOCK,
+-                        )
+-                        .map_err(|err| ConnectionError::IoError(std::io::Error::from(err)))?;
+-
+-                        let requestor = n.requestor;
+-                        let property = n.property;
+-                        // A requestor can receive several formats on distinct properties.
+-                        // Reusing a property still supersedes the transfer on that property.
+-                        if let Some(index) = selection
+-                            .outgoing
+-                            .iter()
+-                            .position(|t| t.uses_property(requestor, property))
+-                        {
+-                            let transfer = &selection.outgoing[index];
+-                            debug!(requestor, property, "Destroying stale transfer");
+-                            send_selection_notify_resp(&transfer.conn, &transfer.request, false)?;
+-                            selection.outgoing.remove(index).destroy(loop_handle);
+-                        }
+-
+-                        let token = loop_handle.insert_source(
+-                            Generic::new(recv_fd, Interest::READ, Mode::Level),
+-                            move |_, fd, data| {
+-                                let xwm = data.xwm_state(xwm_id);
+-                                let selection = match selection_type {
+-                                    SelectionTarget::Clipboard => &mut xwm.clipboard,
+-                                    SelectionTarget::Primary => &mut xwm.primary,
+-                                };
+-
+-                                if let Some(index) = selection
+-                                    .outgoing
+-                                    .iter()
+-                                    .position(|t| t.uses_property(requestor, property))
+-                                {
+-                                    let transfer = &mut selection.outgoing[index];
+-                                    let await_property = match read_selection_callback(
+-                                        &xwm.conn, &xwm.atoms, fd.as_fd(), transfer,
+-                                    ) {
+-                                        Ok(OutgoingAction::WaitForReadable) => {
+-                                            return Ok(PostAction::Continue);
+-                                        }
+-                                        Ok(OutgoingAction::WaitForProperty) => {
+-                                            return Ok(PostAction::Disable);
+-                                        }
+-                                        Ok(OutgoingAction::DoneReading) => !transfer.sent_finished,
+-                                        Ok(OutgoingAction::Done) => false,
+-                                        Err(err) => {
+-                                            warn!(?err, "Transfer aborted");
+-                                            false
+-                                        }
+-                                    };
+-                                    let _ = transfer.token.take();
+-                                    // Completed requests have already received SelectionNotify.
+-                                    // Retaining one makes the next request emit a stale failure.
+-                                    if !await_property {
+-                                        selection.outgoing.remove(index);
+-                                    }
+-                                }
+-
+-                                Ok(PostAction::Remove)
+-                            },
+-                        );
+-
+-                        let token = match token {
+-                            Ok(token) => token,
+-                            Err(err) => {
+-                                warn!(
+-                                    err = ?err.error,
+-                                    "Failed to initialize event loop source for clipboard transfer",
+-
+-                                );
+-                                send_selection_notify_resp(&conn, &n, false)?;
+-                                return Ok(());
+-                            }
+-                        };
+-
+-                        debug!(
+-                            selection = ?selection.type_,
+-                            requestor = n.requestor,
+-                            ?mime_type,
+-                            "Created outgoing transfer",
+-                        );
+-                        let transfer = OutgoingTransfer {
+-                            conn: conn.clone(),
+-                            incr: false,
+-                            token: Some(token),
+-                            source_data: Vec::new(),
+-                            request: n,
+-                            property_set: false,
+-                            flush_property_on_delete: false,
+-                            sent_finished: false,
+-                        };
+-                        selection.outgoing.push(transfer);
+-
+-                        let selection_type = selection.type_;
+-                        drop(_guard);
+-                        state.send_selection(xwm_id, selection_type, mime_type, send_fd);
+-                    }
+-                }
+-            } else {
+-                // selection was denied
+-                send_selection_notify_resp(&conn, &n, false)?;
++                }
++                for (mime, fd) in work {
++                    state.send_selection(xwm_id, selection_type, mime, fd);
++                }
+             }
+         }
+         Event::PropertyNotify(n) => {
+@@ -2853,6 +2797,155 @@
+     WaitForProperty,
+ }
+ 
++fn stage_selection_conversion<D: XwmHandler + 'static>(
++    xwm: &mut X11Wm,
++    loop_handle: &LoopHandle<'_, D>,
++    selection_type: SelectionTarget,
++    offered_targets: Option<&(Vec<String>, Vec<Atom>)>,
++    request: SelectionRequestEvent,
++    requested_mime: Option<String>,
++    mut response: SelectionResponse,
++) -> Result<Option<(String, OwnedFd)>, ReplyOrIdError> {
++    let conn = &xwm.conn;
++    let atoms = &xwm.atoms;
++    let (selection, other) = match selection_type {
++        SelectionTarget::Clipboard => (&mut xwm.clipboard, &xwm.primary),
++        SelectionTarget::Primary => (&mut xwm.primary, &xwm.clipboard),
++    };
++    let requestor = request.requestor;
++    let property = request.property;
++    let index = selection.outgoing.iter().position(|t| t.uses_property(requestor, property));
++    let blocked = other.outgoing.iter().any(|t| {
++        t.uses_property(requestor, property) && (response.is_multiple() || t.response.is_multiple())
++    }) || index.is_some_and(|i| response.is_multiple() || selection.outgoing[i].response.is_multiple());
++    if blocked {
++        response.complete(conn, atoms, &request, false)?;
++        return Ok(None);
++    }
++
++    let success = match request.target {
++        target if target == atoms.TARGETS => {
++            if let Some((_, targets)) = offered_targets
++                .filter(|(mimes, _)| !mimes.is_empty() && *mimes == selection.mime_types)
++            {
++                conn.change_property32(PropMode::REPLACE, requestor, property, AtomEnum::ATOM, targets)?;
++                true
++            } else {
++                false
++            }
++        }
++        target if target == atoms.TIMESTAMP => {
++            conn.change_property32(PropMode::REPLACE, requestor, property, AtomEnum::INTEGER, &[selection.timestamp])?;
++            true
++        }
++        // Preserve the legacy standalone acknowledgement. A batch cannot report
++        // a DELETE as performed since this bridge cannot clear the source.
++        target if target == atoms.DELETE => !response.is_multiple(),
++        _ => {
++            let mime = match request.target {
++                target if target == atoms.TEXT => Some("text/plain".to_string()),
++                target if target == atoms.UTF8_STRING => Some("text/plain;charset=utf-8".to_string()),
++                _ => requested_mime,
++            };
++            if let Some(mime) = mime.filter(|mime| selection.mime_types.contains(mime)
++                || (!response.is_multiple() && [atoms.TEXT, atoms.UTF8_STRING].contains(&request.target)))
++            {
++                return start_outgoing(xwm, loop_handle, selection_type, request, mime, response);
++            }
++            false
++        }
++    };
++    response.complete(conn, atoms, &request, success)?;
++    Ok(None)
++}
++
++fn start_outgoing<D: XwmHandler + 'static>(
++    xwm: &mut X11Wm,
++    loop_handle: &LoopHandle<'_, D>,
++    selection_type: SelectionTarget,
++    request: SelectionRequestEvent,
++    mime: String,
++    mut response: SelectionResponse,
++) -> Result<Option<(String, OwnedFd)>, ReplyOrIdError> {
++    let conn = &xwm.conn;
++    let atoms = &xwm.atoms;
++    let selection = match selection_type {
++        SelectionTarget::Clipboard => &mut xwm.clipboard,
++        SelectionTarget::Primary => &mut xwm.primary,
++    };
++    let (recv_fd, send_fd) = match rustix::pipe::pipe_with(
++        rustix::pipe::PipeFlags::CLOEXEC | rustix::pipe::PipeFlags::NONBLOCK,
++    ) {
++        Ok(pipe) => pipe,
++        Err(err) => {
++            warn!(?err, "Failed to create pipe for clipboard transfer");
++            response.complete(conn, atoms, &request, false)?;
++            return Ok(None);
++        }
++    };
++
++    let requestor = request.requestor;
++    let property = request.property;
++    if let Some(index) = selection.outgoing.iter().position(|t| t.uses_property(requestor, property)) {
++        debug!(requestor, property, "Destroying stale transfer");
++        selection.outgoing[index].complete(atoms, false)?;
++        selection.outgoing.remove(index).destroy(loop_handle);
++    }
++
++    let xwm_id = xwm.id;
++    let token = loop_handle.insert_source(
++        Generic::new(recv_fd, Interest::READ, Mode::Level),
++        move |_, fd, data| {
++            let xwm = data.xwm_state(xwm_id);
++            let selection = match selection_type {
++                SelectionTarget::Clipboard => &mut xwm.clipboard,
++                SelectionTarget::Primary => &mut xwm.primary,
++            };
++            if let Some(index) = selection.outgoing.iter().position(|t| t.uses_property(requestor, property)) {
++                let transfer = &mut selection.outgoing[index];
++                let await_property = match read_selection_callback(&xwm.conn, &xwm.atoms, fd.as_fd(), transfer) {
++                    Ok(OutgoingAction::WaitForReadable) => return Ok(PostAction::Continue),
++                    Ok(OutgoingAction::WaitForProperty) => return Ok(PostAction::Disable),
++                    Ok(OutgoingAction::DoneReading) => !transfer.sent_finished,
++                    Ok(OutgoingAction::Done) => false,
++                    Err(err) => {
++                        warn!(?err, "Transfer aborted");
++                        if transfer.response.is_multiple() {
++                            let _ = transfer.complete(&xwm.atoms, false);
++                        }
++                        false
++                    }
++                };
++                let _ = transfer.token.take();
++                if !await_property {
++                    selection.outgoing.remove(index);
++                }
++            }
++            Ok(PostAction::Remove)
++        },
++    );
++    let token = match token {
++        Ok(token) => token,
++        Err(err) => {
++            warn!(err = ?err.error, "Failed to initialize event loop source for clipboard transfer");
++            response.complete(conn, atoms, &request, false)?;
++            return Ok(None);
++        }
++    };
++    selection.outgoing.push(OutgoingTransfer {
++        conn: conn.clone(),
++        incr: false,
++        token: Some(token),
++        source_data: Vec::new(),
++        request,
++        response,
++        property_set: false,
++        flush_property_on_delete: false,
++        sent_finished: false,
++    });
++    Ok(Some((mime, send_fd)))
++}
++
+ fn read_selection_callback(
+     conn: &RustConnection,
+     atoms: &Atoms,
+@@ -2871,7 +2964,7 @@
+             requestor = transfer.request.requestor,
+             "File descriptor closed, aborting transfer."
+         );
+-        send_selection_notify_resp(conn, &transfer.request, false)?;
++        transfer.complete(atoms, false)?;
+         return Ok(OutgoingAction::Done);
+     };
+     trace!(
+@@ -2899,7 +2992,7 @@
+             transfer.incr = true;
+             transfer.property_set = true;
+             transfer.flush_property_on_delete = true;
+-            send_selection_notify_resp(conn, &transfer.request, true)?;
++            transfer.complete(atoms, true)?;
+         } else if transfer.property_set {
+             // got more bytes, waiting for property delete
+             transfer.flush_property_on_delete = true;
+@@ -2930,7 +3023,7 @@
+         } else {
+             let len = transfer.flush_data()?;
+             debug!("Non-Incr transfer completed with {} bytes", len);
+-            send_selection_notify_resp(conn, &transfer.request, true)?;
++            transfer.complete(atoms, true)?;
+             Ok(OutgoingAction::Done)
+         }
+     } else if transfer.source_data.len() >= INCR_CHUNK_SIZE {
+--- a/src/xwayland/xwm/prepared.rs
++++ b/src/xwayland/xwm/prepared.rs
+@@ -119,6 +119,14 @@
+ const MAX_MIME_BYTES: usize = 256;
+ 
+ #[derive(Debug)]
++pub(super) struct MultipleConversion {
++    pub target: Atom,
++    pub property: Atom,
++    pub mime: Option<String>,
++    pub valid_property: bool,
++}
++
++#[derive(Debug)]
+ pub(super) struct PreparedEvent {
+     pub event: Event,
+     pub birth: birth::Admission,
+@@ -128,6 +136,7 @@
+     pub source_mime_atoms: Vec<(String, Atom)>,
+     pub offered_targets: Option<(Vec<String>, Vec<Atom>)>,
+     pub requested_mime: Option<String>,
++    pub multiple: Option<Vec<MultipleConversion>>,
+     pub randr_primary: Option<(u32, Option<String>)>,
+     pub xdnd_uri_list: bool,
+ }
+@@ -148,6 +157,7 @@
+             source_mime_atoms: Vec::new(),
+             offered_targets: None,
+             requested_mime: None,
++            multiple: None,
+             randr_primary: None,
+             xdnd_uri_list: false,
+         }
+@@ -166,6 +176,7 @@
+     let mut source_mime_atoms = Vec::new();
+     let mut offered_targets = None;
+     let mut requested_mime = None;
++    let mut multiple = None;
+     let mut randr_primary = None;
+     let mut xdnd_uri_list = false;
+     let xdnd_proxy = context.xdnd_import_proxy.load(Ordering::Relaxed);
+@@ -261,20 +272,25 @@
+         Event::SelectionRequest(n) if [atoms.CLIPBOARD, atoms.PRIMARY].contains(&n.selection) => {
+             let mimes = context.offers.lock().unwrap().get(&n.owner).cloned();
+             if let Some(mimes) = mimes.filter(|_| n.requestor != n.owner) {
+-                if n.target == atoms.TARGETS {
+-                    if mimes.len() <= MAX_TARGETS && mimes.iter().all(|m| m.len() <= MAX_MIME_BYTES) {
+-                        let mut targets = vec![atoms.TARGETS, atoms.TIMESTAMP];
+-                        for mime in &mimes {
+-                            targets.push(match mime.as_str() {
+-                                "text/plain" => atoms.TEXT,
+-                                "text/plain;charset=utf-8" => atoms.UTF8_STRING,
+-                                _ => conn.intern_atom(false, mime.as_bytes())?.reply()?.atom,
+-                            });
+-                        }
+-                        offered_targets = Some((mimes, targets));
++                if n.target == atoms.MULTIPLE {
++                    multiple = read_multiple(conn, atoms, n.requestor, n.property)?;
++                } else if n.target != atoms.TARGETS {
++                    requested_mime = mime_name(conn, atoms, n.target)?;
++                }
++                let needs_targets = n.target == atoms.TARGETS
++                    || multiple.as_ref().is_some_and(|entries| {
++                        entries.iter().any(|entry| entry.valid_property && entry.target == atoms.TARGETS)
++                    });
++                if needs_targets && mimes.len() <= MAX_TARGETS && mimes.iter().all(|m| m.len() <= MAX_MIME_BYTES) {
++                    let mut targets = vec![atoms.TARGETS, atoms.MULTIPLE, atoms.TIMESTAMP];
++                    for mime in &mimes {
++                        targets.push(match mime.as_str() {
++                            "text/plain" => atoms.TEXT,
++                            "text/plain;charset=utf-8" => atoms.UTF8_STRING,
++                            _ => conn.intern_atom(false, mime.as_bytes())?.reply()?.atom,
++                        });
+                     }
+-                } else {
+-                    requested_mime = mime_name(conn, atoms, n.target)?;
++                    offered_targets = Some((mimes, targets));
+                 }
+             }
+         }
+@@ -302,6 +318,7 @@
+         source_mime_atoms,
+         offered_targets,
+         requested_mime,
++        multiple,
+         randr_primary,
+         xdnd_uri_list,
+     })
+@@ -320,6 +337,44 @@
+     }
+ }
+ 
++fn read_multiple(
++    conn: &RustConnection,
++    atoms: &Atoms,
++    requestor: Window,
++    property: Atom,
++) -> Result<Option<Vec<MultipleConversion>>, ReplyOrIdError> {
++    if property == x11rb::NONE {
++        return Ok(None);
++    }
++    let Some(value) = read_selection(conn, requestor, property, (MAX_TARGETS * 2) as u32)?
++        .filter(|value| value.type_ == atoms.ATOM_PAIR || value.type_ == u32::from(AtomEnum::ATOM))
++    else {
++        return Ok(None);
++    };
++    let Some(words) = value.value32() else {
++        return Ok(None);
++    };
++    let words: Vec<_> = words.collect();
++    if words.len() % 2 != 0 {
++        return Ok(None);
++    }
++
++    let mut entries = Vec::with_capacity(words.len() / 2);
++    for pair in words.chunks_exact(2) {
++        let [target, destination] = [pair[0], pair[1]];
++        let valid_property = destination != x11rb::NONE
++            && destination != property
++            && atom_name(conn, destination)?.is_some();
++        let mime = if valid_property {
++            mime_name(conn, atoms, target)?
++        } else {
++            None
++        };
++        entries.push(MultipleConversion { target, property: destination, mime, valid_property });
++    }
++    Ok(Some(entries))
++}
++
+ fn mime_name(conn: &RustConnection, atoms: &Atoms, atom: Atom) -> Result<Option<String>, ReplyOrIdError> {
+     if atom == atoms.UTF8_STRING {
+         return Ok(Some("text/plain;charset=utf-8".into()));
+@@ -327,22 +382,23 @@
+     if atom == atoms.TEXT {
+         return Ok(Some("text/plain".into()));
+     }
+-    if [atoms.TARGETS, atoms.TIMESTAMP, atoms.DELETE].contains(&atom) {
++    if atom == x11rb::NONE || [atoms.TARGETS, atoms.TIMESTAMP, atoms.DELETE, atoms.MULTIPLE].contains(&atom) {
+         return Ok(None);
+     }
+-    let reply = match conn.get_atom_name(atom)?.reply() {
+-        Ok(reply) => reply,
++    Ok(atom_name(conn, atom)?
++        .filter(|name| name.len() <= MAX_MIME_BYTES)
++        .and_then(|name| String::from_utf8(name).ok())
++        .filter(|name| name.contains('/')))
++}
++
++fn atom_name(conn: &RustConnection, atom: Atom) -> Result<Option<Vec<u8>>, ReplyOrIdError> {
++    match conn.get_atom_name(atom)?.reply() {
++        Ok(reply) => Ok(Some(reply.name)),
+         Err(ReplyError::X11Error(error))
+             if error.error_kind == ErrorKind::Atom && error.bad_value == atom =>
+         {
+-            return Ok(None);
+-        }
+-        Err(error) => return Err(error.into()),
+-    };
+-    if reply.name.len() > MAX_MIME_BYTES {
+-        return Ok(None);
+-    }
+-    Ok(String::from_utf8(reply.name)
+-        .ok()
+-        .filter(|name| name.contains('/')))
+-}
++            Ok(None)
++        }
++        Err(error) => Err(error.into()),
++    }
++}
+--- a/src/xwayland/xwm/xdnd.rs
++++ b/src/xwayland/xwm/xdnd.rs
+@@ -457,6 +457,7 @@
+                     )
+                     .map_err(|_| ConnectionError::UnknownError)?;
+                 drag.transfer = Some(OutgoingTransfer {
++                    response: super::SelectionResponse::Single,
+                     conn: conn.clone(),
+                     token: Some(token),
+                     incr: false,

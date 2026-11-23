@@ -140,19 +140,27 @@ def exercise(desk, source, raw, record, evidence):
     record('the same two selections remain available for a new X11 requestor')
 
 
-def parallel_formats(desk, source, raw, record, evidence, *, baseline):
+def offer_formats(desk, source, raw, payloads, target='CLIPBOARD'):
     activate(desk, source.process.pid)
+    command = []
+    for i, (mime, payload) in enumerate(payloads.items()):
+        path = desk.run/f'{target}-format-{i}.bin'
+        path.write_bytes(payload)
+        command.extend((mime, path))
+    selection_serial(desk, source, target)
+    command_name = 'offer-primary' if target == 'PRIMARY' else 'offer'
+    generation = source.command(command_name, *command)['source']['generation']
+    source.command('sync')
+    owner = wait(lambda: raw.owner(target), f'X11 sees the Wayland {target} offer')
+    activate(desk, desk.session['x11_pid'])
+    return owner, generation
+
+
+def parallel_formats(desk, source, raw, record, evidence, *, baseline):
     mime_a, mime_b = 'text/html', 'text/markdown'
     payload_a = b'<p>Wayland HTML clipboard</p>\n' * 18000
     payload_b = b'## Wayland Markdown clipboard\n' * 17000
-    path_a, path_b = desk.run/'html.bin', desk.run/'markdown.bin'
-    path_a.write_bytes(payload_a)
-    path_b.write_bytes(payload_b)
-    selection_serial(desk, source, 'two-format clipboard')
-    generation = source.command('offer', mime_a, path_a, mime_b, path_b)['source']['generation']
-    source.command('sync')
-    owner = wait(raw.owner, 'X11 sees the Wayland two-format clipboard')
-    activate(desk, desk.session['x11_pid'])
+    owner, generation = offer_formats(desk, source, raw, {mime_a: payload_a, mime_b: payload_b})
     requestor = raw.create('Two-format clipboard requestor')
     evidence['requestor'] = requestor
 
@@ -192,17 +200,107 @@ def parallel_formats(desk, source, raw, record, evidence, *, baseline):
     record('the completed property can be reused and both formats keep their exact data')
 
 
+def multiple_formats(desk, source, raw, record, evidence, *, baseline):
+    html = b'<p>Wayland HTML clipboard</p>\n' * 18000
+    markdown = b'## Wayland Markdown clipboard\n' * 17000
+    owner, _ = offer_formats(desk, source, raw, {'text/html': html, 'text/markdown': markdown})
+    requestor = raw.create('Batch clipboard requestor')
+    list_property = '_LUMA_BATCH'
+    table = raw.atom(list_property)
+    destinations = {
+        'TARGETS': raw.atom('_LUMA_BATCH_TARGETS'),
+        'text/html': raw.atom('_LUMA_BATCH_HTML'),
+        'application/x-luma-unavailable': raw.atom('_LUMA_BATCH_UNAVAILABLE'),
+        'TIMESTAMP': raw.atom('_LUMA_BATCH_TIMESTAMP'),
+        'text/markdown': raw.atom('_LUMA_BATCH_MARKDOWN'),
+    }
+    pairs = [atom for target, prop in destinations.items() for atom in (raw.atom(target), prop)]
+    raw.change(requestor, table, raw.atom('ATOM_PAIR'), pairs, 32)
+    raw.convert(requestor, 'MULTIPLE', property_name=list_property)
+    notify = wait(lambda: notice_for(raw, requestor, 'CLIPBOARD', 'MULTIPLE'), 'batch SelectionNotify')
+    evidence['notify_property'] = notify.property
+    if baseline:
+        assert notify.property == 0 and not jobs(source)
+        assert raw.property_value(requestor, table) == (raw.atom('ATOM_PAIR'), 32, pairs)
+        record('an ordinary MULTIPLE request is refused before any conversion begins')
+        return
+    assert notify.property == table
+    expected = pairs[:]
+    expected[4:6] = [0, 0]
+    assert raw.property_value(requestor, table) == (raw.atom('ATOM_PAIR'), 32, expected)
+    evidence['pairs'] = expected
+    assert raw.property_value(requestor, destinations['application/x-luma-unavailable']) == (0, 0, b'')
+    record('one batch reply reports a failed entry and preserves the successful pairs')
+
+    kind, encoding, targets = raw.property_value(requestor, destinations['TARGETS'])
+    assert (kind, encoding) == (raw.atom('ATOM'), 32)
+    assert {raw.atom(name) for name in ('MULTIPLE','TARGETS','TIMESTAMP','text/html','text/markdown')} <= set(targets)
+    kind, encoding, timestamp = raw.property_value(requestor, destinations['TIMESTAMP'])
+    assert (kind, encoding) == (raw.atom('INTEGER'), 32) and len(timestamp) == 1
+    record('the batch publishes TARGETS and TIMESTAMP before acknowledging')
+    for mime, content in (('text/markdown', markdown), ('text/html', html)):
+        prop = destinations[mime]
+        assert raw.property_value(requestor, prop)[:2] == (raw.atom('INCR'), 32)
+        wait(lambda: property_event(raw, requestor, prop), 'incremental batch header')
+        evidence[mime] = finish_transfer(raw, requestor, mime, prop, content)
+        assert not notice_for(raw, requestor, 'CLIPBOARD', mime)
+    raw.delete(requestor, table)
+    assert raw.owner() == owner and not raw.errors
+    assert not notice_for(raw, requestor, 'CLIPBOARD', 'MULTIPLE')
+    record('both incremental formats complete without individual notifications')
+
+    raw.change(requestor, table, raw.atom('ATOM_PAIR'), pairs, 32)
+    raw.convert(requestor, 'MULTIPLE', property_name=list_property)
+    again = wait(lambda: notice_for(raw, requestor, 'CLIPBOARD', 'MULTIPLE'), 'second batch notice')
+    assert again.property == table
+    source.wait(lambda status: status['send']['active'] == 2, 'two blocked batch writers')
+    raw.destroy(requestor)
+    source.wait(lambda status: status['send']['active'] == 0, 'all sends stop after requestor closes')
+    record('closing a batch requestor releases both blocked writers')
+
+    primary = '主选区来自 Wayland\n'.encode()
+    primary_mime = 'text/plain;charset=utf-8'
+    owner, _ = offer_formats(desk, source, raw, {primary_mime: primary}, 'PRIMARY')
+    requestor = raw.create('Primary batch requestor')
+    primary_prop = raw.atom('_LUMA_PRIMARY_UTF8')
+    pair = [raw.atom('UTF8_STRING'), primary_prop]
+
+    raw.change(requestor, table, raw.atom('ATOM_PAIR'), pair+[pair[0]], 32)
+    raw.convert(requestor, 'MULTIPLE', 'PRIMARY', property_name=list_property)
+    invalid = wait(lambda: notice_for(raw, requestor, 'PRIMARY', 'MULTIPLE'), 'malformed batch refusal')
+    assert invalid.property == 0
+    assert raw.property_value(requestor, primary_prop) == (0, 0, b'')
+    record('an incomplete pair is rejected before performing a conversion')
+
+    raw.change(requestor, table, raw.atom('ATOM'), pair, 32)
+    raw.convert(requestor, 'MULTIPLE', 'PRIMARY', property_name=list_property)
+    primary_notice = wait(lambda: notice_for(raw, requestor, 'PRIMARY', 'MULTIPLE'), 'Primary batch notice')
+    assert primary_notice.property == table
+    assert raw.property_value(requestor, table) == (raw.atom('ATOM_PAIR'), 32, pair)
+    assert raw.property_value(requestor, primary_prop) == (raw.atom('UTF8_STRING'), 8, primary)
+    assert raw.owner('PRIMARY') == owner and not raw.errors
+    evidence['primary'] = {'bytes': len(primary), 'sha256': hashlib.sha256(primary).hexdigest()}
+    record('a batch also returns a short UTF-8 primary selection with an ATOM request list')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
-    parser.add_argument('--parallel-formats', action='store_true')
+    scenario = parser.add_mutually_exclusive_group()
+    scenario.add_argument('--parallel-formats', action='store_true')
+    scenario.add_argument('--multiple', action='store_true')
     parser.add_argument('--expect-canceled-format', action='store_true')
+    parser.add_argument('--expect-unsupported-batch', action='store_true')
     parser.add_argument('--profile', choices=['debug', 'release'], default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     if args.expect_canceled_format and not args.parallel_formats:
         parser.error('--expect-canceled-format requires --parallel-formats')
+    if args.expect_unsupported_batch and not args.multiple:
+        parser.error('--expect-unsupported-batch requires --multiple')
     scope = 'selection-parallel-formats' if args.parallel_formats else 'selection-requestor-close'
+    if args.multiple:
+        scope = 'selection-multiple'
     base = Path(tempfile.mkdtemp(prefix=scope+'-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     run, home = base/'session', base/'home'
@@ -216,7 +314,7 @@ def main():
                        launcher=['/usr/bin/python3', str(ROOT/'scripts/releasectl.py'),
                                  '--store', str(releases.store), 'launch', '--bundle', name, '--'])
     before = tuple(map(path_identity, REFERENCE))
-    result = dict(passed=False, remote=args.remote_input, baseline=args.expect_canceled_format,
+    result = dict(passed=False, remote=args.remote_input, baseline=args.expect_canceled_format or args.expect_unsupported_batch,
                   bundle_commit=package.get('commit'), checks=[], evidence={})
 
     def record(check):
@@ -237,6 +335,9 @@ def main():
                     if args.parallel_formats:
                         parallel_formats(desktop, source, raw, record, result['evidence'],
                                          baseline=args.expect_canceled_format)
+                    elif args.multiple:
+                        multiple_formats(desktop, source, raw, record, result['evidence'],
+                                         baseline=args.expect_unsupported_batch)
                     else:
                         exercise(desktop, source, raw, record, result['evidence'])
                 finally:
