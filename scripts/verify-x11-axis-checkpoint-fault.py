@@ -54,7 +54,15 @@ def main():
         return control.state()['state']['window_placement_storage']['status'] == status
 
     def fire(desk, fixture, fullscreen):
-        DOCS['window_action'](desk, fixture.window(TITLE))
+        window = fixture.window(TITLE)
+        if window['fullscreen']:
+            # The Dock can be absent from the fullscreen scene. Focus the
+            # presented client with the real RFB pointer before sending F11.
+            desk.click(window, dict(x=window['width']-40, y=window['height']-120, width=4, height=4))
+            wait(lambda: (current := fixture.window(TITLE)) and current['active'],
+                 'actual fullscreen document receives pointer focus')
+        else:
+            DOCS['window_action'](desk, window)
         desk.send('key', 'F11')
         fixture.applied(TITLE, HORIZONTAL, fullscreen)
 
