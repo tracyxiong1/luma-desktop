@@ -596,6 +596,8 @@ scripts/run-session.sh --session-profile "$PWD/.local/profiles/desktop"
 
 需要自动重开合成器故障后的持久会话时，可再添加 `--recover-core`。监督进程沿用原配置、启动选项和会话目录，启动新一代合成器与应用环境。已启用锁屏时，新会话从保护状态开始。远程用户用根目录更新后的 `remote-url` 重新连接。[合成器自动恢复](docs/verification/2026-11-23-m1-core-recovery.md)
 
+同时启用 `--with-logind-sleep-lock` 时，新会话先呈现黑色保护帧，等 logind 确认系统已唤醒后才显示锁屏认证。如果 logind 暂时无法识别新会话，黑屏持续到绑定恢复。仍可通过 `sessionctl.py <会话目录> stop` 停止会话。[Core 恢复期间的挂起保护](docs/verification/2026-11-23-m3-logind-core-recovery.md)
+
 原生会话会恢复同一 profile 中已应用的单屏尺寸和缩放，以及虚拟副屏的连接状态、缩放和旋转。两种拓扑分别保存。远程桌面继续从浏览器协商尺寸。[显示设置恢复](docs/verification/2026-11-23-m3-display-profile.md)
 
 停止使用原 profile 的会话后，可以把设置保存为一个独立的检查点。回退时，将检查点路径传给 `--session-profile`。检查点包含外观、显示、默认应用和已导入的壁纸等配置，应用数据与会话状态从空目录开始。[配置检查点验证](docs/verification/2026-11-20-m3-profile-checkpoint.md)
