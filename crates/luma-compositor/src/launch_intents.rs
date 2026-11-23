@@ -602,7 +602,11 @@ impl Luma {
             .document_window_profile
             .as_ref()?;
         let class = window.x11_surface()?.class();
-        if !profile.app_ids.contains(&class) {
+        if !profile
+            .app_ids
+            .iter()
+            .any(|id| id.eq_ignore_ascii_case(&class))
+        {
             return None;
         }
         profile.fingerprint.as_bytes().try_into().ok()

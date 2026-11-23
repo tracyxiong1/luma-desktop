@@ -56,7 +56,7 @@ os.execv(chromium, [
     '--no-default-browser-check', '--disable-background-networking',
     '--disable-component-update', '--password-store=basic', '--new-window',
     '--user-data-dir=' + os.path.join(os.environ['LUMA_APPLICATION_STATE_DIR'], 'browser-profile'),
-    '--window-size=560,420', '--class=chromium', *sys.argv[3:],
+    '--window-size=560,420', *sys.argv[3:],
 ])
 ''')
     entry = install_fixture_entry(profile/'data', DESKTOP, 'Chromium',
@@ -68,7 +68,7 @@ os.execv(chromium, [
 
 def browser_window(control, title):
     return next((window for window in control.state()['state']['windows']
-                 if window['app_id'] == APP_ID and window['mapped'] and window['title'].startswith(title)
+                 if window['app_id'].lower() == APP_ID and window['mapped'] and window['title'].startswith(title)
                  and (window['minimized'] or (window['buffer'] or {}).get('width'))), None)
 
 
@@ -142,6 +142,9 @@ def main():
                 assert set(by_uri) == {(home/name).as_uri() for name, _ in paths}
                 assert all(item.desktop_id == DESKTOP for item in checkpoints)
                 assert all(window['backend'] == args.backend for window in browser.values())
+                if args.backend == 'x11':
+                    assert all(window['app_id'] == 'Chromium' for window in browser.values())
+                    record('Chromium uses its default X11 class with the lower-case installed desktop ID')
                 old_pids = {window['pid'] for window in browser.values()}
                 assert len(old_pids) == 2
                 record('real Files default-open starts two independent Chromium processes that load local HTML')

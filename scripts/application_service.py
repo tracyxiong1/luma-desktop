@@ -1157,7 +1157,11 @@ class ApplicationService(NativeWindowOwners):
             slot.status_fd, status_read = status_read, None
             slot.execution_state = 'exec_pending'
             self.journal_call('update_instance', slot.instance, 'exec_pending')
-            self.model.track(slot.process, slot.desktop_id, slot.instance, slot.name, slot.app_ids)
+            if slot.document is not None:
+                self.model.track(slot.process, slot.desktop_id, slot.instance, slot.name, slot.app_ids,
+                                 x11_app_ids=slot.app_ids, x11_instance_generation=slot.instance_generation)
+            else:
+                self.model.track(slot.process, slot.desktop_id, slot.instance, slot.name, slot.app_ids)
             self.model.save(self.run/'application-launches.json')
         except (OSError, ValueError, RuntimeError) as error:
             slot.state, slot.detail, slot.execution_state = 'failed', str(error)[:256], 'exec_failed'

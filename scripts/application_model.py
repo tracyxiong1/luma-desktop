@@ -20,6 +20,11 @@ class Launch:
     x11_instance_generation: str | None = None
 
     def matches(self, window):
+        if (window['backend'] == 'x11' and window.get('x11_document_root')
+                and self.x11_instance_generation is not None
+                and window.get('launch_instance_generation') == self.x11_instance_generation):
+            # Core has already verified the XRes owner, instance and class.
+            return True
         if self.pid != window['pid']:
             return False
         if window['backend'] != 'x11' or self.x11_instance_generation is None:
