@@ -249,7 +249,8 @@ const status = document.querySelector('#status');
 const reconnect = document.querySelector('#reconnect');
 const disconnect = document.querySelector('#disconnect');
 const ime = document.querySelector('#ime');
-const audio = new RemoteAudio(document.querySelector('#audio'), document.querySelector('#audio-status'));
+const audio = new RemoteAudio(document.querySelector('#audio'), document.querySelector('#audio-status'),
+  document.querySelector('#audio-voice'));
 const microphone = new RemoteMicrophone(document.querySelector('#microphone'), document.querySelector('#microphone-status'));
 const files = new RemoteFiles();
 const fit = document.querySelector('#fit');
@@ -277,6 +278,7 @@ let lease = null;
 let connected = false;
 let imeEnabled = false;
 let audioFormat = null;
+let audioVoiceFormat = null;
 let microphoneFormat = null;
 let fileCapability = null;
 let fileSource = null;
@@ -305,7 +307,7 @@ function state(name, text) {
   const activeLease = connected || name === 'resizing' ? lease : null;
   disconnect.disabled = !connected;
   ime.disabled = !connected || !imeEnabled;
-  audio.update(activeLease, audioFormat);
+  audio.update(activeLease, audioFormat, audioVoiceFormat);
   microphone.update(activeLease, microphoneFormat);
   files.update(activeLease, fileCapability, fileSource);
   secondaryDisplay.disabled = !connected || secondaryDisplay.hidden;
@@ -437,6 +439,7 @@ async function connect(token = null) {
       !!(window.ClipboardItem && navigator.clipboard?.write);
     clipboardPngMax = session.clipboard?.png_max_bytes || 0;
     audioFormat = session.audio;
+    audioVoiceFormat = session.audio_voice;
     microphoneFormat = session.microphone;
     fileCapability = session.files;
     fileSource = session.remote_input?.source_epoch;

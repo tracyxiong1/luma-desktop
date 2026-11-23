@@ -2,11 +2,13 @@ const START_DELAY = 0.06;
 const MAX_SCHEDULED = 0.18;
 
 export class RemoteAudio {
-  constructor(button, status) {
+  constructor(button, status, voice) {
     this.button = button;
     this.status = status;
+    this.voice = voice;
     this.lease = null;
     this.format = null;
+    this.voiceFormat = null;
     this.playback = null;
     this.render();
     button.addEventListener('click', () => {
@@ -15,17 +17,21 @@ export class RemoteAudio {
     });
   }
 
-  update(lease, format) {
+  update(lease, format, voiceFormat) {
     format = window.AudioContext ? format : null;
-    if (lease === this.lease && format === this.format) return;
+    voiceFormat = format ? voiceFormat : null;
+    if (lease === this.lease && format === this.format && voiceFormat === this.voiceFormat) return;
     if (lease !== this.lease) this.stop();
     this.lease = lease;
     this.format = format;
+    this.voiceFormat = voiceFormat;
     this.render();
   }
 
   render(message = '', retry = false) {
     this.button.disabled = !this.lease || !this.format;
+    this.voice.parentElement.hidden = !this.voiceFormat;
+    this.voice.disabled = this.button.disabled || !this.voiceFormat || Boolean(this.playback);
     this.button.textContent = this.playback ? '停止声音' : retry ? '重试声音' : '播放声音';
     this.button.setAttribute('aria-pressed', String(Boolean(this.playback)));
     this.button.title = message || (this.format ? '播放远端桌面声音' : '此会话未启用声音或浏览器不支持播放');
@@ -47,7 +53,8 @@ export class RemoteAudio {
 
   async start() {
     const lease = this.lease;
-    const {rate, channels, frame_samples: samples} = this.format;
+    const voice = this.voice.checked && this.voiceFormat;
+    const {rate, channels, frame_samples: samples} = voice || this.format;
     const playback = {controller: new AbortController(), next: 0};
     try {
       playback.context = new AudioContext();
@@ -68,7 +75,7 @@ export class RemoteAudio {
       if (this.playback !== playback) return;
       const response = await fetch('/audio', {
         method: 'POST', headers: {'Content-Type': 'application/json'},
-        body: JSON.stringify({lease}), signal: playback.controller.signal,
+        body: JSON.stringify({lease, profile: voice ? 'voice' : undefined}), signal: playback.controller.signal,
       });
       clearTimeout(playback.timer);
       if (this.playback !== playback) return;
@@ -81,7 +88,7 @@ export class RemoteAudio {
       if (!response.body || response.headers.get('Content-Type') !== 'application/octet-stream') {
         throw new Error('Invalid audio stream');
       }
-      this.render('正在播放远端桌面声音。');
+      this.render(voice ? '正在播放远端桌面声音（语音省流）。' : '正在播放远端桌面声音。');
       const reader = response.body.getReader();
       const frame = new Uint8Array(samples * channels * 2);
       let filled = 0;

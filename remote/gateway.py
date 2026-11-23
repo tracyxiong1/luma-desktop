@@ -29,7 +29,7 @@ from websockify.websocketproxy import LibProxyServer, ProxyRequestHandler
 from websockify.websocket import WebSocketWantReadError, WebSocketWantWriteError
 from clipboard_png import MAX_BYTES as PNG_MAX_BYTES, check_png, clipboard_buffer, load_png, store_png
 from input_owner import CLIPBOARD_MAX_BYTES, TEXT_INPUT_MAX_BYTES, InputOwner, OwnerError
-from remote_audio import (AUDIO_FORMAT, MICROPHONE_FORMAT, MICROPHONE_FRAME_BYTES,
+from remote_audio import (AUDIO_FORMAT, AUDIO_PROFILES, VOICE_AUDIO_FORMAT, MICROPHONE_FORMAT, MICROPHONE_FRAME_BYTES,
                           AudioRuntime, AudioUnavailable, read_frame)
 from remote_files import (CAPABILITY, MAX_BATCH_BYTES, MAX_DIRECTORY_MANIFEST_BYTES, MAX_FILE_BYTES,
                           MAX_NAME_BYTES, FileError, FileTransfer, blocks, check_name, check_offer,
@@ -164,6 +164,7 @@ class Handler(ProxyRequestHandler):
                     if self.server.clipboard_image:
                         state['clipboard']['png_max_bytes'] = PNG_MAX_BYTES
                     state['audio'] = AUDIO_FORMAT if self.server.audio else None
+                    state['audio_voice'] = VOICE_AUDIO_FORMAT if self.server.audio else None
                     if self.server.video:
                         state['video'] = self.server.video.capability
                     state['microphone'] = MICROPHONE_FORMAT if self.server.microphone else None
@@ -249,7 +250,7 @@ class Handler(ProxyRequestHandler):
                 return self.json_response(error.status, {'error': error.reason})
             return self.json_response(200, result)
         if audio:
-            return self.stream_audio(data.get('lease'))
+            return self.stream_audio(data.get('lease'), data.get('profile', 'stereo'))
         if video:
             try:
                 connection = self.lease_connection(data.get('lease'))
@@ -551,12 +552,14 @@ class Handler(ProxyRequestHandler):
             raise FileError('file_size', 413)
         return size
 
-    def stream_audio(self, browser_lease):
+    def stream_audio(self, browser_lease, profile):
         owner = self.server.input_owner
         try:
             connection = self.lease_connection(browser_lease)
         except OwnerError as error:
             return self.json_response(error.status, {'error': error.reason}, close=True)
+        if not isinstance(profile, str) or profile not in AUDIO_PROFILES:
+            return self.json_response(400, {'error': 'audio_profile'}, close=True)
         if not self.server.audio_lock.acquire(blocking=False):
             return self.json_response(409, {'error': 'audio_busy'}, close=True)
         started = False
@@ -572,8 +575,10 @@ class Handler(ProxyRequestHandler):
             peer.setsockopt(socket.SOL_SOCKET, socket.SO_SNDBUF, 16384)
             peer.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
             peer.settimeout(.2)
-            with self.server.audio.capture() as capture:
-                while (frame := read_frame(capture, peer, active)) is not None:
+            audio_format = AUDIO_PROFILES[profile]
+            frame_bytes = audio_format['frame_samples'] * audio_format['channels'] * 2
+            with self.server.audio.capture(profile) as capture:
+                while (frame := read_frame(capture, peer, active, frame_bytes)) is not None:
                     if owner.transfer_generation(connection.lease, 'audio') != generation or not active():
                         break
                     if not started:

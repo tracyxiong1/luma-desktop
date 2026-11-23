@@ -11,6 +11,8 @@ import sys
 import time
 
 AUDIO_FORMAT = dict(rate=48000, channels=2, frame_samples=960)
+VOICE_AUDIO_FORMAT = dict(rate=24000, channels=1, frame_samples=480)
+AUDIO_PROFILES = {'stereo': AUDIO_FORMAT, 'voice': VOICE_AUDIO_FORMAT}
 FRAME_BYTES = AUDIO_FORMAT['frame_samples'] * AUDIO_FORMAT['channels'] * 2
 MICROPHONE_FORMAT = dict(rate=48000, frame_samples=1920, window_frames=6)
 MICROPHONE_FRAME_BYTES = MICROPHONE_FORMAT['frame_samples'] * 2
@@ -87,8 +89,8 @@ class AudioRuntime:
                        f'--dl-search-path={self.modules}'], 'remote-audio', environment)
 
     @contextmanager
-    def capture(self):
-        with self.pcm_client('capture', stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as process:
+    def capture(self, profile='stereo'):
+        with self.pcm_client('capture', profile, stdin=subprocess.DEVNULL, stdout=subprocess.PIPE) as process:
             yield process.stdout.fileno()
 
     @contextmanager
@@ -97,12 +99,12 @@ class AudioRuntime:
             yield process
 
     @contextmanager
-    def pcm_client(self, mode, *, stdin, stdout):
+    def pcm_client(self, mode, *arguments, stdin, stdout):
         if not self.socket.is_socket():
             raise AudioUnavailable('audio_socket_missing')
         environment = self.child_environment(**self.client_environment())
         process = subprocess.Popen([sys.executable, str(Path(__file__).resolve()), str(os.getpid()),
-                                    str(self.runtime), mode], env=environment, stdin=stdin, stdout=stdout)
+                                    str(self.runtime), mode, *arguments], env=environment, stdin=stdin, stdout=stdout)
         try:
             yield process
         finally:
@@ -118,7 +120,7 @@ class AudioRuntime:
                 (process.stdout if mode == 'capture' else process.stdin).close()
 
 
-def read_frame(fd, peer, active):
+def read_frame(fd, peer, active, frame_bytes=FRAME_BYTES):
     deadline = time.monotonic() + 1.5
     frame = bytearray()
     while active() and time.monotonic() < deadline:
@@ -128,18 +130,18 @@ def read_frame(fd, peer, active):
             # expected on this close-delimited response, including pipelining.
             return None
         if fd in ready:
-            data = os.read(fd, FRAME_BYTES - len(frame))
+            data = os.read(fd, frame_bytes - len(frame))
             if not data:
                 raise AudioUnavailable('audio_capture_eof')
             frame.extend(data)
-            if len(frame) == FRAME_BYTES:
+            if len(frame) == frame_bytes:
                 return frame
     if active():
         raise AudioUnavailable('audio_capture_timeout')
     return None
 
 
-def run_audio_client(parent, runtime, mode):
+def run_audio_client(parent, runtime, mode, profile='stereo'):
     # prctl is performed in the fresh child so no threaded Popen preexec is
     # needed. Check the parent again to cover a crash immediately after fork.
     libc = ctypes.CDLL(None, use_errno=True)
@@ -153,10 +155,11 @@ def run_audio_client(parent, runtime, mode):
                                f'--device={MICROPHONE_SINK}', '--channels=1',
                                f'--rate={MICROPHONE_FORMAT["rate"]}', '--latency-msec=80',
                                '--process-time-msec=40', '--client-name=Luma Remote Microphone'])
+    capture = AUDIO_PROFILES[profile]
     os.execv(audio.recorder, [str(audio.recorder), *common, f'--device={SINK}.monitor',
-                             f'--rate={AUDIO_FORMAT["rate"]}', f'--channels={AUDIO_FORMAT["channels"]}',
+                             f'--rate={capture["rate"]}', f'--channels={capture["channels"]}',
                              '--latency-msec=40', '--process-time-msec=20', '--client-name=Luma Remote Audio'])
 
 
 if __name__ == '__main__':
-    run_audio_client(int(sys.argv[1]), sys.argv[2], sys.argv[3])
+    run_audio_client(int(sys.argv[1]), sys.argv[2], *sys.argv[3:])

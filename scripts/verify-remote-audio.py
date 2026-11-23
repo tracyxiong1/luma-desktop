@@ -3,7 +3,7 @@
 import argparse
 from array import array
 from collections import deque
-from contextlib import contextmanager, suppress
+from contextlib import ExitStack, contextmanager, suppress
 import hashlib
 import json
 import math
@@ -23,8 +23,9 @@ from playwright.sync_api import Error as BrowserError, expect, sync_playwright
 
 from browser_fixture import BrowserFixture
 from control_client import ControlClient
+from network_fault import FaultProxy
 from releasectl import Releases, version_name
-from remote_audio import AUDIO_FORMAT, AudioRuntime, FRAME_BYTES, SINK
+from remote_audio import AUDIO_FORMAT, VOICE_AUDIO_FORMAT, AudioRuntime, FRAME_BYTES, SINK
 from validation import path_identity, wait
 from validation_orca import OrcaSpeech
 
@@ -145,6 +146,7 @@ class Viewer:
         self.connection_events = deque(maxlen=32)
         self.button = page.locator('#audio')
         self.status = page.locator('#audio-status')
+        self.voice = page.locator('#audio-voice')
         page.on('websocket', self.socket_opened)
         page.on('console', self.console_message)
         page.on('pageerror', lambda error: self.errors.append(str(error)))
@@ -189,9 +191,12 @@ class Viewer:
         wait(lambda: self.owner()['phase'] == 'active' and
              self.owner()['browser_lease'] == self.leases[-1], 'active browser lease')
 
-    def post(self, *, client=None, origin=None, lease=None):
+    def post(self, *, client=None, origin=None, lease=None, profile=None):
+        data = {'lease': lease or self.leases[-1]}
+        if profile is not None:
+            data['profile'] = profile
         response = (client or self.page.request).post(self.base+'/audio',
-            data={'lease':lease or self.leases[-1]}, headers={'Origin':origin or self.base},
+            data=data, headers={'Origin':origin or self.base},
             timeout=3500)
         return response.status, response.json()
 
@@ -224,6 +229,7 @@ def default_session(root, playwright, record, *, session_root=ROOT, profile='deb
         try:
             desk = Viewer(browser.page, run, session, control)
             expect(desk.button).to_be_disabled()
+            expect(desk.voice).to_be_hidden()
             assert desk.capability() is None
             assert desk.page.request.get(desk.base+'/session').json()['microphone'] is None
             expect(desk.page.locator('#microphone')).to_be_hidden()
@@ -558,7 +564,10 @@ def browser_speech(desk, source, orca, browser_pcm, action, phrase, *, audible, 
             wait(matching_waveform, 'browser waveform matches all three speech segments', 2)
         except AssertionError as error:
             raise AssertionError(f'{error}: {correlations}') from error
-        return dict(speech=speech, browser_waveform_correlations=correlations)
+        capture = remote_capture(source)
+        assert capture
+        return dict(speech=speech, browser_waveform_correlations=correlations,
+                    capture_sample_specification=capture['sample_specification'])
     desk.stopped()
     assert not remote_capture(source)
     assert max(map(abs, samples)) <= 4, 'browser stayed silent'
@@ -764,12 +773,26 @@ def orca_session(root, playwright, record, result, args):
             assert source.daemon.is_relative_to(product_root)
             verified_daemon(source)
             record('the sealed release launches its bundled Qt, exporter and audio server')
-        with ControlClient(session['runtime']) as control, audio_browser(root, run, playwright, firefox) as (
+        with ExitStack() as cleanup, ControlClient(session['runtime']) as control, audio_browser(root, run, playwright, firefox) as (
             browser, speaker, _
         ):
             assert source.socket != speaker.socket
-            desk = Viewer(browser.page, run, session, control)
+            proxy = link = None
+            if args.audio_limit_kbps or args.audio_delay_ms:
+                proxy = FaultProxy(urlsplit(session['remote']['url']).port, delay=args.audio_delay_ms / 1000,
+                                   bits_per_second=args.audio_limit_kbps * 1000 if args.audio_limit_kbps else None,
+                                   path='/audio')
+                cleanup.callback(proxy.close)
+                link = proxy.url((run/'remote-url').read_text().strip())
+            desk = Viewer(browser.page, run, session, control, link=link)
             browser.focus()
+            if args.voice:
+                assert desk.page.request.get(desk.base+'/session').json()['audio_voice'] == VOICE_AUDIO_FORMAT
+                assert desk.post(profile='unavailable') == (400, {'error': 'audio_profile'})
+                expect(desk.voice).not_to_be_checked()
+                desk.voice.check()
+                assert not remote_capture(source)
+                record('voice mode is advertised and selected without starting an audio capture')
             app = BrowserDesktop(run, session, control, browser.page)
             orca = OrcaSpeech(args.orca_runtime, session, run, pulse=source.client_environment())
             orca.directory.mkdir()
@@ -787,12 +810,24 @@ def orca_session(root, playwright, record, result, args):
                                            verify_chooser=verify_chooser if release else None)
                     else:
                         exercise_orca(desk, app, source, orca, browser_pcm, record, exporter=exporter)
+                    if args.voice:
+                        captures = [check['capture_sample_specification'] for check in result['checks']
+                                    if 'capture_sample_specification' in check]
+                        assert captures and set(captures) == {'s16le 1ch 24000Hz'}, captures
+                        expect(desk.voice).to_be_checked()
+                        expect(desk.voice).to_be_disabled()
+                        record('all audible stages used genuine 24 kHz mono capture and retained the user preference')
                 except Exception:
                     with suppress(BrowserError):
                         result['browser_failure'] = desk.status_snapshot()
                     raise
                 finally:
                     result['browser_connection_events'] = list(desk.connection_events)
+                    if proxy:
+                        result['audio_link'] = dict(limit_kbps=args.audio_limit_kbps,
+                            one_way_delay_ms=args.audio_delay_ms,
+                            connections=[{key: item[key] for key in ('sent_down', 'peak_queued_down')}
+                                         for item in proxy.connections if item['delay'] or item['bits_per_second']])
                     clean = orca.close()
             assert clean
             browser_version = browser.browser.version
@@ -814,11 +849,17 @@ def main():
     parser.add_argument('--firefox-executable', type=Path, help='use a Playwright-patched Firefox for the Orca test')
     parser.add_argument('--graphics-fault', action='store_true', help='pause the private exporter during Orca playback')
     parser.add_argument('--savefiles', action='store_true', help='exercise SaveFiles review instead of Settings search')
+    parser.add_argument('--voice', action='store_true', help='enable the browser voice bandwidth option')
+    parser.add_argument('--audio-limit-kbps', type=int, help='limit each audio connection in the loopback relay')
+    parser.add_argument('--audio-delay-ms', type=int, default=0, help='one-way propagation delay for the loopback audio relay')
     parser.add_argument('--session-root', type=Path, default=ROOT, help='launch the checkout with the pinned runtime')
     parser.add_argument('--profile', choices=['debug', 'release'], default='debug')
     args = parser.parse_args()
-    if (args.firefox_executable or args.graphics_fault or args.savefiles) and not args.orca_runtime:
-        parser.error('--firefox-executable, --graphics-fault and --savefiles require --orca-runtime')
+    if (args.firefox_executable or args.graphics_fault or args.savefiles or args.voice
+            or args.audio_limit_kbps is not None or args.audio_delay_ms) and not args.orca_runtime:
+        parser.error('voice, relay and other Orca scenario options require --orca-runtime')
+    if args.audio_delay_ms < 0 or (args.audio_limit_kbps is not None and args.audio_limit_kbps <= 0):
+        parser.error('audio relay delay must be nonnegative and its bandwidth limit must be positive')
     if args.bundle and not args.bundle_store:
         parser.error('--bundle requires --bundle-store')
     prefix = 'remote-audio-orca-' if args.orca_runtime else 'remote-audio-'
@@ -828,7 +869,7 @@ def main():
         'scripts/validation_orca.py', 'scripts/browser_fixture.py', 'scripts/verify-session-profile.py',
         'scripts/verify-remote-dual-output.py', 'scripts/verify-session-lock.py', 'scripts/run-session.py',
         'scripts/remote_audio.py', 'remote/gateway.py', 'remote/transport.py', 'remote/audio.js', 'remote/viewer.js',
-        'remote/connection-health.js',
+        'remote/connection-health.js', 'remote/index.html', 'scripts/network_fault.py',
         'settings/SettingsFinder.qml',
     )))
     if args.bundle_store:
