@@ -3,7 +3,7 @@ import json
 import os
 from pathlib import Path
 
-from PySide6.QtCore import QObject, Property, QProcess, QProcessEnvironment, QTimer, Signal, Slot
+from PySide6.QtCore import QFileSystemWatcher, QObject, Property, QProcess, QProcessEnvironment, QTimer, Signal, Slot
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -26,12 +26,28 @@ class ApplicationMenu(QObject):
         self.rows = []
         self.revision = ''
         self.structure = ''
+        self.worker_generation = 0
         self.prepared = {}
         self.next_preparation = 0
         self.actions = set()
         self.delay = QTimer(self, singleShot=True, interval=100)
         self.delay.timeout.connect(self.start)
+        owner_file = os.environ.get('LUMA_APPMENU_REGISTRAR_FILE')
+        self.registrar = os.environ.get('LUMA_APPMENU_REGISTRAR')
+        if owner_file:
+            self.registrar_path = Path(owner_file)
+            self.registrar_watch = QFileSystemWatcher([str(self.registrar_path.parent)], self)
+            self.registrar_watch.directoryChanged.connect(self.sync_registrar)
+            self.sync_registrar()
         desktop.changed.connect(self.sync)
+
+    def sync_registrar(self):
+        try:
+            owner = self.registrar_path.read_text().strip()
+        except OSError:
+            owner = ''
+        self.registrar = owner if owner.startswith(':') else None
+        self.sync()
 
     @Property('QVariantList', notify=changed)
     def entries(self):
@@ -39,11 +55,11 @@ class ApplicationMenu(QObject):
 
     @Property(str, notify=changed)
     def generation(self):
-        return self.revision
+        return f'{self.worker_generation}:{self.revision}' if self.revision else ''
 
     @Property(str, notify=changed)
     def topology(self):
-        return self.structure
+        return f'{self.worker_generation}:{self.structure}' if self.structure else ''
 
     @Property('QVariantMap', notify=changed)
     def preparation(self):
@@ -59,7 +75,7 @@ class ApplicationMenu(QObject):
         endpoint = dbus_menu or current.get('gtk_menu')
         owner = current.get('x11_owner')
         pid = owner['pid'] if owner else current.get('pid')
-        registrar = os.environ.get('LUMA_APPMENU_REGISTRAR')
+        registrar = self.registrar
         if not endpoint and registrar and owner and current.get('x11_id'):
             dbus_menu = endpoint = dict(registrar=registrar, x11_id=current['x11_id'])
         target = dict(endpoint, pid=pid, window=current['window']) if endpoint and pid else None
@@ -78,6 +94,7 @@ class ApplicationMenu(QObject):
     def start(self):
         if not self.target:
             return
+        self.worker_generation += 1
         process = QProcess(self)
         self.process = process
         environment = QProcessEnvironment.systemEnvironment()
@@ -122,7 +139,7 @@ class ApplicationMenu(QObject):
     @Slot(str, str, int, result=bool)
     def activate(self, window, revision, index):
         if (not self.process or self.desktop.menuInfo.get('window') != window or window != self.window
-                or revision != self.revision or index not in self.actions):
+                or revision != self.generation or index not in self.actions):
             return False
         return self.send(index)
 

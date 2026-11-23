@@ -1,9 +1,11 @@
 #!/usr/bin/env python3
-"""Own the AppMenu registrar on the private session bus."""
+"""Serve AppMenu with a window registry that survives loss of the bus owner."""
+import argparse
 import ctypes as C
 import json
 import os
 from pathlib import Path
+import socket
 
 from gi.repository import Gio, GLib
 
@@ -13,6 +15,9 @@ from x11_client_identity import X11IdentityError, query_x11_client_identity
 NAME = 'com.canonical.AppMenu.Registrar'
 PATH = '/com/canonical/AppMenu/Registrar'
 MAX_WINDOWS = 256
+MAX_PENDING = 64
+MAX_PACKET = 192 * 1024
+ERROR_PREFIX = 'org.freedesktop.DBus.Error.'
 INTROSPECTION = f'''<node><interface name="{NAME}">
   <method name="RegisterWindow"><arg type="u" direction="in"/><arg type="o" direction="in"/></method>
   <method name="UnregisterWindow"><arg type="u" direction="in"/></method>
@@ -101,11 +106,12 @@ class WindowWatch:
         return result
 
 
-class Registrar:
-    def __init__(self, bus, display, authority):
+class WindowRegistry:
+    def __init__(self, bus, display, authority, emit):
         self.bus = bus
         self.display = display
         self.authority = authority
+        self.emit = emit
         self.windows = {}
         self.revision = 0
         self.watch = None
@@ -178,7 +184,7 @@ class Registrar:
         del self.windows[window]
         if not destroyed and self.watch:
             self.watch.select(window, False)
-        self.bus.emit_signal(None, PATH, NAME, 'WindowUnregistered', GLib.Variant('(u)', (window,)))
+        self.emit('WindowUnregistered', '(u)', (window,))
 
     def reap_destroyed(self, *, sync=False):
         if not self.watch:
@@ -212,32 +218,29 @@ class Registrar:
         if self.windows.get(window, ())[:2] != (sender, path):
             self.revision += 1
             self.windows[window] = (sender, path, self.revision)
-            self.bus.emit_signal(None, PATH, NAME, 'WindowRegistered', GLib.Variant('(uso)', (window, sender, path)))
+            self.emit('WindowRegistered', '(uso)', (window, sender, path))
         return True
 
-    def dispatch(self, _bus, sender, _path, _interface, method, parameters, invocation):
+    def dispatch(self, sender, method, args):
         # Reattach on the first request for the replacement display.
         self.follow_xwayland()
         self.reap_destroyed(sync=True)
-        args = parameters.unpack()
-        result = GLib.Variant('()', ())
         if method == 'RegisterWindow':
             window, path = args
             if not self.register(sender, window, path):
-                invocation.return_dbus_error('org.freedesktop.DBus.Error.AccessDenied', 'X11 window owner required')
-                return
+                return None
         elif method == 'UnregisterWindow':
             window, = args
             if self.windows.get(window, (None,))[0] == sender:
                 self.unregister(window)
         elif method == 'GetMenuForWindow':
-            result = GLib.Variant('(so)', self.windows.get(args[0], ('', '/', 0))[:2])
+            return '(so)', self.windows.get(args[0], ('', '/', 0))[:2]
         elif method == 'GetRegistration':
             owner, path, revision = self.windows.get(args[0], ('', '/', 0))
-            result = GLib.Variant('(tso)', (revision, owner, path))
+            return '(tso)', (revision, owner, path)
         elif method == 'GetMenus':
-            result = GLib.Variant('(a(uso))', ([(window, *entry[:2]) for window, entry in self.windows.items()],))
-        invocation.return_value(result)
+            return '(a(uso))', ([(window, *entry[:2]) for window, entry in self.windows.items()],)
+        return '()', ()
 
     def peer_changed(self, _bus, _sender, _path, _interface, _signal, parameters, *_):
         name, _, owner = parameters.unpack()
@@ -249,25 +252,136 @@ class Registrar:
                     self.unregister(window)
 
 
-def main():
-    bus = Gio.bus_get_sync(Gio.BusType.SESSION)
-    registrar = Registrar(bus, os.environ.get('DISPLAY'), os.environ.get('XAUTHORITY'))
-    registrar.follow_xwayland()
-    if registrar.display and not registrar.watch:
-        raise RuntimeError('Cannot watch registrations on the private XWayland display')
+IO_LOSS = GLib.IO_HUP | GLib.IO_ERR | GLib.IO_NVAL
+
+
+class Channel:
+    def __init__(self, fd, receive, lost):
+        self.socket = socket.socket(fileno=fd)
+        self.socket.set_inheritable(False)
+        self.socket.setblocking(False)
+        self.receive, self.lost = receive, lost
+        self.source = GLib.io_add_watch(
+            fd, GLib.PRIORITY_DEFAULT, GLib.IO_IN | IO_LOSS, self.read)
+
+    def close(self):
+        if self.source:
+            GLib.source_remove(self.source)
+            self.source = None
+            self.socket.close()
+
+    def read(self, _fd, condition):
+        if not condition & IO_LOSS:
+            try:
+                packet = self.socket.recv(MAX_PACKET + 1)
+                if 0 < len(packet) <= MAX_PACKET:
+                    self.receive(*json.loads(packet))
+                    return GLib.SOURCE_CONTINUE if self.source else GLib.SOURCE_REMOVE
+            except BlockingIOError:
+                return GLib.SOURCE_CONTINUE
+            except OSError:
+                pass
+        self.close()
+        self.lost()
+        return GLib.SOURCE_REMOVE
+
+    def send(self, *message):
+        if self.source:
+            try:
+                self.socket.send(json.dumps(message, separators=(',', ':')).encode())
+            except OSError:
+                # Drop the connection on backpressure so the replacement starts
+                # from a fresh lookup after any lost registration signal.
+                self.close()
+                self.lost()
+
+
+def run_registry(bus, loop, fd):
+    # The launcher passes a fresh connected FD for each public bus owner.
+    # Only that owner can forward the D-Bus sender of a method invocation.
+    with socket.socket(fileno=fd) as launcher:
+        launcher.set_inheritable(False)
+        link = None
+
+        def emit(*message):
+            if link:
+                link.send(None, message)
+
+        registry = WindowRegistry(bus, os.environ.get('DISPLAY'), os.environ.get('XAUTHORITY'), emit)
+        registry.follow_xwayland()
+        bus.signal_subscribe('org.freedesktop.DBus', 'org.freedesktop.DBus', 'NameOwnerChanged',
+                             '/org/freedesktop/DBus', None, Gio.DBusSignalFlags.NONE, registry.peer_changed)
+
+        def attach(_fd, _condition):
+            nonlocal link
+            _, fds, _, _ = socket.recv_fds(launcher, 1, 1, socket.MSG_CMSG_CLOEXEC)
+            if not fds:
+                loop.quit()
+                return GLib.SOURCE_REMOVE
+            if link:
+                link.close()
+            link = Channel(fds[0], request, lambda: None)
+            return GLib.SOURCE_CONTINUE
+
+        def request(sequence, sender, method, arguments):
+            link.send(sequence, registry.dispatch(sender, method, arguments))
+
+        GLib.io_add_watch(fd, GLib.PRIORITY_DEFAULT, GLib.IO_IN | IO_LOSS, attach)
+        loop.run()
+
+
+def run_frontend(bus, loop, fd):
+    pending = {}
+    sequence = 0
+
+    def receive(serial, result):
+        if serial is None:
+            name, signature, values = result
+            bus.emit_signal(None, PATH, NAME, name, GLib.Variant(signature, values))
+            return
+        invocation = pending.pop(serial)
+        if result is None:
+            invocation.return_dbus_error(ERROR_PREFIX+'AccessDenied', 'X11 window owner required')
+        else:
+            signature, values = result
+            invocation.return_value(GLib.Variant(signature, values))
+
+    channel = Channel(fd, receive, loop.quit)
+
+    def dispatch(_bus, sender, _path, _interface, method, parameters, invocation):
+        nonlocal sequence
+        if len(pending) >= MAX_PENDING:
+            invocation.return_dbus_error(ERROR_PREFIX+'LimitsExceeded', 'AppMenu request limit reached')
+            return
+        sequence += 1
+        pending[sequence] = invocation
+        channel.send(sequence, sender, method, parameters.unpack())
+
     interface = Gio.DBusNodeInfo.new_for_xml(INTROSPECTION).interfaces[0]
-    bus.register_object(PATH, interface, registrar.dispatch)
-    bus.signal_subscribe('org.freedesktop.DBus', 'org.freedesktop.DBus', 'NameOwnerChanged',
-                         '/org/freedesktop/DBus', None, Gio.DBusSignalFlags.NONE, registrar.peer_changed)
+    bus.register_object(PATH, interface, dispatch)
     reply = bus.call_sync('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus', 'RequestName',
                           GLib.Variant('(su)', (NAME, 4)), GLib.VariantType.new('(u)'),
                           Gio.DBusCallFlags.NONE, 1000, None)
     if reply.unpack()[0] != 1:
         raise RuntimeError('the private session bus already has an AppMenu registrar')
-    loop = GLib.MainLoop()
-    bus.connect('closed', lambda *_: loop.quit())
     print(f'READY {bus.get_unique_name()}', flush=True)
     loop.run()
+    channel.close()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    modes = parser.add_mutually_exclusive_group(required=True)
+    modes.add_argument('--registry-fd', type=int)
+    modes.add_argument('--frontend-fd', type=int)
+    args = parser.parse_args()
+    bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+    loop = GLib.MainLoop()
+    bus.connect('closed', lambda *_: loop.quit())
+    if args.registry_fd is not None:
+        run_registry(bus, loop, args.registry_fd)
+    else:
+        run_frontend(bus, loop, args.frontend_fd)
 
 
 if __name__ == '__main__':

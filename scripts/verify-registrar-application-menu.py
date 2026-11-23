@@ -21,7 +21,20 @@ ROOT = Path(__file__).resolve().parents[1]
 SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 
 
-def exercise(desk, directory, environment, record, *, recovery=False, product=ROOT):
+def registrar_pid(owner, environment, product):
+    reply = subprocess.check_output([
+        'dbus-send', '--session', '--print-reply=literal', '--reply-timeout=1000',
+        '--dest=org.freedesktop.DBus', '/org/freedesktop/DBus',
+        'org.freedesktop.DBus.GetConnectionUnixProcessID', 'string:'+owner,
+    ], env=environment, text=True, timeout=3)
+    pid = int(reply.split()[-1])
+    proc = Path('/proc', str(pid))
+    assert proc.joinpath('cwd').resolve(strict=True) == product
+    assert b'scripts/appmenu_registrar.py' in proc.joinpath('cmdline').read_bytes().split(b'\0')
+    return pid
+
+
+def exercise(desk, directory, environment, record, *, recovery=False, registrar_recovery=False, product=ROOT):
     def window():
         return next((w for w in desk.state()['windows'] if w['mapped'] and w['visible']
                      and (w.get('x11_owner') or {}).get('pid') == process.pid), None)
@@ -110,6 +123,61 @@ def exercise(desk, directory, environment, record, *, recovery=False, product=RO
         desk.send('key', 'Return')
         wait(lambda: actions() == [['/Menu', 1]] and not menu().get('opened'), 'the original exporter got one action')
         record('the top bar invokes the original Registrar-only DBusMenu action')
+
+        if registrar_recovery:
+            owner = registrar_owner()
+            assert owner is not None
+            original_session = SESSION['read'](desk.run/'session.json')
+            original_pid = registrar_pid(owner, environment, product)
+            peer = os.pidfd_open(original_pid)
+            processes.callback(os.close, peer)
+            open_menu('Original action')
+            desk.send('keydown', 'Return')
+            try:
+                signal.pidfd_send_signal(peer, signal.SIGKILL)
+                replacement = wait(lambda: candidate if (candidate := registrar_owner()) != owner else None,
+                                   'the private bus gets a replacement Registrar owner')
+                assert registrar_pid(replacement, environment, product) != original_pid
+                wait(lambda: not menu().get('opened') and menu_entry('Original action'),
+                     'the new Registrar restores the original menu and closes the old popup')
+                assert 'object path "/Menu"' in registrar('GetMenuForWindow', xid).stdout
+                assert window()['id'] == original['id'] and window()['x11_owner'] == original['x11_owner']
+                open_menu('Original action')
+            finally:
+                desk.send('keyup', 'Return')
+            assert actions() == [['/Menu', 1]]
+            desk.send('key', 'Return')
+            wait(lambda: actions() == [['/Menu', 1], ['/Menu', 1]] and not menu().get('opened'),
+                 'a fresh action reaches the original exporter and closes the menu')
+            current = SESSION['read'](desk.run/'session.json')
+            for field in ('compositor_pid', 'shell_pid', 'xwayland_pid', 'xwayland_generation'):
+                assert current[field] == original_session[field], field
+            if desk.remote:
+                lease = desk.control.request('remote_input_status')['remote_input']
+                assert lease['phase'] == 'active' and lease['browser_lease'] == desk.remote.lease
+            record('the replacement Registrar restores the unchanged window and exporter without replaying the held key')
+
+            # Freeze the public endpoint while the independent registry watches
+            # this application's X11 resource get destroyed and recycled.
+            with ExitStack() as paused:
+                peer = os.pidfd_open(registrar_pid(replacement, environment, product))
+                paused.callback(os.close, peer)
+                signal.pidfd_send_signal(peer, signal.SIGSTOP)
+                try:
+                    instruct('recreate')
+                    wait(lambda: (target := window()) and target['id'] != original['id'] and target['x11_id'] == xid,
+                         'the original exporter maps a replacement resource at the same XID')
+                finally:
+                    signal.pidfd_send_signal(peer, signal.SIGKILL)
+            wait(lambda: candidate if (candidate := registrar_owner()) != replacement else None,
+                 'the bus gets a second replacement Registrar')
+            assert 'string ""' in registrar('GetMenuForWindow', xid).stdout
+            wait(lambda: not menu().get('visible'), 'the registration is gone for the recycled XID')
+            instruct('register', path='/Menu')
+            assert 'object path "/Menu"' in registrar('GetMenuForWindow', xid).stdout
+            assert actions() == [['/Menu', 1], ['/Menu', 1]]
+            record('a window destroyed while the public Registrar is unavailable loses its registration even after XID reuse')
+            return
 
         if recovery:
             owner = registrar_owner()
@@ -218,7 +286,9 @@ def exercise(desk, directory, environment, record, *, recovery=False, product=RO
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
-    parser.add_argument('--xwayland-recovery', action='store_true')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--xwayland-recovery', action='store_true')
+    modes.add_argument('--registrar-recovery', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     product, launch, package = ROOT, None, None
@@ -239,12 +309,14 @@ def main():
     before = [path_identity(path) for path in reference]
     sources = ('scripts/verify-registrar-application-menu.py', 'tests/clients/registrar_menu_probe.py',
                'tests/clients/x11_startup_probe.py', 'scripts/x11_test_client.py', 'scripts/appmenu_registrar.py',
-               'scripts/dbus_menu_worker.py', 'scripts/run-session.py', 'scripts/x11_client_identity.py',
+               'scripts/appmenu_supervision.py', 'scripts/dbus_menu_worker.py',
+               'scripts/run-session.py', 'scripts/x11_client_identity.py',
                'shell/gtk_menu.py', 'shell/main.py', 'shell/GtkApplicationMenu.qml')
     def fingerprints():
         return {path: hashlib.sha256((product/path).read_bytes()).hexdigest() for path in sources}
 
     result = dict(passed=False, remote=args.remote_input, recovery=args.xwayland_recovery,
+                  registrar_recovery=args.registrar_recovery,
                   checks=[], source_sha256=fingerprints())
 
     def record(name):
@@ -265,21 +337,15 @@ def main():
             if package:
                 check_core(session, product, package)
                 peer = (run/'appmenu-registrar.log').read_text().splitlines()[0].removeprefix('READY ')
-                reply = subprocess.check_output([
-                    'dbus-send', '--session', '--print-reply=literal', '--reply-timeout=1000',
-                    '--dest=org.freedesktop.DBus', '/org/freedesktop/DBus',
-                    'org.freedesktop.DBus.GetConnectionUnixProcessID', 'string:'+peer,
-                ], env=environment, text=True, timeout=3)
-                pid = int(reply.split()[-1])
-                assert (Path('/proc', str(pid), 'cwd').resolve(strict=True) == product
-                        and b'scripts/appmenu_registrar.py' in Path('/proc', str(pid), 'cmdline').read_bytes().split(b'\0'))
+                pid = registrar_pid(peer, environment, product)
                 result['installed_bundle'] = dict(commit=package['commit'], name=name, registrar_pid=pid)
                 record('the live Registrar and Core both come from the installed package')
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
                     exercise(SESSION['Desktop'](run, session, control, remote), probe, environment, record,
-                             recovery=args.xwayland_recovery, product=product)
+                             recovery=args.xwayland_recovery, registrar_recovery=args.registrar_recovery,
+                             product=product)
                 finally:
                     if remote:
                         remote.close(control)

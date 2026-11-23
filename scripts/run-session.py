@@ -36,6 +36,7 @@ from remote_files import FileTransfer
 from session_profile import SessionProfile
 from terminal_session import install_terminal
 from application_recovery import ApplicationRecovery
+from appmenu_supervision import AppMenuSupervisor
 from document_recovery import DocumentRecovery
 from notification_service import NotificationBroker
 from widget_host import DEFAULT_WIDGETS, WidgetHost, load_widgets
@@ -507,6 +508,7 @@ def main():
     compositor = None
     logind_monitor = None
     session_bus = None
+    appmenu = None
     notification_broker = None
     core_health = None
     screenshot_portal = None
@@ -795,19 +797,13 @@ def main():
         subprocess.run(['dbus-send', '--session', '--print-reply', '--reply-timeout=2000',
                         '--dest=org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus.GetId'],
                        env=bus_env, check=True, capture_output=True, timeout=3)
-        appmenu_registrar = None
         if args.with_qt_appmenu:
             lib = ROOT/'.local/compat/usr/lib'
             registrar_env = dict(bus_env, PYTHONPATH=str(lib/'python3/dist-packages'),
                                  GI_TYPELIB_PATH=str(lib/'x86_64-linux-gnu/girepository-1.0'),
                                  LD_LIBRARY_PATH=str(lib/'x86_64-linux-gnu'))
-            launch(['setpriv', '--pdeathsig', 'TERM', '/usr/bin/python3', 'scripts/appmenu_registrar.py'],
-                   'appmenu-registrar', registrar_env)
-            def registrar_ready():
-                line = (run/'appmenu-registrar.log').read_text().splitlines()
-                return line[0].removeprefix('READY ') if line and line[0].startswith('READY :') else None
-            wait_until(registrar_ready, children)
-            appmenu_registrar = registrar_ready()
+            appmenu = AppMenuSupervisor(runtime, run, launch, children, registrar_env)
+            wait_until(appmenu.ready, children)
         notification_broker = NotificationBroker(bus_address, Path(env['XDG_CONFIG_HOME'])/'luma/notification-quiet')
         ime = None
         xim_rebind = None
@@ -853,8 +849,9 @@ def main():
         if widget_host:
             shell_env['LUMA_WIDGET_SNAPSHOT'] = str(widget_host.path)
         shell_env.pop('LUMA_APPMENU_REGISTRAR', None)
-        if appmenu_registrar and xdisplay is not None:
-            shell_env['LUMA_APPMENU_REGISTRAR'] = appmenu_registrar
+        shell_env.pop('LUMA_APPMENU_REGISTRAR_FILE', None)
+        if appmenu and xdisplay is not None:
+            shell_env['LUMA_APPMENU_REGISTRAR_FILE'] = str(appmenu.path)
         if audio_server:
             shell_env['LUMA_AUDIO_SERVER'] = audio_server
         if args.power_profiles_socket:
@@ -1304,6 +1301,8 @@ def main():
                     xwayland_retry_requested = False
                     if observed['xwayland_status'] in ('failed', 'restart_limited'):
                         compositor.send_signal(signal.SIGUSR1)
+            if appmenu:
+                appmenu.tick()
             now_ns = time.monotonic_ns()
             if widget_host:
                 widget_host.poll(now_ns)
@@ -1564,6 +1563,8 @@ def main():
             shell_health.close()
         if notification_broker is not None:
             notification_broker.close()
+        if appmenu:
+            appmenu.close()
         if core_health is not None:
             core_health.close()
         if screenshot_portal is not None:
