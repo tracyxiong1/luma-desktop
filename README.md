@@ -120,7 +120,7 @@ OpenDocument 文件也可搜索正文，覆盖 ODT 标题和段落、ODS 单元�
 
 用 `scripts/run-session.sh --with-qt-appmenu` 启用 Qt Widgets 全局菜单。通过 XWayland 运行 Qt 应用时同时添加 `--with-x11`。支持导出菜单的 Qt 6.11.3 应用可在顶部栏使用 **App Menu**，默认会话使用应用自己的菜单。[Qt 应用菜单验证](docs/verification/2026-11-20-m3-qt-application-menu.md)
 
-这两个选项也启用旧式 X11 应用的 Registrar 菜单。应用只登记 D-Bus 菜单、没有设置窗口菜单属性时，仍可以在顶部栏使用 **App Menu**。[Registrar 菜单验证](docs/verification/2026-11-20-m3-registrar-application-menu.md)
+这两个选项也启用旧式 X11 应用的 Registrar 菜单。应用只登记 D-Bus 菜单、没有设置窗口菜单属性时，仍可以在顶部栏使用 **App Menu**。XWayland 重建后，重新打开的 X11 应用可重新登记菜单，原 Shell 保持运行。[Registrar 菜单验证](docs/verification/2026-11-20-m3-registrar-application-menu.md)
 
 Qt 应用可以在首次进入子菜单时生成条目。等待较久时，Orca 会读出 **Loading menu…**，可按 **Esc** 关闭弹窗。通过 **Super+F2** 进入顶部栏后，再按一次 **Esc** 可回到原应用。[Qt 动态子菜单验证](docs/verification/2026-11-20-m3-qt-lazy-submenus.md) · [Qt 菜单读屏验证](docs/verification/2026-11-20-m3-qt-menu-orca.md)
 
