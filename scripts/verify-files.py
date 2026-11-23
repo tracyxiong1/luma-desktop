@@ -58,6 +58,7 @@ def main():
     parser.add_argument('--undo-file-batch', action='store_true', help='undo completed items through Queue')
     parser.add_argument('--preview', action='store_true')
     parser.add_argument('--preview-keyboard', action='store_true', help='verify keyboard and AT-SPI in Quick Preview')
+    parser.add_argument('--preview-layout', action='store_true', help='verify Quick Preview stays within the client during output changes')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'),
                         help='verify the installed product and its sealed runtime')
@@ -73,7 +74,7 @@ def main():
     if args.batch_keyboard_caret and not args.batch_status:
         parser.error('--batch-keyboard-caret requires --batch-status')
     args.tasks = args.tasks or args.batch_status
-    args.preview = args.preview or args.preview_keyboard
+    args.preview = args.preview or args.preview_keyboard or args.preview_layout
     args.batch_tasks = args.batch_tasks or args.batch_status
     args.breadcrumb_focus = args.breadcrumb_focus or args.breadcrumb_wheel
     task_speech = bool(args.orca_runtime and args.task_recovery)
@@ -1441,7 +1442,29 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 result['batch_tasks']=files()
                 ev('key','ctrl+l');ev('key','ctrl+a');ev('type','--clearmodifiers',str(fixture));ev('key','Return');loaded(fixture)
             if args.preview:
-                if remote:
+                def preview_output(width, height, scale):
+                    if remote:
+                        response = remote.configure_output(width, height, scale)
+                    else:
+                        response = control.request('configure_output', width=width, height=height, scale=scale)
+                    assert response['status'] == 'accepted', response
+
+                    def applied():
+                        output = state()['outputs'][0]
+                        w = window()
+                        ui = files()['ui']
+                        frame = ui['resizeFrame']
+                        return (output['configuration_id'] == response['configuration_id']
+                                and tuple(output[k] for k in ('width', 'height', 'scale')) == (width, height, scale)
+                                and ui['scale'] == scale and not w['layout_pending']
+                                and (frame['width'], frame['height']) == (w['width'], w['height'])
+                                and w['height'] <= max(300, output['work_area']['height']))
+
+                    wait(applied, 'actual narrow preview output')
+
+                if args.preview_layout:
+                    preview_output(800, 600, 1.25)
+                elif remote:
                     remote.configure_output(640,480,1.5)
                     wait(lambda:files()['ui']['scale']==1.5 and window()['height']<=state()['outputs'][0]['work_area']['height']and not window()['layout_pending'],'actual narrow preview output')
                 ev('key','ctrl+l');ev('key','ctrl+a');ev('type','--clearmodifiers',str(preview_folder));ev('key','Return');loaded(preview_folder)
@@ -1508,6 +1531,36 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 else:
                     click('previewNext')
                 preview_ready('03-pages.pdf','pdf');assert files()['preview']['pages']==2 and files()['preview']['page']==1
+                if args.preview_layout:
+                    result['preview_layout'] = []
+
+                    def capture_preview_layout(label):
+                        value = preview_ready('03-pages.pdf', 'pdf')
+                        ui = value['ui']
+                        frame, button, viewport = (ui[k] for k in ('resizeFrame', 'previewClose', 'previewViewport'))
+                        observation = dict(mode=label, scale=ui['scale'], frame={k:frame[k] for k in ('width', 'height')},
+                                           button=button, viewport=viewport)
+                        result['preview_layout'].append(observation)
+                        shot = run/f'preview-layout-{label}.png'
+                        capture(session['display'], session['xauthority'], shot, session['host_window'])
+                        assert viewport['y'] >= ui['chrome']['height'] and viewport['height'] > 0, observation
+                        assert button['enabled'] and button['y'] >= viewport['y'] + viewport['height'], observation
+                        assert 0 <= button['x'] < button['x'] + button['width'] <= frame['width'], observation
+                        assert button['y'] + button['height'] <= frame['height'] - 8, observation
+                        return observation
+
+                    initial_layout = capture_preview_layout('initial')
+                    preview_output(640, 480, 1.5)
+                    resized = capture_preview_layout('resized')
+                    assert resized['frame']['height'] < initial_layout['frame']['height'], resized
+                    button = resized['button']
+                    # Target the part of the footer that must remain clickable after the resize.
+                    click_box(dict(button, y=button['y'] + button['height'] - 4, height=2))
+                    wait(lambda: not files()['ui'].get('previewVisible') and files()['ui']['listingFocused'],
+                         'the bottom edge of Close dismisses the preview and restores focus')
+                    ev('key', 'space')
+                    preview_ready('03-pages.pdf', 'pdf')
+                    record('Quick Preview keeps the full Close button after a live output resize and scale change')
                 pdf_one=preview_pixel(.2,.1,(255,0,0),'preview-pdf-one.png')
                 if args.preview_keyboard:
                     ev('key', 'Page_Down')

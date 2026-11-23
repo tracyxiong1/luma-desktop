@@ -136,9 +136,10 @@ ApplicationWindow {
         id: previewDialog
         property real zoom: 1
         onZoomChanged: if (visible) Qt.callLater(updatePreviewViewport)
+        parent: root.contentItem
         anchors.centerIn: parent
-        width: Math.min(840, root.width - 24)
-        height: Math.min(640, root.height - 24)
+        width: Math.max(0, Math.min(840, parent.width - 24))
+        height: Math.max(0, Math.min(640, parent.height - 24))
         modal: false
         focus: true
         title: "Quick Preview"
