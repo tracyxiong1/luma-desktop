@@ -191,10 +191,14 @@ class Viewer:
         wait(lambda: self.owner()['phase'] == 'active' and
              self.owner()['browser_lease'] == self.leases[-1], 'active browser lease')
 
-    def post(self, *, client=None, origin=None, lease=None, profile=None):
+    def post(self, *, client=None, origin=None, lease=None, profile=None, playback=None, replace=False):
         data = {'lease': lease or self.leases[-1]}
         if profile is not None:
             data['profile'] = profile
+        if playback is not None:
+            data['playback'] = playback
+        if replace:
+            data['replace'] = True
         response = (client or self.page.request).post(self.base+'/audio',
             data=data, headers={'Origin':origin or self.base},
             timeout=3500)
@@ -265,6 +269,12 @@ def exercise(desk, source, browser_audio, commands, daemon, playwright, record):
     desk.start()
     stream = wait(lambda: remote_capture(source), 'actual PulseAudio monitor source output')
     assert desk.post() == (409, {'error':'audio_busy'})
+    if desk.page.request.get(desk.base+'/session').json().get('audio_handoff'):
+        assert desk.post(profile='voice', replace=True) == (400, {'error':'audio_handoff'})
+        assert desk.post(profile='voice', playback='00000000-0000-0000-0000-000000000000',
+                         replace=True) == (409, {'error':'audio_handoff'})
+        assert remote_capture(source)['index'] == stream['index']
+        record('a missing or unrelated handoff token leaves the active recorder intact')
     record('the remote application and Chromium use distinct audio servers and stereo channel content survives',
            **audible())
     assert Path('/proc',str(stream['properties']['application.process.id']), 'exe').exists()

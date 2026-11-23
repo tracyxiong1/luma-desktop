@@ -4,6 +4,7 @@
 import argparse
 from contextlib import ExitStack
 import hashlib
+from itertools import groupby
 import json
 import os
 from pathlib import Path
@@ -97,7 +98,23 @@ def monitor(desk, relay, pcm, position, result):
 def change_rate(args, desk, relay, speaker, result):
     assert result['profile'] == 'stereo'
     result['starting_stereo_amplitudes'] = AUDIO['wait_for_stereo'](speaker, AUDIO['stereo_present'])
+    events = result['audio_events_after_drop'] = []
     start = time.monotonic()
+
+    def record_event(kind, request, status=None):
+        if urlsplit(request.url).path != '/audio':
+            return
+        now = time.monotonic()
+        with relay.lock:
+            reserved = max(0, relay.shared_clock['down'] - now)
+        events.append(dict(event=kind, profile=request.post_data_json.get('profile', 'stereo'),
+                           seconds=round(now - start, 3), reserved_down_ms=round(reserved * 1000),
+                           status=status))
+
+    desk.page.on('request', lambda request: record_event('request', request))
+    desk.page.on('requestfailed', lambda request: record_event('aborted', request))
+    desk.page.on('requestfinished', lambda request: record_event('finished', request))
+    desk.page.on('response', lambda response: record_event('response', response.request, response.status))
     relay.set_shared_rate(args.drop_to_kbps * 1000)
     if args.restore_after is not None:
         desk.page.wait_for_timeout(args.restore_after * 1000)
@@ -112,6 +129,19 @@ def change_rate(args, desk, relay, speaker, result):
 
         result['transition'] = wait(settled, 'voice response after rate reduction or connection loss', 11)
         result['transition_seconds'] = round(time.monotonic() - start, 3)
+
+
+def longest_audio_gap(pcm):
+    raw = pcm.read_bytes()
+    block = AUDIO['FRAME_BYTES'] * 5
+    matched = []
+    for i in range(0, len(raw) - block + 1, block):
+        power = AUDIO['tone_powers'](raw[i:i + block])
+        matched.append(AUDIO['stereo_present'](power) or all(min(channel) > 1500 for channel in power))
+    first = matched.index(True)
+    after_last = len(matched) - matched[::-1].index(True)
+    return max((sum(1 for _ in group) * 100 for value, group in groupby(matched[first:after_last])
+                if not value), default=0)
 
 
 def exercise(base, args, result):
@@ -168,6 +198,8 @@ def exercise(base, args, result):
             result['capture_sample_specification'] = capture['sample_specification'] if capture else None
             monitor(desk, relay, pcm, position, result)
             assert desk.leases == [original_lease], 'the browser may use only its original connection'
+        if args.drop_to_kbps:
+            result['longest_unmatched_interval_ms'] = longest_audio_gap(pcm)
         if result['final_browser']['state'] == 'connected':
             browser.page.screenshot(path=str(base/'motion-and-audio.png'))
     assert releases.validate(args.bundle) == (product, manifest)
@@ -181,6 +213,7 @@ def main():
     parser.add_argument('--drop-to-kbps', type=int, help='reduce the link rate during stereo playback')
     parser.add_argument('--restore-after', type=float, help='restore the original rate after this many seconds')
     parser.add_argument('--manual-stereo', action='store_true', help='explicitly choose stereo before playback')
+    parser.add_argument('--max-switch-gap-ms', type=int, help='fail if the tone gap during a profile switch exceeds this')
     parser.add_argument('--firefox-executable', type=Path, help='use a Playwright-patched Firefox')
     parser.add_argument('--expect', choices=['voice', 'stereo'], required=True)
     args = parser.parse_args()
@@ -190,6 +223,9 @@ def main():
         parser.error('--drop-to-kbps must be positive and less than --link-kbps')
     if args.restore_after is not None and (not args.drop_to_kbps or not 0 < args.restore_after <= 10):
         parser.error('--restore-after requires --drop-to-kbps and must be between 0 and 10 seconds')
+    if args.max_switch_gap_ms is not None and (args.max_switch_gap_ms < 0 or not args.drop_to_kbps
+                                              or args.restore_after is not None or args.expect != 'voice'):
+        parser.error('--max-switch-gap-ms requires a permanent rate drop with --expect voice')
     base = Path(tempfile.mkdtemp(prefix='remote-audio-motion-', dir=ROOT/'.local'))
     print(base, flush=True)
     result = dict(passed=False, bundle=args.bundle, shared_link_kbps=args.link_kbps, one_way_delay_ms=75,
@@ -208,6 +244,8 @@ def main():
             assert result['transition'] == args.expect and result['transition_seconds'] <= 5
         if args.restore_after is not None and args.expect == 'stereo':
             assert result['audio_responses'] == [[200, 'stereo']], result['audio_responses']
+        if args.max_switch_gap_ms is not None:
+            assert result['longest_unmatched_interval_ms'] <= args.max_switch_gap_ms, result['audio_events_after_drop']
         assert len({pixel for _, pixel in result['motion_samples'] if pixel is not None}) > 1
         assert 200 in result['audio_status_codes'] and all(result['downstream_bytes'].values())
         assert result['windows_100ms'] >= (MOTION_SECONDS - 1) * 10 and not result['silent_seconds'], result
