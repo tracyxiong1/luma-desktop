@@ -160,10 +160,9 @@ def main():
                             and not w['layout_pending'] and w['tile'] == tile and w['fullscreen'] == full
                             and (w['maximized_horizontal'], w['maximized_vertical']) == axes
                             and (expected is None or rect(w) == expected)
-                            and [w['buffer']['width'], w['buffer']['height']] == rect(w)[2:] and w)
-                presented = wait(committed, f'committed X11 geometry {tile} {expected}')
-                assert x_geometry() == rect(presented), (x_geometry(), presented)
-                return presented
+                            and [w['buffer']['width'], w['buffer']['height']] == rect(w)[2:]
+                            and x_geometry() == rect(w) and w)
+                return wait(committed, f'committed compositor, buffer and X11 geometry {tile} {expected}')
 
             def begin():
                 w = window()
