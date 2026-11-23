@@ -137,9 +137,20 @@ class Preview(QObject):
 
     @Slot(int)
     def stepPage(self,distance):
-        page=self._page+distance
-        if self.kind=='pdf'and 0<=page<self.pages:
-            self._page=page;self.refresh()
+        self.goToPage(self.page + distance)
+
+    @Slot(int, result=bool)
+    def goToPage(self, page):
+        if (not self._opened or self.busy or self.browser.busy
+                or self.kind != 'pdf' or not 1 <= page <= self.pages):
+            return False
+        row = self.selected()
+        if row is None or self.signature(row) != self._signature:
+            return False
+        if page != self.page:
+            self._page = page - 1
+            self.start(row, copy_image=False)
+        return True
 
     @Slot()
     def retry(self):

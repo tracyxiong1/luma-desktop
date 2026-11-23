@@ -60,6 +60,7 @@ def main():
     parser.add_argument('--preview-keyboard', action='store_true', help='verify keyboard and AT-SPI in Quick Preview')
     parser.add_argument('--preview-navigation', action='store_true', help='verify keyboard zoom and panning in Quick Preview')
     parser.add_argument('--preview-anchor', action='store_true', help='verify the preview retains its reading position across zoom and resize')
+    parser.add_argument('--preview-page-jump', action='store_true', help='verify direct PDF page entry through keyboard and AT-SPI')
     parser.add_argument('--preview-layout', action='store_true', help='verify Quick Preview stays within the client during output changes')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'),
@@ -77,8 +78,8 @@ def main():
         parser.error('--batch-keyboard-caret requires --batch-status')
     args.tasks = args.tasks or args.batch_status
     args.preview_navigation = args.preview_navigation or args.preview_anchor
-    args.preview_layout = args.preview_layout or args.preview_anchor
-    args.preview_keyboard = args.preview_keyboard or args.preview_navigation
+    args.preview_layout = args.preview_layout or args.preview_anchor or args.preview_page_jump
+    args.preview_keyboard = args.preview_keyboard or args.preview_navigation or args.preview_page_jump
     args.preview = args.preview or args.preview_keyboard or args.preview_layout
     args.batch_tasks = args.batch_tasks or args.batch_status
     args.breadcrumb_focus = args.breadcrumb_focus or args.breadcrumb_wheel
@@ -229,7 +230,9 @@ if sys.argv[0].endswith('/files/task_worker.py'):
             result.setdefault('private_sources',{})[str(module.relative_to(ROOT))]=digest(module)
         if args.preview:
             from preview_fixtures import create
-            preview_folder=fixture/'Preview';preview_expected=create(preview_folder)
+            preview_folder=fixture/'Preview'
+            preview_expected=create(preview_folder, third_page=args.preview_page_jump)
+            pdf_pages = 3 if args.preview_page_jump else 2
             (preview_folder/'11-held.txt').write_text('Actual held preview read')
             (preview_folder/'12-after.txt').write_text('Current selection after held read')
             (preview_folder/'13-late.txt').write_text('Completed old response must stay old')
@@ -1624,7 +1627,8 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     ev('key', 'space')
                 else:
                     click('previewNext')
-                preview_ready('03-pages.pdf','pdf');assert files()['preview']['pages']==2 and files()['preview']['page']==1
+                value = preview_ready('03-pages.pdf', 'pdf')
+                assert value['preview']['pages'] == pdf_pages and value['preview']['page'] == 1
                 if args.preview_layout:
                     result['preview_layout'] = []
 
@@ -1664,12 +1668,12 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 preview_ready('03-pages.pdf','pdf')
                 pdf_two=preview_pixel(.2,.1,(0,0,255),'preview-pdf-two.png');result['preview_pdf_pixels']=[pdf_one,pdf_two]
                 if args.preview_keyboard:
-                    first = actor.node('03-pages.pdf, page 2 of 2', 'graphic', focused=True)
+                    first = actor.node(f'03-pages.pdf, page 2 of {pdf_pages}', 'graphic', focused=True)
                     ev('key', 'Page_Up')
                     wait(lambda: files()['preview']['page'] == 1, 'Page Up returns to the first PDF page')
                     preview_ready('03-pages.pdf', 'pdf')
                     preview_pixel(.2,.1,(255,0,0),'preview-pdf-keyboard-first.png')
-                    second = actor.node('03-pages.pdf, page 1 of 2', 'graphic', focused=True)
+                    second = actor.node(f'03-pages.pdf, page 1 of {pdf_pages}', 'graphic', focused=True)
                     assert first['path'] == second['path']
                     result['preview_pdf_accessibility'] = [first, second]
                     record('Page Down and Page Up update PDF pixels and the focused AT-SPI page name on the same object')
@@ -1682,7 +1686,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                             value = preview_ready('03-pages.pdf', 'pdf')
                             assert value['ui']['previewZoom'] == 1.5
                             wait(lambda: files()['ui']['previewImageScroll']['y'] == 0, 'new page starts at the top')
-                            assert actor.node('03-pages.pdf, page 2 of 2', 'graphic', focused=True)['path'] == second['path']
+                            assert actor.node(f'03-pages.pdf, page 2 of {pdf_pages}', 'graphic', focused=True)['path'] == second['path']
                             pan_to_edge('Down', 'y', True)
                             click('previewNext')
                             preview_ready('04-binary.bin', status='unsupported')
@@ -1694,9 +1698,56 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                             record('paging and switching files reset the PDF viewport to the destination top')
                         top = pan_to_edge('Up', 'y', False)
                         preview_zoom('ctrl+0', 1)
-                        assert actor.node('03-pages.pdf, page 1 of 2', 'graphic', focused=True)['path'] == second['path']
+                        assert actor.node(f'03-pages.pdf, page 1 of {pdf_pages}', 'graphic', focused=True)['path'] == second['path']
                         result['preview_keyboard_pdf_pan'] = dict(top=top, bottom=bottom)
                         record('PDF zoom and keyboard panning keep the same page and focused AT-SPI graphic')
+                    if args.preview_page_jump:
+                        field = files()['ui']['previewPageNumber']
+                        frame = files()['ui']['resizeFrame']
+                        assert field['width'] >= 44 and 0 <= field['x'] < field['x'] + field['width'] <= frame['width']
+
+                        def page_entry(*keys):
+                            click('previewPageNumber')
+                            actor.node('PDF page number', 'text', focused=True)
+                            ev('key', 'ctrl+a', 'BackSpace', *keys)
+
+                        generation = files()['preview']['generation']
+                        for keys in ((), ('0',), ('4',), ('1', 'e', '0'), tuple('99999999999999999999')):
+                            page_entry(*keys)
+                            ev('key', 'Return')
+                            rejected = wait(lambda: (f if (f := files())['ui']['previewPageNumberError'] else None),
+                                            'visible feedback for invalid PDF page entry')
+                            assert rejected['preview']['generation'] == generation and rejected['preview']['page'] == 1
+                            entry = actor.node('PDF page number', 'text', focused=True)
+                            assert entry['description'] == 'Enter a page from 1 to 3.', entry
+                        record('invalid, empty and oversized PDF input keeps the same page and gives visible and accessible feedback')
+
+                        page_entry('3')
+                        ev('key', 'Return')
+                        wait(lambda: files()['preview']['page'] == 3, 'keyboard jumps directly over page 2')
+                        jumped = preview_ready('03-pages.pdf', 'pdf')
+                        assert jumped['preview']['generation'] == generation + 1
+                        third = actor.node('03-pages.pdf, page 3 of 3', 'graphic', focused=True)
+                        assert third['path'] == second['path']
+                        result['pdf_jump_pixel'] = preview_pixel(.2, .1, (0,255,0), 'preview-pdf-direct-jump.png')
+                        result['pdf_jump_accessibility'] = third
+                        record('Return at narrow output jumps from page 1 to page 3, presents its pixels and returns to the same accessible graphic')
+
+                        page_entry('3')
+                        ev('key', 'KP_Enter')
+                        actor.node('03-pages.pdf, page 3 of 3', 'graphic', focused=True)
+                        assert files()['preview']['generation'] == jumped['preview']['generation']
+                        record('accepting the current page returns to the page without restarting the renderer')
+
+                        page_entry('2')
+                        click('previewNext')
+                        preview_ready('04-binary.bin', status='unsupported')
+                        wait(lambda: not files()['ui']['previewPageNumberVisible'], 'other file formats hide the PDF page entry')
+                        click('previewPrevious')
+                        reopened = preview_ready('03-pages.pdf', 'pdf')
+                        assert reopened['preview']['page'] == 1 and reopened['ui']['previewPageNumberText'] == '1'
+                        assert digest(preview_folder/'03-pages.pdf') == preview_hashes['03-pages.pdf']
+                        record('changing files discards a draft page entry and reopens the original PDF on page 1')
                     actor.close()
                     actor = None
                 click('previewZoomIn');wait(lambda:files()['ui']['previewZoom']>1 and not files()['preview']['busy']and files()['preview'].get('kind')=='pdf'and files()['ui']['previewImageStatus']==1,'actual bounded PDF zoom')

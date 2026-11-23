@@ -210,7 +210,47 @@ ApplicationWindow {
                 Button { id: previewPrevious; text: "Previous file"; enabled: browser.selectedRow > 0; onClicked: filePreview.stepFile(-1) }
                 Button { id: previewNext; text: "Next file"; enabled: browser.selectedRow + 1 < listing.count; onClicked: filePreview.stepFile(1) }
                 Button { id: previewPagePrevious; implicitWidth: 28; visible: filePreview.kind === "pdf"; text: "‹"; Accessible.name: "Previous PDF page"; enabled: !filePreview.busy && filePreview.page > 1; onClicked: filePreview.stepPage(-1) }
-                Label { text: filePreview.details; color: theme.tokens.colors.muted }
+                Label { visible: filePreview.kind !== "pdf"; text: filePreview.details; color: theme.tokens.colors.muted }
+                TextField {
+                    id: previewPageNumber
+                    objectName: "previewPageNumber"
+                    visible: filePreview.kind === "pdf" && filePreview.pages > 0
+                    readOnly: filePreview.busy || browser.busy
+                    property int viewRevision: filePreview.viewRevision
+                    property string errorText: ""
+                    Layout.preferredWidth: 58
+                    Layout.minimumWidth: 44
+                    Layout.fillHeight: true
+                    horizontalAlignment: TextInput.AlignHCenter
+                    selectByMouse: true
+                    inputMethodHints: Qt.ImhDigitsOnly
+                    Accessible.name: "PDF page number"
+                    Accessible.description: errorText || "Page " + filePreview.page + " of " + filePreview.pages + ". Press Enter to go to a page."
+                    function resetPage() {
+                        text = String(filePreview.page)
+                        errorText = ""
+                    }
+                    Component.onCompleted: resetPage()
+                    onViewRevisionChanged: resetPage()
+                    onActiveFocusChanged: if (!activeFocus) resetPage()
+                    onTextEdited: errorText = ""
+                    onAccepted: {
+                        if (readOnly)
+                            return
+                        const value = text.trim()
+                        const page = Number(value)
+                        if (!/^[0-9]+$/.test(value) || page < 1 || page > filePreview.pages) {
+                            errorText = "Enter a page from 1 to " + filePreview.pages + "."
+                            Accessible.announce(errorText, Accessible.Polite)
+                            return
+                        }
+                        if (filePreview.goToPage(page)) {
+                            resetPage()
+                            previewImage.forceActiveFocus(Qt.OtherFocusReason)
+                        }
+                    }
+                }
+                Label { visible: previewPageNumber.visible; text: "of " + filePreview.pages; color: theme.tokens.colors.muted }
                 Button { id: previewPageNext; implicitWidth: 28; visible: filePreview.kind === "pdf"; text: "›"; Accessible.name: "Next PDF page"; enabled: !filePreview.busy && filePreview.page < filePreview.pages; onClicked: filePreview.stepPage(1) }
                 Button { id: previewZoomOut; visible: (filePreview.kind === "image" || filePreview.kind === "pdf") && filePreview.status === "ready"; text: "−"; Accessible.name: "Zoom out"; implicitWidth: 28; onClicked: previewDialog.changeZoom(previewDialog.zoom / 1.5) }
                 Button { id: previewZoomIn; visible: previewZoomOut.visible; text: "+"; Accessible.name: "Zoom in"; implicitWidth: 28; onClicked: previewDialog.changeZoom(previewDialog.zoom * 1.5) }
@@ -220,7 +260,7 @@ ApplicationWindow {
             }
             RowLayout {
                 Layout.fillWidth: true
-                Label { Layout.fillWidth: true; Layout.preferredHeight: 32; Layout.minimumHeight: 32; Layout.maximumHeight: 32; maximumLineCount: 2; elide: Text.ElideRight; text: filePreview.busy ? "Loading preview…" : filePreview.message; textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: theme.tokens.colors.muted }
+                Label { Layout.fillWidth: true; Layout.preferredHeight: 32; Layout.minimumHeight: 32; Layout.maximumHeight: 32; maximumLineCount: 2; elide: Text.ElideRight; text: previewPageNumber.errorText || (filePreview.busy ? "Loading preview…" : filePreview.message); textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: previewPageNumber.errorText ? theme.tokens.colors.errorStrong : theme.tokens.colors.muted }
                 Button { id: previewCopyImage; text: "Copy Image"; visible: filePreview.kind === "image"; enabled: filePreview.canCopyImage && !browser.busy; onClicked: filePreview.copyImage() }
             }
             Item {
@@ -1244,6 +1284,8 @@ ApplicationWindow {
             previewVisible: previewDialog.visible, previewOpened: previewDialog.opened, previewTextLength: previewText.text.length, previewTextPrefix: previewText.text.slice(0,512), previewReadOnly: previewText.readOnly, previewTextFormat: previewText.textFormat,
             previewImageStatus: previewImage.status, previewZoom: previewDialog.zoom, previewZoomIn: box(previewZoomIn), previewFit: box(previewFit), previewImageScroll: {x:previewImageScroll.contentX,y:previewImageScroll.contentY,width:previewImageScroll.contentWidth,height:previewImageScroll.contentHeight}, previewImagePainted: {width:previewImage.paintedWidth,height:previewImage.paintedHeight}, previewImageSize: {width: previewImage.sourceSize.width,height: previewImage.sourceSize.height}, previewViewport: box(previewViewport),
             previewNext: box(previewNext), previewPrevious: box(previewPrevious), previewPageNext: box(previewPageNext), previewPagePrevious: box(previewPagePrevious), previewRetry: box(previewRetry), previewCopyImage: box(previewCopyImage), previewClose: box(previewDialog.standardButton(Dialog.Close)),
+            previewPageNumber: box(previewPageNumber), previewPageNumberVisible: previewPageNumber.visible,
+            previewPageNumberText: previewPageNumber.text, previewPageNumberError: previewPageNumber.errorText,
             selectedRows: browser.selectedRows, copyTask: box(copyTask), moveTask: box(moveTask), renameTask: box(renameTask), trashTask: box(trashTask),
             copyFiles: box(copyFiles), cutFiles: box(cutFiles), pasteFiles: box(pasteFiles),
             undoTask: box(undoTask), taskHistory: box(taskHistory), cancelTask: box(cancelTask),
