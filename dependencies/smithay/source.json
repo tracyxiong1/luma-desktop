@@ -155,6 +155,10 @@
     {
       "path": "dependencies/smithay/0038-release-both-selections-on-requestor-close.patch",
       "sha256": "fc9a91568956973672bd0d6256bb9d7d452e914ad0cbc79828861178df25ca90"
+    },
+    {
+      "path": "dependencies/smithay/0039-key-outgoing-selection-by-property.patch",
+      "sha256": "53a7e468e4c878eafd8cea9bad82f2e557451fe48c8dc2b2f17e22a536691579"
     }
   ]
 }

@@ -1,0 +1,119 @@
+--- a/src/xwayland/xwm/mod.rs
++++ b/src/xwayland/xwm/mod.rs
+@@ -669,6 +669,10 @@
+ }
+ 
+ impl OutgoingTransfer {
++    fn uses_property(&self, requestor: X11Window, property: Atom) -> bool {
++        self.request.requestor == requestor && self.request.property == property
++    }
++
+     fn flush_data(&mut self) -> Result<usize, ReplyOrIdError> {
+         let len = std::cmp::min(self.source_data.len(), INCR_CHUNK_SIZE);
+ 
+@@ -2410,28 +2414,20 @@
+                         )
+                         .map_err(|err| ConnectionError::IoError(std::io::Error::from(err)))?;
+ 
+-                        // It seems that if we ever try to reply to a selection request after
+-                        // another has been sent by the same requestor, the requestor never reads
+-                        // from it. It appears to only ever read from the latest, so purge stale
+-                        // transfers to prevent clipboard hangs.
+-
+-                        // TODO: Drain filter
+-                        let mut i = 0;
+-                        while i < selection.outgoing.len() {
+-                            let transfer = &mut selection.outgoing[i];
+-                            if transfer.request.requestor == n.requestor {
+-                                debug!(
+-                                    requestor = transfer.request.requestor,
+-                                    "Destroying stale transfer",
+-                                );
+-                                send_selection_notify_resp(&transfer.conn, &transfer.request, false)?;
+-                                selection.outgoing.remove(i).destroy(loop_handle);
+-                            } else {
+-                                i += 1;
+-                            }
++                        let requestor = n.requestor;
++                        let property = n.property;
++                        // A requestor can receive several formats on distinct properties.
++                        // Reusing a property still supersedes the transfer on that property.
++                        if let Some(index) = selection
++                            .outgoing
++                            .iter()
++                            .position(|t| t.uses_property(requestor, property))
++                        {
++                            let transfer = &selection.outgoing[index];
++                            debug!(requestor, property, "Destroying stale transfer");
++                            send_selection_notify_resp(&transfer.conn, &transfer.request, false)?;
++                            selection.outgoing.remove(index).destroy(loop_handle);
+                         }
+-
+-                        let requestor = n.requestor;
+ 
+                         let token = loop_handle.insert_source(
+                             Generic::new(recv_fd, Interest::READ, Mode::Level),
+@@ -2445,7 +2441,7 @@
+                                 if let Some(index) = selection
+                                     .outgoing
+                                     .iter()
+-                                    .position(|t| t.request.requestor == requestor)
++                                    .position(|t| t.uses_property(requestor, property))
+                                 {
+                                     let transfer = &mut selection.outgoing[index];
+                                     let await_property = match read_selection_callback(
+@@ -2575,28 +2571,17 @@
+             }
+ 
+             if n.state == Property::DELETE {
+-                if let Some(selection) = if xwm
+-                    .clipboard
+-                    .outgoing
+-                    .iter()
+-                    .any(|t| t.incr && t.request.requestor == n.window && t.request.property == n.atom)
++                let property_index = |selection: &XWmSelection| {
++                    selection
++                        .outgoing
++                        .iter()
++                        .position(|t| t.incr && t.uses_property(n.window, n.atom))
++                };
++                if let Some((selection, index)) = property_index(&xwm.clipboard)
++                    .map(|index| (&mut xwm.clipboard, index))
++                    .or_else(|| property_index(&xwm.primary).map(|index| (&mut xwm.primary, index)))
+                 {
+-                    Some(&mut xwm.clipboard)
+-                } else if xwm
+-                    .primary
+-                    .outgoing
+-                    .iter()
+-                    .any(|t| t.incr && t.request.requestor == n.window && t.request.property == n.atom)
+-                {
+-                    Some(&mut xwm.primary)
+-                } else {
+-                    None
+-                } {
+-                    let transfer = selection
+-                        .outgoing
+-                        .iter_mut()
+-                        .find(|t| t.incr && t.request.requestor == n.window && t.request.property == n.atom)
+-                        .unwrap();
++                    let transfer = &mut selection.outgoing[index];
+ 
+                     transfer.property_set = false;
+                     if transfer.flush_property_on_delete {
+@@ -2616,13 +2601,8 @@
+                                 // all bytes have been transferred but the final 0-byte data chunk
+                                 // hasn't been sent yet
+                                 transfer.flush_property_on_delete = true;
+-                            } else if let Some(pos) = selection
+-                                .outgoing
+-                                .iter()
+-                                .position(|t| t.request.requestor == requestor)
+-                            {
+-                                // done
+-                                selection.outgoing.remove(pos);
++                            } else {
++                                selection.outgoing.remove(index);
+                             }
+                         }
+                     }

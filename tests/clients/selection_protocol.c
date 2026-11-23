@@ -25,12 +25,15 @@ struct offer {
     size_t count;
     struct offer *next;
 };
-struct source {
-    struct wl_data_source *object;
-    struct zwp_primary_selection_source_v1 *primary_object;
+struct payload {
     char *mime;
     void *mapping;
     size_t size;
+};
+struct source {
+    struct wl_data_source *object;
+    struct zwp_primary_selection_source_v1 *primary_object;
+    struct payload formats[2];
     unsigned generation, users;
     bool cancelled;
     struct source *next;
@@ -38,6 +41,7 @@ struct source {
 struct send_job {
     int fd;
     struct source *source;
+    const void *mapping;
     uint64_t id, bytes, size;
     unsigned generation;
     bool active, done, blocked;
@@ -103,10 +107,10 @@ static void save(void) {
     json_string(out, receive_error);
     fprintf(out, "},\"source\":{\"generation\":%u,\"offered\":%s,\"mime\":", source_generation,
             current_source && !current_source->cancelled ? "true" : "false");
-    json_string(out, current_source ? current_source->mime : "");
+    json_string(out, current_source ? current_source->formats[0].mime : "");
     fprintf(out, ",\"size\":%zu},\"send\":{\"bytes\":%" PRIu64 ",\"active\":%u,\"completed\":%" PRIu64
             ",\"blocked\":%s,\"blocked_events\":%" PRIu64 ",\"transfers\":[",
-            current_source ? current_source->size : 0, send_bytes, sending, send_completed,
+            current_source ? current_source->formats[0].size : 0, send_bytes, sending, send_completed,
             blocked ? "true" : "false", blocked_events);
     bool first = true;
     for (int i = 0; i < MAX_SENDS; i++) if (sends[i].id) {
@@ -159,8 +163,12 @@ static void source_release(struct source *source) {
     while (*entry && *entry != source) entry = &(*entry)->next;
     if (*entry) *entry = source->next;
     if (current_source == source) current_source = NULL;
-    if (source->mapping) munmap(source->mapping, source->size);
-    free(source->mime); free(source);
+    for (size_t i = 0; i < sizeof source->formats / sizeof source->formats[0]; i++) {
+        struct payload *format = &source->formats[i];
+        if (format->mapping) munmap(format->mapping, format->size);
+        free(format->mime);
+    }
+    free(source);
 }
 static void send_close(struct send_job *job, bool done) {
     close(job->fd); job->fd = -1; job->active = job->blocked = false; job->done = done;
@@ -173,7 +181,7 @@ static void send_pump(struct send_job *job) {
     while (job->active && job->bytes < job->size && budget) {
         size_t amount = (size_t)(job->size - job->bytes);
         if (amount > budget) amount = budget;
-        ssize_t written = write(job->fd, (const unsigned char *)job->source->mapping + job->bytes, amount);
+        ssize_t written = write(job->fd, (const unsigned char *)job->mapping + job->bytes, amount);
         if (written < 0 && errno == EINTR) continue;
         if (written < 0 && (errno == EAGAIN || errno == EWOULDBLOCK)) {
             if (!job->blocked) blocked_events++;
@@ -192,12 +200,19 @@ static void source_target(void *data, struct wl_data_source *object, const char 
     (void)data; (void)object; (void)mime;
 }
 static void start_send(struct source *source, const char *mime, int fd) {
+    const struct payload *format = NULL;
+    for (size_t i = 0; i < sizeof source->formats / sizeof source->formats[0]; i++) {
+        if (source->formats[i].mime && !strcmp(mime, source->formats[i].mime)) {
+            format = &source->formats[i];
+            break;
+        }
+    }
     struct send_job *job = NULL;
     for (int i = 0; i < MAX_SENDS; i++) if (!sends[i].active && (!job || sends[i].id < job->id)) job = &sends[i];
-    if (!job || strcmp(mime, source->mime) || nonblocking(fd) < 0) {
+    if (!job || !format || nonblocking(fd) < 0) {
         close(fd); snprintf(command_error, sizeof command_error, "send rejected: capacity, MIME or FD error"); save(); return;
     }
-    *job = (struct send_job){.fd=fd, .source=source, .id=++send_id, .size=source->size,
+    *job = (struct send_job){.fd=fd, .source=source, .mapping=format->mapping, .id=++send_id, .size=format->size,
                              .generation=source->generation, .active=true};
     source->users++; send_pump(job); save();
 }
@@ -386,12 +401,32 @@ static void set_primary_source(struct source *source) {
     }
     source->primary_object = zwp_primary_selection_device_manager_v1_create_source(primary_manager);
     zwp_primary_selection_source_v1_add_listener(source->primary_object, &primary_source_listener, source);
-    zwp_primary_selection_source_v1_offer(source->primary_object, source->mime);
+    zwp_primary_selection_source_v1_offer(source->primary_object, source->formats[0].mime);
     zwp_primary_selection_device_v1_set_selection(primary_device, source->primary_object, input_serial);
 }
+static bool load_payload(struct payload *format, const char *mime, const char *path) {
+    struct stat statbuf;
+    int fd = open(path, O_RDONLY | O_CLOEXEC | O_NONBLOCK);
+    if (fd < 0 || fstat(fd, &statbuf) < 0 || !S_ISREG(statbuf.st_mode) ||
+        statbuf.st_size < 0 || (uintmax_t)statbuf.st_size > SIZE_MAX) {
+        if (fd >= 0) close(fd);
+        snprintf(command_error, sizeof command_error, "offer requires a readable regular file");
+        return false;
+    }
+    size_t size = (size_t)statbuf.st_size;
+    void *mapping = size ? mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0) : NULL;
+    close(fd);
+    if (mapping == MAP_FAILED) {
+        snprintf(command_error, sizeof command_error, "mmap: %s", strerror(errno));
+        return false;
+    }
+    format->mime = strdup(mime); if (!format->mime) abort();
+    format->mapping = mapping; format->size = size;
+    return true;
+}
 static void command(char *line) {
-    char *words[5], *context = NULL; size_t count = 0;
-    for (char *word = strtok_r(line, " \t\r", &context); word && count < 5; word = strtok_r(NULL, " \t\r", &context)) words[count++] = word;
+    char *words[6], *context = NULL; size_t count = 0;
+    for (char *word = strtok_r(line, " \t\r", &context); word && count < 6; word = strtok_r(NULL, " \t\r", &context)) words[count++] = word;
     seq++; command_error[0] = 0;
     if (!count) snprintf(command_error, sizeof command_error, "empty command");
     else if (!strcmp(words[0], "hold-offer") && count == 1) {
@@ -422,35 +457,30 @@ static void command(char *line) {
         if (receiving) reading = false; else snprintf(command_error, sizeof command_error, "no active receive");
     } else if (!strcmp(words[0], "cancel") && count == 1) receive_close();
     else if (((!strcmp(words[0], "offer") || !strcmp(words[0], "transient-offer")) && (count == 3 || count == 4))
+             || (!strcmp(words[0], "offer") && count == 5)
              || (!strcmp(words[0], "offer-primary") && count == 3)) {
         bool primary = !strcmp(words[0], "offer-primary");
         if (!keyboard_focus || !input_serial) snprintf(command_error, sizeof command_error, "offer requires a real focused key/button press");
         else if (primary && !primary_manager) snprintf(command_error, sizeof command_error, "primary selection unavailable");
         else {
-            struct stat statbuf; int fd = open(words[2], O_RDONLY | O_CLOEXEC | O_NONBLOCK);
-            if (fd < 0 || fstat(fd, &statbuf) < 0 || !S_ISREG(statbuf.st_mode) || statbuf.st_size < 0 || (uintmax_t)statbuf.st_size > SIZE_MAX) {
-                if (fd >= 0) close(fd);
-                snprintf(command_error, sizeof command_error, "offer requires a readable regular file");
+            struct source *value = calloc(1, sizeof *value); if (!value) abort();
+            if (!load_payload(&value->formats[0], words[1], words[2]) ||
+                (count == 5 && !load_payload(&value->formats[1], words[3], words[4]))) {
+                value->cancelled = true;
+                source_release(value);
             } else {
-                size_t size = (size_t)statbuf.st_size;
-                void *mapping = size ? mmap(NULL, size, PROT_READ, MAP_PRIVATE, fd, 0) : NULL; close(fd);
-                if (mapping == MAP_FAILED) snprintf(command_error, sizeof command_error, "mmap: %s", strerror(errno));
+                value->generation = ++source_generation;
+                value->next = sources; sources = current_source = value;
+                if (primary) set_primary_source(value);
                 else {
-                    struct source *value = calloc(1, sizeof *value); if (!value) abort();
-                    value->mime = strdup(words[1]); if (!value->mime) abort();
-                    value->mapping = mapping; value->size = size; value->generation = ++source_generation;
-                    value->next = sources; sources = current_source = value;
-                    if (primary) set_primary_source(value);
-                    else {
-                        value->object = wl_data_device_manager_create_data_source(manager);
-                        wl_data_source_add_listener(value->object, &source_listener, value);
-                        wl_data_source_offer(value->object, value->mime);
-                        if (count == 4) wl_data_source_offer(value->object, words[3]);
-                        wl_data_device_set_selection(device, value->object, input_serial);
-                        if (!strcmp(words[0], "transient-offer")) {
-                            wl_data_source_destroy(value->object);
-                            value->object = NULL;
-                        }
+                    value->object = wl_data_device_manager_create_data_source(manager);
+                    wl_data_source_add_listener(value->object, &source_listener, value);
+                    wl_data_source_offer(value->object, value->formats[0].mime);
+                    if (count >= 4) wl_data_source_offer(value->object, words[3]);
+                    wl_data_device_set_selection(device, value->object, input_serial);
+                    if (!strcmp(words[0], "transient-offer")) {
+                        wl_data_source_destroy(value->object);
+                        value->object = NULL;
                     }
                 }
             }
