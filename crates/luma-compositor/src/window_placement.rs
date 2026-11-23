@@ -8,7 +8,7 @@ use smithay::{
 };
 use std::{
     collections::BTreeMap,
-    io,
+    fs, io,
     path::{Path, PathBuf},
 };
 
@@ -185,18 +185,66 @@ struct DocumentPlacements {
     document_windows: Vec<DocumentPlacement>,
 }
 
+#[derive(Serialize, Deserialize)]
+#[serde(deny_unknown_fields)]
+struct X11AxisWrite {
+    version: u32,
+    documents: Vec<DocumentPlacement>,
+    axes: Vec<DocumentPlacement>,
+}
+
+impl X11AxisWrite {
+    fn valid(&self) -> bool {
+        self.version == DOCUMENT_PLACEMENT_VERSION
+            && valid_document_placements(&self.documents)
+            && self
+                .documents
+                .iter()
+                .all(|record| !record.placement.layout.base.single_axis())
+            && valid_document_placements(&self.axes)
+            && self.axes.iter().all(|axis| {
+                axis.placement.layout.base.single_axis()
+                    && self.documents.iter().any(|record| {
+                        record.fingerprint == axis.fingerprint
+                            && record.placement == axis.placement.without_single_axis()
+                    })
+            })
+    }
+}
+
 fn document_path(path: &Path) -> PathBuf {
     path.with_file_name("window-document-placements.json")
+}
+
+fn load_document_placements(path: &Path) -> io::Result<Vec<DocumentPlacement>> {
+    match profile_storage::load::<DocumentPlacements>(&document_path(path), MAX_PLACEMENT_BYTES)? {
+        Some(extension)
+            if extension.version == DOCUMENT_PLACEMENT_VERSION
+                && valid_document_placements(&extension.document_windows) =>
+        {
+            Ok(extension.document_windows)
+        }
+        None => Ok(Vec::new()),
+        Some(_) => Err(io::Error::new(
+            io::ErrorKind::InvalidData,
+            "invalid or unsupported document window placements",
+        )),
+    }
 }
 
 struct PlacementStorage {
     base: Option<Document>,
     documents: Vec<DocumentPlacement>,
     x11_axes: Vec<DocumentPlacement>,
+    x11_axis_write: Option<X11AxisWrite>,
 }
 
 fn x11_axis_path(path: &Path) -> PathBuf {
     path.with_file_name("window-x11-axis-placements.json")
+}
+
+fn x11_axis_write_path(path: &Path) -> PathBuf {
+    path.with_file_name("window-x11-axis-pending.json")
 }
 
 impl PlacementStorage {
@@ -208,24 +256,7 @@ impl PlacementStorage {
                 "invalid or unsupported window placements",
             ));
         }
-        let documents = match profile_storage::load::<DocumentPlacements>(
-            &document_path(path),
-            MAX_PLACEMENT_BYTES,
-        )? {
-            Some(extension)
-                if extension.version == DOCUMENT_PLACEMENT_VERSION
-                    && valid_document_placements(&extension.document_windows) =>
-            {
-                extension.document_windows
-            }
-            None => Vec::new(),
-            Some(_) => {
-                return Err(io::Error::new(
-                    io::ErrorKind::InvalidData,
-                    "invalid or unsupported document window placements",
-                ));
-            }
-        };
+        let documents = load_document_placements(path)?;
         let mut state = base.clone().unwrap_or_default();
         let embedded = std::mem::replace(&mut state.document_windows, documents.clone());
         if state.version == LEGACY_COMBINED_VERSION {
@@ -256,12 +287,28 @@ impl PlacementStorage {
                 Vec::new()
             }
         };
-        state.overlay_x11_axes(&x11_axes);
+        let x11_axis_write = match profile_storage::load::<X11AxisWrite>(
+            &x11_axis_write_path(path),
+            MAX_PLACEMENT_BYTES,
+        ) {
+            Ok(Some(write)) if write.valid() => Some(write),
+            Ok(None) => None,
+            Ok(Some(_)) | Err(_) => {
+                tracing::warn!("Ignoring unreadable pending X11 axis placement");
+                None
+            }
+        };
+        let axes = x11_axis_write
+            .as_ref()
+            .filter(|write| write.documents == state.document_windows)
+            .map_or(x11_axes.as_slice(), |write| write.axes.as_slice());
+        state.overlay_x11_axes(axes);
         Ok((
             Self {
                 base,
                 documents,
                 x11_axes,
+                x11_axis_write,
             },
             state,
         ))
@@ -274,6 +321,7 @@ impl PlacementStorage {
     }
 
     fn save(&mut self, state: &Document, path: &Path) -> io::Result<()> {
+        self.finish_x11_axis_write(path)?;
         let mut documents = state.document_windows.clone();
         let mut x11_axes = Vec::new();
         for entry in &mut documents {
@@ -282,15 +330,15 @@ impl PlacementStorage {
                 entry.placement = entry.placement.without_single_axis();
             }
         }
-        if self.x11_axes != x11_axes {
-            let extension = DocumentPlacements {
+        if self.x11_axes != x11_axes && self.documents != documents {
+            // Keep the last published axes until the new fallback is durable.
+            // At startup the pending axes apply only to that exact fallback.
+            let write = self.x11_axis_write.insert(X11AxisWrite {
                 version: DOCUMENT_PLACEMENT_VERSION,
-                document_windows: x11_axes,
-            };
-            // Publish supplemental state first. Until its matching fallback
-            // exists, an interrupted write safely reopens the base layout.
-            profile_storage::save(&extension, &x11_axis_path(path))?;
-            self.x11_axes = extension.document_windows;
+                documents: documents.clone(),
+                axes: x11_axes.clone(),
+            });
+            profile_storage::save(write, &x11_axis_write_path(path))?;
         }
         if self.documents != documents || (self.needs_migration() && !documents.is_empty()) {
             let extension = DocumentPlacements {
@@ -301,6 +349,8 @@ impl PlacementStorage {
             profile_storage::save(&extension, &document_path(path))?;
             self.documents = extension.document_windows;
         }
+        self.finish_x11_axis_write(path)?;
+        self.save_x11_axes(path, x11_axes)?;
         let base = Document {
             document_windows: Vec::new(),
             // Clone only the fields written to the base file.
@@ -313,6 +363,39 @@ impl PlacementStorage {
             profile_storage::save(&base, path)?;
             self.base = Some(base);
         }
+        Ok(())
+    }
+
+    fn save_x11_axes(&mut self, path: &Path, axes: Vec<DocumentPlacement>) -> io::Result<()> {
+        if self.x11_axes != axes {
+            let extension = DocumentPlacements {
+                version: DOCUMENT_PLACEMENT_VERSION,
+                document_windows: axes,
+            };
+            profile_storage::save(&extension, &x11_axis_path(path))?;
+            self.x11_axes = extension.document_windows;
+        }
+        Ok(())
+    }
+
+    fn finish_x11_axis_write(&mut self, path: &Path) -> io::Result<()> {
+        let Some(write) = self.x11_axis_write.as_ref() else {
+            return Ok(());
+        };
+        // A failed sync can occur after rename. Consult the actual fallback
+        // before discarding an intent from an earlier failed write.
+        let documents = load_document_placements(path)?;
+        if write.documents == documents {
+            self.save_x11_axes(path, write.axes.clone())?;
+        }
+        self.documents = documents;
+        match fs::remove_file(x11_axis_write_path(path)) {
+            Ok(()) => {}
+            Err(error) if error.kind() == io::ErrorKind::NotFound => {}
+            Err(error) => return Err(error),
+        }
+        fs::File::open(path.parent().unwrap())?.sync_all()?;
+        self.x11_axis_write = None;
         Ok(())
     }
 }
