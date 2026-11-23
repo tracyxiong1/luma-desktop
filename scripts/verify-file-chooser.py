@@ -236,7 +236,9 @@ asyncio.run(probe())
             batch_options=dict(files=[list(os.fsencode(n)+b'\0')for n in batch_names],current_folder=list(os.fsencode(folder)+b'\0'),choices=[['flag','Keep metadata',[],'true']])
             request('SaveFiles',**batch_options);value=settled(folder);assert all(r['directory']for r in value['rows'])
             click('choice:flag');wait(lambda:ui()['choices']=={'flag':'false'},'actual batch option changed')
-            click('currentFolder');wait(lambda:ui()['ui'].get('overwriteVisible')and len(ui()['ui'].get('reviewLabels',[]))==6,'actual batch names review frame')
+            click('currentFolder')
+            wait(lambda: ui()['ui'].get('overwriteReady') and not ui()['ui']['reviewFocusPending']
+                 and len(ui()['ui'].get('reviewLabels', [])) == 6, 'actual batch names review frame')
             proof=ui();assert proof['confirmation']['names']==expected_names and all(v['textFormat']==0 for v in proof['ui']['reviewLabels'])
             chrome=proof['ui']['chrome']
             assert chrome['blocked'] and not any(chrome[b]['enabled'] for b in ('close','minimize','fullscreen'))
@@ -253,6 +255,7 @@ asyncio.run(probe())
                         and label['y'] + label['height'] <= viewport['y'] + viewport['height'] + 1)
 
             initially_clipped = not review_name_visible(-1)
+            assert proof['ui']['reviewFocused'] == initially_clipped
             capture(session['display'],session['xauthority'],run/'chooser-savefiles-review.png',session['host_window'])
             click('review');ev('click',5)
             wait(lambda: review_name_visible(-1), 'actual final batch name is fully inside the scrolled review viewport')
@@ -280,6 +283,7 @@ asyncio.run(probe())
             settled(folder)
             click('currentFolder')
             wait(lambda: ui()['ui'].get('overwriteReady')
+                 and ui()['ui']['reviewFocused']
                  and len(ui()['ui'].get('reviewLabels', [])) == len(keyboard_names),
                  'actual overflowing SaveFiles review is open')
             start_y = ui()['ui']['reviewLabels'][0]['geometry']['y']

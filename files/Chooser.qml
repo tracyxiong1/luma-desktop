@@ -55,7 +55,6 @@ ApplicationWindow {
                 Accessible.role: Accessible.Pane
                 Accessible.name: "Proposed save locations"
                 Accessible.focusable: scrollable
-                onScrollableChanged: overwrite.focusReview()
                 background: Rectangle {
                     visible: reviewScroll.visualFocus
                     color: "transparent"
@@ -103,15 +102,14 @@ ApplicationWindow {
             }
         }
         function focusReview() {
-            if (!opened || !reviewFocusPending || !reviewScroll.scrollable) return;
+            if (!opened || !reviewFocusPending || reviewScroll.availableHeight <= 0) return;
             reviewFocusPending = false;
-            reviewScroll.forceActiveFocus(Qt.TabFocusReason);
+            if (reviewScroll.scrollable) reviewScroll.forceActiveFocus(Qt.TabFocusReason);
         }
         onAboutToShow: reviewFocusPending = chooser.modeName === "save-files"
         onOpened: {
             if (!reviewFocusPending) return;
             reviewScroll.scrollTo(reviewScroll.topY);
-            focusReview();
         }
         onAboutToHide: reviewFocusPending = false
         onAccepted: chooser.confirm(true)
@@ -224,6 +222,8 @@ ApplicationWindow {
     // Publish geometry after layout polish and the actual frame. A popup's
     // visible flag can precede text wrapping and the resulting button layout.
     onFrameSwapped: {
+        // The popup can open before its text has been laid out.
+        overwrite.focusReview();
         if (chooser.diagnostics) {
             function box(item) { let p = item.mapToItem(root.contentItem, 0, 0); return {x:p.x + root.contentItem.x,y:p.y + root.contentItem.y,width:item.width,height:item.height,enabled:item.enabled && item.visible,focused:item.activeFocus}; }
             let rows = [];
@@ -232,7 +232,7 @@ ApplicationWindow {
             for (let i = 0; i < choiceRepeater.count; ++i) { let item = choiceRepeater.itemAt(i); controls[item.modelData.id] = box(item.modelData.options.length ? item.comboControl : item.checkControl); }
             let review = [];
             for (let i = 0; i < reviewRepeater.count; ++i) { let item = reviewRepeater.itemAt(i); review.push({text:item.text,textFormat:item.textFormat,geometry:box(item)}); }
-            chooser.recordUi({chrome:chrome.diagnostics(),resizeFrame:chrome.resizeFrame.diagnostics(),visible:root.visible,width:root.width,height:root.height,path:browser.path,generation:browser.generation,busy:browser.busy,choiceControls:controls,reviewLabels:review,review:box(reviewScroll),reviewFocused:reviewScroll.activeFocus,
+            chooser.recordUi({chrome:chrome.diagnostics(),resizeFrame:chrome.resizeFrame.diagnostics(),visible:root.visible,width:root.width,height:root.height,path:browser.path,generation:browser.generation,busy:browser.busy,choiceControls:controls,reviewLabels:review,review:box(reviewScroll),reviewFocused:reviewScroll.activeFocus,reviewFocusPending:overwrite.reviewFocusPending,
                 active:root.active,showHidden:browser.showHidden,addressFocused:address.activeFocus,address:box(address),addressText:address.text,filename:box(filename),accept:box(accept),cancel:box(cancel),currentFolder:box(currentFolder),filter:box(filters),listing:box(listing),listingFocused:listing.activeFocus,
                 overwriteVisible:overwrite.visible,overwriteReady:overwrite.opened,overwriteYes:box(overwrite.standardButton(Dialog.Yes)),overwriteNo:box(overwrite.standardButton(Dialog.No)),rows:rows});
         }
