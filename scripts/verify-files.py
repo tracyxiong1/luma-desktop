@@ -481,7 +481,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 assert {node['role'] for node in initial_nodes.values()} == {'list item'}
                 initial_states = {name: node['states'] for name, node in initial_nodes.items()}
                 assert {name for name, states in initial_states.items() if 'selected' in states} == {'m.txt'}, initial_states
-                actor.node('Files in this folder', 'list')
+                list_path = actor.node('Files in this folder', 'list')['path']
 
                 def accessible_selection(selected, focused):
                     def settled():
@@ -537,6 +537,19 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 ev('key', 'Escape')
                 accessible_selection(set(), 'b.txt')
                 removed = expect_selection_events(mark, [(name, 0) for name in original_paths])
+                def clear_events():
+                    events = actor.request('events', after=mark)
+                    changes = [event for event in events if event['path'] == list_path
+                               and event['member'] == 'SelectionChanged']
+                    return events if changes else None
+
+                cleared = wait(clear_events, 'AT-SPI reports the list selection change after clearing')
+                parent = [event['sequence'] for event in cleared if event['path'] == list_path
+                          and event['member'] == 'SelectionChanged']
+                children = [event['sequence'] for event in cleared if event['path'] in names_by_path
+                            and event['member'] == 'StateChanged' and event['args'][0] == 'selected']
+                result['clear_selection_events'] = dict(list=parent, rows=children)
+                assert len(parent) == 1 and len(children) == 3 and max(children) < parent[0], (parent, children)
                 mark = event_mark()
                 actor.press(accessible_names['y.txt'], 'list item')
                 accessible_selection({'y.txt'}, 'y.txt')

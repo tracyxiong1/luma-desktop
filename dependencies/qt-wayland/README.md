@@ -75,3 +75,7 @@ Shell 在准确 contentItem.windowChanged 所给出的隐藏 Popup QWindow 上�
 ## 指针拖动起点
 
 补丁 0016 记录当前指针抓取的首次按下序列号。指针仍在起始窗口、按钮仍按住且没有活动触摸焦点时，拖放请求使用该序列号。其他输入沿用 Qt 的现有路径。焦点失效或拖动结束时清除记录。[真实 Wayland 对照](../../docs/verification/2026-11-23-m1-file-folder-row-drop.md#指针按下后再按-shift)
+
+## 列表选中状态
+
+补丁 0017 允许 Files 列表自行发布列表级的选区通知。Linux AT-SPI 桥通过列表属性识别此行为，继续公布每条变化行的选中状态。Files 随后对整个选区发布一次 `SelectionWithin`。

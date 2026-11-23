@@ -1,0 +1,15 @@
+--- a/src/gui/accessible/linux/atspiadaptor.cpp
++++ b/src/gui/accessible/linux/atspiadaptor.cpp
+@@ -1241,6 +1241,12 @@
+         if (!parent) {
+             qCDebug(lcAccessibilityAtspi) << "No valid parent in selection event.";
+             return;
++        }
++
++        // A list that groups selection changes reports them with SelectionWithin.
++        if (const QObject *object = parent->object();
++            object && object->property("_lumaReportsAccessibleSelection").toBool()) {
++            break;
+         }
+ 
+         QString parentPath = pathForInterface(parent);

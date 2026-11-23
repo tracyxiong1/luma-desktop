@@ -95,6 +95,11 @@
       "path": "dependencies/qt-wayland/0016-preserve-pointer-drag-serial.patch",
       "sha256": "dd3c163e37e8a5b292e56bc015c3539fbdcadfad984167589a74d772993fdb47",
       "bytes": 2720
+    },
+    {
+      "path": "dependencies/qt-wayland/0017-batch-file-list-selection-notifications.patch",
+      "sha256": "cb433a253453899a7261b1538e6583ee14bf9eb603d7a1e30babe93184aba7e2",
+      "bytes": 577
     }
   ],
   "protocol": {
@@ -166,6 +171,10 @@
     "src/plugins/platforms/wayland/qwaylanddatadevice.cpp": {
       "sha256": "1292f9f6d21d36882738ffb20fb7c3846349c4f8059b19a09d29fccd10eefcf8",
       "bytes": 13935
+    },
+    "src/gui/accessible/linux/atspiadaptor.cpp": {
+      "sha256": "c63e65a0ef30164af9c393c9bb8ebbdbb913d64e5f6a2710061729a6fe5966ba",
+      "bytes": 152694
     }
   },
   "vulkan_headers": {

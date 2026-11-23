@@ -655,6 +655,7 @@ ApplicationWindow {
                     currentIndex: browser.selectedRow
                     Accessible.role: Accessible.List
                     Accessible.name: "Files in this folder"
+                    readonly property bool _lumaReportsAccessibleSelection: true
                     property var pendingSelectionEvents: []
                     function queueSelectionEvent(item, selected) {
                         const events = pendingSelectionEvents
@@ -670,9 +671,8 @@ ApplicationWindow {
                             const events = listing.pendingSelectionEvents
                             listing.pendingSelectionEvents = []
                             if (!root.active) return
-                            for (const event of events)
-                                if (event.item && event.item.visible)
-                                    browser.notify_accessible_selection(event.item, event.selected)
+                            const rows = events.filter(event => event.item && event.item.visible).map(event => event.item)
+                            browser.notify_accessible_selection(listing, rows)
                         }
                     }
                     // Qt rejects a DropArea below the drag source in the item tree.

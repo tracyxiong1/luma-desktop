@@ -11,7 +11,7 @@ import sys
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
 from qt_runtime import preload_python_gui
-preload_python_gui()
+PROJECT_QT_GUI = preload_python_gui() is not None
 
 from PySide6.QtCore import QAbstractListModel, QModelIndex, QObject, Property, Signal, Slot, Qt, QUrl, QProcess, QTimer
 from PySide6.QtGui import QAccessible, QAccessibleEvent, QGuiApplication, QKeySequence, QShortcut
@@ -650,11 +650,14 @@ class Browser(QAbstractListModel):
         self.checkpoint_selection(tab)
         self.publish()
 
-    @Slot(QObject, bool)
-    def notify_accessible_selection(self, row, selected):
-        if QAccessible.isActive():
-            event = QAccessible.Event.SelectionAdd if selected else QAccessible.Event.SelectionRemove
-            QAccessible.updateAccessibility(QAccessibleEvent(row, event))
+    @Slot(QObject, 'QVariantList')
+    def notify_accessible_selection(self, listing, rows):
+        if not rows or not QAccessible.isActive():
+            return
+        for row in rows:
+            QAccessible.updateAccessibility(QAccessibleEvent(row, QAccessible.Event.Selection))
+        if PROJECT_QT_GUI:
+            QAccessible.updateAccessibility(QAccessibleEvent(listing, QAccessible.Event.SelectionWithin))
 
     @Slot(int)
     def select(self,index):self.pick(index,0)
