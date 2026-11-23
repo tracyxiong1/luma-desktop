@@ -39,7 +39,12 @@ class Screenshot:
         self.channel = socket.socket(fileno=fd)
         self.channel.set_inheritable(False)
         self.directory = Path(os.environ['XDG_RUNTIME_DIR'])/'screenshots'
-        self.directory.mkdir(mode=0o700)
+        self.directory.mkdir(mode=0o700, exist_ok=True)
+        for partial in self.directory.glob('.Screenshot-*.pending'):
+            partial.unlink()
+
+    async def register_backend(self, reader):
+        await self.exchange(b'B', reader)
 
     async def exchange(self, packet, fd=None, *, timeout=FRAME_TIMEOUT, reply_sizes=(8,)):
         receiver, peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
@@ -196,14 +201,15 @@ def encode_region(fd, frame_width, selection):
 
 @contextmanager
 def png_file(directory):
-    fd, name = tempfile.mkstemp(prefix='Screenshot-', suffix='.png', dir=directory)
-    path = Path(name)
+    fd, name = tempfile.mkstemp(prefix='.Screenshot-', suffix='.pending', dir=directory)
+    partial = Path(name)
+    path = partial.with_name(partial.stem[1:]+'.png')
     try:
         with os.fdopen(fd, 'wb') as output:
             yield path, output
-    except BaseException:
-        path.unlink(missing_ok=True)
-        raise
+        os.link(partial, path)
+    finally:
+        partial.unlink(missing_ok=True)
 
 
 def save_png(fd, width, height, directory):

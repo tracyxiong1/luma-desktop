@@ -1,4 +1,4 @@
-"""A read-only pipe stays quiet while the frontend's original request is live."""
+"""Read-only pipes stay quiet while a portal request and its backend are live."""
 import fcntl
 import os
 import select
@@ -15,8 +15,9 @@ def validate_reader(fd):
         raise ValueError('Invalid portal request lifetime descriptor')
 
 
-def require_live_request(fd):
+def require_live_request(*readers):
     poll = select.poll()
-    poll.register(fd, select.POLLIN | select.POLLHUP)
+    for reader in readers:
+        poll.register(reader, select.POLLIN | select.POLLHUP)
     if poll.poll(0):
         raise PortalRequestClosed('The original portal request closed before delivery')

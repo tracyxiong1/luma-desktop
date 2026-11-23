@@ -67,12 +67,12 @@ def request_data(message):
 
 
 class Backend:
-    def __init__(self,bus,environment,output,screenshot,open_uri_fd,frontend):
+    def __init__(self,bus,environment,output,screenshot,open_uri_fd,frontend,lifetime):
         self.bus=bus;self.environment=environment;self.output=output;self.active={};self.tasks=set();self.stopping=False
         self.settings = portal_settings.PortalSettings(self.publish_setting)
         self.screenshot = screenshot
         self.screenshot_handle = None
-        self.open_uri = portal_open_uri.OpenURI(self, open_uri_fd, frontend) if open_uri_fd is not None else None
+        self.open_uri = portal_open_uri.OpenURI(self, open_uri_fd, frontend, lifetime) if open_uri_fd is not None else None
 
     def publish_setting(self, key, value):
         self.bus.send(Message.new_signal(OBJECT, portal_settings.INTERFACE, 'SettingChanged',
@@ -357,11 +357,13 @@ class Backend:
         return False
 
 
-async def serve(output, screenshot_fd, open_uri_fd, frontend, screen_text_enabled):
+async def serve(output, screenshot_fd, open_uri_fd, frontend, screen_text_enabled, lifetime):
     environment,_=prepare(os.environ,'luma');environment['QT_QPA_PLATFORM']='wayland'
     for key in ('LUMA_APPLICATION_WORKER_CAPABILITY','LUMA_SHELL_INPUT_RECEIPTS','LUMA_FILES_STATE_LOG'):environment.pop(key,None)
     screenshot = portal_screenshot.Screenshot(screenshot_fd) if screenshot_fd is not None else None
-    bus=await MessageBus(negotiate_unix_fd=True).connect();backend=Backend(bus,environment,output,screenshot,open_uri_fd,frontend);bus.add_message_handler(backend.dispatch)
+    if screenshot:
+        await screenshot.register_backend(lifetime)
+    bus=await MessageBus(negotiate_unix_fd=True).connect();backend=Backend(bus,environment,output,screenshot,open_uri_fd,frontend,lifetime);bus.add_message_handler(backend.dispatch)
     reply=await bus.request_name(BACKEND,NameFlag.DO_NOT_QUEUE)
     if reply!=RequestNameReply.PRIMARY_OWNER:raise RuntimeError('Another Luma portal backend already owns this bus')
     await bus.call(Message(destination='org.freedesktop.DBus',path='/org/freedesktop/DBus',interface='org.freedesktop.DBus',member='AddMatch',signature='s',body=["type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='"+FRONTEND+"'"]))
@@ -405,8 +407,14 @@ def main():
         parser.error('Screen Text requires the compositor portal channel')
     parent=os.getppid()
     if ctypes.CDLL(None).prctl(1,9,0,0,0)or os.getppid()!=parent:return 1
-    asyncio.run(serve(args.state_log, args.screenshot_fd, args.open_uri_fd,
-                      args.frontend_executable, args.screen_text));return 0
+    reader, writer = os.pipe2(os.O_CLOEXEC | os.O_NONBLOCK)
+    try:
+        asyncio.run(serve(args.state_log, args.screenshot_fd, args.open_uri_fd,
+                          args.frontend_executable, args.screen_text, reader))
+    finally:
+        os.close(writer)
+        os.close(reader)
+    return 0
 
 
 if __name__=='__main__':raise SystemExit(main())

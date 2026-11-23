@@ -437,10 +437,17 @@ asyncio.run(probe())
                 failed=wait(lambda:read(current['client_state'])if'response'in read(current['client_state'])else None,'frontend failure after original backend death',20)
                 assert failed['response']==2 and current['client'].wait(timeout=5)==0
                 wait(lambda:not window(),'backend death retires its original chooser')
-                wait(lambda:read(desktop/'session.json')['portal_status']=='failed','supervisor reports portal component failure')
+                def replacement_backend():
+                    latest = read(desktop/'session.json')
+                    return latest if (latest.get('portal_status') == 'running'
+                                      and latest['portal_backend_pid'] != backend_pid) else None
+                latest = wait(replacement_backend, 'the supervisor replaces the failed portal backend')
+                assert latest['portal_frontend_pid'] == session['portal_frontend_pid']
+                assert latest['portal_last_backend_exit'] == -signal.SIGKILL
                 assert _transport.identity(session['compositor_pid'])is not None and control.state()['state']['shell_connected']
-                result['portal_after_crash']=read(desktop/'session.json')['portal_status']
-                record('actual backend SIGKILL retires its chooser, returns frontend failure and leaves Core and Shell running with an explicit failed component state')
+                result['portal_after_crash']=latest['portal_status']
+                request();click('cancel');response(1)
+                record('actual backend SIGKILL retires the original chooser and a fresh request reaches the replacement behind the original frontend')
             result['passed']=True
     except BaseException:
         result.update(passed=False,error=traceback.format_exc());print(result['error'],flush=True)

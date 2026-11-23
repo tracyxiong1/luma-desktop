@@ -28,7 +28,7 @@ use smithay::{
     },
     desktop::Window,
     reexports::{
-        calloop::{generic::Generic, Interest, LoopHandle, Mode, PostAction},
+        calloop::{generic::Generic, Interest, LoopHandle, Mode, PostAction, RegistrationToken},
         wayland_server::{
             backend::{ClientId, DisconnectReason},
             protocol::wl_surface::WlSurface,
@@ -54,6 +54,7 @@ pub(crate) struct Screenshot {
     pending: Option<Request>,
     selected_window: Option<Window>,
     application_choosers: Vec<ClientId>,
+    backend_lifetime: Option<RegistrationToken>,
 }
 
 struct Review {
@@ -119,6 +120,40 @@ fn peer_waiting(peer: &OwnedFd) -> bool {
 }
 
 impl Luma {
+    fn retire_screenshot_backend(&mut self) {
+        self.screenshot.invalidate();
+        self.revoke_application_choosers();
+        if let Some(review) = self.screenshot.review.take() {
+            self.display_handle
+                .backend_handle()
+                .kill_client(review.client, DisconnectReason::ConnectionClosed);
+        }
+    }
+
+    fn register_screenshot_backend(&mut self, lifetime: OwnedFd) -> bool {
+        if let Some(old) = self.screenshot.backend_lifetime.take() {
+            self.loop_handle.remove(old);
+        }
+        self.retire_screenshot_backend();
+        let source = Generic::new(lifetime, Interest::READ, Mode::Level);
+        self.screenshot.backend_lifetime = self
+            .loop_handle
+            .insert_source(source, |_, _, state| {
+                state.screenshot.backend_lifetime = None;
+                state.retire_screenshot_backend();
+                Ok(PostAction::Remove)
+            })
+            .ok();
+        self.screenshot.backend_lifetime.is_some()
+    }
+
+    fn close_screenshot_channel(&mut self) {
+        if let Some(token) = self.screenshot.backend_lifetime.take() {
+            self.loop_handle.remove(token);
+        }
+        self.retire_screenshot_backend();
+    }
+
     pub(crate) fn revoke_screenshot_on_lock(&mut self) {
         self.screenshot.invalidate();
         self.revoke_application_choosers();
@@ -409,7 +444,7 @@ pub(crate) fn install(
     {
         return Err("Screenshot descriptor is not an inherited socket".into());
     }
-    // The launcher passes the peer only to the portal backend.
+    // The launcher retains the peer to start a replacement portal backend.
     let socket = unsafe { OwnedFd::from_raw_fd(fd) };
     rustix::io::fcntl_setfd(&socket, rustix::io::FdFlags::CLOEXEC)?;
     handle.insert_source(
@@ -425,8 +460,7 @@ pub(crate) fn install(
                 RecvFlags::CMSG_CLOEXEC | RecvFlags::DONTWAIT,
             ) {
                 Ok(message) if message.bytes == 0 => {
-                    state.screenshot.invalidate();
-                    state.revoke_application_choosers();
+                    state.close_screenshot_channel();
                     return Ok(PostAction::Remove);
                 }
                 Ok(message) => message,
@@ -435,8 +469,7 @@ pub(crate) fn install(
                 }
                 Err(error) => {
                     tracing::warn!(%error, "Screenshot portal channel closed");
-                    state.screenshot.invalidate();
-                    state.revoke_application_choosers();
+                    state.close_screenshot_channel();
                     return Ok(PostAction::Remove);
                 }
             };
@@ -456,10 +489,19 @@ pub(crate) fn install(
             let Some(peer) = fds.next() else {
                 return Ok(PostAction::Continue);
             };
-            if state.session_locked() && data[0] != b'I' {
+            if !peer_waiting(&peer)
+                || (data[0] != b'B'
+                    && (state.screenshot.backend_lifetime.is_none()
+                        || (state.session_locked() && data[0] != b'I')))
+            {
                 return Ok(PostAction::Continue);
             }
             match (&data[..message.bytes], fds.next(), fds.next()) {
+                ([b'B'], Some(lifetime), None) => {
+                    if state.register_screenshot_backend(lifetime) {
+                        let _ = send(&peer, &[0; 8], SendFlags::DONTWAIT | SendFlags::NOSIGNAL);
+                    }
+                }
                 ([b'I', epoch @ ..], None, None) if epoch.len() == 8 => {
                     let reply: &[u8] = if !state.session_locked()
                         && epoch == state.screenshot.epoch.to_le_bytes()
@@ -471,7 +513,7 @@ pub(crate) fn install(
                     };
                     let _ = send(&peer, reply, SendFlags::DONTWAIT | SendFlags::NOSIGNAL);
                 }
-                ([b'D'], Some(chooser_socket), None) if peer_waiting(&peer) => {
+                ([b'D'], Some(chooser_socket), None) => {
                     if state.attach_application_chooser(chooser_socket) {
                         let _ = send(&peer, &[0; 8], SendFlags::DONTWAIT | SendFlags::NOSIGNAL);
                     }

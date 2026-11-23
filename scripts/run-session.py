@@ -39,7 +39,7 @@ from application_recovery import ApplicationRecovery
 from appmenu_supervision import AppMenuSupervisor
 from document_recovery import DocumentRecovery
 from notification_service import NotificationBroker
-from portal_supervision import PortalFrontend
+from portal_supervision import PortalProcess
 from widget_host import DEFAULT_WIDGETS, WidgetHost, load_widgets
 from xwayland_supervision import XwaylandSupervisor
 
@@ -1055,17 +1055,24 @@ def main():
                     return document_state
                 wait_until(document_ready,children)
                 (run/'document-state.json').write_text(json.dumps(document_state,indent=2)+'\n')
-            with screenshot_portal, portal_launcher:
-                screenshot_fd = screenshot_portal.fileno()
-                launch_fd = portal_launcher.fileno()
-                portal_backend = launch(['/usr/bin/python3', 'scripts/portal_backend.py', '--state-log',
-                                         str(run/'portal-state.json'), '--screenshot-fd', str(screenshot_fd),
-                                         '--open-uri-fd', str(launch_fd), '--frontend-executable', str(frontend_binary),
-                                         *(['--screen-text'] if args.with_screen_text else [])],
-                                        'portal-backend', qt_env, pass_fds=(screenshot_fd, launch_fd))
-            wait_until(lambda:'LUMA_PORTAL_READY'in(run/'portal-backend.log').read_text(),children)
-            portal_frontend = PortalFrontend(frontend_binary, portal_env, launch, children, run)
+            screenshot_fd = screenshot_portal.fileno()
+            launch_fd = portal_launcher.fileno()
+            portal_backend = PortalProcess('backend',
+                ['/usr/bin/python3', 'scripts/portal_backend.py', '--state-log', str(run/'portal-state.json'),
+                 '--screenshot-fd', str(screenshot_fd), '--open-uri-fd', str(launch_fd),
+                 '--frontend-executable', str(frontend_binary), *(['--screen-text'] if args.with_screen_text else [])],
+                qt_env, 'LUMA_PORTAL_READY', launch, children, run, pass_fds=(screenshot_fd, launch_fd))
+            wait_until(portal_backend.ready, children)
+            portal_frontend = PortalProcess('frontend',
+                ['setpriv', '--pdeathsig', 'TERM', str(frontend_binary), '--verbose'],
+                portal_env, 'org.freedesktop.portal.Desktop acquired', launch, children, run)
             wait_until(portal_frontend.ready, children)
+
+        def portal_state():
+            if not portal_backend:
+                return dict(portal_status='disabled', portal_backend_pid=None, portal_frontend_pid=None)
+            status = portal_backend.status if portal_backend.status != 'running' else portal_frontend.status
+            return dict(portal_status=status, **portal_backend.state(), **portal_frontend.state())
         remote_generation = 0
         gateway_pids = set()
         remote_environment = None
@@ -1229,11 +1236,9 @@ def main():
                     "xwayland_authority": env.get("LUMA_XWAYLAND_AUTH"),
                     **xwayland_state,
                     "ime_pid": ime.pid if ime else None, "ime_versions": ime_versions, "x11_ime": args.with_x11_ime,
-                    "portal_backend_pid": portal_backend.pid if portal_backend else None,
                     "portal_permission_pid": portal_permission.pid if portal_permission else None,
                     "portal_documents_pid": portal_documents.pid if portal_documents else None,
-                    **(portal_frontend.state() if portal_frontend else
-                       dict(portal_status="disabled", portal_frontend_pid=None)),
+                    **portal_state(),
                     "portal_documents": "running" if portal_documents else "not_started",
                     "portal_document_state": document_state,
                     "remote": remote_metadata, "remote_restarts": 0,
@@ -1275,22 +1280,26 @@ def main():
                 manifest['portal_documents']='failed'
                 # A dead store must not turn later sandbox requests into a
                 # successful fallback with unexported host locations.
-                if portal_backend.poll()is None:portal_backend.kill()
+                if (peer := portal_backend.process) is not None and peer.poll() is None:
+                    peer.kill()
                 save_manifest()
             if portal_frontend and manifest['portal_status'] != 'failed':
-                dependencies = {'backend': portal_backend, 'permission_store': portal_permission}
+                dependencies = {'permission_store': portal_permission}
                 if portal_documents:
                     dependencies['documents'] = portal_documents
                 exits = {name: process.poll() for name, process in dependencies.items()}
                 if any(code is not None for code in exits.values()):
-                    peer = portal_frontend.process
-                    exits['frontend'] = peer.poll() if peer is not None else portal_frontend.last_exit
+                    for managed in (portal_frontend, portal_backend):
+                        peer = managed.process
+                        exits[managed.component] = peer.poll() if peer is not None else managed.last_exit
                     manifest.update(portal_status='failed', portal_exits=exits)
                     save_manifest()
                 else:
-                    portal_state = portal_frontend.tick()
-                    if any(manifest[key] != value for key, value in portal_state.items()):
-                        manifest.update(portal_state)
+                    portal_backend.tick()
+                    portal_frontend.tick(enabled=portal_backend.status == 'running')
+                    observed_portal = portal_state()
+                    if any(manifest[key] != value for key, value in observed_portal.items()):
+                        manifest.update(observed_portal)
                         save_manifest()
             for component, process in (('display_backend', xvfb), ('compositor', compositor), ('session_bus', session_bus)):
                 if process is None:

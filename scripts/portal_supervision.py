@@ -1,10 +1,11 @@
-"""Restart the public portal while its session-owned dependencies are available."""
+"""Restart each portal process while its session-owned dependencies are available."""
 import time
 
 
-class PortalFrontend:
-    def __init__(self, binary, environment, launch, children, run):
-        self.binary, self.environment = binary, environment
+class PortalProcess:
+    def __init__(self, component, command, environment, marker, launch, children, run, *, pass_fds=()):
+        self.component, self.command, self.environment = component, command, environment
+        self.marker, self.pass_fds = marker, pass_fds
         self.launch, self.children, self.run = launch, children, run
         self.process = None
         self.last_exit = None
@@ -14,31 +15,35 @@ class PortalFrontend:
         self.start()
 
     def start(self):
-        name = 'portal-frontend' if not self.restarts else f'portal-frontend-{self.restarts}'
-        self.process = self.launch(['setpriv', '--pdeathsig', 'TERM', str(self.binary), '--verbose'],
-                                   name, self.environment)
+        name = f'portal-{self.component}'
+        if self.restarts:
+            name += f'-{self.restarts}'
+        self.process = self.launch(self.command, name, self.environment, pass_fds=self.pass_fds)
         self.log = self.run/(name+'.log')
         self.deadline = time.monotonic() + 10
 
     def ready(self):
         if (self.process is not None and self.process.poll() is None
-                and 'org.freedesktop.portal.Desktop acquired' in self.log.read_text(errors='replace')):
+                and self.marker in self.log.read_text(errors='replace')):
             self.status = 'running'
             return True
         return False
 
-    def tick(self):
+    def tick(self, enabled=True):
         now = time.monotonic()
         if self.process is not None:
             code = self.process.poll()
             if code is None:
                 if self.status != 'running' and not self.ready() and now >= self.deadline:
                     self.process.kill()
-                return self.state()
+                return
             self.last_exit = code
             self.children.remove(self.process)
             self.process = None
 
+        if not enabled:
+            self.status = 'restarting'
+            return
         self.retry_window = [started for started in self.retry_window if now - started < 20]
         if len(self.retry_window) >= 3:
             self.status = 'restart_limited'
@@ -50,10 +55,9 @@ class PortalFrontend:
                 try:
                     self.start()
                 except OSError as error:
-                    print(f'Cannot restart the portal frontend: {error}', flush=True)
-        return self.state()
+                    print(f'Cannot restart the portal {self.component}: {error}', flush=True)
 
     def state(self):
-        return dict(portal_status=self.status,
-                    portal_frontend_pid=self.process.pid if self.status == 'running' else None,
-                    portal_frontend_restarts=self.restarts, portal_last_frontend_exit=self.last_exit)
+        return {f'portal_{self.component}_pid': self.process.pid if self.status == 'running' else None,
+                f'portal_{self.component}_restarts': self.restarts,
+                f'portal_last_{self.component}_exit': self.last_exit}

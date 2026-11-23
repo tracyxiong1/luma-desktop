@@ -74,10 +74,11 @@ def prepare_reveal(proof, source, document=None):
 
 
 class OpenURI:
-    def __init__(self, backend, fd, frontend):
+    def __init__(self, backend, fd, frontend, lifetime):
         self.backend = backend
         self.frontend = frontend.resolve(strict=True)
         self.supervisor = os.getppid()
+        self.lifetime = lifetime
         self.channel = socket.socket(fileno=fd)
         self.channel.set_inheritable(False)
         self.channel.setblocking(False)
@@ -193,7 +194,7 @@ class OpenURI:
                              time.monotonic_ns()+5_000_000_000]).encode()
         try:
             require_live_request(reader)
-            if socket.send_fds(self.channel, [packet], [reader]) != len(packet):
+            if socket.send_fds(self.channel, [packet], [reader, self.lifetime]) != len(packet):
                 raise OSError('Incomplete portal launch packet')
             async with asyncio.timeout(6):
                 while True:

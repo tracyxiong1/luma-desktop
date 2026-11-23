@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise live screenshot and file requests across actual portal frontend exits."""
+"""Exercise live screenshot and file requests across actual portal process exits."""
 import argparse
 import asyncio
 import hashlib
@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import runpy
 import signal
+import subprocess
 import sys
 import tempfile
 from urllib.parse import unquote, urlsplit
@@ -31,8 +32,11 @@ SCREENSHOT = PORTAL['INTERFACE']
 Variant = PORTAL['Variant']
 
 
-async def exercise(desk, folder, product, record):
+async def exercise(desk, folder, product, record, *, backend=False):
     session, run = desk.session, desk.run
+    component = 'backend' if backend else 'frontend'
+    service = PORTAL['BACKEND'] if backend else FRONTEND
+    pid_field = f'portal_{component}_pid'
     images = Path(session['runtime'])/'screenshots'
     bus = await PORTAL['MessageBus'](bus_address=session['dbus_address']).connect()
     client = PORTAL['PortalClient'](bus)
@@ -49,11 +53,15 @@ async def exercise(desk, folder, product, record):
         wait(lambda: not desk.window(app_id) and not SESSION['read'](run/'portal-state.json').get('requests'),
              'all windows and requests from the old portal frontend have retired')
 
-    async def frontend_pid():
-        pid, = await client.call(DBUS, DBUS_PATH, DBUS, 'GetConnectionUnixProcessID', 's', [FRONTEND])
+    async def find_owner(name):
+        pid, = await client.call(DBUS, DBUS_PATH, DBUS, 'GetConnectionUnixProcessID', 's', [name])
         proc = Path('/proc', str(pid))
-        exe = proc.joinpath('exe').resolve(strict=True)
-        assert exe.name == 'xdg-desktop-portal' and exe.is_relative_to(product/'.local/portal-builds')
+        if name == FRONTEND:
+            exe = proc.joinpath('exe').resolve(strict=True)
+            assert exe.name == 'xdg-desktop-portal' and exe.is_relative_to(product/'.local/portal-builds')
+        else:
+            assert proc.joinpath('cwd').resolve(strict=True) == product
+            assert b'scripts/portal_backend.py' in proc.joinpath('cmdline').read_bytes().split(b'\0')
         assert int(proc.joinpath('stat').read_text().rsplit(') ', 1)[1].split()[1]) == session['session_pid']
         return pid
 
@@ -62,27 +70,39 @@ async def exercise(desk, folder, product, record):
                                      'ss', ['org.freedesktop.appearance', 'color-scheme'])
         return setting.value.value
 
-    async def replace():
-        previous, pid = status(), await frontend_pid()
-        assert previous['portal_frontend_pid'] == pid and previous['portal_status'] == 'running'
+    def terminate(pid):
         peer = os.pidfd_open(pid)
         try:
             signal.pidfd_send_signal(peer, signal.SIGKILL)
         finally:
             os.close(peer)
+
+    async def replacement(previous):
         def replacement():
             current = status()
             return current if (current.get('portal_status') == 'running'
-                               and current['portal_frontend_pid'] != pid) else None
+                               and current[pid_field] != previous[pid_field]) else None
         current = wait(replacement, 'the original session supervisor starts a new private portal owner', 18)
-        assert current['portal_frontend_pid'] == await frontend_pid()
-        assert current['portal_frontend_restarts'] == previous['portal_frontend_restarts'] + 1
-        assert current['portal_last_frontend_exit'] == -signal.SIGKILL
-        for field in ('portal_backend_pid', 'portal_permission_pid', 'compositor_pid', 'shell_pid'):
+        assert current[pid_field] == await find_owner(service)
+        restarts = f'portal_{component}_restarts'
+        assert current[restarts] == previous[restarts] + 1
+        assert current[f'portal_last_{component}_exit'] == -signal.SIGKILL
+        other = 'portal_frontend_pid' if backend else 'portal_backend_pid'
+        for field in (other, 'portal_permission_pid', 'compositor_pid', 'shell_pid'):
             assert current[field] == session[field], field
         if desk.remote:
             lease = desk.control.request('remote_input_status')['remote_input']
             assert lease['phase'] == 'active' and lease['browser_lease'] == desk.remote.lease
+
+    async def replace(handle):
+        previous, pid = status(), await find_owner(service)
+        assert previous[pid_field] == pid and previous['portal_status'] == 'running'
+        terminate(pid)
+        await replacement(previous)
+        if backend:
+            code, values = await client.response(handle)
+            assert code == 2 and (not values or
+                                  (set(values) == {'uris'} and not values['uris'].value)), (code, values)
 
     async def screenshot(token):
         handle, = await client.call(FRONTEND, OBJECT, SCREENSHOT, 'Screenshot', 'sa{sv}',
@@ -96,6 +116,58 @@ async def exercise(desk, folder, product, record):
              'current_folder': Variant('ay', os.fsencode(folder)+b'\0')}])
         return handle
 
+    async def open_uri(uri):
+        handle, = await client.call(FRONTEND, OBJECT, 'org.freedesktop.portal.OpenURI', 'OpenURI', 'ssa{sv}',
+                                    ['', uri, {'handle_token': Variant('s', 'uri_'+uuid4().hex)}])
+        return handle
+
+    async def queued_open_uri():
+        previous = status()
+        pid = await find_owner(service)
+        frontend = await find_owner(FRONTEND)
+        command = Path('/proc', str(pid), 'cmdline').read_bytes().split(b'\0')
+        descriptor = command[command.index(b'--open-uri-fd')+1].decode()
+        inode = Path('/proc', str(pid), 'fd', descriptor).stat().st_ino
+
+        def queued():
+            rows = subprocess.check_output(['ss', '-xanH'], text=True, timeout=3).splitlines()
+            return any(fields[0] == 'u_seq' and fields[-1] == str(inode) and int(fields[2]) > 0
+                       for fields in map(str.split, rows))
+
+        def pause(peer, process):
+            signal.pidfd_send_signal(peer, signal.SIGSTOP)
+            wait(lambda: Path('/proc', str(process), 'stat').read_text().rsplit(') ', 1)[1].startswith('T '),
+                 'the owned portal peer is stopped', 3)
+
+        launch_log = run/'application-authority.jsonl'
+        opened = run.parent/'opened.jsonl'
+        supervisor = session['session_pid']
+        service_fd, front_fd = os.pidfd_open(supervisor), os.pidfd_open(frontend)
+        try:
+            try:
+                pause(service_fd, supervisor)
+                handle = await open_uri('https://example.invalid/backend-retired')
+                wait(queued, 'the real OpenURI packet reaches the application service queue', 3)
+                pause(front_fd, frontend)
+                terminate(pid)
+            finally:
+                signal.pidfd_send_signal(service_fd, signal.SIGCONT)
+            wait(lambda: 'The original portal request closed before delivery' in launch_log.read_text(),
+                 'the application worker rejects a queued request from the dead backend', 4)
+            assert not opened.exists()
+        finally:
+            signal.pidfd_send_signal(front_fd, signal.SIGCONT)
+            os.close(front_fd)
+            os.close(service_fd)
+        assert await client.response(handle) == [2, {}]
+        await replacement(previous)
+        fresh = 'https://example.invalid/recovered'
+        assert await client.response(await open_uri(fresh)) == [0, {}]
+        wait(opened.is_file, 'the real handler received the fresh URI')
+        rows = [json.loads(line) for line in opened.read_text().splitlines()]
+        assert [row['uri'] for row in rows] == [fresh]
+        record('a queued OpenURI from the dead backend cannot launch an app, and the fresh request reaches a real handler')
+
     try:
         scheme = await settings()
         shot_token = 'shot_'+uuid4().hex
@@ -105,7 +177,7 @@ async def exercise(desk, folder, product, record):
         desk.send('key', 'Tab')
         desk.send('keydown', 'space')
         try:
-            await replace()
+            await replace(handle)
             retired(consent)
             assert not list(images.iterdir()) and handle not in client.replies
             assert await screenshot(shot_token) == handle
@@ -129,15 +201,22 @@ async def exercise(desk, folder, product, record):
         assert uri.scheme == 'file' and path.parent == images and path.stat().st_mode & 0o777 == 0o600
         retired(consent)
         assert list(images.iterdir()) == [path]
-        record('fresh approval from the same caller produces one private screenshot through the replacement frontend')
+        record(f'fresh approval from the same caller produces one private screenshot through the replacement {component}')
 
         chooser = 'org.luma.FileChooser'
         save_token = 'save_'+uuid4().hex
         handle = await save_file(save_token)
         old = wait(lambda: desk.window(chooser), 'the old file chooser is open')
-        await replace()
+        if backend:
+            original_bytes = path.read_bytes()
+            partial = images/'.Screenshot-interrupted.pending'
+            partial.write_bytes(b'incomplete PNG')
+        await replace(handle)
         retired(chooser)
         assert handle not in client.replies and not list(folder.iterdir())
+        if backend:
+            assert not partial.exists() and path.read_bytes() == original_bytes
+            record('the new backend keeps existing screenshots and discards an interrupted encoded file')
         log = run/(handle.rsplit('/', 1)[-1]+'-chooser.json')
         log.unlink(missing_ok=True)
         assert await save_file(save_token) == handle
@@ -153,7 +232,9 @@ async def exercise(desk, folder, product, record):
         assert response == 0 and values['uris'].value == [(folder/'recovered.txt').as_uri()], values
         retired(chooser)
         assert not list(folder.iterdir()) and await settings() == scheme
-        record('a second frontend restart retires the old chooser and reopens SaveFile for the original client')
+        record(f'a second {component} restart retires the old chooser and reopens SaveFile for the original client')
+        if backend:
+            await queued_open_uri()
     finally:
         bus.disconnect()
         await bus.wait_for_disconnect()
@@ -162,6 +243,7 @@ async def exercise(desk, folder, product, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--backend-recovery', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     product, launcher, package = ROOT, None, None
@@ -179,11 +261,17 @@ def main():
     folder = home/'Documents'
     home.mkdir(mode=0o700)
     folder.mkdir(mode=0o700)
+    profile = None
+    if args.backend_recovery:
+        profile = base/'profile'
+        runpy.run_path(str(ROOT/'scripts/verify-open-uri-portal.py'))['install'](profile, base)
     reference = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in reference]
     sources = ('scripts/run-session.py', 'scripts/portal_supervision.py', 'scripts/portal_backend.py',
-               'scripts/portal_open_uri.py', 'scripts/verify-portal-frontend-restart.py')
-    result = dict(passed=False, remote=args.remote_input, checks=[],
+               'scripts/portal_open_uri.py', 'scripts/verify-portal-frontend-restart.py', 'scripts/portal_screenshot.py',
+               'scripts/application_service.py', 'scripts/application_exec_gate.py', 'scripts/portal_launch_lifetime.py',
+               'crates/luma-compositor/src/screenshot.rs')
+    result = dict(passed=False, remote=args.remote_input, backend_recovery=args.backend_recovery, checks=[],
                   sources={path: hashlib.sha256((product/path).read_bytes()).hexdigest() for path in sources})
 
     def record(check):
@@ -191,7 +279,7 @@ def main():
         result['checks'].append(check)
 
     try:
-        with SESSION['launch'](run, home, None, remote=args.remote_input, extra_args=['--with-portal'],
+        with SESSION['launch'](run, home, profile, remote=args.remote_input, extra_args=['--with-portal'],
                                session_root=product, launcher=launcher) as (_, session):
             result['compositor'] = session['compositor_build']
             if package:
@@ -199,7 +287,8 @@ def main():
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
-                    asyncio.run(exercise(SESSION['Desktop'](run, session, control, remote), folder, product, record))
+                    asyncio.run(exercise(SESSION['Desktop'](run, session, control, remote), folder, product, record,
+                                         backend=args.backend_recovery))
                 finally:
                     if remote:
                         remote.close(control)
@@ -208,7 +297,7 @@ def main():
         if package:
             assert releases.validate(name)[1] == package
             result['installed_bundle'] = dict(commit=package['commit'], sealed_after_run=True)
-            record('the live Core and both replacement frontends were verified in the installed package')
+            record('the live Core and replacement portal processes were verified in the installed package')
         result['passed'] = True
     except Exception as error:
         result['error'] = repr(error)
