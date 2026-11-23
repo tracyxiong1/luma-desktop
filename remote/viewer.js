@@ -18,6 +18,8 @@ const modifierFlags = new Map([
 const mouseButtonBits = [1, 4, 2];
 const SLOW_RFB_ROUND_TRIP_MS = 120;
 const NARROW_DOWNLOAD_BITS_PER_SECOND = 3_000_000;
+const isNarrowDownload = bitsPerSecond =>
+  bitsPerSecond !== null && bitsPerSecond < NARROW_DOWNLOAD_BITS_PER_SECOND;
 
 function startupDownloadRate() {
   const rates = [];
@@ -249,14 +251,14 @@ const status = document.querySelector('#status');
 const reconnect = document.querySelector('#reconnect');
 const disconnect = document.querySelector('#disconnect');
 const ime = document.querySelector('#ime');
+const startupBitsPerSecond = startupDownloadRate();
 const audio = new RemoteAudio(document.querySelector('#audio'), document.querySelector('#audio-status'),
-  document.querySelector('#audio-voice'));
+  document.querySelector('#audio-voice'), isNarrowDownload(startupBitsPerSecond));
 const microphone = new RemoteMicrophone(document.querySelector('#microphone'), document.querySelector('#microphone-status'));
 const files = new RemoteFiles();
 const fit = document.querySelector('#fit');
 const resizeDesktop = document.querySelector('#resize');
 const bandwidthSaving = document.querySelector('#bandwidth-saving');
-const startupBitsPerSecond = startupDownloadRate();
 let bandwidthPreference = bandwidthSaving.checked ? true : null;
 const secondaryDisplay = document.querySelector('#secondary-display');
 const secondaryOrientation = document.querySelector('#secondary-orientation');
@@ -469,8 +471,7 @@ async function connect(token = null) {
     client = new ClearRFB(desktop, socket, { shared: false });
     client.bandwidthPreference = bandwidthPreference;
     client.startupBitsPerSecond = bandwidthPreference === null ? startupBitsPerSecond : null;
-    client.bandwidthSaving = bandwidthPreference ??
-      (client.startupBitsPerSecond !== null && client.startupBitsPerSecond < NARROW_DOWNLOAD_BITS_PER_SECOND);
+    client.bandwidthSaving = bandwidthPreference ?? isNarrowDownload(client.startupBitsPerSecond);
     client.health = health;
     rfb = client;
     client.viewOnly = true;

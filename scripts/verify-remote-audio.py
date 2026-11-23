@@ -825,14 +825,20 @@ def orca_session(root, playwright, record, result, args):
                 bandwidth = desk.page.locator('#bandwidth-saving')
                 record('the browser opens the desktop through a shared audio and graphics bottleneck',
                        mode=bandwidth.get_attribute('data-mode'), lossless=bandwidth.is_checked(),
-                       handshake_ms=bandwidth.get_attribute('data-handshake-ms'))
+                       handshake_ms=bandwidth.get_attribute('data-handshake-ms'),
+                       startup_bits_per_second=bandwidth.get_attribute('data-startup-bits-per-second'))
             if args.voice:
                 assert desk.page.request.get(desk.base+'/session').json()['audio_voice'] == VOICE_AUDIO_FORMAT
                 assert desk.post(profile='unavailable') == (400, {'error': 'audio_profile'})
-                expect(desk.voice).not_to_be_checked()
                 desk.voice.check()
                 assert not remote_capture(source)
                 record('voice mode is advertised and selected without starting an audio capture')
+            if args.expect_audio_profile:
+                expect(desk.voice).to_have_attribute('data-mode', 'automatic')
+                expect(desk.voice).to_be_checked(checked=args.expect_audio_profile == 'voice')
+                assert not remote_capture(source)
+                record('the browser selects an audio profile without starting capture',
+                       profile=args.expect_audio_profile)
             app = BrowserDesktop(run, session, control, browser.page)
             orca = OrcaSpeech(args.orca_runtime, session, run, pulse=source.client_environment())
             orca.directory.mkdir()
@@ -851,13 +857,33 @@ def orca_session(root, playwright, record, result, args):
                                            shared_relay=proxy if args.shared_link_kbps else None)
                     else:
                         exercise_orca(desk, app, source, orca, browser_pcm, record, exporter=exporter)
-                    if args.voice:
+                    profile = 'voice' if args.voice else args.expect_audio_profile
+                    if profile:
+                        sample_specification = ('s16le 1ch 24000Hz' if profile == 'voice' else 's16le 2ch 48000Hz')
                         captures = [check['capture_sample_specification'] for check in result['checks']
                                     if 'capture_sample_specification' in check]
-                        assert captures and set(captures) == {'s16le 1ch 24000Hz'}, captures
-                        expect(desk.voice).to_be_checked()
+                        assert captures and set(captures) == {sample_specification}, captures
+                        expect(desk.voice).to_be_checked(checked=profile == 'voice')
                         expect(desk.voice).to_be_disabled()
-                        record('all audible stages used genuine 24 kHz mono capture and retained the user preference')
+                        record('all audible stages used the selected capture format, including after reconnect',
+                               profile=profile, sample_specification=sample_specification)
+                    if args.expect_audio_profile == 'voice':
+                        desk.button.click()
+                        wait(lambda: not remote_capture(source), 'voice capture stops before switching to stereo')
+                        desk.voice.uncheck()
+                        expect(desk.voice).to_have_attribute('data-mode', 'manual')
+                        desk.reconnect()
+                        expect(desk.voice).to_have_attribute('data-mode', 'manual')
+                        expect(desk.voice).not_to_be_checked()
+                        desk.stopped()
+                        assert not remote_capture(source)
+                        desk.start()
+                        capture = wait(lambda: remote_capture(source), 'a new gesture starts stereo capture')
+                        assert capture['sample_specification'] == 's16le 2ch 48000Hz', capture
+                        desk.button.click()
+                        wait(lambda: not remote_capture(source), 'the stereo override capture stops')
+                        record('a manual stereo override survives reconnect and waits for a new play gesture',
+                               sample_specification=capture['sample_specification'])
                 except Exception:
                     with suppress(BrowserError):
                         result['browser_failure'] = desk.status_snapshot()
@@ -891,7 +917,10 @@ def main():
     parser.add_argument('--firefox-executable', type=Path, help='use a Playwright-patched Firefox for the Orca test')
     parser.add_argument('--graphics-fault', action='store_true', help='pause the private exporter during Orca playback')
     parser.add_argument('--savefiles', action='store_true', help='exercise SaveFiles review instead of Settings search')
-    parser.add_argument('--voice', action='store_true', help='enable the browser voice bandwidth option')
+    audio_profile = parser.add_mutually_exclusive_group()
+    audio_profile.add_argument('--voice', action='store_true', help='enable the browser voice bandwidth option')
+    audio_profile.add_argument('--expect-audio-profile', choices=['voice', 'stereo'],
+                               help='verify the actual capture format chosen automatically by the browser')
     relay = parser.add_mutually_exclusive_group()
     relay.add_argument('--audio-limit-kbps', type=int, help='limit each audio connection in the loopback relay')
     relay.add_argument('--shared-link-kbps', type=int, help='set one shared bit rate per direction for all connections')
@@ -900,7 +929,7 @@ def main():
     parser.add_argument('--session-root', type=Path, default=ROOT, help='launch the checkout with the pinned runtime')
     parser.add_argument('--profile', choices=['debug', 'release'], default='debug')
     args = parser.parse_args()
-    if (args.firefox_executable or args.graphics_fault or args.savefiles or args.voice
+    if (args.firefox_executable or args.graphics_fault or args.savefiles or args.voice or args.expect_audio_profile
             or args.audio_limit_kbps is not None or args.shared_link_kbps is not None
             or args.audio_delay_ms) and not args.orca_runtime:
         parser.error('voice, relay and other Orca scenario options require --orca-runtime')

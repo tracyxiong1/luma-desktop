@@ -360,7 +360,7 @@ devbox 上的独立 Chromium 和 Firefox 已实测认证、无损画面、分数
 
 远程声音默认关闭。启动时合用 `--with-remote --with-remote-audio`，连接后点工具栏的“播放声音”。应用会使用独立的会话音频设备。点“停止声音”、锁屏或断开会结束播放。该选项独占会话音频服务，须省略 `--audio-socket`。[远程声音验证](docs/verification/2026-11-20-m4-remote-audio.md)
 
-带宽有限时，可以在播放前勾选“语音省流”，以 24 kHz 单声道播放读屏和语音。默认使用 48 kHz 立体声。切换模式前先停止声音。[语音省流验证](docs/verification/2026-11-20-m4-remote-audio.md#语音省流模式)
+页面下载测速低于 3 Mbit/s 时，浏览器会预选“语音省流”，以 24 kHz 单声道播放读屏和语音。测速较快或缺少测速结果时默认使用 48 kHz 立体声。手动勾选或取消的选择会保留到同一页面重连。切换模式前先停止声音，每次重连后仍需点击“播放声音”。[语音省流验证](docs/verification/2026-11-20-m4-remote-audio.md#语音省流模式)
 
 接入会话音频设备的 Orca 也可借此在浏览器播放。Chromium 和 Firefox 已实测语音输出。[远程读屏声音验证](docs/verification/2026-11-21-m4-remote-orca.md)
 

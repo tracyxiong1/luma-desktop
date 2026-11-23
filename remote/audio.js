@@ -2,15 +2,22 @@ const START_DELAY = 0.06;
 const MAX_SCHEDULED = 0.18;
 
 export class RemoteAudio {
-  constructor(button, status, voice) {
+  constructor(button, status, voice, preferVoice) {
     this.button = button;
     this.status = status;
     this.voice = voice;
+    this.preferVoice = preferVoice;
+    this.voicePreference = null;
+    this.voiceDescription = voice.parentElement.title;
     this.lease = null;
     this.format = null;
     this.voiceFormat = null;
     this.playback = null;
     this.render();
+    voice.addEventListener('change', () => {
+      this.voicePreference = voice.checked;
+      this.renderVoice();
+    });
     button.addEventListener('click', () => {
       if (this.playback) this.stop('声音已停止。');
       else if (this.lease && this.format) void this.start();
@@ -28,10 +35,19 @@ export class RemoteAudio {
     this.render();
   }
 
+  renderVoice() {
+    const automatic = this.voicePreference === null;
+    this.voice.checked = Boolean(this.voiceFormat && (this.voicePreference ?? this.preferVoice));
+    this.voice.dataset.mode = automatic ? 'automatic' : 'manual';
+    this.voice.parentElement.hidden = !this.voiceFormat;
+    this.voice.parentElement.title = automatic && this.voice.checked
+      ? '已根据页面下载速度启用语音省流。播放前可取消勾选。' : this.voiceDescription;
+    this.voice.disabled = this.button.disabled || !this.voiceFormat || Boolean(this.playback);
+  }
+
   render(message = '', retry = false) {
     this.button.disabled = !this.lease || !this.format;
-    this.voice.parentElement.hidden = !this.voiceFormat;
-    this.voice.disabled = this.button.disabled || !this.voiceFormat || Boolean(this.playback);
+    this.renderVoice();
     this.button.textContent = this.playback ? '停止声音' : retry ? '重试声音' : '播放声音';
     this.button.setAttribute('aria-pressed', String(Boolean(this.playback)));
     this.button.title = message || (this.format ? '播放远端桌面声音' : '此会话未启用声音或浏览器不支持播放');
