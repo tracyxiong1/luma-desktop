@@ -42,6 +42,7 @@ use crate::{focus::KeyboardFocus, state::ClientState, Luma};
 
 enum SleepProtection {
     Awake,
+    WaitingForLogind,
     WaitingFrame { socket: OwnedFd, packet: [u8; 9] },
     Covered,
     Resuming,
@@ -150,6 +151,15 @@ impl Luma {
         self.session_lock.active
     }
 
+    pub(crate) fn wait_for_logind_in_recovery(&mut self) -> bool {
+        if !self.session_lock_available() {
+            return false;
+        }
+        self.session_lock.sleep = SleepProtection::WaitingForLogind;
+        self.seal_session();
+        true
+    }
+
     pub(crate) fn start_session_lock(&mut self) -> bool {
         if !self.session_lock_available() {
             return false;
@@ -231,7 +241,9 @@ impl Luma {
     pub(crate) fn resume_session_from_sleep(&mut self) {
         if matches!(
             self.session_lock.sleep,
-            SleepProtection::WaitingFrame { .. } | SleepProtection::Covered
+            SleepProtection::WaitingForLogind
+                | SleepProtection::WaitingFrame { .. }
+                | SleepProtection::Covered
         ) {
             self.session_lock.sleep = SleepProtection::Resuming;
         }
@@ -240,6 +252,7 @@ impl Luma {
     pub(crate) fn sleep_lock_status(&self) -> &'static str {
         match self.session_lock.sleep {
             SleepProtection::Awake => "awake",
+            SleepProtection::WaitingForLogind => "waiting_for_logind",
             SleepProtection::WaitingFrame { .. } => "waiting_frame",
             SleepProtection::Covered => "covered",
             SleepProtection::Resuming => "resuming",

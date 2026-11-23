@@ -750,7 +750,8 @@ def launch_generation(parser, args, core_recovery=None):
         if args.session_locker is not None:
             compositor_env['LUMA_SESSION_LOCKER'] = str(args.session_locker)
             if core_recovery and core_recovery.generation > 1:
-                compositor_env['LUMA_RECOVERY_START_LOCKED'] = '1'
+                compositor_env['LUMA_RECOVERY_START_LOCKED'] = (
+                    'wait_for_logind' if args.with_logind_sleep_lock else '1')
         if args.with_lock_screen:
             compositor_env['LUMA_LOCK_ACCESSIBILITY_HELPER'] = str(ROOT/'scripts/lock-accessibility.py')
             compositor_env['LUMA_LOCK_ACCESSIBILITY_BUS'] = f'unix:path={runtime / "bus"}'
