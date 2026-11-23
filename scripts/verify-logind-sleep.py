@@ -101,6 +101,124 @@ class DelayedInhibitorService(SleepService):
         await asyncio.gather(*tasks, return_exceptions=True)
 
 
+def exercise_monitor_recovery(bus, service, session, run, commands, control, remote_input, record, hints, result):
+    hint = hints(FIRST) if hints else None
+
+    def receive(peer, message):
+        response = service.receive(peer, message)
+        return hint.receive(peer, message) if response is None and hint else response
+
+    def frame(name):
+        return capture(session['display'], session['xauthority'], run/(name+'.png'), session['host_window'])
+
+    def monitor_socket(pid):
+        proc = Path(f'/proc/{pid}')
+        argv = proc.joinpath('cmdline').read_bytes().split(b'\0')
+        index = next(index for index, arg in enumerate(argv) if arg.endswith(b'/logind-lock.py'))
+        return proc.joinpath('fd', str(int(argv[index+1]))).readlink()
+
+    def kill(pid):
+        descriptor = os.pidfd_open(pid)
+        try:
+            signal.pidfd_send_signal(descriptor, signal.SIGKILL)
+            assert select.select([descriptor], [], [], 5)[0], 'monitor actually exited'
+        finally:
+            os.close(descriptor)
+
+    def replacement(previous, count, sleep_state, *, timeout=10):
+        def ready():
+            manifest = READ(run/'session.json')
+            status = READ(run/'logind-lock.json')
+            pid = manifest['logind_lock_pid']
+            if (pid and pid != previous and manifest.get('logind_lock_restarts') == count
+                    and status.get('monitor_pid') == pid and status.get('sleep') == sleep_state):
+                assert manifest['compositor_pid'] == session['compositor_pid']
+                assert manifest['shell_pid'] == session['shell_pid']
+                assert manifest['logind_lock_exit_code'] == -signal.SIGKILL
+                return pid
+        return wait(ready, f'replacement logind monitor {count} is {sleep_state}', timeout=timeout)
+
+    core, monitor = session['compositor_pid'], session['logind_lock_pid']
+    initial_socket = monitor_socket(monitor)
+    owner = bus.add(handler=receive)
+    bus.bindings[(owner.unique_name, core)] = FIRST
+    bus.claim(owner)
+    wait(lambda: READ(run/'logind-lock.json').get('sleep') == 'armed', 'original monitor has its inhibitor')
+    remote = RemoteInput(session, run, control) if remote_input else None
+    try:
+        desk = HELPERS['Desktop'](run, session, control, remote)
+        notes = wait(lambda: desk.window('org.luma.Probe'), 'existing Notes is mapped')
+        desk.click(notes, dict(x=100, y=185, width=0, height=0))
+        desk.send('type', '--clearmodifiers', '--', 'before')
+        wait(lambda: READ(run/'qt-ime.json').get('text') == 'before', 'real Notes contains the original text')
+        service.signal(bus, owner, True)
+        wait(lambda: READ(run/'logind-lock.json').get('sleep') == 'covered'
+             and service.closed(service.inhibitors[0]), 'Core presents the first protected frame')
+        if hint:
+            wait(lambda: hint.values() == [False, True], 'the original monitor reports locked')
+        kill(monitor)
+        try:
+            second = replacement(monitor, 1, 'covered', timeout=2.5)
+        except AssertionError:
+            result['monitor_exit'] = {key: value for key, value in READ(run/'session.json').items()
+                                      if key.startswith('logind_lock')}
+            raise
+        assert monitor_socket(second) != initial_socket
+        assert len(service.inhibitors) == 1
+        assert frame('01-replacement-covered').getextrema() == ((0, 0),)*3
+        assert not (commands/'pid').exists()
+        if hint:
+            wait(lambda: hint.values() == [False, True, True], 'the replacement reports the locked frame again')
+        record('the replaced monitor binds the same sleeping Core on a new channel and keeps the output covered')
+
+        service.signal(bus, owner, False)
+        wait(lambda: READ(run/'logind-lock.json').get('sleep') == 'armed' and len(service.inhibitors) == 2,
+             'the replacement monitor acquires a new delay FD after legitimate wake')
+        wait(lambda: (commands/'locked').is_file(), 'the replacement accepts a fresh lock client')
+        (commands/'draw').touch()
+        color = LOCK['LOCK_COLOR']
+        wait(lambda: frame('02-recovery-locker').getpixel((125, 125)) == color and (commands/'keyboard').is_file(),
+             'the credentials UI is present and focused after wake')
+        if remote:
+            wait(lambda: LOCK['REMOTE_STRIP'](remote, 100, 128, 64, y=100).getpixel((25, 25)) == color,
+                 'the original RFB lease decodes the resumed lock surface')
+        desk.send('key', 'a', 'Return')
+        restored = wait(lambda: desk.window('org.luma.Probe')
+                        if control.request('metrics')['session_lock'] == 'unlocked' else None,
+                        'the same Notes returns after authentication')
+        assert (restored['pid'], restored['id']) == (notes['pid'], notes['id'])
+        wait(lambda: READ(run/'qt-ime.json').get('focused') is True, 'the original Notes editor has input focus')
+        desk.send('key', 'ctrl+End', 'type', '--clearmodifiers', '--', ' after')
+        wait(lambda: READ(run/'qt-ime.json').get('text') == 'before after', 'the original window still receives input')
+        if hint:
+            wait(lambda: hint.values() == [False, True, True, False], 'a desktop frame clears the hint')
+        record('trusted wake, authentication and input resume on the original window and input connection')
+
+        second_fd = service.inhibitors[1]
+        kill(second)
+        wait(lambda: service.closed(second_fd), 'the crashed awake monitor releases the delay FD')
+        third = replacement(second, 2, 'armed')
+        assert len(service.inhibitors) == 3 and not service.closed(service.inhibitors[2])
+        bus.signal(owner, FIRST)
+        wait(lambda: control.request('metrics')['session_lock'] == 'locked', 'the binding still accepts a system Lock')
+        record('an awake crash closes the old delay FD, obtains a new one and restores actual logind Lock')
+
+        kill(third)
+        fourth = replacement(third, 3, 'armed')
+        kill(fourth)
+        wait(lambda: READ(run/'session.json').get('logind_lock_status') == 'restart_limited',
+             'the monitor hits its retry limit')
+        terminal = READ(run/'session.json')
+        assert terminal['logind_lock_pid'] is None and terminal['logind_lock_restarts'] == 3
+        assert terminal['compositor_pid'] == core and terminal['shell_pid'] == session['shell_pid']
+        assert terminal['session_status'] == 'running'
+        assert control.request('metrics')['session_lock'] == 'locked'
+        record('the monitor crash loop stops at its retry limit and leaves the original session locked and running')
+    finally:
+        if remote:
+            remote.close(control)
+
+
 def exercise_inhibitor_delay(bus, service, session, run, commands, control, remote_input, record, hints, result):
     hint = hints(FIRST) if hints else None
 
@@ -391,7 +509,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--with-hint', action='store_true')
-    parser.add_argument('--inhibitor-delay', action='store_true')
+    scenario = parser.add_mutually_exclusive_group()
+    scenario.add_argument('--inhibitor-delay', action='store_true')
+    scenario.add_argument('--monitor-recovery', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     options = {}
@@ -412,7 +532,8 @@ def main():
         'logind_lock.rs', 'session_lock.rs', 'control.rs', 'winit.rs')),
         ROOT/'tests/clients/session-lock.c']
     result = dict(passed=False, remote_input=args.remote_input, hint=args.with_hint, checks=[],
-                  inhibitor_delay=args.inhibitor_delay, bundle_commit=bundle['commit'] if bundle else None,
+                  inhibitor_delay=args.inhibitor_delay, monitor_recovery=args.monitor_recovery,
+                  bundle_commit=bundle['commit'] if bundle else None,
                   source_sha256={str(path.relative_to(ROOT)): LOCK['digest'](path) for path in files})
     reference = tuple(map(Path, ('/tmp/.X11-unix/X1', '/tmp/.X1-lock', '/run/dbus/system_bus_socket')))
     original = tuple(map(path_identity, reference))
@@ -444,6 +565,9 @@ def main():
                     if args.inhibitor_delay:
                         exercise_inhibitor_delay(bus, service, session, run, commands, control, args.remote_input,
                                                  record, hints, result)
+                    elif args.monitor_recovery:
+                        exercise_monitor_recovery(bus, service, session, run, commands, control, args.remote_input,
+                                                  record, hints, result)
                     else:
                         exercise(bus, service, session, run, commands, control, args.remote_input, record, hints)
             finally:

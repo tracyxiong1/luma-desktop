@@ -43,7 +43,7 @@ class Report:
         self.hint_generation = 0
 
     def publish(self, state, **values):
-        result = dict(state=state, lock_requests=self.requests, **values)
+        result = dict(state=state, monitor_pid=os.getpid(), lock_requests=self.requests, **values)
         if self.sleep_state is not None:
             result.update(sleep=self.sleep_state, sleep_sequence=self.sleep_sequence)
         if self.hint_state is not None:

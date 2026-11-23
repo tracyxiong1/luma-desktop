@@ -30,6 +30,7 @@ from display_lease import DisplayLease, wait_xserver, snapshot_xserver_paths, cl
 from fcitx_gtk4_runtime import load as load_fcitx_gtk_modules, use_gtk3_module
 from gtk3_runtime import (apply as apply_gtk3, destination as gtk3_destination,
                           input_hashes as gtk3_inputs, load as load_gtk3)
+from logind_supervision import LogindMonitor
 from qt_runtime import prepare as prepare_qt
 from font_profile import CURRENT as FONT_PROFILE
 from remote_audio import MICROPHONE_SOURCE, AudioRuntime, AudioUnavailable
@@ -543,6 +544,7 @@ def launch_generation(parser, args, core_recovery=None):
     application_service = None
     compositor = None
     logind_monitor = None
+    logind_control = None
     session_bus = None
     appmenu = None
     notification_broker = None
@@ -785,23 +787,20 @@ def launch_generation(parser, args, core_recovery=None):
                 compositor_env['LUMA_SCREENSHOT_FD'] = str(screenshot_fd)
                 core_fds += (screenshot_fd,)
             if args.with_logind_lock:
-                lock_core, lock_monitor = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+                logind_control, lock_core = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
                 lock_fd = peers.enter_context(lock_core).fileno()
-                monitor_fd = peers.enter_context(lock_monitor).fileno()
                 compositor_env['LUMA_LOGIND_LOCK_FD'] = str(lock_fd)
                 core_fds += (lock_fd,)
             compositor = launch([str(compositor_binary)], "compositor", process_env=compositor_env,
                                 pass_fds=core_fds)
-            if args.with_logind_lock:
-                bus = args.logind_lock_socket or Path('/run/dbus/system_bus_socket')
-                features = [feature for enabled, feature in (
-                    (args.with_logind_sleep_lock, 'sleep'), (args.with_logind_locked_hint, 'hint')
-                ) if enabled]
-                logind_monitor = launch(['/usr/bin/python3', ROOT/'scripts/logind-lock.py', str(monitor_fd),
-                                         str(compositor.pid), bus, run/'logind-lock.json',
-                                         *features],
-                                        'logind-lock', pass_fds=(monitor_fd,))
         wait_until(lambda: "LUMA_READY" in (run / "compositor.log").read_text(), children)
+        if logind_control is not None:
+            bus = args.logind_lock_socket or Path('/run/dbus/system_bus_socket')
+            features = [feature for enabled, feature in (
+                (args.with_logind_sleep_lock, 'sleep'), (args.with_logind_locked_hint, 'hint')
+            ) if enabled]
+            logind_monitor = LogindMonitor(logind_control, compositor.pid, bus, run/'logind-lock.json',
+                                           features, launch, children)
         if source_epoch is not None:
             # This socket must be created in the compositor's actual parent.
             # It remains private to this process and is never passed to children.
@@ -1281,7 +1280,8 @@ def launch_generation(parser, args, core_recovery=None):
                     "logind_lock": args.with_logind_lock,
                     "logind_sleep_lock": args.with_logind_sleep_lock,
                     "logind_locked_hint": args.with_logind_locked_hint,
-                    "logind_lock_pid": logind_monitor.pid if logind_monitor else None,
+                    **(logind_monitor.snapshot() if logind_monitor else
+                       dict(logind_lock_pid=None, logind_lock_status='disabled')),
                     "dbus_pid": session_bus.pid,
                     "compositor_build": compositor_build,
                     "host_keyboard": host_keyboard,
@@ -1422,9 +1422,8 @@ def launch_generation(parser, args, core_recovery=None):
                 except (BlockingIOError, ConnectionError):
                     core_probe_written = False
                 core_probe_sent_ns = core_check_ns
-            if logind_monitor and manifest['logind_lock_pid'] is not None and logind_monitor.poll() is not None:
-                manifest['logind_lock_pid'] = None
-                manifest['logind_lock_exit_code'] = logind_monitor.returncode
+            if logind_monitor and logind_monitor.tick():
+                manifest.update(logind_monitor.snapshot())
                 save_manifest()
             if restart_requested:
                 restart_requested = False
@@ -1652,6 +1651,8 @@ def launch_generation(parser, args, core_recovery=None):
             appmenu.close()
         if core_health is not None:
             core_health.close()
+        if logind_control is not None:
+            logind_control.close()
         if screenshot_portal is not None:
             screenshot_portal.close()
         if portal_launcher is not None:
@@ -1755,6 +1756,8 @@ def launch_generation(parser, args, core_recovery=None):
                 manifest.update(xwayland_status='stopped', xwayland_pid=None)
             manifest['remote_pids'] = []
             manifest['logind_lock_pid'] = None
+            if logind_monitor is not None:
+                manifest['logind_lock_status'] = 'stopped'
             if supervisor is not None:
                 manifest['remote_status'] = 'source_blocked'
             manifest['shell_status'] = 'stopped'
