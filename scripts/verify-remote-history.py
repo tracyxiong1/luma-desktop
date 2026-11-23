@@ -1,0 +1,250 @@
+#!/usr/bin/env python3
+"""Exercise real browser history for an authenticated remote desktop."""
+
+import argparse
+from contextlib import contextmanager, suppress
+import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+from pathlib import Path
+import runpy
+import sys
+import tempfile
+from threading import Thread
+
+from playwright.sync_api import sync_playwright
+
+from browser_fixture import BrowserFixture
+from control_client import ControlClient
+from releasectl import Releases
+from validation import wait
+
+ROOT = Path(__file__).resolve().parents[1]
+CLIPBOARD = runpy.run_path(str(ROOT/'scripts/verify-remote-clipboard.py'))
+APP = 'org.luma.Probe'
+LIFECYCLE = """() => {
+    window.historyProbe = { id: crypto.randomUUID(), events: [] };
+    for (const name of ['pageshow', 'pagehide']) {
+        addEventListener(name, event => historyProbe.events.push([name, event.persisted, event.isTrusted]), true);
+    }
+}"""
+
+
+@contextmanager
+def away_page():
+    class Handler(BaseHTTPRequestHandler):
+        def do_GET(self):
+            body = b'<!doctype html><title>History test destination</title>'
+            self.send_response(200)
+            self.send_header('Content-Type', 'text/html')
+            self.send_header('Content-Length', str(len(body)))
+            self.end_headers()
+            with suppress(BrokenPipeError, ConnectionResetError):
+                self.wfile.write(body)
+
+        def log_message(self, *_):
+            pass
+
+    with ThreadingHTTPServer(('127.0.0.1', 0), Handler) as server:
+        worker = Thread(target=server.serve_forever)
+        worker.start()
+        try:
+            yield f'http://localhost:{server.server_port}/'
+        finally:
+            server.shutdown()
+            worker.join()
+
+
+def fenced(desk):
+    def ready():
+        if desk.owner()['phase'] != 'fenced':
+            return False
+        return not desk.page.request.get(desk.base+'/session').json()['busy']
+
+    wait(ready, 'the old connection is fenced and the gateway admits another owner')
+
+
+def stale_clipboard(desk, old_lease):
+    reply = desk.page.request.post(desk.base+'/clipboard', headers={'Origin': desk.base}, data={
+        'lease': old_lease, 'sequence': 1, 'operation': 'send', 'text': 'stale history write',
+    })
+    assert reply.status == 409 and reply.json() == {'error': 'stale_connection'}
+    assert reply.headers['cache-control'] == 'no-store'
+
+
+def history_case(desk, destination, label, expected_cache, reasons):
+    page = desk.page
+    old_lease = desk.leases[-1]
+    if label == 'detached':
+        page.locator('#disconnect').click()
+        fenced(desk)
+    if label == 'draft':
+        desk.button.click()
+        desk.field.fill('unsent history draft')
+        assert desk.field.input_value() == 'unsent history draft'
+    if label == 'peer':
+        desk.click_window(APP, 100, 180)
+        page.keyboard.down('Shift')
+        page.mouse.down()
+
+        def held_input():
+            metrics = desk.control.request('metrics')
+            return metrics['keyboard_pressed_count'], metrics['pointer_buttons_pressed']
+
+        wait(lambda: held_input() == (1, 1), 'the actual compositor sees the held modifier and button')
+
+    before = page.evaluate('historyProbe')
+    reasons.clear()
+    page.goto(destination)
+    fenced(desk)
+    peer = None
+    if label == 'peer':
+        assert held_input() == (0, 0)
+        page.keyboard.up('Shift')
+        page.mouse.up()
+        peer_page = page.context.new_page()
+        peer = CLIPBOARD['Viewer'](peer_page, desk.run, desk.session, desk.control)
+        peer_page.goto(desk.base)
+        peer.ready()
+        page.bring_to_front()
+
+    page.go_back(wait_until='commit', timeout=10000)
+    page.wait_for_function("""() => window.historyProbe?.events.some(row => row[0] === 'pageshow')
+        && ['connected', 'disconnected', 'busy'].includes(document.body.dataset.state)""", timeout=20000)
+    after = page.evaluate('historyProbe')
+    restored = before['id'] == after['id']
+    state = page.locator('body').get_attribute('data-state')
+    assert restored == expected_cache, (after['events'], reasons)
+    assert after['events'][-1] == ['pageshow', restored, True]
+    assert not desk.panel.is_visible() and not desk.field.input_value()
+    if restored:
+        assert after['events'][-2] == ['pagehide', True, True]
+        assert state == 'disconnected' and desk.leases[-1] == old_lease
+        assert page.locator('#desktop').evaluate('node => node.inert')
+        assert page.locator('#desktop canvas, #desktop video').count() == 0
+        assert page.locator('#reconnect').is_enabled()
+
+    if peer:
+        assert state == ('disconnected' if restored else 'busy')
+        stale_clipboard(desk, old_lease)
+        if restored:
+            page.locator('#reconnect').click()
+            page.locator('body[data-state=busy]').wait_for(timeout=15000)
+        assert peer.owner()['browser_lease'] == peer.leases[-1]
+        assert peer.owner()['phase'] == 'active'
+        peer.page.bring_to_front()
+        peer.page.locator('#disconnect').click()
+        fenced(peer)
+        peer.page.close()
+        page.bring_to_front()
+        page.locator('#reconnect').click()
+    elif restored:
+        assert desk.owner()['phase'] == 'fenced'
+        page.locator('#reconnect').click()
+    else:
+        assert state == 'connected'
+
+    desk.ready()
+    assert desk.leases[-1] != old_lease
+    stale_clipboard(desk, old_lease)
+    return dict(restored=restored, events=after['events'], state_on_return=state,
+                cache_miss_reasons=reasons.copy(), peer_lease_checked=peer is not None)
+
+
+def exercise(base, args, result):
+    product = ROOT
+    launcher = None
+    if args.bundle_store:
+        releases = Releases(args.bundle_store.resolve(strict=True))
+        product, manifest = releases.validate(args.bundle)
+        result['commit'] = manifest['commit']
+        launcher = [sys.executable, str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
+                    'launch', '--bundle', args.bundle, '--']
+    result['product_sha256'] = {name: hashlib.sha256((product/name).read_bytes()).hexdigest()
+                                for name in ('remote/gateway.py', 'remote/index.html', 'remote/viewer.js')}
+    home, run = base/'home', base/'session'
+    home.mkdir(mode=0o700)
+    with away_page() as destination, CLIPBOARD['LAUNCH'](
+            run, home, None, remote=True, extra_args=['--with-remote-clipboard'],
+            session_root=product, launcher=launcher) as (_, session), \
+            ControlClient(session['runtime']) as control, sync_playwright() as playwright:
+        browser = BrowserFixture(run, playwright, firefox=args.firefox_executable is not None,
+                                 firefox_executable=args.firefox_executable)
+        try:
+            page = browser.page
+            result['browser_version'] = browser.browser.version
+            page.add_init_script('(' + LIFECYCLE + ')()')
+            reasons = []
+            if not args.firefox_executable:
+                cdp = page.context.new_cdp_session(page)
+                cdp.send('Page.enable')
+                cdp.on('Page.backForwardCacheNotUsed', lambda event: reasons.extend(
+                    row['reason'] for row in event['notRestoredExplanations']))
+            desk = CLIPBOARD['Viewer'](page, run, session, control)
+            root_response = page.goto((run/'remote-url').read_text().strip())
+            assert root_response.headers['cache-control'] == ('no-store' if args.legacy_no_store else 'private, no-cache')
+            desk.ready()
+            result['cache_control'] = {'entry': root_response.headers['cache-control']}
+            for route in ('/session', '/viewer.js'):
+                reply = page.request.get(desk.base + route)
+                assert reply.ok and reply.headers['cache-control'] == 'no-store'
+                result['cache_control'][route] = reply.headers['cache-control']
+            browser.focus()
+            window = desk.window(APP)
+            expected = ''
+
+            def type_at_end(suffix):
+                active = desk.window(APP)
+                assert (active['id'], active['pid']) == (window['id'], window['pid'])
+                desk.click_window(APP, 100, 180)
+                page.keyboard.press('End')
+                page.keyboard.type(suffix)
+                notes = run/'input.txt'
+                wait(lambda: notes.exists() and notes.read_text() == expected + suffix,
+                     'plain keys update the original Wayland Notes window')
+
+            type_at_end('history')
+            expected = 'history'
+            for label in ('draft', 'detached', 'peer'):
+                evidence = history_case(desk, destination, label, args.expect == 'restored', reasons)
+                suffix = ' ' + label
+                type_at_end(suffix)
+                expected += suffix
+                result['cases'][label] = evidence
+            assert not desk.errors, desk.errors
+            core = Path('/proc', str(session['compositor_pid']), 'exe')
+            result['running_core_sha256'] = hashlib.sha256(core.read_bytes()).hexdigest()
+            assert result['running_core_sha256'] == session['compositor_build']['sha256']
+            if args.bundle_store:
+                assert core.resolve().is_relative_to(product)
+        finally:
+            browser.close()
+    if args.bundle_store:
+        assert releases.validate(args.bundle) == (product, manifest)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--bundle-store', type=Path)
+    parser.add_argument('--bundle')
+    parser.add_argument('--firefox-executable', type=Path)
+    parser.add_argument('--expect', choices=['restored', 'reloaded'], required=True)
+    parser.add_argument('--legacy-no-store', action='store_true', help='expect the previous root cache policy')
+    args = parser.parse_args()
+    if bool(args.bundle_store) != bool(args.bundle):
+        parser.error('--bundle-store and --bundle are required together')
+    base = Path(tempfile.mkdtemp(prefix='remote-history-', dir=ROOT/'.local'))
+    print(base, flush=True)
+    result = dict(cases={}, passed=False, verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
+    try:
+        exercise(base, args, result)
+        result['passed'] = True
+    except Exception as error:
+        result['error'] = str(error) or repr(error)
+        raise
+    finally:
+        (base/'result.json').write_text(json.dumps(result, ensure_ascii=False, indent=2)+'\n')
+
+
+if __name__ == '__main__':
+    main()
