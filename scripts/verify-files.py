@@ -1063,8 +1063,17 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 def submit_batch(operation,destination_path=None):
                     opening=files()['ui'].get('operationOpening',0)
                     click(operation+'Task');wait(lambda:files()['ui'].get('operationVisible') and files()['ui'].get('operationKind')==operation and files()['ui'].get('operationOpening',0)>opening,'real new batch confirmation')
-                    if destination_path is None:click('operationAccept')
-                    else:click('destination');ev('key','ctrl+a');ev('type','--clearmodifiers',str(destination_path));ev('key','Return')
+                    if destination_path is None:
+                        click('operationAccept')
+                    else:
+                        if orca:
+                            field = actor.node('Task destination', 'text', focused=True)
+                            assert actor.request('set_text', path=field['path'], text=str(destination_path))
+                            wait(lambda: files()['ui']['destinationText'] == str(destination_path),
+                                 'the accessible edit supplies the batch destination')
+                        else:
+                            click('destination');ev('key','ctrl+a');ev('type','--clearmodifiers',str(destination_path))
+                        ev('key','Return')
                 def batch_settled(total=3,state_name='completed'):
                     return wait(lambda:files() if not files()['task_busy'] and any(b['total']==total and b['state']==state_name for b in files()['batches']) else None,'real batch settles with individual results')
                 if args.batch_status:
@@ -1111,18 +1120,24 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     progress = actor.node('File task progress', 'progress bar')
                     assert progress['description'] == 'Copy batch. 2 of 3 processed.', progress
                     record('the progress bar exposes the actual number of processed batch items')
+                automatic_mark = orca.checkpoint() if orca and args.batch_status else None
                 click('skipTask')
                 wait(lambda:not files()['task_busy'] and any(b['total']==3 and b['counts'].get('completed')==2 and b['counts'].get('skipped')==1 for b in files()['batches']),'actual mixed batch results')
                 assert(out/'01-one (2).txt').read_text()=='batch original 0'and(out/names[0]).read_text()=='old first'and(out/names[2]).read_text()=='old third'
                 record('real per-item Keep both and Skip preserve original conflicts and later batch items')
                 if args.batch_status:
                     outcome = 'Copy batch. 2 completed, 1 skipped.'
+                    if orca:
+                        record('Orca announces the actual batch result without moving focus to the result',
+                               speech=orca.hear(automatic_mark, '2 completed, 1 skipped', timeout=20))
                     nodes = actor.snapshot()
                     result['batch_accessible_before_check'] = [
                         node['name'] for node in nodes if node.get('role') in ('label', 'notification')
                         and node.get('name', '').startswith(('Copy batch.', 'Some batch items'))]
                     summary = actor.node(outcome, 'label')
                     assert 'focusable' in summary['states']
+                    assert 'focused' not in summary['states']
+                    capture(session['display'], session['xauthority'], run/'batch-result.png', session['host_window'])
                     if orca:
                         actor.node(outcome, 'notification')
                         queue = actor.node('Queue', 'push button')
@@ -1153,6 +1168,10 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     assert {name: (out/name).read_bytes() for name in names} == previous_files
                     assert 'focusable' in actor.node('Copy batch. 3 skipped.', 'label')['states']
                     record('the all-skipped batch exposes its outcome and keeps all destinations')
+                    if orca:
+                        result['orca_cleanup'] = orca.close(
+                            wake=lambda: actor.request('focus', path=queue['path']))
+                        orca = None
                     actor.close()
                     actor = None
                 for cancel_queued in (True,False):
