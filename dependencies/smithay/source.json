@@ -167,6 +167,10 @@
     {
       "path": "dependencies/smithay/0041-bridge-legacy-x11-selection-text.patch",
       "sha256": "0ae88b1b4ed02e2d576143408990dde3c07c084f604455b22d35c9944b40d104"
+    },
+    {
+      "path": "dependencies/smithay/0042-expire-unacknowledged-x11-selection-chunks.patch",
+      "sha256": "b9b55f4a3b5c9ee103523b7eebfd022b54a2ea0cda39ef160e7637b8b0260268"
     }
   ]
 }

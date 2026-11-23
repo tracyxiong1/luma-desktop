@@ -786,6 +786,7 @@ pub fn init_winit(
             data.refresh_dock_thumbnail();
             if let Some(xwm) = data.xwm.as_mut() {
                 xwm.expire_xdnd(&data.loop_handle);
+                xwm.expire_outgoing_selections(&data.loop_handle);
             }
             data.expire_xwayland_file_drag();
             if let Some(request) = data.pending_output {

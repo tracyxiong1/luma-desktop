@@ -1,0 +1,222 @@
+--- a/src/xwayland/xwm/mod.rs
++++ b/src/xwayland/xwm/mod.rs
+@@ -668,7 +668,7 @@
+     response: SelectionResponse,
+     latin1: Option<selection_text::Latin1Encoder>,
+ 
+-    property_set: bool,
++    property_set_at: Option<Instant>,
+     flush_property_on_delete: bool,
+     /// The final 0-byte data chunk has been sent, denoting the completion of this transfer
+     sent_finished: bool,
+@@ -682,7 +682,7 @@
+             .field("incr", &self.incr)
+             .field("source_bytes", &self.source_data.len())
+             .field("request", &self.request)
+-            .field("property_set", &self.property_set)
++            .field("property_set_at", &self.property_set_at)
+             .field("flush_property_on_delete", &self.flush_property_on_delete)
+             .finish()
+     }
+@@ -693,10 +693,11 @@
+     request: SelectionRequestEvent,
+     pairs: Vec<Atom>,
+     pending: usize,
++    notified_at: Option<Instant>,
+ }
+ 
+ impl MultipleResponse {
+-    fn notify(&self, conn: &RustConnection, atoms: &Atoms) -> Result<(), ReplyOrIdError> {
++    fn notify(&mut self, conn: &RustConnection, atoms: &Atoms) -> Result<(), ReplyOrIdError> {
+         conn.change_property32(
+             PropMode::REPLACE,
+             self.request.requestor,
+@@ -704,19 +705,25 @@
+             atoms.ATOM_PAIR,
+             &self.pairs,
+         )?;
+-        send_selection_notify_resp(conn, &self.request, true)
++        send_selection_notify_resp(conn, &self.request, true)?;
++        self.notified_at = Some(Instant::now());
++        self.pairs = Vec::new();
++        Ok(())
+     }
+ }
+ 
+ #[derive(Debug)]
+ enum SelectionResponse {
+     Single,
+-    Multiple(Option<(Arc<Mutex<MultipleResponse>>, usize)>),
++    Multiple {
++        batch: Arc<Mutex<MultipleResponse>>,
++        entry: Option<usize>,
++    },
+ }
+ 
+ impl SelectionResponse {
+     fn is_multiple(&self) -> bool {
+-        matches!(self, Self::Multiple(_))
++        matches!(self, Self::Multiple { .. })
+     }
+ 
+     fn complete(
+@@ -728,8 +735,8 @@
+     ) -> Result<(), ReplyOrIdError> {
+         match self {
+             Self::Single => send_selection_notify_resp(conn, request, success),
+-            Self::Multiple(entry) => {
+-                let Some((batch, index)) = entry.take() else {
++            Self::Multiple { batch, entry } => {
++                let Some(index) = entry.take() else {
+                     return Ok(());
+                 };
+                 let mut batch = batch.lock().unwrap();
+@@ -754,6 +761,27 @@
+ 
+     fn uses_property(&self, requestor: X11Window, property: Atom) -> bool {
+         self.request.requestor == requestor && self.request.property == property
++    }
++
++    fn acknowledgement_expired(&self, now: Instant) -> bool {
++        if !self.incr || self.sent_finished {
++            return false;
++        }
++        let Some(written) = self.property_set_at else {
++            return false;
++        };
++        let since = match &self.response {
++            SelectionResponse::Single => written,
++            SelectionResponse::Multiple { batch, .. } => {
++                // The requestor can wait for the aggregate notification before
++                // deleting any member property, including an already written INCR header.
++                let Some(notified) = batch.lock().unwrap().notified_at else {
++                    return false;
++                };
++                written.max(notified)
++            }
++        };
++        now.saturating_duration_since(since) >= X11_SELECTION_REPLY_TIMEOUT
+     }
+ 
+     fn flush_data(&mut self) -> Result<usize, ReplyOrIdError> {
+@@ -777,7 +805,7 @@
+         self.conn.flush()?;
+ 
+         let remaining = self.source_data.len();
+-        self.property_set = true;
++        self.property_set_at = Some(Instant::now());
+         Ok(remaining)
+     }
+ 
+@@ -1750,6 +1778,27 @@
+         Ok(())
+     }
+ 
++    /// Close native send pipes for X11 requestors that stop acknowledging INCR.
++    ///
++    /// The X11 requestor owns its destination property. Leave the property as-is
++    /// and avoid an extra SelectionNotify on an already announced transfer.
++    pub fn expire_outgoing_selections<D>(&mut self, handle: &LoopHandle<'_, D>) {
++        let now = Instant::now();
++        for selection in [&mut self.clipboard, &mut self.primary] {
++            let mut index = 0;
++            while index < selection.outgoing.len() {
++                if selection.outgoing[index].acknowledgement_expired(now) {
++                    let transfer = selection.outgoing.remove(index);
++                    warn!(target = ?selection.type_, requestor = transfer.request.requestor,
++                        property = transfer.request.property, "X11 selection acknowledgement timed out");
++                    transfer.destroy(handle);
++                } else {
++                    index += 1;
++                }
++            }
++        }
++    }
++
+     /// Updates XSETTINGS with the newly provided name/value-pairs.
+     pub fn set_xsettings(
+         &mut self,
+@@ -2454,9 +2503,10 @@
+                     send_selection_notify_resp(&conn, &n, false)?;
+                     return Ok(());
+                 };
+-                let batch = MultipleResponse {
++                let mut batch = MultipleResponse {
+                     request: n,
+                     pending: entries.len(),
++                    notified_at: None,
+                     pairs: entries.iter().flat_map(|entry| [entry.target, entry.property]).collect(),
+                 };
+                 if entries.is_empty() {
+@@ -2468,7 +2518,10 @@
+                 let mut work = Vec::new();
+                 for (index, entry) in entries.into_iter().enumerate() {
+                     let request = SelectionRequestEvent { target: entry.target, property: entry.property, ..n };
+-                    let mut response = SelectionResponse::Multiple(Some((Arc::clone(&batch), index * 2)));
++                    let mut response = SelectionResponse::Multiple {
++                        batch: Arc::clone(&batch),
++                        entry: Some(index * 2),
++                    };
+                     if !entry.valid_property || !destinations.insert(entry.property) {
+                         response.complete(&conn, &xwm.atoms, &request, false)?;
+                         continue;
+@@ -2553,7 +2606,7 @@
+                 {
+                     let transfer = &mut selection.outgoing[index];
+ 
+-                    transfer.property_set = false;
++                    transfer.property_set_at = None;
+                     if transfer.flush_property_on_delete {
+                         transfer.flush_property_on_delete = false;
+                         let len = transfer.flush_data()?;
+@@ -2969,7 +3022,7 @@
+         request,
+         response,
+         latin1: (request.target == u32::from(AtomEnum::STRING)).then(Default::default),
+-        property_set: false,
++        property_set_at: None,
+         flush_property_on_delete: false,
+         sent_finished: false,
+     });
+@@ -3028,10 +3081,10 @@
+             )?;
+             conn.flush()?;
+             transfer.incr = true;
+-            transfer.property_set = true;
++            transfer.property_set_at = Some(Instant::now());
+             transfer.flush_property_on_delete = true;
+             transfer.complete(atoms, true)?;
+-        } else if transfer.property_set {
++        } else if transfer.property_set_at.is_some() {
+             // got more bytes, waiting for property delete
+             transfer.flush_property_on_delete = true;
+         } else {
+@@ -3048,7 +3101,7 @@
+     if len == 0 {
+         if transfer.incr {
+             debug!("Incr transfer completed");
+-            if !transfer.property_set {
++            if transfer.property_set_at.is_none() {
+                 let len = transfer.flush_data()?;
+                 trace!(
+                     requestor = transfer.request.requestor,
+--- a/src/xwayland/xwm/xdnd.rs
++++ b/src/xwayland/xwm/xdnd.rs
+@@ -343,7 +343,7 @@
+                 else {
+                     return Ok(false);
+                 };
+-                transfer.property_set = false;
++                transfer.property_set_at = None;
+                 if transfer.flush_property_on_delete {
+                     transfer.flush_property_on_delete = false;
+                     let remaining = transfer.flush_data()?;
+@@ -464,7 +464,7 @@
+                     incr: false,
+                     source_data: Vec::new(),
+                     request,
+-                    property_set: false,
++                    property_set_at: None,
+                     flush_property_on_delete: false,
+                     sent_finished: false,
+                 });

@@ -41,6 +41,7 @@ struct source {
 struct send_job {
     int fd;
     struct source *source;
+    const char *mime;
     const void *mapping;
     uint64_t id, bytes, size;
     unsigned generation;
@@ -66,6 +67,7 @@ static struct wl_buffer *buffer;
 static struct offer *offers, *selection, *held_selection;
 static struct source *sources, *current_source;
 static struct send_job sends[MAX_SENDS];
+static char held_send_mime[256];
 static int receive_fd = -1, output_fd = -1, receive_capacity;
 static bool running = true, ready, keyboard_focus, pointer_focus, active;
 static bool receiving, reading, receive_eof;
@@ -177,6 +179,7 @@ static void send_close(struct send_job *job, bool done) {
     source->users--; source_release(source);
 }
 static void send_pump(struct send_job *job) {
+    if (!strcmp(job->mime, held_send_mime)) return;
     size_t budget = IO_BUDGET;
     while (job->active && job->bytes < job->size && budget) {
         size_t amount = (size_t)(job->size - job->bytes);
@@ -212,7 +215,7 @@ static void start_send(struct source *source, const char *mime, int fd) {
     if (!job || !format || nonblocking(fd) < 0) {
         close(fd); snprintf(command_error, sizeof command_error, "send rejected: capacity, MIME or FD error"); save(); return;
     }
-    *job = (struct send_job){.fd=fd, .source=source, .mapping=format->mapping, .id=++send_id, .size=format->size,
+    *job = (struct send_job){.fd=fd, .source=source, .mime=format->mime, .mapping=format->mapping, .id=++send_id, .size=format->size,
                              .generation=source->generation, .active=true};
     source->users++; send_pump(job); save();
 }
@@ -429,7 +432,11 @@ static void command(char *line) {
     for (char *word = strtok_r(line, " \t\r", &context); word && count < 6; word = strtok_r(NULL, " \t\r", &context)) words[count++] = word;
     seq++; command_error[0] = 0;
     if (!count) snprintf(command_error, sizeof command_error, "empty command");
-    else if (!strcmp(words[0], "hold-offer") && count == 1) {
+    else if (!strcmp(words[0], "hold-send") && count == 2 && strlen(words[1]) < sizeof held_send_mime) {
+        strcpy(held_send_mime, words[1]);
+    } else if (!strcmp(words[0], "resume-send") && count == 1) {
+        held_send_mime[0] = 0;
+    } else if (!strcmp(words[0], "hold-offer") && count == 1) {
         if (!selection) snprintf(command_error, sizeof command_error, "no current offer");
         else {
             if (held_selection && held_selection != selection) destroy_offer(held_selection);
@@ -525,7 +532,10 @@ int main(void) {
             {wl_display_get_fd(display), POLLIN | (flushed < 0 ? POLLOUT : 0), 0}, {STDIN_FILENO, POLLIN, 0},
             {receiving && reading ? receive_fd : -1, POLLIN, 0}
         };
-        for (int i = 0; i < MAX_SENDS; i++) fds[3 + i] = (struct pollfd){sends[i].active ? sends[i].fd : -1, POLLOUT, 0};
+        for (int i = 0; i < MAX_SENDS; i++) {
+            struct send_job *job = &sends[i];
+            fds[3 + i] = (struct pollfd){job->active && strcmp(job->mime, held_send_mime) ? job->fd : -1, POLLOUT, 0};
+        }
         int polled = poll(fds, 3 + MAX_SENDS, -1);
         if (polled < 0) { wl_display_cancel_read(display); if (errno == EINTR) continue; result = 6; break; }
         if (fds[0].revents & POLLIN) {
