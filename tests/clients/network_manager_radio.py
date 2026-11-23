@@ -21,6 +21,7 @@ WIRELESS = f'{DEVICE}.Wireless'
 ACCESS_POINT = f'{SERVICE}.AccessPoint'
 SETTINGS = f'{SERVICE}.Settings.Connection'
 WIFI_ACTIVE = f'{MANAGER}/ActiveConnection/42'
+JOINED_PROFILE = f'{MANAGER}/Settings/42'
 
 
 async def serve(address, config, events):
@@ -96,6 +97,24 @@ async def serve(address, config, events):
             if model.get('activate_mode') == 'hold':
                 return True
             return Message.new_method_return(message, 'o', [WIFI_ACTIVE])
+        if (message.path == MANAGER and message.interface == SERVICE
+                and message.member == 'AddAndActivateConnection2' and message.signature == 'a{sa{sv}}ooa{sv}'):
+            settings, device, point, options = message.body
+            connection = settings['connection']
+            wireless = settings['802-11-wireless']
+            security = settings.get('802-11-wireless-security', {})
+            password = security.get('psk')
+            record(operation='join', device=device, ap=point, tag=model['tag'],
+                   ssid=list(wireless['ssid'].value), uuid=connection['uuid'].value,
+                   autoconnect=connection['autoconnect'].value, persist=options['persist'].value,
+                   mode=security['key-mgmt'].value if security else 'open',
+                   proto=security['proto'].value if security else [],
+                   password_present=password is not None,
+                   password_matches=(password.value if password is not None else '') == model.get('expected_password', ''),
+                   interactive=bool(message.flags & MessageFlag.ALLOW_INTERACTIVE_AUTHORIZATION))
+            if model.get('activate_mode') == 'deny':
+                return Message.new_error(message, f'{SERVICE}.PermissionDenied', 'activation denied')
+            return Message.new_method_return(message, 'ooa{sv}', [JOINED_PROFILE, WIFI_ACTIVE, {}])
         if (message.interface == WIRELESS and message.member == 'RequestScan'
                 and message.path in model.get('devices', {}) and message.signature == 'a{sv}'
                 and message.body == [{}]):

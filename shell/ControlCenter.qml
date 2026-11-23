@@ -25,6 +25,7 @@ Popup {
     property bool clipboardOpen: false
     property bool bluetoothOpen: false
     property bool networksOpen: false
+    property bool joinOpen: false
     property bool discoveryOpen: false
     property bool pairingOpen: false
     property bool pairedOpen: false
@@ -82,6 +83,7 @@ Popup {
         Qt.callLater(clipboardDiagnosticsChanged)
     }
     function closeNetworks() {
+        joinPage.close()
         network.networks.watch(false)
         networksOpen = false
         networksPage.selectedPath = ""
@@ -285,6 +287,7 @@ Popup {
             : controls.pairedOpen ? pairedPage.implicitWidth
             : controls.pairingOpen ? pairingPage.implicitWidth
             : controls.discoveryOpen ? discoveryPage.implicitWidth
+            : controls.joinOpen ? joinPage.implicitWidth
             : controls.networksOpen ? networksPage.implicitWidth
             : controls.bluetoothOpen ? bluetoothPage.implicitWidth : controlPage.implicitWidth
         implicitHeight: controls.clipboardOpen ? clipboardPage.implicitHeight
@@ -292,6 +295,7 @@ Popup {
             : controls.pairedOpen ? pairedPage.implicitHeight
             : controls.pairingOpen ? pairingPage.implicitHeight
             : controls.discoveryOpen ? discoveryPage.implicitHeight
+            : controls.joinOpen ? joinPage.implicitHeight
             : controls.networksOpen ? networksPage.implicitHeight
             : controls.bluetoothOpen ? bluetoothPage.implicitHeight : controlPage.implicitHeight
     }
@@ -310,7 +314,7 @@ Popup {
         id: networksPage
         parent: controls.contentItem
         width: parent.width
-        visible: controls.networksOpen
+        visible: controls.networksOpen && !controls.joinOpen
         spacing: theme.tokens.space.sm
         property string selectedPath: ""
         property string selectedNetwork: ""
@@ -395,7 +399,7 @@ Popup {
                 if (state === "connecting") return qsTr("Connecting to Wi-Fi…")
                 if (state === "connected") return qsTr("Wi-Fi connection active.")
                 if (state === "connection_denied") return qsTr("Permission denied for this Wi-Fi connection.")
-                if (state === "connection_failed") return qsTr("Could not connect using the saved profile.")
+                if (state === "connection_failed") return qsTr("Could not connect to Wi-Fi.")
                 if (state === "connection_timeout") return qsTr("Wi-Fi connection timed out.")
                 if (state === "connection_changed") return qsTr("Wi-Fi network or saved profile changed. Try again.")
                 if (!networksPage.adapter?.networks.length) return qsTr("No Wi-Fi networks found.")
@@ -450,6 +454,17 @@ Popup {
                                 onSubmit: networksPage.selectedNetwork = networkRow.expanded ? "" : networkRow.modelData.token
                                 onActiveFocusChanged: if (activeFocus) networksPage.reveal(profileListButton)
                             }
+                            ReceiptButton {
+                                id: joinEntry
+                                visible: networkRow.modelData.joinMode.length > 0
+                                enabled: !controls.wifiNetworks.busy && (networksPage.adapter?.canScan ?? false)
+                                text: qsTr("Join…")
+                                Accessible.name: qsTr("Join %1").arg(networkRow.modelData.name)
+                                targetRevision: [controls.wifiNetworks.revision, networksPage.adapter?.path ?? "",
+                                    networkRow.modelData.token].join("/")
+                                onSubmit: joinPage.openFor(networksPage.adapter.path, networkRow.modelData)
+                                onActiveFocusChanged: if (activeFocus) networksPage.reveal(joinEntry)
+                            }
                         }
                         Repeater {
                             model: networkRow.expanded ? networkRow.modelData.profiles : []
@@ -477,6 +492,177 @@ Popup {
                         }
                     }
                 }
+            }
+        }
+    }
+    ColumnLayout {
+        id: joinPage
+        parent: controls.contentItem
+        width: parent.width
+        visible: controls.joinOpen
+        spacing: theme.tokens.space.sm
+        property string path: ""
+        property string token: ""
+        property string revision: ""
+        property string opening: ""
+        property string networkName: ""
+        property string mode: ""
+        property string entered: ""
+        property bool remember: false
+        property bool rejected: false
+        property int editRevision: 0
+        readonly property bool passwordRequired: mode === "wpa-psk" || mode === "sae"
+        readonly property bool current: visible && controls.wifiNetworks.revision === revision
+            && controls.wifiNetworks.adapters.some(adapter => adapter.path === path && adapter.canScan
+                && adapter.networks.some(row => row.token === token && row.joinMode === mode))
+        readonly property bool passwordValid: mode === "wpa-psk"
+            ? /^([ -~]{8,63}|[a-fA-F0-9]{64})$/.test(entered)
+            : mode === "sae" ? entered.length > 0 : entered.length === 0
+        onCurrentChanged: if (!current) entered = ""
+        onEnteredChanged: { editRevision += 1; rejected = false }
+
+        function openFor(adapter, network) {
+            opening = controls.bridge.windowMenuOpening(controls)
+            if (!opening.length) return
+            path = adapter
+            token = network.token
+            revision = controls.wifiNetworks.revision
+            networkName = network.name
+            mode = network.joinMode
+            controls.joinOpen = true
+            if (passwordRequired) wifiPassword.forceActiveFocus(Qt.TabFocusReason)
+            else joinConfirm.forceActiveFocus(Qt.TabFocusReason)
+        }
+        function close() {
+            entered = ""
+            remember = false
+            rejected = false
+            controls.joinOpen = false
+            opening = ""
+        }
+        function submit(accessible) {
+            if (!current || !passwordValid || controls.wifiNetworks.busy) return
+            const submitted = controls.network.networks.requestJoin(
+                controls, path, token, revision, opening, entered, remember, accessible)
+            entered = ""
+            if (submitted) {
+                close()
+                networksBack.forceActiveFocus(Qt.TabFocusReason)
+            } else {
+                rejected = true
+            }
+        }
+        function edit(event) {
+            let first = wifiPassword.selectionStart
+            let last = wifiPassword.selectionEnd
+            let addition = ""
+            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                submit(false)
+                event.accepted = true
+                return
+            }
+            if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) {
+                if ([Qt.Key_C, Qt.Key_X, Qt.Key_V].includes(event.key)) event.accepted = true
+                return
+            }
+            if (event.key === Qt.Key_Backspace) {
+                if (first === last) {
+                    first = Math.max(0, first - 1)
+                    const code = entered.charCodeAt(first)
+                    if (first > 0 && code >= 0xdc00 && code <= 0xdfff) first -= 1
+                }
+            } else if (event.key === Qt.Key_Delete) {
+                if (first === last) {
+                    const code = entered.charCodeAt(last)
+                    last = Math.min(entered.length, last + (code >= 0xd800 && code <= 0xdbff ? 2 : 1))
+                }
+            } else {
+                if (!event.text.length || /[\x00-\x1f\x7f]/.test(event.text)
+                        || (mode === "wpa-psk" && !/^[ -~]+$/.test(event.text))) return
+                addition = event.text
+            }
+            const next = entered.slice(0, first) + addition + entered.slice(last)
+            if (mode !== "wpa-psk" || next.length <= 64) {
+                entered = next
+                wifiPassword.cursorPosition = first + addition.length
+            }
+            event.accepted = true
+        }
+
+        RowLayout {
+            Layout.fillWidth: true
+            ReceiptButton {
+                text: qsTr("Back")
+                Accessible.name: qsTr("Back to Wi-Fi networks")
+                onSubmit: {
+                    joinPage.close()
+                    networksBack.forceActiveFocus(Qt.TabFocusReason)
+                }
+            }
+            Label {
+                text: qsTr("Join Wi-Fi Network")
+                color: theme.tokens.colors.text
+                font.bold: true
+                Accessible.role: Accessible.Heading
+            }
+        }
+        Label {
+            Layout.fillWidth: true
+            text: joinPage.networkName
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            color: theme.tokens.colors.text
+        }
+        Label {
+            Layout.fillWidth: true
+            text: joinPage.mode === "sae" ? qsTr("WPA3 Personal")
+                : joinPage.mode === "wpa-psk" ? qsTr("WPA2 Personal")
+                : joinPage.mode === "owe" ? qsTr("Enhanced Open") : qsTr("Open network")
+            color: theme.tokens.colors.muted
+        }
+        TextField {
+            id: wifiPassword
+            Layout.fillWidth: true
+            visible: joinPage.passwordRequired && joinPage.current
+            placeholderText: qsTr("Wi-Fi password")
+            Accessible.name: placeholderText
+            Accessible.role: Accessible.EditableText
+            Accessible.passwordEdit: true
+            // Keep the raw value outside the edit control and its accessibility events.
+            readOnly: true
+            selectByMouse: true
+            inputMethodHints: Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
+            text: "•".repeat(joinPage.entered.length)
+            Keys.onPressed: event => joinPage.edit(event)
+        }
+        Label {
+            Layout.fillWidth: true
+            visible: text.length > 0
+            wrapMode: Text.WordWrap
+            text: !joinPage.current ? qsTr("Wi-Fi network changed. Choose it again.")
+                : joinPage.rejected ? qsTr("Could not submit the Wi-Fi connection.")
+                : joinPage.mode === "wpa-psk" && joinPage.entered.length && !joinPage.passwordValid
+                    ? qsTr("Use 8–63 ASCII characters or 64 hexadecimal digits.") : ""
+            color: theme.tokens.colors.muted
+        }
+        RowLayout {
+            Layout.fillWidth: true
+            ReceiptButton {
+                text: qsTr("Remember Network")
+                checked: joinPage.remember
+                enabled: joinPage.current
+                Accessible.role: Accessible.CheckBox
+                Accessible.checkable: true
+                Accessible.checked: checked
+                onSubmit: joinPage.remember = !joinPage.remember
+            }
+            Item { Layout.fillWidth: true }
+            ReceiptButton {
+                id: joinConfirm
+                text: qsTr("Connect")
+                enabled: joinPage.current && joinPage.passwordValid && !controls.wifiNetworks.busy
+                targetRevision: [joinPage.revision, joinPage.token, joinPage.remember, joinPage.editRevision].join("/")
+                onSubmit: accessible => joinPage.submit(accessible)
             }
         }
     }

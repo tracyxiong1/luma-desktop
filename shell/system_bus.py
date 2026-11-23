@@ -6,7 +6,7 @@ import sys
 from portal_runtime import verify
 
 sys.path.insert(0, str(verify()))
-from dbus_next import BusType, Message, MessageFlag
+from dbus_next import BusType, Message, MessageFlag, Variant
 from dbus_next.aio import MessageBus
 from dbus_next.errors import AuthError, InvalidAddressError, InvalidMessageError
 

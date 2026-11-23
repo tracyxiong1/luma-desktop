@@ -81,7 +81,7 @@ class RadioFixture:
             stop(self.bus)
 
 
-def exercise(desk, a11y, radio, record, *, read_only=False, baseline=False, networks=False, saved=False):
+def exercise(desk, a11y, radio, record, *, read_only=False, baseline=False, networks=False, saved=False, join=False):
     run, send = desk.run, desk.send
     if desk.remote:
         desk.remote.configure_output(640, 480, 1.5)
@@ -101,6 +101,8 @@ def exercise(desk, a11y, radio, record, *, read_only=False, baseline=False, netw
     send('key', 'Down')
     wait(lambda: panel().get('control_center', {}).get('native_focused'), 'Controls popup focus')
 
+    if join:
+        return exercise_join(desk, a11y, radio, record, read_only, baseline)
     if saved:
         return exercise_saved(desk, a11y, radio, record, read_only, baseline)
     if networks:
@@ -533,7 +535,7 @@ def exercise_saved(desk, a11y, radio, record, read_only, baseline):
     click(fixed)
     requested('failure',selected,AP+'1')
     radio.publish(**topology, activation=activation(selected,4), tag='deactivated')
-    a11y.node('Could not connect using the saved profile.', 'label')
+    a11y.node('Could not connect to Wi-Fi.', 'label')
     record('a deactivated target reports failure after the initial method acknowledgement')
 
     before = activations()
@@ -568,6 +570,169 @@ def exercise_saved(desk, a11y, radio, record, read_only, baseline):
     record('leaving the Wi-Fi page restores the original editing focus')
 
 
+JOIN_POINTS = {
+    'WPA2 Lab': (1, 91, 0x100, 'wpa-psk'),
+    'WPA3 Lab': (2, 82, 0x500, 'sae'),
+    'Open Lab': (3, 73, 0, 'open'),
+    'OWE Lab': (4, 64, 0x800, 'owe'),
+    'Enterprise Lab': (5, 55, 0x200, ''),
+}
+
+
+def join_topology():
+    topology = wifi_topology()
+    topology['devices'][DEVICE+'1'].update(state=30, active='/')
+    for name, (number, strength, rsn, _) in JOIN_POINTS.items():
+        topology['points'][AP+str(number)] = dict(ssid=list(name.encode()), strength=strength,
+                                                  privacy=int(bool(rsn)), rsn=rsn)
+    return topology
+
+
+def exercise_join(desk, a11y, radio, record, read_only, baseline):
+    password_field = 'Wi-Fi password'
+    connect = 'Connect'
+    remember = 'Remember Network'
+    back = 'Back to Wi-Fi networks'
+
+    def click(name):
+        x, y, w, h = a11y.node(name)['rect']
+        output = desk.state()['outputs'][0]
+        assert w > 0 and h > 0 and 0 <= x < x+w <= output['width'] and 0 <= y < y+h <= output['height']
+        scale = output['scale']
+        desk.send('mousemove', round((x+w/2)*scale), round((y+h/2)*scale), 'click', 1)
+
+    def row(name):
+        _, strength, rsn, _ = JOIN_POINTS[name]
+        return f'{name} · {"Protected" if rsn else "Open"} · {strength}%'
+
+    def open_form(name, security):
+        click('Join '+name)
+        a11y.node('Join Wi-Fi Network', 'heading')
+        a11y.node(name, 'label')
+        a11y.node(security, 'label')
+
+    def joined():
+        return [event for event in radio.read_events() if event['operation'] == 'join']
+
+    def enabled(name, status):
+        def matches():
+            node = a11y.find(name)
+            return node if node and ('enabled' in node['states']) == status else None
+        return wait(matches, f'{name} enabled={status}')
+
+    def enter(password):
+        a11y.node(password_field, focused=True)
+        desk.send('type', '--clearmodifiers', '--', password)
+        wait(lambda: (node := a11y.find(password_field)) and node.get('text') == '•' * len(password),
+             'password is available to accessibility as mask characters')
+
+    def request(name, password='', persist=False, *, deny=False, keyboard=False):
+        point, _, _, mode = JOIN_POINTS[name]
+        offset = len(joined())
+        radio.publish(**join_topology(), expected_password=password, tag=name,
+                      activate_mode='deny' if deny else 'apply')
+        if keyboard:
+            desk.send('key', 'Return')
+        else:
+            click(connect)
+        event = wait(lambda: next((e for e in joined()[offset:] if e['tag'] == name), None), name+' activation')
+        assert (event['device'], event['ap'], event['ssid'], event['mode']) == (
+            DEVICE+'1', AP+str(point), list(name.encode()), mode)
+        assert event['proto'] == ([] if mode == 'open' else ['rsn'])
+        assert event['interactive'] and event['password_present'] == bool(password) and event['password_matches']
+        assert event['persist'] == ('disk' if persist else 'volatile') and event['autoconnect'] == persist
+        if deny:
+            a11y.node('Permission denied for this Wi-Fi connection.', 'label')
+            return
+        a11y.node('Connecting to Wi-Fi…', 'label')
+        assert not a11y.find('Wi-Fi connection active.')
+        active = join_topology()
+        active['devices'][DEVICE+'1'].update(state=100, active=AP+str(point), active_connection=WIFI_ACTIVE)
+        radio.publish(**active, activation=dict(profile=SETTINGS+'42', state=2, uuid=event['uuid'],
+                                               device=DEVICE+'1'))
+        a11y.node(row(name)+' · Connected', 'label')
+        a11y.node('Wi-Fi connection active.', 'label')
+        radio.publish(**join_topology())
+        a11y.node(row(name), 'label')
+        wait(lambda: not a11y.find('Wi-Fi connection active.'), 'active notice clears on disconnection')
+
+    click('Wi-Fi Networks…')
+    a11y.node('Wi-Fi Networks', 'heading')
+    for name in JOIN_POINTS:
+        a11y.node(row(name), 'label')
+    if baseline or read_only:
+        assert all(not a11y.find('Join '+name) for name in JOIN_POINTS)
+        assert not joined()
+        record('the previous release or default remote route shows networks without a Join action')
+        return
+
+    assert not a11y.find('Join Enterprise Lab')
+    open_form('WPA2 Lab', 'WPA2 Personal')
+    assert 'checked' not in a11y.node(remember, 'check box')['states']
+    enter('mini')
+    enabled(connect, False)
+    a11y.node('Use 8–63 ASCII characters or 64 hexadecimal digits.', 'label')
+    click(back)
+    a11y.node('Wi-Fi Networks', 'heading')
+    assert not joined()
+    open_form('WPA2 Lab', 'WPA2 Personal')
+    assert a11y.node(password_field, focused=True).get('text') == ''
+    enabled(connect, False)
+    record('WPA2 rejects a short password and reopening after Back starts with an empty field')
+
+    psk = 'labonlypass'
+    enter('discard')
+    desk.send('key', 'ctrl+a', 'BackSpace')
+    wait(lambda: (node := a11y.find(password_field)) and node.get('text') == '', 'password selection clears')
+    enter(psk)
+    enabled(connect, True)
+    capture(desk.session['display'], desk.session['xauthority'], desk.run/'wifi-join.png', desk.session['host_window'])
+    if desk.remote:
+        a11y.press(connect, 'push button')
+        a11y.node('Could not submit the Wi-Fi connection.', 'label')
+        assert not joined()
+        enter(psk)
+        record('remote AT-SPI cannot submit a pending password to NetworkManager')
+    request('WPA2 Lab', psk, keyboard=True)
+    record('physical input activates WPA2 with the masked password and a volatile profile by default')
+
+    open_form('WPA3 Lab', 'WPA3 Personal')
+    sae = 'mesh'
+    enter(sae)
+    click(remember)
+    wait(lambda: (node := a11y.find(remember, 'check box')) and 'checked' in node['states'], 'remember enabled')
+    request('WPA3 Lab', sae, persist=True)
+    record('WPA2/WPA3 transition mode selects SAE and explicit Remember creates an autoconnecting disk profile')
+
+    open_form('Open Lab', 'Open network')
+    assert not a11y.find(password_field)
+    request('Open Lab')
+    record('an open network activates without credentials or a wireless security setting')
+    open_form('OWE Lab', 'Enhanced Open')
+    assert not a11y.find(password_field)
+    request('OWE Lab', deny=True)
+    open_form('OWE Lab', 'Enhanced Open')
+    request('OWE Lab')
+    record('Enhanced Open activates OWE without credentials after an earlier permission refusal')
+
+    open_form('WPA2 Lab', 'WPA2 Personal')
+    enter(psk)
+    replacement = join_topology()
+    replacement['points'][AP+'1']['ssid'] = list(b'Replacement')
+    radio.publish(**replacement)
+    a11y.node('Wi-Fi network changed. Choose it again.', 'label')
+    enabled(connect, False)
+    assert not a11y.find(password_field) and len(joined()) == 5
+    record('a reused access-point path invalidates the open form before another write')
+
+    for filename in ('atspi-events.jsonl', 'shell.log'):
+        path = desk.run/filename
+        contents = path.read_bytes()
+        assert not any(credential.encode() in contents for credential in (psk, sae))
+    assert not any(credential in json.dumps(radio.read_events()) for credential in (psk, sae))
+    record('the accessibility trace, Shell log and recorded D-Bus events omit fixture passwords')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--profile', choices=('debug','release'), default='release')
@@ -577,6 +742,7 @@ def main():
     cases = parser.add_mutually_exclusive_group()
     cases.add_argument('--networks', action='store_true', help='exercise discovery and explicit scans')
     cases.add_argument('--saved', action='store_true', help='exercise activation of saved Wi-Fi profiles')
+    cases.add_argument('--join', action='store_true', help='exercise first-time Wi-Fi connections')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE','NAME'))
     args = parser.parse_args()
     if args.read_only and (not args.remote_input or args.baseline):
@@ -591,14 +757,15 @@ def main():
                        launcher=[sys.executable, str(ROOT/'scripts/releasectl.py'), '--store',
                                  str(releases.store), 'launch', '--bundle', name, '--'])
 
-    suite = 'wifi-saved' if args.saved else 'wifi-networks' if args.networks else 'wifi-radio'
+    suite = 'wifi-join' if args.join else 'wifi-saved' if args.saved else 'wifi-networks' if args.networks else 'wifi-radio'
     base = ROOT/'.local/verification'/f'{suite}-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home = base/'home'
     home.mkdir(parents=True, mode=0o700)
-    result = dict(passed=False, remote=args.remote_input, baseline=args.baseline, read_only=args.read_only, networks=args.networks, saved=args.saved, checks=[])
+    result = dict(passed=False, remote=args.remote_input, baseline=args.baseline, read_only=args.read_only,
+                  networks=args.networks, saved=args.saved, join=args.join, checks=[])
     sources = (Path(__file__), CLIENT, *(ROOT/p for p in ('shell/network_status.py', 'shell/ControlCenter.qml',
                'shell/system_service_status.py', 'shell/system_bus.py', 'shell/wifi_networks.py',
-               'shell/network_manager.py', 'shell/wifi_profiles.py', 'scripts/run-session.py')))
+               'shell/network_manager.py', 'shell/wifi_profiles.py', 'shell/wifi_join.py', 'scripts/run-session.py')))
     result['source_sha256'] = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}
     if bundle:
         result['bundle_commit'] = bundle['commit']
@@ -615,7 +782,8 @@ def main():
             run = base/'session'
             try:
                 radio.start_bus()
-                topology = saved_topology() if args.saved else wifi_topology() if args.networks else {}
+                topology = (join_topology() if args.join else saved_topology() if args.saved
+                            else wifi_topology() if args.networks else {})
                 radio.serve('original', **topology)
                 address = radio.address
                 if args.remote_input and not args.read_only and not args.baseline:
@@ -631,7 +799,8 @@ def main():
                         try:
                             wait(lambda: a11y.request('locate'), 'Shell AT-SPI registration')
                             exercise(helpers.Desktop(run, session, control, remote), a11y, radio, record,
-                                     baseline=args.baseline, read_only=args.read_only, networks=args.networks, saved=args.saved)
+                                     baseline=args.baseline, read_only=args.read_only, networks=args.networks,
+                                     saved=args.saved, join=args.join)
                         finally:
                             a11y.close()
                             if remote:
