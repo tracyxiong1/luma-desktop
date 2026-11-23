@@ -242,13 +242,25 @@ def exercise(args, run, home, result):
                 workload.trace_targets = scheduler_targets(roots)
             result['original_windows'] = workload.originals
             poll = select.poll()
-            for pid in roots.values():
+            pidfds = {}
+            for role, pid in roots.items():
+                initial = RESOURCE['process_stat'](pid)
                 fd = os.pidfd_open(pid)
                 stack.callback(os.close, fd)
+                pidfds[fd] = dict(role=role, pid=pid, start_ticks=initial[0] if initial else None)
                 poll.register(fd, select.POLLIN)
 
-            def alive():
-                assert not poll.poll(0), 'an original session process exited'
+            def note_process_exits(events):
+                exited = [dict(pidfds[fd], poll_flags=flags) for fd, flags in events]
+                if exited:
+                    result.setdefault('first_process_exit_observation', dict(**trace_time(), processes=exited))
+                return exited
+
+            def alive(events=None):
+                exited = note_process_exits(poll.poll(0) if events is None else events)
+                if exited:
+                    processes = ', '.join(f"{item['role']}={item['pid']}" for item in exited)
+                    raise AssertionError(f'an original session process exited ({processes})')
                 live = SESSION['read'](run / 'session.json')
                 assert live['session_status'] == 'running'
                 assert live['shell_restarts'] == live['remote_restarts'] == 0, 'a supervised process restarted'
@@ -277,6 +289,7 @@ def exercise(args, run, home, result):
                         completed = workload.exercise(cycle, send, result['last_attempt'])
                     except Exception:
                         # The RemoteInput context retires the lease and clears input focus.
+                        note_process_exits(poll.poll(0))
                         before_retirement = trace_time()
                         result['failure_before_input_retirement'] = before_retirement
                         try:
@@ -323,11 +336,12 @@ def exercise(args, run, home, result):
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         break
-                    if poll.poll(round(min(remaining, args.period) * 1000)):
-                        alive()
+                    if events := poll.poll(round(min(remaining, args.period) * 1000)):
+                        alive(events)
                 result.update(elapsed_seconds=round(time.monotonic() - start, 3),
                               memory=memory_summary(samples))
             except Exception:
+                note_process_exits(poll.poll(0))
                 try:
                     result['failure_state'] = desk.state()
                     capture(session['display'], session['xauthority'], run.parent / 'failure.png',
