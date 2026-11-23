@@ -22,7 +22,7 @@ import traceback
 from control_client import ControlClient
 from selection_fixture import SelectionFixture, build_client
 from validation import wait
-from validation_dock import activate_window_menu
+from validation_dock import activate_window
 from x11_selection_client import X11Selection
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -107,13 +107,13 @@ def case_main(args):
             subprocess.run(['xdotool', *map(str, values)], env=dict(os.environ, DISPLAY=session['display'],
                 XAUTHORITY=session['xauthority']), check=True, capture_output=True, timeout=5)
         def activate(value):
-            activate_window_menu(control, run, value['id'], ev)
+            result.setdefault('dock_input', []).append(activate_window(control, run, value['id'], ev))
         def requested(target):
             atom = raw.atom(target)
             return wait(lambda:raw.take(30, lambda value:value.target==atom), 'selection request '+target)
         x11 = wait(lambda:window('Luma X11 Probe'), 'mapped X11 window')
         notes = wait(lambda:window('Luma Notes'), 'mapped native Notes')
-        ev('search', '--name', '^Luma Desktop$', 'windowfocus', '--sync')
+        ev('windowfocus', '--sync', session['host_window'])
         raw = X11Selection(session['xwayland_display'], session['xwayland_authority'])
         fixture = SelectionFixture(args.binary, session, run)
         result['fixture_pid'] = fixture.process.pid
