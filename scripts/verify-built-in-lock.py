@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise the shipped lock screen against a real PAM stack in a private mount namespace."""
 import argparse
+from contextlib import ExitStack
 import hashlib
 import json
 import os
@@ -70,6 +71,11 @@ def kill_process(pid):
         signal.pidfd_send_signal(fd, signal.SIGKILL)
     finally:
         os.close(fd)
+
+
+def process_identity(pid):
+    state, parent, group, session, *_ = Path(f'/proc/{pid}/stat').read_text().rsplit(') ', 1)[1].split()
+    return dict(pid=pid, state=state, parent=int(parent), group=int(group), session=int(session))
 
 
 class LockAccessibility:
@@ -510,7 +516,79 @@ def exercise(desktop, run, observations, mode, record, entry, a11y, lock_a11y, s
             record('a fresh credential can unlock the same session after '+interruption)
 
 
-def fixture(base, mode, record, entry, orca_runtime, stall, attempt_recovery, session_options):
+def stop_during_auth(process, desk, root, shutdown, observations, record, entry, a11y):
+    run, session, control = desk.run, desk.session, desk.control
+    notes = wait(lambda: desk.window('org.luma.Probe'), 'Notes is mapped before requesting the lock')
+    desk.send('mousemove', notes['x']+100, notes['y']+180, 'click', 1,
+              'type', '--clearmodifiers', '--', 'before')
+    note_input = run/'input.txt'
+    wait(lambda: note_input.exists() and note_input.read_text() == 'before', 'live keyboard input reaches Notes')
+    if entry == 'shortcut':
+        desk.send('keydown', 'Super_L', 'key', 'l', 'keyup', 'Super_L')
+    else:
+        lock_from_controls(desk, entry, a11y, record)
+    wait(lambda: control.request('metrics')['session_lock'] == 'locked', 'the built-in locker confirms lock')
+
+    def painted():
+        frame = capture(session['display'], session['xauthority'], run/'before-stop.png', session['host_window'])
+        width, height = frame.size
+        center = width//4 if len(desk.state()['outputs']) == 2 else width//2
+        return frame.getpixel((center+102, height//2+90)) == (17, 30, 51)
+
+    wait(painted, 'the built-in locker presents its empty password card')
+    (observations/'block-auth').touch()
+    desk.send('type', '--clearmodifiers', '--', 'Quartz7')
+    desk.send('key', 'Return')
+    marker = observations/'blocked-pam'
+    helper = int(wait(lambda: marker.exists() and marker.read_text().strip(), 'the PAM helper is blocked'))
+    with ExitStack() as stack:
+        descendants = [process_identity(helper)]
+        while descendants[-1]['pid'] != session['compositor_pid']:
+            assert len(descendants) < 6, descendants
+            descendants.append(process_identity(descendants[-1]['parent']))
+        descriptors = []
+        for member in descendants:
+            descriptor = os.pidfd_open(member['pid'])
+            stack.callback(os.close, descriptor)
+            descriptors.append(descriptor)
+        helper_poll = select.poll()
+        helper_poll.register(descriptors[0], select.POLLIN)
+        info = dict(contract=shutdown, descendants=descendants)
+        try:
+            if shutdown == 'paused-core':
+                signal.pidfd_send_signal(descriptors[-1], signal.SIGSTOP)
+                wait(lambda: process_identity(session['compositor_pid'])['state'] == 'T', 'private Core is paused')
+            start = time.monotonic()
+            stop = HELPERS['command'](run, 'stop', session_root=root)
+            stop.check_returncode()
+            assert process.wait(timeout=24) == 0
+            terminal = HELPERS['read'](run/'session.json')
+            info.update(elapsed=time.monotonic()-start, status=terminal['session_status'],
+                        helper_retired=bool(helper_poll.poll(1000)))
+            assert terminal['session_status'] == 'stopped' and terminal['session_failure'] is None
+            assert not Path(session['runtime']).exists()
+            assert not (observations/'events').exists()
+            assert note_input.read_text() == 'before'
+            assert info['helper_retired'], 'a detached PAM helper survived the session stop'
+            for descriptor in descriptors[1:]:
+                retired = select.poll()
+                retired.register(descriptor, select.POLLIN)
+                assert retired.poll(1000), 'a PAM worker, supervisor, locker or Core survived the stop'
+            if desk.remote:
+                wait(lambda: not desk.remote.socket.thread.is_alive(), 'the authenticated RFB socket closed')
+        finally:
+            (run/'auth-shutdown-observation.json').write_text(json.dumps(info, indent=2)+'\n')
+            if not helper_poll.poll(0):
+                try:
+                    signal.pidfd_send_signal(descriptors[0], signal.SIGKILL)
+                except ProcessLookupError:
+                    pass
+    record('the actual supervisor stops the session and retires its detached PAM helper')
+    if shutdown == 'paused-core':
+        record('stop also retires PAM when the paused Core requires forced termination')
+
+
+def fixture(base, mode, record, entry, orca_runtime, stall, attempt_recovery, auth_shutdown, session_options):
     launch_rejected(base, 'root-owned /etc/pam.d/luma-lock', session_options)
     record('launcher refuses a missing PAM policy before creating a display')
     observations = base/'pam-fixture'
@@ -544,7 +622,7 @@ def fixture(base, mode, record, entry, orca_runtime, stall, attempt_recovery, se
                      if entry != 'shortcut' else None)
     env = {'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'} if accessibility else None
     with HELPERS['launch'](run, home, None, remote=remote_mode, extra_args=options, extra_env=env,
-                           **session_options) as (_, session):
+                           **session_options) as (process, session):
         assert session['display'] != ':1'
         with ControlClient(session['runtime']) as control:
             remote = RemoteInput(session, run, control) if remote_mode else None
@@ -554,7 +632,11 @@ def fixture(base, mode, record, entry, orca_runtime, stall, attempt_recovery, se
             try:
                 desktop = HELPERS['Desktop'](run, session, control, remote)
                 lock_a11y = LockAccessibility(orca, session) if orca else None
-                exercise(desktop, run, observations, mode, record, entry, a11y, lock_a11y, stall, attempt_recovery)
+                if auth_shutdown:
+                    stop_during_auth(process, desktop, session_options.get('session_root', ROOT),
+                                     auth_shutdown, observations, record, entry, a11y)
+                else:
+                    exercise(desktop, run, observations, mode, record, entry, a11y, lock_a11y, stall, attempt_recovery)
             finally:
                 if lock_a11y:
                     (run/'orca-observations.json').write_text(json.dumps(lock_a11y.speech, indent=2)+'\n')
@@ -562,7 +644,9 @@ def fixture(base, mode, record, entry, orca_runtime, stall, attempt_recovery, se
                     assert orca.close()
                 if a11y:
                     a11y.close()
-                if remote:
+                if remote and auth_shutdown:
+                    remote.socket.close()
+                elif remote:
                     remote.close(control)
     if mode == 'native' and entry == 'pointer':
         disabled_run = base/'disabled'
@@ -584,7 +668,9 @@ def main():
     parser.add_argument('--entry', choices=('shortcut', 'pointer', 'keyboard', 'accessibility'), default='shortcut')
     parser.add_argument('--orca-runtime', type=Path)
     parser.add_argument('--stall', action='store_true')
-    parser.add_argument('--attempt-recovery', action='store_true')
+    cases = parser.add_mutually_exclusive_group()
+    cases.add_argument('--attempt-recovery', action='store_true')
+    cases.add_argument('--auth-shutdown', choices=('normal', 'paused-core'))
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--private-run', type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
@@ -608,7 +694,7 @@ def main():
             checks.append(name)
             print(name, flush=True)
         fixture(args.private_run, args.mode, record, args.entry, args.orca_runtime, args.stall,
-                args.attempt_recovery, session_options)
+                args.attempt_recovery, args.auth_shutdown, session_options)
         (args.private_run/'checks.json').write_text(json.dumps(checks))
         return
 
@@ -618,6 +704,7 @@ def main():
     before = tuple(map(path_identity, REFERENCE))
     sources = [Path(__file__).resolve(), *sorted((ROOT/'session-lock').glob('*.[ch]')),
                ROOT/'scripts/build.sh', ROOT/'scripts/build-session-lock.sh', ROOT/'scripts/run-session.py',
+               ROOT/'scripts/sessionctl.py',
                ROOT/'scripts/lock-accessibility.py', ROOT/'scripts/validation_orca.py',
                ROOT/'scripts/release_deb.py', ROOT/'dependencies/locker-build-packages.sha256',
                ROOT/'protocols/ext-session-lock-v1.xml', ROOT/'shell/ControlCenter.qml', ROOT/'shell/TopPanel.qml',
@@ -625,7 +712,7 @@ def main():
                *(ROOT/'crates/luma-compositor/src'/name for name in ('control.rs', 'session_lock.rs',
                   'shell_actions.rs', 'shell_input/popup.rs'))]
     result = dict(mode=args.mode, entry=args.entry, orca=bool(args.orca_runtime), stall=args.stall,
-                  attempt_recovery=args.attempt_recovery,
+                  attempt_recovery=args.attempt_recovery, auth_shutdown=args.auth_shutdown,
                   bundle_commit=bundle.get('commit'), passed=False, checks=[],
                   core_sha256=digest(core), locker_sha256=digest(locker),
                   source_sha256={str(src.relative_to(ROOT)): digest(src) for src in sources})
@@ -636,6 +723,7 @@ def main():
                         '--mode', args.mode, '--entry', args.entry,
                         *(['--stall'] if args.stall else []),
                         *(['--attempt-recovery'] if args.attempt_recovery else []),
+                        *(['--auth-shutdown', args.auth_shutdown] if args.auth_shutdown else []),
                         *(['--installed-bundle', *args.installed_bundle] if args.installed_bundle else []),
                         *(['--orca-runtime', args.orca_runtime.resolve()] if args.orca_runtime else [])], check=True)
         if args.installed_bundle:

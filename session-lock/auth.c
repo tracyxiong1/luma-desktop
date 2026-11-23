@@ -166,6 +166,10 @@ static _Noreturn void supervise_authentication(int result, int cancel, const cha
     if (writer < 0 || reader < 0 || dup3(writer, RESULT_FD, O_CLOEXEC) < 0 ||
         dup3(reader, CANCEL_FD, O_CLOEXEC) < 0 || prctl(PR_SET_CHILD_SUBREAPER, 1, 0, 0, 0) < 0)
         _exit(1);
+    // Session shutdown can signal the entire Core group before the locker exits.
+    // Keep the reaper alive to observe the cancellation pipe closing and retire its descendants.
+    if (setpgid(0, 0) < 0)
+        _exit(1);
     if (result < RESULT_FD)
         close(result);
     if (cancel < RESULT_FD)
