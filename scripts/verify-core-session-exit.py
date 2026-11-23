@@ -72,7 +72,8 @@ def verify_exit(run, fault, previous, remote_input, launcher, session_root):
                                 '--with-chromium', '--with-x11', *remote_flags, '--output-dir', str(run)],
                                cwd=session_root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     operator_stop = fault == 'stop-stalled-core'
-    failed = fault is not None and not operator_stop
+    resume_after_stop = fault == 'stop-briefly-paused-core'
+    failed = fault is not None and not (operator_stop or resume_after_stop)
     client = None
     descriptors = {}
     display_pins = ExitStack()
@@ -165,7 +166,7 @@ def verify_exit(run, fault, previous, remote_input, launcher, session_root):
                 send('type', '--clearmodifiers', '--', '-after-brief-pause')
                 wait(lambda: (run/'input.txt').read_text() == text+'-after-brief-pause',
                      'original Notes receives input after a short Core pause')
-            if operator_stop:
+            if operator_stop or resume_after_stop:
                 signal.pidfd_send_signal(core_pidfd, signal.SIGSTOP)
                 wait(core_stopped, 'Core is paused before requesting stop')
             fired_ns = time.monotonic_ns()
@@ -177,6 +178,11 @@ def verify_exit(run, fault, previous, remote_input, launcher, session_root):
                 signal.pidfd_send_signal(descriptors[target], signal.SIGKILL)
             else:
                 status(run, 'stop').check_returncode()
+                if resume_after_stop:
+                    wait(lambda: json.loads((run/'session.json').read_text())['session_status'] == 'stopping',
+                         'the supervisor starts stopping while the Core is paused')
+                    time.sleep(.25)
+                    signal.pidfd_send_signal(core_pidfd, signal.SIGCONT)
             websocket_elapsed_ns = None
             listener_elapsed_ns = None
             if client:
@@ -247,13 +253,15 @@ def verify_exit(run, fault, previous, remote_input, launcher, session_root):
         if operator_stop:
             assert (run/'input.txt').read_text() == text
             observation = dict(websocket_closed_ns=websocket_elapsed_ns, listener_closed_ns=listener_elapsed_ns,
-                               finished_ns=elapsed_ns, remote_fence_acknowledged=remote['acknowledged'],
-                               terminal_status=terminal['session_status'])
+                               finished_ns=elapsed_ns, remote_fence_acknowledged=remote.get('acknowledged'),
+                               terminal_status=terminal['session_status'], core_shutdown=terminal.get('core_shutdown'))
             (run/'shutdown-observation.json').write_text(json.dumps(observation, indent=2)+'\n')
-            assert max(websocket_elapsed_ns, listener_elapsed_ns) < 2_000_000_000, observation
+            if remote_input:
+                assert max(websocket_elapsed_ns, listener_elapsed_ns) < 2_000_000_000, observation
         return dict(scenario=fault or 'normal_stop', input='RFB' if remote_input else 'Native XTEST',
                     exit=process.returncode, finished_ns=elapsed_ns, fired_ns=fired_ns,
                     websocket_closed_ns=websocket_elapsed_ns, listener_closed_ns=listener_elapsed_ns, failure=failure,
+                    core_shutdown=terminal.get('core_shutdown'),
                     remote_reason=remote.get('reason'), remote_fence_acknowledged=remote.get('acknowledged'),
                     tested_pids=resolved_pids, prior_credentials_rejected=len(previous),
                     source_sha256=original['compositor_build']['sha256'], cleanup=True), credentials
@@ -296,7 +304,8 @@ def main():
     if args.core_stall:
         scenarios = (('core_stall', False), ('core_stall', True), (None, True))
     elif args.operator_stop:
-        scenarios = ((None, True), ('stop-stalled-core', True))
+        scenarios = ((None, False), ('stop-stalled-core', False), (None, True),
+                     ('stop-briefly-paused-core', True), ('stop-stalled-core', True))
     else:
         scenarios = (('compositor', True), ('display_backend', True), (None, True))
     try:
@@ -307,6 +316,14 @@ def main():
             if old:
                 previous.append(old)
             print(name, 'verified', flush=True)
+        if args.operator_stop:
+            for item in result['checks']:
+                if item['scenario'] != 'stop-stalled-core':
+                    assert item['core_shutdown'] is None, item
+                else:
+                    assert item['core_shutdown'] == dict(reason='stop_unresponsive', exit_code=-signal.SIGKILL), item
+                    limit_ns = 6_500_000_000 if item['input'] == 'RFB' else 3_750_000_000
+                    assert item['finished_ns'] < limit_ns, item
         assert reference_display() == reference
         if args.installed_bundle:
             assert releases.validate(args.installed_bundle[1])[1] == package

@@ -51,6 +51,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HOST_KEYBOARD_SOURCE = 'LUMA_PRIVATE_X11_KEYBOARD_SOURCE'
 PROBE_INTERVAL_NS = 1_000_000_000
 CORE_PROBE_TIMEOUT_NS = 5_000_000_000
+CORE_STOP_PROBE_TIMEOUT = 1
 SHELL_STARTUP_TIMEOUT_NS = 10_000_000_000
 SHELL_PROBE_TIMEOUT_NS = 5_000_000_000
 SHELL_HEALTH_RESET_NS = 10_000_000_000
@@ -70,6 +71,26 @@ def stalled_compositor_sample(pid):
         running, runnable_wait, slices = map(int, (proc / 'schedstat').read_text().split())
         sample.update(running_ns=running, runnable_wait_ns=runnable_wait, run_slices=slices)
     return sample
+
+
+def core_answers_stop_probe(channel):
+    deadline = time.monotonic() + CORE_STOP_PROBE_TIMEOUT
+    try:
+        # There can be one outstanding reply from the running-session probe.
+        # Two replies guarantee progress after shutdown has begun.
+        channel.send(b'P')
+        channel.send(b'P')
+        replies = 0
+        while (remaining := deadline - time.monotonic()) > 0:
+            if not select.select([channel], [], [], remaining)[0]:
+                break
+            if channel.recv(2) == b'A':
+                replies += 1
+                if replies == 2:
+                    return True
+    except OSError:
+        pass
+    return False
 
 
 def private_x11_keyboard_profile(environment, lease, server):
@@ -554,6 +575,7 @@ def launch_generation(parser, args, core_recovery=None):
     portal_worker = portal_launcher = None
     permission_owner = None
     core_unresponsive = False
+    operator_stop = False
     xvfb = None
     backend_paths = None
     portal_documents = document_mount = portal_prefix = None
@@ -1650,6 +1672,7 @@ def launch_generation(parser, args, core_recovery=None):
                 save_manifest()
             time.sleep(0.1)
     except KeyboardInterrupt:
+        operator_stop = True
         return 0
     except Exception as error:
         if manifest is not None and manifest['session_failure'] is None:
@@ -1678,6 +1701,17 @@ def launch_generation(parser, args, core_recovery=None):
             if supervisor is not None:
                 manifest['remote_status'] = 'stopping'
             publish_shutdown()
+        application_model_stop.set()
+        forced_core_stop = False
+        if (operator_stop and core_health is not None and compositor is not None
+                and compositor.poll() is None and not core_answers_stop_probe(core_health)):
+            # A stopped Core cannot finish application retirement or the remote fence.
+            # Application leaders still require a retirement ACK or confirmation of Core exit.
+            try:
+                os.killpg(compositor.pid, signal.SIGKILL)
+                forced_core_stop = True
+            except ProcessLookupError:
+                pass
         if shell_health is not None:
             shell_health.close()
         if notification_broker is not None:
@@ -1700,7 +1734,12 @@ def launch_generation(parser, args, core_recovery=None):
             permission_owner.close()
         if supervisor is not None:
             try:
-                if not core_unresponsive and compositor.poll() is None:
+                if forced_core_stop:
+                    supervisor_metadata['source_failures'].append(dict(
+                        reason='session_shutdown', acknowledged=False, stop_probe_unanswered=True,
+                        monotonic=time.monotonic()))
+                    persist_supervisor()
+                elif not core_unresponsive and compositor.poll() is None:
                     fail_remote_source('session_shutdown')
                 else:
                     reason = 'compositor_unresponsive' if core_unresponsive else 'compositor_exited'
@@ -1723,7 +1762,6 @@ def launch_generation(parser, args, core_recovery=None):
                 remote_files.cleanup_staging()
             except OSError:
                 print('Cannot clean staged remote uploads during shutdown', file=sys.stderr)
-        application_model_stop.set()
         if application_model_worker is not None:
             application_model_worker.join(timeout=7)
         for process in reversed(children):
@@ -1743,6 +1781,8 @@ def launch_generation(parser, args, core_recovery=None):
                 compositor.wait()
             if core_unresponsive:
                 manifest['session_failure']['exit_code'] = compositor.returncode
+            if forced_core_stop and manifest is not None:
+                manifest['core_shutdown'] = dict(reason='stop_unresponsive', exit_code=compositor.returncode)
         if application_model_worker is not None and application_model_worker.is_alive():
             application_model_worker.join(timeout=7)
         if (core_recovery and manifest and manifest['session_failure']
