@@ -62,6 +62,7 @@ enum Actor {
 enum Action {
     ArmPointerMenu,
     LockSession,
+    NotificationQuiet(bool),
     ActivateApplication(u64),
     ActivateWindow(u64),
     SetWindowState {
@@ -232,6 +233,14 @@ impl Request {
                 fields(&value["action"], &["type"])?;
                 Action::LockSession
             }
+            Some("notification_quiet") => {
+                fields(&value["action"], &["type", "enabled"])?;
+                Action::NotificationQuiet(
+                    value["action"]["enabled"]
+                        .as_bool()
+                        .ok_or("invalid_notification_preference")?,
+                )
+            }
             Some("workspace") => {
                 use crate::workspaces::WorkspaceOperation;
                 let action = &value["action"];
@@ -400,7 +409,7 @@ impl Request {
         {
             return Err("unsupported_action");
         }
-        if action == Action::LockSession
+        if matches!(action, Action::LockSession | Action::NotificationQuiet(_))
             && !matches!(
                 actor,
                 Actor::Input {
@@ -417,6 +426,7 @@ impl Request {
         let allows_popup_context = matches!(
             action,
             Action::LockSession
+                | Action::NotificationQuiet(_)
                 | Action::OpenApplication(_)
                 | Action::Workspace {
                     operation: crate::workspaces::WorkspaceOperation::ShowDesktop(_)
@@ -829,7 +839,10 @@ impl Luma {
                     .ok_or("target_unavailable")?;
                 Some(target)
             }
-            Action::Workspace { .. } | Action::ArmPointerMenu | Action::LockSession => None,
+            Action::Workspace { .. }
+            | Action::ArmPointerMenu
+            | Action::LockSession
+            | Action::NotificationQuiet(_) => None,
             Action::OpenApplication(target) => {
                 self.check_content_plan_source(target, request.content_source.as_ref())?;
                 self.launch_intents
@@ -882,6 +895,7 @@ impl Luma {
                         | Action::OpenApplication(_)
                         | Action::Workspace { .. }
                         | Action::LockSession
+                        | Action::NotificationQuiet(_)
                 ) {
                     self.shell_input
                         .inspect_window_pair(press, release, origin, &self.seat)?
@@ -918,8 +932,10 @@ impl Luma {
                     }) {
                         return Err("popup_context_required");
                     }
-                } else if let (Action::Workspace { .. }, Some(context)) =
-                    (&request.action, popup_context)
+                } else if let (
+                    Action::Workspace { .. } | Action::NotificationQuiet(_),
+                    Some(context),
+                ) = (&request.action, popup_context)
                 {
                     self.validate_launch_popup_surface(context, origin, &p.surface)?;
                 } else if let (Action::LockSession, Some(context)) =
@@ -977,6 +993,7 @@ impl Luma {
                     | Action::OpenApplication(_)
                     | Action::Workspace { .. }
                     | Action::LockSession
+                    | Action::NotificationQuiet(_)
             ) {
                 self.shell_actions.window_input_follows(permit.press_order)
             } else {
@@ -999,6 +1016,17 @@ impl Luma {
         }
         if let Actor::NativeAccessibility { invocation, .. } = request.actor {
             self.shell_actions.native_high_water = Some((origin, invocation));
+        }
+        if matches!(request.action, Action::NotificationQuiet(_)) {
+            // The private notification service applies and confirms the preference.
+            let id = request.id.clone();
+            self.shell_actions.results.push_back(ResultEntry {
+                request,
+                origin,
+                accepted: Instant::now(),
+                state: ActionState::Submitted,
+            });
+            return Ok((id, ActionState::Submitted, false));
         }
         if request.action == Action::LockSession {
             self.start_session_lock();
@@ -1248,6 +1276,38 @@ mod tests {
         value["invocation"] = json!("3");
         value.as_object_mut().unwrap().remove("trigger");
         assert!(Request::parse(&value).is_ok());
+        value.as_object_mut().unwrap().remove("popup_context");
+        assert_eq!(Request::parse(&value), Err("popup_context_required"));
+    }
+    #[test]
+    fn notification_preference_requires_a_popup_and_an_exact_boolean() {
+        let mut value = request();
+        value["action"] = json!({"type":"notification_quiet","enabled":true});
+        assert_eq!(Request::parse(&value), Err("popup_context_required"));
+        value["popup_context"] = json!("2");
+        assert_eq!(
+            Request::parse(&value).unwrap().action,
+            Action::NotificationQuiet(true)
+        );
+        value["action"]["enabled"] = json!("false");
+        assert_eq!(
+            Request::parse(&value),
+            Err("invalid_notification_preference")
+        );
+        value["action"]["enabled"] = json!(false);
+        value["action"]["unexpected"] = json!(true);
+        assert!(Request::parse(&value).is_err());
+        value["action"]
+            .as_object_mut()
+            .unwrap()
+            .remove("unexpected");
+        value["actor"] = json!("native_accessibility");
+        value["invocation"] = json!("3");
+        value.as_object_mut().unwrap().remove("trigger");
+        assert_eq!(
+            Request::parse(&value).unwrap().action,
+            Action::NotificationQuiet(false)
+        );
         value.as_object_mut().unwrap().remove("popup_context");
         assert_eq!(Request::parse(&value), Err("popup_context_required"));
     }

@@ -83,6 +83,7 @@ class NotificationService:
         self.recent = {}
         self.preference = preference
         self.preference_error = ''
+        self.quiet_revision = secrets.token_hex(16)
         self.quiet = False
         try:
             self.quiet = read_quiet(preference)
@@ -174,11 +175,12 @@ class NotificationService:
         history = [row for rows in groups.values() for row in rows]
         notice = self.current()
         self.publish(dict(banner=notice.view() if notice else None, history=history, quiet=self.quiet,
+                          quiet_revision=self.quiet_revision,
                           has_history=len(self.recent) > len(self.active), preference_error=self.preference_error))
 
     def set_quiet(self, enabled):
         if enabled == self.quiet and not self.preference_error:
-            return
+            return 'unchanged'
         self.quiet = enabled
         if enabled:
             for identity in self.pending:
@@ -189,7 +191,9 @@ class NotificationService:
             self.preference_error = ''
         except OSError:
             self.preference_error = 'save_failed'
+        self.quiet_revision = secrets.token_hex(16)
         self.update_view()
+        return self.preference_error or 'applied'
 
     def clear_history(self):
         self.recent = {identity: notice for identity, notice in self.recent.items() if identity in self.active}
@@ -364,7 +368,10 @@ class NotificationBroker:
             while line := await reader.readline():
                 if asyncio.current_task() is not self.shell:
                     break
-                self.shell_request(json.loads(line))
+                reply = self.shell_request(json.loads(line))
+                if reply is not None:
+                    writer.write(json.dumps(reply).encode() + b'\n')
+                    await writer.drain()
         except (ConnectionError, OSError, ValueError):
             pass
         finally:
@@ -389,6 +396,16 @@ class NotificationBroker:
         operation, ticket, key = (message.get(field) for field in ('operation', 'ticket', 'key'))
         if operation == 'set_quiet' and type(message.get('enabled')) is bool:
             self.service.set_quiet(message['enabled'])
+        elif operation == 'set_quiet_if' and type(message.get('enabled')) is bool:
+            identity = message.get('id')
+            if not (isinstance(identity, str) and len(identity) == 32
+                    and all(ch in '0123456789abcdef' for ch in identity)):
+                return None
+            if message.get('revision') != self.service.quiet_revision:
+                status = 'stale'
+            else:
+                status = self.service.set_quiet(message['enabled'])
+            return dict(event='quiet_result', id=identity, status=status)
         elif operation == 'clear_history':
             self.service.clear_history()
         elif isinstance(ticket, str) and len(ticket) == 32 and (key is None or isinstance(key, str)):

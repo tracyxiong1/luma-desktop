@@ -502,7 +502,8 @@ ApplicationWindow {
                         function onSystemActionFinished(actionId, accepted) {
                             if (applicationDirectory.pendingAction !== actionId) return
                             applicationDirectory.pendingAction = ""
-                            applicationDirectory.actionError = accepted ? "" : applicationDirectory.failureMessage()
+                            applicationDirectory.actionError = accepted ? "" :
+                                (desktop.directory.systemFeedback || applicationDirectory.failureMessage())
                         }
                         function onLaunchActionFinished(actionId, accepted, reason) {
                             if (applicationDirectory.pendingAction !== actionId) return

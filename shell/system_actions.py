@@ -1,4 +1,4 @@
-"""Declared Launcher actions backed by the compositor's workspace protocol."""
+"""Declared Launcher actions with compositor input authority."""
 from dataclasses import dataclass
 import hashlib
 
@@ -13,6 +13,8 @@ class Choice:
     operation: str
     destination: str = ''
     keywords: tuple = ()
+    quiet: bool | None = None
+    quiet_revision: str = ''
 
     def row(self, revision):
         return dict(desktop_id=self.key, system_action=self.key, name=self.name,
@@ -26,10 +28,12 @@ UNDO = 'system:undo'
 
 
 class SystemActions(WorkspaceActions):
-    def __init__(self, registration):
+    def __init__(self, registration, notifications):
         super().__init__(registration)
+        self.notifications = notifications
         self.owners = {}
         self.plans = {}
+        self.notification_pending = None
         self.undo = None
         self.feedback = ''
 
@@ -41,12 +45,18 @@ class SystemActions(WorkspaceActions):
         choices.extend(Choice(f'system:workspace.{entry["id"]}', f'Switch to {entry["name"]}', 'switch',
                               entry['id'], ('workspace', f'切换桌面 {entry["id"]}'))
                        for entry in state['entries'] if entry['id'] != state['active'])
+        if self.notifications.available and self.notifications.quiet_revision:
+            for enabled, label, alias in ((False, 'Off', '关闭勿扰'), (True, 'On', '开启勿扰')):
+                choices.append(Choice('system:dnd.' + label.lower(), f'Turn {label} Do Not Disturb',
+                                      'notification_quiet', keywords=('quiet', alias), quiet=enabled,
+                                      quiet_revision=self.notifications.quiet_revision))
         if self.undo and self.undo[0] == revision:
             choices.append(self.undo[1])
         return choices
 
     def inverse(self, choice, state):
-        if choice.key == UNDO or (choice.operation == 'switch' and state['desktop_shown']):
+        if (choice.quiet is not None or choice.key == UNDO
+                or (choice.operation == 'switch' and state['desktop_shown'])):
             return None
         if choice.operation == 'switch':
             if choice.destination == state['active']:
@@ -60,6 +70,29 @@ class SystemActions(WorkspaceActions):
         revision = str(int(state['revision']) + 1)
         return revision, Choice(UNDO, 'Undo ' + choice.name, operation, destination, ('撤销',))
 
+    def notification_operation(self, choice):
+        if not self.notifications.available or self.notifications.quiet_revision != choice.quiet_revision:
+            raise ActionError('notification_preference_changed')
+        return (('type', 'notification_quiet'), ('enabled', choice.quiet))
+
+    def begin_choice(self, state, choice, receipt):
+        if choice.quiet is not None:
+            return self.begin_operation(self.notification_operation(choice), receipt)
+        return self.begin(state, choice.operation, choice.destination, '', receipt)
+
+    def finish_choice(self, handle, state, choice, receipt):
+        if choice.quiet is not None:
+            action = self.take_press(handle)
+            if action.operation != self.notification_operation(choice):
+                raise ActionError('notification_preference_changed')
+            return self.resolve_release(action, receipt)
+        return self.finish(handle, state, receipt)
+
+    def accessible_choice(self, state, choice):
+        if choice.quiet is not None:
+            return self.accessible_operation(self.notification_operation(choice))
+        return self.accessible(state, choice.operation, choice.destination, '')
+
     def prune(self):
         super().prune()
         self.owners = {handle: owner for handle, owner in self.owners.items() if handle in self.presses}
@@ -72,6 +105,7 @@ class SystemActions(WorkspaceActions):
         super().disconnect()
         self.owners.clear()
         self.plans.clear()
+        self.notification_pending = None
         self.undo = None
         self.feedback = ''
 
@@ -80,8 +114,15 @@ class SystemActions(WorkspaceActions):
         if action is None:
             return None
         choice, inverse = self.plans.pop(action.action_id)
-        applied = (message.get('status') == 'accepted' and message.get('consumed') is True
-                   and message.get('action_state') == 'applied')
+        accepted = message.get('status') == 'accepted' and message.get('consumed') is True
+        if choice.quiet is not None:
+            if accepted and message.get('action_state') == 'submitted' and message.get('replayed') is not True:
+                self.feedback = 'Applying Do Not Disturb…'
+                if self.notifications.set_quiet_from_launcher(action.action_id, choice.quiet, choice.quiet_revision):
+                    return None
+                return self.notification_reply(action.action_id, 'unavailable')
+            return self.notification_reply(action.action_id, 'denied')
+        applied = accepted and message.get('action_state') == 'applied'
         if applied:
             self.undo = inverse
             self.feedback = 'Completed: ' + choice.name
@@ -90,3 +131,26 @@ class SystemActions(WorkspaceActions):
         else:
             self.feedback = 'Desktop action could not be applied. Search again and retry.'
         return action.action_id, applied
+
+    def notification_reply(self, action_id, status):
+        pending = self.notification_pending
+        if not pending or action_id != pending[0]:
+            return None
+        self.notification_pending = None
+        if self.last and self.last.get('action_id') == action_id:
+            self.last['notification_status'] = status
+        if status in ('applied', 'save_failed', 'unknown'):
+            self.undo = None
+        if status in ('applied', 'unchanged'):
+            state = 'on' if pending[1] else 'off'
+            self.feedback = (f'Do Not Disturb is {state}. Undo unavailable.'
+                             if status == 'applied' else f'Do Not Disturb is already {state}.')
+        else:
+            self.feedback = {
+                'save_failed': 'Do Not Disturb changed for this session. Could not save the preference.',
+                'stale': 'Do Not Disturb changed before this action. Search again.',
+                'unknown': 'Could not confirm Do Not Disturb. Check Notification Center before retrying.',
+                'unavailable': 'Notification service is unavailable.',
+                'denied': 'Do Not Disturb was not authorized. Search again and retry.',
+            }[status]
+        return action_id, status in ('applied', 'unchanged')

@@ -565,7 +565,11 @@ class Desktop(QObject):
         self._switcher_confirmations = SwitcherConfirmations(self._dock_actions)
         self._preview_actions = PreviewActions(self._dock_actions)
         self._workspace_actions = WorkspaceActions(self._dock_actions)
-        self._system_actions = SystemActions(self._dock_actions)
+        from notifications import Notifications
+        self.notifications = Notifications(self, NotificationHistoryModel(self), self)
+        self.notifications.quietChanged.connect(self.refresh_system_results)
+        self.notifications.quietResult.connect(self.notification_action_reply)
+        self._system_actions = SystemActions(self._dock_actions, self.notifications)
         self._automation = Automation()
         self._workspaces_model = WorkspaceModel(self)
         self._launch_actions = LaunchActions(self._dock_actions)
@@ -1055,7 +1059,8 @@ class Desktop(QObject):
                             result = self._system_actions.reply(message.get('id'), message)
                             if result:
                                 self._automation.reply(*result)
-                                self.refresh_system_results()
+                            self.refresh_system_results()
+                            if result:
                                 self.systemActionFinished.emit(*result)
                         elif command == 'workspace_action':
                             action = self._workspace_actions.reply(message.get('id'), message)
@@ -1111,6 +1116,14 @@ class Desktop(QObject):
         if self._directory.systemMode:
             self._directory.filter()
             self._directory.changed.emit()
+
+    @Slot(str, str)
+    def notification_action_reply(self, action_id, status):
+        result = self._system_actions.notification_reply(action_id, status)
+        if result:
+            self.refresh_system_results()
+            self.systemActionFinished.emit(*result)
+            self.record_state()
 
     def directory_changed(self):
         self._content_open.observe()
@@ -1626,7 +1639,7 @@ class Desktop(QObject):
         try:
             owner, context, choice = self.selected_system_action(popup, item, target)
             actions = self._system_actions
-            handle = actions.begin(self.workspaces, choice.operation, choice.destination, '', receipt)
+            handle = actions.begin_choice(self.workspaces, choice, receipt)
             actions.owners[handle] = owner, context, choice
             self.record_state()
             return handle
@@ -1634,12 +1647,17 @@ class Desktop(QObject):
             return self.reject_system_action(error)
 
     def submit_system_action(self, action, context, choice):
-        plan = choice, self._system_actions.inverse(choice, self.workspaces)
+        actions = self._system_actions
+        if actions.notification_pending:
+            raise ActionError('notification_action_in_progress')
+        plan = choice, actions.inverse(choice, self.workspaces)
         automation = choice.key.startswith('system:automation.')
         if automation and self._automation.next_step() != choice:
             raise ActionError('automation_step_changed')
         action_id = self.send_workspace_action(replace(action, popup_context=context), system=True)
-        self._system_actions.plans[action_id] = plan
+        actions.plans[action_id] = plan
+        if choice.quiet is not None:
+            actions.notification_pending = action_id, choice.quiet
         if automation:
             self._automation.submitted(action_id)
             self.refresh_system_results()
@@ -1668,7 +1686,8 @@ class Desktop(QObject):
             if self._launch_owners.context(owner) != context:
                 actions.cancel(handle)
                 raise ActionError('desktop_action_unavailable')
-            return self.submit_system_action(actions.finish(handle, self.workspaces, receipt), context, choice)
+            action = actions.finish_choice(handle, self.workspaces, choice, receipt)
+            return self.submit_system_action(action, context, choice)
         except ActionError as error:
             return self.reject_system_action(error)
 
@@ -1683,7 +1702,7 @@ class Desktop(QObject):
             return self.launchAccessible(popup, item, target)
         try:
             _owner, context, choice = self.selected_system_action(popup, item, target)
-            action = self._system_actions.accessible(self.workspaces, choice.operation, choice.destination, '')
+            action = self._system_actions.accessible_choice(self.workspaces, choice)
             return self.submit_system_action(action, context, choice)
         except ActionError as error:
             return self.reject_system_action(error)
@@ -2224,13 +2243,12 @@ def main():
         from desktop_items import DesktopItems
         from desktop_calendar import DesktopCalendar
         from desktop_widgets import DesktopWidgets
-        from notifications import Notifications
         wallpapers = Wallpapers(desktop)
         desktop.changed.connect(lambda: wallpapers.update(
             desktop.last_snapshot['state']['outputs'] if desktop.last_snapshot else []))
         desktop_items = DesktopItems(desktop)
         desktop_calendar = DesktopCalendar(desktop)
-        notifications = Notifications(desktop, NotificationHistoryModel(desktop), desktop)
+        notifications = desktop.notifications
         engine.rootContext().setContextProperty('desktopItems', desktop_items)
         engine.rootContext().setContextProperty('desktopCalendar', desktop_calendar)
         engine.rootContext().setContextProperty('desktopWidgets', DesktopWidgets(

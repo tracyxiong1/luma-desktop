@@ -2,7 +2,7 @@
 import json
 import os
 
-from PySide6.QtCore import QObject, Property, Signal, Slot
+from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot
 from PySide6.QtNetwork import QLocalSocket
 
 from notification_service import MAX_SNAPSHOT
@@ -11,6 +11,8 @@ from notification_service import MAX_SNAPSHOT
 class Notifications(QObject):
     changed = Signal()
     centerChanged = Signal()
+    quietChanged = Signal()
+    quietResult = Signal(str, str)
     historyChanging = Signal()
     historyChanged = Signal()
 
@@ -20,7 +22,13 @@ class Notifications(QObject):
         self.history = history
         self.current = {}
         self.quiet = self.has_closed = self.available = False
+        self.quiet_revision = ''
         self.preference_error = ''
+        self.pending_quiet = ''
+        self.quiet_timer = QTimer(self)
+        self.quiet_timer.setSingleShot(True)
+        self.quiet_timer.setInterval(4000)
+        self.quiet_timer.timeout.connect(lambda: self.finish_quiet('unknown'))
         self.socket = QLocalSocket(self)
         self.socket.setReadBufferSize(MAX_SNAPSHOT)
         self.socket.readyRead.connect(self.read_view)
@@ -33,24 +41,33 @@ class Notifications(QObject):
     @Slot()
     def disconnect(self):
         self.set_view({})
+        self.finish_quiet('unknown')
 
     @Slot()
     def read_view(self):
         snapshot = None
+        reply = None
         while self.socket.canReadLine():
             try:
-                snapshot = json.loads(bytes(self.socket.readLine(MAX_SNAPSHOT)))
+                message = json.loads(bytes(self.socket.readLine(MAX_SNAPSHOT)))
             except (ValueError, UnicodeError):
                 self.socket.abort()
                 return
-            if not isinstance(snapshot, dict):
+            if not isinstance(message, dict):
                 self.socket.abort()
                 return
+            if message.get('event') == 'quiet_result':
+                if self.pending_quiet and message.get('id') == self.pending_quiet:
+                    reply = message.get('status')
+            elif 'event' not in message:
+                snapshot = message
         if self.socket.bytesAvailable() >= MAX_SNAPSHOT:
             self.socket.abort()
             return
         if snapshot is not None:
             self.set_view(snapshot)
+        if reply in ('applied', 'unchanged', 'stale', 'save_failed'):
+            self.finish_quiet(reply)
 
     def set_view(self, snapshot):
         notice = snapshot.get('banner') or {}
@@ -64,9 +81,14 @@ class Notifications(QObject):
             self.history.update(rows)
         state = (snapshot.get('quiet', False), snapshot.get('has_history', False),
                  bool(snapshot), snapshot.get('preference_error', ''))
+        revision = snapshot.get('quiet_revision', '')
+        quiet_changed = revision != self.quiet_revision
+        self.quiet_revision = revision
         if state != (self.quiet, self.has_closed, self.available, self.preference_error):
             self.quiet, self.has_closed, self.available, self.preference_error = state
             self.centerChanged.emit()
+        if quiet_changed:
+            self.quietChanged.emit()
         if history_changed:
             self.historyChanged.emit()
 
@@ -99,6 +121,20 @@ class Notifications(QObject):
             message = json.dumps(dict(operation=operation, **fields)).encode() + b'\n'
             if self.socket.write(message) != len(message):
                 self.socket.abort()
+
+    def set_quiet_from_launcher(self, identity, enabled, revision):
+        if not self.available or self.pending_quiet:
+            return False
+        self.pending_quiet = identity
+        self.quiet_timer.start()
+        self.send('set_quiet_if', id=identity, enabled=enabled, revision=revision)
+        return True
+
+    def finish_quiet(self, status):
+        identity, self.pending_quiet = self.pending_quiet, ''
+        if identity:
+            self.quiet_timer.stop()
+            self.quietResult.emit(identity, status)
 
     @Slot(str)
     def presented(self, ticket):
