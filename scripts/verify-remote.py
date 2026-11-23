@@ -1349,7 +1349,7 @@ try:
                 page.goto('about:blank')
                 wait(lambda: not json.loads(http('/session', cookie=cookie)[2])['busy'],
                      'navigation retires old lease')
-                page.go_back()
+                page.go_back(wait_until='commit')
                 page.wait_for_function("""() => window.__lumaPageShows.length > 0
                     && ['connected', 'disconnected'].includes(document.body.dataset.state)""")
                 restored = page.evaluate('window.__lumaPageShows.includes(true)')
