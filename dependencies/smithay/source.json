@@ -151,6 +151,10 @@
     {
       "path": "dependencies/smithay/0037-expire-unanswered-x11-selection-reads.patch",
       "sha256": "dd076e03848f180d0541395590a042c3cfa305ef70af16414a4d1decd6e2fc36"
+    },
+    {
+      "path": "dependencies/smithay/0038-release-both-selections-on-requestor-close.patch",
+      "sha256": "fc9a91568956973672bd0d6256bb9d7d452e914ad0cbc79828861178df25ca90"
     }
   ]
 }

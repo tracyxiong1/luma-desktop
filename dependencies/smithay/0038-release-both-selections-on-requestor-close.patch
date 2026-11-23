@@ -1,0 +1,31 @@
+--- a/src/xwayland/xwm/mod.rs
++++ b/src/xwayland/xwm/mod.rs
+@@ -2124,26 +2124,8 @@
+             }
+         }
+         Event::DestroyNotify(n) => {
+-            if let Some(selection) = if xwm.clipboard.incoming.iter().any(|t| t.window == n.window)
+-                || xwm
+-                    .clipboard
+-                    .outgoing
+-                    .iter()
+-                    .any(|t| t.request.requestor == n.window)
+-            {
+-                Some(&mut xwm.clipboard)
+-            } else if xwm.primary.incoming.iter().any(|t| t.window == n.window)
+-                || xwm
+-                    .primary
+-                    .outgoing
+-                    .iter()
+-                    .any(|t| t.request.requestor == n.window)
+-            {
+-                Some(&mut xwm.primary)
+-            } else {
+-                None
+-            } {
+-                // TODO: drain_filter
++            // One X11 window can receive both selections concurrently.
++            for selection in [&mut xwm.clipboard, &mut xwm.primary] {
+                 let mut i = 0;
+                 while i < selection.incoming.len() {
+                     if selection.incoming[i].window == n.window {

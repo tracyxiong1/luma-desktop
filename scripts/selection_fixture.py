@@ -24,17 +24,22 @@ def build_client(build_dir):
     build = Path(build_dir).resolve()
     build.mkdir(parents=True, exist_ok=True, mode=0o700)
     scanner = ROOT / '.local/sysroot/usr/bin/wayland-scanner'
-    protocol = ROOT / '.local/qt-sdk/share/qt6/wayland/protocols/xdg-shell/xdg-shell.xml'
+    protocol_dir = ROOT / '.local/qt-sdk/share/qt6/wayland/protocols'
+    protocols = {
+        'xdg-shell': protocol_dir / 'xdg-shell/xdg-shell.xml',
+        'primary-selection': protocol_dir / 'wp-primary-selection/wp-primary-selection-unstable-v1.xml',
+    }
     source = ROOT / 'tests/clients/selection_protocol.c'
-    for mode, filename in [('client-header', 'xdg-shell-client.h'), ('private-code', 'xdg-shell.c')]:
-        subprocess.run([str(scanner), mode, str(protocol), str(build / filename)], check=True)
+    for name, protocol in protocols.items():
+        for mode, suffix in [('client-header', '-client.h'), ('private-code', '.c')]:
+            subprocess.run([str(scanner), mode, str(protocol), str(build / (name + suffix))], check=True)
     binary = build / 'selection-protocol'
     subprocess.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
                     '-I' + str(ROOT / '.local/sysroot/usr/include'), '-I' + str(build),
-                    str(source), str(build / 'xdg-shell.c'), '-l:libwayland-client.so.0',
+                    str(source), *(str(build / (name + '.c')) for name in protocols), '-l:libwayland-client.so.0',
                     '-o', str(binary)], check=True)
     evidence = {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
-                for path in [source, Path(__file__), protocol]}
+                for path in [source, Path(__file__), *protocols.values()]}
     (build / 'selection-build.json').write_text(json.dumps({
         'source_sha256': evidence, 'client_sha256': hashlib.sha256(binary.read_bytes()).hexdigest(),
     }, indent=2) + '\n')

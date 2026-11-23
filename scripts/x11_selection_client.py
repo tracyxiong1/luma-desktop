@@ -120,10 +120,10 @@ class X11Selection(X11Windows):
     def deleted(self, request):
         return self.take(28, lambda e: e.window == request.requestor and e.atom == request.property and e.state == 1)
 
-    def convert(self, window, target, selection='CLIPBOARD'):
+    def convert(self, window, target, selection='CLIPBOARD', *, property_name='_LUMA_TEST_SELECTION'):
         self.x.XSelectInput(self.display, window, 1 << 22)
         self.x.XConvertSelection(self.display, self.atom(selection), self.atom(target),
-            self.atom('_LUMA_TEST_SELECTION'), window, 0); self.sync()
+            self.atom(property_name), window, 0); self.sync()
 
     def delete(self, window, prop):
         self.x.XDeleteProperty(self.display, window, prop); self.sync()
