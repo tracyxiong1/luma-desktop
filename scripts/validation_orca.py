@@ -3,6 +3,7 @@ import json
 import os
 from pathlib import Path
 import re
+from secrets import token_hex
 import shlex
 import shutil
 import signal
@@ -19,7 +20,7 @@ class OrcaSpeech:
         self.directory = run / 'orca'
         self.speech_log = self.directory / 'speech-dispatcher.log'
         self.pcm = self.directory / 'speech.pcm'
-        self.socket = Path(session['runtime']) / 'speech.sock'
+        self.socket = Path(session['runtime']) / f'speech-{token_hex(8)}.sock'
         self.children = []
         self.pulse = pulse
 
@@ -69,7 +70,8 @@ pcm.!default {{ type file slave.pcm "sink" file {sink} format "raw" }}
         speech = self.launch('speech-dispatcher', ['-s', '-t', '0', '-P', str(directory / 'speech.pid'),
                             '-C', str(config), '-m', str(self.bundle / 'usr/lib/speech-dispatcher-modules'),
                             '-S', str(self.socket)], environment)
-        wait(lambda: self.socket.is_socket() or speech.poll() is not None, 'private Speech Dispatcher', 8)
+        wait(lambda: speech.poll() is not None or (self.socket.is_socket() and self.speech_log.is_file()),
+             'private Speech Dispatcher socket and log', 8)
         if speech.poll() is not None:
             raise RuntimeError('Speech Dispatcher exited, see speech-dispatcher.out')
         environment.update(
@@ -135,4 +137,7 @@ pcm.!default {{ type file slave.pcm "sink" file {sink} format "raw" }}
                 os.killpg(child.pid, signal.SIGKILL)
                 child.wait(timeout=5)
                 cleaned = False
-        return cleaned and all(not Path(f'/proc/{child.pid}').exists() for child in self.children)
+        retired = all(not Path(f'/proc/{child.pid}').exists() for child in self.children)
+        if retired and self.socket.is_socket():
+            self.socket.unlink(missing_ok=True)
+        return cleaned and retired
