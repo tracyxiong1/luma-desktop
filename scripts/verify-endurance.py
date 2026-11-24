@@ -4,6 +4,7 @@ import argparse
 from contextlib import ExitStack
 import hashlib
 import json
+import math
 import os
 from pathlib import Path
 import runpy
@@ -29,6 +30,9 @@ TITLES = {'gtk': 'Luma GTK Probe', 'qt': 'Luma Notes',
           'chrome': 'Luma Chromium Probe', 'x11': 'Luma X11 Probe'}
 CLIENTS = {'gtk': 'gtk_pid', 'qt': 'demo_pid', 'chrome': 'chromium_pid', 'x11': 'x11_pid'}
 SERVICE_PIDS = ('session_pid', 'compositor_pid', 'shell_pid', 'dbus_pid', 'xwayland_pid')
+TRANSFER_ORDER = ('x11', 'gtk', 'chrome', 'qt', 'x11')
+TRANSFERS = [f'{source} clipboard to {target}'
+             for source, target in zip(TRANSFER_ORDER, TRANSFER_ORDER[1:])]
 REFERENCE = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
 REPLACEMENT_TIMEOUT = 15
 ENDURANCE_SECONDS = 72 * 3600
@@ -158,7 +162,7 @@ class Workload:
         wait(lambda: self.text('x11') == token, 'XWayland receives the fresh token')
         previous = 'x11'
         completed = []
-        for kind in ('gtk', 'chrome', 'qt', 'x11'):
+        for kind in TRANSFER_ORDER[1:]:
             result.update(step=f'{previous} clipboard to {kind}', target=kind, action='copy')
             self.copy(send)
             timing = None
@@ -226,6 +230,102 @@ def require_memory_budget(memory):
     if memory['budget_status'] == 'over_budget':
         raise AssertionError(f"Steady-state PSS grew by {memory['growth_kib']:g} KiB "
                              f"against a budget of {memory['growth_budget_kib']:g} KiB")
+
+
+def audit_samples(data, *, input_mode, warmup_cycles, running):
+    partial = bool(data) and not data.endswith(b'\n')
+    if partial and not running:
+        raise ValueError('The terminal sample log ends with an incomplete record')
+    if partial:
+        data = data[:data.rfind(b'\n') + 1]
+    expected_roots = {key.removesuffix('_pid') for key in (*SERVICE_PIDS, *CLIENTS.values())} | {'xvfb'}
+    if input_mode == 'rfb':
+        expected_roots.update(('exporter', 'gateway'))
+    steady = []
+    identities = None
+    for cycle, line in enumerate(data.splitlines(), 1):
+        sample = json.loads(line)
+        phase = 'warmup' if cycle <= warmup_cycles else 'steady'
+        if (sample['cycle'] != cycle or sample['phase'] != phase or sample['input'] != input_mode
+                or sample['transfers'] != TRANSFERS):
+            raise ValueError(f'Sample {cycle} disagrees with the expected workload or sequence')
+        if phase == 'warmup':
+            continue
+        elapsed = sample['elapsed_seconds']
+        if (type(elapsed) not in (int, float) or not math.isfinite(elapsed) or elapsed < 0
+                or (steady and elapsed <= steady[-1]['elapsed_seconds'])):
+            raise ValueError(f'Sample {cycle} has an invalid steady-state time')
+        roots = sample['roots']
+        if roots.keys() != expected_roots:
+            raise ValueError(f'Sample {cycle} has a different set of session roots')
+        current = {role: row['start_ticks'] for role, row in roots.items()}
+        if (any(type(value) is not int or value <= 0 for value in current.values())
+                or (identities is not None and current != identities)):
+            raise ValueError(f'Sample {cycle} changed a session root identity')
+        identities = current
+        total = sample['pss_kib']
+        unreadable = sample['pss_unreadable_pids']
+        if (not isinstance(unreadable, list) or (total is None) != bool(unreadable)
+                or (total is not None and (type(total) is not int or total <= 0))):
+            raise ValueError(f'Sample {cycle} has inconsistent total PSS')
+        steady.append(sample)
+    return steady, partial
+
+
+def audit_report(directory):
+    """Recompute workload and memory checks without interacting with the session."""
+    result_data = (directory / 'result.json').read_bytes()
+    result = json.loads(result_data)
+    driver_status = result['status']
+    input_mode, warmup = result['input'], result['warmup_cycles']
+    requested = result['requested_seconds']
+    if (driver_status not in ('running', 'finished', 'failed', 'interrupted')
+            or input_mode not in ('native', 'rfb') or type(warmup) is not int or warmup < 1
+            or type(requested) is not int or requested < 1):
+        raise ValueError('Invalid driver status, input mode, warmup count or requested duration')
+    try:
+        sample_data = (directory / 'samples.jsonl').read_bytes()
+    except FileNotFoundError:
+        if driver_status == 'finished':
+            raise
+        sample_data = b''
+    steady, partial = audit_samples(sample_data, input_mode=input_mode, warmup_cycles=warmup,
+                                    running=driver_status == 'running')
+    memory = memory_summary(steady)
+    times = [row['elapsed_seconds'] for row in steady]
+    gaps = [later - earlier for earlier, later in zip(times, times[1:])]
+    audit = dict(status=driver_status, driver_status=driver_status, input=input_mode,
+                 requested_seconds=requested, steady_cycles=len(steady),
+                 sampled_seconds=times[-1] if times else None, memory=memory,
+                 max_sample_interval_seconds=round(max(gaps), 3) if gaps else None,
+                 trailing_partial_record=partial, result_sha256=hashlib.sha256(result_data).hexdigest(),
+                 samples_sha256=hashlib.sha256(sample_data).hexdigest())
+    if driver_status != 'finished':
+        if 'error' in result:
+            audit['driver_error'] = result['error']
+        return audit
+
+    elapsed = result['elapsed_seconds']
+    if type(elapsed) not in (int, float) or not math.isfinite(elapsed):
+        raise ValueError('Invalid reported duration')
+    bundle = result.get('installed_bundle')
+    checks = dict(
+        completed_workload=result.get('workload_finished', True) is True and elapsed >= requested,
+        sample_sequence=bool(times) and result.get('steady_cycles') == len(times) and elapsed >= times[-1],
+        clean_shutdown=result.get('session_status') == 'stopped' and result.get('session_failure', True) is None
+        and not result.get('first_process_exit_observation'),
+        growth_budget=memory['budget_status'] == 'within_budget',
+    )
+    if bundle is not None:
+        checks['sealed_installation'] = bundle.get('sealed_after_run') is True
+    if not all(checks.values()):
+        status = 'failed'
+    elif requested < ENDURANCE_SECONDS:
+        status = 'short_run'
+    else:
+        status = 'duration_met'
+    audit.update(checks=checks, elapsed_seconds=elapsed, status=status)
+    return audit
 
 
 def exercise(args, run, home, result, product, launch_options):
@@ -371,6 +471,7 @@ def interrupt(_signum, _frame):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--audit-report', type=Path, help='read an existing report and replay its sample checks')
     parser.add_argument('--seconds', type=int, default=ENDURANCE_SECONDS)
     parser.add_argument('--require-memory-budget', action='store_true',
                         help='require complete PSS samples and the growth budget even in short runs')
@@ -384,6 +485,13 @@ def main():
                         help='record Wayland keyboard and DOM input in the private Chromium fixture')
     parser.add_argument('--report-dir', type=Path, help='new directory for the isolated run and measurements')
     args = parser.parse_args()
+    if args.audit_report is not None:
+        try:
+            audit = audit_report(args.audit_report)
+        except (OSError, ValueError, TypeError, KeyError, AttributeError, OverflowError) as error:
+            audit = dict(status='invalid', error=str(error))
+        print(json.dumps(audit, indent=2))
+        return 0 if audit['status'] == 'duration_met' else 1
     if min(args.seconds, args.period, args.warmup) < 1:
         parser.error('seconds, period and warmup must be positive')
     product = ROOT
@@ -461,4 +569,4 @@ def main():
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main())
