@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input',action='store_true')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     args=parser.parse_args()
     run = ROOT/'.local/verification'/f"window-layout-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     result = {'scope':'native Qt Quick fill/fullscreen, software winit; no GPU acceptance','checks':[]}
@@ -37,7 +38,8 @@ def main():
     shells = set()
     try:
         flags=['--with-remote'] if args.remote_input else ['--max-output-size','3200x2400']
-        process = subprocess.Popen([str(ROOT/'scripts/run-session.sh'),'--with-demo',*flags,'--output-dir',str(run)],
+        process = subprocess.Popen([str(ROOT/'scripts/run-session.sh'),'--profile',args.profile,
+                                    '--with-demo',*flags,'--output-dir',str(run)],
             stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
         def ready():
             if process.poll() is not None: raise RuntimeError(process.communicate())

@@ -212,6 +212,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--backend', choices=['wayland', 'x11'], default='wayland')
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--profile', choices=('debug', 'release'))
     parser.add_argument('--early-parent', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
@@ -243,6 +244,8 @@ def main():
                       'launch', '--bundle', name, '--']
             result['bundle_commit'] = bundle['commit']
         flags = ['--with-x11'] if args.backend == 'x11' else []
+        if args.profile:
+            flags += ['--profile', args.profile]
         with SESSION['launch'](run, home, None, remote=args.remote_input, launcher=launch,
                                extra_args=flags) as (process, session):
             result['compositor_build'] = session['compositor_build']

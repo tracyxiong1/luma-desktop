@@ -131,7 +131,7 @@ def install(home, profile, base, chromium, firefox):
         (CHROMIUM, 'Local Chromium test',
          [chromium, '--ozone-platform=wayland', '--disable-gpu', '--disable-background-networking',
           '--no-proxy-server', '--no-first-run', '--no-default-browser-check', '--password-store=basic',
-          '--disable-component-update', f'--user-data-dir={base/"chromium"}', '--new-window'],
+          '--disable-component-update', f'--user-data-dir={base/"chromium"}', '--window-size=1040,780', '--new-window'],
          ('chromium',)),
         (FIREFOX, 'Local Firefox test',
          ['/usr/bin/env', 'MOZ_ENABLE_WAYLAND=1', firefox, '--profile', firefox_profile, '--new-window'],
@@ -201,15 +201,62 @@ async def exercise(desk, servers, report, record):
         assert settings.reload()['default'] == desktop_id
         assert browser_launches() <= previous
 
+    def launcher_state():
+        state = desk.state()
+        shell = HELPERS['read'](desk.run/'shell-state.json')
+        ui = shell.get('switcher_ui', {})
+        windows = state['windows']
+        return dict(dock=next((window for window in windows if window.get('shell_panel') == 'dock'), None),
+                    applications=[{key: window[key] for key in ('id', 'app_id', 'active', 'mapped', 'fullscreen',
+                                                               'x', 'y', 'width', 'height')}
+                                  for window in windows if window['role'] == 'application'],
+                    launcher=ui.get('buttons', {}).get('launcher'), output=state['outputs'][0]['scale'],
+                    popup_visible=shell.get('catalog_popup_visible'),
+                    popup_focused=ui.get('catalog_popup_native_focused'),
+                    popup_authority=desk.control.request('metrics').get('shell_input', {}).get('popup_authority'))
+
+    def open_settings():
+        report['launcher'] = dict(before=launcher_state())
+        original_click = desk.click
+
+        def click(window, box):
+            if window.get('shell_panel') == 'dock':
+                report['launcher']['input'] = dict(window=window, box=box, state=launcher_state())
+            original_click(window, box)
+
+        desk.click = click
+        try:
+            return WebDefaultControls(desk)
+        finally:
+            desk.click = original_click
+            report['launcher']['after'] = launcher_state()
+
+    def check_launcher():
+        hit = report['launcher']['input']
+        window, button = hit['window'], hit['box']
+        x = window['x'] - window['geometry_offset']['x'] + button['x'] + button['width']/2
+        y = window['y'] - window['geometry_offset']['y'] + button['y'] + button['height']/2
+        applications = hit['state']['applications']
+        chromium = [app for app in applications if app['app_id'] == 'chromium' and app['mapped']]
+        assert len(chromium) == 2 and not any(app['active'] or app['fullscreen'] for app in chromium), chromium
+        overlapping = [app['id'] for app in chromium if app['x'] <= x < app['x']+app['width']
+                       and app['y'] <= y < app['y']+app['height']]
+        assert overlapping, (x, y, chromium)
+        report['launcher']['overlapping_chromium'] = overlapping
+        before = hit['state']['popup_authority']
+        after = report['launcher']['after']['popup_authority']
+        assert after['accepted'] == before['accepted']+1 and after['rejected'] == before['rejected'], (before, after)
+
     try:
         previous_owner = await owner()
-        settings = WebDefaultControls(desk)
-        assert settings.model()['default'] == CHROMIUM
         chromium = await navigate('http', 'chromium')
         await navigate('https', 'chromium', chromium)
         record('cold Chromium receives HTTP and the running Wayland process receives HTTPS in the initial default')
 
-        activate_window(desk.control, desk.run, settings.window['id'], desk.send)
+        settings = open_settings()
+        check_launcher()
+        record('the Dock opens Launcher over two background Chromium windows without a foreground application')
+        assert settings.model()['default'] == CHROMIUM
         select(settings, FIREFOX)
         assert await owner() == previous_owner
         firefox = await navigate('https', 'firefox')
@@ -247,6 +294,7 @@ def main():
         'scripts/mime_preferences.py', 'scripts/portal_open_uri.py', 'scripts/application_service.py',
         'scripts/run-session.py', 'scripts/verify-session-profile.py', 'scripts/validation_remote.py',
         'scripts/validation_dock.py', 'scripts/application_model.py',
+        'crates/luma-compositor/src/focus.rs', 'shell/Shell.qml',
         'dependencies/portal/0002-openuri-through-luma-worker.patch',
     ))
 

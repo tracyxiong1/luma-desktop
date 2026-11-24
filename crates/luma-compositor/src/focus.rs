@@ -476,33 +476,34 @@ impl Luma {
                 return;
             }
         }
-        if let Some(parent) = parent {
+        let take_focus = if let Some(parent) = parent {
             self.window_parents.insert(window.clone(), parent.clone());
             self.center_transient(window, &parent);
             if self.sync_minimized_parent(window) {
                 return;
             }
             // A transient of an inactive app must not steal another app's focus.
-            if launch_foreground
+            launch_foreground
                 || self.active_window.as_ref() == Some(&parent)
                     && self.trusted_transient_relation(window, &parent)
-            {
-                let result = self.activate_with_authority(window, launch_authority.clone());
-                if let Some(authority) = &launch_authority {
-                    self.finish_shell_action(authority, result);
-                }
-            } else if let Some(active) = self.active_window.clone() {
-                // Mapping a background transient must not cover the foreground app.
-                self.raise_window_ancestors(&active);
-                self.layout_shell();
-            }
-        } else if launch_foreground {
+        } else {
+            launch_foreground
+        };
+        if take_focus {
             let result = self.activate_with_authority(window, launch_authority.clone());
             if let Some(authority) = &launch_authority {
                 self.finish_shell_action(authority, result);
             }
-        } else if let Some(active) = self.active_window.clone() {
-            self.raise_window_ancestors(&active);
+            if result != crate::shell_actions::ActionState::Applied {
+                self.layout_shell();
+            }
+        } else {
+            if let Some(active) = self.active_window.clone() {
+                // Mapping a background window must not cover the foreground app.
+                self.raise_window_ancestors(&active);
+            }
+            // Mapping puts new windows above the existing panels, even when
+            // the desktop has no active application to raise.
             self.layout_shell();
         }
         if window.x11_surface().is_some() {
