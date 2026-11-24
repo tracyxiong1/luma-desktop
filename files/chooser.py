@@ -1,4 +1,4 @@
-"""Qt Quick chooser UI for a single portal request; no file contents are written."""
+"""Qt Quick chooser UI for a single portal request."""
 import ctypes
 import json
 import os
@@ -10,6 +10,7 @@ from PySide6.QtCore import QObject,Property,Signal,Slot,QProcess,QTimer,QUrl
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlApplicationEngine
 from chooser_batch import names as batch_names
+from task_worker import valid_entry_name
 
 
 class ChooserBrowser(Browser):
@@ -58,6 +59,7 @@ class Chooser(QObject):
         self.browser.directory_only = self.mode in ('directory', 'save-files')
         self._name=os.path.basename(current)if current else request.get('current_name','')
         self._busy=False;self._message='';self._confirmation=None;self._items=[];self.process=None;self.result=None;self.closing=False
+        self._folder_draft = None
         self.ui={};self.workers=set();self.browser.changed.connect(self.changed);self.changed.connect(self.record)
         self.browser.closeReady.connect(self.closed)
 
@@ -91,6 +93,12 @@ class Chooser(QObject):
     def busy(self):return self._busy
     @Property(bool,notify=changed)
     def confirming(self):return self._confirmation is not None
+    @Property(bool, notify=changed)
+    def creatingFolder(self):return self._folder_draft is not None
+    @Property(bool, notify=changed)
+    def canCreateFolder(self):
+        return (self.mode != 'open' and not self.busy and not self.confirming and not self.creatingFolder
+                and not self.browser.busy and self.browser.canCreateFolder)
     @Property(bool,notify=changed)
     def closeReady(self):return self.closing and self.browser.closingReady and not self.workers
     @Property('QStringList',constant=True)
@@ -157,7 +165,7 @@ class Chooser(QObject):
 
     @Slot(bool)
     def accept(self,current_folder=False):
-        if self.busy or self.browser.busy:return
+        if self.busy or self.browser.busy or self.creatingFolder:return
         self._confirmation=None
         tab=self.browser.current
         if self.mode=='save':
@@ -178,9 +186,43 @@ class Chooser(QObject):
         if yes and self._confirmation is not None:self.validate(self._confirmation)
         else:self._confirmation=None;self.changed.emit()
 
+    @Slot()
+    def prepareFolder(self):
+        if not self.canCreateFolder:
+            return
+        tab = self.browser.current
+        self._folder_draft = dict(folder=tab.path, folder_identity=tab.directory_identity)
+        self._message = ''
+        self.changed.emit()
+
+    @Slot(str, result=bool)
+    def validFolderName(self, name):
+        return valid_entry_name(name)
+
+    @Slot(str)
+    def createFolder(self, name):
+        if not self.creatingFolder or self.busy or not valid_entry_name(name):
+            return
+        request = dict(self._folder_draft, mode='create-folder', name=name)
+        self.run_worker(request, 'Could not confirm folder creation. Refresh the folder before trying again.')
+
+    @Slot()
+    def dismissFolder(self):
+        if self.creatingFolder and not self.busy:
+            self._folder_draft = None
+            self._message = ''
+            self.changed.emit()
+
     def validate(self,confirmation=None):
+        request=dict(mode=self.mode,items=self._items)
+        if self.mode=='save-files':request['files']=self.files
+        if confirmation is not None:request['confirmation']=confirmation
+        self.run_worker(request, 'The selection could not be checked. Retry or cancel.')
+
+    def run_worker(self, request, failure):
         if self.closing:return
         self._busy=True;self._message='';self._confirmation=None
+        request['parent_pid'] = os.getpid()
         process=QProcess(self);self.process=process;self.workers.add(process)
         buffer=bytearray();timer=QTimer(process);timer.setSingleShot(True);timer.setInterval(15000);timed_out=False
         def timeout():
@@ -195,9 +237,14 @@ class Chooser(QObject):
             receive();timer.stop();self.workers.remove(process);self.process=None;self._busy=False
             if not self.closing:
                 try:
-                    if code or timed_out:raise ValueError('The selection could not be checked. Retry or cancel.')
+                    if code or timed_out:raise ValueError(failure)
                     result=json.loads(buffer)
-                    if result['status']=='accepted':
+                    if request['mode'] == 'create-folder':
+                        if result['status'] != 'created':
+                            raise ValueError(result.get('message', failure))
+                        self._folder_draft = None
+                        self.browser.navigate(result['path'])
+                    elif result['status']=='accepted':
                         results=dict(uris=result['uris'],choices=[[i,self.choice_values[i]]for i,l,o,s in self.choices],writable=self.mode in ('save','save-files'))
                         if self.filters:results['current_filter']=self.filters[self.filter_index]
                         self.finish(0,results)
@@ -205,9 +252,6 @@ class Chooser(QObject):
                     else:self._message=result.get('message','Choose another item.')
                 except(ValueError,KeyError,TypeError)as error:self._message=str(error)
             process.deleteLater();self.changed.emit();self.closed()
-        request=dict(mode=self.mode,items=self._items,parent_pid=os.getpid())
-        if self.mode=='save-files':request['files']=self.files
-        if confirmation is not None:request['confirmation']=confirmation
         process.readyReadStandardOutput.connect(receive);process.finished.connect(retire)
         process.errorOccurred.connect(lambda error:retire(1,None)if error==QProcess.FailedToStart else None)
         process.started.connect(lambda:(process.write(json.dumps(request,ensure_ascii=True).encode()+b'\n'),process.closeWriteChannel(),timer.start()))

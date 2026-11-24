@@ -1,4 +1,4 @@
-"""Read-only validation for an explicit file chooser acceptance, outside Qt UI."""
+"""Validate chooser selections and create explicitly requested folders outside Qt."""
 import ctypes
 import json
 import os
@@ -7,6 +7,7 @@ import resource
 import stat
 import sys
 from chooser_batch import validate as validate_batch
+from task_worker import FOLDER_CHANGED, FOLDER_EXISTS, folder_creation_destination
 
 
 def identity(info):
@@ -14,7 +15,10 @@ def identity(info):
 
 
 def validate(request):
-    mode=request['mode'];items=request['items']
+    mode = request['mode']
+    if mode == 'create-folder':
+        return create_folder(request)
+    items=request['items']
     if mode=='save-files':
         if not isinstance(items,list)or len(items)!=1:raise ValueError('Choose one folder for these files.')
         return validate_batch(items[0],request.get('files'),request.get('confirmation'))
@@ -51,6 +55,26 @@ def validate(request):
         if own is not None and identity(os.lstat(path))!=own:raise ValueError('The selected item changed during validation. Try again.')
         uris.append(Path(path).as_uri())
     return dict(status='accepted',uris=list(dict.fromkeys(uris)))
+
+
+def create_folder(request):
+    target = folder_creation_destination(request)
+    expected = request['folder_identity']
+    parent = os.open(target.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+    try:
+        info = os.fstat(parent)
+        if (info.st_dev, info.st_ino) != (expected['dev'], expected['ino']):
+            raise ValueError(FOLDER_CHANGED)
+        try:
+            os.mkdir(target.name, dir_fd=parent)
+        except FileExistsError:
+            raise ValueError(FOLDER_EXISTS) from None
+        created = os.stat(target.name, dir_fd=parent, follow_symlinks=False)
+        if not stat.S_ISDIR(created.st_mode) or not os.path.samestat(created, os.lstat(target)):
+            raise ValueError(FOLDER_CHANGED)
+    finally:
+        os.close(parent)
+    return dict(status='created', path=str(target))
 
 
 def main():

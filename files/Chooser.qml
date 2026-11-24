@@ -13,7 +13,8 @@ ApplicationWindow {
     title: chooser.title + " — File Chooser"
     color: "transparent"
     background: Luma.WindowBackdrop { targetWindow: root; appearance: theme }
-    header: Luma.WindowTitleBar { id: chrome; targetWindow: root; appearance: theme; canMinimize: false; canFullscreen: false; modalBlocked: chooser.confirming }
+    readonly property bool modalOpen: chooser.confirming || chooser.creatingFolder
+    header: Luma.WindowTitleBar { id: chrome; targetWindow: root; appearance: theme; canMinimize: false; canFullscreen: false; modalBlocked: root.modalOpen }
     font: theme.uiFont
     function fit() {
         let area = outputs.workArea;
@@ -22,11 +23,53 @@ ApplicationWindow {
     Component.onCompleted: { fit(); listing.forceActiveFocus(); }
     Connections { target: outputs; function onChanged() { root.fit(); } }
     onClosing: event => { if (!chooser.closeReady) { event.accepted = false; chooser.cancel(); } }
-    Shortcut { sequence: "Escape"; enabled: !chooser.confirming; onActivated: chooser.cancel() }
-    Shortcut { sequence: "Ctrl+L"; enabled: !chooser.confirming; onActivated: { address.forceActiveFocus(); address.selectAll(); } }
-    Shortcut { sequence: "Alt+Up"; enabled: !chooser.confirming; onActivated: browser.up() }
-    Shortcut { sequence: "Alt+Left"; enabled: !chooser.confirming; onActivated: browser.back() }
-    Shortcut { sequence: "Ctrl+H"; enabled: !chooser.confirming; onActivated: browser.setHidden(!browser.showHidden) }
+    Shortcut { sequence: "Escape"; enabled: !root.modalOpen; onActivated: chooser.cancel() }
+    Shortcut { sequence: "Ctrl+L"; enabled: !root.modalOpen; onActivated: { address.forceActiveFocus(); address.selectAll(); } }
+    Shortcut { sequence: "Alt+Up"; enabled: !root.modalOpen; onActivated: browser.up() }
+    Shortcut { sequence: "Alt+Left"; enabled: !root.modalOpen; onActivated: browser.back() }
+    Shortcut { sequence: "Ctrl+H"; enabled: !root.modalOpen; onActivated: browser.setHidden(!browser.showHidden) }
+    Shortcut { sequence: "Ctrl+Shift+N"; enabled: chooser.canCreateFolder; onActivated: chooser.prepareFolder() }
+    Dialog {
+        id: newFolder
+        title: "New Folder"
+        modal: true; focus: true; anchors.centerIn: parent
+        width: Math.min(440, root.width - 24)
+        closePolicy: chooser.busy ? Popup.NoAutoClose : Popup.CloseOnEscape
+        onAboutToShow: folderName.clear()
+        onOpened: folderName.forceActiveFocus()
+        onClosed: {
+            chooser.dismissFolder()
+            listing.forceActiveFocus()
+        }
+        contentItem: ColumnLayout {
+            Label { text: "Folder name"; color: theme.tokens.colors.text }
+            TextField {
+                id: folderName
+                Layout.fillWidth: true
+                readOnly: chooser.busy
+                Accessible.name: "Folder name"
+                onAccepted: if (createFolder.enabled) chooser.createFolder(text)
+            }
+            Label {
+                Layout.fillWidth: true
+                visible: text.length > 0
+                text: chooser.message
+                textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere
+                color: theme.tokens.colors.errorStrong
+                Accessible.role: Accessible.AlertMessage
+            }
+            RowLayout {
+                Layout.alignment: Qt.AlignRight
+                Button { text: "Cancel"; enabled: !chooser.busy; onClicked: chooser.dismissFolder() }
+                Button {
+                    id: createFolder
+                    text: "Create"
+                    enabled: !chooser.busy && chooser.validFolderName(folderName.text)
+                    onClicked: chooser.createFolder(folderName.text)
+                }
+            }
+        }
+    }
     Dialog {
         id: overwrite
         property bool reviewFocusPending: false
@@ -171,9 +214,16 @@ ApplicationWindow {
         onAccepted: chooser.confirm(true)
         onRejected: chooser.confirm(false)
     }
-    Connections { target: chooser; function onChanged() { if (chooser.confirming) overwrite.open(); else overwrite.close(); } }
+    Connections {
+        target: chooser
+        function onChanged() {
+            if (chooser.confirming) overwrite.open(); else overwrite.close();
+            if (chooser.creatingFolder) newFolder.open(); else newFolder.close();
+        }
+    }
     ColumnLayout {
         anchors.fill: parent; anchors.margins: 12; spacing: 8
+        enabled: !chooser.creatingFolder
         Label { Layout.fillWidth: true; text: chooser.title; textFormat: Text.PlainText; font.bold: true; elide: Text.ElideRight; color: theme.tokens.colors.text }
         Label { Layout.fillWidth: true; text: "Requested by " + chooser.application; textFormat: Text.PlainText; elide: Text.ElideRight; color: theme.tokens.colors.muted }
         Label {
@@ -213,7 +263,7 @@ ApplicationWindow {
                     Accessible.role: Accessible.List
                     Accessible.name: "Files in this folder"
                     readonly property bool _lumaReportsAccessibleSelection: true
-                    readonly property bool interactionAllowed: root.active && !chooser.confirming
+                    readonly property bool interactionAllowed: root.active && !root.modalOpen
                     boundsBehavior: Flickable.StopAtBounds
                     onCurrentIndexChanged: if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain)
                     FileNameJump {
@@ -315,9 +365,16 @@ ApplicationWindow {
                 }
             }
         }
-        Label { Layout.fillWidth: true; text: chooser.message || browser.error; textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: theme.tokens.colors.muted }
+        Label { Layout.fillWidth: true; text: (chooser.creatingFolder ? "" : chooser.message) || browser.error; textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: theme.tokens.colors.muted }
         RowLayout {
             Layout.fillWidth: true
+            Button {
+                id: newFolderButton
+                visible: chooser.modeName !== "open"
+                text: "New Folder…"
+                enabled: chooser.canCreateFolder
+                onClicked: chooser.prepareFolder()
+            }
             Label { Layout.fillWidth: true; text: browser.selectedCount + " selected"; color: theme.tokens.colors.muted }
             Button { id: currentFolder; visible: chooser.modeName === "directory" || chooser.modeName === "save-files"; text: "Use this folder"; enabled: !chooser.busy && !browser.busy; onClicked: chooser.accept(true) }
             Button { id: cancel; text: "Cancel"; onClicked: chooser.cancel() }
@@ -339,7 +396,8 @@ ApplicationWindow {
             for (let i = 0; i < reviewRepeater.count; ++i) { let item = reviewRepeater.itemAt(i); review.push({text:item.text,textFormat:item.textFormat,geometry:box(item)}); }
             chooser.recordUi({chrome:chrome.diagnostics(),resizeFrame:chrome.resizeFrame.diagnostics(),visible:root.visible,width:root.width,height:root.height,path:browser.path,generation:browser.generation,busy:browser.busy,choiceControls:controls,reviewLabels:review,review:box(reviewScroll),reviewFocused:reviewScope.activeFocus,reviewFocusPending:overwrite.reviewFocusPending,
                 active:root.active,showHidden:browser.showHidden,addressFocused:address.activeFocus,address:box(address),addressText:address.text,filename:box(filename),accept:box(accept),cancel:box(cancel),currentFolder:box(currentFolder),filter:box(filters),listing:box(listing),listingFocused:listing.activeFocus,
-                overwriteVisible:overwrite.visible,overwriteReady:overwrite.opened,overwriteYes:box(overwrite.standardButton(Dialog.Yes)),overwriteNo:box(overwrite.standardButton(Dialog.No)),rows:rows});
+                overwriteVisible:overwrite.visible,overwriteReady:overwrite.opened,overwriteYes:box(overwrite.standardButton(Dialog.Yes)),overwriteNo:box(overwrite.standardButton(Dialog.No)),
+                newFolder:box(newFolderButton),newFolderOpen:newFolder.visible,folderName:box(folderName),createFolder:box(createFolder),rows:rows});
         }
     }
 }

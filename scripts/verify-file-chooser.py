@@ -149,6 +149,100 @@ def main():
                 click('listing');ev('key','Home')
                 for _ in range(index):ev('key','Down')
                 wait(lambda:ui()['selected']==index,'actual chooser row '+name)
+            parent = home / 'New Folder fixture'
+            parent.mkdir()
+            occupied = parent / 'Occupied'
+            occupied.write_text('keep this original file')
+            create_shortcut = 'ctrl+shift+N' if remote else 'ctrl+shift+n'
+            request()
+            assert not navigate(parent)['ui']['newFolder']['enabled']
+            click('listing')
+            ev('key', create_shortcut)
+            assert not ui()['ui']['newFolderOpen']
+            click('cancel')
+            response(1)
+            record('ordinary OpenFile does not offer to create a folder')
+
+            def folder_prompt():
+                wait(lambda: (view := ui()['ui'])['newFolderOpen'] and view['folderName']['focused'],
+                     'new folder prompt focuses its name field')
+
+            def folder_name(value):
+                ev('key', 'ctrl+a')
+                ev('type', '--clearmodifiers', value)
+
+            request('SaveFile', current_name='keep my draft.txt')
+            navigate(parent)
+            click('newFolder')
+            folder_prompt()
+            folder_name('Discarded')
+            ev('key', 'Escape')
+            wait(lambda: (view := ui()['ui'])['listingFocused'] and not view['newFolderOpen'],
+                 'Escape dismisses only the new folder prompt and restores list focus')
+            assert not (parent/'Discarded').exists() and 'response' not in read(current['client_state'])
+            ev('key', create_shortcut)
+            folder_prompt()
+            folder_name('../Escape')
+            wait(lambda: not ui()['ui']['createFolder']['enabled'], 'path components are refused by the name field')
+            ev('key', 'Return')
+            assert set(parent.iterdir()) == {occupied} and not (parent.parent/'Escape').exists()
+            folder_name(occupied.name)
+            ev('key', 'Return')
+            wait(lambda: 'already exists' in ui()['message'] and ui()['ui']['newFolderOpen'],
+                 'the existing file leaves the original folder prompt available for retry')
+            assert occupied.read_text() == 'keep this original file'
+            record('the SaveFile folder prompt cancels without side effects and refuses paths and occupied names')
+
+            created = parent / 'Folder from Save'
+            folder_name(created.name)
+            click('createFolder')
+            assert settled(created)['file_name'] == 'keep my draft.txt'
+            assert created.is_dir() and not list(created.iterdir()) and 'response' not in read(current['client_state'])
+            click('accept')
+            assert response(0)['uris'] == [(created/'keep my draft.txt').as_uri()] and not list(created.iterdir())
+            record('SaveFile enters the created folder, keeps the draft and returns its URI only after Save')
+
+            request('SaveFiles', files=[list(b'batch.txt\0')])
+            navigate(parent)
+            click('newFolder')
+            folder_prompt()
+            moved = parent.with_name('Original folder fixture')
+            parent.rename(moved)
+            parent.mkdir()
+            folder_name('Stale draft')
+            ev('key', 'Return')
+            wait(lambda: 'parent folder changed' in ui()['message'], 'the worker checks the original parent inode')
+            assert not (moved/'Stale draft').exists() and not (parent/'Stale draft').exists()
+            ev('key', 'Escape')
+            wait(lambda: not ui()['ui']['newFolderOpen'], 'the stale folder prompt can be dismissed')
+            previous_scan = ui()['generation']
+            navigate(parent)
+            wait(lambda: ui()['generation'] > previous_scan, 'the replaced parent gets a fresh directory scan')
+            settled(parent)
+            click('newFolder')
+            folder_prompt()
+            batch = parent/'Batch folder'
+            folder_name(batch.name)
+            ev('key', 'Return')
+            settled(batch)
+            click('currentFolder')
+            wait(lambda: ui()['ui']['overwriteVisible'], 'SaveFiles still reviews destinations in the new folder')
+            click('overwriteYes')
+            assert response(0)['uris'] == [(batch/'batch.txt').as_uri()] and not list(batch.iterdir())
+            record('SaveFiles rejects a replaced parent, then creates in the refreshed folder and uses the original review')
+
+            request(directory=True)
+            navigate(parent)
+            click('newFolder')
+            folder_prompt()
+            directory = parent/'Selected new folder'
+            folder_name(directory.name)
+            ev('key', 'Return')
+            settled(directory)
+            click('currentFolder')
+            assert response(0)['uris'] == [directory.as_uri()]
+            record('the directory picker returns a folder explicitly created and selected by the user')
+
             if args.accessibility:
                 first, second = '01 <b>中文.txt', '02-other.txt'
                 request(multiple=True)
@@ -628,6 +722,7 @@ asyncio.run(probe())
             request('SaveFile',current_name='new file.txt');navigate(folder);click('filename');ev('key','ctrl+a');ev('type','--clearmodifiers','new file.txt');click('accept');value=response(0)
             assert value['uris']==[(folder/'new file.txt').as_uri()]and not(folder/'new file.txt').exists()
             record('real SaveFile returns a new location without creating or modifying its contents')
+
             request('SaveFile',current_name='existing.txt');navigate(folder);click('accept');wait(lambda:ui()['ui'].get('overwriteVisible'),'actual overwrite prompt')
             click('overwriteNo');wait(lambda:not ui()['ui'].get('overwriteVisible'),'actual overwrite No');assert(folder/'existing.txt').read_text()=='original save target'
             click('accept');wait(lambda:ui()['ui'].get('overwriteVisible'),'repeat overwrite prompt');click('overwriteYes');value=response(0);assert value['uris']==[(folder/'existing.txt').as_uri()]
