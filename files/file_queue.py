@@ -12,6 +12,10 @@ import uuid
 
 import task_worker as w
 
+RECENT_SETTLED_LIMIT = 100
+UNSETTLED_STATES = ('queued', 'running', 'needs_attention')
+UNSETTLED_SQL = 'state IN ("queued","running","needs_attention")'
+
 
 @contextmanager
 def transaction(db):
@@ -37,11 +41,17 @@ def connect(directory):
     with transaction(db):
         db.execute('CREATE TABLE IF NOT EXISTS batches(id TEXT PRIMARY KEY, created INTEGER NOT NULL, '
                    'operation TEXT NOT NULL, state TEXT NOT NULL, message TEXT NOT NULL DEFAULT "", '
-                   'cancel_requested INTEGER NOT NULL DEFAULT 0)')
-        if not any(column['name'] == 'cancel_requested' for column in db.execute('PRAGMA table_info(batches)')):
+                   'cancel_requested INTEGER NOT NULL DEFAULT 0, updated_ns INTEGER NOT NULL DEFAULT 0)')
+        columns = {column['name'] for column in db.execute('PRAGMA table_info(batches)')}
+        if 'cancel_requested' not in columns:
             db.execute('ALTER TABLE batches ADD COLUMN cancel_requested INTEGER NOT NULL DEFAULT 0')
+        if 'updated_ns' not in columns:
+            db.execute('ALTER TABLE batches ADD COLUMN updated_ns INTEGER NOT NULL DEFAULT 0')
         db.execute('CREATE TABLE IF NOT EXISTS items(id TEXT PRIMARY KEY, batch TEXT NOT NULL REFERENCES batches(id), position INTEGER NOT NULL, request TEXT NOT NULL, state TEXT NOT NULL, UNIQUE(batch,position))')
         db.execute('CREATE INDEX IF NOT EXISTS items_batch ON items(batch,position)')
+        db.execute(f'CREATE INDEX IF NOT EXISTS items_unsettled ON items(batch) WHERE {UNSETTLED_SQL}')
+        db.execute('CREATE INDEX IF NOT EXISTS batches_cancelling ON batches(id) WHERE cancel_requested=1')
+        db.execute('CREATE INDEX IF NOT EXISTS batches_recent ON batches(MAX(created,updated_ns) DESC,id DESC)')
         db.execute('CREATE TABLE IF NOT EXISTS retries(item TEXT PRIMARY KEY REFERENCES items(id), batch TEXT NOT NULL UNIQUE REFERENCES batches(id))')
         db.execute('CREATE TABLE IF NOT EXISTS dispatch(position INTEGER PRIMARY KEY AUTOINCREMENT, '
                    'batch TEXT NOT NULL UNIQUE REFERENCES batches(id), pid INTEGER NOT NULL, birth TEXT NOT NULL)')
@@ -174,14 +184,16 @@ def finish_cancellation(db, batch_id):
     db.execute('UPDATE items SET state="needs_attention" WHERE batch=? AND state="running"', (batch_id,))
     batch = summary(db, batch_id)
     state = 'needs_attention' if batch['counts'].get('needs_attention') else finished_run_state(batch)
-    db.execute('UPDATE batches SET state=?,cancel_requested=0 WHERE id=?', (state, batch_id))
+    db.execute('UPDATE batches SET state=?,cancel_requested=0,updated_ns=? WHERE id=?',
+               (state, time.time_ns(), batch_id))
     db.execute('DELETE FROM dispatch WHERE batch=?', (batch_id,))
 
 
 def reconcile_item(db, directory, item):
     receipt = item_receipt(directory, item['id'])
     state = receipt.get('state')
-    if state in ('undoing', 'recovering'):
+    if (state in ('preparing', 'running', 'waiting_conflict', 'committing', 'undoing', 'recovering')
+            or (state is None and item['state'] == 'running')):
         state = 'needs_attention'
     if (state in ('completed', 'failed', 'cancelled', 'skipped', 'undone', 'recovered', 'needs_attention')
             and state != item['state']):
@@ -193,7 +205,18 @@ def history(directory,idle=False):
         if idle:
             with transaction(db):
                 prune_dispatch(db)
-        rows=[summary(db,row[0])for row in db.execute('SELECT id FROM batches ORDER BY created DESC,id DESC LIMIT 100').fetchall()]
+        # A long finished history must never evict work the user can still resume or review.
+        visible = db.execute(f'''
+            WITH pending AS (
+                SELECT batch AS id FROM items WHERE {UNSETTLED_SQL}
+                UNION SELECT id FROM batches WHERE cancel_requested=1
+            ), recent AS (
+                SELECT id FROM batches WHERE id NOT IN (SELECT id FROM pending)
+                ORDER BY MAX(created,updated_ns) DESC,id DESC LIMIT ?
+            )
+            SELECT id FROM pending UNION ALL SELECT id FROM recent
+        ''', (RECENT_SETTLED_LIMIT,)).fetchall()
+        rows = [summary(db, row['id']) for row in visible]
         if idle:
             for row in rows:
                 with transaction(db):
@@ -212,7 +235,13 @@ def history(directory,idle=False):
                     row['state'] = settled_state(row)
                 elif row['counts'].get('needs_attention'):
                     row['state'] = 'needs_attention'
-        return rows
+        recent, pending = [], []
+        for row in sorted(rows, key=lambda row: (max(row['created'], row['updated_ns']), row['id']), reverse=True):
+            if row['cancel_requested'] or any(row['counts'].get(state) for state in UNSETTLED_STATES):
+                pending.append(row)
+            else:
+                recent.append(row)
+        return pending + recent[:RECENT_SETTLED_LIMIT]
 
 
 def enqueue(request,channel,directory):
@@ -384,7 +413,9 @@ def resume(request,channel,directory):
                     if receipt['state'] in ('completed','failed','cancelled','skipped','undone','recovered'):state=receipt['state']
                 except (OSError,ValueError,KeyError):pass
                 db.execute('UPDATE items SET state=? WHERE id=?',(state,row['id']))
-            db.execute('UPDATE batches SET state="queued",message="Only unstarted items will run; interrupted items remain in task history." WHERE id=?',(batch_id,))
+            db.execute('UPDATE batches SET state="queued",updated_ns=?,'
+                       'message="Only unstarted items will run; interrupted items remain in task history." WHERE id=?',
+                       (time.time_ns(), batch_id))
             if request.get('schedule'):
                 reserve_dispatch(db, batch_id, request['parent_pid'])
         channel.emit(event='batch_resumed',batch=summary(db,batch_id))
@@ -424,7 +455,8 @@ def run(request,channel,directory):
                     row=db.execute('SELECT * FROM items WHERE batch=? AND state="queued" ORDER BY position LIMIT 1',(batch_id,)).fetchone()
                     if row is None:
                         state = finished_run_state(summary(db, batch_id))
-                        db.execute('UPDATE batches SET state=? WHERE id=?', (state, batch_id))
+                        db.execute('UPDATE batches SET state=?,updated_ns=? WHERE id=?',
+                                   (state, time.time_ns(), batch_id))
                         return
                     db.execute('UPDATE items SET state="running" WHERE id=?',(row['id'],))
                 channel.emit(event='batch',batch=summary(db,batch_id))
@@ -491,7 +523,8 @@ def undo_batch(request, channel, directory):
         if problem:
             message += ' ' + problem
         with transaction(db):
-            db.execute('UPDATE batches SET state=?,message=? WHERE id=?', (settled_state(result), message, batch_id))
+            db.execute('UPDATE batches SET state=?,message=?,updated_ns=? WHERE id=?',
+                       (settled_state(result), message, time.time_ns(), batch_id))
         channel.emit(event='batch', batch=summary(db, batch_id))
 
 
