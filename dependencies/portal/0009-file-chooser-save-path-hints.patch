@@ -1,0 +1,113 @@
+--- a/src/file-chooser.c
++++ b/src/file-chooser.c
+@@ -451,6 +451,39 @@
+   return TRUE;
+ }
+ 
++static void
++add_path_hint (GVariantBuilder *options,
++               GVariant *arg_options,
++               const char *key,
++               XdpAppInfo *app_info)
++{
++  g_autoptr(GVariant) hint = g_variant_lookup_value (arg_options, key, G_VARIANT_TYPE_BYTESTRING);
++  g_autofree char *view = NULL;
++  g_autofree char *resolved = NULL;
++  const char *path;
++  gsize length;
++
++  if (!hint)
++    return;
++
++  path = g_variant_get_fixed_array (hint, &length, 1);
++  if (length < 2 || path[0] != '/' || memchr (path, '\0', length) != path + length - 1)
++    return;
++
++  if (!xdp_app_info_is_host (app_info))
++    view = xdp_get_alternate_document_path (path, xdp_app_info_get_id (app_info));
++  if (view)
++    {
++      resolved = get_real_path_for_doc_path (view, app_info);
++      /* An unavailable document hint is optional. */
++      if (!resolved || g_str_equal (resolved, view))
++        return;
++      path = resolved;
++    }
++
++  g_variant_builder_add (options, "{sv}", key, g_variant_new_bytestring (path));
++}
++
+ static XdpOptionKey open_file_options[] = {
+   { "accept_label", G_VARIANT_TYPE_STRING, NULL },
+   { "modal", G_VARIANT_TYPE_BOOLEAN, NULL },
+@@ -488,33 +521,7 @@
+       return G_DBUS_METHOD_INVOCATION_HANDLED;
+     }
+ 
+-  {
+-    g_autoptr(GVariant) hint = g_variant_lookup_value (arg_options, "current_folder",
+-                                                        G_VARIANT_TYPE_BYTESTRING);
+-    if (hint)
+-      {
+-        gsize length;
+-        const char *path = g_variant_get_fixed_array (hint, &length, 1);
+-        if (length >= 2 && path[0] == '/' && memchr (path, '\0', length) == path + length - 1)
+-          {
+-            g_autofree char *view = NULL;
+-            g_autofree char *resolved = NULL;
+-
+-            if (!xdp_app_info_is_host (request->app_info))
+-              view = xdp_get_alternate_document_path (path, app_id);
+-            if (view)
+-              {
+-                resolved = get_real_path_for_doc_path (view, request->app_info);
+-                /* An unavailable document hint is optional. */
+-                if (!resolved || g_str_equal (resolved, view))
+-                  g_clear_pointer (&resolved, g_free);
+-                path = resolved;
+-              }
+-            if (path)
+-              g_variant_builder_add (&options, "{sv}", "current_folder", g_variant_new_bytestring (path));
+-          }
+-      }
+-  }
++  add_path_hint (&options, arg_options, "current_folder", request->app_info);
+ 
+   impl_request =
+     xdp_dbus_impl_request_proxy_new_sync (g_dbus_proxy_get_connection (G_DBUS_PROXY (impl)),
+@@ -558,8 +565,6 @@
+   { "filters", (const GVariantType *)"a(sa(us))", validate_filters },
+   { "current_filter", (const GVariantType *)"(sa(us))", validate_current_filter },
+   { "current_name", G_VARIANT_TYPE_STRING, NULL },
+-  { "current_folder", G_VARIANT_TYPE_BYTESTRING, NULL },
+-  { "current_file", G_VARIANT_TYPE_BYTESTRING, NULL },
+   { "choices", (const GVariantType *)"a(ssa(ss)s)", validate_choices  }
+ };
+ 
+@@ -628,6 +633,9 @@
+       g_dbus_method_invocation_return_gerror (invocation, error);
+       return G_DBUS_METHOD_INVOCATION_HANDLED;
+     }
++
++  add_path_hint (&options, arg_options, "current_folder", request->app_info);
++  add_path_hint (&options, arg_options, "current_file", request->app_info);
+ 
+   impl_request =
+     xdp_dbus_impl_request_proxy_new_sync (g_dbus_proxy_get_connection (G_DBUS_PROXY (impl)),
+@@ -665,7 +673,6 @@
+   { "accept_label", G_VARIANT_TYPE_STRING, NULL },
+   { "modal", G_VARIANT_TYPE_BOOLEAN, NULL },
+   { "current_name", G_VARIANT_TYPE_STRING, NULL },
+-  { "current_folder", G_VARIANT_TYPE_BYTESTRING, NULL },
+   { "files", G_VARIANT_TYPE_BYTESTRING_ARRAY, NULL },
+   { "choices", (const GVariantType *)"a(ssa(ss)s)", validate_choices  }
+ };
+@@ -733,6 +740,8 @@
+       g_dbus_method_invocation_return_gerror (invocation, error);
+       return G_DBUS_METHOD_INVOCATION_HANDLED;
+     }
++
++  add_path_hint (&options, arg_options, "current_folder", request->app_info);
+ 
+   impl_request =
+     xdp_dbus_impl_request_proxy_new_sync (g_dbus_proxy_get_connection (G_DBUS_PROXY (impl)),

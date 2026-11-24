@@ -191,6 +191,30 @@ class Validation(SandboxValidation):
         assert(self.folder/'sandbox-created.txt').read_bytes()==data
         assert not self.access(self.b,'read',self.saved_uri)['allowed']
         self.record('a genuinely approved SaveFile lets the original sandbox client exclusively create and sync its exported file while the other application cannot read that URI')
+
+        file_hint = list(unquote_to_bytes(urlsplit(self.saved_uri).path) + b'\0')
+        before = self.call('List', 's', [self.a.app_id])
+        handle = self.request(self.a, 'SaveFile', start_at=self.folder, current_file=file_hint,
+                              current_name='unused draft.txt')
+        assert self.ui()['file_name'] == 'sandbox-created.txt'
+        assert self.call('List', 's', [self.a.app_id]) == before
+        self.click('accept')
+        wait(lambda: self.ui()['ui'].get('overwriteReady'), 'saving the hinted document requires explicit overwrite review')
+        self.click('overwriteYes')
+        [reopened] = self.response(self.a, handle, 0)['uris']
+        assert self.doc_id(reopened) == self.doc_id(self.saved_uri)
+        assert (self.folder/'sandbox-created.txt').read_bytes() == data
+        self.record('SaveFile resolves the original exported file, prefills its name and returns it only after overwrite review')
+
+        before = self.call('List', 's', [self.b.app_id])
+        handle = self.request(self.b, 'SaveFile', start_at=self.folder.parent, current_file=file_hint,
+                              current_name='fresh draft.txt')
+        assert self.ui()['file_name'] == 'fresh draft.txt'
+        self.click('cancel')
+        self.response(self.b, handle, 1)
+        assert self.call('List', 's', [self.b.app_id]) == before
+        self.record('an unavailable current file leaves another app’s suggested save name and permissions intact')
+
         h=self.request(self.b);self.choose('02-other.txt');self.click('accept');other=self.response(self.b,h,0)['uris'][0]
         assert self.access(self.b,'read',other)['allowed']and not self.access(self.a,'read',other)['allowed']
         self.record('the second application receives its own actual export without exposing it through the first application mount')
@@ -218,6 +242,14 @@ class Validation(SandboxValidation):
             self.click('cancel')
             self.response(client, handle, 1)
             assert self.call('List', 's', [client.app_id]) == before
+        before = self.call('List', 's', [self.a.app_id])
+        for method, options in (('SaveFile', {'current_name': 'draft.txt'}),
+                                ('SaveFiles', {'files': [list(b'draft.txt\0')]})):
+            handle = self.request(self.a, method, start_at=self.folder, current_folder=hint, **options)
+            self.click('cancel')
+            self.response(self.a, handle, 1)
+            assert self.call('List', 's', [self.a.app_id]) == before
+        self.record('single and batch saves start in an already granted directory without acquiring another grant')
         self.call('RevokePermissions', 'ssas', [directory_id, self.a.app_id, ['read']])
         self.record('the same directory hint opens the granted app’s host folder and leaves the unrelated app at Home without granting either app new access')
         self.document_birth=_transport.identity(self.session['portal_documents_pid']);assert self.document_birth

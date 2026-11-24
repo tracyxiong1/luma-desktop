@@ -50,7 +50,7 @@ async def main():
         command=json.loads(raw);identifier=command['id'];kind=command['command']
         try:
             if kind=='request':
-                types=dict(current_folder='ay',current_name='s',files='aay',multiple='b',directory='b')
+                types=dict(current_folder='ay',current_file='ay',current_name='s',files='aay',multiple='b',directory='b')
                 values={k:Variant(types[k],bytes(v)if types[k]=='ay'else[bytes(n)for n in v]if types[k]=='aay'else v)for k,v in command.get('options',{}).items()}
                 values['handle_token']=Variant('s','sandbox_'+str(identifier))
                 reply=await bus.call(Message(destination='org.freedesktop.portal.Desktop',path='/org/freedesktop/portal/desktop',interface='org.freedesktop.portal.FileChooser',member=command.get('method','OpenFile'),signature='ssa{sv}',body=['',command.get('title','Sandbox document selection'),values]))

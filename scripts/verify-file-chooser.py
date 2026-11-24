@@ -189,6 +189,16 @@ def main():
             result['filechooser_version'] = 4
             record('the public frontend advertises FileChooser version 4 for clients that gate current_folder')
 
+            initial_bytes = suggested_file.read_bytes()
+            request('SaveFile', current_file=list(os.fsencode(suggested_file) + b'\0'),
+                    current_folder=list(os.fsencode(folder) + b'\0'), current_name='unused draft.txt')
+            assert settled(hint)['file_name'] == suggested_file.name
+            click('accept')
+            wait(lambda: ui()['ui'].get('overwriteReady'), 'the existing suggested file requires overwrite review')
+            click('overwriteYes')
+            assert response(0)['uris'] == [suggested_file.as_uri()] and suggested_file.read_bytes() == initial_bytes
+            record('SaveFile prefills the exact file and its raw-byte parent when both folder and name hints are supplied')
+
             parent = home / 'New Folder fixture'
             parent.mkdir()
             occupied = parent / 'Occupied'
@@ -535,6 +545,13 @@ asyncio.run(probe())
                 from document_portal_validation import Validation as DocumentValidation
                 document_suite=DocumentValidation(session=session,run=run,folder=folder,adopt=adopt,navigate=navigate,choose=choose,click=click,ui=ui,window=window,result=result,record=record,control=control)
                 document_suite.checks()
+            request('SaveFile', current_file=list(b'../unavailable\0'), current_folder=hint_path,
+                    current_name='fresh draft.txt')
+            assert settled(hint)['file_name'] == 'fresh draft.txt'
+            click('cancel')
+            response(1)
+            record('a relative current file leaves the valid folder and draft hints in place')
+
             filters=[['Text',[[0,'*.txt']]]]
             request(filters=[*filters,['Images',[[1,'image/png']]]],choices=[['flag','Read-only choice',[],'true'],['encoding','Encoding',[['utf8','UTF-8'],['latin1','Latin-1']],'utf8']]);value=navigate(folder)
             click('choice:flag');click('choice:encoding');ev('key','End');ev('key','Return');wait(lambda:ui()['choices']=={'flag':'false','encoding':'latin1'},'actual chooser extra options changed')
