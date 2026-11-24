@@ -99,14 +99,20 @@ impl Luma {
     }
 
     pub(crate) fn x11_modal_changed(&mut self) {
-        let mut returns = std::mem::take(&mut self.x11_group_modal_returns);
-        returns.retain(|dialog, (member, group)| {
-            self.is_x11_group_modal(dialog)
-                && self.verified_x11_window_group(dialog) == Some(*group)
-                && self.verified_x11_window_group(member) == Some(*group)
-                && !self.is_window_descendant(member, dialog)
-        });
-        self.x11_group_modal_returns = returns;
+        let stale: Vec<_> = self
+            .x11_group_modal_returns
+            .iter()
+            .filter(|(dialog, (member, group))| {
+                !self.is_x11_group_modal(dialog)
+                    || self.verified_x11_window_group(dialog) != Some(*group)
+                    || self.verified_x11_window_group(member) != Some(*group)
+                    || self.is_window_descendant(member, dialog)
+            })
+            .map(|(dialog, _)| dialog.clone())
+            .collect();
+        for dialog in stale {
+            self.x11_group_modal_returns.remove(&dialog);
+        }
         self.enforce_modal_focus();
     }
 
