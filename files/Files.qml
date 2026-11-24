@@ -697,6 +697,8 @@ ApplicationWindow {
                     readonly property bool canAnnounce: root.active && previewDialog.opened
                     readonly property string result: filePreview.copyNotice
                     property string legacyText: ""
+                    property int addressEdits: 0
+                    property bool waitingForInput: false
                     visible: canAnnounce && legacyText.length > 0
                     Accessible.role: Accessible.Notification
                     Accessible.name: legacyText
@@ -704,7 +706,18 @@ ApplicationWindow {
 
                     function clear() {
                         copyAnnouncement.stop()
+                        waitingForInput = false
                         legacyText = ""
+                    }
+                    function publish() {
+                        if (!canAnnounce || !result.length)
+                            return
+                        if (browser.has_announcement_listener())
+                            previewStatus.Accessible.announce(result, Accessible.Polite)
+                        else if (addressEdits >= 24 && copyAddressQuiet.running)
+                            waitingForInput = true
+                        else
+                            legacyText = result
                     }
                     onCanAnnounceChanged: if (!canAnnounce) clear()
                     onResultChanged: {
@@ -716,13 +729,25 @@ ApplicationWindow {
                     }
                     Timer {
                         id: copyAnnouncement
+                        onTriggered: copyNotice.publish()
+                    }
+                    Connections {
+                        target: address
+                        function onTextEdited() {
+                            copyNotice.addressEdits += 1
+                            copyAddressQuiet.restart()
+                        }
+                    }
+                    Timer {
+                        id: copyAddressQuiet
+                        // A burst of address edits can leave key echo queued in legacy readers.
+                        interval: 6000
                         onTriggered: {
-                            if (!copyNotice.canAnnounce || !copyNotice.result.length)
-                                return
-                            if (browser.has_announcement_listener())
-                                previewStatus.Accessible.announce(copyNotice.result, Accessible.Polite)
-                            else
-                                copyNotice.legacyText = copyNotice.result
+                            copyNotice.addressEdits = 0
+                            if (copyNotice.waitingForInput) {
+                                copyNotice.waitingForInput = false
+                                copyNotice.publish()
+                            }
                         }
                     }
                 }
