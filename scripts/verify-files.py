@@ -117,6 +117,8 @@ def main():
     sources.extend((ROOT/'dependencies/preview/source.json', ROOT/'tests/clients/atspi_probe.py'))
     if args.preview_password:
         sources.append(ROOT/'tests/fixtures/preview-protected.pdf')
+    if args.orca_runtime:
+        sources.append(ROOT/'scripts/validation_orca.py')
     from qt_runtime import BUILD_INPUTS
     sources=list(dict.fromkeys([*sources,*(ROOT/name for name in BUILD_INPUTS),*sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]))
     sources = [product_root/p.relative_to(ROOT) for p in sources]
@@ -1994,31 +1996,62 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                         assert not value['ui']['previewFindOpen'] and not value['preview']['pdf_find']['count']
                         return wait(password_entry, 'actual protected PDF accessibility focus')
 
+                    def password_audio():
+                        return orca.checkpoint() if orca else None
+
+                    def hear_password(outcome, after_submit, phrase, *, typed=None, before_typing=None):
+                        if not orca:
+                            return
+                        password_speech[outcome] = orca.hear(after_submit, phrase)
+                        if typed is None:
+                            return
+                        characters = set(typed.casefold())
+                        for utterance, _ in orca.utterances_since(before_typing):
+                            normalized = utterance.casefold().strip(' .')
+                            assert normalized != 'pdf password', 'Orca spoke a password prompt without a status'
+                            assert typed.casefold() not in normalized, 'Orca spoke the test password'
+                            key_echo = normalized.removeprefix('capital ')
+                            assert key_echo not in characters and key_echo not in ('hyphen', 'dash', 'minus'), (
+                                'Orca echoed an individual password key')
+
                     click('previewClose')
                     wait(lambda: not files()['ui'].get('previewVisible'), 'close before opening the protected PDF')
                     choose('15-protected.pdf', False)
+                    if args.orca_runtime:
+                        orca = speech = OrcaSpeech(args.orca_runtime, session, run/'pdf-password-speech')
+                        password_speech = result['pdf_password_speech'] = dict(started=orca.start())
+                    prompt_sound = password_audio()
                     ev('key', 'space')
                     password_node = locked('15-protected.pdf')
+                    hear_password('prompt', prompt_sound, 'Enter the password to preview this PDF.')
                     ev('key', 'ctrl+f')
                     assert not files()['ui']['previewFindOpen']
                     wrong_password = 'Wrong-Preview-11'
                     event_start = max((e['sequence'] for e in actor.request('events')), default=0)
+                    before_typing = password_audio()
                     ev('type', '--clearmodifiers', '--', wrong_password, sensitive=True)
                     wait(lambda: (entry := password_entry())
                          and entry.get('text') == '•' * len(wrong_password), 'AT-SPI sees only the password mask')
                     edits = [event['args'][3] for event in actor.request('events', after=event_start)
                              if event['sender'] == password_node['service'] and event['member'] == 'TextChanged']
                     assert all(isinstance(text, str) and not text.strip('•') for text in edits)
+                    wrong_sound = password_audio()
                     ev('key', 'Return')
                     wait(lambda: 'Incorrect PDF password' in files()['preview'].get('message', ''),
                          'wrong password returns the prompt')
                     assert 'Incorrect PDF password' in locked('15-protected.pdf')['description']
+                    hear_password('rejected', wrong_sound, 'Incorrect PDF password', typed=wrong_password,
+                                  before_typing=before_typing)
                     record('a protected PDF focuses the masked entry and rejects an incorrect password without loading a page')
 
+                    before_typing = password_audio()
                     ev('type', '--clearmodifiers', '--', PROTECTED_PASSWORD, sensitive=True)
+                    unlock_sound = password_audio()
                     ev('key', 'Return')
                     first = actor.node('15-protected.pdf, page 1 of 3', 'graphic', focused=True)
                     assert preview_ready('15-protected.pdf', 'pdf')['preview']['pages'] == 3
+                    hear_password('unlocked', unlock_sound, '15-protected.pdf, page 1 of 3', typed=PROTECTED_PASSWORD,
+                                  before_typing=before_typing)
                     red = preview_pixel(.2, .1, (255, 0, 0), 'preview-protected-first.png')
                     ev('key', 'Page_Down')
                     second_page = actor.node('15-protected.pdf, page 2 of 3', 'graphic', focused=True)
@@ -2038,8 +2071,10 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
 
                     next_point = box_point(files()['ui']['previewNext'])
                     assert actor.find('PDF search text', 'text', focused=True)
+                    next_sound = password_audio()
                     ev('key', 'Escape', 'mousemove', *next_point, 'click', 1)
                     locked('16-another.pdf')
+                    hear_password('next_document', next_sound, 'Enter the password to preview this PDF.')
                     record('Escape followed immediately by Next closes only Find and opens the next protected preview')
                     ev('key', 'Escape')
                     wait(lambda: not (ui := files()['ui']).get('previewVisible') and ui['listingFocused'],
@@ -2050,6 +2085,11 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     trace = ''.join((run/name).read_text() for name in ('input.jsonl', 'files-state.json', 'atspi-events.jsonl'))
                     assert PROTECTED_PASSWORD not in trace and wrong_password not in trace
                     record('a different file and reopening the original PDF require a fresh password with no plaintext in the recorded input or Files state')
+                    if orca:
+                        record('Orca speaks the password prompt, rejected attempt and unlocked page without echoing password input')
+                        result['orca_cleanup'] = orca.close()
+                        assert result['orca_cleanup']
+                        orca = speech = None
                     actor.close()
                     actor = None
                 assert all(digest(preview_folder/name)==before for name,before in preview_hashes.items())

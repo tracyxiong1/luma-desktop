@@ -468,7 +468,7 @@ ApplicationWindow {
                             Accessible.role: Accessible.EditableText
                             Accessible.name: "PDF password"
                             Accessible.labelledBy: previewStatus
-                            Accessible.description: "PDF password. " + filePreview.message
+                            Accessible.description: filePreview.message ? "PDF password. " + filePreview.message : ""
                             Accessible.passwordEdit: true
                             Accessible.focused: pdfPassword.activeFocus
                             Accessible.onPressAction: pdfPassword.forceActiveFocus()
