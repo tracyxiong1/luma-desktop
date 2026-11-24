@@ -1,4 +1,6 @@
-# PDF 预览运行时
+# 文件预览运行时
+
+GIF 和 WebP 按需播放使用 `python-requirements.txt` 锁定的 Pillow。基础引导脚本安装该依赖，远程测试复用同一版本。
 
 Files 使用 pypdfium2 5.15.2 和其 wheel 内的 PDFium 159.0.8149.0@sourcebuild-toolchained，在独立只读预览进程渲染 PDF。当前项目锁定的 Qt Essentials 不包含 QtPdf；该运行时独立于 Qt 和主 Python 环境。
 

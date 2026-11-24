@@ -20,7 +20,8 @@ rustup component add rustfmt clippy
     done < "$LUMA_ROOT/dependencies/native-packages.sha256"
 )
 /usr/bin/python3 -m venv --without-pip .local/venv
-/usr/bin/python3 -m pip --python .local/venv/bin/python install --requirement shell/requirements.txt
+/usr/bin/python3 -m pip --python .local/venv/bin/python install \
+    --requirement shell/requirements.txt --requirement dependencies/preview/python-requirements.txt
 /usr/bin/python3 -m pip --python .local/venv/bin/python install --require-hashes --only-binary=:all: --no-deps \
     --requirement shell/search-requirements.txt
 /usr/bin/python3 -m pip --python .local/venv/bin/python freeze > .local/python-packages.txt
