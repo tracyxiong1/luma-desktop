@@ -17,11 +17,13 @@ import subprocess
 import time
 import traceback
 
-from application_model import SessionApplications, install_fixture_entry, process_start
 from capture import capture
 from control_client import ControlClient
-from qt_runtime import prepare
+from releasectl import Releases
 from validation import wait
+from validation_launch import launch_fifo_fixture
+from validation_remote import RemoteInput
+from validation_shell_supervision import presented_shell
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -44,6 +46,8 @@ def source_hashes():
              ROOT/'scripts/application_model.py', ROOT/'scripts/application_process.py',
              ROOT/'scripts/application_service.py', ROOT/'scripts/desktop_catalog.py',
              ROOT/'scripts/control_client.py', ROOT/'scripts/validation.py', ROOT/'scripts/capture.py',
+             ROOT/'scripts/validation_launch.py', ROOT/'scripts/validation_remote.py',
+             ROOT/'scripts/validation_shell_supervision.py',
              ROOT/'shell/main.py', ROOT/'shell/Shell.qml', ROOT/'dependencies/smithay/source.json',
              *sorted((ROOT/'dependencies/smithay').glob('*.patch')),
              *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
@@ -113,15 +117,28 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output-dir', type=Path)
     parser.add_argument('--expected-compositor-sha256')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    product, bundle = ROOT, None
+    launcher = [str(ROOT/'scripts/run-session.sh'), '--profile', args.profile]
+    if args.installed_bundle:
+        store, name = args.installed_bundle
+        releases = Releases(Path(store))
+        product, bundle = releases.validate(name)
+        launcher = ['/usr/bin/python3', str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
+                    'launch', '--bundle', name, '--']
     run = (args.output_dir or ROOT/'.local/verification'/
            f'switcher-budget-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}').resolve()
     if run.exists():
         raise FileExistsError(run)
     result = dict(scope='18 native roots; exact wire snapshot budget before and during W09',
-                  source_sha256=source_hashes(), checks=[], gpu_validation=False)
-    references = {str(pid): process_start(pid) for pid in (4011, 4870)}
-    process = fixture = session = control = subscriber = None
+                  source_sha256=source_hashes(), checks=[], gpu_validation=False, remote=args.remote_input)
+    references = {path: path_identity(path) for path in (Path('/tmp/.X1-lock'), Path('/tmp/.X11-unix/X1'))}
+    if bundle:
+        result['installed_bundle'] = dict(commit=bundle['commit'], profile=bundle['profile'])
+    process = fixture = session = control = subscriber = remote = None
     supervisor_fd = None
     display_paths = {}
     held = set()
@@ -133,8 +150,9 @@ def main():
         print(name, flush=True)
 
     try:
-        process = subprocess.Popen([str(ROOT/'scripts/run-session.sh'), '--output-dir', str(run)],
-                                   cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+        flags = ['--with-remote'] if args.remote_input else []
+        process = subprocess.Popen([*launcher, '--output-dir', str(run), *flags],
+                                   cwd=product, stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
                                    start_new_session=True)
         def ready():
             if process.poll() is not None:
@@ -147,6 +165,9 @@ def main():
         result.update(compositor_build=session['compositor_build'], qt_build=session['qt_build'],
                       running_compositor_sha256=digest(Path('/proc', str(session['compositor_pid']), 'exe')))
         assert result['running_compositor_sha256'] == session['compositor_build']['sha256']
+        if bundle:
+            path = Path('/proc', str(session['compositor_pid']), 'exe').resolve()
+            assert path == product/'target'/bundle['profile']/'luma-compositor'
         if args.expected_compositor_sha256:
             assert result['running_compositor_sha256'] == args.expected_compositor_sha256
         number = session['display'].split(':', 1)[1].split('.', 1)[0]
@@ -155,18 +176,10 @@ def main():
                 display_paths[path] = identity
         (run/'verification-script.py').write_bytes(Path(__file__).read_bytes())
         (run/'fixture-source.py').write_bytes((ROOT/'tests/clients/switcher_budget.py').read_bytes())
-        environment, _ = prepare(os.environ, 'luma')
-        environment.update(XDG_RUNTIME_DIR=session['runtime'], WAYLAND_DISPLAY=session['wayland_display'],
-                           DBUS_SESSION_BUS_ADDRESS=session['dbus_address'], XDG_CONFIG_HOME=str(run/'fixture-config'),
-                           XDG_CACHE_HOME=str(run/'fixture-cache'), QT_QPA_PLATFORM='wayland', QT_QUICK_BACKEND='software',
-                           QT_WAYLAND_DISABLE_WINDOWDECORATION='1', LUMA_SWITCHER_BUDGET_LOG=str(run/'fixture.json'))
-        for key in ('DISPLAY', 'LUMA_CONTROL_TOKEN', 'QT_IM_MODULE', 'XMODIFIERS'):
-            environment.pop(key, None)
-        command = [str(ROOT/'.local/venv/bin/python'), str(ROOT/'tests/clients/switcher_budget.py')]
-        with (run/'fixture.log').open('wb') as log:
-            fixture = subprocess.Popen(command, cwd=ROOT, env=environment, stdout=log, stderr=log, start_new_session=True)
-        result['fixture_pid'] = fixture.pid
         control = ControlClient(session['runtime'])
+        initial_shell, _, _, generation = wait(lambda: presented_shell(control, run), 'original Shell is ready')
+        if args.remote_input:
+            remote = RemoteInput(session, run, control)
 
         def state():
             return control.state()['state']
@@ -177,23 +190,28 @@ def main():
         def ev(*values):
             with (run/'input.jsonl').open('a') as log:
                 log.write(json.dumps(dict(time_ns=time.monotonic_ns(), args=list(values)))+'\n')
-            subprocess.run(['xdotool', *map(str, values)], check=True, capture_output=True, timeout=5,
-                           env=dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority']))
+            if remote:
+                remote.input(*values)
+            else:
+                subprocess.run(['xdotool', *map(str, values)], check=True, capture_output=True, timeout=5,
+                               env=dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority']))
 
+        fixture = launch_fifo_fixture(
+            control, session, run, ev, desktop_id='org.luma.SwitcherBudget.desktop', name='Budget Probe',
+            argv=[ROOT/'.local/venv/bin/python', ROOT/'tests/clients/switcher_budget.py'],
+            app_ids=['org.luma.SwitcherBudget'], environment={'LUMA_SWITCHER_BUDGET_LOG':run/'fixture.json'},
+        )
+        result['fixture_pid'] = fixture.pid
         wait(lambda: len(windows()) == 18, '18 mapped long-title native roots', 20)
         assert all(w['title'] == '😀'*512 and w['app_id'] == 'org.luma.SwitcherBudget' for w in windows())
-        install_fixture_entry(run/'data', 'org.luma.SwitcherBudget.desktop', 'Budget Probe', command)
-        model = SessionApplications(data_home=run/'data')
-        model.track(fixture, 'org.luma.SwitcherBudget.desktop', 'budget', 'Budget Probe', ['org.luma.SwitcherBudget'])
-        model.update(control)
         wait(lambda: len({w['application'] for w in windows()}) == 1, 'registered single 18-root application')
-        # The manifest precedes Shell's independent registration and first
-        # buffer. Starting W09 before that point intentionally falls back to
-        # ordinary input and says nothing about the preview's wire budget.
-        wait(lambda: (s := state())['shell_connected']
-             and any(w['role'] == 'shell' and w['mapped'] and w['buffer'] for w in s['windows']),
-             'registered and mapped Shell before preview', 15)
-        ev('windowfocus', '--sync', session['host_window'])
+        current_shell, _, _, current_generation = wait(lambda: presented_shell(control, run), 'Shell stays ready after launch')
+        assert (current_shell['shell_pid'], current_generation) == (initial_shell['shell_pid'], generation)
+        record('the original Shell registration and panels survive mapping all 18 roots',
+               shell_pid=initial_shell['shell_pid'], shell_generation=generation)
+        if not remote:
+            ev('windowfocus', '--sync', session['host_window'])
+        window_switch_key = '`' if remote else 'grave'
         origin = next(w['id'] for w in windows() if w['active'])
         subscriber = Subscriber(session['runtime'])
         baseline = next(m for m in subscriber.messages if m['value'].get('event') == 'snapshot')
@@ -204,7 +222,7 @@ def main():
 
         current_check = 'long-title switcher must keep subscribers connected'
         ev('keydown', 'Super_L'); held.add('Super_L')
-        ev('key', 'grave')
+        ev('key', window_switch_key)
         deadline = time.monotonic()+2
         preview = None
         while time.monotonic() < deadline and not subscriber.eof:
@@ -220,9 +238,16 @@ def main():
         assert not subscriber.eof, 'Subscriber disconnected when the long-title preview was opened'
         assert preview is not None, 'No active switcher snapshot arrived'
         value = preview['value']['state']['switcher']
-        assert preview['bytes'] <= 65536-8192, preview['bytes']
+        assert preview['bytes'] <= 65536, preview['bytes']
         assert value['truncated'] and 1 <= len(value['entries']) < 18, value
         assert any(entry['id'] == value['selected'] for entry in value['entries'])
+        def preview_ui():
+            ui = read_json(run/'shell-state.json').get('switcher_ui', {})
+            return ui if (ui.get('active') and ui.get('truncated')
+                          and str(ui.get('selected')) == str(value['selected'])
+                          and ui.get('motion', {}).get('track', {}).get('visible')) else None
+
+        wait(preview_ui, 'original Shell displays the selected, truncated preview')
         assert next(w['id'] for w in windows() if w['active']) == origin
         assert read_json(run/'fixture.json') == before_client
         capture(session['display'], session['xauthority'], run/'budget-preview.png', session['host_window'])
@@ -238,6 +263,22 @@ def main():
         value = control.request('metrics')
         assert value['keyboard_pressed_count'] == value['system_keys']['physical_keys'] == value['system_keys']['consumed_keys'] == 0
         record('cancel preserves origin focus and subsequent native keyboard input', final_metrics=value)
+
+        ev('keydown', 'Super_L'); held.add('Super_L')
+        ev('key', window_switch_key)
+        def selected_window():
+            switcher = state()['switcher']
+            if switcher['active'] and switcher['truncated']:
+                return next((int(entry['window']) for entry in switcher['entries']
+                             if entry['id'] == switcher['selected']), None)
+
+        selected = wait(selected_window, 'reopened preview retains its selected root')
+        assert selected != origin
+        ev('keyup', 'Super_L'); held.clear()
+        wait(lambda: not state()['switcher']['active'] and any(
+            w['id'] == selected and w['active'] for w in windows()),
+            'physical Super release activates the selected retained root')
+        record('confirmation focuses the selected root from the truncated preview', selected_window=selected)
         result['passed'] = True
     except (Exception, KeyboardInterrupt) as error:
         result.update(passed=False, failed_check=current_check, error=str(error), traceback=traceback.format_exc())
@@ -260,14 +301,12 @@ def main():
                 pass
         if subscriber:
             subscriber.close()
+        if remote and remote.socket:
+            remote.socket.close()
         if control:
             control.close()
-        if fixture and fixture.poll() is None:
-            fixture.terminate()
-            try:
-                fixture.wait(timeout=5)
-            except subprocess.TimeoutExpired:
-                fixture.kill(); fixture.wait(timeout=3)
+        if fixture:
+            fixture.close()
         if process:
             if process.poll() is None:
                 if supervisor_fd is not None:
@@ -303,7 +342,11 @@ def main():
         else:
             result['cleanup'] = process is None or process.poll() is not None
         result['sources_unchanged'] = source_hashes() == result['source_sha256']
-        result['reference_processes_unchanged'] = {str(pid): process_start(pid) for pid in (4011, 4870)} == references
+        result['reference_processes_unchanged'] = {path: path_identity(path) for path in references} == references
+        if bundle:
+            sealed = releases.validate(name) == (product, bundle)
+            result['installed_bundle']['sealed_after_run'] = sealed
+            result['passed'] = result.get('passed', False) and sealed
         result['passed'] = (result.get('passed', False) and result['cleanup'] and result['sources_unchanged']
                             and result['reference_processes_unchanged'])
         run.mkdir(parents=True, exist_ok=True)

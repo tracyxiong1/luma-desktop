@@ -69,7 +69,8 @@ def launch_fifo_fixture(control,session,run,send_input,*,desktop_id,name,argv,ap
     scale=control.state()['state']['outputs'][0]['scale']
     send_input('mousemove',round((root['x']+button['x']+button['width']/2)*scale),
         round((root['y']+button['y']+button['height']/2)*scale),'click',1)
-    wait(lambda:diagnostic().get('catalog_popup_visible'),'actual Launcher opens')
+    wait(lambda: diagnostic().get('switcher_ui', {}).get('catalog_popup_native_focused'),
+         'actual Launcher receives native focus')
     send_input('key','ctrl+a');send_input('type','--clearmodifiers',name)
     wait(lambda:len(diagnostic().get('filtered_catalog',[]))==1 and diagnostic()['filtered_catalog'][0]['desktop_id']==desktop_id,'actual fixture search result')
     send_input('key','Return')
