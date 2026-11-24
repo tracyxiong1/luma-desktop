@@ -2642,7 +2642,7 @@ ApplicationWindow {
                     }
                 }
             }
-            browser.recordUi({chrome:chrome.diagnostics(),resizeFrame:chrome.resizeFrame.diagnostics(),address: box(address), addressText: address.text, back: box(back), forward: box(forward),
+            browser.recordUi({chrome:chrome.diagnostics(),resizeFrame:chrome.resizeFrame.diagnostics(),address: box(address), addressText: address.text, back: box(back), forward: box(forward), up: box(up),
             generation: browser.generation, path: browser.path, busy: browser.busy,
             contextVisible: fileMenu.visible, contextRow: fileMenu.row, contextEntries: contextEntries,
             contextOpenArmed: defaultOpen.handle.length > 0,

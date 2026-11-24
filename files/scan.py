@@ -255,6 +255,7 @@ def main():
                 pass
         paths = {Path(path), Path(os.path.realpath(path))}
         mounted = read_mounts(table)
+        entry = os.lstat(path) if request.get('breadcrumb_targets') else None
         folder = os.stat(path)
         if request.get('drop_probe'):
             if not stat.S_ISDIR(folder.st_mode):
@@ -274,18 +275,20 @@ def main():
             pass
         watched, watch_error = watch(path)
         entries, read_only = checked_scan(request, folder)
-        breadcrumbs = []
-        if request.get('breadcrumb_targets'):
+        breadcrumbs, entry_identity = [], None
+        if entry is not None:
             current = Path(path)
             breadcrumbs = [directory_target(parent) for parent in reversed(current.parents)]
             breadcrumbs.append(directory_target(current))
-            if not os.path.samestat(folder, os.stat(path)):
+            if not (os.path.samestat(entry, os.lstat(path)) and os.path.samestat(folder, os.stat(path))):
                 raise OSError(errno.ESTALE, 'The folder changed while its path was being read.')
+            entry_identity = dict(dev=entry.st_dev, ino=entry.st_ino)
         emit(dict(event='begin', count=len(entries)))
         for index in range(0, len(entries), 256):
             emit(dict(event='rows', rows=entries[index:index+256]))
         emit(dict(event='done', read_only=read_only,
                   directory_identity=dict(dev=folder.st_dev, ino=folder.st_ino),
+                  directory_entry_identity=entry_identity,
                   watching=True, watch_mode='poll' if watched is None else 'inotify',
                   watch_errno=watch_error, places=places(request['initial'], request.get('desktop'), mounted),
                   breadcrumb_targets=breadcrumbs))

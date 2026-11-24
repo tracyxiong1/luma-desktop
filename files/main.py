@@ -70,6 +70,8 @@ class Tab:
     loading: bool = False
     read_only: bool = False
     directory_identity: dict | None = None
+    directory_entry_identity: dict | None = None
+    parent_reveal: tuple[str, dict, dict] | None = None
     breadcrumb_targets: tuple | None = None
     watching: bool = False
     saved_selection: SelectionState | None = None
@@ -475,6 +477,19 @@ class Browser(QAbstractListModel):
         tab.anchor = saved.anchor[0] if matches(saved.anchor) else tab.selected
         tab.selection_pending = False
 
+    def reveal_parent_child(self, tab, by_name):
+        name, entry, directory = tab.parent_reveal
+        tab.parent_reveal = None
+        row = by_name.get(name, {})
+        identity = row.get('_identity', {})
+        item = {key: identity.get(key) for key in ('dev', 'ino')}
+        target = row.get('_directory_identity') if row.get('link') else item
+        matched = row.get('directory') and item == entry and target == directory
+        tab.selection = {name} if matched else set()
+        tab.selected = name if matched else next(iter(by_name), None)
+        tab.anchor = tab.selected
+        self.checkpoint_selection(tab)
+
     def reconcile_scan_selection(self, tab, by_name, same_directory):
         initial = (tab.selected is None and tab.saved_selection is None
                    and not tab.selection_dirty and tab.anchor is None)
@@ -764,6 +779,7 @@ class Browser(QAbstractListModel):
             tab.rows, tab.selected, tab.error, tab.loading = [], None, message, False
             tab.selected_row, tab.read_only, tab.watching = -1, False, False
             tab.directory_identity = None
+            tab.directory_entry_identity = tab.parent_reveal = None
             tab.breadcrumb_targets = None
             self.endResetModel()
             if stop_reader:
@@ -795,9 +811,12 @@ class Browser(QAbstractListModel):
                         previous_selection = tab.selection.copy()
                         tab.read_only, tab.loading = message['read_only'], False
                         tab.directory_identity = message['directory_identity']
+                        tab.directory_entry_identity = message.get('directory_entry_identity')
                         tab.breadcrumb_targets = (request['path'], message.get('breadcrumb_targets', []))
                         by_name = {row['_name']: row for row in pending}
-                        if tab.selection_pending:
+                        if tab.parent_reveal is not None:
+                            self.reveal_parent_child(tab, by_name)
+                        elif tab.selection_pending:
                             self.restore_selection(tab, by_name)
                         else:
                             self.reconcile_scan_selection(tab, by_name, same_directory)
@@ -863,7 +882,7 @@ class Browser(QAbstractListModel):
     def scanOptions(self):
         return {}
 
-    def navigate(self, path, *, history_position=None):
+    def navigate(self, path, *, history_position=None, parent_reveal=None):
         if self._closing: return
         tab = self.current
         if (self.tasks is not None and tab.directory_identity is not None and not tab.selection_pending):
@@ -888,7 +907,8 @@ class Browser(QAbstractListModel):
         self.beginResetModel()
         tab.rows, tab.selected, tab.error = [], None, ''
         tab.selected_row, tab.read_only = -1, False
-        tab.directory_identity = None
+        tab.directory_identity = tab.directory_entry_identity = None
+        tab.parent_reveal = parent_reveal
         tab.breadcrumb_targets = None
         tab.selection.clear()
         tab.anchor = None
@@ -926,7 +946,16 @@ class Browser(QAbstractListModel):
             self.navigate(self.current.history[position], history_position=position)
 
     @Slot()
-    def up(self): self.go(str(Path(self.current.path).parent))
+    def up(self):
+        tab = self.current
+        path = Path(tab.path)
+        if path == path.parent:
+            self.refresh()
+            return
+        reveal = None
+        if tab.directory_entry_identity is not None and tab.directory_identity is not None:
+            reveal = path.name, tab.directory_entry_identity, tab.directory_identity
+        self.navigate(str(path.parent), parent_reveal=reveal)
 
     @Slot(int)
     def crumb(self, depth):

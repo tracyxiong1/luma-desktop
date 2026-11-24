@@ -40,6 +40,7 @@ def main():
     parser.add_argument('--sort-trials', type=int, default=1, help='sort reversals to measure with --large-directory')
     parser.add_argument('--scan-stability', action='store_true', help='verify file row identity across real directory scans')
     parser.add_argument('--history-selection', action='store_true', help='verify selection and focus across directory history')
+    parser.add_argument('--parent-selection', action='store_true', help='verify Up reveals the folder just visited')
     parser.add_argument('--address-path', action='store_true', help='verify address drafts and literal paths')
     parser.add_argument('--rename-draft', action='store_true', help='verify the Rename editor and raw filename handling')
     parser.add_argument('--preview-neighbors', action='store_true', help='verify Quick Preview follows its file across listing changes')
@@ -925,6 +926,93 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
             (fixture/'created-live.txt').rename(fixture/'renamed-live.txt')
             wait(lambda:any(r['name']=='renamed-live.txt'for r in files()['rows'])and not any(r['name']=='created-live.txt'for r in files()['rows']),'actual rename refresh')
             record('real filesystem create and rename refresh the same window without UI mutation hooks')
+            if args.parent_selection:
+                parent = fixture/'Parent selection'
+                child_name = 'zz-child-�'
+                child = parent/os.fsdecode(b'zz-child-\xff')
+                child.mkdir(parents=True)
+                (child/'original.txt').touch()
+                for index in range(32):
+                    (parent/f'Folder {index:02}').mkdir()
+                alias = parent/'zz-alias'
+                target = fixture/'Readonly parent selection target'
+                target.mkdir()
+                (target/'target.txt').touch()
+                target.chmod(0o555)
+                alias.symlink_to(target, target_is_directory=True)
+
+                def parent_selection(view):
+                    rows = view['rows']
+                    return [rows[index]['name'] for index in view['selected_rows']]
+
+                def revealed(name):
+                    ui = files()['ui']
+                    viewport = ui['listing']
+                    return any(row['name'] == name and row['geometry']['y'] >= viewport['y']
+                               and row['geometry']['y'] + row['geometry']['height'] <= viewport['y'] + viewport['height']
+                               for row in ui['visibleRows'])
+
+                click('sort')
+                wait(lambda: files()['ui']['sortPopupVisible'], 'the sort menu is visible')
+                ev('key', 'Up', 'Return')
+                wait(lambda: files()['sort'] == 0 and not files()['busy'], 'sort the parent by name')
+                click('descending')
+                wait(lambda: not files()['descending'] and not files()['busy'], 'sort the parent in ascending order')
+                choose(parent.name)
+                loaded(parent)
+                choose(child_name)
+                assert [row['name'] for row in loaded(parent/child_name)['rows']] == ['original.txt']
+                ev('key', 'alt+Up')
+                view = loaded(parent)
+                result['parent_selection'] = parent_selection(view)
+                assert result['parent_selection'] == [child_name], result['parent_selection']
+                assert view['rows'][view['selected']]['name'] == child_name
+                wait(lambda: revealed(child_name), 'Up scrolls the just-visited folder into the real viewport')
+                record('Alt+Up selects and reveals the original folder with raw filename bytes')
+
+                choose(alias.name)
+                assert [row['name'] for row in loaded(alias)['rows']] == ['target.txt']
+                click('up')
+                assert parent_selection(loaded(parent)) == [alias.name]
+                record('the Parent folder button selects the original directory link when its target is read-only')
+
+                choose(alias.name)
+                view = loaded(alias)
+                reader = next(e['pid'] for e in reversed(view['events'])
+                              if e['event'] == 'reader_started' and e['generation'] == view['generation'])
+                stat = Path('/proc', str(reader), 'stat')
+                identity = _transport.identity(reader)
+                fd = os.pidfd_open(reader)
+                try:
+                    assert int(stat.read_text().rsplit(') ', 1)[1].split()[1]) == app_pid
+                    assert _transport.identity(reader) == identity
+                    signal.pidfd_send_signal(fd, signal.SIGSTOP)
+                    wait(lambda: stat.read_text().rsplit(') ', 1)[1].startswith('T '), 'hold the old directory reader')
+                    moved_alias = parent/'renamed-alias'
+                    alias.rename(moved_alias)
+                    alias.symlink_to(target, target_is_directory=True)
+                    assert alias.lstat().st_ino != moved_alias.lstat().st_ino
+                    ev('key', 'alt+Up')
+                    view = loaded(parent)
+                    result['parent_replacement'] = parent_selection(view)
+                    assert result['parent_replacement'] == [], result['parent_replacement']
+                    assert any(row['name'] == alias.name for row in view['rows'])
+                finally:
+                    try:
+                        signal.pidfd_send_signal(fd, signal.SIGCONT)
+                    except ProcessLookupError:
+                        pass
+                    os.close(fd)
+                record('Up leaves a recreated directory link unselected even when it points to the same target')
+                target.chmod(0o755)
+                ev('key', 'alt+Up')
+                loaded(fixture)
+                click('sort')
+                wait(lambda: files()['ui']['sortPopupVisible'], 'restore the general verification sort')
+                ev('key', 'Down', 'Return')
+                wait(lambda: files()['sort'] == 1 and not files()['busy'], 'restore size sorting')
+                click('descending')
+                wait(lambda: files()['descending'] and not files()['busy'], 'restore descending order')
             if args.address_path:
                 path_fixture = fixture/'Address paths'
                 raw = path_fixture/os.fsdecode(b'raw-\xff')
