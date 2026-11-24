@@ -724,7 +724,8 @@ class Browser(QAbstractListModel):
         self._process = process
         pending, buffer = [], bytearray()
         complete = False
-        def live(): return self._process is process and self._generation == generation
+        # The displayed order can change while this process is still watching.
+        def live(): return self._process is process
         def fail(message, *, stop_reader=True):
             nonlocal complete
             if not live(): return
@@ -1035,9 +1036,24 @@ class Browser(QAbstractListModel):
 
     @Slot(bool)
     def setDescending(self, value):
-        self.current.descending = value
+        tab = self.current
+        if self._closing or tab.descending == value:
+            return
+        tab.descending = value
         self.save_tab_state()
-        self.refresh()
+        if (tab.loading or tab.error or not tab.watching or self._process is None
+                or self._process.state() != QProcess.Running):
+            self.refresh()
+            return
+
+        # The reader groups folders before files in either direction.
+        first_file = next((i for i, row in enumerate(tab.rows) if not row['directory']), len(tab.rows))
+        rows = [*reversed(tab.rows[:first_file]), *reversed(tab.rows[first_file:])]
+        self._generation += 1
+        tab.selected_row = next((i for i, row in enumerate(rows) if row['_name'] == tab.selected), -1)
+        self.apply_scan_rows(tab, rows, tab.selection, same_directory=True)
+        self.events.append(dict(event='sort_reversed', generation=self._generation))
+        self.publish()
 
     @Slot()
     def newTab(self):

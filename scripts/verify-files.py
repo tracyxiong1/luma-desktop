@@ -3437,6 +3437,9 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 wait(lambda: files()['selected'] == size - 1, 'real large-list End selection')
                 snapshot = result['large_directory'] = files()
                 selected = snapshot['rows'][-1]['name']
+                watcher = snapshot['worker_pid']
+                watcher_identity = _transport.identity(watcher)
+                assert watcher and watcher_identity and snapshot['watching']
                 samples = []
                 for _ in range(args.sort_trials):
                     names = [row['name'] for row in reversed(snapshot['rows'])]
@@ -3456,10 +3459,29 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     samples.append(round((time.monotonic()-started)*1000, 1))
                     assert snapshot['selected_rows'] == [selected_index] and snapshot['selected'] == selected_index
                     assert snapshot['rows'][selected_index]['name'] == selected
+                    assert snapshot['watching'] and snapshot['worker_pid'] == watcher
+                    assert _transport.identity(watcher)['start_ticks'] == watcher_identity['start_ticks']
                 record(f'actual {size}-row sort reversal keeps the same selected file',
-                       elapsed_ms=statistics.median(samples), samples_ms=samples, selected=selected)
+                       elapsed_ms=statistics.median(samples), samples_ms=samples, selected=selected, watcher=watcher_identity)
                 list_focus()
                 ev('key','Home');wait(lambda:files()['selected']==0,'real large-list Home selection')
+                before = files()
+                names = [row['name'] for row in before['rows']]
+                new_folder = fixture/'Many'/'New folder'
+                new_folder.mkdir()
+
+                def after_watched_change():
+                    value = files()
+                    if (value['generation'] <= before['generation'] or value['busy'] or not value['watching']
+                            or value['ui']['generation'] != value['generation']):
+                        return None
+                    return value if [row['name'] for row in value['rows']] == [new_folder.name, *names] else None
+
+                after = wait(after_watched_change, f'the original watcher adds a folder to the {size}-file list')
+                assert after['worker_pid'] != watcher and after['descending'] == before['descending']
+                assert after['selected_rows'] == [1] and after['selected'] == 1
+                record('the original watcher observes a real directory change after reversal and refresh keeps the displayed order',
+                       previous_reader=watcher, refreshed_reader=after['worker_pid'], descending=after['descending'])
                 ev('key','alt+Left');loaded(fixture)
                 record(f'actual {size}-entry directory is complete, sorted and keyboard-scrollable without truncation')
             if args.held_read:
