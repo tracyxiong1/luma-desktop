@@ -600,6 +600,15 @@ if sys.argv[3] == 'hold' and sys.stdin.readline() == 'run\n':
             detail=next(e['batch']for e in events if e.get('event')=='batch_details')
             assert len(detail['items'])==512 and [i['position']for i in detail['items']]==list(range(512))
             assert all(i['state']=='queued'for i in detail['items'])
+            if worker == WORKER:
+                events = command('batch_details', target_id=batch_id, page=7)
+                page = next(e['batch'] for e in events if e['event']=='batch_details')
+                assert page['page']==7 and page['pages']==8
+                assert page['items']==detail['items'][448:]
+                refused = command('batch_details', target_id=batch_id, page=8)
+                assert any('details page does not exist' in e.get('message','') for e in refused)
+                assert not any(e['event']=='batch_details' for e in refused)
+                check('bounded Details returns the original last page and refuses a page beyond the batch')
             command('cancel_batch',target_id=batch_id)
             assert all(r[3]=='cancelled'for r in rows(batch_id)) and not any((dest/f'queued-{i:04d}').exists()for i in range(512))
             check('a real request larger than 64 KiB persists all 512 selected items and cancels without truncation')

@@ -1227,27 +1227,67 @@ ApplicationWindow {
         modal: true
         title: "Batch item results"
         standardButtons: Dialog.Close
+        readonly property int currentPage: fileTasks.batchDetails.page || 0
+        readonly property int pageCount: fileTasks.batchDetails.pages || 1
+        onCurrentPageChanged: Qt.callLater(batchDetailsList.positionViewAtBeginning)
         onRejected: fileTasks.dismissBatch()
-        contentItem: ListView {
-            id: batchDetailsList
-            clip: true
-            spacing: 8
-            model: fileTasks.batchDetails.items || []
-            delegate: ColumnLayout {
-                required property var modelData
-                width: ListView.view.width
-                objectName: "batch-item-" + modelData.id
-                Label { text: (modelData.position + 1) + " · " + modelData.state.replace(/_/g, " ") + (modelData.retry_batch ? " · Retry created" : ""); textFormat: Text.PlainText }
-                RowLayout {
-                    Button { text: "Undo"; visible: modelData.undo; enabled: !fileTasks.busy; onClicked: fileTasks.undo(modelData.id) }
-                    Button { text: "Review recovery…"; visible: modelData.can_recover; enabled: !fileTasks.busy; onClicked: fileTasks.reviewRecovery(modelData.id) }
-                    Button { objectName: "retry-item-" + modelData.id; text: "Retry"; visible: modelData.can_retry; enabled: !fileTasks.busy; onClicked: fileTasks.retryFailedItem(modelData.id) }
+        contentItem: ColumnLayout {
+            RowLayout {
+                Layout.alignment: Qt.AlignHCenter
+                visible: batchDetailsDialog.pageCount > 1
+                Button {
+                    id: detailsFirst
+                    text: "First"
+                    Accessible.name: "First page"
+                    enabled: detailsPrevious.enabled
+                    onClicked: fileTasks.showBatchPage(0)
                 }
-                Label { Layout.fillWidth: true; text: modelData.source; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
-                Label { Layout.fillWidth: true; text: modelData.destination; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
-                Label { Layout.fillWidth: true; visible: !!modelData.message; text: modelData.message; textFormat: Text.PlainText; wrapMode: Text.WordWrap }
+                Button {
+                    id: detailsPrevious
+                    text: "Previous"
+                    Accessible.name: "Previous page"
+                    enabled: batchDetailsDialog.currentPage > 0 && !fileTasks.batchDetailsLoading
+                    onClicked: fileTasks.showBatchPage(batchDetailsDialog.currentPage - 1)
+                }
+                Label { text: "Page " + (batchDetailsDialog.currentPage + 1) + " of " + batchDetailsDialog.pageCount }
+                Button {
+                    id: detailsNext
+                    text: "Next"
+                    Accessible.name: "Next page"
+                    enabled: batchDetailsDialog.currentPage + 1 < batchDetailsDialog.pageCount && !fileTasks.batchDetailsLoading
+                    onClicked: fileTasks.showBatchPage(batchDetailsDialog.currentPage + 1)
+                }
+                Button {
+                    id: detailsLast
+                    text: "Last"
+                    Accessible.name: "Last page"
+                    enabled: detailsNext.enabled
+                    onClicked: fileTasks.showBatchPage(batchDetailsDialog.pageCount - 1)
+                }
             }
-            ScrollBar.vertical: ScrollBar {}
+            ListView {
+                id: batchDetailsList
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                clip: true
+                spacing: 8
+                model: fileTasks.batchDetails.items || []
+                delegate: ColumnLayout {
+                    required property var modelData
+                    width: ListView.view.width
+                    objectName: "batch-item-" + modelData.id
+                    Label { text: (modelData.position + 1) + " · " + modelData.state.replace(/_/g, " ") + (modelData.retry_batch ? " · Retry created" : ""); textFormat: Text.PlainText }
+                    RowLayout {
+                        Button { text: "Undo"; visible: modelData.undo; enabled: !fileTasks.busy; onClicked: fileTasks.undo(modelData.id) }
+                        Button { text: "Review recovery…"; visible: modelData.can_recover; enabled: !fileTasks.busy; onClicked: fileTasks.reviewRecovery(modelData.id) }
+                        Button { objectName: "retry-item-" + modelData.id; text: "Retry"; visible: modelData.can_retry; enabled: !fileTasks.busy; onClicked: fileTasks.retryFailedItem(modelData.id) }
+                    }
+                    Label { Layout.fillWidth: true; text: modelData.source; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
+                    Label { Layout.fillWidth: true; text: modelData.destination; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
+                    Label { Layout.fillWidth: true; visible: !!modelData.message; text: modelData.message; textFormat: Text.PlainText; wrapMode: Text.WordWrap }
+                }
+                ScrollBar.vertical: ScrollBar {}
+            }
         }
     }
     Connections { target: fileTasks; function onChanged() { if (fileTasks.batchDetails.id) batchDetailsDialog.open(); else batchDetailsDialog.close(); } }
@@ -2458,6 +2498,12 @@ ApplicationWindow {
             fileDropMode: fileDrop.showingTarget ? fileDrop.mode : "", contentY: listing.contentY,
             rowHeight: 48, rootActive: root.active, focusItem: root.activeFocusItem ? root.activeFocusItem.objectName : "",
             queueButton: box(queueButton), queueVisible: queueDialog.visible, batchDetailsVisible: batchDetailsDialog.visible, batchDetailsCount: batchDetailsList.count, batchButtons: batchButtons, retryButtons: retryButtons,
+            batchDetailsNavigation: batchDetailsDialog.visible && batchDetailsList.count ? {
+                page: batchDetailsDialog.currentPage, pages: batchDetailsDialog.pageCount,
+                firstPosition: batchDetailsList.model[0].position,
+                lastPosition: batchDetailsList.model[batchDetailsList.count - 1].position,
+                first: box(detailsFirst), previous: box(detailsPrevious), next: box(detailsNext), last: box(detailsLast)
+            } : {},
             previewVisible: previewDialog.visible, previewOpened: previewDialog.opened, previewTextLength: previewText.text.length, previewTextPrefix: previewText.text.slice(0,512), previewReadOnly: previewText.readOnly, previewTextFormat: previewText.textFormat,
             previewImageStatus: previewImage.status, previewZoom: previewDialog.zoom, previewZoomIn: box(previewZoomIn), previewFit: box(previewFit), previewImageScroll: {x:previewImageScroll.contentX,y:previewImageScroll.contentY,width:previewImageScroll.contentWidth,height:previewImageScroll.contentHeight}, previewImagePainted: {width:previewImage.paintedWidth,height:previewImage.paintedHeight}, previewImageSize: {width: previewImage.sourceSize.width,height: previewImage.sourceSize.height}, previewViewport: box(previewViewport),
             previewNext: box(previewNext), previewPrevious: box(previewPrevious), previewPageNext: box(previewPageNext), previewPagePrevious: box(previewPagePrevious), previewRetry: box(previewRetry), previewCopyImage: box(previewCopyImage), previewAnimation: previewAnimation.visible ? box(previewAnimation) : ({}), previewClose: box(previewDialog.standardButton(Dialog.Close)),

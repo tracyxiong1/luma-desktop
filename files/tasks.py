@@ -36,6 +36,7 @@ class FileTasks(QObject):
         self._feedback_batch_id = ''
         self._journal_ns = 0
         self._deferred_journal = None
+        self._details_request = None
         self._sidecars={};self._pending=[];self._accepted={};self._cancel_after_accept=set();self._batches=[];self._running_batch=None;self._batch_details={}
         QTimer.singleShot(0,lambda:self.launch(dict(operation='history')))
 
@@ -61,11 +62,37 @@ class FileTasks(QObject):
     @Property('QVariantMap',notify=changed)
     def batchDetails(self):return self._batch_details
 
+    @Property(bool, notify=changed)
+    def batchDetailsLoading(self):
+        return self._details_request is not None
+
     @Slot(str)
-    def reviewBatch(self,batch_id):self.sidecar(dict(operation='batch_details',target_id=batch_id))
+    def reviewBatch(self, batch_id):
+        if not self.closing:
+            self.request_batch_page(batch_id, 0)
+
+    @Slot(int)
+    def showBatchPage(self, page):
+        batch = self._batch_details
+        if (batch and not self.closing and self._details_request is None
+                and 0 <= page < batch['pages'] and page != batch['page']):
+            self.request_batch_page(batch['id'], page)
+
+    def request_batch_page(self, batch_id, page):
+        request_id = str(uuid.uuid4())
+        self._details_request = request_id
+
+        def returned(_events):
+            if self._details_request == request_id:
+                self._details_request = None
+
+        self.sidecar(dict(operation='batch_details', id=request_id, target_id=batch_id, page=page), returned)
 
     @Slot()
-    def dismissBatch(self):self._batch_details={};self.changed.emit()
+    def dismissBatch(self):
+        self._details_request = None
+        self._batch_details = {}
+        self.changed.emit()
 
     @Property(int,notify=changed)
     def queuedCount(self):return len(self._pending)
@@ -459,6 +486,7 @@ class FileTasks(QObject):
                                                for item in self._batch_details.get('items', []))):
             return
         batch_id = self._batch_details['id']
+        page = self._batch_details['page']
 
         def admitted(accepted):
             if self.closing or self._batch_details.get('id') != batch_id:
@@ -466,7 +494,7 @@ class FileTasks(QObject):
             if accepted:
                 self.dismissBatch()
             else:
-                self.reviewBatch(batch_id)
+                self.request_batch_page(batch_id, page)
 
         self.admit_batch(dict(operation='retry_batch_item', target_id=item_id), admitted)
 
@@ -535,7 +563,7 @@ class FileTasks(QObject):
         elif kind=='recovery_plan':self._recovery=event['plan']
         elif kind=='error':self._message=event['message']
         elif kind=='batches':self._batches=event['batches']
-        elif kind=='batch_details':
+        elif kind=='batch_details' and self._details_request is not None and event.get('request_id') == self._details_request:
             self._batch_details=dict(event['batch'])
             self._batch_details['items']=[dict(item,source=display(item['source']),destination=display(item['destination']),message=display(item['message']))for item in event['batch']['items']]
         elif kind in ('batch','batch_accepted','batch_resumed'):

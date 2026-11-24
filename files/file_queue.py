@@ -13,6 +13,7 @@ import uuid
 import task_worker as w
 
 RECENT_SETTLED_LIMIT = 100
+DETAILS_PAGE_SIZE = 64
 UNSETTLED_STATES = ('queued', 'running', 'needs_attention')
 UNSETTLED_SQL = 'state IN ("queued","running","needs_attention")'
 
@@ -532,9 +533,18 @@ def details(request,channel,directory):
     batch_id=valid_id(request['target_id'])
     with connect(directory) as db:
         value=summary(db,batch_id);items=[]
-        rows=db.execute('SELECT items.*, retries.batch AS retry_batch FROM items '
-                        'LEFT JOIN retries ON items.id=retries.item WHERE items.batch=? ORDER BY position',
-                        (batch_id,)).fetchall()
+        query = ('SELECT items.*, retries.batch AS retry_batch FROM items '
+                 'LEFT JOIN retries ON items.id=retries.item WHERE items.batch=? ORDER BY position')
+        parameters = (batch_id,)
+        if 'page' in request:
+            page = request['page']
+            pages = max(1, (value['total'] + DETAILS_PAGE_SIZE - 1) // DETAILS_PAGE_SIZE)
+            if type(page) is not int or not 0 <= page < pages:
+                raise ValueError('This batch details page does not exist.')
+            value.update(page=page, pages=pages)
+            query += ' LIMIT ? OFFSET ?'
+            parameters += (DETAILS_PAGE_SIZE, page * DETAILS_PAGE_SIZE)
+        rows = db.execute(query, parameters).fetchall()
         for row in rows:
             channel.poll();child=json.loads(row['request']);state=row['state']
             receipt=item_receipt(directory, row['id'])
@@ -544,4 +554,4 @@ def details(request,channel,directory):
                 state=state,message=receipt.get('message',''),undo=receipt.get('undo_available',False) and state=='completed',
                 can_recover=state=='needs_attention', retry_batch=row['retry_batch'] or '',
                 can_retry=not row['retry_batch'] and can_retry(row, child, receipt, value['state'])))
-        channel.emit(event='batch_details',batch=dict(value,items=items))
+        channel.emit(event='batch_details', request_id=request.get('id'), batch=dict(value, items=items))
