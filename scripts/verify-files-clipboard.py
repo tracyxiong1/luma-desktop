@@ -164,6 +164,53 @@ def exercise(base, home, desk, fixture, record):
     assert (overlap/nested.name).read_text() == nested.read_text()
     record('Files protects the folder containing another clipboard source and Skip still copies the other file')
 
+    retry_folder = destination/'retry-overlap'
+    retry_folder.mkdir()
+    selected = retry_folder/'retry.txt'
+    selected.write_text('selected source to retain')
+    retry_source = stale/selected.name
+    retry_source.write_text('incoming retry')
+    selected_before = selected.stat()
+    navigate(retry_folder, 2)
+    set_external(('\r\n'.join(path.as_uri() for path in (retry_source, selected))+'\r\n').encode('ascii'))
+
+    def fail_protected_copy():
+        desk.send('key', 'ctrl+v')
+        wait(lambda: state(2)['ui'].get('conflictOpened'), 'selected file conflict is fully open')
+        assert not state(2)['ui']['replaceTask']['enabled']
+        retry_folder.chmod(0o555)
+        click_action('keepBoth')
+
+    try:
+        failed = paste_result(2, {'failed': 2}, fail_protected_copy)
+        wait(lambda: not state(2)['task_busy'], 'the read-only paste fails without committing any item')
+    finally:
+        retry_folder.chmod(0o755)
+    item = next(task for task in state(2)['task_history'] if task['source'] == str(retry_source))
+    assert item['state'] == 'failed'
+    click_action('queueButton')
+    details = wait(lambda: next((button['geometry'] for button in state(2)['ui']['batchButtons']
+                                 if button['name'] == 'details-batch-'+failed['id']), None),
+                   'the real Details button for the failed paste')
+    desk.click(files.by_id(desk.control, second['id']), details)
+    retry = wait(lambda: next((button['geometry'] for button in state(2)['ui']['retryButtons']
+                               if button['id'] == item['id']), None), 'the failed original item has a Retry button')
+    desk.click(files.by_id(desk.control, second['id']), retry)
+    def retry_conflict_ready():
+        ui = state(2)['ui']
+        return ui.get('conflictOpened') and not ui['batchDetailsVisible']
+
+    wait(retry_conflict_ready, 'retry opens the original file conflict after Details closes')
+    assert not state(2)['ui']['replaceTask']['enabled'], 'Retry lost the original batch source protection'
+    click_action('keepBoth')
+    wait(lambda: not state(2)['task_busy'] and any(batch.get('retry_of') == item['id']
+                 and batch['counts'] == {'completed': 1} for batch in state(2)['batches']), 'Retry publishes a separate copy')
+    assert selected.stat().st_ino == selected_before.st_ino and selected.read_text() == 'selected source to retain'
+    assert (retry_folder/'retry (2).txt').read_bytes() == retry_source.read_bytes()
+    desk.send('key', 'Escape')
+    wait(lambda: not state(2)['ui']['queueVisible'], 'close Queue after the retry')
+    record('Queue Details retries one failed paste without losing the original source protection')
+
     navigate(external, 2)
     click_action('copyFiles')
     wait(lambda: state(2).get('task_message') == 'Copied 1 item.', 'Copy Files button')

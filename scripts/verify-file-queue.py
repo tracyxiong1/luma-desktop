@@ -347,6 +347,49 @@ raise SystemExit(w.main())
                 assert folder.read_text() == 'replacement'
                 check('Replace remains available after a moved source leaves its original folder')
 
+                retry_destination = base/'retry-overlap'
+                retry_destination.mkdir()
+                selected = retry_destination/'original.txt'
+                selected.write_text('keep the selected item')
+                selected_identity = identity(selected)
+                sibling_copy = dest/'retry-overlap-copy.txt'
+                overlap_batch = enqueue([item(selected, sibling_copy), item(originals[0], selected)])
+
+                def admit_retry(batch_id):
+                    failed_id = rows(batch_id)[-1][0]
+                    events = command('retry_batch_item', target_id=failed_id)
+                    retry_id = next(event['batch']['id'] for event in events if event['event'] == 'batch_accepted')
+                    assert batch(events, retry_id)['retry_of'] == failed_id
+                    return retry_id
+
+                retry_destination.chmod(0o555)
+                try:
+                    job = start(dict(operation='run_batch', target_id=overlap_batch))
+                    prompt = conflict_prompt(job)
+                    assert not prompt['conflict']['can_replace']
+                    choose_conflict(job, prompt, 'keep_both')
+                    assert batch(finish(job), overlap_batch)['counts'] == {'completed': 1, 'failed': 1}
+                    first_retry = admit_retry(overlap_batch)
+                    job = start(dict(operation='run_batch', target_id=first_retry))
+                    prompt = conflict_prompt(job)
+                    result['retry_source_protection'] = dict(first=not prompt['conflict']['can_replace'])
+                    choose_conflict(job, prompt, 'keep_both')
+                    assert batch(finish(job), first_retry)['counts'] == {'failed': 1}
+                finally:
+                    retry_destination.chmod(0o700)
+
+                second_retry = admit_retry(first_retry)
+                job = start(dict(operation='run_batch', target_id=second_retry))
+                prompt = conflict_prompt(job)
+                result['retry_source_protection']['second'] = not prompt['conflict']['can_replace']
+                choose_conflict(job, prompt, 'keep_both')
+                assert batch(finish(job), second_retry)['counts'] == {'completed': 1}
+                assert result['retry_source_protection'] == {'first': True, 'second': True}, result['retry_source_protection']
+                duplicate = selected.with_name('original (2).txt')
+                assert duplicate.read_bytes() == originals[0].read_bytes()
+                assert identity(selected) == selected_identity and selected.read_bytes() == sibling_copy.read_bytes()
+                check('first and repeated retries still protect a sibling source from the original batch')
+
                 owner_program = r'''
 import json
 import os

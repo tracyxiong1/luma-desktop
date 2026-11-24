@@ -426,8 +426,22 @@ def resume(request,channel,directory):
 
 def batch_source_locations(db, batch_id, channel):
     locations = {}
+    requests = db.execute('''
+        WITH RECURSIVE batch_lineage(id) AS (
+            VALUES (?)
+            UNION
+            SELECT original.batch
+            FROM batch_lineage
+            JOIN retries ON retries.batch = batch_lineage.id
+            JOIN items AS original ON original.id = retries.item
+        )
+        SELECT items.request
+        FROM batch_lineage
+        JOIN items ON items.batch = batch_lineage.id
+        WHERE NOT EXISTS (SELECT 1 FROM retries WHERE retries.batch = batch_lineage.id)
+    ''', (batch_id,))
     # Include settled copies. Their originals are still part of this selection.
-    for row in db.execute('SELECT request FROM items WHERE batch=?', (batch_id,)):
+    for row in requests:
         channel.poll()
         child = json.loads(row['request'])
         if not (expected := child.get('source_identity')):
@@ -459,6 +473,7 @@ def run(request,channel,directory):
 
         sampled = request.get('sample_progress') and value['total'] >= SAMPLED_BATCH_MIN_ITEMS
         remaining = value['remaining']
+        protect_batch_sources = value['total'] > 1 or bool(value.get('retry_of'))
         conflict_rules = {}
         batch_dirty = False
         latest_task = None
@@ -537,7 +552,7 @@ def run(request,channel,directory):
                 child=json.loads(row['request'])
                 try:
                     task=w.Task(child,channel,directory,conflict_rules=conflict_rules,has_remaining=remaining > 0,
-                                batch_uses_source=batch_uses_source if value['total'] > 1 else None)
+                                batch_uses_source=batch_uses_source if protect_batch_sources else None)
                     task.execute(child)
                     state=task.value['state']
                 except BaseException as error:
