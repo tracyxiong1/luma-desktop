@@ -161,6 +161,8 @@ scripts/run-session.sh --with-demo
 `scripts/run-session.sh --profile release --with-demo`。会话清单记录所选 profile 和
 实际运行二进制的 SHA-256；启动器不会自动重建。
 
+`scripts/build.sh` 复用同一工作区的 Cargo 产物。Files 窗口定位库和内置锁屏各自记录编译依赖，输入未变且成品通过摘要核对时会显示 `using cached build`。改动只影响一个组件时，另一个组件仍可复用。日常验证可以直接使用已有 release 合成器。版本包在单独的 staging 目录构建，包内保留运行产物，工作区的构建缓存不会进入封存结果。[本地增量构建验证](docs/verification/2026-11-06-m0-build-profiles.md#本地增量构建)
+
 每个 Luma 会话在自己的运行目录启动 D-Bus。服务发现使用会话的 XDG 数据目录，激活进程继承会话的 Wayland 显示。启用 XWayland 时，激活进程也可以连接本会话的 XWayland。[会话总线验证](docs/verification/2026-11-19-m0-session-dbus.md)
 
 在 Debian 12 x86_64 上，运行 `scripts/bootstrap-gtk3.sh` 后，新的工作区会话默认使用 Luma 构建的 GTK3。它修复了原生 Wayland 对话框无法主动撤销父窗的问题，适用于会话内样例、Launcher 和私有 D-Bus 激活的应用。尚未准备运行时的工作区会话，以及显式使用 `--gtk3 system` 的会话，使用系统 GTK3。

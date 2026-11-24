@@ -247,6 +247,9 @@ def build(candidate, profile):
     binary.parent.mkdir(parents=True)
     (candidate/'luma-compositor').rename(binary)
     local = candidate/'.local'
+    helper_cache = local/'native-helper-cache'
+    if helper_cache.exists():
+        shutil.rmtree(helper_cache)
     for name in BUILD_CACHE:
         (local/name).unlink()
     for name in ('smithay', 'winit'):

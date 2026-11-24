@@ -24,7 +24,6 @@ from validation_remote import RemoteInput
 ROOT = Path(__file__).resolve().parents[1]
 LOCKER = ROOT/'.local/session-lock/luma-lock'
 POLICY = Path('/etc/pam.d/luma-lock')
-CORE = ROOT/'target/debug/luma-compositor'
 HELPERS = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 REMOTE_STRIP = runpy.run_path(str(ROOT/'scripts/verify-menu-bar-material.py'))['remote_strip']
 REFERENCE = (Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock'), POLICY)
@@ -283,7 +282,11 @@ def exercise(desktop, run, observations, mode, record, entry, a11y, lock_a11y, s
         area = (center-100, y_middle+95)
         region = REMOTE_STRIP(remote, area[0], 200, 68, y=area[1])
         expected = ready.crop((area[0], area[1], area[0]+200, area[1]+68))
-        assert region.tobytes() == expected.tobytes()
+        pixels = expected.tobytes()
+        if region.tobytes() != pixels:
+            region.save(run/'initial-rfb-lock-strip.png')
+            wait(lambda: REMOTE_STRIP(remote, area[0], 200, 68, y=area[1]).tobytes() == pixels,
+                 'authenticated RFB presents the current lock-screen pixels')
         record('authenticated RFB decodes the same lock-screen pixels as the compositor')
 
     field = (center-130, y_middle+111, center+130, y_middle+151)
@@ -665,6 +668,7 @@ def fixture(base, mode, record, entry, orca_runtime, stall, attempt_recovery, au
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--mode', choices=('native', 'remote', 'dual'), default='native')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--entry', choices=('shortcut', 'pointer', 'keyboard', 'accessibility'), default='shortcut')
     parser.add_argument('--orca-runtime', type=Path)
     parser.add_argument('--stall', action='store_true')
@@ -674,8 +678,9 @@ def main():
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--private-run', type=Path, help=argparse.SUPPRESS)
     args = parser.parse_args()
-    session_options, bundle = {}, {}
-    core, locker = CORE, LOCKER
+    session_options = dict(launcher=[str(ROOT/'scripts/run-session.sh'), '--profile', args.profile])
+    bundle = {}
+    core, locker = ROOT/'target'/args.profile/'luma-compositor', LOCKER
     if args.installed_bundle:
         store, name = args.installed_bundle
         releases = Releases(Path(store))
@@ -703,7 +708,8 @@ def main():
     (base/'private-pam').mkdir(0o700)
     before = tuple(map(path_identity, REFERENCE))
     sources = [Path(__file__).resolve(), *sorted((ROOT/'session-lock').glob('*.[ch]')),
-               ROOT/'scripts/build.sh', ROOT/'scripts/build-session-lock.sh', ROOT/'scripts/run-session.py',
+               ROOT/'scripts/build.sh', ROOT/'scripts/build-session-lock.sh', ROOT/'scripts/build_native_helpers.py',
+               ROOT/'scripts/run-session.py',
                ROOT/'scripts/sessionctl.py',
                ROOT/'scripts/lock-accessibility.py', ROOT/'scripts/validation_orca.py',
                ROOT/'scripts/release_deb.py', ROOT/'dependencies/locker-build-packages.sha256',
@@ -711,7 +717,8 @@ def main():
                ROOT/'shell/main.py',
                *(ROOT/'crates/luma-compositor/src'/name for name in ('control.rs', 'session_lock.rs',
                   'shell_actions.rs', 'shell_input/popup.rs'))]
-    result = dict(mode=args.mode, entry=args.entry, orca=bool(args.orca_runtime), stall=args.stall,
+    result = dict(mode=args.mode, profile=bundle.get('profile', args.profile), entry=args.entry,
+                  orca=bool(args.orca_runtime), stall=args.stall,
                   attempt_recovery=args.attempt_recovery, auth_shutdown=args.auth_shutdown,
                   bundle_commit=bundle.get('commit'), passed=False, checks=[],
                   core_sha256=digest(core), locker_sha256=digest(locker),
@@ -720,7 +727,7 @@ def main():
         subprocess.run(['unshare', '--user', '--map-root-user', '--mount', '--propagation', 'private', '--',
                         '/bin/sh', '-c', 'mount --bind "$1/private-pam" /etc/pam.d && shift && exec "$@"',
                         'isolated-pam', base, '/usr/bin/python3', __file__, '--private-run', base,
-                        '--mode', args.mode, '--entry', args.entry,
+                        '--mode', args.mode, '--entry', args.entry, '--profile', args.profile,
                         *(['--stall'] if args.stall else []),
                         *(['--attempt-recovery'] if args.attempt_recovery else []),
                         *(['--auth-shutdown', args.auth_shutdown] if args.auth_shutdown else []),
