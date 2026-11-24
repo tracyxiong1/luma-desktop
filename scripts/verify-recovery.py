@@ -42,10 +42,11 @@ def main():
     parser.add_argument('--toolkits', action='store_true')
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
-    parser.add_argument('--large-snapshot', action='store_true',
-                        help='preserve 22 long-title windows across replacement and cancel a held switcher')
-    parser.add_argument('--dock-startup', action='store_true',
-                        help='pause the replacement before readiness and exercise the first fresh Dock shortcut')
+    scenario = parser.add_mutually_exclusive_group()
+    scenario.add_argument('--large-snapshot', action='store_true',
+                          help='preserve 22 long-title windows across replacement and cancel a held switcher')
+    scenario.add_argument('--dock-startup', action='store_true',
+                          help='pause the replacement before readiness and exercise the first fresh Dock shortcut')
     args = parser.parse_args()
     if args.cycles < 1:
         parser.error('cycles must be positive')
