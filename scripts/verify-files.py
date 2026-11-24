@@ -1898,6 +1898,39 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 wait(lambda: files()['rows'][files()['selected']]['name'] == 'a.txt',
                      'the next keyboard action follows the new sort order')
                 record('a watcher reorder with an insertion keeps original accessible rows and keyboard focus')
+
+                choose('m.txt', False)
+                ev('key', 'ctrl+shift+Home')
+                accessible_selection({'b.txt', 'm.txt'}, 'b.txt')
+                replaced = scan/'m.txt'
+                original_inode = replaced.stat().st_ino
+                replacement = fixture/'new-m.txt'
+                replacement.write_text('different document')
+                new_inode, new_size = replacement.stat().st_ino, replacement.stat().st_size
+                assert new_inode != original_inode
+                generation = files()['generation']
+                replacement.replace(replaced)
+
+                def replaced_listing():
+                    value = files()
+                    if (value['generation'] <= generation or value['busy']
+                            or value['ui']['generation'] != value['generation'] or value['ui']['busy']):
+                        return None
+                    return value if any(row['name'] == 'm.txt' and row['size'] == new_size for row in value['rows']) else None
+
+                after = wait(replaced_listing, 'the watcher reloads the real same-name replacement')
+                selected = [after['rows'][i]['name'] for i in after['selected_rows']]
+                result['selection_after_replacement'] = dict(previous_inode=original_inode, replacement_inode=new_inode,
+                                                             selected=selected, generation=after['generation'])
+                assert selected == ['b.txt'], selected
+                new_label = f'm.txt, File, {new_size} B'
+                wait(lambda: (item := actor.find(new_label, 'list item')) and 'selected' not in item['states'],
+                     'AT-SPI does not select the replacement file')
+                assert 'selected' in actor.node('b.txt, File, 11 B', 'list item')['states']
+                choose('m.txt', False)
+                value = files()
+                assert [value['rows'][i]['name'] for i in value['selected_rows']] == ['m.txt']
+                record('same-name replacement clears only that file from selection and allows an explicit new selection')
                 actor.close()
                 actor = None
                 ev('key', 'alt+Left')

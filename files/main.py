@@ -471,6 +471,31 @@ class Browser(QAbstractListModel):
         tab.anchor = saved.anchor[0] if matches(saved.anchor) else tab.selected
         tab.selection_pending = False
 
+    def reconcile_scan_selection(self, tab, by_name, same_directory):
+        initial = (tab.selected is None and tab.saved_selection is None
+                   and not tab.selection_dirty and tab.anchor is None)
+        if tab.selected not in by_name:
+            tab.selected = next(iter(by_name), None)
+        if initial and tab.selected is not None:
+            tab.selection = {tab.selected}
+            tab.anchor = tab.selected
+            return
+
+        candidates = (tab.selection | {tab.anchor}) & by_name.keys()
+        retained = set()
+        if same_directory and candidates:
+            # Keep an in-place edit selected, and treat a new inode as a new item.
+            for row in tab.rows:
+                name = row['_name']
+                if name in candidates:
+                    previous = row.get('_identity')
+                    current = by_name[name].get('_identity')
+                    if previous and current and (previous['dev'], previous['ino']) == (current['dev'], current['ino']):
+                        retained.add(name)
+        tab.selection.intersection_update(retained)
+        if tab.anchor in candidates and tab.anchor not in retained:
+            tab.anchor = tab.selected
+
     def apply_scan_rows(self, tab, rows, previous_selection, same_directory):
         if not same_directory:
             self.beginResetModel()
@@ -771,13 +796,7 @@ class Browser(QAbstractListModel):
                         if tab.selection_pending:
                             self.restore_selection(tab, by_name)
                         else:
-                            if tab.selected not in by_name:
-                                tab.selected = next(iter(by_name), None)
-                            tab.selection.intersection_update(by_name)
-                            if (tab.saved_selection is None and not tab.selection_dirty
-                                    and tab.anchor is None and tab.selected is not None):
-                                tab.selection = {tab.selected}
-                                tab.anchor = tab.selected
+                            self.reconcile_scan_selection(tab, by_name, same_directory)
                         tab.selected_row = next((i for i, row in enumerate(pending) if row['_name']==tab.selected), -1)
                         self.apply_scan_rows(tab, pending, previous_selection, same_directory)
                         self.update_places(message['places'])
