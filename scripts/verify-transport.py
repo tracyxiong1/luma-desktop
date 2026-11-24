@@ -177,6 +177,7 @@ try:
         client.shutdown(socket.SHUT_RDWR)
         finished(thread, stats, {'peer_closed', 'socket_error'})
         assert window - CHUNK <= stats['peak_unconfirmed_bytes'] <= window
+        assert stats['peak_output_bytes'] <= window
         assert stats['browser_receipt_count'] > 1
         record('the receipt window keeps control responsive and resumes byte-exact framebuffer delivery', stats)
 
@@ -192,6 +193,7 @@ try:
             else:
                 assert opcode == 2 and payload == b'one framebuffer chunk'
         finished(thread, stats, {'output_timeout'})
+        assert stats['output_timeout_phase'] == 'receipt'
         assert stats['pong_count'] >= 1
         assert stats['browser_receipt_count'] == 0
         record('missing delivery receipts retire a stream with an otherwise responsive socket', stats)

@@ -41,12 +41,16 @@ scope.add_argument('--network', action='store_true', help='also inject delay and
 scope.add_argument('--display', action='store_true', help='also negotiate DPR and dynamic output geometry')
 parser.add_argument('--max-layout', action='store_true',
                     help='with --display, exercise a 3200x2400 same-size layout change on a narrow link')
+parser.add_argument('--max-layout-rate', type=int,
+                    help='bit rate in each direction for the maximum-size layout check')
 parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
 parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
 parser.add_argument('--report-dir', type=Path, help='new directory for the isolated session and results')
 args = parser.parse_args()
 if args.max_layout and not args.display:
     parser.error('--max-layout requires --display')
+if args.max_layout_rate is not None and (not args.max_layout or args.max_layout_rate <= 0):
+    parser.error('--max-layout-rate requires --max-layout and a positive bit rate')
 kind = 'remote-network' if args.network else 'remote-display' if args.display else 'remote'
 run = args.report_dir.resolve() if args.report_dir else (
     ROOT / '.local/verification' / f"{kind}-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}")
@@ -685,8 +689,9 @@ try:
                 blur_editor()
                 wait(same_pixels, 'original full-size canvas matches the source', 15)
                 connection = fault_proxy.latest()
-                connection.update(delay=.075, bits_per_second=2_000_000)
-                trace = result['max_same_extent'] = {}
+                rate = args.max_layout_rate or 2_000_000
+                connection.update(delay=.075, bits_per_second=rate)
+                trace = result['max_same_extent'] = {'bits_per_second': rate, 'round_trip_ms': 150}
                 bytes_before = connection['sent_down']
                 previous_lease = leases[-1]
                 full_refresh = struct.pack('>BBHHHH', 3, 0, 0, 0, 3200, 2400).hex()
@@ -727,6 +732,13 @@ try:
                 assert [entry['kind'] for entry in trace['requests']] == ['marker_offer', 'full_refresh'], trace
                 blur_editor()
                 wait(same_pixels, 'final maximum-size frame is pixel-identical', 15)
+                editor()
+                page.keyboard.press('Control+End')
+                page.keyboard.type('x', delay=25)
+                expected += 'x'
+                wait(lambda: client_state()['text'] == expected, 'original Notes accepts input after the maximum-size refresh')
+                assert leases[-1] == previous_lease and (window()['id'], window()['pid']) == identity
+                trace['original_input_restored'] = True
                 record('3200x2400 same-size layout restores input over the narrow link',
                        **trace, differing_pixels=0)
                 page.locator('#resize').uncheck()
