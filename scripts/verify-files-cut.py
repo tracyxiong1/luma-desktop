@@ -252,6 +252,7 @@ def exercise(base, home, desk, fixture, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     args = parser.parse_args()
     base = ROOT/'.local/verification'/f'files-cut-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
@@ -263,7 +264,7 @@ def main():
              'scripts/selection_fixture.py','scripts/validation_dock.py','tests/clients/selection_protocol.c',
              str(Path(__file__).relative_to(ROOT)))
     sources = files.sources() | {path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths}
-    result = dict(passed=False, checks=[], source_sha256=sources,
+    result = dict(passed=False, checks=[], source_sha256=sources, profile=args.profile,
                   input_mode='authenticated RFB' if args.remote_input else 'native XTEST')
 
     def record(name):
@@ -273,7 +274,8 @@ def main():
     references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     reference_before = [path_identity(path) for path in references]
     try:
-        with helpers.launch(run, home, base/'profile', remote=args.remote_input, demo=False) as (_, session):
+        with helpers.launch(run, home, base/'profile', remote=args.remote_input, demo=False,
+                            extra_args=('--profile', args.profile)) as (_, session):
             result['running_core_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
