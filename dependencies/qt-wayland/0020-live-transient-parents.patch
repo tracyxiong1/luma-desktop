@@ -1,0 +1,109 @@
+diff --git a/src/gui/kernel/qwindow.cpp b/src/gui/kernel/qwindow.cpp
+--- a/src/gui/kernel/qwindow.cpp
++++ b/src/gui/kernel/qwindow.cpp
+@@ -1580,15 +1580,32 @@
+         qWarning() << parent << "must be a top level window.";
+         return;
+     }
+-    if (parent == this) {
+-        qWarning() << "transient parent" << parent << "cannot be same as window";
++    if (parent && (parent == this || isAncestorOf(parent, IncludeTransients))) {
++        qWarning() << "transient parent" << parent << "would create a cycle";
+         return;
+     }
+ 
++    const bool changed = d->transientParent != parent;
+     d->transientParent = parent;
+ 
++    QPointer<QWindow> guard(this);
+     QGuiApplicationPrivate::updateBlockedStatus(this);
+-    emit transientParentChanged(parent);
++    if (guard && changed && QGuiApplication::modalWindow()) {
++        // Reparenting a visible modal or its ancestor may unblock the old
++        // branch and block the new one. The modal list did not change, so
++        // neither showModalWindow nor hideModalWindow will update them.
++        QList<QPointer<QWindow>> roots;
++        for (QWindow *root : std::as_const(QGuiApplicationPrivate::window_list)) {
++            if (root != this && root->isTopLevel())
++                roots.append(root);
++        }
++        for (const auto &root : std::as_const(roots)) {
++            if (root)
++                QGuiApplicationPrivate::updateBlockedStatus(root);
++        }
++    }
++    if (guard)
++        emit transientParentChanged(transientParent());
+ }
+ 
+ QWindow *QWindow::transientParent() const
+diff --git a/src/plugins/platforms/wayland/qwaylandwindow.cpp b/src/plugins/platforms/wayland/qwaylandwindow.cpp
+--- a/src/plugins/platforms/wayland/qwaylandwindow.cpp
++++ b/src/plugins/platforms/wayland/qwaylandwindow.cpp
+@@ -1217,7 +1217,11 @@
+ 
+ QWaylandWindow *QWaylandWindow::transientParent() const
+ {
+-    return mTransientParent;
++    // xdg_popup keeps the parent chosen at creation. A toplevel parent can
++    // change while its shell surface stays mapped.
++    if (window()->type() == Qt::Popup || window()->type() == Qt::ToolTip)
++        return mTransientParent;
++    return closestShellSurfaceWindow(window()->transientParent());
+ }
+ 
+ QWaylandWindow *QWaylandWindow::guessTransientParent() const
+diff --git a/src/plugins/platforms/wayland/plugins/shellintegration/xdg-shell/qwaylandxdgshell.cpp b/src/plugins/platforms/wayland/plugins/shellintegration/xdg-shell/qwaylandxdgshell.cpp
+--- a/src/plugins/platforms/wayland/plugins/shellintegration/xdg-shell/qwaylandxdgshell.cpp
++++ b/src/plugins/platforms/wayland/plugins/shellintegration/xdg-shell/qwaylandxdgshell.cpp
+@@ -49,11 +49,7 @@
+     }
+     requestWindowStates(window->windowStates());
+     requestWindowFlags(window->flags());
+-    if (auto transientParent = xdgSurface->window()->transientParent()) {
+-        auto parentSurface = qobject_cast<QWaylandXdgSurface *>(transientParent->shellSurface());
+-        if (parentSurface && parentSurface->m_toplevel)
+-            set_parent(parentSurface->m_toplevel->object());
+-    }
++    updateTransientParent(false);
+ 
+     // Always use XDG Dialog, a window could be assigned a parent through XDG Foreign.
+     if (window->modality() != Qt::NonModal && m_xdgSurface->m_shell->m_xdgDialogWm) {
+@@ -76,6 +72,16 @@
+ 
+     if (isInitialized())
+         destroy();
++}
++
++void QWaylandXdgSurface::Toplevel::updateTransientParent(bool explicitChange)
++{
++    auto *parentWindow = m_xdgSurface->window()->transientParent();
++    auto *parent = parentWindow ? qobject_cast<QWaylandXdgSurface *>(parentWindow->shellSurface()) : nullptr;
++    if (parent && parent != m_xdgSurface && parent->m_toplevel)
++        set_parent(parent->m_toplevel->object());
++    else if (explicitChange)
++        set_parent(nullptr);
+ }
+ 
+ void QWaylandXdgSurface::Toplevel::applyConfigure()
+@@ -539,6 +545,9 @@
+ {
+     Q_ASSERT(!m_toplevel && !m_popup);
+     m_toplevel = new Toplevel(this);
++    connect(m_window->window(), &QWindow::transientParentChanged, this, [this] {
++        m_toplevel->updateTransientParent(true);
++    });
+ }
+ 
+ void QWaylandXdgSurface::setPopup(QWaylandWindow *parent)
+diff --git a/src/plugins/platforms/wayland/plugins/shellintegration/xdg-shell/qwaylandxdgshell_p.h b/src/plugins/platforms/wayland/plugins/shellintegration/xdg-shell/qwaylandxdgshell_p.h
+--- a/src/plugins/platforms/wayland/plugins/shellintegration/xdg-shell/qwaylandxdgshell_p.h
++++ b/src/plugins/platforms/wayland/plugins/shellintegration/xdg-shell/qwaylandxdgshell_p.h
+@@ -94,6 +94,7 @@
+ 
+         void requestWindowFlags(Qt::WindowFlags flags);
+         void requestWindowStates(Qt::WindowStates states);
++        void updateTransientParent(bool explicitChange);
+ 
+         static resize_edge convertToResizeEdges(Qt::Edges edges);
+ 

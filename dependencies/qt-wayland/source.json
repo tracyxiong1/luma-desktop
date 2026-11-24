@@ -110,6 +110,11 @@
       "path": "dependencies/qt-wayland/0019-track-atspi-announcement-listeners.patch",
       "sha256": "e49680a9c4c1b22888f30ff245f395effa2e8ca64d3044d199e35f8f727644fd",
       "bytes": 1381
+    },
+    {
+      "path": "dependencies/qt-wayland/0020-live-transient-parents.patch",
+      "sha256": "4c0afedd3394a32d3d05c5837c033c465bbe7f38b99e6b41666f8579be378663",
+      "bytes": 4796
     }
   ],
   "protocol": {
@@ -118,9 +123,53 @@
     "bytes": 9685
   },
   "patched_files": {
+    "src/gui/accessible/linux/atspiadaptor.cpp": {
+      "sha256": "ff3b40ababf749ae07d5c1e354bf0560d4bef0f07c2aa68115e38c3c7e6fab23",
+      "bytes": 153695
+    },
+    "src/gui/accessible/linux/atspiadaptor_p.h": {
+      "sha256": "c61d1fbb293296488a4779fe9731d21f5c68c746a6c22515037dff545ad37e1b",
+      "bytes": 9682
+    },
+    "src/gui/accessible/linux/qspiapplicationadaptor.cpp": {
+      "sha256": "0c67cdbbc91561cdec56cfbe258e4a1831e6ef973f1e0f04cd5cadc4ee0807e5",
+      "bytes": 12271
+    },
+    "src/gui/accessible/linux/qspiapplicationadaptor_p.h": {
+      "sha256": "d3235543ff0dcb3a1d8747b9adaad6daf5bb31f7705dd6b4e08250efffd61e26",
+      "bytes": 1481
+    },
+    "src/gui/kernel/qguiapplication.cpp": {
+      "sha256": "e15a5af4df61c49be9be4132ce2b4faee5c5abc313badf1efe5e6875a669cd2a",
+      "bytes": 178539
+    },
+    "src/gui/kernel/qwindow.cpp": {
+      "sha256": "4dce6eaaf70e58e0af02c172ece3e6b3e9a962fe8ed23318f8a0102c46253b8c",
+      "bytes": 105452
+    },
     "src/plugins/platforms/wayland/CMakeLists.txt": {
       "sha256": "cb44f44bdd4bbc3cee90dec846ff64255acc6807e3d8cf77d77dee37acc24faf",
       "bytes": 11421
+    },
+    "src/plugins/platforms/wayland/luma-shell-input-v1.xml": {
+      "sha256": "9f1f2496d180d41428157d3c96bd44843bbbf7196119c0edfb54217d7b87f86a",
+      "bytes": 9685
+    },
+    "src/plugins/platforms/wayland/plugins/shellintegration/xdg-shell/qwaylandxdgshell.cpp": {
+      "sha256": "8efe156ff870b46635604e8fefa579be5624e40d8e73afa76889935bec8a20c6",
+      "bytes": 35630
+    },
+    "src/plugins/platforms/wayland/plugins/shellintegration/xdg-shell/qwaylandxdgshell_p.h": {
+      "sha256": "d3f8e95cce6b7abb398d8a8f4551d51c028bee9b5df04a6cac663cf5c189a6d2",
+      "bytes": 6991
+    },
+    "src/plugins/platforms/wayland/plugins/shellintegration/xdg-shell/qwaylandxdgshellintegration.cpp": {
+      "sha256": "cc2dfff8cd30ffc1c99a5f258e1c47954494f66302936895c89eb294769e654d",
+      "bytes": 3078
+    },
+    "src/plugins/platforms/wayland/qwaylanddatadevice.cpp": {
+      "sha256": "1292f9f6d21d36882738ffb20fb7c3846349c4f8059b19a09d29fccd10eefcf8",
+      "bytes": 13935
     },
     "src/plugins/platforms/wayland/qwaylanddisplay.cpp": {
       "sha256": "de26365ad3639423c1414dfa5fbcb04bd6f30ad532d11bb767ef5ac8fa1eec4c",
@@ -134,10 +183,6 @@
       "sha256": "107c3332da2b17b944728973b28d2229bc3a823ba6de66c0f40031834d98ddb6",
       "bytes": 17598
     },
-    "src/plugins/platforms/wayland/qwaylandwindow.cpp": {
-      "sha256": "1b5aaf3224c11426cc1c77c03db1d18f5ebfd4510959f2ade4179c6405e7ea04",
-      "bytes": 67513
-    },
     "src/plugins/platforms/wayland/qwaylandlumainput.cpp": {
       "sha256": "25f6d6ce62204d949de1180d6c0b367a0b566a235eb5f2b4f5919f7eda5ce9b6",
       "bytes": 40219
@@ -146,49 +191,13 @@
       "sha256": "ee46383985978dfb44e09e81072d53a2027af5f574ba21ae5f4c658f0660e34a",
       "bytes": 3621
     },
-    "src/plugins/platforms/wayland/luma-shell-input-v1.xml": {
-      "sha256": "9f1f2496d180d41428157d3c96bd44843bbbf7196119c0edfb54217d7b87f86a",
-      "bytes": 9685
-    },
-    "src/gui/accessible/linux/qspiapplicationadaptor.cpp": {
-      "sha256": "0c67cdbbc91561cdec56cfbe258e4a1831e6ef973f1e0f04cd5cadc4ee0807e5",
-      "bytes": 12271
-    },
-    "src/gui/accessible/linux/qspiapplicationadaptor_p.h": {
-      "sha256": "d3235543ff0dcb3a1d8747b9adaad6daf5bb31f7705dd6b4e08250efffd61e26",
-      "bytes": 1481
-    },
     "src/plugins/platforms/wayland/qwaylandlumapopup.cpp": {
       "sha256": "2b02b6eefa132d5f64f1c6e6519a2c9ea78ddefd5c1e574774847f76dbb36a63",
       "bytes": 18973
     },
-    "src/plugins/platforms/wayland/plugins/shellintegration/xdg-shell/qwaylandxdgshell.cpp": {
-      "sha256": "9619bd6d603c9baa5a4c61f3758a617c96d7869b56de1ae4d149353cba64c661",
-      "bytes": 35320
-    },
-    "src/gui/kernel/qwindow.cpp": {
-      "sha256": "67d8adf61a6a9bd5ccc66e3953d6b49d556fd8a7a92465ddf03591a5376211c9",
-      "bytes": 104614
-    },
-    "src/gui/kernel/qguiapplication.cpp": {
-      "sha256": "e15a5af4df61c49be9be4132ce2b4faee5c5abc313badf1efe5e6875a669cd2a",
-      "bytes": 178539
-    },
-    "src/plugins/platforms/wayland/plugins/shellintegration/xdg-shell/qwaylandxdgshellintegration.cpp": {
-      "sha256": "cc2dfff8cd30ffc1c99a5f258e1c47954494f66302936895c89eb294769e654d",
-      "bytes": 3078
-    },
-    "src/plugins/platforms/wayland/qwaylanddatadevice.cpp": {
-      "sha256": "1292f9f6d21d36882738ffb20fb7c3846349c4f8059b19a09d29fccd10eefcf8",
-      "bytes": 13935
-    },
-    "src/gui/accessible/linux/atspiadaptor.cpp": {
-      "sha256": "ff3b40ababf749ae07d5c1e354bf0560d4bef0f07c2aa68115e38c3c7e6fab23",
-      "bytes": 153695
-    },
-    "src/gui/accessible/linux/atspiadaptor_p.h": {
-      "sha256": "c61d1fbb293296488a4779fe9731d21f5c68c746a6c22515037dff545ad37e1b",
-      "bytes": 9682
+    "src/plugins/platforms/wayland/qwaylandwindow.cpp": {
+      "sha256": "31cc150e21bdc777f6b7769767d8566b460fba8e52da4865a762422eaa587583",
+      "bytes": 67786
     }
   },
   "vulkan_headers": {

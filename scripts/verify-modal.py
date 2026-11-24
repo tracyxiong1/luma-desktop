@@ -5,6 +5,8 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
+import runpy
 import signal
 import socket
 import subprocess
@@ -13,10 +15,11 @@ import traceback
 
 from capture import capture
 from control_client import ControlClient
-from qt_runtime import prepare
+from qt_runtime import BUILD_INPUTS, prepare
 from validation import wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
+from validation_shell_supervision import presented_shell
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -24,17 +27,39 @@ ROOT = Path(__file__).resolve().parents[1]
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true', help='drive the same modal matrix through an actual authenticated RFB lease')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--live-parent', action='store_true', help='change the transient parent of an already displayed Qt dialog')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'VERSION'))
     args = parser.parse_args()
+    product_root, bundle = ROOT, None
+    prepare_qt, launch_env, profile = prepare, None, args.profile
+    if args.installed_bundle:
+        from releasectl import Releases, bundle_environment
+
+        store, version = args.installed_bundle
+        releases = Releases(Path(store))
+        product_root, bundle = releases.validate(version)
+        prepare_qt = runpy.run_path(str(product_root/'scripts/qt_runtime.py'))['prepare']
+        launch_env = bundle_environment()
+        profile = bundle['profile']
+        release_checks = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
     run = ROOT / '.local/verification' / f"modal-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     result = {'scope': 'Qt 6.11.3 xdg-dialog parent-scoped modality; software winit',
-              'gpu_validation': False, 'input_mode': 'RFB' if args.remote_input else 'native XTEST', 'checks': []}
+              'gpu_validation': False, 'input_mode': 'RFB' if args.remote_input else 'native XTEST',
+              'live_parent': args.live_parent, 'checks': []}
     sources = [*sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs')), Path(__file__),
                ROOT/'tests/clients/modal_probe.py', ROOT/'scripts/validation_dock.py',
                ROOT/'scripts/validation_remote.py', ROOT/'scripts/verify-remote-input-integration.py',
-               ROOT/'scripts/control_client.py', ROOT/'scripts/validation.py', ROOT/'scripts/qt_runtime.py',
+               ROOT/'scripts/control_client.py', ROOT/'scripts/validation.py',
+               ROOT/'scripts/validation_shell_supervision.py',
                ROOT/'scripts/run-session.py', ROOT/'scripts/run-session.sh', ROOT/'scripts/env.sh',
                ROOT/'shell/Shell.qml', *sorted((ROOT/'shell').glob('*.py'))]
-    result['source_sha256'] = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}
+    sources.extend(ROOT/name for name in BUILD_INPUTS)
+    sources = [product_root/path.relative_to(ROOT) for path in dict.fromkeys(sources)]
+    result['source_sha256'] = {str(p.relative_to(product_root)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}
+    if bundle:
+        result['installed_bundle'] = dict(name=version, commit=bundle['commit'], profile=profile)
+        result['verifier_sha256'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     process = fixture = session = remote = None
     try:
         private = run.with_name(run.name+'-source')
@@ -45,7 +70,7 @@ def main():
 import json, runpy, sys, time
 from pathlib import Path
 
-sys.path.insert(0, {str(ROOT/'scripts')!r})
+sys.path.insert(0, {str(product_root/'scripts')!r})
 from application_service import ApplicationService
 
 gate = Path({str(gate)!r})
@@ -66,14 +91,16 @@ def request(self, command, **values):
     return original(self, command, **values)
 
 ApplicationService.worker_request = request
-runpy.run_path({str(ROOT/'scripts/run-session.py')!r}, run_name='__main__')
+runpy.run_path({str(product_root/'scripts/run-session.py')!r}, run_name='__main__')
 ''')
         result['owner_gate_sha256'] = hashlib.sha256(wrapper.read_bytes()).hexdigest()
-        flags = ['--with-remote'] if args.remote_input else ['--max-output-size','3200x2400']
+        flags = ['--profile', profile, *(['--with-remote'] if args.remote_input else ['--max-output-size', '3200x2400'])]
+        if bundle and args.remote_input:
+            flags += ['--remote-exporter-build', str(product_root/'.local/remote-exporter')]
         process = subprocess.Popen(['bash','-c','source "$1"; shift; cd "$LUMA_ROOT"; exec /usr/bin/python3 "$@"',
-                                    'modal-owner-test', str(ROOT/'scripts/env.sh'), str(wrapper),
+                                    'modal-owner-test', str(product_root/'scripts/env.sh'), str(wrapper),
                                     '--with-demo', *flags, '--output-dir', str(run)],
-                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE,
+                                   env=launch_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE,
                                    start_new_session=True)
         def ready():
             if process.poll() is not None:
@@ -84,12 +111,17 @@ runpy.run_path({str(ROOT/'scripts/run-session.py')!r}, run_name='__main__')
         result['compositor_build'] = session['compositor_build']
         result['running_core_sha256'] = hashlib.sha256(Path('/proc', str(session['compositor_pid']), 'exe').read_bytes()).hexdigest()
         assert result['running_core_sha256'] == session['compositor_build']['sha256']
-        environment, result['qt_build'] = prepare(dict(os.environ, XDG_RUNTIME_DIR=session['runtime'],
+        if bundle:
+            release_checks['verify_compositor'](session, product_root, bundle)
+        environment, result['qt_build'] = prepare_qt(dict(launch_env or os.environ, XDG_RUNTIME_DIR=session['runtime'],
             WAYLAND_DISPLAY=session['wayland_display'], DBUS_SESSION_BUS_ADDRESS=session['dbus_address'],
             QT_QPA_PLATFORM='wayland', QT_WAYLAND_DISABLE_WINDOWDECORATION='1', QT_IM_MODULE='none',
             LUMA_MODAL_LOG=str(run / 'modal.json')), 'luma')
+        assert result['qt_build']['build_manifest_sha256'] == session['qt_build']['build_manifest_sha256']
+        if args.live_parent:
+            environment['WAYLAND_DEBUG'] = 'client'
         with (run / 'fixture.log').open('wb') as log:
-            fixture = subprocess.Popen([str(ROOT / '.local/venv/bin/python'), str(ROOT / 'tests/clients/modal_probe.py')],
+            fixture = subprocess.Popen([str(product_root / '.local/venv/bin/python'), str(product_root / 'tests/clients/modal_probe.py')],
                 env=environment, stdin=subprocess.PIPE, stdout=log, stderr=log, start_new_session=True)
         input_env = dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority'])
         def ev(*args):
@@ -113,6 +145,7 @@ runpy.run_path({str(ROOT/'scripts/run-session.py')!r}, run_name='__main__')
             result['checks'].append(dict(name=name, passed=True, **details))
             print(name, flush=True)
         with ControlClient(session['runtime']) as control:
+            wait(lambda: presented_shell(control, run), 'the registered Shell and Dock have presented')
             if args.remote_input:
                 remote = RemoteInput(session, run, control)
                 result['remote_handshake'], result['remote_active'] = remote.handshake, remote.active
@@ -169,6 +202,11 @@ runpy.run_path({str(ROOT/'scripts/run-session.py')!r}, run_name='__main__')
                 wait(lambda: not window(name), 'destroyed ' + name)
 
             wait(lambda: window('parent'), 'parent mapped')
+            maps = Path(f'/proc/{fixture.pid}/maps').read_text()
+            assert all(result['qt_build'][name] in maps for name in ('gui_library', 'receipt_library', 'xdg_shell_plugin'))
+            if bundle:
+                release_checks['verify_qt'](fixture.pid, product_root, 'tests/clients/modal_probe.py')
+                record('the actual Qt fixture and compositor come from the sealed installation')
             if not remote:
                 ev('windowfocus', '--sync', session['host_window'])
             original_parent = window('parent')
@@ -248,6 +286,44 @@ runpy.run_path({str(ROOT/'scripts/run-session.py')!r}, run_name='__main__')
             destroy('tool')
             assert active('parent')
             record('non-modal transient does not block its parent or change focus when destroyed')
+
+            if args.live_parent:
+                dialog = create('live-parent', 'parent', True)
+                activate('parent', 'live-parent')
+                command('parent', name='live-parent', parent=None)
+                wait(lambda: window('live-parent')['parent'] is None and window('parent')['blocked_by'] is None,
+                     'Qt clears the mapped dialog parent and releases its former parent')
+                activate('parent')
+                widget('parent', 'entry')
+                ev('key', 'ctrl+a')
+                ev('type', '--clearmodifiers', 'parent released')
+                text('parent', 'parent released')
+                assert window('live-parent')['id'] == dialog['id'] and window('live-parent')['modal_hint']
+                record('clearing a live Qt transient leaves the dialog mapped and the original parent editable')
+
+                command('parent', name='live-parent', parent='other')
+                wait(lambda: window('live-parent')['parent'] == window('other')['id']
+                     and window('other')['blocked_by'] == dialog['id'], 'the other mapped Qt window becomes the parent')
+                assert active('parent') and window('parent')['blocked_by'] is None
+                activate('other', 'live-parent')
+                ev('type', '--clearmodifiers', 'new parent')
+                text('live-parent', 'new parent')
+                assert window('live-parent')['id'] == dialog['id']
+                command('parent', name='other', parent='live-parent')
+                assert window('other')['parent'] is None and window('other')['blocked_by'] == dialog['id']
+                wire = (run / 'fixture.log').read_text()
+                dialog_role, = set(re.findall(r'(xdg_toplevel@\d+)\.set_title\("Luma Modal live-parent"\)', wire))
+                other_role, = set(re.findall(r'(xdg_toplevel@\d+)\.set_title\("Luma Modal other"\)', wire))
+                parent_changes = re.findall(re.escape(dialog_role) + r'\.set_parent\(([^)]+)\)', wire)
+                assert parent_changes[-2:] == ['nil', other_role], parent_changes
+                destroy('live-parent')
+                wait(lambda: active('other'), 'destroy restores focus to the new parent')
+                widget('other', 'entry')
+                ev('key', 'ctrl+a')
+                ev('type', '--clearmodifiers', 'new parent restored')
+                text('other', 'new parent restored')
+                record('reparenting live Qt modality updates the original role and restores input to the new root on close',
+                       wire_parents=parent_changes)
 
             activate('other')
             held = create_before_admission('background', 'other')
@@ -363,9 +439,16 @@ runpy.run_path({str(ROOT/'scripts/run-session.py')!r}, run_name='__main__')
             result['cleanup'] = (not Path(session['runtime']).exists() and not (run / 'remote-url').exists()
                                  and port_closed is not False and all(not Path(f'/proc/{pid}').exists() for pid in owned))
             result['passed'] = result.get('passed', False) and result['cleanup']
-        result['sources_unchanged'] = all(hashlib.sha256(p.read_bytes()).hexdigest()==result['source_sha256'][str(p.relative_to(ROOT))]
+        result['sources_unchanged'] = all(hashlib.sha256(p.read_bytes()).hexdigest()==result['source_sha256'][str(p.relative_to(product_root))]
                                           for p in sources)
         result['passed'] = result.get('passed', False) and result['sources_unchanged']
+        if bundle:
+            try:
+                sealed = releases.validate(version) == (product_root, bundle)
+            except (OSError, ValueError):
+                sealed = False
+            result['installed_bundle']['sealed_after_run'] = sealed
+            result['passed'] = result['passed'] and sealed
         run.mkdir(parents=True, exist_ok=True)
         (run / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
         print(run, flush=True)

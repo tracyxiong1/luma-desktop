@@ -87,3 +87,7 @@ Shell 在准确 contentItem.windowChanged 所给出的隐藏 Popup QWindow 上�
 ## 标准公告的监听状态
 
 补丁 0019 在 Qt 刷新 AT-SPI 注册表时记录是否有明确订阅 `Object:Announcement` 的监听者。Files 用该状态选择结算反馈方式。普通对象事件订阅仍可读取文件列表和可聚焦的结算文字。
+
+## 已显示窗口的父窗变更
+
+补丁 0020 让当前 xdg-toplevel 响应 `QWindow::transientParentChanged`，可给仍显示的对话框清除或更换父窗。QtGui 同时重新核对受活动模态影响的顶层窗口，并拒绝循环父窗关系。xdg-popup 仍使用创建时的父窗。[Qt QWindow API](https://doc.qt.io/qt-6/qwindow.html#transientParent-prop) · [模态验证](../../docs/verification/2026-11-06-m0-modal.md#qt-已显示对话框的父窗变更)

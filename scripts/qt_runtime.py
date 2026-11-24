@@ -31,10 +31,11 @@ POINTER_DRAG_PATCH = 'dependencies/qt-wayland/0016-preserve-pointer-drag-serial.
 LIST_SELECTION_PATCH = 'dependencies/qt-wayland/0017-batch-file-list-selection-notifications.patch'
 CARET_PATCH = 'dependencies/qt-wayland/0018-coalesce-duplicate-atspi-caret-events.patch'
 ANNOUNCEMENT_LISTENER_PATCH = 'dependencies/qt-wayland/0019-track-atspi-announcement-listeners.patch'
+TRANSIENT_PARENT_PATCH = 'dependencies/qt-wayland/0020-live-transient-parents.patch'
 PATCHES = (PATCH, FOCUS_PATCH, POINTER_FOCUS_PATCH, RECEIPT_PATCH, ATSPI_PATCH, POPUP_PATCH, CONTEXT_PATCH,
            DOCK_ENTRY_PATCH, POSITION_PATCH, ENTRY_ROOTS_PATCH, POINTER_MENU_PATCH, NOTIFY_PATCH,
            DESTROYED_RECEIPT_PATCH, POINTER_ENTER_PATCH, ACCESSIBLE_POPUP_PATCH, POINTER_DRAG_PATCH,
-           LIST_SELECTION_PATCH, CARET_PATCH, ANNOUNCEMENT_LISTENER_PATCH)
+           LIST_SELECTION_PATCH, CARET_PATCH, ANNOUNCEMENT_LISTENER_PATCH, TRANSIENT_PARENT_PATCH)
 SOURCE_LOCK = 'dependencies/qt-wayland/source.json'
 PROTOCOL = 'protocols/luma-shell-input-v1.xml'
 BUILD_INPUTS = (*PATCHES, SOURCE_LOCK, PROTOCOL,
@@ -369,6 +370,7 @@ def prepare(environment, mode):
         metadata['popup_patch_sha256'] = digest(ROOT / POPUP_PATCH)
         metadata['context_patch_sha256'] = digest(ROOT / CONTEXT_PATCH)
         metadata['dock_entry_patch_sha256'] = digest(ROOT / DOCK_ENTRY_PATCH)
+        metadata['transient_parent_patch_sha256'] = digest(ROOT / TRANSIENT_PARENT_PATCH)
         metadata['source_lock_sha256'] = digest(ROOT / SOURCE_LOCK)
         metadata['protocol_sha256'] = digest(ROOT / PROTOCOL)
         metadata['source_tree_sha256'] = manifest['source']['tree_sha256']
