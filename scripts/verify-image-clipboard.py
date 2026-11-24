@@ -16,7 +16,7 @@ from PIL import Image
 
 from capture import capture
 from control_client import ControlClient
-from preview_fixtures import JPEG_QUADRANTS, VECTOR_SVG, oriented_jpeg
+from preview_fixtures import EXIF_RGBA, JPEG_QUADRANTS, VECTOR_SVG, oriented_jpeg, oriented_raster
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
@@ -43,6 +43,7 @@ def images(folder):
     oriented_jpeg(folder/'05-camera.jpg', 6)
     pages = [Image.new('RGB', size, color) for size, color in TIFF_PAGES]
     pages[0].save(folder/'06-scan.tiff', compression='tiff_lzw', save_all=True, append_images=pages[1:])
+    oriented_raster(folder/'07-camera.webp', 6)
     rgba = original.tobytes()
     return dict(size=original.size, rgba_sha256=hashlib.sha256(rgba).hexdigest(),
                 sample=list(original.getpixel((0, 0))))
@@ -255,7 +256,13 @@ def exercise(desk, folder, original, record):
     scan_name = '06-scan.tiff'
     scan_path = folder/scan_name
     scan_hash = hashlib.sha256(scan_path.read_bytes()).hexdigest()
+    # Switch the selection, then open it directly to check the popup's initial focus.
     desk.click(desk.window(application.FILES), state()['ui']['previewNext'])
+    preview_ready(scan_name)
+    desk.send('key', 'Escape')
+    wait(lambda: not state()['ui']['previewVisible'] and state()['ui']['listingFocused'],
+         'closing the TIFF preview returns focus to the listing')
+    desk.send('key', 'space')
 
     def tiff_page(page):
         value = preview_ready(scan_name, page)
@@ -322,6 +329,24 @@ def exercise(desk, folder, original, record):
     assert not camera_again['ui']['previewPageNumberVisible']
     assert desk.window(application.FILES)['pid'] == files['pid']
     record('native and XWayland GTK get the full third TIFF page; returning to JPEG removes the page controls')
+
+    for name in ('06-scan.tiff', '07-camera.webp'):
+        desk.click(desk.window(application.FILES), state()['ui']['previewNext'])
+        value = preview_ready(name)
+    assert (value['preview']['width'], value['preview']['height']) == (800, 1200)
+    path = folder/'07-camera.webp'
+    original_hash = hashlib.sha256(path.read_bytes()).hexdigest()
+    before = generation()
+    desk.click(desk.window(application.FILES), value['ui']['previewCopyImage'])
+    wait(lambda: state()['preview']['copy_message'] == 'Image copied.' and generation() > before,
+         'the Files UI publishes the upright WebP pixels')
+    for consumer, kind, count in ((gtk, 'gtk', 9), (legacy, 'x11', 5)):
+        rgba = paste_image(consumer, kind, count)
+        assert rgba.size == (800, 1200)
+        assert [rgba.getpixel(point) for point in ((200, 300), (600, 300), (200, 900), (600, 900))] == [
+            EXIF_RGBA[index] for index in (2, 0, 3, 1)]
+    assert hashlib.sha256(path.read_bytes()).hexdigest() == original_hash
+    record('native and XWayland GTK paste the upright full-size WebP pixels with the original alpha intact')
 
 
 def main():

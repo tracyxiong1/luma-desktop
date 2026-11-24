@@ -157,7 +157,8 @@ def main():
         flags=['--with-remote']if args.remote_input else['--max-output-size','3200x2400']
         environment = (dict(os.environ, QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1')
                        if args.orca_runtime or args.scan_stability or args.batch_status or args.breadcrumb_focus
-                       or args.preview_keyboard or args.new_folder or args.context_menu or args.tab_accessibility else None)
+                       or args.preview_keyboard or args.preview_animation or args.new_folder or args.context_menu
+                       or args.tab_accessibility else None)
         process=subprocess.Popen([*launch,'--with-demo',*flags,'--output-dir',str(run)], env=environment,
             stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
         def ready():
@@ -3337,6 +3338,22 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                          'single-frame GIF has no playback control after the displayed image is ready')
                     record('one-pass WebP stops on its last frame, replays from the first, and single-frame GIF hides Play',
                            pixels=[webp_blue, replay])
+
+                    click('previewNext')
+                    preview_ready('20-oriented.webp', 'image')
+                    portrait = wait(lambda: (value := files())['ui']['previewImageStatus'] == 1
+                                    and value['ui']['previewImagePainted']['height']
+                                    > value['ui']['previewImagePainted']['width'] and value,
+                                    'oriented WebP paints an upright portrait')
+                    assert (portrait['preview']['width'], portrait['preview']['height']) == (800, 1200)
+                    oriented_poster = preview_pixel(.25, .25, blue, 'preview-oriented-webp-poster.png')
+                    click('previewAnimation')
+                    wait(lambda: files()['preview']['animation_playing'], 'oriented WebP starts playback')
+                    last = preview_pixel(.25, .25, (0, 255, 0), 'preview-oriented-webp-last.png')
+                    wait(lambda: not files()['preview']['animation_playing'], 'oriented WebP stops on its last frame')
+                    assert preview_pixel(.25, .25, None, 'preview-oriented-webp-last.png')['actual'] == (0, 255, 0)
+                    record('WebP rotation applies to the painted poster and playback, retaining the last upright frame',
+                           pixels=[oriented_poster, last])
                 assert all(digest(preview_folder/name)==before for name,before in preview_hashes.items())
                 result['preview_final']=files();result['preview_source_hashes']=preview_hashes
                 click('previewClose');wait(lambda:not files()['ui'].get('previewVisible'),'normal preview Close')

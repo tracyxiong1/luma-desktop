@@ -70,8 +70,15 @@ def raster(data,width,height,format_name,*,page=0,clipboard=False):
 
 def animation(data, width, height, format_name):
     from PIL import Image
+    from raster_image import exif_orientation
 
+    orientation = exif_orientation(data, format_name)
+    transpose = (None, Image.Transpose.FLIP_LEFT_RIGHT, Image.Transpose.ROTATE_180,
+                 Image.Transpose.FLIP_TOP_BOTTOM, Image.Transpose.TRANSPOSE, Image.Transpose.ROTATE_270,
+                 Image.Transpose.TRANSVERSE, Image.Transpose.ROTATE_90)[orientation - 1]
     size = (min(width, MAX_ANIMATION_EDGE), min(height, MAX_ANIMATION_EDGE))
+    if orientation >= 5:
+        size = size[::-1]
     frames = []
     total = 0
     with Image.open(io.BytesIO(data), formats=[format_name.upper()]) as source:
@@ -89,6 +96,8 @@ def animation(data, width, height, format_name):
             image = source.convert('RGBA')
             delay = max(MIN_FRAME_DELAY, min(MAX_FRAME_DELAY, source.info.get('duration', 100)))
             image.thumbnail(size, Image.Resampling.BILINEAR)
+            if transpose is not None:
+                image = image.transpose(transpose)
             encoded = io.BytesIO()
             image.save(encoded, format='PNG')
             total += encoded.tell()

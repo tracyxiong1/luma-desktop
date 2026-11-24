@@ -14,6 +14,7 @@ ROOT=Path(__file__).resolve().parents[1]
 PROTECTED_FIXTURE = ROOT/'tests/fixtures/preview-protected.pdf'
 PROTECTED_PASSWORD = 'FixturePreview-43'
 JPEG_QUADRANTS = ((255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0))
+EXIF_RGBA = ((255, 0, 0, 255), (0, 255, 0, 255), (0, 0, 255, 127), (255, 255, 0, 255))
 
 
 def png(width=240,height=160):
@@ -39,18 +40,38 @@ def animated(directory):
     red.save(directory/'18-animation.webp', save_all=True, append_images=[blue], duration=[480, 720],
              loop=1, lossless=True)
     red.save(directory/'19-still.gif')
+    oriented_raster(directory/'20-oriented.webp', 6, animated=True)
+
+
+def quadrant_image(colors):
+    from PIL import Image
+
+    image = Image.new('RGBA' if len(colors[0]) == 4 else 'RGB', (1200, 800))
+    for index, color in enumerate(colors):
+        x, y = index % 2 * 600, index // 2 * 400
+        image.paste(color, (x, y, x + 600, y + 400))
+    return image
 
 
 def oriented_jpeg(path, orientation):
     from PIL import Image
 
-    image = Image.new('RGB', (1200, 800))
-    for index, color in enumerate(JPEG_QUADRANTS):
-        x, y = index % 2 * 600, index // 2 * 400
-        image.paste(color, (x, y, x + 600, y + 400))
     exif = Image.Exif()
     exif[274] = orientation
-    image.save(path, quality=100, subsampling=0, exif=exif)
+    quadrant_image(JPEG_QUADRANTS).save(path, quality=100, subsampling=0, exif=exif)
+
+
+def oriented_raster(path, orientation, *, animated=False):
+    from PIL import Image
+
+    exif = Image.Exif()
+    exif[274] = orientation
+    if animated:
+        first = quadrant_image(JPEG_QUADRANTS)
+        second = quadrant_image(JPEG_QUADRANTS[::-1])
+        first.save(path, save_all=True, append_images=[second], duration=[480, 720], loop=1, lossless=True, exif=exif)
+    else:
+        quadrant_image(EXIF_RGBA).save(path, lossless=True, exif=exif)
 
 
 def create(directory, *, third_page=False, search_text=False, protected=False, center_marker=False):

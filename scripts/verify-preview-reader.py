@@ -20,12 +20,21 @@ import zlib
 
 from PIL import Image
 from pdf_search_extract import load_pdfium
-from preview_fixtures import animated, create, oriented_jpeg, png, JPEG_QUADRANTS, VECTOR_SVG, PROTECTED_FIXTURE, PROTECTED_PASSWORD
+from preview_fixtures import animated, create, oriented_jpeg, oriented_raster, png, EXIF_RGBA, JPEG_QUADRANTS, VECTOR_SVG, PROTECTED_FIXTURE, PROTECTED_PASSWORD
 ROOT=Path(__file__).resolve().parents[1];WORKER=ROOT/'files/preview_worker.py'
 
 
 def identity(path):
     s=os.lstat(path);return dict(dev=s.st_dev,ino=s.st_ino,mode=s.st_mode,size=s.st_size,mtime=s.st_mtime_ns,ctime=s.st_ctime_ns)
+
+
+def sample_raster(encoded):
+    with Image.open(io.BytesIO(base64.b64decode(encoded))) as raster:
+        assert raster.getexif().get(274, 1) == 1
+        canvas = raster.convert('RGBA')
+    samples = [canvas.getpixel((canvas.width * x // 4, canvas.height * y // 4))
+               for y in (1, 3) for x in (1, 3)]
+    return dict(size=canvas.size, samples=samples)
 
 
 def main():
@@ -89,6 +98,53 @@ def main():
                 assert view['image_dimensions'] == (displayed_size if view['clipboard'] else fitted_size), view
             check('all eight JPEG orientations report upright dimensions and fit the display bounds')
             check('full-resolution JPEG PNG copies mirror and rotate the same four source regions')
+
+            raster_views = result['png_webp_orientation'] = []
+            for file_format in ('png', 'webp'):
+                for orientation in range(1, 10):
+                    name = f'camera-orientation-{orientation}.{file_format}'
+                    path = folder/name
+                    oriented_raster(path, orientation)
+                    original_hash = hashlib.sha256(path.read_bytes()).hexdigest()
+                    view = read(name, width=320, height=600)
+                    copy = read(name, clipboard=True, target_identity=view['target_identity'])
+                    assert view['status'] == copy['status'] == 'ready', (view.get('message'), copy.get('message'))
+                    raster_views.append(dict(format=file_format, orientation=orientation,
+                                             reported_size=(view['width'], view['height']),
+                                             preview=sample_raster(view['image']), copy=sample_raster(copy['image'])))
+                    assert hashlib.sha256(path.read_bytes()).hexdigest() == original_hash
+
+            name = '20-oriented.webp'
+            poster = read(name, width=320, height=600)
+            assert poster['status'] == 'ready' and poster['animated']
+            frames = read(name, width=320, height=600, animation=True, target_identity=poster['target_identity'])
+            assert frames['status'] == 'ready' and frames['repeats'] == 0
+            assert [frame['delay'] for frame in frames['frames']] == [480, 720]
+            copied = read(name, clipboard=True, target_identity=poster['target_identity'])
+            assert copied['status'] == 'ready', copied.get('message')
+            motion = result['oriented_webp_motion'] = dict(
+                reported_size=(poster['width'], poster['height']), poster=sample_raster(poster['image']),
+                copy=sample_raster(copied['image']), frames=[sample_raster(frame['png']) for frame in frames['frames']])
+
+            for view in raster_views:
+                orientation = view['orientation'] if view['orientation'] <= 8 else 1
+                swap_axes = orientation >= 5
+                upright = (800, 1200) if swap_axes else (1200, 800)
+                fitted = (320, 480) if swap_axes else (320, 213)
+                expected_colors = [EXIF_RGBA[index] for index in orientations[orientation - 1]]
+                assert view['reported_size'] == upright and view['preview']['size'] == fitted, view
+                assert view['copy']['size'] == upright and view['copy']['samples'] == expected_colors, view
+                assert view['preview']['samples'] == expected_colors, view
+            check('PNG and WebP mirror and rotate all eight ways, preserving RGBA and copy size, and ignore an invalid tag')
+
+            opaque = [(*color, 255) for color in JPEG_QUADRANTS]
+            first = [opaque[index] for index in orientations[5]]
+            second = [opaque[3 - index] for index in orientations[5]]
+            assert motion['reported_size'] == (800, 1200), motion
+            assert motion['copy'] == dict(size=(800, 1200), samples=first), motion
+            assert motion['poster'] == dict(size=(320, 480), samples=first), motion
+            assert motion['frames'] == [dict(size=(320, 480), samples=pixels) for pixels in (first, second)], motion
+            check('animated WebP uses the same upright orientation for its poster, full-size copy and every composed frame')
 
             first_page = Image.new('RGB', (96, 64), (30, 60, 90))
             second_page = Image.new('RGB', (64, 96), (240, 200, 160))
