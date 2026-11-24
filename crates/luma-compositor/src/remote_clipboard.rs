@@ -11,7 +11,8 @@ use smithay::wayland::selection::{data_device, SelectionTarget};
 
 use crate::{
     clipboard_history::{
-        clipboard_formats_allowed, clipboard_text_mime, SelectionOwner, TextCapture, TEXT_TYPES,
+        clipboard_formats_allowed, clipboard_text_mime, ClipboardCapture, SelectionOwner,
+        TEXT_TYPES,
     },
     remote_clipboard_png::{PngClipboard, PNG},
     remote_input::InputSource,
@@ -40,8 +41,8 @@ struct Export {
     ticket: u64,
     lease: InputSource,
     generation: u64,
-    capture: TextCapture,
-    html: Option<TextCapture>,
+    capture: ClipboardCapture,
+    html: Option<ClipboardCapture>,
     html_deadline: Instant,
     text: Option<String>,
 }
@@ -305,9 +306,9 @@ impl Luma {
                     .ok_or("clipboard_unavailable")?;
                 let text_mime = selection.text.clone().ok_or("clipboard_unavailable")?;
                 let html_mime = selection.html.clone().filter(|_| include_html);
-                let capture = self.request_clipboard_text(&text_mime, MAX_BYTES)?;
-                let html =
-                    html_mime.and_then(|mime| self.request_clipboard_text(&mime, MAX_BYTES).ok());
+                let capture = self.request_clipboard_capture(&text_mime, MAX_BYTES)?;
+                let html = html_mime
+                    .and_then(|mime| self.request_clipboard_capture(&mime, MAX_BYTES).ok());
                 self.remote_clipboard.export = Some(Export {
                     ticket,
                     lease,

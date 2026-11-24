@@ -24,7 +24,7 @@ use crate::Luma;
 pub(crate) const PNG: &str = "image/png";
 pub(crate) const PNG_MAX_BYTES: usize = 4 * 1024 * 1024;
 pub(crate) const PNG_TIMEOUT: Duration = Duration::from_secs(4);
-const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
+pub(crate) const PNG_SIGNATURE: &[u8; 8] = b"\x89PNG\r\n\x1a\n";
 const SEALS: SealFlags = SealFlags::WRITE
     .union(SealFlags::SHRINK)
     .union(SealFlags::GROW)

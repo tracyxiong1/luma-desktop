@@ -123,7 +123,7 @@ impl SelectionHandler for Luma {
                 }
             }
             SelectionOwner::History(id) if target == SelectionTarget::Clipboard => {
-                self.deliver_history_text(*id, &mime_type, fd);
+                self.deliver_history_entry(*id, &mime_type, fd);
             }
             SelectionOwner::Remote(id) if target == SelectionTarget::Clipboard => {
                 self.deliver_remote_clipboard(*id, &mime_type, fd);

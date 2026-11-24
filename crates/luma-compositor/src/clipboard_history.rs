@@ -1,4 +1,4 @@
-//! Bounded, session-local text history on the ordinary Wayland clipboard.
+//! Bounded, session-local history on the ordinary Wayland clipboard.
 use std::{
     collections::VecDeque,
     io,
@@ -12,10 +12,17 @@ use serde_json::{json, Value};
 use smithay::wayland::selection::{data_device, SelectionTarget};
 use smithay::xwayland::xwm::XwmId;
 
-use crate::Luma;
+use crate::{
+    remote_clipboard_png::{PNG, PNG_SIGNATURE},
+    Luma,
+};
 
 const CAPACITY: usize = 32;
 const MAX_BYTES: usize = 64 * 1024;
+const MAX_PNG_BYTES: usize = 1024 * 1024;
+const PNG_CAPACITY: usize = 8;
+const MAX_IMAGE_EDGE: u32 = 4096;
+const TRANSFER_BATCH: usize = 64 * 1024;
 const RETENTION: Duration = Duration::from_secs(3600);
 const TRANSFER_TIMEOUT: Duration = Duration::from_secs(1);
 const MAX_WRITES: usize = 8;
@@ -31,10 +38,92 @@ pub enum SelectionOwner {
 struct Entry {
     id: u64,
     at: Instant,
-    text: Arc<str>,
+    payload: Payload,
 }
 
-pub(crate) struct TextCapture {
+#[derive(Clone, PartialEq, Eq)]
+enum Payload {
+    Text(Arc<str>),
+    Png {
+        bytes: Arc<[u8]>,
+        width: u32,
+        height: u32,
+    },
+}
+
+impl Payload {
+    fn is_image(&self) -> bool {
+        matches!(self, Self::Png { .. })
+    }
+
+    fn bytes(&self) -> &[u8] {
+        match self {
+            Self::Text(text) => text.as_bytes(),
+            Self::Png { bytes, .. } => bytes,
+        }
+    }
+
+    fn mimes(&self) -> &[&str] {
+        match self {
+            Self::Text(_) => &TEXT_TYPES,
+            Self::Png { .. } => &[PNG],
+        }
+    }
+
+    fn preview(&self, query: &str) -> Option<String> {
+        match self {
+            Self::Text(text) if query.is_empty() || text.to_lowercase().contains(query) => {
+                let mut preview: String = text
+                    .chars()
+                    .take(140)
+                    .map(|character| {
+                        if character.is_control() {
+                            ' '
+                        } else {
+                            character
+                        }
+                    })
+                    .collect();
+                if text.chars().nth(140).is_some() {
+                    preview.push('…');
+                }
+                Some(preview)
+            }
+            Self::Png { width, height, .. } => {
+                let label = format!("PNG image, {width} × {height}");
+                (query.is_empty() || label.to_lowercase().contains(query)).then_some(label)
+            }
+            Self::Text(_) => None,
+        }
+    }
+}
+
+#[derive(Clone, Copy)]
+enum CaptureKind {
+    Text,
+    Png,
+}
+
+impl CaptureKind {
+    fn payload(self, data: Vec<u8>) -> Option<Payload> {
+        match self {
+            Self::Text => {
+                let text = clipboard_text(data).ok()?;
+                (!text.trim().is_empty()).then(|| Payload::Text(text.into()))
+            }
+            Self::Png => {
+                let (width, height) = png_dimensions(&data)?;
+                Some(Payload::Png {
+                    bytes: data.into(),
+                    width,
+                    height,
+                })
+            }
+        }
+    }
+}
+
+pub(crate) struct ClipboardCapture {
     fd: OwnedFd,
     deadline: Instant,
     data: Vec<u8>,
@@ -44,17 +133,18 @@ pub(crate) struct TextCapture {
 struct Delivery {
     fd: OwnedFd,
     deadline: Instant,
-    text: Arc<str>,
+    payload: Payload,
     offset: usize,
 }
 
 #[derive(Default)]
 pub(crate) struct ClipboardHistory {
     enabled: bool,
+    images_enabled: bool,
     consent_generation: u64,
     next_id: u64,
     entries: VecDeque<Entry>,
-    capture: Option<TextCapture>,
+    capture: Option<(CaptureKind, ClipboardCapture)>,
     deliveries: Vec<Delivery>,
 }
 
@@ -90,7 +180,56 @@ fn try_nonblocking(fd: &OwnedFd) -> io::Result<()> {
     Ok(())
 }
 
-impl TextCapture {
+fn clipboard_text(data: Vec<u8>) -> Result<String, ()> {
+    let text = String::from_utf8(data).map_err(|_| ())?;
+    if text.is_empty() || text.contains('\0') {
+        return Err(());
+    }
+    Ok(text)
+}
+
+fn png_dimensions(data: &[u8]) -> Option<(u32, u32)> {
+    let header = data.get(..33)?;
+    if !header.starts_with(PNG_SIGNATURE) || &header[8..16] != b"\0\0\0\x0dIHDR" {
+        return None;
+    }
+    let width = u32::from_be_bytes(header[16..20].try_into().ok()?);
+    let height = u32::from_be_bytes(header[20..24].try_into().ok()?);
+    let valid_depth = match header[25] {
+        0 => matches!(header[24], 1 | 2 | 4 | 8 | 16),
+        2 | 4 | 6 => matches!(header[24], 8 | 16),
+        3 => matches!(header[24], 1 | 2 | 4 | 8),
+        _ => false,
+    };
+    if !(1..=MAX_IMAGE_EDGE).contains(&width)
+        || !(1..=MAX_IMAGE_EDGE).contains(&height)
+        || !valid_depth
+        || header[26..28] != [0, 0]
+        || header[28] > 1
+    {
+        return None;
+    }
+    // Check chunk bounds without decoding or rendering clipboard bytes in the compositor.
+    let mut chunks = &data[33..];
+    let mut has_image_data = false;
+    while let Some(prefix) = chunks.get(..8) {
+        let size = u32::from_be_bytes(prefix[..4].try_into().ok()?) as usize;
+        let remaining = chunks.get(size.checked_add(12)?..)?;
+        match &prefix[4..8] {
+            b"IHDR" => return None,
+            b"IDAT" => has_image_data |= size > 0,
+            b"IEND" => {
+                return (size == 0 && has_image_data && remaining.is_empty())
+                    .then_some((width, height))
+            }
+            _ => {}
+        }
+        chunks = remaining;
+    }
+    None
+}
+
+impl ClipboardCapture {
     pub(crate) fn open(limit: usize) -> io::Result<(Self, OwnedFd)> {
         let (fd, write) = pipe::pipe_with(pipe::PipeFlags::CLOEXEC)?;
         try_nonblocking(&fd)?;
@@ -108,20 +247,17 @@ impl TextCapture {
     }
 
     pub(crate) fn ready(&mut self, now: Instant) -> Result<Option<String>, ()> {
+        self.ready_bytes(now)?.map(clipboard_text).transpose()
+    }
+
+    fn ready_bytes(&mut self, now: Instant) -> Result<Option<Vec<u8>>, ()> {
         let mut block = [0u8; 4096];
         if self.expired(now) {
             return Err(());
         }
-        loop {
+        for _ in 0..TRANSFER_BATCH / block.len() {
             match fd_io::read(&self.fd, &mut block) {
-                Ok(0) => {
-                    let text = String::from_utf8(std::mem::take(&mut self.data)).map_err(|_| ())?;
-                    return if text.is_empty() || text.contains('\0') {
-                        Err(())
-                    } else {
-                        Ok(Some(text))
-                    };
-                }
+                Ok(0) => return Ok(Some(std::mem::take(&mut self.data))),
                 Ok(len) if self.data.len() + len <= self.limit => {
                     self.data.extend_from_slice(&block[..len])
                 }
@@ -130,6 +266,7 @@ impl TextCapture {
                 _ => return Err(()),
             }
         }
+        Ok(None)
     }
 }
 
@@ -138,8 +275,10 @@ impl Delivery {
         if now >= self.deadline {
             return false;
         }
-        while self.offset < self.text.len() {
-            match fd_io::write(&self.fd, &self.text.as_bytes()[self.offset..]) {
+        let bytes = self.payload.bytes();
+        let end = (self.offset + TRANSFER_BATCH).min(bytes.len());
+        while self.offset < end {
+            match fd_io::write(&self.fd, &bytes[self.offset..end]) {
                 Ok(0) => return false,
                 Ok(written) => self.offset += written,
                 Err(fd_io::Errno::AGAIN) => return true,
@@ -147,21 +286,33 @@ impl Delivery {
                 Err(_) => return false,
             }
         }
-        false
+        self.offset < bytes.len()
     }
 }
 
 impl ClipboardHistory {
-    fn remember(&mut self, now: Instant, text: String) {
+    fn remember(&mut self, now: Instant, payload: Payload) {
         let Some(id) = self.next_id.checked_add(1) else {
             return;
         };
         self.next_id = id;
-        self.entries.retain(|entry| entry.text.as_ref() != text);
+        self.entries.retain(|entry| entry.payload != payload);
+        if payload.is_image() {
+            let expired = self
+                .entries
+                .iter()
+                .enumerate()
+                .filter(|(_, entry)| entry.payload.is_image())
+                .nth(PNG_CAPACITY - 1)
+                .map(|(index, _)| index);
+            if let Some(index) = expired {
+                self.entries.remove(index);
+            }
+        }
         self.entries.push_front(Entry {
             id,
             at: now,
-            text: text.into(),
+            payload,
         });
         self.entries.truncate(CAPACITY);
     }
@@ -182,28 +333,14 @@ impl ClipboardHistory {
             .entries
             .iter()
             .filter_map(|entry| {
-                if !query.is_empty() && !entry.text.to_lowercase().contains(&query) {
-                    return None;
-                }
-                let mut preview: String = entry
-                    .text
-                    .chars()
-                    .take(140)
-                    .map(|character| {
-                        if character.is_control() {
-                            ' '
-                        } else {
-                            character
-                        }
-                    })
-                    .collect();
-                if entry.text.chars().nth(140).is_some() {
-                    preview.push('…');
-                }
-                Some(json!({"id":entry.id.to_string(), "preview":preview}))
+                entry
+                    .payload
+                    .preview(&query)
+                    .map(|preview| json!({"id":entry.id.to_string(), "preview":preview}))
             })
             .collect::<Vec<_>>();
-        json!({"available":true, "enabled":self.enabled, "count":self.entries.len(), "rows":rows})
+        json!({"available":true, "enabled":self.enabled, "images_enabled":self.images_enabled,
+               "count":self.entries.len(), "rows":rows})
     }
 
     fn clear(&mut self) {
@@ -211,6 +348,22 @@ impl ClipboardHistory {
         self.entries.clear();
         self.capture = None;
         self.deliveries.clear();
+    }
+
+    fn configure_images(&mut self, enabled: bool) {
+        if self.images_enabled == enabled {
+            return;
+        }
+        self.images_enabled = enabled;
+        self.consent_generation += 1;
+        if !enabled {
+            self.entries.retain(|entry| !entry.payload.is_image());
+            self.deliveries
+                .retain(|delivery| !delivery.payload.is_image());
+            if matches!(self.capture, Some((CaptureKind::Png, _))) {
+                self.capture = None;
+            }
+        }
     }
 }
 
@@ -224,7 +377,19 @@ impl Luma {
         if !self.clipboard_history.enabled || !self.clipboard_history_available() {
             return;
         }
-        let Some(mime) = mimes.and_then(clipboard_text_mime).map(str::to_owned) else {
+        let Some(mimes) = mimes.filter(|mimes| clipboard_formats_allowed(mimes)) else {
+            return;
+        };
+        let png = self
+            .clipboard_history
+            .images_enabled
+            .then(|| mimes.iter().find(|mime| mime.eq_ignore_ascii_case(PNG)))
+            .flatten();
+        let (kind, mime, limit) = if let Some(mime) = png {
+            (CaptureKind::Png, mime.clone(), MAX_PNG_BYTES)
+        } else if let Some(mime) = clipboard_text_mime(mimes) {
+            (CaptureKind::Text, mime.to_owned(), MAX_BYTES)
+        } else {
             return;
         };
         let selection = self.clipboard_generation;
@@ -235,23 +400,19 @@ impl Luma {
                 && state.clipboard_history.enabled
                 && state.clipboard_history_available()
             {
-                state.capture_history_text(&mime);
+                if let Ok(read) = state.request_clipboard_capture(&mime, limit) {
+                    state.clipboard_history.capture = Some((kind, read));
+                }
             }
         });
     }
 
-    fn capture_history_text(&mut self, mime: &str) {
-        if let Ok(read) = self.request_clipboard_text(mime, MAX_BYTES) {
-            self.clipboard_history.capture = Some(read);
-        }
-    }
-
-    pub(crate) fn request_clipboard_text(
+    pub(crate) fn request_clipboard_capture(
         &mut self,
         mime: &str,
         limit: usize,
-    ) -> Result<TextCapture, &'static str> {
-        let (read, write) = TextCapture::open(limit).map_err(|_| "clipboard_unavailable")?;
+    ) -> Result<ClipboardCapture, &'static str> {
+        let (read, write) = ClipboardCapture::open(limit).map_err(|_| "clipboard_unavailable")?;
         self.request_clipboard_data(mime, write)?;
         Ok(read)
     }
@@ -287,15 +448,18 @@ impl Luma {
         if self.clipboard_history.enabled {
             let previous_len = self.clipboard_history.entries.len();
             let mut completed = false;
-            if let Some(capture) = self.clipboard_history.capture.as_mut() {
-                match capture.ready(now) {
+            if let Some((kind, capture)) = self.clipboard_history.capture.as_mut() {
+                match capture.ready_bytes(now) {
                     Ok(None) => {}
-                    Ok(Some(text)) if !text.trim().is_empty() => {
+                    Ok(Some(bytes)) => {
+                        let payload = kind.payload(bytes);
                         self.clipboard_history.capture = None;
-                        self.clipboard_history.remember(now, text);
-                        completed = true;
+                        if let Some(payload) = payload {
+                            self.clipboard_history.remember(now, payload);
+                            completed = true;
+                        }
                     }
-                    Ok(Some(_)) | Err(()) => self.clipboard_history.capture = None,
+                    Err(()) => self.clipboard_history.capture = None,
                 }
             }
             self.clipboard_history.prune(now);
@@ -315,6 +479,7 @@ impl Luma {
                 if !self.clipboard_history.entries.iter().any(|entry| entry.id == *id))
             });
         if retired {
+            self.cancel_clipboard_deliveries();
             self.clipboard_generation += 1;
             data_device::clear_data_device_selection(&self.display_handle, &self.seat);
             self.publish_xwayland_selection(SelectionTarget::Clipboard, None);
@@ -328,11 +493,8 @@ impl Luma {
         }
     }
 
-    pub(crate) fn deliver_history_text(&mut self, id: u64, mime: &str, fd: OwnedFd) {
-        if !self.clipboard_history_available()
-            || !self.clipboard_history.enabled
-            || !TEXT_TYPES.contains(&mime)
-        {
+    pub(crate) fn deliver_history_entry(&mut self, id: u64, mime: &str, fd: OwnedFd) {
+        if !self.clipboard_history_available() || !self.clipboard_history.enabled {
             return;
         }
         let current = data_device::current_data_device_selection_userdata(&self.seat)
@@ -341,15 +503,14 @@ impl Luma {
             return;
         }
         let now = Instant::now();
-        let Some(entry) = self
-            .clipboard_history
-            .entries
-            .iter()
-            .find(|entry| entry.id == id && now.duration_since(entry.at) < RETENTION)
-        else {
+        let Some(entry) = self.clipboard_history.entries.iter().find(|entry| {
+            entry.id == id
+                && now.duration_since(entry.at) < RETENTION
+                && entry.payload.mimes().contains(&mime)
+        }) else {
             return;
         };
-        self.queue_clipboard_text(fd, entry.text.clone(), now);
+        self.queue_clipboard_payload(fd, entry.payload.clone(), now);
     }
 
     pub(crate) fn cancel_clipboard_deliveries(&mut self) {
@@ -357,12 +518,16 @@ impl Luma {
     }
 
     pub(crate) fn queue_clipboard_text(&mut self, fd: OwnedFd, text: Arc<str>, now: Instant) {
+        self.queue_clipboard_payload(fd, Payload::Text(text), now);
+    }
+
+    fn queue_clipboard_payload(&mut self, fd: OwnedFd, payload: Payload, now: Instant) {
         if self.clipboard_history.deliveries.len() >= MAX_WRITES || try_nonblocking(&fd).is_err() {
             return;
         }
         let mut delivery = Delivery {
             fd,
-            text,
+            payload,
             offset: 0,
             deadline: now + TRANSFER_TIMEOUT,
         };
@@ -377,7 +542,9 @@ impl Luma {
     ) -> Result<Value, &'static str> {
         if !self.clipboard_history_available() {
             return if request["operation"] == "list" {
-                Ok(json!({"available":false, "enabled":false, "count":0, "rows":[]}))
+                Ok(
+                    json!({"available":false, "enabled":false, "images_enabled":false, "count":0, "rows":[]}),
+                )
             } else {
                 Err("clipboard_history_unavailable")
             };
@@ -397,8 +564,16 @@ impl Luma {
                     .ok_or("invalid_history_setting")?;
                 if !enabled {
                     self.clear_clipboard_history();
+                    self.clipboard_history.images_enabled = false;
                 }
                 self.clipboard_history.enabled = enabled;
+            }
+            Some("configure_images") if self.clipboard_history.enabled => {
+                let enabled = request["enabled"]
+                    .as_bool()
+                    .ok_or("invalid_history_setting")?;
+                self.clipboard_history.configure_images(enabled);
+                self.drop_retired_history_selection();
             }
             Some("clear") if self.clipboard_history.enabled => self.clear_clipboard_history(),
             Some("copy") if self.clipboard_history.enabled => {
@@ -406,16 +581,20 @@ impl Luma {
                     .as_str()
                     .and_then(|id| id.parse::<u64>().ok())
                     .ok_or("invalid_history_entry")?;
-                if !self
+                let entry = self
                     .clipboard_history
                     .entries
                     .iter()
-                    .any(|entry| entry.id == id)
-                {
-                    return Err("history_entry_expired");
-                }
+                    .find(|entry| entry.id == id)
+                    .ok_or("history_entry_expired")?;
+                let mimes = entry
+                    .payload
+                    .mimes()
+                    .iter()
+                    .map(|mime| (*mime).to_owned())
+                    .collect::<Vec<_>>();
                 let owner = SelectionOwner::History(id);
-                let mimes = TEXT_TYPES.map(str::to_owned).to_vec();
+                self.cancel_clipboard_deliveries();
                 self.clipboard_history.capture = None;
                 self.clipboard_generation += 1;
                 data_device::set_data_device_selection(
@@ -460,12 +639,12 @@ mod tests {
         let mut history = ClipboardHistory::default();
         let now = Instant::now();
         for number in 0..CAPACITY + 1 {
-            history.remember(now, format!("Text {number}"));
+            history.remember(now, Payload::Text(format!("Text {number}").into()));
         }
         assert_eq!(history.entries.len(), CAPACITY);
         assert_eq!(history.list("TEXT 0")["rows"], json!([]));
         let id = history.entries.back().unwrap().id;
-        history.remember(now + Duration::from_secs(1), "Text 1".into());
+        history.remember(now + Duration::from_secs(1), Payload::Text("Text 1".into()));
         assert_eq!(history.entries.len(), CAPACITY);
         assert!(history.entries.front().unwrap().id > id);
         assert_eq!(history.list("tExT 1")["rows"][0]["preview"], "Text 1");
@@ -473,5 +652,39 @@ mod tests {
         assert_eq!(history.entries.len(), 1);
         history.prune(now + RETENTION + Duration::from_secs(1));
         assert!(history.entries.is_empty());
+    }
+
+    #[test]
+    fn history_limits_images_separately_and_disabling_them_retains_text() {
+        let mut history = ClipboardHistory {
+            enabled: true,
+            images_enabled: true,
+            ..Default::default()
+        };
+        let now = Instant::now();
+        history.remember(now, Payload::Text("original text".into()));
+        let image = |seed| Payload::Png {
+            bytes: Arc::from([seed]),
+            width: 9,
+            height: 7,
+        };
+        for seed in 0..=PNG_CAPACITY as u8 {
+            history.remember(now, image(seed));
+        }
+        assert_eq!(history.entries.len(), PNG_CAPACITY + 1);
+        assert!(!history
+            .entries
+            .iter()
+            .any(|entry| entry.payload == image(0)));
+        history.remember(now, image(1));
+        assert_eq!(history.entries.len(), PNG_CAPACITY + 1);
+        assert!(history.entries.front().unwrap().payload == image(1));
+        assert_eq!(
+            history.list("png IMAGE")["rows"].as_array().unwrap().len(),
+            PNG_CAPACITY
+        );
+        history.configure_images(false);
+        assert_eq!(history.entries.len(), 1);
+        assert_eq!(history.list("")["rows"][0]["preview"], "original text");
     }
 }

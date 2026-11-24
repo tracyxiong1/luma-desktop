@@ -11,11 +11,13 @@ ColumnLayout {
     signal diagnosticsChanged()
     property alias searchField: search
     property alias enableBox: enable
+    property alias imagesBox: images
     property alias clearButton: clear
     property alias backButton: back
     readonly property alias list: results
     property string pressedEntry: ""
     property int pressedKey: 0
+    required property real listHeightLimit
     spacing: theme.tokens.space.sm
 
     function focusRow(index) {
@@ -96,10 +98,22 @@ ColumnLayout {
             Accessible.onPressAction: if (enabled) page.controller.clear()
         }
     }
+    CheckBox {
+        id: images
+        Layout.fillWidth: true
+        visible: page.history.available && page.history.enabled
+        text: qsTr("Also keep PNG images")
+        checked: page.history.images_enabled === true
+        nextCheckState: function() { return checkState }
+        onClicked: page.controller.configureImages(!checked)
+        Accessible.onPressAction: page.controller.configureImages(!checked)
+    }
     Label {
         visible: page.history.available
         Layout.fillWidth: true
-        text: qsTr("Keeps up to 32 text items for one hour. Locking clears the history.")
+        text: page.history.images_enabled
+              ? qsTr("Keeps up to 32 items for one hour, including 8 PNG images up to 1 MiB each. Locking clears the history.")
+              : qsTr("Keeps up to 32 text items for one hour. Locking clears the history.")
         wrapMode: Text.WordWrap
         color: theme.tokens.colors.muted
     }
@@ -107,7 +121,7 @@ ColumnLayout {
         id: search
         visible: page.history.available && page.history.enabled
         Layout.fillWidth: true
-        placeholderText: qsTr("Search copied text")
+        placeholderText: page.history.images_enabled ? qsTr("Search clipboard history") : qsTr("Search copied text")
         Accessible.name: placeholderText
         maximumLength: 256
         selectByMouse: true
@@ -128,18 +142,20 @@ ColumnLayout {
     }
     Label {
         visible: search.visible && !results.count
-        text: page.history.count ? qsTr("No matching text") : qsTr("No copied text")
+        text: page.history.images_enabled
+              ? (page.history.count ? qsTr("No matching items") : qsTr("No copied items"))
+              : (page.history.count ? qsTr("No matching text") : qsTr("No copied text"))
         color: theme.tokens.colors.muted
     }
     ListView {
         id: results
         Layout.fillWidth: true
-        Layout.preferredHeight: visible ? Math.min(count * 34, 170) : 0
+        Layout.preferredHeight: visible ? Math.min(count * 34, page.listHeightLimit) : 0
         visible: search.visible && count > 0
         clip: true
         model: page.controller.entries
         Accessible.role: Accessible.List
-        Accessible.name: qsTr("Copied text")
+        Accessible.name: page.history.images_enabled ? qsTr("Clipboard history results") : qsTr("Copied text")
         activeFocusOnTab: visible
         keyNavigationEnabled: false
         ScrollBar.vertical: ScrollBar {}

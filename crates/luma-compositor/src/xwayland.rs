@@ -389,7 +389,7 @@ impl XwmHandler for Luma {
                     }
                 });
             if let Some(id) = history {
-                self.deliver_history_text(id, &mime_type, fd);
+                self.deliver_history_entry(id, &mime_type, fd);
                 return;
             }
         }

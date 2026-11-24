@@ -1,7 +1,7 @@
 from PySide6.QtCore import QObject, Property, QTimer, Signal, Slot
 
 
-_EMPTY = dict(available=False, enabled=False, count=0, rows=[])
+_EMPTY = dict(available=False, enabled=False, images_enabled=False, count=0, rows=[])
 
 
 class ClipboardHistory(QObject):
@@ -78,6 +78,10 @@ class ClipboardHistory(QObject):
     @Slot(bool)
     def configure(self, enabled):
         self.send('configure', enabled=enabled)
+
+    @Slot(bool)
+    def configureImages(self, enabled):
+        self.send('configure_images', enabled=enabled)
 
     @Slot()
     def clear(self):

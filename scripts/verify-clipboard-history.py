@@ -4,9 +4,12 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import random
 import runpy
 import shlex
 import tempfile
+
+from PIL import Image
 
 from capture import capture
 from control_client import ControlClient
@@ -84,7 +87,8 @@ class HistoryUI:
                     'clipboard history UI '+str(fields))
 
 
-def exercise(desk, base, commands, selection_binary, record, *, keyboard=False, orca_runtime=None, speech=None):
+def exercise(desk, base, commands, selection_binary, record, *, keyboard=False, images=False,
+             orca_runtime=None, speech=None, png_evidence=None):
     ui = HistoryUI(desk)
     control = desk.control
     run = desk.run
@@ -116,6 +120,169 @@ def exercise(desk, base, commands, selection_binary, record, *, keyboard=False, 
         focus_notes()
         desk.send('key', 'ctrl+a', 'key', 'ctrl+v')
         wait(lambda: input_text() == expected, 'real Notes consumes clipboard')
+
+    if images:
+        transfer = runpy.run_path(str(ROOT/'scripts/verify-selection-requestor-close.py'))
+        png = 'image/png'
+        original = base/'original.png'
+        Image.frombytes('RGBA', (470, 450), random.Random(43).randbytes(470*450*4)).save(original)
+        expected = original.read_bytes()
+        assert 512*1024 < len(expected) <= 1024*1024
+        png_evidence.update(bytes=len(expected), sha256=hashlib.sha256(expected).hexdigest(), dimensions=[470, 450])
+        oversized = base/'oversized.png'
+        Image.frombytes('RGBA', (540, 540), random.Random(65).randbytes(540*540*4)).save(oversized)
+        assert oversized.stat().st_size > 1024*1024
+        too_wide = base/'wide.png'
+        Image.new('RGB', (4097, 2)).save(too_wide)
+        truncated = base/'truncated.png'
+        truncated.write_bytes(expected[:-8])
+        s = desk.session
+
+        ui.open()
+        ui.click('enable')
+        ui.expect(enabled=True, images_enabled=False)
+        ui.close()
+        copy_text('Text beside the image')
+        with SelectionFixture(selection_binary, s, run, name='history-image') as fixture:
+            source = wait(lambda: desk.window('org.luma.SelectionProtocol'), 'native PNG clipboard client')
+
+            def focus_source():
+                activate_window_menu(control, run, source['id'], desk.send)
+                fixture.wait(lambda value: value['keyboard_focus'], 'real focus on PNG fixture')
+
+            def offer(path, *extra):
+                focus_source()
+                transfer['selection_serial'](desk, fixture, 'ordinary clipboard')
+                previous = generation()
+                state = fixture.command('offer', png, path, *extra)
+                wait(lambda: generation() > previous, 'real PNG clipboard selection')
+                return state['source']['generation']
+
+            def finish_capture(source_generation):
+                return fixture.wait(lambda status: next((job for job in status['send']['transfers']
+                                    if job['source_generation'] == source_generation and not job['active']), None),
+                                    'PNG capture completed or rejected')
+
+            def restore():
+                ui.open()
+                ui.click('search')
+                desk.send('type', '--clearmodifiers', '--', 'PNG image')
+                ui.expect(matches=1)
+                before = generation()
+                desk.send('key', 'Return')
+                wait(lambda: generation() > before and not ui.center().get('visible'), 'keyboard restores PNG')
+
+            offer(original)
+            ui.open()
+            ui.expect(count=1, images_enabled=False)
+            ui.click('images')
+            ui.expect(count=1, images_enabled=True)
+            ui.close()
+            assert not fixture.state()['send']['transfers']
+            record('PNG history requires its own permission and enabling it does not capture the previous PNG')
+
+            created = offer(original)
+            finish_capture(created)
+            ui.open()
+            ui.expect(count=2)
+            ui.close()
+            duplicate = offer(original)
+            finish_capture(duplicate)
+            ui.open()
+            ui.expect(count=2)
+            assert 'PNG image, 470' not in json.dumps(control.state())
+            assert 'PNG image, 470' not in (run/'shell-state.json').read_text()
+            ui.close()
+            record('a native PNG adds a single searchable dimensions label and repeated bytes are deduplicated')
+
+            copy_text('Text beside the image')
+            restore()
+            focus_source()
+            fixture.wait(lambda value: value['mimes'] == [png], 'history offers only the image MIME')
+            received = base/'restored.png'
+            fixture.command('receive', png, received, '0')
+            fixture.wait(lambda value: value['receive']['eof'], 'native PNG paste finishes')
+            assert received.read_bytes() == expected
+            fixture.command('hold-offer')
+            record('keyboard selection restores all original PNG bytes to a native Wayland client')
+
+            x11 = X11Selection(s['xwayland_display'], s['xwayland_authority'])
+            try:
+                legacy = wait(lambda: next((w for w in desk.state()['windows']
+                                            if w['title'] == 'Luma X11 Probe' and w['visible']), None),
+                              'original XWayland client')
+                activate_window_menu(control, run, legacy['id'], desk.send)
+                requestor = x11.create('History PNG paste')
+                x11.convert(requestor, png)
+                reply = wait(lambda: transfer['notice_for'](x11, requestor, 'CLIPBOARD', png), 'XWayland PNG reply')
+                assert reply.property
+                kind, encoding, data = x11.property_value(requestor, reply.property)
+                if kind == x11.atom('INCR'):
+                    assert encoding == 32
+                    wait(lambda: transfer['property_event'](x11, requestor, reply.property), 'INCR header delivered')
+                    png_evidence['xwayland_incremental'] = transfer['finish_transfer'](x11, requestor, png, reply.property, expected)
+                else:
+                    assert (kind, encoding, data) == (x11.atom(png), 8, expected)
+            finally:
+                x11.close()
+            record('XWayland receives the same PNG bytes through the ordinary clipboard bridge')
+
+            ui.open()
+            ui.click('images')
+            ui.expect(count=1, images_enabled=False)
+            ui.close()
+            focus_source()
+            fixture.wait(lambda value: not value['mimes'], 'turning off image history withdraws the restored offer')
+            revoked = base/'revoked.png'
+            fixture.command('receive-held', png, revoked, '0')
+            fixture.wait(lambda value: value['receive']['eof'], 'old PNG offer is closed')
+            assert not revoked.read_bytes()
+            record('disabling PNG history purges images and old offers while preserving text history')
+
+            ui.open()
+            ui.click('images')
+            ui.expect(images_enabled=True, count=1)
+            ui.close()
+            sensitive = offer(original, 'x-kde-passwordManagerHint')
+            ui.open()
+            ui.expect(count=1)
+            assert not any(job['source_generation'] == sensitive for job in fixture.state()['send']['transfers'])
+            ui.close()
+            for path in (truncated, too_wide):
+                assert finish_capture(offer(path))['done']
+                ui.open()
+                ui.expect(count=1)
+                ui.close()
+            rejected = finish_capture(offer(oversized))
+            assert not rejected['done'] and rejected['bytes'] < rejected['size'] and rejected['error']
+            ui.open()
+            ui.expect(count=1)
+            ui.close()
+            record('sensitive offers, truncated PNGs and images over either limit are not retained')
+
+            finish_capture(offer(original))
+            ui.open()
+            ui.expect(count=2)
+            ui.click('clear')
+            ui.expect(images_enabled=True, count=0)
+            ui.close()
+            focus_source()
+            fixture.wait(lambda value: png in value['mimes'], 'clear retains the original application PNG')
+            finish_capture(offer(original))
+            ui.open()
+            ui.expect(count=1)
+            ui.close()
+            desk.send('keydown', 'Super_L', 'key', 'l', 'keyup', 'Super_L')
+            wait(lambda: control.request('metrics')['session_lock'] == 'locked', 'protected PNG history lock')
+            (commands/'draw').touch()
+            wait(lambda: (commands/'painted').exists(), 'locker painted')
+            desk.send('key', 'a', 'Return')
+            wait(lambda: control.request('metrics')['session_lock'] == 'unlocked', 'PNG history unlock')
+            ui.open()
+            ui.expect(images_enabled=True, count=0)
+            ui.close()
+            record('clear and lock purge PNG history while the setting remains enabled')
+        return
 
     if keyboard:
         Access = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
@@ -224,6 +391,7 @@ def exercise(desk, base, commands, selection_binary, record, *, keyboard=False, 
     assert not initial['enabled'] and initial['count'] == 0
     if desk.remote:
         assert not initial['available'] and initial['enable'] is None
+        assert initial['images'] is None and not initial['images_enabled']
         ui.close()
         focus_notes()
         desk.send('key', 'ctrl+End', 'key', 'ctrl+v')
@@ -354,16 +522,18 @@ def exercise(desk, base, commands, selection_binary, record, *, keyboard=False, 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
-    parser.add_argument('--keyboard', action='store_true', help='verify native keyboard and AT-SPI history actions')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--keyboard', action='store_true', help='verify native keyboard and AT-SPI history actions')
+    mode.add_argument('--images', action='store_true', help='verify native PNG capture and clipboard replay')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--orca-runtime', type=Path, help='verify Orca speech from native keyboard navigation')
     args = parser.parse_args()
-    if args.keyboard and args.remote_input:
+    if (args.keyboard or args.images) and args.remote_input:
         parser.error('Clipboard History is only available to native sessions')
     if args.orca_runtime and not args.keyboard:
         parser.error('--orca-runtime requires --keyboard')
-    mode = 'clipboard-history-keys' if args.keyboard else 'clipboard-history'
+    mode = 'clipboard-history-images' if args.images else 'clipboard-history-keys' if args.keyboard else 'clipboard-history'
     base = Path(tempfile.mkdtemp(prefix=mode+'-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     home, run, commands = base/'home', base/'live', base/'commands'
@@ -388,6 +558,8 @@ def main():
                                  for path in sources})
     if args.orca_runtime:
         result['speech'] = {}
+    if args.images:
+        result['png'] = {}
     reference = (Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock'))
     before = [path_identity(path) for path in reference]
 
@@ -418,8 +590,8 @@ def main():
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
                     exercise(HELPERS['Desktop'](run, session, control, remote),
-                             base, commands, client, record, keyboard=args.keyboard,
-                             orca_runtime=args.orca_runtime, speech=result.get('speech'))
+                             base, commands, client, record, keyboard=args.keyboard, images=args.images,
+                             orca_runtime=args.orca_runtime, speech=result.get('speech'), png_evidence=result.get('png'))
                 finally:
                     if remote:
                         remote.close(control)

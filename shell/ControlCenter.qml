@@ -67,6 +67,8 @@ Popup {
         return {entry: popupBox(clipboardButton), open: clipboardOpen,
             loaded: clipboardPage.history.loaded, available: clipboardPage.history.available,
             enabled: clipboardPage.history.enabled, count: clipboardPage.history.count,
+            images_enabled: clipboardPage.history.images_enabled === true,
+            images: popupBox(clipboardPage.imagesBox),
             activation_pending: clipboardPage.activationPending,
             matches: clipboardPage.list.count, enable: popupBox(clipboardPage.enableBox),
             clear: popupBox(clipboardPage.clearButton), search: popupBox(clipboardPage.searchField),
@@ -316,6 +318,7 @@ Popup {
         width: parent.width
         visible: controls.clipboardOpen
         controller: controls.clipboard
+        listHeightLimit: Math.min(170, Math.max(34, controls.bridge.outputHeight - 212))
         onDiagnosticsChanged: Qt.callLater(controls.clipboardDiagnosticsChanged)
         onBack: {
             controls.closeClipboard()
