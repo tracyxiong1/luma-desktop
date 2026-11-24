@@ -54,7 +54,7 @@ def main():
     parser.add_argument('--tasks', action='store_true')
     parser.add_argument('--tasks-narrow', action='store_true')
     parser.add_argument('--task-recovery', action='store_true')
-    parser.add_argument('--orca-runtime', type=Path, help='verify spoken PDF search or file task feedback')
+    parser.add_argument('--orca-runtime', type=Path, help='verify spoken Files tabs, PDF search or file task feedback')
     parser.add_argument('--standard-task-announcements', action='store_true',
                         help='require the reader to consume the standard AT-SPI Announcement signal')
     parser.add_argument('--batch-tasks', action='store_true')
@@ -84,8 +84,9 @@ def main():
         parser.error('--directory-size requires at least two entries and --sort-trials a positive count')
     if not args.large_directory and (args.directory_size != 2500 or args.sort_trials != 1):
         parser.error('--directory-size and --sort-trials require --large-directory')
-    if args.orca_runtime and not (args.preview_find or args.batch_status or (args.tasks and args.task_recovery)):
-        parser.error('--orca-runtime requires --preview-find, --batch-status, or --tasks and --task-recovery')
+    if args.orca_runtime and not (args.tab_accessibility or args.preview_find or args.batch_status
+                                  or (args.tasks and args.task_recovery)):
+        parser.error('--orca-runtime requires --tab-accessibility, --preview-find, --batch-status, or --tasks and --task-recovery')
     if args.standard_find_announcements and not (args.preview_find and args.orca_runtime):
         parser.error('--standard-find-announcements requires --preview-find and --orca-runtime')
     if args.standard_task_announcements and not args.orca_runtime:
@@ -622,6 +623,15 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 duplicate = 'Repeated folder name with a long title'
                 folders = [fixture/f'Tab parent {i:02}'/(duplicate if i in (0, 15) else f'Folder {i:02}')
                            for i in range(16)]
+                for index in (5, 8):
+                    folders[index] = folders[index].parent/'Shared parent'/'Shared folder'
+                folders[10] = folders[5]
+                tab_names = [path.name for path in folders]
+                for index in (0, 15):
+                    tab_names[index] = f'{duplicate}, in {folders[index].parent.name}'
+                tab_names[5] = f'Shared folder, in {folders[5].parent}, tab 6'
+                tab_names[8] = f'Shared folder, in {folders[8].parent}'
+                tab_names[10] = f'Shared folder, in {folders[10].parent}, tab 11'
 
                 def locate_tab_folder(path):
                     ev('key', 'ctrl+l')
@@ -630,7 +640,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     return loaded(path)
 
                 for index, folder in enumerate(folders):
-                    folder.mkdir(parents=True)
+                    folder.mkdir(parents=True, exist_ok=True)
                     (folder/f'Page-{index:02}.txt').write_text('tab fixture')
                     if index:
                         ev('key', 'ctrl+t')
@@ -654,11 +664,27 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 result['tab_accessibility'] = dict(output=state()['outputs'][0], viewport=files()['ui']['tabs'],
                     nodes=tab_nodes, legacy_buttons=[node for node in snapshot if node.get('name', '').startswith('Tab ')])
                 assert tab_list and tab_list['name'] == 'Folder tabs' and len(tab_nodes) == 16, result['tab_accessibility']
-                assert [node['name'] for node in tab_nodes] == [path.name for path in folders]
+                assert [node['name'] for node in tab_nodes] == tab_names
                 assert [node['description'] for node in tab_nodes] == list(map(str, folders))
                 assert all(node['parent'] == [tab_list['service'], tab_list['path']] for node in tab_nodes)
                 assert [node['description'] for node in tab_nodes if 'selected' in node['states']] == [str(folders[-1])]
-                record('all sixteen tabs expose page-tab roles, full folder paths and one selected tab')
+                record('all sixteen tabs expose distinct page-tab names, full folder paths and one selected tab')
+
+                def tab_selection_event(mark, previous, selected):
+                    paths = {tab_nodes[index]['path'] for index in (previous, selected)}
+
+                    def changes():
+                        events = actor.request('events', after=mark)
+                        return [event for event in events if event['sender'] == tab_list['service'] and (
+                            (event['path'] in paths and event['member'] == 'StateChanged' and event['args'][0] == 'selected')
+                            or (event['path'] == tab_list['path'] and event['member'] == 'SelectionChanged'))]
+
+                    wait(lambda: len(changes()) >= 3, 'tab selection states and their one parent notification')
+                    events = changes()
+                    assert len(events) == 3 and events[-1]['member'] == 'SelectionChanged', events
+                    assert {(event['path'], event['args'][1]) for event in events[:-1]} == {
+                        (tab_nodes[previous]['path'], 0), (tab_nodes[selected]['path'], 1)}, events
+                    return events
 
                 assert tab_in_view(15) and not tab_in_view(0)
                 refresh_node = actor.node('Refresh folder')
@@ -675,10 +701,14 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 ev('key', 'shift+Tab')
                 wait(lambda: tab_in_view(15, focused=True), 'Shift+Tab returns to the selected tab')
                 ev('key', 'Home')
+                wait(lambda: tab_in_view(0, focused=True), 'Home exposes the first tab before activation')
+                mark = event_mark()
                 ev('key', 'Return')
                 assert [row['name'] for row in loaded(folders[0])['rows']] == ['Page-00.txt']
                 assert files()['active'] == 0
                 record('Tab and arrow/Home/End input reveal focused tabs, and Return opens the focused directory')
+                record('one tab-list selection event follows both changed tab states',
+                       events=tab_selection_event(mark, previous=15, selected=0))
 
                 assert not tab_in_view(15)
                 assert actor.request('press', path=tab_nodes[15]['path'])
@@ -701,6 +731,36 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 ev('key', 'Right', 'space')
                 assert [row['name'] for row in loaded(folders[3])['rows']] == ['Page-03.txt']
                 record('the pointer wheel, click and Space reach and activate tabs without moving the file selection')
+                if args.orca_runtime:
+                    from validation_orca import OrcaSpeech
+
+                    assert actor.request('press', path=tab_nodes[15]['path'])
+                    loaded(folders[15])
+                    orca = OrcaSpeech(args.orca_runtime, session, run/'tab-speech')
+                    spoken = result['tab_speech'] = dict(startup=orca.start(), focus=[])
+                    refresh_node = actor.node('Refresh folder')
+                    mark = orca.checkpoint()
+                    assert actor.request('focus', path=refresh_node['path'])
+                    orca.hear(mark, 'Refresh folder')
+                    mark = orca.checkpoint()
+                    ev('key', 'Tab')
+                    wait(lambda: tab_in_view(15, focused=True), 'the reader reaches the selected last tab')
+                    heard = orca.hear(mark, tab_names[15], timeout=25)
+                    spoken['focus'].append(heard)
+                    assert 'page tab' in heard['text'].lower(), heard
+                    mark = orca.checkpoint()
+                    ev('key', 'Home')
+                    wait(lambda: tab_in_view(0, focused=True), 'the reader reaches the first tab by Home')
+                    spoken['focus'].append(orca.hear(mark, tab_names[0], timeout=25))
+                    assert files()['active'] == 15
+                    mark = orca.checkpoint()
+                    ev('key', 'space')
+                    assert [row['name'] for row in loaded(folders[0])['rows']] == ['Page-00.txt']
+                    spoken['selection'] = orca.hear(mark, 'selected')
+                    assert spoken['selection']['text'].strip().rstrip('.').casefold() == 'selected', spoken['selection']
+                    record('Orca distinguishes same-name tabs by parent folder and confirms selection after Space')
+                    result['orca_cleanup'] = orca.close(wake=lambda: actor.request('focus', path=refresh_node['path']))
+                    orca = None
                 actor.close()
                 actor = None
                 for count in range(15, 0, -1):

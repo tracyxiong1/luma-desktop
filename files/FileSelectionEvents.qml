@@ -1,7 +1,7 @@
 import QtQuick
 
 Timer {
-    required property var browser
+    required property var fileBrowser
     required property Item view
     required property bool publishAllowed
     property var pending: []
@@ -11,8 +11,8 @@ Timer {
         const events = pending
         pending = []
         if (!publishAllowed) return
-        const rows = events.filter(event => event.item && event.item.visible).map(event => event.item)
-        browser.notify_accessible_selection(view, rows)
+        const items = events.filter(event => event.item && event.item.visible).map(event => event.item)
+        fileBrowser.notify_accessible_selection(view, items)
     }
 
     function queue(item, selected) {

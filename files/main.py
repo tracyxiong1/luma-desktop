@@ -1,6 +1,7 @@
 """Independent native Files application; directory I/O stays in scan workers."""
 import argparse
 from bisect import bisect_left, insort
+from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 from itertools import chain
@@ -187,7 +188,26 @@ class Browser(QAbstractListModel):
 
     @Property('QVariantList', notify=tabsChanged)
     def tabs(self):
-        return [dict(id=t.identity, title=display(Path(t.path).name or '/'), path=display(t.path)) for t in self._tabs]
+        tabs = [dict(id=tab.identity, title=display(Path(tab.path).name or '/'), path=display(tab.path))
+                for tab in self._tabs]
+        titles = Counter(tab['title'] for tab in tabs)
+        paths = Counter(tab['path'] for tab in tabs)
+        parents = defaultdict(set)
+        for tab in tabs:
+            if titles[tab['title']] > 1:
+                parent = Path(tab['path']).parent
+                parents[(tab['title'], parent.name)].add(parent)
+        for index, tab in enumerate(tabs):
+            title = tab['title']
+            name = title
+            if titles[title] > 1 and tab['path'] != '/':
+                parent = Path(tab['path']).parent
+                location = str(parent) if len(parents[(title, parent.name)]) > 1 else (parent.name or '/')
+                name = f'{title}, in {location}'
+            if paths[tab['path']] > 1:
+                name = f'{name}, tab {index + 1}'
+            tab['accessible_name'] = name
+        return tabs
 
     @Property(int, notify=changed)
     def activeTab(self): return self._active
@@ -813,13 +833,13 @@ class Browser(QAbstractListModel):
         self.publish()
 
     @Slot(QObject, 'QVariantList')
-    def notify_accessible_selection(self, listing, rows):
-        if not rows or not QAccessible.isActive():
+    def notify_accessible_selection(self, view, items):
+        if not items or not QAccessible.isActive():
             return
-        for row in rows:
-            QAccessible.updateAccessibility(QAccessibleEvent(row, QAccessible.Event.Selection))
+        for item in items:
+            QAccessible.updateAccessibility(QAccessibleEvent(item, QAccessible.Event.Selection))
         if PROJECT_QT_GUI:
-            QAccessible.updateAccessibility(QAccessibleEvent(listing, QAccessible.Event.SelectionWithin))
+            QAccessible.updateAccessibility(QAccessibleEvent(view, QAccessible.Event.SelectionWithin))
 
     @Slot(result=bool)
     def has_announcement_listener(self):

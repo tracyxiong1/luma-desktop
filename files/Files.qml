@@ -1182,6 +1182,7 @@ ApplicationWindow {
                     clip: true
                     Accessible.role: Accessible.PageTabList
                     Accessible.name: "Folder tabs"
+                    readonly property bool _lumaReportsAccessibleSelection: true
                     readonly property int selectedIndex: browser.activeTab
                     readonly property Item focusedTab: root.activeFocusItem && root.activeFocusItem.parent === tabRow
                         ? root.activeFocusItem : null
@@ -1209,6 +1210,12 @@ ApplicationWindow {
                     onContentWidthChanged: Qt.callLater(revealCurrent)
                     onWidthChanged: Qt.callLater(revealCurrent)
 
+                    FileSelectionEvents {
+                        id: tabSelectionEvents
+                        fileBrowser: browser
+                        view: tabs
+                        publishAllowed: root.active
+                    }
                     WheelHandler {
                         target: null
                         acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
@@ -1238,21 +1245,26 @@ ApplicationWindow {
                                 required property int index
                                 required property var modelData
                                 objectName: "file-tab-" + index
+                                property bool selectionEventsReady: false
+                                readonly property bool selected: tabs.selectedIndex === index
                                 readonly property string dropMode: tabDrop.showingTarget ? tabDrop.mode : ""
                                 width: Math.min(tabs.width, 220, Math.max(100, implicitWidth))
                                 height: root.compactHeight ? 28 : 36
                                 text: modelData.title
-                                checked: tabs.selectedIndex === index
+                                checked: selected
                                 checkable: true
                                 autoExclusive: true
                                 focusPolicy: tabs.keyboardIndex === index ? Qt.StrongFocus : Qt.ClickFocus
                                 Accessible.role: Accessible.PageTab
-                                Accessible.name: modelData.title
+                                Accessible.name: modelData.accessible_name
                                 Accessible.description: modelData.path
                                 Accessible.focusable: true
                                 Accessible.selectable: true
-                                Accessible.selected: tabs.selectedIndex === index
+                                Accessible.selected: selected
+                                Accessible.onSelectedChanged: if (selectionEventsReady && root.active)
+                                    tabSelectionEvents.queue(tabButton, selected)
                                 Accessible.onPressAction: activate()
+                                Component.onCompleted: selectionEventsReady = true
                                 onClicked: activate()
                                 onActiveFocusChanged: if (activeFocus) tabs.reveal(tabButton)
                                 Keys.onLeftPressed: tabs.focusTab(index - 1)
@@ -1717,7 +1729,7 @@ ApplicationWindow {
                     readonly property bool _lumaReportsAccessibleSelection: true
                     FileSelectionEvents {
                         id: selectionEvents
-                        browser: listing.model
+                        fileBrowser: listing.model
                         view: listing
                         publishAllowed: root.active
                     }
