@@ -12,16 +12,23 @@ from PySide6.QtCore import QObject, QUrl, Slot
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlComponent, QQmlEngine
 
+from output_observer import OutputObserver
+
 
 class Probe(QObject):
     def __init__(self, count):
         super().__init__()
         self.path = Path(os.environ['LUMA_SWITCHER_BUDGET_LOG'])
         self.windows = [dict(active=False, presses=0, releases=0) for _ in range(count)]
+        self.observe_output = os.environ.get('LUMA_SWITCHER_BUDGET_OBSERVE_OUTPUT') == '1'
+        self.outputs = None
 
     def save(self):
         temporary = self.path.with_suffix('.tmp')
-        temporary.write_text(json.dumps(dict(windows=self.windows))+'\n')
+        state = dict(windows=self.windows)
+        if self.outputs is not None:
+            state['work_area'] = self.outputs.workArea
+        temporary.write_text(json.dumps(state)+'\n')
         temporary.replace(self.path)
 
     @Slot(int, bool)
@@ -32,6 +39,9 @@ class Probe(QObject):
     @Slot(int, bool)
     def key(self, index, pressed):
         self.windows[index]['presses' if pressed else 'releases'] += 1
+        if pressed and self.observe_output and self.outputs is None:
+            self.outputs = OutputObserver(self)
+            self.outputs.changed.connect(self.save)
         self.save()
 
 
