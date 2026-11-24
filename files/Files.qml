@@ -1140,7 +1140,12 @@ ApplicationWindow {
         title: "Destination already exists"
         contentItem: ColumnLayout {
             Label { Layout.fillWidth: true; text: fileTasks.conflictName; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
-            Label { Layout.fillWidth: true; text: "Replace keeps the existing item in Trash for undo."; wrapMode: Text.WordWrap }
+            Label {
+                Layout.fillWidth: true
+                text: fileTasks.conflictCanReplace ? "Replace keeps the existing item in Trash for undo."
+                    : "This folder contains the source item and cannot be replaced."
+                wrapMode: Text.WordWrap
+            }
             CheckBox {
                 id: applyRemaining
                 text: "Apply to remaining conflicts of this kind"
@@ -1148,7 +1153,12 @@ ApplicationWindow {
             }
             RowLayout {
                 Button { id: keepBoth; text: "Keep both"; onClicked: fileTasks.choose("keep_both", applyRemaining.checked) }
-                Button { id: replaceTask; text: "Replace"; onClicked: fileTasks.choose("replace", applyRemaining.checked) }
+                Button {
+                    id: replaceTask
+                    text: "Replace"
+                    enabled: fileTasks.conflictCanReplace
+                    onClicked: fileTasks.choose("replace", applyRemaining.checked)
+                }
                 Button { id: skipTask; text: "Skip"; onClicked: fileTasks.choose("skip", applyRemaining.checked) }
                 Button { id: cancelConflict; text: "Cancel"; onClicked: fileTasks.choose("cancel", false) }
                 Button { id: closeConflict; text: "Close Files…"; onClicked: root.close() }

@@ -2790,6 +2790,19 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                      and not files().get('task_busy',True),'actual persisted task history rows')
                 ev('key','Escape');wait(lambda:not files()['ui'].get('historyVisible'),'actual History close')
                 record('actual History displays persisted completed, undone, cancelled and failed tasks')
+                ancestor_source = fixture/'a.txt'
+                source_before = ancestor_source.stat().st_ino, ancestor_source.read_bytes()
+                task_start('copy', ancestor_source.name, fixture)
+                wait(lambda: files()['ui'].get('conflictOpened'), 'ancestor conflict prompt is fully open')
+                ui = files()['ui']
+                result['ancestor_conflict_replace_enabled'] = ui['replaceTask']['enabled']
+                assert not ui['replaceTask']['enabled'], 'Replace is enabled even though the destination contains the source'
+                assert ui['keepBoth']['enabled'] and ui['skipTask']['enabled']
+                click('skipTask')
+                wait(lambda: not files()['task_busy'] and files()['task'].get('state') == 'skipped',
+                     'Skip settles the ancestor conflict')
+                assert (ancestor_source.stat().st_ino, ancestor_source.read_bytes()) == source_before
+                record('the ancestor conflict disables Replace and allows Skip without touching the original file')
                 result['file_tasks']=files()
                 if args.task_recovery:
                     if not args.orca_runtime:

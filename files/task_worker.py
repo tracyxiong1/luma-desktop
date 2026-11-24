@@ -540,13 +540,17 @@ class Task:
         if (original.st_dev, original.st_ino) == (expected['dev'], expected['ino']):
             raise ValueError('The source and destination are the same item')
         types = (stat.S_IFMT(original.st_mode), stat.S_IFMT(expected['mode']))
+        can_replace = not (types[1] == stat.S_IFDIR and Path(source).is_relative_to(target))
         choice = self.conflict_rules.get(types)
-        if choice is None:
+        if choice is None or (choice == 'replace' and not can_replace):
             item_id = self.value['id']
             self.update('waiting_conflict', conflict=dict(path=target, name=Path(target).name,
-                                                           can_apply_remaining=self.has_remaining))
+                                                           can_apply_remaining=self.has_remaining,
+                                                           can_replace=can_replace))
             answer = self.channel.choice(item_id)
             choice = answer.get('choice')
+            if choice == 'replace' and not can_replace:
+                raise ValueError('The destination contains the source item and cannot be replaced')
             if (self.has_remaining and answer.get('item_id') == item_id
                     and answer.get('apply_remaining') is True and choice in ('keep_both', 'replace', 'skip')):
                 self.conflict_rules[types] = choice

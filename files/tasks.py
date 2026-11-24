@@ -159,6 +159,10 @@ class FileTasks(QObject):
     def conflictName(self):return display(self._task.get('conflict',{}).get('name',''))
 
     @Property(bool, notify=changed)
+    def conflictCanReplace(self):
+        return self.conflict and self._task.get('conflict', {}).get('can_replace', True)
+
+    @Property(bool, notify=changed)
     def conflictCanApplyRemaining(self):
         return self.conflict and self._task.get('conflict', {}).get('can_apply_remaining', False)
 
@@ -657,7 +661,7 @@ class FileTasks(QObject):
 
     @Slot(str, bool)
     def choose(self, choice, apply_remaining):
-        if self.conflict:
+        if self.conflict and (choice != 'replace' or self.conflictCanReplace):
             self.send(dict(command='choice', choice=choice, item_id=self._task['id'],
                            apply_remaining=apply_remaining and self.conflictCanApplyRemaining))
             # Hide the prompt while the worker applies the original answer.

@@ -281,6 +281,24 @@ raise SystemExit(w.main())
                 assert targets[2].read_text() == 'occupied'
                 check('restarting an interrupted batch asks for a fresh decision on its unstarted conflicts')
 
+                replaceable = dest/'replaceable-folder'
+                protected = dest/'source-ancestor'
+                replaceable.mkdir()
+                protected.mkdir()
+                nested = protected/'nested.txt'
+                nested.write_text('keep this source')
+                scope_id = enqueue([item(originals[0], replaceable), item(nested, protected)])
+                job = start(dict(operation='run_batch', target_id=scope_id))
+                prompt = conflict_prompt(job)
+                assert prompt['conflict']['can_apply_remaining'] and prompt['conflict']['can_replace']
+                choose_conflict(job, prompt, 'replace', apply_remaining=True)
+                prompt = conflict_prompt(job)
+                assert prompt['conflict']['path'] == str(protected) and not prompt['conflict']['can_replace']
+                choose_conflict(job, prompt, 'skip')
+                assert batch(finish(job), scope_id)['counts'] == {'completed': 1, 'skipped': 1}
+                assert replaceable.read_bytes() == originals[0].read_bytes() and nested.read_text() == 'keep this source'
+                check('a remembered Replace stops and offers a fresh choice when a later destination contains its source')
+
                 owner_program = r'''
 import json
 import os

@@ -176,6 +176,42 @@ raise SystemExit(w.main())
             task,_,_=operate('copy',source,target,choice='skip')
             assert task['state']=='skipped' and target.read_text()=='old destination'
             check('skip leaves both conflict items unchanged')
+            for operation in ('copy', 'move', 'rename'):
+                ancestor = base/f'Ancestor {operation}'
+                folder = ancestor/'nested'
+                folder.mkdir(parents=True)
+                child = folder/'source.txt'
+                child.write_text('original source')
+                sibling = ancestor/'sibling.txt'
+                sibling.write_text('unrelated sibling')
+                alias = base/f'Alias {operation}'
+                alias.symlink_to(folder, target_is_directory=True)
+                before = [(path.stat().st_ino, path.read_bytes()) for path in (child, sibling)]
+                trash = sorted((data/'Trash/files').iterdir())
+                task, _, events = operate(operation, alias/child.name, ancestor, choice='replace')
+                result[f'ancestor_{operation}'] = dict(state=task['state'], source_retained=child.exists(),
+                                                       ancestor_is_directory=ancestor.is_dir())
+                assert task['state'] == 'failed' and not task['mutations'], result[f'ancestor_{operation}']
+                conflict = next(event['task']['conflict'] for event in events
+                                if event.get('task', {}).get('state') == 'waiting_conflict')
+                assert conflict['can_replace'] is False
+                assert [(path.stat().st_ino, path.read_bytes()) for path in (child, sibling)] == before
+                assert sorted((data/'Trash/files').iterdir()) == trash
+                check(f'{operation} refuses Replace for an ancestor and keeps the original tree')
+            task, _, _ = operate('copy', child, ancestor, choice='keep_both')
+            duplicate = ancestor.with_name(f'{ancestor.name} (2)')
+            assert task['state'] == 'completed' and duplicate.read_text() == child.read_text()
+            assert undo(task)['state'] == 'undone' and not duplicate.exists()
+            task, _, _ = operate('move', child, ancestor, choice='skip')
+            assert task['state'] == 'skipped' and child.read_text() == 'original source'
+            check('Keep both and Skip remain available when an ancestor conflicts')
+            target_alias = base/'Replaceable alias'
+            target_alias.symlink_to(ancestor, target_is_directory=True)
+            task, _, _ = operate('copy', child, target_alias, choice='replace')
+            assert task['state'] == 'completed' and not target_alias.is_symlink()
+            assert target_alias.read_text() == child.read_text() and ancestor.is_dir()
+            assert undo(task)['state'] == 'undone' and target_alias.is_symlink()
+            check('replacing an outside alias to the source ancestor preserves the real tree and supports Undo')
             tree=base/'tree';tree.mkdir();(tree/'child').write_text('nested');(tree/'link').symlink_to('../absent')
             treecopy=base/'treecopy'
             task,_,_=operate('copy',tree,treecopy)
