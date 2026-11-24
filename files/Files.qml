@@ -144,6 +144,9 @@ ApplicationWindow {
         property real zoom: 1
         readonly property real renderScale: browser.renderScale
         property bool findOpen: false
+        readonly property bool textFind: filePreview.kind === "text"
+        readonly property bool canFind: textFind ? filePreview.status === "ready"
+            : filePreview.kind === "pdf" && filePreview.pages > 0 && !filePreview.passwordRequired
         readonly property var findView: filePreview.findView
         readonly property int findScope: filePreview.findScope
         readonly property var match: findOpen && findView.match.page === filePreview.page ? findView.match : null
@@ -154,7 +157,12 @@ ApplicationWindow {
             if (opened && hadFindFocus)
                 previewPane.forceActiveFocus()
         }
-        onFindViewChanged: Qt.callLater(previewImageScroll.revealMatch)
+        onFindViewChanged: {
+            if (textFind)
+                Qt.callLater(previewTextScroll.revealMatch)
+            else
+                Qt.callLater(previewImageScroll.revealMatch)
+        }
         onZoomChanged: if (visible) Qt.callLater(updatePreviewViewport)
         onRenderScaleChanged: if (visible) Qt.callLater(updatePreviewViewport)
         parent: root.contentItem
@@ -199,7 +207,7 @@ ApplicationWindow {
                 previewImage.forceActiveFocus()
         }
         function openFind() {
-            if (filePreview.passwordRequired || !filePreview.pages) return
+            if (!canFind) return
             findOpen = true
             Qt.callLater(() => {
                 if (findOpen) {
@@ -212,7 +220,16 @@ ApplicationWindow {
             findOpen = false
             findQuery.text = ""
             filePreview.clearFind()
-            previewImage.forceActiveFocus(Qt.OtherFocusReason)
+            if (textFind)
+                previewText.forceActiveFocus(Qt.OtherFocusReason)
+            else
+                previewImage.forceActiveFocus(Qt.OtherFocusReason)
+        }
+        function submitFind() {
+            if (textFind)
+                filePreview.findPlainText(findQuery.text, previewText.getText(0, previewText.length))
+            else
+                filePreview.findText(findQuery.text)
         }
         function changeZoom(value) {
             zoom = Math.max(0.5, Math.min(8, value))
@@ -229,8 +246,7 @@ ApplicationWindow {
             Keys.onSpacePressed: filePreview.close()
             Keys.onPressed: event => {
                 const modifiers = event.modifiers & ~Qt.KeypadModifier
-                if (filePreview.kind === "pdf" && filePreview.pages && !filePreview.passwordRequired
-                        && modifiers === Qt.ControlModifier && event.key === Qt.Key_F) {
+                if (previewDialog.canFind && modifiers === Qt.ControlModifier && event.key === Qt.Key_F) {
                     if (!event.isAutoRepeat)
                         previewDialog.openFind()
                     event.accepted = true
@@ -338,7 +354,13 @@ ApplicationWindow {
                         onClicked: filePreview.toggleAnimation()
                     }
                     Button { id: previewCopyImage; text: "Copy Image"; visible: filePreview.kind === "image"; enabled: filePreview.canCopyImage && !browser.busy; onClicked: filePreview.copyImage() }
-                    Button { id: previewFind; text: "Find"; Accessible.name: "Find in PDF"; visible: filePreview.kind === "pdf" && filePreview.pages > 0 && !filePreview.passwordRequired && !previewDialog.findOpen; onClicked: previewDialog.openFind() }
+                    Button {
+                        id: previewFind
+                        text: "Find"
+                        Accessible.name: previewDialog.textFind ? "Find in text" : "Find in PDF"
+                        visible: previewDialog.canFind && !previewDialog.findOpen
+                        onClicked: previewDialog.openFind()
+                    }
                 }
                 FocusScope {
                     id: findBar
@@ -350,13 +372,13 @@ ApplicationWindow {
                         TextField {
                             id: findQuery
                             Layout.fillWidth: true
-                            placeholderText: "Find in PDF"
-                            Accessible.name: "PDF search text"
+                            placeholderText: previewDialog.textFind ? "Find in text" : "Find in PDF"
+                            Accessible.name: previewDialog.textFind ? "Text search" : "PDF search text"
                             Accessible.description: "Press Enter to search or go to the next match."
                             maximumLength: 256
                             selectByMouse: true
-                            onTextEdited: filePreview.clearFind()
-                            onAccepted: filePreview.findText(text)
+                            onTextChanged: if (previewDialog.findOpen) filePreview.clearFind()
+                            onAccepted: previewDialog.submitFind()
                         }
                         Label {
                             id: findStatus
@@ -377,7 +399,7 @@ ApplicationWindow {
                         Button {
                             id: findPrevious
                             text: "‹"
-                            Accessible.name: "Previous PDF match"
+                            Accessible.name: previewDialog.textFind ? "Previous text match" : "Previous PDF match"
                             implicitWidth: 28
                             enabled: previewDialog.findView.count > 0 && !browser.busy
                             onClicked: filePreview.stepMatch(-1)
@@ -385,15 +407,15 @@ ApplicationWindow {
                         Button {
                             id: findNext
                             text: "›"
-                            Accessible.name: "Next PDF match"
+                            Accessible.name: previewDialog.textFind ? "Next text match" : "Next PDF match"
                             implicitWidth: 28
                             enabled: findQuery.text.trim() !== "" && !previewDialog.findView.busy
                                 && !browser.busy
-                            onClicked: filePreview.findText(findQuery.text)
+                            onClicked: previewDialog.submitFind()
                         }
                         Button {
                             text: "×"
-                            Accessible.name: "Close PDF search"
+                            Accessible.name: previewDialog.textFind ? "Close text search" : "Close PDF search"
                             implicitWidth: 28
                             onClicked: previewDialog.closeFind()
                         }
@@ -622,9 +644,47 @@ ApplicationWindow {
                     ScrollBar.horizontal: ScrollBar {}
                 }
                 ScrollView {
+                    id: previewTextScroll
                     anchors.fill: parent
                     visible: filePreview.kind === "text"
-                    TextArea { id: previewText; text: filePreview.text; textFormat: TextEdit.PlainText; readOnly: true; selectByMouse: true; wrapMode: TextEdit.Wrap; font: theme.editorFont; color: theme.tokens.colors.text; Accessible.name: "File preview text"; Accessible.description: filePreview.name }
+                    property int highlightedStart: -1
+                    property int highlightedEnd: -1
+
+                    function revealMatch() {
+                        if (highlightedStart >= 0 && previewText.selectionStart === highlightedStart
+                                && previewText.selectionEnd === highlightedEnd)
+                            previewText.deselect()
+                        highlightedStart = -1
+                        highlightedEnd = -1
+                        const match = previewDialog.findView.match
+                        if (!visible || !previewDialog.findOpen || !previewDialog.textFind
+                                || match.start === undefined || match.end > previewText.length)
+                            return
+                        previewText.select(match.start, match.end)
+                        highlightedStart = match.start
+                        highlightedEnd = match.end
+                        const scroll = contentItem
+                        const rect = previewText.positionToRectangle(match.start)
+                        const y = previewText.y + rect.y
+                        if (y < scroll.contentY || y + rect.height > scroll.contentY + scroll.height) {
+                            const stop = scroll.originY + Math.max(0, scroll.contentHeight - scroll.height)
+                            scroll.contentY = Math.max(scroll.originY, Math.min(stop, y - 12))
+                        }
+                    }
+
+                    TextArea {
+                        id: previewText
+                        text: filePreview.text
+                        textFormat: TextEdit.PlainText
+                        readOnly: true
+                        selectByMouse: true
+                        persistentSelection: previewDialog.findOpen
+                        wrapMode: TextEdit.Wrap
+                        font: theme.editorFont
+                        color: theme.tokens.colors.text
+                        Accessible.name: "File preview text"
+                        Accessible.description: filePreview.name
+                    }
                 }
                 BusyIndicator { anchors.centerIn: parent; running: filePreview.busy }
                 Rectangle {
@@ -1590,6 +1650,9 @@ ApplicationWindow {
             previewPassword: box(pdfPassword),
             previewFind: box(previewFind), previewFindPrevious: box(findPrevious), previewFindOpen: previewDialog.findOpen,
             previewFindStatus: findStatus.text,
+            previewTextMatch: {start: previewText.selectionStart, end: previewText.selectionEnd,
+                y: previewText.y + previewText.positionToRectangle(previewText.selectionStart).y,
+                scrollY: previewTextScroll.contentItem.contentY},
             selectedRows: browser.selectedRows, copyTask: box(copyTask), moveTask: box(moveTask), renameTask: box(renameTask), trashTask: box(trashTask),
             copyFiles: box(copyFiles), cutFiles: box(cutFiles), pasteFiles: box(pasteFiles),
             undoTask: box(undoTask), taskHistory: box(taskHistory), cancelTask: box(cancelTask),

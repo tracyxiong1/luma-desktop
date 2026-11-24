@@ -62,6 +62,7 @@ def main():
     parser.add_argument('--preview-anchor', action='store_true', help='verify the preview retains its reading position across zoom and resize')
     parser.add_argument('--preview-page-jump', action='store_true', help='verify direct PDF page entry through keyboard and AT-SPI')
     parser.add_argument('--preview-find', action='store_true', help='verify in-document PDF search and painted match highlights')
+    parser.add_argument('--preview-text-find', action='store_true', help='verify in-document text search and selection')
     parser.add_argument('--preview-password', action='store_true', help='verify unlocking a protected PDF and clearing its password')
     parser.add_argument('--preview-animation', action='store_true', help='verify GIF and WebP preview playback and cancellation')
     parser.add_argument('--standard-find-announcements', action='store_true',
@@ -88,7 +89,7 @@ def main():
     args.preview_page_jump = args.preview_page_jump or args.preview_find
     args.preview_navigation = args.preview_navigation or args.preview_anchor
     args.preview_layout = args.preview_layout or args.preview_anchor or args.preview_page_jump
-    args.preview_keyboard = args.preview_keyboard or args.preview_navigation or args.preview_page_jump
+    args.preview_keyboard = args.preview_keyboard or args.preview_navigation or args.preview_page_jump or args.preview_text_find
     args.preview = args.preview or args.preview_keyboard or args.preview_layout or args.preview_animation
     args.batch_tasks = args.batch_tasks or args.batch_status
     args.breadcrumb_focus = args.breadcrumb_focus or args.breadcrumb_wheel
@@ -251,6 +252,11 @@ if sys.argv[0].endswith('/files/task_worker.py'):
             (preview_folder/'12-after.txt').write_text('Current selection after held read')
             (preview_folder/'13-late.txt').write_text('Completed old response must stay old')
             (preview_folder/'14-after-late.txt').write_text('Current selection after completed old response')
+            if args.preview_text_find:
+                filler = '正文预览 keeps its original line breaks.\r\n' * 70
+                (preview_folder/'00-find.txt').write_bytes(
+                    ('🐱 Needle.[X]\r\n' + filler + '🐶 needle.[x]\r\n' + filler + '🐈 NEEDLE.[X]\r\n'
+                     + 'many ' * 1100).encode())
             if args.preview_animation:
                 animated(preview_folder)
             preview_hashes={p.name:digest(p)for p in preview_folder.iterdir()if p.is_file()}
@@ -1523,9 +1529,99 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                         if kind is not None and preview.get('kind')!=kind:return None
                         # Backend completion precedes QML bindings and the next UI observation.
                         # Assert actual displayed text, rather than accepting the old control.
-                        if preview.get('kind')=='text'and(ui.get('previewTextPrefix')!=preview.get('text_prefix')):return None
+                        if preview.get('kind') == 'text':
+                            prefix = preview['text_prefix'].replace('\r\n', '\n').replace('\r', '\n')
+                            if not ui.get('previewTextPrefix', '').startswith(prefix[:128]):
+                                return None
                         return value
                     return wait(coherent,'actual preview '+name,25)
+                if args.preview_text_find:
+                    choose('00-find.txt', False)
+                    ev('key', 'space')
+                    preview_ready('00-find.txt', 'text')
+                    text_node = actor.node('File preview text', 'text', focused=True)
+                    document = (preview_folder/'00-find.txt').read_text().encode('utf-16-le')
+                    ev('key', 'ctrl+f')
+                    wait(lambda: files()['ui'].get('previewFindOpen'), 'Ctrl+F opens text search', 8)
+                    search_node = actor.node('Text search', 'text', focused=True)
+
+                    def text_search(query):
+                        ev('key', 'ctrl+a', 'BackSpace')
+                        ev('type', '--clearmodifiers', '--', query)
+                        ev('key', 'Return')
+
+                    def selection_text(match):
+                        return document[match['start']*2:match['end']*2].decode('utf-16-le')
+
+                    def text_match(index, selected):
+                        label = f'{index} of 3 matches'
+                        def selected_match():
+                            ui = files()['ui']
+                            match = ui.get('previewTextMatch', {})
+                            if (ui.get('previewFindStatus') == label and match and selection_text(match) == selected
+                                    and match['scrollY'] <= match['y'] < match['scrollY'] + ui['previewViewport']['height']):
+                                return match
+
+                        match = wait(selected_match, 'actual visible text match '+label)
+                        actor.node(label, 'label')
+                        assert actor.node('Text search', 'text', focused=True)['path'] == search_node['path']
+                        return match
+
+                    text_search('nEeDlE.[x]')
+                    first = text_match(1, 'Needle.[X]')
+                    assert first['start'] == 3
+                    ev('key', 'F3')
+                    second = text_match(2, 'needle.[x]')
+                    ev('key', 'F3')
+                    third = text_match(3, 'NEEDLE.[X]')
+                    assert 0 <= first['scrollY'] < second['scrollY'] < third['scrollY']
+                    assert first['start'] < second['start'] < third['start']
+                    result['text_find_matches'] = [first, second, third]
+                    capture(session['display'], session['xauthority'], run/'preview-text-find.png', session['host_window'])
+                    record('literal case-insensitive text search selects the actual UTF-16 ranges and scrolls to later matches')
+
+                    ev('key', 'F3')
+                    text_match(1, 'Needle.[X]')
+                    ev('key', 'shift+F3')
+                    text_match(3, 'NEEDLE.[X]')
+                    ev('key', 'shift+F3')
+                    text_match(2, 'needle.[x]')
+                    record('F3 and Shift+F3 wrap both ways while the same accessible text search keeps focus')
+
+                    assert actor.request('set_text', path=search_node['path'], text='正文预览')
+                    wait(lambda: not files()['ui']['previewFindStatus'], 'editing the accessible query clears its old results')
+                    ev('key', 'Return')
+                    actor.node('1 of 140 matches', 'label')
+                    wait(lambda: selection_text(files()['ui']['previewTextMatch']) == '正文预览',
+                         'the Chinese query selects an exact visible match')
+                    record('editing the query through AT-SPI finds the exact Chinese text and clears the previous results')
+
+                    text_search('missing literal')
+                    actor.node('No matches.', 'label')
+                    wait(lambda: not selection_text(files()['ui']['previewTextMatch']), 'no text highlight for a missed query')
+                    text_search('many')
+                    actor.node('1 of 1000 matches found within the search limit', 'label')
+                    wait(lambda: selection_text(files()['ui']['previewTextMatch']) == 'many', 'limited result is selected')
+                    record('a missed query clears the previous highlight and a repetitive query reports the 1000-match limit')
+
+                    ev('key', 'Escape')
+                    wait(lambda: not files()['ui']['previewFindOpen'] and files()['ui']['previewOpened'],
+                         'Escape closes Find and leaves Quick Preview open')
+                    assert actor.node('File preview text', 'text', focused=True)['path'] == text_node['path']
+                    click('previewFind')
+                    actor.node('Text search', 'text', focused=True)
+                    text_search('needle.[x]')
+                    actor.node('1 of 3 matches', 'label')
+                    click('previewNext')
+                    preview_ready('01-text.txt', 'text')
+                    wait(lambda: not files()['ui']['previewFindOpen'] and not selection_text(files()['ui']['previewTextMatch']),
+                         'changing files clears the previous search and highlight')
+                    assert digest(preview_folder/'00-find.txt') == preview_hashes['00-find.txt']
+                    ev('key', 'Escape')
+                    wait(lambda: not files()['ui']['previewVisible'] and files()['ui']['listingFocused'],
+                         'closing the replacement preview restores list focus')
+                    record('Escape restores the original text focus and switching files discards search state without editing the source')
+
                 choose('01-text.txt',False);ev('key','space');value=preview_ready('01-text.txt','text')
                 wait(lambda:files()['ui'].get('previewTextPrefix')==preview_expected and files()['ui'].get('previewReadOnly')and files()['ui'].get('previewTextFormat')==0,'actual plaintext read-only control')
                 if args.preview_keyboard:

@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import struct
 import sys
 
@@ -12,7 +13,7 @@ from PySide6.QtGui import QImage
 from PySide6.QtQuick import QQuickImageProvider
 from preview_worker import (CLIPBOARD_PNG_BYTES, MAX_ANIMATION_EDGE, MAX_ANIMATION_FRAMES,
                             MAX_ANIMATION_PNG_BYTES, MAX_FRAME_DELAY, MAX_MATCHES, MAX_MATCH_RECTS,
-                            MIN_FRAME_DELAY, valid_pdf_password, valid_query)
+                            MIN_FRAME_DELAY, TEXT_CHARS, valid_pdf_password, valid_query)
 from scan import display
 
 
@@ -244,6 +245,38 @@ class Preview(QObject):
         self._find_error = ''
         self.findChanged.emit()
 
+    def can_find_plain_text(self):
+        return (self.opened and not self.closing and not self.browser.busy
+                and self.kind == 'text' and self.status == 'ready')
+
+    @Slot(str, str)
+    def findPlainText(self, query, content):
+        query = query.strip()
+        if not self.can_find_plain_text() or len(content) > TEXT_CHARS or not valid_query(query):
+            return
+        if query == self._find_query:
+            self.stepMatch(1)
+            return
+        self.clearFind()
+        self._find_query = query
+        self._find_limited = self._result.get('truncated', False)
+        offset = 0
+        end = 0
+        for match in re.finditer(re.escape(query), content, re.IGNORECASE):
+            if len(self._find_matches) == MAX_MATCHES:
+                self._find_limited = True
+                break
+            # TextEdit positions count UTF-16 code units. Search the displayed
+            # document and advance across each gap once, including emoji.
+            start = end + len(content[offset:match.start()].encode('utf-16-le')) // 2
+            end = start + len(match[0].encode('utf-16-le')) // 2
+            offset = match.end()
+            self._find_matches.append(dict(start=start, end=end))
+        if self._find_matches:
+            self.select_match(0)
+        else:
+            self.findChanged.emit()
+
     @Slot(str)
     def findText(self, query):
         row = self.current_pdf()
@@ -281,8 +314,9 @@ class Preview(QObject):
                 self._find_matches = hits
                 self._find_limited = limited
                 if self._find_matches:
-                    self.select_match(current, next((i for i, match in enumerate(self._find_matches)
-                                                     if match['page'] >= self.page), 0))
+                    index = next((i for i, match in enumerate(self._find_matches)
+                                  if match['page'] >= self.page), 0)
+                    self.select_match(index, pdf_row=current)
                     return
             else:
                 self._find_error = error or value.get('message', 'Could not search this PDF.')
@@ -294,18 +328,21 @@ class Preview(QObject):
         self.launch_worker(worker, row, operation, complete, finding=True)
         self.findChanged.emit()
 
-    def select_match(self, row, index):
+    def select_match(self, index, *, pdf_row=None):
         self._find_index = index
         self._find_revision += 1
-        self.open_page(row, self._find_matches[index]['page'])
+        if pdf_row is not None:
+            self.open_page(pdf_row, self._find_matches[index]['page'])
         self.findChanged.emit()
 
     @Slot(int)
     def stepMatch(self, direction):
-        row = self.current_pdf()
-        if row is None or not self._find_matches or direction not in (-1, 1):
+        if not self._find_matches or direction not in (-1, 1):
             return
-        self.select_match(row, (self._find_index + direction) % len(self._find_matches))
+        row = self.current_pdf()
+        if row is None and not self.can_find_plain_text():
+            return
+        self.select_match((self._find_index + direction) % len(self._find_matches), pdf_row=row)
 
     @Slot()
     def retry(self):
@@ -598,9 +635,13 @@ class Preview(QObject):
     def snapshot(self):
         value={k:v for k,v in self._result.items()if k!='text'}
         text=self._result.get('text','')
+        find = self.findView
+        if self.kind == 'text':
+            value['text_find'] = find
+            find = dict(find, count=0, index=0, match={}, limited=False, searched=False)
         return dict(value,status=self.status,kind=self.kind,opened=self.opened,busy=self.busy,generation=self._generation,name=self.name,
             page=self.page,pages=self.pages,image_url=self.imageUrl,text_length=len(text),text_sha256=hashlib.sha256(text.encode()).hexdigest(),text_prefix=text[:512],
-            pdf_find=self.findView, pdf_find_worker=self._find_worker.processId() if self._find_worker else None,
+            pdf_find=find, pdf_find_worker=self._find_worker.processId() if self._find_worker else None,
             copying=self._copying,copy_message=self._copy_message,
             animation_playing=self.animationPlaying, animation_loading=self.animationLoading, animation_message=self._animation_message,
             worker_pid=self._process.processId()if self._process else None,workers=[p.processId()for p in self._workers],request_width=self._width,request_height=self._height,

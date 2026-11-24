@@ -128,7 +128,7 @@ GIF 和 WebP 动图打开时显示首帧。选择 **Play** 播放，选择 **Pau
 
 图片和 PDF 预览中，Ctrl+= 放大，Ctrl+- 缩小，Ctrl+0 恢复 Fit。预览图形有焦点边框时，可以用方向键查看放大后超出显示区域的部分。
 
-在 PDF 预览中按 Ctrl+F 或点击 **Find**，输入词句并按 Enter。预览会定位并高亮命中，F3 跳到下一处，Shift+F3 回到上一处，查找栏按钮也可循环定位。按 Escape 关闭查找并返回预览。文内查找使用 PDF 的文字层，最多检查前 512 页并返回 1,000 处命中。
+在纯文本或 PDF 预览中按 Ctrl+F 或点击 **Find**，输入词句并按 Enter。预览会定位并高亮命中，F3 跳到下一处，Shift+F3 回到上一处，查找栏按钮也可循环定位。按 Escape 关闭查找并返回预览。纯文本查找按字面匹配，忽略大小写，范围为当前显示的正文。PDF 查找使用文字层，最多检查前 512 页。两种预览均最多返回 1,000 处命中。
 
 打开需要密码的 PDF 时，在 **PDF password** 中输入文档密码，按 Enter 或点击 **Unlock**。解锁后可翻页、缩放和查找。密码只在当前预览期间保存在内存中，关闭预览或切换文件时清除。
 
@@ -150,6 +150,7 @@ python3 scripts/verify-image-clipboard.py
 python3 scripts/verify-image-clipboard.py --remote-input
 python3 scripts/verify-files.py --preview
 python3 scripts/verify-files.py --preview --remote-input
+python3 scripts/verify-files.py --preview-text-find
 python3 scripts/verify-files.py --preview-password
 python3 scripts/verify-files.py --preview-animation
 ```
