@@ -380,6 +380,20 @@ ApplicationWindow {
         enabled: browser.canToggleFavorite && listing.activeFocus && !root.chromeBlocked
         onActivated: browser.setCurrentFavorite(!browser.currentFavorite)
     }
+    readonly property bool copyLocationShortcutEnabled: active && listing.activeFocus && !chromeBlocked
+        && !previewDialog.visible && !browser.busy && !listing.Drag.active
+    Shortcut {
+        sequence: "Ctrl+Shift+C"
+        enabled: root.copyLocationShortcutEnabled
+        autoRepeat: false
+        onActivated: fileTasks.copyLocations(browser.selectedCount === 0, false)
+    }
+    Shortcut {
+        sequence: "Ctrl+Alt+C"
+        enabled: root.copyLocationShortcutEnabled
+        autoRepeat: false
+        onActivated: fileTasks.copyLocations(browser.selectedCount === 0, true)
+    }
     Shortcut { sequence: "Ctrl+O"; enabled: browser.selectedCount > 0; onActivated: fileOpener.showSelected() }
     Shortcut { sequence: "Space"; enabled: listing.activeFocus && browser.selectedCount > 0 && !filePreview.opened; onActivated: filePreview.showSelected() }
     Dialog {
