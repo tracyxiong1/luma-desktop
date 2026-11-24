@@ -1,7 +1,7 @@
 """Independent native Files application; directory I/O stays in scan workers."""
 import argparse
 from bisect import bisect_left, insort
-from collections import Counter, defaultdict
+from collections import Counter, defaultdict, deque
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
 import json
@@ -27,7 +27,7 @@ from output_observer import OutputObserver
 from scan import display
 from tab_session import (
     MAX_HISTORY_ENTRIES, MAX_SELECTION_ITEMS, MAX_TABS, MAX_WINDOWS, SelectionState, TabSession, TabState,
-    read_selected_entry,
+    bounded_history, read_selected_entry, valid_path,
 )
 from tasks import FileTasks
 from file_clipboard import FileClipboard
@@ -77,6 +77,11 @@ class Tab:
     def path(self):
         return self.history[self.position]
 
+    @classmethod
+    def from_state(cls, identity, state):
+        return cls(identity, list(state.history), state.position, state.hidden, state.sort, state.descending,
+                   saved_selection=state.selection, selection_pending=state.selection is not None)
+
 
 class TabModel(QAbstractListModel):
     EntryRole = int(Qt.UserRole) + 1
@@ -98,6 +103,7 @@ class TabModel(QAbstractListModel):
 
     def update(self, entries):
         identities = {entry['id'] for entry in entries}
+        existing = {entry['id'] for entry in self.entries}
         root = QModelIndex()
         for row in range(len(self.entries) - 1, -1, -1):
             if self.entries[row]['id'] not in identities:
@@ -105,9 +111,9 @@ class TabModel(QAbstractListModel):
                 self.entries.pop(row)
                 self.endRemoveRows()
         for row, entry in enumerate(entries):
-            if row == len(self.entries):
+            if entry['id'] not in existing:
                 self.beginInsertRows(root, row, row)
-                self.entries.append(entry)
+                self.entries.insert(row, entry)
                 self.endInsertRows()
             elif self.entries[row] != entry:
                 self.entries[row] = entry
@@ -145,11 +151,7 @@ class Browser(QAbstractListModel):
         saved = tab_session.windows.get(window_slot) if tab_session else None
         if saved:
             tabs, self._active = saved
-            self._tabs = [
-                Tab(identity, list(state.history), state.position, state.hidden, state.sort, state.descending,
-                    saved_selection=state.selection, selection_pending=state.selection is not None)
-                for identity, state in enumerate(tabs, 1)
-            ]
+            self._tabs = [Tab.from_state(identity, state) for identity, state in enumerate(tabs, 1)]
         else:
             self._active = 0
             self._tabs = [Tab(1, [self.initial])]
@@ -157,6 +159,7 @@ class Browser(QAbstractListModel):
                 self.current.hidden = reveal[0].startswith('.')
                 self.current.saved_selection = SelectionState((reveal,), reveal, reveal)
                 self.current.selection_pending = True
+        self._closed_tabs = deque(maxlen=MAX_TABS)
         self._tab_model = TabModel(self.tab_entries(), self)
         self._diagnostic_path = None
         destination = os.environ.get('LUMA_FILES_STATE_LOG')
@@ -266,6 +269,13 @@ class Browser(QAbstractListModel):
 
     @Property(int, notify=changed)
     def activeTabId(self): return self.current.identity
+
+    @Property(bool, notify=changed)
+    def hasClosedTabs(self): return bool(self._closed_tabs)
+
+    @Property(bool, notify=changed)
+    def canReopenClosedTab(self):
+        return self.hasClosedTabs and len(self._tabs) < MAX_TABS and not self._closing
 
     @Property(bool, constant=True)
     def diagnostics(self): return self._diagnostic_path is not None
@@ -435,8 +445,8 @@ class Browser(QAbstractListModel):
         if not self._view_checkpoint.isActive():
             self._view_checkpoint.start()
 
-    def capture_selection(self, tab):
-        if not tab.selection_dirty:
+    def capture_selection(self, tab, *, force=False):
+        if not force and not tab.selection_dirty:
             return
         tab.selection_dirty = False
         by_name = {row['_name']: row for row in tab.rows}
@@ -1039,15 +1049,19 @@ class Browser(QAbstractListModel):
             self.current.error = f'You can have up to {MAX_TABS} tabs open.'
             self.publish()
             return False
+        self.insert_tab(len(self._tabs), Tab(self._next_id, [path]))
+        return True
+
+    def insert_tab(self, index, tab):
         self.cancel()
         self.beginResetModel()
-        self._tabs.append(Tab(self._next_id, [path], loading=True))
+        tab.loading = True
+        self._tabs.insert(index, tab)
         self._next_id += 1
-        self._active = len(self._tabs)-1
+        self._active = index
         self.endResetModel()
         self.publish(path=True, tabs=True)
         self.refresh()
-        return True
 
     @Slot(int)
     def switchTab(self, index):
@@ -1084,8 +1098,23 @@ class Browser(QAbstractListModel):
         return True
 
     @Slot(result=bool)
+    def reopenClosedTab(self):
+        if not self.canReopenClosedTab:
+            return False
+        index, state = self._closed_tabs.pop()
+        self.insert_tab(min(index, len(self._tabs)), Tab.from_state(self._next_id, state))
+        return True
+
+    @Slot(result=bool)
     def closeTab(self):
         if len(self._tabs) == 1: return False
+        tab = self.current
+        if valid_path(tab.path):
+            if not tab.selection_pending:
+                self.capture_selection(tab, force=True)
+            history, position = bounded_history(tab.history, tab.position)
+            state = TabState(history, position, tab.hidden, tab.sort, tab.descending, tab.saved_selection)
+            self._closed_tabs.append((self._active, state))
         self.cancel()
         self.beginResetModel()
         self._tabs.pop(self._active)

@@ -51,6 +51,12 @@ ApplicationWindow {
         if (!browser.closeTab()) root.close()
         else if (focusWasInStrip) tabs.focusTab(browser.activeTab)
     }
+    readonly property bool canReopenTab: browser.canReopenClosedTab && !root.chromeBlocked
+        && !previewDialog.visible && !listing.Drag.active && !tabs.Drag.active
+    function reopenTab(focusTab) {
+        const restoreFocus = focusTab || tabs.focusedTab !== null || reopenTabButton.activeFocus
+        if (browser.reopenClosedTab() && restoreFocus) tabs.focusTab(browser.activeTab)
+    }
     function focusAfterFavoriteRemoval() {
         if (favoriteToggle.enabled)
             favoriteToggle.forceActiveFocus(Qt.OtherFocusReason);
@@ -353,6 +359,7 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+L"; onActivated: root.locate() }
     Shortcut { sequence: "Ctrl+N"; onActivated: fileWindows.newWindow(browser) }
     Shortcut { sequence: "Ctrl+T"; onActivated: browser.newTab() }
+    Shortcut { sequence: "Ctrl+Shift+T"; enabled: root.canReopenTab; onActivated: root.reopenTab(false) }
     Shortcut { sequence: "Ctrl+W"; onActivated: root.closeCurrentTab() }
     Shortcut { sequence: "Ctrl+Tab"; onActivated: browser.cycleTab(1) }
     Shortcut { sequence: "Ctrl+Shift+Tab"; onActivated: browser.cycleTab(-1) }
@@ -1607,6 +1614,21 @@ ApplicationWindow {
                         }
                     }
                 }
+                Item {
+                    implicitWidth: reopenTabButton.implicitWidth
+                    implicitHeight: reopenTabButton.implicitHeight
+                    ToolButton {
+                        id: reopenTabButton
+                        anchors.fill: parent
+                        text: "↶"
+                        visible: browser.hasClosedTabs
+                        enabled: root.canReopenTab
+                        Accessible.name: "Reopen closed tab"
+                        ToolTip.visible: hovered
+                        ToolTip.text: "Reopen Closed Tab (Ctrl+Shift+T)"
+                        onClicked: root.reopenTab(true)
+                    }
+                }
                 ToolButton { id: newTab; text: "+"; Accessible.name: "New tab"; onClicked: browser.newTab() }
                 ToolButton { id: closeTab; text: "×"; Accessible.name: "Close tab"; onClicked: root.closeCurrentTab() }
                 ToolButton {
@@ -2623,6 +2645,7 @@ ApplicationWindow {
             contextOpenArmed: defaultOpen.handle.length > 0,
             contextGeometry: fileMenu.visible ? box(fileMenu.background) : ({}),
             up: box(up), refresh: box(refresh), newTab: box(newTab), closeTab: box(closeTab), hidden: box(hidden),
+            reopenTab: reopenTabButton.visible ? box(reopenTabButton) : ({}),
             breadcrumbsMoving: breadcrumbs.moving || breadcrumbs.flicking, sortPopupVisible: sort.popup.visible, sort: box(sort), descending: box(descending), listing: box(listing), places: box(places),
             favoriteToggle: box(favoriteToggle), favoriteTogglePressed: favoriteToggle.pressed,
             favoriteRows: favoriteRows, favoriteList: box(favoriteList),
