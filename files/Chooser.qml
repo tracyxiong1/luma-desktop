@@ -218,7 +218,7 @@ ApplicationWindow {
                     onCurrentIndexChanged: if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain)
                     FileSelectionEvents {
                         id: selectionEvents
-                        browser: listing.model
+                        fileBrowser: listing.model
                         view: listing
                         publishAllowed: listing.interactionAllowed
                     }
