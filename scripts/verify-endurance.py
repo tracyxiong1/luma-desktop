@@ -296,6 +296,7 @@ def audit_report(directory):
     gaps = [later - earlier for earlier, later in zip(times, times[1:])]
     audit = dict(status=driver_status, driver_status=driver_status, input=input_mode,
                  requested_seconds=requested, steady_cycles=len(steady),
+                 first_sampled_seconds=times[0] if times else None,
                  sampled_seconds=times[-1] if times else None, memory=memory,
                  max_sample_interval_seconds=round(max(gaps), 3) if gaps else None,
                  trailing_partial_record=partial, result_sha256=hashlib.sha256(result_data).hexdigest(),
@@ -312,6 +313,7 @@ def audit_report(directory):
     checks = dict(
         completed_workload=result.get('workload_finished', True) is True and elapsed >= requested,
         sample_sequence=bool(times) and result.get('steady_cycles') == len(times) and elapsed >= times[-1],
+        sampled_duration=bool(times) and times[-1] >= requested,
         clean_shutdown=result.get('session_status') == 'stopped' and result.get('session_failure', True) is None
         and not result.get('first_process_exit_observation'),
         growth_budget=memory['budget_status'] == 'within_budget',
@@ -445,9 +447,11 @@ def exercise(args, run, home, result, product, launch_options):
                     log_sample(run.parent / 'samples.jsonl', {**event, **reading})
                     samples.append(reading)
                     result['steady_cycles'] = len(samples)
-                    remaining = deadline - time.monotonic()
-                    if remaining <= 0:
+                    if reading['elapsed_seconds'] >= args.seconds:
                         break
+                    # Writing the sample can cross the deadline. In that case,
+                    # run the final cycle without waiting for the next period.
+                    remaining = max(0, deadline - time.monotonic())
                     if events := poll.poll(round(min(remaining, args.period) * 1000)):
                         alive(events)
                 result['elapsed_seconds'] = round(time.monotonic() - start, 3)

@@ -81,9 +81,21 @@ class EnduranceAuditTests(unittest.TestCase):
         self.write_report(elapsed=elapsed, totals=(650_000,) * (elapsed // 60))
         audit = self.audit()
         self.assertEqual(audit['status'], 'duration_met')
+        self.assertEqual(audit['first_sampled_seconds'], 60)
         self.assertEqual(audit['sampled_seconds'], elapsed)
         self.assertEqual(audit['max_sample_interval_seconds'], 60)
         self.assertTrue(all(audit['checks'].values()))
+
+    def test_reported_duration_cannot_extend_a_short_sample_log(self):
+        self.write_report()
+        required = ENDURANCE['ENDURANCE_SECONDS']
+        self.report.update(requested_seconds=required, elapsed_seconds=required)
+        audit = self.audit()
+        self.assertEqual(audit['status'], 'failed')
+        self.assertEqual(audit['sampled_seconds'], 120)
+        self.assertTrue(audit['checks']['completed_workload'])
+        self.assertTrue(audit['checks']['sample_sequence'])
+        self.assertFalse(audit['checks']['sampled_duration'])
 
     def test_short_run_and_running_report_never_satisfy_full_duration(self):
         self.write_report(mode='native')
