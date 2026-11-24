@@ -83,6 +83,10 @@ class Preview(QObject):
     def passwordRequired(self):return self._password_needed
     @Property(str,notify=changed)
     def message(self):return display(self._animation_message or self._copy_message or self._result.get('message',''))
+    @Property(str, notify=changed)
+    def copyNotice(self):
+        return '' if self._copying else display(self._copy_message)
+
     @Property(bool,notify=changed)
     def canCopyImage(self):
         return self.clipboard is not None and self._opened and not self._copying and self.kind=='image' and self.status=='ready'
@@ -492,10 +496,10 @@ class Preview(QObject):
         if view_key != self._view_key:
             self._view_key = view_key
             self._view_revision += 1
+            self._copy_message = ''
         if signature != self._signature:
             self._kind_hint = ''
             self._pages_hint = 0
-            self._copy_message = ''
             self._pdf_password = None
             self._password_needed = False
             self.reset_find_scope()

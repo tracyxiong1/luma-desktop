@@ -691,6 +691,41 @@ ApplicationWindow {
                 clip: true
                 onWidthChanged: if (previewDialog.visible) Qt.callLater(previewDialog.updatePreviewViewport)
                 onHeightChanged: if (previewDialog.visible) Qt.callLater(previewDialog.updatePreviewViewport)
+                Item {
+                    id: copyNotice
+                    anchors.fill: parent
+                    readonly property bool canAnnounce: root.active && previewDialog.opened
+                    readonly property string result: filePreview.copyNotice
+                    property string legacyText: ""
+                    visible: canAnnounce && legacyText.length > 0
+                    Accessible.role: Accessible.Notification
+                    Accessible.name: legacyText
+                    Accessible.focusable: false
+
+                    function clear() {
+                        copyAnnouncement.stop()
+                        legacyText = ""
+                    }
+                    onCanAnnounceChanged: if (!canAnnounce) clear()
+                    onResultChanged: {
+                        clear()
+                        if (canAnnounce && result.length > 0) {
+                            copyAnnouncement.interval = browser.has_announcement_listener() ? 350 : 1200
+                            copyAnnouncement.start()
+                        }
+                    }
+                    Timer {
+                        id: copyAnnouncement
+                        onTriggered: {
+                            if (!copyNotice.canAnnounce || !copyNotice.result.length)
+                                return
+                            if (browser.has_announcement_listener())
+                                previewStatus.Accessible.announce(copyNotice.result, Accessible.Polite)
+                            else
+                                copyNotice.legacyText = copyNotice.result
+                        }
+                    }
+                }
                 RowLayout {
                     id: passwordPrompt
                     anchors.centerIn: parent

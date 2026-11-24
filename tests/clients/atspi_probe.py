@@ -143,6 +143,10 @@ class Probe:
             registered = self.call('org.a11y.atspi.Registry', '/org/a11y/atspi/registry',
                                    'org.a11y.atspi.Registry', 'GetRegisteredEvents')[0]
             return sorted({event_type for _, event_type in registered})
+        if command == 'subscribe_announcements':
+            self.call('org.a11y.atspi.Registry', '/org/a11y/atspi/registry',
+                      'org.a11y.atspi.Registry', 'RegisterEvent', '(sass)', ('Object:Announcement:', [], ''))
+            return True
         if command in ('press', 'action'):
             path = request['path']
             name = 'press' if command == 'press' else request['name'].casefold()

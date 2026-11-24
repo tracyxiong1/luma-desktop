@@ -92,10 +92,38 @@ def exercise(desk, folder, original, record):
     value = preview_ready('01-full-size.png')
     assert value['preview']['render_width'] < original['size'][0]
     before = generation()
-    desk.send('key', 'ctrl+c')
-    wait(lambda: state()['preview'].get('copy_message') == 'Image copied.' and generation() > before,
-         'real preview Ctrl+C publishes an image')
-    record('Qt preview Ctrl+C publishes an image while the rendered preview remains scaled')
+    accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+    copied_text = 'Image copied.'
+    limit_text = 'The full-size PNG exceeds the 4 MiB clipboard limit.'
+
+    def last_event(actor):
+        events = actor.request('events')
+        return events[-1]['sequence'] if events else 0
+
+    def announcements(actor, after, text):
+        return [event for event in actor.request('events', after=after)
+                if event['member'] == 'Announcement' and event['args'][3] == text]
+
+    actor = accessibility(desk.session, run)
+    try:
+        wait(lambda: actor.request('retarget', pid=files['pid']), 'Files AT-SPI for image copy')
+        assert 'Object:Announcement:' not in actor.request('registered_event_types')
+        image = actor.node('01-full-size.png', 'graphic', focused=True)
+        mark = last_event(actor)
+        desk.send('key', 'ctrl+c')
+        wait(lambda: state()['preview'].get('copy_message') == copied_text and generation() > before,
+             'real preview Ctrl+C publishes an image')
+        notice = actor.node(copied_text, 'notification')
+        assert {'focused', 'focusable'}.isdisjoint(notice['states'])
+        shown = [event for event in actor.request('events', after=mark)
+                 if event['path'] == notice['path'] and event['member'] == 'StateChanged'
+                 and event['args'][:2] == ['showing', 1]]
+        assert len(shown) == 1 and shown[0]['sender'] == notice['service'], shown
+        assert actor.node('01-full-size.png', 'graphic', focused=True)['path'] == image['path']
+    finally:
+        actor.close()
+    record('Qt preview Ctrl+C publishes an image and a legacy result notification without moving graphic focus',
+           showing=shown[0])
 
     gtk = wait(lambda: named('Luma GTK Probe'), 'native GTK window')
     legacy = wait(lambda: named('Luma X11 Probe'), 'XWayland GTK window')
@@ -162,13 +190,25 @@ def exercise(desk, folder, original, record):
     value = preview_ready('02-over-limit.png')
     assert value['ui']['previewCopyImage']['enabled']
     before = generation()
-    desk.click(active_files, value['ui']['previewCopyImage'])
-    wait(lambda: 'exceeds the 4 MiB clipboard limit' in state()['preview'].get('copy_message', ''),
-         'the actual Copy Image button shows a bounded output error')
+    actor = accessibility(desk.session, run)
+    try:
+        scope = wait(lambda: actor.request('retarget', pid=files['pid']), 'Files AT-SPI for copy limit')
+        assert actor.request('subscribe_announcements')
+        assert 'Object:Announcement:' in actor.request('registered_event_types')
+        mark = last_event(actor)
+        desk.click(active_files, value['ui']['previewCopyImage'])
+        wait(lambda: state()['preview'].get('copy_message') == limit_text,
+             'the actual Copy Image button shows a bounded output error')
+        events = wait(lambda: announcements(actor, mark, limit_text), 'copy limit has an AT-SPI Announcement')
+        assert len(events) == 1 and events[0]['sender'] == scope['service'] and events[0]['args'][1] == 1
+        assert not actor.find(limit_text, 'notification')
+    finally:
+        actor.close()
     assert generation() == before
     assert state()['ui']['previewImageStatus'] == 1
     paste_gtk(gtk, 'gtk', 3)
-    record('oversized copy leaves the preview usable and keeps the previous image on the clipboard')
+    record('oversized copy sends one polite AT-SPI Announcement and keeps the preview and old clipboard usable',
+           announcement=events[0])
 
     activate(files)
     desk.click(desk.window(application.FILES), state()['ui']['previewPrevious'])
@@ -280,7 +320,6 @@ def exercise(desk, folder, original, record):
 
         return value, wait(painted, f'TIFF page {page} paints the expected color')
 
-    accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
     actor = accessibility(desk.session, run)
     try:
         wait(lambda: actor.request('retarget', pid=files['pid']), 'Files AT-SPI for TIFF')
@@ -324,6 +363,10 @@ def exercise(desk, folder, original, record):
         assert rgba.size == (720, 720) and rgba.getpixel((360, 360)) == (60, 140, 220, 255)
     assert hashlib.sha256(scan_path.read_bytes()).hexdigest() == scan_hash
     activate(files)
+    desk.click(desk.window(application.FILES), state()['ui']['previewPagePrevious'])
+    second_page, _ = tiff_page(2)
+    assert not second_page['preview']['copy_message']
+    record('moving to a different TIFF page clears the copy result from the previous page')
     desk.click(desk.window(application.FILES), state()['ui']['previewPrevious'])
     camera_again = preview_ready('05-camera.jpg')
     assert not camera_again['ui']['previewPageNumberVisible']
