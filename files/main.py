@@ -13,7 +13,7 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 from qt_runtime import preload_python_gui
 PROJECT_QT_GUI = preload_python_gui() is not None
 
-from PySide6.QtCore import QAbstractListModel, QModelIndex, QObject, Property, Signal, Slot, Qt, QUrl, QProcess, QTimer
+from PySide6.QtCore import QAbstractListModel, QEvent, QModelIndex, QObject, Property, Signal, Slot, Qt, QUrl, QProcess, QTimer
 from PySide6.QtGui import QAccessible, QAccessibleEvent, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtQml import QQmlApplicationEngine
 from application_content import FIELDS
@@ -66,6 +66,7 @@ class Tab:
 
 class Browser(QAbstractListModel):
     changed = Signal()
+    renderScaleChanged = Signal()
     pathChanged = Signal()
     tabsChanged = Signal()
     placesChanged = Signal()
@@ -77,6 +78,7 @@ class Browser(QAbstractListModel):
         super().__init__()
         self.initial = os.path.abspath(os.path.expanduser(initial))
         self.window_slot = window_slot
+        self.window = None
         self._tab_session = tab_session
         self.placement_warning = ''
         saved = tab_session.windows.get(window_slot) if tab_session else None
@@ -123,6 +125,15 @@ class Browser(QAbstractListModel):
         if tab_session is not None:
             tab_session.changed.connect(self.changed)
         QTimer.singleShot(0, self.refresh)
+
+    @Property(float, notify=renderScaleChanged)
+    def renderScale(self):
+        return self.window.devicePixelRatio() if self.window is not None else 1.0
+
+    def eventFilter(self, watched, event):
+        if watched is self.window and event.type() == QEvent.Type.DevicePixelRatioChange:
+            self.renderScaleChanged.emit()
+        return super().eventFilter(watched, event)
 
     @property
     def current(self):
@@ -807,7 +818,7 @@ class Browser(QAbstractListModel):
     @Slot('QVariantMap')
     def recordUi(self, ui):
         if self._diagnostic_path is not None:
-            ui['scale'] = self.window.devicePixelRatio()
+            ui['scale'] = self.renderScale
             ui['nativeFocused'] = QGuiApplication.focusWindow() is self.window
             focused = QGuiApplication.focusWindow()
             ui['focusWindow'] = None if focused is None else dict(title=focused.title(),
@@ -871,6 +882,8 @@ class FilesWindows(QObject):
             shiboken6.delete(browser)
             return False
         browser.window = engine.rootObjects()[0]
+        browser.window.installEventFilter(browser)
+        browser.renderScaleChanged.emit()
         self.opened[slot] = (browser, engine)
         if self.session is not None:
             identity = self.session.identity(slot, legacy_primary=starting and slot == 1)

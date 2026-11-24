@@ -9,10 +9,11 @@ from PySide6.QtNetwork import QLocalSocket
 
 class OutputObserver(QObject):
     changed = Signal()
+    workAreasChanged = Signal()
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._area, self._epoch, self._buffer = {}, None, bytearray()
+        self._area, self._areas, self._epoch, self._buffer = {}, {}, None, bytearray()
         self.socket = QLocalSocket(self)
         self.retry = QTimer(self)
         self.retry.setSingleShot(True)
@@ -26,6 +27,20 @@ class OutputObserver(QObject):
 
     @Property('QVariantMap', notify=changed)
     def workArea(self): return self._area
+
+    @Property('QVariantMap', notify=workAreasChanged)
+    def workAreas(self): return self._areas
+
+    def update_areas(self, outputs):
+        area = outputs[0].get('work_area', {}) if outputs else {}
+        areas = {output['name']: output['work_area'] for output in outputs if 'work_area' in output}
+        primary_changed = area != self._area
+        areas_changed = areas != self._areas
+        self._area, self._areas = area, areas
+        if primary_changed:
+            self.changed.emit()
+        if areas_changed:
+            self.workAreasChanged.emit()
 
     def connect(self):
         runtime = os.environ.get('XDG_RUNTIME_DIR')
@@ -45,9 +60,7 @@ class OutputObserver(QObject):
         if self.socket.write(raw) != len(raw): self.socket.abort()
 
     def disconnected(self):
-        if self._area:
-            self._area = {}
-            self.changed.emit()
+        self.update_areas([])
         self._epoch = None
         self.retry.start()
 
@@ -68,11 +81,7 @@ class OutputObserver(QObject):
                     self._epoch = value['epoch']
                     self.write(dict(command='subscribe', id=2, epoch=self._epoch))
                 elif value.get('event') == 'snapshot' and value.get('epoch') == self._epoch:
-                    outputs = value['state']['outputs']
-                    area = outputs[0].get('work_area', {}) if outputs else {}
-                    if area != self._area:
-                        self._area = area
-                        self.changed.emit()
+                    self.update_areas(value['state']['outputs'])
             except (ValueError, KeyError, TypeError):
                 self.socket.abort()
                 return

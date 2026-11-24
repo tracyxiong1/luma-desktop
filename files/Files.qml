@@ -20,12 +20,14 @@ ApplicationWindow {
     background: Luma.WindowBackdrop { targetWindow: root; appearance: theme }
     header: Luma.WindowTitleBar { id: chrome; targetWindow: root; appearance: theme; modalBlocked: root.chromeBlocked }
     function fitToOutput() {
-        let area = outputs.workArea;
+        const current = root.screen ? outputs.workAreas[root.screen.name] : null;
+        const area = current || outputs.workArea;
         if (!area.width || visibility !== Window.Windowed) return;
         width = Math.min(width, Math.max(minimumWidth, area.width));
         height = Math.min(height, Math.max(minimumHeight, area.height));
     }
-    Connections { target: outputs; function onChanged() { root.fitToOutput(); } }
+    Connections { target: outputs; function onWorkAreasChanged() { root.fitToOutput(); } }
+    onScreenChanged: fitToOutput()
     onClosing: close => {
         if (fileTasks.mutating && !browser.closingReady) { close.accepted = false; closeTask.open(); return; }
         if (!browser.closingReady) { close.accepted = false; browser.shutdown(); return; }
@@ -140,6 +142,7 @@ ApplicationWindow {
     Dialog {
         id: previewDialog
         property real zoom: 1
+        readonly property real renderScale: browser.renderScale
         property bool findOpen: false
         readonly property var findView: filePreview.findView
         readonly property int findScope: filePreview.findScope
@@ -153,6 +156,7 @@ ApplicationWindow {
         }
         onFindViewChanged: Qt.callLater(previewImageScroll.revealMatch)
         onZoomChanged: if (visible) Qt.callLater(updatePreviewViewport)
+        onRenderScaleChanged: if (visible) Qt.callLater(updatePreviewViewport)
         parent: root.contentItem
         anchors.centerIn: parent
         width: Math.max(0, Math.min(840, parent.width - 24))
@@ -215,8 +219,8 @@ ApplicationWindow {
         }
         function updatePreviewViewport() {
             previewImageScroll.reframe()
-            filePreview.viewport(Math.round(previewViewport.width * previewViewport.Screen.devicePixelRatio * zoom),
-                                 Math.round(previewViewport.height * previewViewport.Screen.devicePixelRatio * zoom))
+            filePreview.viewport(Math.round(previewViewport.width * renderScale * zoom),
+                                 Math.round(previewViewport.height * renderScale * zoom))
         }
         contentItem: ColumnLayout {
             id: previewPane
@@ -438,7 +442,6 @@ ApplicationWindow {
                 Layout.fillHeight: true
                 Layout.minimumHeight: 0
                 clip: true
-                Screen.onDevicePixelRatioChanged: if (previewDialog.visible) Qt.callLater(previewDialog.updatePreviewViewport)
                 onWidthChanged: if (previewDialog.visible) Qt.callLater(previewDialog.updatePreviewViewport)
                 onHeightChanged: if (previewDialog.visible) Qt.callLater(previewDialog.updatePreviewViewport)
                 RowLayout {

@@ -40,7 +40,7 @@ def animated(directory):
     red.save(directory/'19-still.gif')
 
 
-def create(directory, *, third_page=False, search_text=False, protected=False):
+def create(directory, *, third_page=False, search_text=False, protected=False, center_marker=False):
     directory=Path(directory);directory.mkdir(parents=True,exist_ok=True)
     content='<b>Literal preview</b>\n中文与 emoji 🐱 · e\u0301\nمرحبا — Hello\n'
     (directory/'01-text.txt').write_text(content)
@@ -65,6 +65,8 @@ painter.fillRect(20,20,180,120,QColor('red'));painter.setPen(QColor('black'));pa
 assert writer.newPage()
 painter.fillRect(0,0,writer.width(),writer.height(),QColor('white'))
 painter.fillRect(20,20,180,120,QColor('blue'));painter.drawText(20,190,'PDF Page Two')
+if sys.argv[4] == 'True':
+    painter.fillRect(150,330,300,240,QColor('blue'))
 if sys.argv[3] == 'True':
     painter.drawText(30,300,'Search marker')
 if sys.argv[2] == 'True':
@@ -76,7 +78,8 @@ if sys.argv[2] == 'True':
         painter.drawText(45,710,'SEARCH MARKER')
 painter.end()
 '''
-    subprocess.run([str(ROOT/'.local/venv/bin/python'), '-c', code, request, str(third_page), str(search_text)],
+    subprocess.run([str(ROOT/'.local/venv/bin/python'), '-c', code, request, str(third_page), str(search_text),
+                    str(center_marker)],
                    check=True, capture_output=True)
     if protected:
         shutil.copyfile(PROTECTED_FIXTURE, directory/'15-protected.pdf')
