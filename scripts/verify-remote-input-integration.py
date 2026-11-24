@@ -796,6 +796,9 @@ def main():
             return latest
 
         wait(lambda: window('qt') and window('gtk') and (run / 'gtk-geometry.json').exists(), 'actual Qt and GTK windows')
+        shell_state = run / 'shell-state.json'
+        wait(lambda: shell_state.is_file() and read_json(shell_state).get('switcher_ui', {}).get('dock_buttons'),
+             'actual Shell Dock ready for input')
         authenticate(session['remote'])
         initial = phase('fenced', count=0, owner=True)
         assert initial['source_epoch'] == source
