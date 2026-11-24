@@ -69,6 +69,7 @@ ApplicationWindow {
                 return
             const options = index === -1 ? {} : browser.menuActions(index)
             if (index !== -1 && options.transfer === undefined) return
+            defaultOpen.cancelActivation()
             listing.clearNamePrefix()
             root.focusFiles()
             row = index
@@ -102,6 +103,7 @@ ApplicationWindow {
         }
         onClosed: Qt.callLater(() => {
             if (visible) return
+            defaultOpen.cancelActivation()
             directoryGeneration = -1
             originalSelection = []
             actions = ({})
@@ -114,6 +116,60 @@ ApplicationWindow {
             included: fileMenu.actions.folder === true && !fileMenu.backgroundMenu
             enabled: fileMenu.actions.readable === true
             onTriggered: if (fileMenu.current()) fileOpener.activateFolder(fileMenu.row)
+        }
+        ContextAction {
+            id: defaultOpen
+            text: "Open"
+            included: fileMenu.actions.openWith === true && !fileMenu.backgroundMenu
+            property string handle: ""
+            property int activationKey: 0
+
+            function beginActivation(key) {
+                cancelActivation()
+                if (fileMenu.current())
+                    handle = fileOpener.beginDefault(fileMenu.row, fileOpener.inputReceipt())
+                activationKey = key
+            }
+            function cancelActivation() {
+                if (handle.length) fileOpener.cancelDefault()
+                handle = ""
+                activationKey = 0
+            }
+            function finishActivation() {
+                const original = handle
+                handle = ""
+                activationKey = 0
+                if (!original.length) return
+                if (fileMenu.current()) fileOpener.finishDefault(original, fileOpener.inputReceipt())
+                else fileOpener.cancelDefault()
+            }
+            function isActivationKey(key) {
+                return key === Qt.Key_Return || key === Qt.Key_Enter || key === Qt.Key_Space
+            }
+
+            onPressed: beginActivation(0)
+            onClicked: if (!activationKey) finishActivation()
+            onCanceled: cancelActivation()
+            onActiveFocusChanged: if (!activeFocus && activationKey) cancelActivation()
+            Keys.onPressed: event => {
+                if (!isActivationKey(event.key)) return
+                event.accepted = true
+                if (!event.isAutoRepeat) beginActivation(event.key)
+            }
+            Keys.onReleased: event => {
+                if (!isActivationKey(event.key)) return
+                event.accepted = true
+                if (!event.isAutoRepeat && event.key === activationKey) {
+                    finishActivation()
+                    fileMenu.dismiss()
+                }
+            }
+            Accessible.onPressAction: {
+                if (!fileMenu.current()) return
+                cancelActivation()
+                fileOpener.showSelected()
+                fileMenu.dismiss()
+            }
         }
         ContextAction {
             text: "Quick Preview"
@@ -2051,6 +2107,7 @@ ApplicationWindow {
             browser.recordUi({chrome:chrome.diagnostics(),resizeFrame:chrome.resizeFrame.diagnostics(),address: box(address), addressText: address.text, back: box(back), forward: box(forward),
             generation: browser.generation, path: browser.path, busy: browser.busy,
             contextVisible: fileMenu.visible, contextRow: fileMenu.row, contextEntries: contextEntries,
+            contextOpenArmed: defaultOpen.handle.length > 0,
             contextGeometry: fileMenu.visible ? box(fileMenu.background) : ({}),
             up: box(up), refresh: box(refresh), newTab: box(newTab), closeTab: box(closeTab), hidden: box(hidden),
             breadcrumbsMoving: breadcrumbs.moving || breadcrumbs.flicking, sortPopupVisible: sort.popup.visible, sort: box(sort), descending: box(descending), listing: box(listing), places: box(places),

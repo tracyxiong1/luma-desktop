@@ -732,8 +732,11 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                      'Escape closes the menu and restores list focus')
                 assert selected_names() == {'c.txt'}
                 ev('key', 'shift+F10')
+                wait(lambda: files()['ui']['contextVisible'] and menu_item('Open')['focused'],
+                     'Shift+F10 focuses the first action for a file')
+                ev('key', 'Down')
                 wait(lambda: files()['ui']['contextVisible'] and menu_item('Quick Preview')['focused'],
-                     'Shift+F10 opens at the focused row and focuses the first action')
+                     'keyboard navigation focuses Quick Preview for the same file')
                 accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
                 actor = accessibility(session, run)
                 wait(lambda: actor.request('retarget', pid=app_pid), 'Files AT-SPI application for the context menu')

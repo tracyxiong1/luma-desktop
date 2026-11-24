@@ -5,6 +5,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
 import signal
 import socket
 import subprocess
@@ -28,18 +29,39 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'VERSION'))
     parser.add_argument('--context-menu', action='store_true', help='invoke Open With from the real file row menu')
     parser.add_argument('--default-applications', action='store_true')
     parser.add_argument('--direct-default', action='store_true')
+    parser.add_argument('--context-default', choices=('pointer', 'keyboard'),
+                        help='invoke the default application from the real file row menu')
     parser.add_argument('--double-click-default', action='store_true')
     parser.add_argument('--replay-default', action='store_true')
     parser.add_argument('--cancel-prepared-default', action='store_true')
     parser.add_argument('--settings-defaults', action='store_true')
     args = parser.parse_args()
+    if args.context_default:
+        if args.double_click_default:
+            parser.error('--context-default and --double-click-default are separate input paths')
+        args.direct_default = True
     if args.context_menu and args.direct_default:
         parser.error('--context-menu exercises the explicit application chooser')
     if args.settings_defaults and not args.direct_default:parser.error('--settings-defaults requires --direct-default')
     if args.cancel_prepared_default and not(args.direct_default and args.replay_default):parser.error('--cancel-prepared-default requires --direct-default --replay-default')
+    if args.cancel_prepared_default and args.installed_bundle:
+        parser.error('The Shell cancellation fixture requires a workspace run')
+    product_root = ROOT
+    launcher = [str(ROOT/'scripts/run-session.sh'), '--profile', args.profile]
+    bundle = None
+    if args.installed_bundle:
+        from releasectl import Releases
+
+        store, version = args.installed_bundle
+        releases = Releases(Path(store))
+        product_root, bundle = releases.validate(version)
+        launcher = [sys.executable, str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
+                    'launch', '--bundle', version, '--']
+        release_checks = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
     run=ROOT/'.local/verification'/f'open-with-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}';run.mkdir(parents=True)
     desktop=run/'desktop';home=run/'home';home.mkdir();fixture=home/'Documents';fixture.mkdir();source=fixture/'literal 中文.txt';source.write_text('original content')
     probe=run/'probe.py';probe.write_text('''import sys,os,json
@@ -55,13 +77,19 @@ app=QApplication([sys.argv[0]]);app.setDesktopFileName('org.luma.OpenProbe')
 w=QLabel('Original managed document application');w.resize(420,200);w.setWindowTitle('Open With Probe');w.show()
 shortcut=QShortcut(QKeySequence('Ctrl+Q'),w);shortcut.activated.connect(app.quit)
 raise SystemExit(app.exec())
-'''.replace('ROOT_SCRIPTS',repr(str(ROOT/'scripts'))))
+'''.replace('ROOT_SCRIPTS',repr(str(product_root/'scripts'))))
     sources=[Path(__file__),*[p for folder in ('shell','files')for p in (ROOT/folder).glob('*')if p.is_file()],*[ROOT/'scripts'/n for n in ('application_content.py','application_service.py','application_exec_gate.py','application_journal.py','content_open_worker.py','content_handlers.py','mime_preferences.py','mime_preferences_worker.py','mime_associations.py','desktop_catalog.py','run-session.py')],ROOT/'crates/luma-compositor/src/control.rs',ROOT/'crates/luma-compositor/src/window_layout.rs']
     sources.extend([ROOT/'ui/tokens.json', *sorted((ROOT/'ui/Luma').glob('*')),
                     ROOT/'scripts/validation_dock.py', ROOT/'scripts/validation_shell_supervision.py'])
+    if args.context_menu:
+        sources.extend((ROOT/'scripts/verify-shell-accessibility.py', ROOT/'tests/clients/atspi_probe.py'))
     if args.settings_defaults:sources.extend([*(p for p in (ROOT/'settings').glob('*')if p.is_file()),*(ROOT/'scripts'/n for n in ('default_applications_model.py','default_applications_worker.py','default_applications_validation.py'))])
     sources=list(dict.fromkeys([*sources,*(ROOT/name for name in BUILD_INPUTS),*sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]))
-    sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest();result=dict(remote=args.remote_input,scope='actual Files selection and Shell Open With confirmation through original Core receipts and managed content execution',checks=[],sources={str(p.relative_to(ROOT)):sha(p)for p in sources},references=_transport.reference_processes(),gpu_validation=False,default_applications=args.default_applications,direct_default=args.direct_default,double_click_default=args.double_click_default,replay_default=args.replay_default,cancel_prepared_default=args.cancel_prepared_default,settings_defaults=args.settings_defaults)
+    sources = [product_root/path.relative_to(ROOT) for path in sources]
+    sha=lambda p:hashlib.sha256(p.read_bytes()).hexdigest();result=dict(remote=args.remote_input,scope='actual Files selection and Shell Open With confirmation through original Core receipts and managed content execution',checks=[],sources={str(p.relative_to(product_root)):sha(p)for p in sources},references=_transport.reference_processes(),gpu_validation=False,default_applications=args.default_applications,direct_default=args.direct_default,double_click_default=args.double_click_default,replay_default=args.replay_default,cancel_prepared_default=args.cancel_prepared_default,settings_defaults=args.settings_defaults,context_default=args.context_default)
+    if bundle:
+        result['installed_bundle'] = dict(name=version, commit=bundle['commit'], profile=bundle['profile'])
+        result['verifier_sha256'] = sha(Path(__file__))
     process=None;session=None;control=None
     def read(path):return json.loads(path.read_text())if path.exists()else{}
     def check(name,**values):result['checks'].append(dict(name=name,passed=True,**values));print(name,flush=True)
@@ -72,12 +100,13 @@ raise SystemExit(app.exec())
             if value:owned[pid]=value
     snapshots=run/'source-inputs';snapshots.mkdir()
     for source_path in sources:
-        dest=snapshots/source_path.relative_to(ROOT);dest.parent.mkdir(parents=True,exist_ok=True);dest.write_bytes(source_path.read_bytes())
+        dest=snapshots/source_path.relative_to(product_root);dest.parent.mkdir(parents=True,exist_ok=True);dest.write_bytes(source_path.read_bytes())
     try:
         flags=['--with-remote']if args.remote_input else[]
-        flags += ['--profile', args.profile]
         result['context_menu']=args.context_menu
         launch_env=dict(os.environ,HOME=str(home))
+        if args.context_menu:
+            launch_env['QT_LINUX_ACCESSIBILITY_ALWAYS_ON'] = '1'
         if args.cancel_prepared_default:
             hook=run/'cancel-prepared';hook.mkdir();module=hook/'sitecustomize.py'
             module.write_text('''import builtins,json
@@ -100,11 +129,13 @@ builtins.__import__=importing
 '''.replace('CAPTURE',repr(str(hook/'actual-prepared.json'))))
             result.setdefault('private_sources',{})[str(module.relative_to(ROOT))]=sha(module)
             launch_env['PYTHONPATH']=str(hook)
-        process=subprocess.Popen([str(ROOT/'scripts/run-session.sh'),'--output-dir',str(desktop),*flags],env=launch_env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+        process=subprocess.Popen([*launcher,'--output-dir',str(desktop),*flags],env=launch_env,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
         def ready():
             if process.poll()is not None:raise RuntimeError(process.communicate())
             return read(desktop/'session.json')
         session=wait(ready,'owned session',40);result['core']=session['compositor_build'];result['qt']=session['qt_build']
+        if bundle:
+            release_checks['verify_compositor'](session, product_root, bundle)
         control=ControlClient(session['runtime']);state=lambda:control.state()['state']
         def ev(*args):
             with(run/'input.jsonl').open('a')as log:log.write(json.dumps(dict(time_ns=time.monotonic_ns(),arguments=args))+'\n')
@@ -163,32 +194,104 @@ builtins.__import__=importing
             value=read(desktop/'files-state.json');own(value.get('worker_pid'));return value
         f=wait(lambda:files()if files().get('rows')and not files().get('busy')and files().get('ui',{}).get('listing')else None,'Files listing',20)
         w=wait(lambda:next((w for w in state()['windows']if w['app_id']=='org.luma.Files'and w['visible']),None),'Files visible')
+        if bundle:
+            release_checks['verify_qt'](w['pid'], product_root, 'files/main.py')
+            check('the running Files and compositor binaries come from the validated installed archive')
         listing=f['ui']['listing'];ev('mousemove',round(w['x']+listing['x']+100),round(w['y']+listing['y']+24))
         if not args.context_menu and not(args.direct_default and args.double_click_default):ev('click',1)
         def chooser():
             value=read(desktop/'shell-state.json').get('content_open',{});own(value.get('worker_pid'));own(value.get('defaults',{}).get('worker_pid'));return value
         def dialog():return next((w for w in state()['windows']if w.get('shell_panel')=='content_dialog'and w['visible']),None)
+
+        def chooser_ready():
+            value = chooser()
+            ui = value.get('ui', {})
+            return value if (value.get('request') and ui.get('open', {}).get('enabled')
+                             and ui.get('request') == value['request'] and not value.get('busy') and dialog()) else None
+
+        def menu_opening(keyboard=False):
+            row = files()['selected'] if keyboard else 0
+            if keyboard:
+                ev('key', 'shift+F10')
+            else:
+                ev('click', 3)
+            wait(lambda: (ui := files().get('ui', {})).get('contextVisible') and ui['contextRow'] == row,
+                 'the original Files row menu is open')
+
+        def menu_point(action, *, focused=False):
+            previous = None
+            changed_at = time.monotonic()
+
+            def settled():
+                nonlocal previous, changed_at
+                entries = files().get('ui', {}).get('contextEntries', [])
+                if entries != previous:
+                    previous, changed_at = entries, time.monotonic()
+                if time.monotonic() - changed_at < .1:
+                    return None
+                boxes = [item['geometry'] for item in entries]
+                if any(first['y'] + first['height'] > second['y'] for first, second in zip(boxes, boxes[1:])):
+                    return None
+                return next((item['geometry'] for item in entries if item['text'] == action
+                             and item['geometry']['enabled'] and (not focused or item['geometry']['focused'])), None)
+
+            box = wait(settled, f'{action} has settled in the Files row menu')
+            offset = w['geometry_offset']
+            return (round(w['x'] - offset['x'] + box['x'] + box['width']/2),
+                    round(w['y'] - offset['y'] + box['y'] + box['height']/2))
+
+        keyboard = args.context_default == 'keyboard'
+
+        def invoke_default():
+            menu_opening(keyboard)
+            point = menu_point('Open', focused=keyboard)
+            if keyboard:
+                ev('key', 'Return')
+            else:
+                ev('mousemove', *point, 'click', 1)
+
         if args.direct_default:
-            if args.double_click_default:
+            if args.context_default:
+                menu_opening(keyboard)
+                point = menu_point('Open', focused=keyboard)
+                capture(session['display'], session['xauthority'], run/'context-default.png', session['host_window'])
+                if keyboard:
+                    ev('keydown', 'Return')
+                    release = ('keyup', 'Return')
+                else:
+                    ev('mousemove', *point, 'mousedown', 1)
+                    release = ('mouseup', 1)
+                changed = fixture/'watched while Open is held'
+                try:
+                    wait(lambda: files()['ui'].get('contextOpenArmed'), 'actual Open press has a native input receipt')
+                    generation = files()['generation']
+                    changed.touch()
+                    wait(lambda: (f := files())['generation'] > generation and not f['ui']['contextVisible']
+                         and not f['ui']['contextOpenArmed'], 'directory refresh cancels the held Open')
+                finally:
+                    ev(*release)
+                    changed.unlink(missing_ok=True)
+                wait(lambda: (f := files())['ui']['listingFocused'] and not f['busy'] and len(f['rows']) == 1,
+                     'the original file list has settled after the cancelled press')
+                assert not chooser().get('request') and not any(
+                    row.get('content_source') for row in state()['launch_intents']['recent'])
+                assert not any(row['desktop_id'] == 'org.luma.OpenProbe.desktop'
+                               for row in read(desktop/'application-service-state.json')['launches'])
+                check('directory refresh dismisses an armed context Open and the original release starts no application')
+                if not keyboard:
+                    ev('mousemove', round(w['x'] + listing['x'] + 100), round(w['y'] + listing['y'] + 24))
+                invoke_default()
+            elif args.double_click_default:
                 if args.remote_input:ev('click',1);time.sleep(.09);ev('click',1)
                 else:ev('click','--repeat',2,'--delay',90,1)
             else:ev('key','Return')
         else:
             if args.context_menu:
-                ev('click',3)
-                def open_with_menu():
-                    ui = files().get('ui', {})
-                    if not ui.get('contextVisible'):
-                        return None
-                    return next((item['geometry'] for item in ui['contextEntries']
-                                 if item['text'] == 'Open With…' and item['geometry']['enabled']), None)
-                box = wait(open_with_menu, 'Open With in the actual row menu')
-                offset = w['geometry_offset']
-                ev('mousemove', round(w['x'] - offset['x'] + box['x'] + box['width']/2),
-                   round(w['y'] - offset['y'] + box['y'] + box['height']/2), 'click', 1)
+                menu_opening()
+                ev('mousemove', *menu_point('Open With…'), 'click', 1)
             else:
                 ev('key','ctrl+o')
-            c=wait(lambda:chooser()if chooser().get('ui',{}).get('open',{}).get('enabled')and chooser().get('ui',{}).get('request')==chooser().get('request')and not chooser().get('busy')and dialog()else None,'actual content confirmation ready',20)
+            c=wait(chooser_ready,'actual content confirmation ready',20)
             assert str(source.as_uri())in c['files'] or str(source)in c['files']
             assert c['handlers'][c['selected']]['desktop_id']=='org.luma.OpenProbe.desktop'
             before=read(desktop/'application-service-state.json');assert not any(v['desktop_id']=='org.luma.OpenProbe.desktop'for v in before['launches'])
@@ -226,19 +329,70 @@ builtins.__import__=importing
             assert sum(row['desktop_id']=='org.luma.OpenProbe.desktop'and row.get('pid')is not None for row in service['launches'])==1
             captured=read(run/'source-replay/actual-source.json');assert captured['pid']==w['pid']and captured['request']['activation']==dict(press=source_binding['press'],release=source_binding['release'])
             check('the original Files process replays its original complete selection and consumed receipt pair without new input; Core refuses and no second target process starts',captured=captured,refusal=files()['open_message'])
-        def focus_selection(all_files=False):
+        def select_files(all_files=False):
             w=next(w for w in state()['windows']if w['app_id']=='org.luma.Files'and w['visible'])
             activate_window_menu(control, desktop, w['id'], ev)
             wait(lambda: files().get('ui', {}).get('nativeFocused'), 'actual Files focus before selecting contents')
             f=files();listing=f['ui']['listing']
             ev('mousemove',round(w['x']+listing['x']+100),round(w['y']+listing['y']+24),'click',1)
-            if all_files:ev('key','ctrl+a')
+            if all_files:
+                ev('key','ctrl+a')
+                wait(lambda: len(files()['selected_rows']) == len(files()['rows']), 'all original file rows are selected')
+
+        def focus_selection(all_files=False):
+            select_files(all_files)
             ev('key','ctrl+o')
-            return wait(lambda:chooser()if chooser().get('request')and chooser().get('ui',{}).get('open',{}).get('enabled')and chooser().get('ui',{}).get('request')==chooser().get('request')and not chooser().get('busy')and dialog()else None,'next actual content confirmation',15)
+            return wait(chooser_ready,'next actual content confirmation',15)
         def click_dialog(name):
             c=chooser();d=dialog();b=c['ui'][name]
             ev('mousemove',round(d['x']+b['x']+b['width']/2),round(d['y']+b['y']+b['height']/2),'click',1)
         def launches():return [row for row in read(desktop/'application-service-state.json').get('launches',[])if row['desktop_id']=='org.luma.OpenProbe.desktop']
+        if args.context_menu:
+            select_files()
+            menu_opening()
+            accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+            actor = accessibility(session, run)
+            try:
+                wait(lambda: actor.request('retarget', pid=w['pid']), 'the original Files AT-SPI application')
+                actor.press('Open', 'menu item')
+                c = wait(chooser_ready, 'the AT-SPI Open action reaches explicit application confirmation')
+                assert str(source) in c['files'] and len(launches()) == 1
+                click_dialog('cancel')
+                wait(lambda:not chooser().get('request'),'AT-SPI Open confirmation closes')
+                check('AT-SPI Press on Open reaches the chooser without triggering a direct launch')
+            finally:
+                actor.close()
+        if args.context_default:
+            html = fixture/'second.html'
+            prefs = config/'mimeapps.list'
+            original_entry, original_prefs = entry.read_bytes(), prefs.read_bytes()
+            handler = install_fixture_entry(desktop/'data', 'org.luma.HtmlProbe.desktop', 'HTML Probe',
+                                            probe_argv, visible=False, app_ids=['org.luma.OpenProbe'])
+            handler.write_text('\n'.join(line + ' %F' if line.startswith('Exec=') else line
+                                         for line in handler.read_text().splitlines()) + '\nMimeType=text/html;\n')
+            try:
+                entry.write_bytes(original_entry.replace(b'MimeType=text/plain;', b'MimeType=text/plain;text/html;'))
+                prefs.write_text('[Default Applications]\ntext/plain=org.luma.OpenProbe.desktop;\n'
+                                 'text/html=org.luma.HtmlProbe.desktop;\n[Added Associations]\n'
+                                 'text/html=org.luma.OpenProbe.desktop;org.luma.HtmlProbe.desktop;\n')
+                html.write_text('<!doctype html><html><title>Second document</title></html>\n')
+                wait(lambda: len(files()['rows']) == 2 and not files()['busy'], 'both mixed-type files are listed')
+                select_files(True)
+                invoke_default()
+                c = wait(chooser_ready, 'context Open with different defaults falls back to the chooser')
+                assert set(c['files'].splitlines()) == {str(html), str(source)}
+                assert not any(row['default'] for row in c['handlers']) and len(launches()) == 1
+                assert not any(row['desktop_id'] == 'org.luma.HtmlProbe.desktop'
+                               for row in read(desktop/'application-service-state.json')['launches'])
+                click_dialog('cancel')
+                wait(lambda: not chooser().get('request'), 'mixed-type chooser cancels without launching')
+                check('Open on a mixed selection with different preferred apps reaches the common handler chooser')
+            finally:
+                html.unlink(missing_ok=True)
+                handler.unlink()
+                entry.write_bytes(original_entry)
+                prefs.write_bytes(original_prefs)
+            wait(lambda: len(files()['rows']) == 1 and not files()['busy'], 'the private mixed fixture is removed')
         c=focus_selection();click_dialog('cancel');wait(lambda:not chooser().get('request'),'actual Cancel closes')
         assert len(launches())==1
         check('actual Cancel withdraws the fixed request without another application launch')
@@ -252,6 +406,17 @@ builtins.__import__=importing
         second=fixture/'02-second.txt';second.write_text('second original')
         raw_name=os.fsencode(fixture)+b'/raw-\xff.txt';fd=os.open(raw_name,os.O_CREAT|os.O_WRONLY,0o600);os.write(fd,b'raw original');os.close(fd)
         wait(lambda:len(files().get('rows',[]))==3 and not files().get('busy'),'three actual watched files')
+        expected = [str(second), str(source), os.fsdecode(raw_name)]
+        if args.context_default:
+            old_instances = {row['instance'] for row in launches()}
+            select_files(True)
+            invoke_default()
+            batch = wait(lambda: next((row for row in launches() if row['instance'] not in old_instances
+                                      and row.get('pid')), None), 'context Open launches the common default once')
+            observed = wait(lambda: read(desktop/'applications'/batch['instance']/'probe.json'), 'actual multi-file argv')
+            assert observed['argv'] == expected and observed['pid'] == batch['pid'] and dialog() is None
+            wait(lambda: not chooser().get('request'), 'the multi-file default request settles')
+            check('context Open passes the entire selected group to its shared default, including the raw filename', observed=observed)
         c=focus_selection(True);assert len(c['files'].splitlines())==3
         capture(session['display'],session['xauthority'],run/'chooser.png',session['host_window'])
         alternate=install_fixture_entry(desktop/'data','org.luma.AlternateProbe.desktop','Alternate Probe',probe_argv,visible=False,app_ids=['org.luma.OpenProbe'])
@@ -295,7 +460,6 @@ builtins.__import__=importing
         old_instances={row['instance']for row in read(desktop/'application-service-state.json')['launches']};click_dialog('open')
         multiple=wait(lambda:next((row for row in read(desktop/'application-service-state.json')['launches']if row['desktop_id']=='org.luma.AlternateProbe.desktop'and row['instance']not in old_instances and row.get('pid')),None),'separate actual multiple document instance',15)
         observed=wait(lambda:read(desktop/'applications'/multiple['instance']/'probe.json'),'multiple literal argv')
-        expected=[str(second),str(source),os.fsdecode(raw_name)]
         assert observed['argv']==expected and observed['pid']==multiple['pid']
         assert multiple['instance']!=launched['instance']
         wait(lambda:not chooser().get('request'),'multi confirmation closes after map',10)
@@ -329,7 +493,7 @@ builtins.__import__=importing
         for target in sorted([w for w in state()['windows']if w['app_id']=='org.luma.OpenProbe'and w['visible']],key=lambda row:row['id'],reverse=True):
             ev('mousemove',target['x']+30,target['y']+40,'click',1);ev('key','ctrl+q')
             wait(lambda:not any(w['id']==target['id']and w['mapped']for w in state()['windows']),'actual target normal close',10)
-        check('original Files and both original managed content targets close using real Ctrl+Q')
+        check('original Files and all managed content targets close using real Ctrl+Q')
         result['final_core']=control.state();capture(session['display'],session['xauthority'],run/'final.png',session['host_window']);result['passed']=True
     except BaseException:
         result.update(passed=False,error=traceback.format_exc());print(result['error'],flush=True)
@@ -349,8 +513,16 @@ builtins.__import__=importing
             out,err=process.communicate(timeout=30);(run/'launcher.log').write_bytes(out+err);result['supervisor_exit']=process.returncode
         if session:result['cleanup']=process.returncode==0 and not Path(session['runtime']).exists()
         result['owned_processes']=owned;result['owned_retired']=all(not(value:=_transport.identity(pid))or value['start_ticks']!=before['start_ticks']for pid,before in owned.items())
-        result['references_after']={pid:_transport.identity(int(pid))for pid in result['references']};result['references_unchanged']=all(result['references_after'][pid]and result['references_after'][pid]['start_ticks']==v['start_ticks']for pid,v in result['references'].items());result['sources_unchanged']=all(sha(p)==result['sources'][str(p.relative_to(ROOT))]for p in sources)
-        result['passed']=result.get('passed',False)and all(result.get(k)for k in ('cleanup','references_unchanged','sources_unchanged','owned_retired'));(run/'result.json').write_text(json.dumps(result,ensure_ascii=True,indent=2)+'\n');print(run,flush=True)
+        result['references_after']={pid:_transport.identity(int(pid))for pid in result['references']};result['references_unchanged']=all(result['references_after'][pid]and result['references_after'][pid]['start_ticks']==v['start_ticks']for pid,v in result['references'].items());result['sources_unchanged']=all(sha(p)==result['sources'][str(p.relative_to(product_root))]for p in sources)
+        result['passed']=result.get('passed',False)and all(result.get(k)for k in ('cleanup','references_unchanged','sources_unchanged','owned_retired'))
+        if bundle:
+            try:
+                sealed = releases.validate(version) == (product_root, bundle)
+            except (OSError, ValueError):
+                sealed = False
+            result['installed_bundle']['sealed_after_run'] = sealed
+            result['passed'] = result['passed'] and sealed
+        (run/'result.json').write_text(json.dumps(result,ensure_ascii=True,indent=2)+'\n');print(run,flush=True)
     return 0 if result['passed']else 1
 
 
