@@ -341,10 +341,7 @@ ApplicationWindow {
                                 if (!view.count) return view.limited ? "No matches within the search limit." : "No matches."
                                 return view.index + " of " + view.count + (view.limited ? " matches found within the search limit" : " matches")
                             }
-                            onTextChanged: () => {
-                                if (visible && !previewDialog.findView.busy)
-                                    Accessible.announce(findStatus.text, Accessible.Polite)
-                            }
+                            onTextChanged: findNotice.replaceResult()
                         }
                         Button {
                             id: findPrevious
@@ -368,6 +365,42 @@ ApplicationWindow {
                             Accessible.name: "Close PDF search"
                             implicitWidth: 28
                             onClicked: previewDialog.closeFind()
+                        }
+                    }
+                    Item {
+                        id: findNotice
+                        anchors.fill: parent
+                        readonly property bool canAnnounce: root.active && previewDialog.opened && previewDialog.findOpen
+                        property string legacyText: ""
+                        visible: canAnnounce && legacyText.length > 0
+                        Accessible.role: Accessible.Notification
+                        Accessible.name: legacyText
+                        Accessible.focusable: false
+
+                        function clear() {
+                            findAnnouncement.stop()
+                            legacyText = ""
+                        }
+                        function replaceResult() {
+                            clear()
+                            if (!canAnnounce || !findStatus.text || previewDialog.findView.busy)
+                                return
+                            // Let legacy readers finish echoing the query before showing a notification.
+                            findAnnouncement.interval = browser.has_announcement_listener() ? 350 : 1200
+                            findAnnouncement.start()
+                        }
+                        onCanAnnounceChanged: if (!canAnnounce) clear()
+
+                        Timer {
+                            id: findAnnouncement
+                            onTriggered: {
+                                if (!findNotice.canAnnounce || !findStatus.text || previewDialog.findView.busy)
+                                    return
+                                if (browser.has_announcement_listener())
+                                    findStatus.Accessible.announce(findStatus.text, Accessible.Polite)
+                                else
+                                    findNotice.legacyText = findStatus.text
+                            }
                         }
                     }
                 }

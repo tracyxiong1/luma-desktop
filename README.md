@@ -24,7 +24,7 @@ Notes、Files、System Settings 和文件选择器使用共享标题栏。拖动
 
 Files 已接入独立文本、栅格图片和 PDF 快速预览：在列表选中文件后按 Space，使用翻页、缩放和 Retry；运行时准备与当前边界见 [Files](files/README.md#快速预览) 和 [PDF 依赖](dependencies/preview/README.md)。该能力仍在分项验证中。
 
-PDF 快速预览支持 Ctrl+F 文内查找。输入词句后按 Enter，预览会跳到命中页、滚动到匹配文字并高亮。[PDF 文内查找验证](docs/verification/2026-11-24-m3-preview-find.md)
+PDF 快速预览支持 Ctrl+F 文内查找。输入词句后按 Enter，预览会跳到命中页、滚动到匹配文字并高亮。读屏可播报当前命中序号、总数和无匹配结果，输入焦点留在搜索框。[PDF 文内查找验证](docs/verification/2026-11-24-m3-preview-find.md)
 
 独立会话可用 `--with-portal` 启动标准 FileChooser 前端和 Luma Qt Quick 打开／保存／目录选择窗口；已验证普通 Qt Widgets 消费端及原生/RFB 输入。SaveFiles 可批量选择保存目录、审阅冲突后的名称并按原顺序返回位置，见[批量保存记录](docs/verification/2026-11-18-m2-save-files.md)。`--with-document-portal` 可启用真实 FUSE 文档授权，配置、实际隔离客户端与剩余范围见[文档授权记录](docs/verification/2026-11-18-m2-document-portal.md)及[门户依赖](dependencies/portal/README.md)。
 

@@ -47,7 +47,7 @@ def main():
     parser.add_argument('--tasks', action='store_true')
     parser.add_argument('--tasks-narrow', action='store_true')
     parser.add_argument('--task-recovery', action='store_true')
-    parser.add_argument('--orca-runtime', type=Path, help='verify spoken file task feedback')
+    parser.add_argument('--orca-runtime', type=Path, help='verify spoken PDF search or file task feedback')
     parser.add_argument('--standard-task-announcements', action='store_true',
                         help='require the reader to consume the standard AT-SPI Announcement signal')
     parser.add_argument('--batch-tasks', action='store_true')
@@ -62,6 +62,8 @@ def main():
     parser.add_argument('--preview-anchor', action='store_true', help='verify the preview retains its reading position across zoom and resize')
     parser.add_argument('--preview-page-jump', action='store_true', help='verify direct PDF page entry through keyboard and AT-SPI')
     parser.add_argument('--preview-find', action='store_true', help='verify in-document PDF search and painted match highlights')
+    parser.add_argument('--standard-find-announcements', action='store_true',
+                        help='require the PDF search reader to receive the standard AT-SPI Announcement signal')
     parser.add_argument('--preview-layout', action='store_true', help='verify Quick Preview stays within the client during output changes')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'),
@@ -71,8 +73,10 @@ def main():
         parser.error('--directory-size requires at least two entries and --sort-trials a positive count')
     if not args.large_directory and (args.directory_size != 2500 or args.sort_trials != 1):
         parser.error('--directory-size and --sort-trials require --large-directory')
-    if args.orca_runtime and not (args.batch_status or (args.tasks and args.task_recovery)):
-        parser.error('--orca-runtime requires --batch-status or --tasks and --task-recovery')
+    if args.orca_runtime and not (args.preview_find or args.batch_status or (args.tasks and args.task_recovery)):
+        parser.error('--orca-runtime requires --preview-find, --batch-status, or --tasks and --task-recovery')
+    if args.standard_find_announcements and not (args.preview_find and args.orca_runtime):
+        parser.error('--standard-find-announcements requires --preview-find and --orca-runtime')
     if args.standard_task_announcements and not args.orca_runtime:
         parser.error('--standard-task-announcements requires --orca-runtime')
     if args.batch_keyboard_caret and not args.batch_status:
@@ -1761,6 +1765,40 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                         assert digest(preview_folder/'03-pages.pdf') == preview_hashes['03-pages.pdf']
                         record('changing files discards a draft page entry and reopens the original PDF on page 1')
                     if args.preview_find:
+                        find_speech = None
+                        if args.orca_runtime:
+                            from validation_orca import OrcaSpeech
+                            orca = OrcaSpeech(args.orca_runtime, session, run/'pdf-search-speech')
+                            find_speech = result['pdf_search_speech'] = [orca.start()]
+                            if args.standard_find_announcements:
+                                wait(announcement_event_types, 'the PDF search reader registers for Announcement')
+                            else:
+                                assert not announcement_event_types(), 'expected a legacy reader in this run'
+
+                        def speech_checkpoint():
+                            return (orca.checkpoint(), event_mark()) if find_speech is not None else None
+
+                        def hear_find(checkpoint, text):
+                            if checkpoint is None:
+                                return
+                            sound, first_event = checkpoint
+                            status = actor.node(text, 'label')
+                            if args.standard_find_announcements:
+                                def announcements():
+                                    return [event for event in actor.request('events', after=first_event)
+                                            if event['sender'] == status['service'] and event['path'] == status['path']
+                                            and event['member'] == 'Announcement' and event['args'][3] == text]
+
+                                events = wait(announcements, 'the visible PDF status emits one standard announcement')
+                                assert len(events) == 1 and events[0]['args'][1] == 1, events
+                                assert not actor.find(text, 'notification')
+                                result.setdefault('pdf_search_announcements', []).extend(events)
+                            else:
+                                notice = actor.node(text, 'notification')
+                                assert 'focusable' not in notice['states']
+                            find_speech.append(orca.hear(sound, text))
+                            actor.node('PDF search text', 'text', focused=True)
+
                         def find_text(value):
                             actor.node('PDF search text', 'text', focused=True)
                             ev('key', 'ctrl+a', 'BackSpace')
@@ -1779,11 +1817,15 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
 
                         actor.request('focus', path=second['path'])
                         ev('key', 'ctrl+f')
+                        first_speech = speech_checkpoint()
                         find_text('SeArCh MaRkEr')
                         found(1, 2)
                         actor.node('1 of 3 matches', 'label')
+                        hear_find(first_speech, '1 of 3 matches')
+                        next_speech = speech_checkpoint()
                         ev('key', 'F3')
                         found(2, 3)
+                        hear_find(next_speech, '2 of 3 matches')
                         ev('key', 'F3')
                         third_match = found(3, 3)
                         assert third_match['preview']['pdf_find']['match']['boxes'][0]['y'] > 0.7
@@ -1834,10 +1876,18 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                         actor.node('03-pages.pdf, page 3 of 3', 'graphic', focused=True)
                         assert not files()['ui']['previewFindOpen'] and not files()['preview']['pdf_find']['count']
                         click('previewFind')
+                        empty_speech = speech_checkpoint()
                         find_text('not present in this PDF')
                         wait(lambda: files()['ui']['previewFindStatus'] == 'No matches.', 'search shows a no-match result')
+                        hear_find(empty_speech, 'No matches.')
                         assert files()['preview']['page'] == 3
                         record('Escape dismisses only Find, clears highlights and restores graphic focus; a missing phrase leaves the page unchanged')
+                        if find_speech:
+                            record('Orca speaks the search result, next match and no-match status while the original search field keeps focus',
+                                   standard_announcement=args.standard_find_announcements)
+                            result['pdf_search_orca_cleanup'] = orca.close()
+                            assert result['pdf_search_orca_cleanup']
+                            orca = None
 
                         (preview_gate/'arm-find').touch()
                         (preview_gate/'held.json').unlink(missing_ok=True)
