@@ -9,6 +9,7 @@ from desktop_catalog import parse_local_uri_list
 URI_LIST = 'text/uri-list'
 GNOME_FILES = 'x-special/gnome-copied-files'
 DESKTOP_COPY = 'application/x-luma-desktop-file-copy+json'
+DESKTOP_CUT = 'application/x-luma-desktop-file-cut+json'
 MAX_FILES = 4096
 MAX_BYTES = 4 * 1024 * 1024
 
@@ -38,15 +39,15 @@ def desktop_copy_binding(path, identity, target_identity=None):
     return json.dumps(binding, ensure_ascii=True, separators=(',', ':')).encode('ascii')
 
 
-def set_desktop_copy(offer, path, identity):
-    set_file_formats(offer, uri_payload([dict(source=path)]), 'copy')
-    offer.setData(DESKTOP_COPY, desktop_copy_binding(path, identity))
+def set_desktop_item(offer, path, identity, *, cut=False):
+    set_file_formats(offer, uri_payload([dict(source=path)]), 'move' if cut else 'copy')
+    offer.setData(DESKTOP_CUT if cut else DESKTOP_COPY, desktop_copy_binding(path, identity))
 
 
-def bind_desktop_copy(payload, operation, items, *, source='clipboard'):
+def bind_desktop_item(payload, operation, items, *, source='clipboard', cut=False):
     error = ('The desktop drag item is invalid. Drag it again.' if source == 'drop'
-             else 'The desktop clipboard item is invalid. Copy it again.')
-    if len(payload) > MAX_BYTES or operation != 'copy' or len(items) != 1:
+             else 'The desktop clipboard item is invalid. Select it again.')
+    if len(payload) > MAX_BYTES or operation != ('move' if cut else 'copy') or len(items) != 1:
         raise ValueError(error)
     try:
         binding = json.loads(payload)

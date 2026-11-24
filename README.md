@@ -540,6 +540,8 @@ X11后台晚出窗的画面与输入可附加 `--first-map-admission` 验证；�
 
 在桌面图标导航中选中项目并按 **Ctrl+C**，或从右键菜单选择 **Copy Item**。在 Files 的目标目录按 **Ctrl+V**，即可复制文件、文件夹或符号链接。按 **Ctrl+Shift+C** 复制路径文本，或按 **Ctrl+Alt+C** 复制文件 URL。文件名含换行或非 UTF-8 字节时，用 URL 保留原始文件名。[桌面复制验证](docs/verification/2026-11-19-m2-desktop-items-keyboard.md#复制桌面项目到-files)
 
+用 **Ctrl+X** 或图标右键菜单的 **Cut Item** 剪切桌面项目，再到 Files 的目标目录按 **Ctrl+V** 移动。移动完成后可在 Files 中撤销。粘贴回桌面原目录时保留剪切，可继续选择其他目录。[桌面剪切验证](docs/verification/2026-11-19-m2-desktop-items-keyboard.md#剪切桌面项目并移动到-files)
+
 也可以把桌面图标拖到 Files 列表的空白处或其中的文件夹行进行复制。把目录拖到正在运行的 Files Dock 图标会在原窗口打开一个标签。按 Escape 可取消仍按住的拖放。[桌面拖放验证](docs/verification/2026-11-19-m2-desktop-items-keyboard.md#从桌面拖放到-files)
 
 在 Files 的 **Locations → Desktop** 可以打开系统配置的桌面目录。把项目拖到该入口即可复制，按住 Shift 从 Files 拖入可以移动，移动后可用 **Undo** 撤销。

@@ -713,7 +713,7 @@ def main():
 
                     def menu_action_point(geometry, index):
                         return (round(geometry['x'] + geometry['width']/2),
-                                round(geometry['y'] + geometry['height']*(index + .5)/5))
+                                round(geometry['y'] + geometry['height']*(index + .5)/6))
 
                     def click_menu_action(geometry, index, button='click'):
                         desk.send('mousemove', *menu_action_point(geometry, index), button, 1)
@@ -945,6 +945,8 @@ def main():
                     def choose_reveal_with_keys():
                         desk.send('key', 'shift+F10')
                         actor.node('Open…', 'menu item', focused=True)
+                        desk.send('key', 'Up')
+                        actor.node('Cut Item', 'menu item', focused=True)
                         desk.send('key', 'Up')
                         actor.node('Show in Files…', 'menu item', focused=True)
                         desk.send('key', 'Return')

@@ -16,7 +16,7 @@ from application_content import ContentIntent,ContentInput,FOLDER_HANDLER
 from launch_actions import LaunchOwner
 from actions import ActionError
 from desktop_catalog import normalize_uri, parse_local_uri_list
-from file_clipboard_formats import bind_desktop_copy
+from file_clipboard_formats import bind_desktop_item
 from default_applications import DefaultApplications
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -167,7 +167,7 @@ class ContentOpen(QObject):
             paths = parse_local_uri_list(bytes(payload), 'drop', max_bytes=12000, max_items=64)
             source = None
             if desktop_copy:
-                source, = bind_desktop_copy(bytes(binding), 'copy', [dict(source=path) for path in paths], source='drop')
+                source, = bind_desktop_item(bytes(binding), 'copy', [dict(source=path) for path in paths], source='drop')
                 if 'target_identity' not in source:
                     raise ValueError('The desktop drag item is invalid. Drag it again.')
         except ValueError as error:

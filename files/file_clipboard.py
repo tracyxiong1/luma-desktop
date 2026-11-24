@@ -5,8 +5,9 @@ from PySide6.QtCore import QMimeData, QObject, Property, Signal
 from PySide6.QtGui import QGuiApplication
 
 from desktop_catalog import parse_local_uri_list
-from file_clipboard_formats import (DESKTOP_COPY, GNOME_FILES, MAX_BYTES, MAX_FILES, URI_LIST,
-                                    bind_desktop_copy, set_file_formats, uri_payload)
+from file_clipboard_formats import (DESKTOP_COPY, DESKTOP_CUT, GNOME_FILES, MAX_BYTES, MAX_FILES,
+                                    URI_LIST, bind_desktop_item, desktop_copy_binding, set_file_formats,
+                                    uri_payload)
 from file_locations import location_text
 
 
@@ -63,7 +64,11 @@ class FileClipboard(QObject):
         if not (self.clipboard.ownsClipboard() and isinstance(offer, FileOffer)):
             # Claim the external cut while the invoking window still has focus.
             # The queue can consume it without clearing a later owner's offer.
+            desktop_cut = offer.hasFormat(DESKTOP_CUT)
             offer = FileOffer(uri_payload(items), items, 'move')
+            if desktop_cut:
+                item, = items
+                offer.setData(DESKTOP_CUT, desktop_copy_binding(item['source'], item['source_identity']))
             offer.move_pending = True
             self.clipboard.setMimeData(offer)
         else:
@@ -123,8 +128,10 @@ class FileClipboard(QObject):
             operation, items = 'copy', self.parse_items(bytes(offer.data(URI_LIST)), 'clipboard')
         else:
             raise ValueError('The clipboard does not contain files.')
-        if offer.hasFormat(DESKTOP_COPY):
-            items = bind_desktop_copy(bytes(offer.data(DESKTOP_COPY)), operation, items)
+        if offer.hasFormat(DESKTOP_CUT):
+            items = bind_desktop_item(bytes(offer.data(DESKTOP_CUT)), operation, items, cut=True)
+        elif offer.hasFormat(DESKTOP_COPY):
+            items = bind_desktop_item(bytes(offer.data(DESKTOP_COPY)), operation, items)
         return operation, items, offer
 
     @staticmethod

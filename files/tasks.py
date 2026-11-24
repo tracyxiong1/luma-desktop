@@ -8,7 +8,7 @@ import uuid
 from PySide6.QtCore import QByteArray, QObject, Property, QProcess, QTimer, Signal, Slot
 from PySide6.QtGui import QGuiApplication
 from file_clipboard import MAX_FILES
-from file_clipboard_formats import bind_desktop_copy
+from file_clipboard_formats import bind_desktop_item
 from scan import display
 from task_worker import latest_undo, valid_entry_name
 
@@ -376,7 +376,7 @@ class FileTasks(QObject):
                 raise ValueError('The move must come from the original Files drag.')
             items = self.clipboard.drop_items(payload)
             if desktop_copy:
-                items = bind_desktop_copy(bytes(binding), operation, items, source='drop')
+                items = bind_desktop_item(bytes(binding), operation, items, source='drop')
         except ValueError as error:
             self._message = str(error)
             self.changed.emit()

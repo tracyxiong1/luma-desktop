@@ -10,7 +10,7 @@ from PySide6.QtGui import QGuiApplication, QRegion, QWindow
 
 from desktop_catalog import normalize_uri
 from desktop_preferences import DesktopVisibilityPreference
-from file_clipboard_formats import DESKTOP_COPY, URI_LIST, desktop_copy_binding, set_desktop_copy, uri_payload
+from file_clipboard_formats import DESKTOP_COPY, URI_LIST, desktop_copy_binding, set_desktop_item, uri_payload
 from file_locations import location_text
 from filename_jump import find_name_prefix
 
@@ -176,18 +176,19 @@ class DesktopItems(QObject):
 
     def copy_value(self, uri, kind):
         entry = self.items.get(uri)
-        if not self.preference.shown or entry is None or kind not in ('file', 'path', 'url'):
+        if not self.preference.shown or entry is None or kind not in ('file', 'cut', 'path', 'url'):
             return ''
         try:
             _, path = normalize_uri(uri)
             if path is None:
                 return ''
             clipboard = QGuiApplication.clipboard()
-            if kind == 'file':
+            if kind in ('file', 'cut'):
                 offer = QMimeData()
-                set_desktop_copy(offer, path, entry['identity'])
+                cut = kind == 'cut'
+                set_desktop_item(offer, path, entry['identity'], cut=cut)
                 clipboard.setMimeData(offer)
-                return 'Copied 1 item.'
+                return 'Cut 1 item.' if cut else 'Copied 1 item.'
             clipboard.setText(location_text([path], kind == 'url'))
         except ValueError as error:
             return str(error)

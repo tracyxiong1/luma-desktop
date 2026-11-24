@@ -317,6 +317,8 @@ Window {
                     operation = "open"
                 else if (event.key === Qt.Key_C && event.modifiers === Qt.ControlModifier)
                     operation = "file"
+                else if (event.key === Qt.Key_X && event.modifiers === Qt.ControlModifier)
+                    operation = "cut"
                 else if (event.key === Qt.Key_C && event.modifiers === (Qt.ControlModifier | Qt.ShiftModifier))
                     operation = "path"
                 else if (event.key === Qt.Key_C && event.modifiers === (Qt.ControlModifier | Qt.AltModifier))
@@ -412,7 +414,7 @@ Window {
             ItemMenuAction {
                 id: openAction
                 text: "Open…"
-                KeyNavigation.up: revealAction
+                KeyNavigation.up: cutAction
                 KeyNavigation.down: pathAction
                 onInvoked: itemMenu.openLocation(openAction, false)
             }
@@ -441,8 +443,15 @@ Window {
                 id: revealAction
                 text: "Show in Files…"
                 KeyNavigation.up: copyAction
-                KeyNavigation.down: openAction
+                KeyNavigation.down: cutAction
                 onInvoked: itemMenu.openLocation(revealAction, true)
+            }
+            ItemMenuAction {
+                id: cutAction
+                text: "Cut Item"
+                KeyNavigation.up: revealAction
+                KeyNavigation.down: openAction
+                onInvoked: itemMenu.copy(cutAction, "cut")
             }
         }
     }
