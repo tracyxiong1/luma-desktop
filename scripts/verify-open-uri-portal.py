@@ -72,49 +72,75 @@ def install(profile, base, web_default=False):
     (profile/'config/mimeapps.list').write_text('[Default Applications]\n'+current+'[Added Associations]\n'+cache)
 
 
-def save_web_default(desk, base, opened, record):
-    settings = 'org.luma.Settings'
-    config = base/'profile/config/mimeapps.list'
-    initial = config.read_bytes()
-    opened_before = opened()
-    desk.open_app('System Settings', settings)
-    desk.control_click('display-settings.json', settings, 'applications')
+class WebDefaultControls:
+    """Operate the existing Settings page through real pointer and keyboard input."""
 
-    def state():
-        return HELPERS['read'](desk.run/'display-settings.json')
+    app_id = 'org.luma.Settings'
 
-    def model():
-        return state().get('defaults', {})
+    def __init__(self, desk):
+        self.desk = desk
+        self.window = desk.open_app('System Settings', self.app_id)
+        desk.control_click('display-settings.json', self.app_id, 'applications')
+        wait(lambda: (value := self.model()).get('mime_type') == 'text/plain' and not value['busy'],
+             'Settings initial type')
+        self.click('search')
+        desk.send('type', '--clearmodifiers', '--', 'Web links')
+        wait(lambda: [row['mime_type'] for row in self.model().get('filtered_types', [])] == ['web-links'],
+             'the Web links type is discoverable from Settings search')
+        desk.send('key', 'Down')
+        wait(self.ready, 'the web link defaults are described')
 
-    def click(name):
+    def state(self):
+        return HELPERS['read'](self.desk.run/'display-settings.json')
+
+    def model(self):
+        return self.state().get('defaults', {})
+
+    def click(self, name):
         def available():
-            value = state().get('ui', {})
+            value = self.state().get('ui', {})
             box = value.get('defaults', {}).get(name)
-            window = desk.window(settings)
+            window = self.desk.window(self.app_id)
             if not window or window['layout_pending'] or not value.get('native_focused') or not box or not box['enabled']:
                 return None
             viewport = value['viewport']
             if viewport['y'] <= box['y'] and box['y']+box['height'] <= viewport['y']+viewport['height']+1:
                 return window, box
-        desk.click(*wait(available, f'original default applications control {name} is visible'))
+        self.desk.click(*wait(available, f'original default applications control {name} is visible'))
 
-    def ready():
-        value = model()
+    def ready(self):
+        value = self.model()
         return value if value.get('mime_type') == 'web-links' and not value['busy'] and value['handlers'] else None
 
-    def reload():
-        generation = model()['generation']
-        click('reload')
-        return wait(lambda: (value := ready()) and value['generation'] > generation and value,
+    def reload(self):
+        generation = self.model()['generation']
+        self.click('reload')
+        return wait(lambda: (value := self.ready()) and value['generation'] > generation and value,
                     'the new preference description completes')
 
-    wait(lambda: (value := model()).get('mime_type') == 'text/plain' and not value['busy'], 'Settings initial type')
-    click('search')
-    desk.send('type', '--clearmodifiers', '--', 'Web links')
-    wait(lambda: [row['mime_type'] for row in model().get('filtered_types', [])] == ['web-links'],
-         'the Web links type is discoverable from Settings search')
-    desk.send('key', 'Down')
-    chosen = wait(ready, 'the web link defaults are described')
+    def choose(self, desktop_id):
+        self.click('application')
+        wait(lambda: self.state()['ui']['defaults']['application_popup'], 'original browser selection popup')
+        self.desk.send('key', 'Home')
+        index = [row['desktop_id'] for row in self.model()['handlers']].index(desktop_id)
+        for _ in range(index):
+            self.desk.send('key', 'Down')
+        self.desk.send('key', 'Return')
+        wait(lambda: self.model()['chosen'] == desktop_id and not self.state()['ui']['defaults']['application_popup'],
+             'actual application selection for both schemes')
+
+    def save(self, desktop_id):
+        self.click('save')
+        wait(lambda: not self.model()['busy'] and self.model()['default'] == desktop_id,
+             'the shared default is confirmed after both changes')
+
+
+def save_web_default(desk, base, opened, record):
+    config = base/'profile/config/mimeapps.list'
+    initial = config.read_bytes()
+    opened_before = opened()
+    settings = WebDefaultControls(desk)
+    chosen = settings.model()
     assert config.read_bytes() == initial and opened() == opened_before
     handlers = {row['desktop_id'] for row in chosen['handlers']}
     assert {app+'.desktop' for app in (APP_A, APP_B, APP_C)} <= handlers, handlers
@@ -122,29 +148,17 @@ def save_web_default(desk, base, opened, record):
     assert chosen['default_name'] == 'Different HTTP and HTTPS defaults' and not chosen['default']
     record('Settings reports split HTTP and HTTPS defaults and lists only applications that accept both link schemes')
 
-    def choose_handler():
-        click('application')
-        wait(lambda: state()['ui']['defaults']['application_popup'], 'original browser selection popup')
-        desk.send('key', 'Home')
-        index = [row['desktop_id'] for row in model()['handlers']].index(APP_C+'.desktop')
-        for _ in range(index):
-            desk.send('key', 'Down')
-        desk.send('key', 'Return')
-        wait(lambda: model()['chosen'] == APP_C+'.desktop' and not state()['ui']['defaults']['application_popup'],
-             'actual application selection for both schemes')
-
-    choose_handler()
+    desktop_id = APP_C+'.desktop'
+    settings.choose(desktop_id)
     external = initial+b'# independent edit\n'
     config.write_bytes(external)
-    click('save')
-    wait(lambda: not model()['busy'] and model()['error'], 'stale web defaults are refused')
+    settings.click('save')
+    wait(lambda: not settings.model()['busy'] and settings.model()['error'], 'stale web defaults are refused')
     assert config.read_bytes() == external and opened() == opened_before
     record('a stale web setting preserves the external edit and both prior defaults')
-    assert reload()['can_save']
-    choose_handler()
-    click('save')
-    wait(lambda: not model()['busy'] and model()['default'] == APP_C+'.desktop',
-         'the shared default is confirmed after both changes')
+    assert settings.reload()['can_save']
+    settings.choose(desktop_id)
+    settings.save(desktop_id)
     assert opened() == opened_before and b'# independent edit\n' in config.read_bytes()
     actual = ConfigParser(interpolation=None)
     actual.read_string(config.read_text())
@@ -153,8 +167,8 @@ def save_web_default(desk, base, opened, record):
     for scheme in ('http', 'https'):
         key = 'x-scheme-handler/'+scheme
         for group in (defaults, actual['Added Associations']):
-            assert group[key].split(';', 1)[0] == APP_C+'.desktop'
-    assert reload()['default'] == APP_C+'.desktop'
+            assert group[key].split(';', 1)[0] == desktop_id
+    assert settings.reload()['default'] == desktop_id
     record('one confirmed Settings action saves both associations and reloads them without starting a handler')
 
 

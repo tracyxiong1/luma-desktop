@@ -1,0 +1,300 @@
+#!/usr/bin/env python3
+"""Exercise live default browser changes through Settings and the OpenURI portal."""
+import argparse
+import asyncio
+from contextlib import ExitStack, contextmanager
+import hashlib
+from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import ssl
+import subprocess
+import tempfile
+from threading import Thread
+import traceback
+from urllib.parse import urlsplit
+from uuid import uuid4
+
+from application_model import install_fixture_entry, process_start
+from control_client import ControlClient
+from session_profile import SessionProfile
+from validation import path_identity, wait
+from validation_dock import activate_window
+from validation_remote import RemoteInput
+
+ROOT = Path(__file__).resolve().parents[1]
+OPEN_URI = runpy.run_path(str(ROOT/'scripts/verify-open-uri-portal.py'))
+PORTAL, HELPERS = (OPEN_URI[name] for name in ('PORTAL', 'HELPERS'))
+WebDefaultControls = OPEN_URI['WebDefaultControls']
+CHROMIUM = 'org.luma.VerifyChromium.desktop'
+FIREFOX = 'org.luma.VerifyFirefox.desktop'
+SCHEMES = ('http', 'https')
+TYPES = tuple('x-scheme-handler/'+scheme for scheme in SCHEMES)
+TITLE = 'Luma launch verification'
+
+
+class BrowserPage(BaseHTTPRequestHandler):
+    def log_message(self, *_):
+        pass
+
+    def do_GET(self):
+        match = re.fullmatch(r'/page/([a-f0-9]+)', urlsplit(self.path).path)
+        if not match:
+            self.send_error(404)
+            return
+        token = match[1]
+        self.server.pages[token] = self.path
+        body = f"""<!DOCTYPE html><meta charset="utf-8"><title>{TITLE} {token}</title>
+<p>Luma default browser test</p>
+<script>
+fetch("/receipt/{token}", {{method: "POST", cache: "no-store",
+    body: JSON.stringify({{href: location.href, agent: navigator.userAgent}})}});
+</script>""".encode()
+        self.send_response(200)
+        self.send_header('Content-Type', 'text/html; charset=utf-8')
+        self.send_header('Content-Length', str(len(body)))
+        self.send_header('Cache-Control', 'no-store')
+        self.end_headers()
+        self.wfile.write(body)
+
+    def do_POST(self):
+        match = re.fullmatch(r'/receipt/([a-f0-9]+)', self.path)
+        length = int(self.headers.get('Content-Length', '0'))
+        if not match or match[1] not in self.server.pages or not 1 <= length <= 4096:
+            self.send_error(400)
+            return
+        receipt = json.loads(self.rfile.read(length))
+        self.server.receipts[match[1]] = dict(receipt, request=self.server.pages[match[1]],
+                                              tls=isinstance(self.connection, ssl.SSLSocket))
+        self.send_response(204)
+        self.end_headers()
+
+
+@contextmanager
+def loopback(tls=None):
+    with ThreadingHTTPServer(('127.0.0.1', 0), BrowserPage) as server:
+        if tls:
+            server.socket = tls.wrap_socket(server.socket, server_side=True)
+        server.pages, server.receipts = {}, {}
+        thread = Thread(target=server.serve_forever, daemon=True)
+        thread.start()
+        try:
+            yield server
+        finally:
+            server.shutdown()
+            thread.join(timeout=5)
+
+
+def certificate(base, stores):
+    pki = base/'pki'
+    pki.mkdir(mode=0o700)
+    ca, ca_key = pki/'ca.pem', pki/'ca.key'
+    cert, key = pki/'server.pem', pki/'server.key'
+    signing = pki/'server.csr'
+    extensions = pki/'server.ext'
+    extensions.write_text('subjectAltName=IP:127.0.0.1\nextendedKeyUsage=serverAuth\n')
+    with (pki/'openssl.log').open('wb') as log:
+        for args in (
+            ['req', '-x509', '-newkey', 'rsa:2048', '-nodes', '-days', '1', '-subj', '/CN=Luma browser test CA',
+             '-addext', 'basicConstraints=critical,CA:TRUE', '-keyout', ca_key, '-out', ca],
+            ['req', '-new', '-newkey', 'rsa:2048', '-nodes', '-subj', '/CN=127.0.0.1', '-keyout', key,
+             '-out', signing],
+            ['x509', '-req', '-in', signing, '-CA', ca, '-CAkey', ca_key, '-CAcreateserial',
+             '-days', '1', '-extfile', extensions, '-out', cert],
+        ):
+            subprocess.run(['openssl', *args], stdout=log, stderr=subprocess.STDOUT, check=True, timeout=10)
+    for store in stores:
+        store.mkdir(mode=0o700, parents=True)
+        db = ['certutil', '-d', f'sql:{store}']
+        subprocess.run([*db, '-N', '--empty-password'], check=True, timeout=5)
+        subprocess.run([*db, '-A', '-n', 'Luma browser test CA', '-t', 'C,,', '-i', ca], check=True, timeout=5)
+    tls = ssl.SSLContext(ssl.PROTOCOL_TLS_SERVER)
+    tls.minimum_version = ssl.TLSVersion.TLSv1_2
+    tls.load_cert_chain(cert, key)
+    return tls
+
+
+def install(home, profile, base, chromium, firefox):
+    SessionProfile(profile).close()
+    data = profile/'data'
+    firefox_profile = base/'firefox'
+    tls = certificate(base, (home/'.pki/nssdb', data/'pki/nssdb', firefox_profile))
+    (firefox_profile/'user.js').write_text(
+        'user_pref("browser.shell.checkDefaultBrowser", false);\n'
+        'user_pref("browser.aboutwelcome.enabled", false);\n'
+        'user_pref("datareporting.policy.dataSubmissionEnabled", false);\n'
+        'user_pref("network.proxy.type", 0);\n')
+    for desktop_id, name, argv, app_ids in (
+        (CHROMIUM, 'Local Chromium test',
+         [chromium, '--ozone-platform=wayland', '--disable-gpu', '--disable-background-networking',
+          '--no-proxy-server', '--no-first-run', '--no-default-browser-check', '--password-store=basic',
+          '--disable-component-update', f'--user-data-dir={base/"chromium"}', '--new-window'],
+         ('chromium',)),
+        (FIREFOX, 'Local Firefox test',
+         ['/usr/bin/env', 'MOZ_ENABLE_WAYLAND=1', firefox, '--profile', firefox_profile, '--new-window'],
+         ('firefox', 'firefox-default')),
+    ):
+        entry = install_fixture_entry(data, desktop_id, name, argv, app_ids=app_ids, mime_types=TYPES)
+        entry.write_text('\n'.join(line+' %U' if line.startswith('Exec=') else line
+                                   for line in entry.read_text().splitlines())+'\n')
+    added = ''.join(f'{mime}={CHROMIUM};{FIREFOX};\n' for mime in TYPES)
+    defaults = ''.join(f'{mime}={CHROMIUM};\n' for mime in TYPES)
+    (data/'applications/mimeinfo.cache').write_text('[MIME Cache]\n'+added)
+    (profile/'config/mimeapps.list').write_text('[Default Applications]\n'+defaults+'[Added Associations]\n'+added)
+    return tls
+
+
+async def exercise(desk, servers, report, record):
+    bus = await PORTAL['MessageBus'](bus_address=desk.session['dbus_address'], negotiate_unix_fd=True).connect()
+    caller = PORTAL['PortalClient'](bus)
+    frontend, path = PORTAL['FRONTEND'], PORTAL['OBJECT']
+    await caller.init()
+
+    async def owner():
+        value, = await caller.call('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
+                                   'GetNameOwner', 's', [frontend])
+        return value
+
+    async def navigate(scheme, expected_engine, browser_process=None):
+        token = uuid4().hex
+        server = servers[scheme]
+        query = 'path=Some%20file&value=%26'
+        url = f'{scheme}://127.0.0.1:{server.server_port}/page/{token}?{query}#Keep%23fragment'
+        report['last_navigation'] = dict(scheme=scheme, engine=expected_engine, id=token)
+        options = dict(handle_token=PORTAL['Variant']('s', 'browser_'+token),
+                       ask=PORTAL['Variant']('b', False))
+        handle, = await caller.call(frontend, path, OPEN_URI['INTERFACE'], 'OpenURI', 'ssa{sv}', ['', url, options])
+        response = await caller.response(handle)
+        assert response == [0, {}], response
+        receipt = wait(lambda: server.receipts.get(token), f'{expected_engine} executes the {scheme} page', 25)
+        assert receipt['href'] == url and receipt['request'] == f'/page/{token}?{query}'
+        assert receipt['tls'] is (scheme == 'https')
+        assert {'chromium': 'Chrome/', 'firefox': 'Firefox/'}[expected_engine] in receipt['agent'], receipt
+        title = f'{TITLE} {token}'
+        window = wait(lambda: next((w for w in desk.state()['windows']
+            if w['title'].startswith(title) and w['mapped'] and w['buffer']), None), 'the real Wayland browser window')
+        pid = window['pid']
+        image = Path(f'/proc/{pid}/exe').resolve(strict=True)
+        start = process_start(pid)
+        assert start is not None
+        assert expected_engine in image.name.lower() and window['backend'] == 'wayland', (image, window)
+        desktop_id = CHROMIUM if expected_engine == 'chromium' else FIREFOX
+        wait(lambda: any(row['desktop_id'] == desktop_id and window['id'] in row['mapped_window_ids']
+                         for row in desk.state()['applications']), 'the managed desktop entry owns the browser window')
+        if browser_process is not None:
+            assert browser_process == (pid, start), (browser_process, pid, start)
+        report['navigation'].append(dict(engine=expected_engine, scheme=scheme, window=window['id'], pid=pid,
+                                         start_ticks=start, image=image.name, page=receipt))
+        return pid, start
+
+    def select(settings, desktop_id):
+        def browser_launches():
+            rows = HELPERS['read'](desk.run/'application-service-state.json')['launches']
+            return {(row['instance'], row['pid']) for row in rows if row['desktop_id'] in (CHROMIUM, FIREFOX)}
+
+        previous = browser_launches()
+        settings.choose(desktop_id)
+        settings.save(desktop_id)
+        assert settings.reload()['default'] == desktop_id
+        assert browser_launches() <= previous
+
+    try:
+        previous_owner = await owner()
+        settings = WebDefaultControls(desk)
+        assert settings.model()['default'] == CHROMIUM
+        chromium = await navigate('http', 'chromium')
+        await navigate('https', 'chromium', chromium)
+        record('cold Chromium receives HTTP and the running Wayland process receives HTTPS in the initial default')
+
+        activate_window(desk.control, desk.run, settings.window['id'], desk.send)
+        select(settings, FIREFOX)
+        assert await owner() == previous_owner
+        firefox = await navigate('https', 'firefox')
+        await navigate('http', 'firefox', firefox)
+        assert firefox != chromium
+        record('Settings changes both associations and the original portal delivers HTTPS and HTTP to the same Firefox')
+
+        activate_window(desk.control, desk.run, settings.window['id'], desk.send)
+        select(settings, CHROMIUM)
+        for scheme in SCHEMES:
+            await navigate(scheme, 'chromium', chromium)
+        assert await owner() == previous_owner and not desk.window(OPEN_URI['CHOOSER'])
+        record('switching back delivers both links to the original Chromium without restarting the portal')
+
+        return chromium, firefox
+    finally:
+        bus.disconnect()
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--chromium', type=Path, default=Path('/usr/bin/chromium'))
+    parser.add_argument('--firefox', type=Path, required=True)
+    parser.add_argument('--remote-input', action='store_true')
+    args = parser.parse_args()
+    chromium, firefox = (path.resolve(strict=True) for path in (args.chromium, args.firefox))
+    base = Path(tempfile.mkdtemp(prefix='web-browser-default-', dir=ROOT/'.local/verification'))
+    print(base, flush=True)
+    run = base/'session'
+    refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
+    before = [path_identity(path) for path in refs]
+    inputs = [Path(__file__), ROOT/'scripts/verify-open-uri-portal.py']
+    inputs.extend(ROOT/name for name in (
+        'settings/DefaultApplications.qml', 'settings/default_applications.py', 'scripts/default_applications_model.py',
+        'scripts/mime_preferences.py', 'scripts/portal_open_uri.py', 'scripts/application_service.py',
+        'scripts/run-session.py', 'scripts/verify-session-profile.py', 'scripts/validation_remote.py',
+        'scripts/validation_dock.py', 'scripts/application_model.py',
+        'dependencies/portal/0002-openuri-through-luma-worker.patch',
+    ))
+
+    def sources():
+        return {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in inputs}
+
+    report = dict(passed=False, remote_input=args.remote_input, checks=[], navigation=[], sources=sources())
+
+    def record(note):
+        report['checks'].append(note)
+        print(note, flush=True)
+
+    try:
+        report['browser_versions'] = {
+            name: subprocess.check_output([path, '--version'], text=True, timeout=10).strip()
+            for name, path in (('chromium', chromium), ('firefox', firefox))
+        }
+        with ExitStack() as stack:
+            fixture = Path(stack.enter_context(tempfile.TemporaryDirectory(prefix='fixture-', dir=base)))
+            home, profile = fixture/'home', fixture/'profile'
+            home.mkdir(mode=0o700)
+            tls = install(home, profile, fixture, chromium, firefox)
+            servers = dict(http=stack.enter_context(loopback()), https=stack.enter_context(loopback(tls)))
+            with HELPERS['launch'](run, home, profile, demo=False, remote=args.remote_input,
+                                   extra_args=('--profile', 'release', '--with-portal')) as (_, session):
+                report['core'] = session['compositor_build']
+                with ControlClient(session['runtime']) as control:
+                    remote = RemoteInput(session, run, control) if args.remote_input else None
+                    try:
+                        desk = HELPERS['Desktop'](run, session, control, remote)
+                        browsers = asyncio.run(exercise(desk, servers, report, record))
+                    finally:
+                        if remote is not None:
+                            remote.close(control)
+            wait(lambda: all(process_start(pid) != start for pid, start in browsers),
+                 'the two original browser processes exit during session cleanup', 10)
+        assert not fixture.exists()
+        assert before == [path_identity(path) for path in refs]
+        assert report['sources'] == sources()
+        record('the isolated session and browsers exit, temporary profiles are removed, and the reference display stays intact')
+        report['passed'] = True
+    except Exception:
+        report['error'] = traceback.format_exc()
+        print(report['error'], flush=True)
+    finally:
+        (base/'result.json').write_text(json.dumps(report, indent=2)+'\n')
+    return 0 if report['passed'] else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
