@@ -82,6 +82,7 @@ def chooser(desk, path, handler):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     args = parser.parse_args()
     base = ROOT/'.local/verification'/f'desktop-items-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, profile = base/'home', base/'profile'
@@ -117,9 +118,9 @@ def main():
 
     try:
         run = base/'primary'
-        with helpers.launch(run, home, profile, remote=args.remote_input) as (_, session):
+        with helpers.launch(run, home, profile, remote=args.remote_input, extra_args=('--profile', args.profile)) as (_, session):
             result['core_builds'].append(session['compositor_build']['sha256'])
-            documents.install_reader(base, profile)
+            documents.install_reader(base, profile, 'wayland')
             with ControlClient(session['runtime']) as control:
                 client = RemoteInput(session, run, control) if args.remote_input else None
                 try:
@@ -214,7 +215,8 @@ def main():
                         client.close(control)
 
         second = base/'reopened'
-        with helpers.launch(second, home, profile, remote=not args.remote_input, demo=False) as (_, session):
+        with helpers.launch(second, home, profile, remote=not args.remote_input, demo=False,
+                            extra_args=('--profile', args.profile)) as (_, session):
             result['core_builds'].append(session['compositor_build']['sha256'])
             with ControlClient(session['runtime']) as control:
                 client = RemoteInput(session, second, control) if not args.remote_input else None

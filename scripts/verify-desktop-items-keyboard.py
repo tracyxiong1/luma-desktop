@@ -56,6 +56,7 @@ def focus_open(desk):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--orca-runtime', type=Path)
     args = parser.parse_args()
     if args.remote_input and args.orca_runtime:
@@ -86,9 +87,10 @@ def main():
     environment = dict(QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1', GSETTINGS_BACKEND='memory')
     try:
         run = base/'desktop'
-        with helpers.launch(run, home, profile, remote=args.remote_input, extra_env=environment) as (_, session):
+        with helpers.launch(run, home, profile, remote=args.remote_input, extra_env=environment,
+                            extra_args=('--profile', args.profile)) as (_, session):
             result['running_core_sha256'] = session['compositor_build']['sha256']
-            documents.install_reader(base, profile)
+            documents.install_reader(base, profile, 'wayland')
             with ControlClient(session['runtime']) as control:
                 client = RemoteInput(session, run, control) if args.remote_input else None
                 orca = actor = None
@@ -113,8 +115,8 @@ def main():
                     if args.orca_runtime:
                         orca = OrcaSpeech(args.orca_runtime, session, run)
                         result['orca_start'] = orca.start()
-                        actor = accessibility.Accessibility(session, run)
-                        result['atspi_registration'] = wait(lambda: actor.request('locate'), 'actual Shell accessibility bus')
+                    actor = accessibility.Accessibility(session, run)
+                    result['atspi_registration'] = wait(lambda: actor.request('locate'), 'actual Shell accessibility bus')
 
                     def enter(name):
                         desk.send('key', 'Super_L+F3')
@@ -139,11 +141,60 @@ def main():
                     desk.send('key', 'Home')
                     wait(lambda: focused(desk, folder.name), 'Home reselects the first item')
                     desk.send('key', 'Tab')
-                    wait(lambda: focused(desk, document.name), 'Tab advances to the document')
+                    wait(lambda: focused(desk, document.name) and grid(desk)['selected'] == document.as_uri(),
+                         'Tab focuses and selects the document')
+                    desk.send('key', 'shift+Tab')
+                    wait(lambda: focused(desk, folder.name) and grid(desk)['selected'] == folder.as_uri(),
+                         'Shift+Tab focuses and selects the folder')
+                    desk.send('key', 'Tab')
+                    wait(lambda: focused(desk, document.name) and grid(desk)['selected'] == document.as_uri(),
+                         'Tab returns the selection to the document')
                     generation = pane(desk)['generation']
                     enter(document.name)
                     assert pane(desk)['generation'] == generation
                     record('arrow, Home and Tab navigate real item focus and repeat entry keeps selection', **details)
+
+                    renamed = directory/'Holiday Notes.txt'
+                    desk.send('keydown', 'Return')
+                    try:
+                        document.rename(renamed)
+                        document.write_text('replacement at the previous path', encoding='utf-8')
+                        wait(lambda: desktop_items.row(desk, document.name) and focused(desk, renamed.name),
+                             'focus follows the renamed entry even when its old path is replaced')
+                    finally:
+                        desk.send('keyup', 'Return')
+                    assert not desktop_items.presented_chooser(desk)
+                    renamed_node = actor.node(renamed.name, 'push button', focused=True)
+                    desk.send('key', 'Return')
+                    desktop_items.chooser(desk, renamed, documents.DESKTOP)
+                    desk.send('key', 'Escape')
+                    wait(lambda: not desktop_items.presented_chooser(desk) and focused(desk, renamed.name),
+                         'closing the chooser restores the renamed item')
+                    document.unlink()
+                    renamed.rename(document)
+                    wait(lambda: focused(desk, document.name), 'focus follows the restored file name')
+                    record('focus follows a renamed file and only a fresh Enter opens the renamed path',
+                           focused_item=renamed_node['name'], role=renamed_node['role'])
+
+                    successor = directory/'Zebra.txt'
+                    successor.write_text('next desktop file', encoding='utf-8')
+                    alias = directory/'Zzzz Alias.txt'
+                    alias.hardlink_to(document)
+                    wait(lambda: desktop_items.row(desk, alias.name) and focused(desk, document.name),
+                         'adding another file and a hard link leaves the selected path focused')
+                    saved = home/'saved.txt'
+                    document.rename(saved)
+                    wait(lambda: focused(desk, successor.name), 'removing the focused path keeps the nearest slot')
+                    saved.rename(document)
+                    wait(lambda: desktop_items.row(desk, document.name) and focused(desk, successor.name),
+                         'reinserting a file preserves focus on the surviving item')
+                    desk.send('key', 'Up')
+                    wait(lambda: focused(desk, document.name), 'Up follows the refreshed grid order')
+                    successor.unlink()
+                    alias.unlink()
+                    wait(lambda: grid(desk)['count'] == 2 and focused(desk, document.name),
+                         'removing an unfocused item preserves the selected document')
+                    record('removal selects the nearest surviving slot and later updates keep the focused file')
 
                     desk.send('keydown', 'Return', 'key', 'Escape', 'keyup', 'Return')
                     wait(lambda: not pane(desk)['active'] and note()['active'] and note()['fullscreen'],
@@ -156,11 +207,8 @@ def main():
                     activate_window_menu(control, run, note_id, desk.send, operation='unfullscreen')
                     wait(lambda: not note()['fullscreen'] and not note()['layout_pending'], 'Notes restores before item open')
                     enter(document.name)
-                    if actor:
-                        node = actor.node(document.name, 'push button', focused=True)
-                        assert actor.request('press', path=node['path'])
-                    else:
-                        desk.send('key', 'Return')
+                    node = actor.node(document.name, 'push button', focused=True)
+                    assert actor.request('press', path=node['path'])
                     desktop_items.chooser(desk, document, documents.DESKTOP)
                     desk.send('key', 'Escape')
                     wait(lambda: not desktop_items.presented_chooser(desk) and focused(desk, document.name),
@@ -168,8 +216,7 @@ def main():
                     assert desk.window(documents.APP) is None
                     desk.send('key', 'Escape')
                     wait(lambda: note()['active'] and not pane(desk)['active'], 'second Escape restores Notes')
-                    record('the item opens its chooser and Escape returns through the item to the original app',
-                           atspi=actor is not None)
+                    record('AT-SPI Press opens the chooser and Escape returns through the item to the original app')
 
                     desktop_items.wallpaper.key(desk, 'd')
                     wait(lambda: desktop_items.workspace.model(desk)['desktop_shown'], 'explicit Show Desktop')

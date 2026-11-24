@@ -14,6 +14,9 @@ Window {
     color: "transparent"
     visible: bridge.ready && (items.count > 0 || status.visible)
     property string selected: ""
+    property string selectedIdentity: ""
+    property bool selectedIdentityUnique: false
+    property int selectedIndex: 0
     property int activationKey: 0
     property string activationItem: ""
     property string activationRevision: ""
@@ -34,21 +37,33 @@ Window {
         }
         bridge.recordDesktopItemsUi({rows: rows, count: items.count, selected: root.selected, native_focused: focused})
     }
+    function rememberItem(row, index) {
+        activationKey = 0
+        selected = row.uri
+        selectedIdentity = row.identity
+        selectedIdentityUnique = row.unique_identity
+        selectedIndex = index
+        items.currentIndex = index
+    }
     function selectIndex(index) {
         if (index < 0 || index >= items.count) return
         const row = items.model[index]
         if (!row) return
-        activationKey = 0
-        selected = row.uri
-        items.currentIndex = index
+        rememberItem(row, index)
         items.positionViewAtIndex(index, GridView.Contain)
         items.forceActiveFocus(Qt.TabFocusReason)
         Qt.callLater(root.record)
     }
     function focusSelected() {
-        if (!bridge.panelRootFocused(root)) return
-        const index = items.model.findIndex(row => row.uri === selected)
-        selectIndex(index >= 0 ? index : 0)
+        const focused = bridge.panelRootFocused(root)
+        if (!items.count || (!focused && !selected)) return
+        let index = items.model.findIndex(row => row.uri === selected && row.identity === selectedIdentity)
+        // Follow a rename only when the same entry was unambiguous in both listings.
+        if (index < 0 && selectedIdentityUnique)
+            index = items.model.findIndex(row => row.identity === selectedIdentity && row.unique_identity)
+        if (index < 0) index = Math.min(selectedIndex, items.count - 1)
+        if (focused) selectIndex(index)
+        else rememberItem(items.model[index], index)
     }
     function navigate(event) {
         if (!bridge.panelRootFocused(root) || items.count === 0
@@ -110,9 +125,9 @@ Window {
         onWidthChanged: Qt.callLater(root.record)
         onHeightChanged: Qt.callLater(root.record)
         onContentYChanged: Qt.callLater(root.record)
-        onCountChanged: if (!count) root.selected = ""
         delegate: AbstractButton {
             id: item
+            required property int index
             required property var modelData
             objectName: "desktop-item"
             width: items.cellWidth
@@ -127,7 +142,7 @@ Window {
             Accessible.onPressAction: desktopItems.openAccessible(modelData.uri, root)
             ToolTip.visible: hovered && label.truncated
             ToolTip.text: text
-            onClicked: root.selected = modelData.uri
+            onClicked: root.rememberItem(modelData, index)
             onDoubleClicked: doubleActivation = true
             onReleased: {
                 if (doubleActivation) desktopItems.open(modelData.uri, root.bridge.captureInput())
@@ -138,6 +153,8 @@ Window {
                 if (!activeFocus) root.activationKey = 0
                 Qt.callLater(root.record)
             }
+            Keys.onTabPressed: event => root.navigate(event)
+            Keys.onBacktabPressed: event => root.navigate(event)
             Keys.onPressed: event => {
                 if (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter && event.key !== Qt.Key_Space) return
                 event.accepted = true

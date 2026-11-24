@@ -1,4 +1,5 @@
 """Present an immutable listing and send a picked item to the content chooser."""
+from collections import Counter
 import json
 import os
 from pathlib import Path
@@ -33,8 +34,16 @@ class DesktopItems(QObject):
 
     @Property('QVariantList', notify=changed)
     def rows(self):
-        return [dict(uri=uri, name=item['name'], folder=item['folder'])
-                for uri, item in self.items.items()]
+        rows = []
+        for uri, item in self.items.items():
+            identity = item['identity']
+            # Keep inode-sized values exact when the model crosses into QML.
+            key = f"{identity['dev']}:{identity['ino']}"
+            rows.append(dict(uri=uri, name=item['name'], folder=item['folder'], identity=key))
+        counts = Counter(row['identity'] for row in rows)
+        for row in rows:
+            row['unique_identity'] = counts[row['identity']] == 1
+        return rows
 
     @Property(str, notify=changed)
     def message(self):
