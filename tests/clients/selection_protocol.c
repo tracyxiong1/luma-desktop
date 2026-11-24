@@ -33,7 +33,7 @@ struct payload {
 struct source {
     struct wl_data_source *object;
     struct zwp_primary_selection_source_v1 *primary_object;
-    struct payload formats[2];
+    struct payload formats[3];
     unsigned generation, users;
     bool cancelled;
     struct source *next;
@@ -41,7 +41,7 @@ struct source {
 struct send_job {
     int fd;
     struct source *source;
-    const char *mime;
+    char *mime;
     const void *mapping;
     uint64_t id, bytes, size;
     unsigned generation;
@@ -121,7 +121,9 @@ static void save(void) {
                 ",\"size\":%" PRIu64 ",\"active\":%s,\"done\":%s,\"blocked\":%s,\"error\":",
                 first ? "" : ",", job->id, job->generation, job->bytes, job->size,
                 job->active ? "true" : "false", job->done ? "true" : "false", job->blocked ? "true" : "false");
-        json_string(out, job->error); fputc('}', out); first = false;
+        json_string(out, job->error);
+        fputs(",\"mime\":", out); json_string(out, job->mime);
+        fputc('}', out); first = false;
     }
     fputs("]},\"command_error\":", out); json_string(out, command_error); fputs("}\n", out);
     if (fclose(out) != 0 || rename(temporary, log_path) != 0) abort();
@@ -215,7 +217,9 @@ static void start_send(struct source *source, const char *mime, int fd) {
     if (!job || !format || nonblocking(fd) < 0) {
         close(fd); snprintf(command_error, sizeof command_error, "send rejected: capacity, MIME or FD error"); save(); return;
     }
-    *job = (struct send_job){.fd=fd, .source=source, .mime=format->mime, .mapping=format->mapping, .id=++send_id, .size=format->size,
+    char *sent_mime = strdup(format->mime); if (!sent_mime) abort();
+    free(job->mime);
+    *job = (struct send_job){.fd=fd, .source=source, .mime=sent_mime, .mapping=format->mapping, .id=++send_id, .size=format->size,
                              .generation=source->generation, .active=true};
     source->users++; send_pump(job); save();
 }
@@ -428,8 +432,8 @@ static bool load_payload(struct payload *format, const char *mime, const char *p
     return true;
 }
 static void command(char *line) {
-    char *words[6], *context = NULL; size_t count = 0;
-    for (char *word = strtok_r(line, " \t\r", &context); word && count < 6; word = strtok_r(NULL, " \t\r", &context)) words[count++] = word;
+    char *words[9], *context = NULL; size_t count = 0;
+    for (char *word = strtok_r(line, " \t\r", &context); word && count < 9; word = strtok_r(NULL, " \t\r", &context)) words[count++] = word;
     seq++; command_error[0] = 0;
     if (!count) snprintf(command_error, sizeof command_error, "empty command");
     else if (!strcmp(words[0], "hold-send") && count == 2 && strlen(words[1]) < sizeof held_send_mime) {
@@ -442,7 +446,8 @@ static void command(char *line) {
             if (held_selection && held_selection != selection) destroy_offer(held_selection);
             held_selection = selection;
         }
-    } else if ((!strcmp(words[0], "receive") || !strcmp(words[0], "receive-held")) && count == 4) {
+    } else if ((!strcmp(words[0], "receive") || !strcmp(words[0], "receive-held")) &&
+               (count == 4 || (count == 5 && !strcmp(words[4], "page")))) {
         struct offer *offer = strcmp(words[0], "receive") ? held_selection : selection;
         if (receiving) snprintf(command_error, sizeof command_error, "receive already active; cancel first");
         else if (!has_mime(offer, words[1])) snprintf(command_error, sizeof command_error, "MIME absent from current offer");
@@ -452,6 +457,9 @@ static void command(char *line) {
             output_fd = open(words[2], O_WRONLY | O_CREAT | O_TRUNC | O_CLOEXEC | O_NONBLOCK, 0600);
             if (output_fd < 0 || fstat(output_fd, &statbuf) < 0 || !S_ISREG(statbuf.st_mode) || pipe2(fds, O_CLOEXEC | O_NONBLOCK) < 0) {
                 snprintf(command_error, sizeof command_error, "cannot open receive file or pipe"); receive_close();
+            } else if (count == 5 && fcntl(fds[0], F_SETPIPE_SZ, 4096) < 0) {
+                close(fds[0]); close(fds[1]); receive_close();
+                snprintf(command_error, sizeof command_error, "cannot bound the receive pipe to one page");
             } else {
                 receive_fd = fds[0]; receive_capacity = fcntl(receive_fd, F_GETPIPE_SZ); receiving = true; reading = !strcmp(words[3], "0");
                 receive_bytes = 0; receive_eof = false; receive_error[0] = 0;
@@ -463,16 +471,19 @@ static void command(char *line) {
     } else if (!strcmp(words[0], "pause") && count == 1) {
         if (receiving) reading = false; else snprintf(command_error, sizeof command_error, "no active receive");
     } else if (!strcmp(words[0], "cancel") && count == 1) receive_close();
-    else if (((!strcmp(words[0], "offer") || !strcmp(words[0], "transient-offer")) && (count == 3 || count == 4))
-             || (!strcmp(words[0], "offer") && count == 5)
+    else if ((!strcmp(words[0], "offer") && count >= 3 && count <= 8)
+             || (!strcmp(words[0], "transient-offer") && (count == 3 || count == 4))
              || (!strcmp(words[0], "offer-primary") && count == 3)) {
         bool primary = !strcmp(words[0], "offer-primary");
         if (!keyboard_focus || !input_serial) snprintf(command_error, sizeof command_error, "offer requires a real focused key/button press");
         else if (primary && !primary_manager) snprintf(command_error, sizeof command_error, "primary selection unavailable");
         else {
             struct source *value = calloc(1, sizeof *value); if (!value) abort();
-            if (!load_payload(&value->formats[0], words[1], words[2]) ||
-                (count == 5 && !load_payload(&value->formats[1], words[3], words[4]))) {
+            size_t formats = (count - 1) / 2;
+            bool loaded = true;
+            for (size_t i = 0; loaded && i < formats; i++)
+                loaded = load_payload(&value->formats[i], words[i * 2 + 1], words[i * 2 + 2]);
+            if (!loaded) {
                 value->cancelled = true;
                 source_release(value);
             } else {
@@ -482,8 +493,9 @@ static void command(char *line) {
                 else {
                     value->object = wl_data_device_manager_create_data_source(manager);
                     wl_data_source_add_listener(value->object, &source_listener, value);
-                    wl_data_source_offer(value->object, value->formats[0].mime);
-                    if (count >= 4) wl_data_source_offer(value->object, words[3]);
+                    for (size_t i = 0; i < formats; i++)
+                        wl_data_source_offer(value->object, value->formats[i].mime);
+                    if (count % 2 == 0) wl_data_source_offer(value->object, words[count - 1]);
                     wl_data_device_set_selection(device, value->object, input_serial);
                     if (!strcmp(words[0], "transient-offer")) {
                         wl_data_source_destroy(value->object);
@@ -572,5 +584,7 @@ finish:
     if (primary_selection) zwp_primary_selection_offer_v1_destroy(primary_selection);
     if (primary_device) zwp_primary_selection_device_v1_destroy(primary_device);
     if (primary_manager) zwp_primary_selection_device_manager_v1_destroy(primary_manager);
-    ready = false; save(); wl_display_disconnect(display); return result;
+    ready = false; save();
+    for (int i = 0; i < MAX_SENDS; i++) free(sends[i].mime);
+    wl_display_disconnect(display); return result;
 }

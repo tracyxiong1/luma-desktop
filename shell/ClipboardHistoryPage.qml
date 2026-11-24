@@ -12,6 +12,7 @@ ColumnLayout {
     property alias searchField: search
     property alias enableBox: enable
     property alias imagesBox: images
+    property alias formattingBox: formatting
     property alias clearButton: clear
     property alias backButton: back
     readonly property alias list: results
@@ -107,6 +108,16 @@ ColumnLayout {
         nextCheckState: function() { return checkState }
         onClicked: page.controller.configureImages(!checked)
         Accessible.onPressAction: page.controller.configureImages(!checked)
+    }
+    CheckBox {
+        id: formatting
+        Layout.fillWidth: true
+        visible: page.history.available && page.history.enabled
+        text: qsTr("Also keep HTML and Markdown")
+        checked: page.history.formatting_enabled === true
+        nextCheckState: function() { return checkState }
+        onClicked: page.controller.configureFormatting(!checked)
+        Accessible.onPressAction: page.controller.configureFormatting(!checked)
     }
     Label {
         visible: page.history.available

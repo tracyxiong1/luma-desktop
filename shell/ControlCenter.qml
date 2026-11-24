@@ -69,6 +69,8 @@ Popup {
             enabled: clipboardPage.history.enabled, count: clipboardPage.history.count,
             images_enabled: clipboardPage.history.images_enabled === true,
             images: popupBox(clipboardPage.imagesBox),
+            formatting_enabled: clipboardPage.history.formatting_enabled === true,
+            formatting: popupBox(clipboardPage.formattingBox),
             activation_pending: clipboardPage.activationPending,
             matches: clipboardPage.list.count, enable: popupBox(clipboardPage.enableBox),
             clear: popupBox(clipboardPage.clearButton), search: popupBox(clipboardPage.searchField),
@@ -318,7 +320,7 @@ Popup {
         width: parent.width
         visible: controls.clipboardOpen
         controller: controls.clipboard
-        listHeightLimit: Math.min(170, Math.max(34, controls.bridge.outputHeight - 212))
+        listHeightLimit: Math.min(170, Math.max(34, controls.bridge.outputHeight - 244))
         onDiagnosticsChanged: Qt.callLater(controls.clipboardDiagnosticsChanged)
         onBack: {
             controls.closeClipboard()
@@ -2022,6 +2024,7 @@ Popup {
             id: clipboardButton
             Layout.fillWidth: true
             text: qsTr("Clipboard History")
+            onYChanged: if (controls.opened) Qt.callLater(controls.clipboardDiagnosticsChanged)
             onSubmit: controls.openClipboard()
         }
     }

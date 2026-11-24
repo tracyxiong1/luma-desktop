@@ -62,13 +62,17 @@ class HistoryUI:
             desk.click(root, dict(control, y=0, height=root['height']))
             wait(lambda: self.center().get('native_focused') and self.center().get('opening'),
                  'real Control Center popup opens')
-        for _ in range(3):
+        for attempt in range(3):
             if self.view().get('open'):
                 break
             box = self.click('entry')
             # Optional service rows can reflow the panel before the entry is pressed.
-            wait(lambda: self.view().get('open') or self.view().get('entry') != box,
-                 'clipboard history opens or the panel reports a new entry position')
+            try:
+                wait(lambda: self.view().get('open') or self.view().get('entry') != box,
+                     'clipboard history opens or the panel reports a new entry position', timeout=1)
+            except AssertionError:
+                if attempt == 2:
+                    raise
         def ready():
             view = self.view()
             if not view.get('open') or not view.get('loaded'):
@@ -87,8 +91,191 @@ class HistoryUI:
                     'clipboard history UI '+str(fields))
 
 
+def exercise_formatting(desk, base, selection_binary, record, evidence):
+    ui = HistoryUI(desk)
+    transfer = runpy.run_path(str(ROOT/'scripts/verify-selection-requestor-close.py'))
+    html, markdown = 'text/html', 'text/markdown'
+    plain = 'Formatted paragraph'
+    text_types = {MIME, 'text/plain'}
+    body = {
+        MIME: plain.encode(),
+        'text/html;charset=utf-8': b'<p><b>Markup-only marker</b> ' + b' sample' * 7700 + b'</p>',
+        markdown: b'# Markdown-only marker\n',
+    }
+
+    def generation():
+        return desk.control.request('metrics')['clipboard_generation']
+
+    def restore(query):
+        ui.open()
+        ui.click('search')
+        desk.send('type', '--clearmodifiers', '--', query)
+        ui.expect(matches=1)
+        before = generation()
+        desk.send('key', 'Return')
+        wait(lambda: generation() > before and not ui.center().get('visible'), 'keyboard restores the selected text')
+
+    ui.open()
+    ui.click('enable')
+    ui.expect(enabled=True, count=0, formatting_enabled=False)
+    ui.close()
+    with SelectionFixture(selection_binary, desk.session, desk.run, name='history-formatting') as source:
+        window = wait(lambda: desk.window('org.luma.SelectionProtocol'), 'native formatting client')
+
+        def focus():
+            activate_window_menu(desk.control, desk.run, window['id'], desk.send)
+            source.wait(lambda value: value['keyboard_focus'], 'formatting client focus')
+
+        def offer(mimes, *marker):
+            focus()
+            transfer['selection_serial'](desk, source, 'formatting clipboard')
+            arguments = []
+            for index, (mime, payload) in enumerate(mimes.items()):
+                path = base/f'format-{source.seq}-{index}.bin'
+                path.write_bytes(payload)
+                arguments.extend((mime, path))
+            before = generation()
+            value = source.command('offer', *arguments, *marker)
+            wait(lambda: generation() > before, 'native client selection published')
+            return value['source']['generation']
+
+        def jobs(identity):
+            return [job for job in source.state()['send']['transfers'] if job['source_generation'] == identity]
+
+        def completed(identity, count):
+            return source.wait(lambda _: value if len(value := jobs(identity)) == count
+                               and not any(job['active'] for job in value) else None,
+                               'history processes each requested MIME')
+
+        def receive(mime, name, *, held=False):
+            path = base/name
+            source.command('receive-held' if held else 'receive', mime, path, '0')
+            source.wait(lambda value: value['receive']['eof'], 'clipboard pipe closes')
+            return path.read_bytes()
+
+        first = offer(body)
+        assert completed(first, 1)[0]['mime'] == MIME
+        restore(plain)
+        focus()
+        source.wait(lambda value: set(value['mimes']) == text_types, 'plain offer without format consent')
+        record('a rich source is restored as plain text while formatting history is off')
+        ui.open()
+        ui.click('formatting')
+        ui.expect(formatting_enabled=True, count=1)
+        ui.close()
+        focus()
+        assert set(source.state()['mimes']) == text_types
+        record('enabling formatting history does not replay markup from an earlier copy')
+
+        captured = completed(offer(body), 3)
+        assert {job['mime'] for job in captured} == set(body) and all(job['done'] for job in captured)
+        evidence['capture'] = captured
+        ui.open()
+        ui.expect(count=1)
+        ui.close()
+        restore(plain)
+        focus()
+        source.wait(lambda value: set(value['mimes']) == text_types | {html, markdown}, 'combined text and format offer')
+        expected = {MIME: body[MIME], html: body['text/html;charset=utf-8'], markdown: body[markdown]}
+        evidence['wayland'] = {}
+        for index, (mime, payload) in enumerate(expected.items()):
+            received = receive(mime, f'wayland-{index}.bin')
+            assert received == payload
+            evidence['wayland'][mime] = dict(bytes=len(received), sha256=hashlib.sha256(received).hexdigest())
+        assert 'Markup-only marker' not in json.dumps(desk.control.state())
+        assert 'Markdown-only marker' not in (desk.run/'shell-state.json').read_text()
+        record('one native history item restores plain text, HTML and Markdown byte for byte')
+
+        legacy = wait(lambda: next((w for w in desk.state()['windows']
+                                    if w['title'] == 'Luma X11 Probe' and w['visible']), None), 'XWayland client')
+        activate_window_menu(desk.control, desk.run, legacy['id'], desk.send)
+        x11 = X11Selection(desk.session['xwayland_display'], desk.session['xwayland_authority'])
+        evidence['xwayland'] = {}
+        try:
+            requestor = x11.create('Formatting history paste')
+            for mime in (html, markdown):
+                x11.convert(requestor, mime)
+                reply = wait(lambda: transfer['notice_for'](x11, requestor, 'CLIPBOARD', mime), 'actual '+mime+' response')
+                assert reply.property
+                kind, encoding, payload = x11.property_value(requestor, reply.property)
+                if kind == x11.atom('INCR'):
+                    assert encoding == 32
+                    wait(lambda: transfer['property_event'](x11, requestor, reply.property), 'incremental format header')
+                    receipt = transfer['finish_transfer'](x11, requestor, mime, reply.property, expected[mime])
+                    evidence['xwayland'][mime] = dict(receipt, incremental=True)
+                else:
+                    assert (kind, encoding, payload) == (x11.atom(mime), 8, expected[mime])
+                    evidence['xwayland'][mime] = dict(bytes=len(payload), sha256=hashlib.sha256(payload).hexdigest(),
+                                                       incremental=False)
+        finally:
+            x11.close()
+        record('XWayland sees both restored formatting targets and their original bytes')
+
+        focus()
+        source.wait(lambda value: html in value['mimes'], 'rich offer ready before revocation')
+        source.command('hold-offer')
+        partial = base/'partially-delivered-html.bin'
+        paused = source.command('receive-held', html, partial, '1', 'page')['receive']
+        assert paused['active'] and not paused['reading'] and 0 < paused['pipe_capacity'] < len(expected[html])
+        source.command('sync')
+        ui.open()
+        ui.click('formatting')
+        ui.expect(formatting_enabled=False, count=1)
+        ui.close()
+        focus()
+        source.wait(lambda value: set(value['mimes']) == text_types, 'plain-only offer after revocation')
+        source.command('read')
+        source.wait(lambda value: value['receive']['eof'], 'in-flight formatting pipe closes after revocation')
+        received = partial.read_bytes()
+        assert 0 < len(received) <= paused['pipe_capacity']
+        assert expected[html].startswith(received)
+        evidence['revocation'] = dict(queued_bytes=len(received), pipe_capacity=paused['pipe_capacity'])
+        assert receive(html, 'revoked-html.bin', held=True) == b''
+        assert receive(markdown, 'revoked-markdown.bin', held=True) == b''
+        assert receive(MIME, 'retained-plain.bin') == body[MIME]
+        ui.open()
+        ui.click('formatting')
+        ui.expect(formatting_enabled=True, count=1)
+        ui.close()
+        restore(plain)
+        focus()
+        source.wait(lambda value: set(value['mimes']) == text_types, 'former markup remains purged after reenable')
+        record('disabling formatting closes pending sends, revokes held offers and keeps plain text')
+
+        sensitive = offer({**body, MIME: b'Separate sensitive sample'}, 'application/x-luma-sensitive')
+        ui.open()
+        ui.expect(count=1)
+        ui.close()
+        assert all(job['mime'] == MIME for job in jobs(sensitive))
+        evidence['sensitive_source_requests'] = jobs(sensitive)
+        malformed = offer({MIME: b'Plain fallback', html: b'\xff', markdown: b'a'*(192*1024)})
+        verdicts = {job['mime']:job for job in completed(malformed, 3)}
+        assert verdicts[MIME]['done'] and verdicts[html]['done'] and not verdicts[markdown]['done']
+        evidence['invalid_formats'] = verdicts
+        restore('Plain fallback')
+        focus()
+        source.wait(lambda value: set(value['mimes']) == text_types, 'invalid formats are excluded')
+        assert receive(MIME, 'fallback.bin') == b'Plain fallback'
+        record('sensitive offers are skipped and invalid or over-limit formatting keeps the valid plain text')
+
+        source.command('hold-send', html)
+        pending = offer({MIME: b'Text while markup waits', html: b'<p>Delayed markup</p>'})
+        source.wait(lambda _: any(job['mime'] == html and job['active'] for job in jobs(pending)),
+                    'formatting source is holding HTML indefinitely')
+        ui.open()
+        ui.expect(count=3)
+        ui.close()
+        assert completed(offer({MIME: b'Next independent copy'}), 1)[0]['done']
+        source.command('resume-send')
+        restore('Next independent copy')
+        focus()
+        source.wait(lambda value: set(value['mimes']) == text_types, 'old markup cannot attach to new copy')
+        assert receive(MIME, 'after-stale.bin') == b'Next independent copy'
+        record('a stalled formatting source leaves plain text visible and cannot affect a later copy')
+
+
 def exercise(desk, base, commands, selection_binary, record, *, keyboard=False, images=False,
-             orca_runtime=None, speech=None, png_evidence=None):
+             formatting=False, orca_runtime=None, speech=None, png_evidence=None, format_evidence=None):
     ui = HistoryUI(desk)
     control = desk.control
     run = desk.run
@@ -120,6 +307,10 @@ def exercise(desk, base, commands, selection_binary, record, *, keyboard=False, 
         focus_notes()
         desk.send('key', 'ctrl+a', 'key', 'ctrl+v')
         wait(lambda: input_text() == expected, 'real Notes consumes clipboard')
+
+    if formatting:
+        exercise_formatting(desk, base, selection_binary, record, format_evidence)
+        return
 
     if images:
         transfer = runpy.run_path(str(ROOT/'scripts/verify-selection-requestor-close.py'))
@@ -392,6 +583,7 @@ def exercise(desk, base, commands, selection_binary, record, *, keyboard=False, 
     if desk.remote:
         assert not initial['available'] and initial['enable'] is None
         assert initial['images'] is None and not initial['images_enabled']
+        assert initial['formatting'] is None and not initial['formatting_enabled']
         ui.close()
         focus_notes()
         desk.send('key', 'ctrl+End', 'key', 'ctrl+v')
@@ -525,15 +717,23 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--keyboard', action='store_true', help='verify native keyboard and AT-SPI history actions')
     mode.add_argument('--images', action='store_true', help='verify native PNG capture and clipboard replay')
+    mode.add_argument('--formatting', action='store_true', help='verify native HTML and Markdown clipboard history')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--orca-runtime', type=Path, help='verify Orca speech from native keyboard navigation')
     args = parser.parse_args()
-    if (args.keyboard or args.images) and args.remote_input:
+    if (args.keyboard or args.images or args.formatting) and args.remote_input:
         parser.error('Clipboard History is only available to native sessions')
     if args.orca_runtime and not args.keyboard:
         parser.error('--orca-runtime requires --keyboard')
-    mode = 'clipboard-history-images' if args.images else 'clipboard-history-keys' if args.keyboard else 'clipboard-history'
+    if args.formatting:
+        mode = 'clipboard-history-formatting'
+    elif args.images:
+        mode = 'clipboard-history-images'
+    elif args.keyboard:
+        mode = 'clipboard-history-keys'
+    else:
+        mode = 'clipboard-history'
     base = Path(tempfile.mkdtemp(prefix=mode+'-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     home, run, commands = base/'home', base/'live', base/'commands'
@@ -560,6 +760,8 @@ def main():
         result['speech'] = {}
     if args.images:
         result['png'] = {}
+    if args.formatting:
+        result['formatting'] = {}
     reference = (Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock'))
     before = [path_identity(path) for path in reference]
 
@@ -591,7 +793,9 @@ def main():
                 try:
                     exercise(HELPERS['Desktop'](run, session, control, remote),
                              base, commands, client, record, keyboard=args.keyboard, images=args.images,
-                             orca_runtime=args.orca_runtime, speech=result.get('speech'), png_evidence=result.get('png'))
+                             formatting=args.formatting, orca_runtime=args.orca_runtime,
+                             speech=result.get('speech'), png_evidence=result.get('png'),
+                             format_evidence=result.get('formatting'))
                 finally:
                     if remote:
                         remote.close(control)

@@ -274,7 +274,7 @@ scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-x11
 
 在支持主选区的应用中，选中文字后可用鼠标中键粘贴到另一个应用。主选区（PRIMARY）和 Ctrl+C、Ctrl+V 使用的剪贴板各自保留内容。GTK、Qt Notes 和 XWayland 的会话内路径已经实测。[主选区验证](docs/verification/2026-11-19-m1-primary-selection.md)
 
-本地会话可从 **Controls → Clipboard History** 开启 **Keep copied text**。如需记录之后从原生应用复制的 PNG，再打开 **Also keep PNG images**。搜索后可用方向键逐条聚焦，按 Enter 将选中条目写回普通剪贴板，再用 Ctrl+V 粘贴。历史仅保存在当前会话，锁屏会清空。[剪贴板历史与验证](docs/verification/2026-11-20-m3-clipboard-history.md)
+本地会话可从 **Controls → Clipboard History** 开启 **Keep copied text**。随后可单独打开 **Also keep HTML and Markdown**，以保留原生应用随纯文本提供的格式内容。PNG 图片由 **Also keep PNG images** 单独控制。搜索后可用方向键逐条聚焦，按 Enter 将选中条目写回普通剪贴板，再用 Ctrl+V 粘贴。历史仅保存在当前会话，锁屏会清空。[剪贴板历史与验证](docs/verification/2026-11-20-m3-clipboard-history.md)
 
 顶部状态栏显示当前应用、桌面和服务器本地时钟。窄屏会截断长应用名并收起桌面文字；应用填满时预留顶部28逻辑像素，全屏按现有策略隐藏栏与Dock。顶部栏的 Desktops 按钮可打开桌面菜单；键盘用 Super+F2 直接进入菜单栏，再按 Space 打开。支持创建、切换与关闭桌面，Tab 选择动作、Space 执行；第一下 Escape 关闭菜单，第二下返回原应用。Super+F6 仍进入 Dock，可选择 Menus 使用原入口。栏上有 Desktops 和 Window 两个功能菜单，左右键可选标题；菜单打开后左右键切换内容页，Tab 选择动作。Window 支持激活、最小化、填满/还原及全屏/退出全屏，目标固定为打开时选定的窗口。支持悬停切页、按住标题拖到动作后松开、在原弹窗上重新按下接续操作及移出取消；原生/RFB与640×480、1.5×路径见[真实指针手势验证](docs/verification/2026-11-16-m1-bar-pointer.md)。原调用/绑定排队释放和live重复预留的实际负例见[排队释放验证](docs/verification/2026-11-16-m1-menu-queued-release.md)。Window动作按原窗口状态禁用；[窗口状态与逆向导航](docs/verification/2026-11-16-m1-window-menu-state.md)记录应用自行变更取消、延迟回复以及真实RFB Shift+Tab修复。更多第三方菜单协议、系统状态服务和完整输入矩阵仍待验收。菜单位置需要最新项目 Qt 补丁，已有环境先运行 `scripts/bootstrap-qt-wayland.sh`；[实际菜单验证](docs/verification/2026-11-16-m1-top-menu.md)记录两种原生窗口归属及窄屏结果；[专用原生键盘入口](docs/verification/2026-11-16-m1-menu-entry.md)记录新窗口观察器、全屏和真实Shell替换；[双菜单导航与窗口动作](docs/verification/2026-11-16-m1-bar-navigation.md)记录同一原生弹窗切页、目标撤回和显式Native AT。
 
