@@ -147,11 +147,17 @@ class Channel:
         self.buffer = bytearray()
         self.cancelled = False
         self.cancel_check = None
+        self.task_progress = None
         self.choices = []
         self.pending = []
     def emit(self, **values):
         try:print(json.dumps(values,ensure_ascii=True),flush=True)
         except BrokenPipeError:self.cancelled=True
+    def emit_task(self, task):
+        if self.task_progress is None:
+            self.emit(event='task', task=task)
+        else:
+            self.task_progress(task)
     def read(self, block=False):
         while select.select([0],[],[],.1 if block else 0)[0]:
             data=os.read(0,65536)
@@ -169,8 +175,8 @@ class Channel:
         for message in messages:
             if message.get('command')=='cancel':self.cancelled=True
             elif message.get('command')=='choice':self.choices.append(message['choice'])
-        if not self.cancelled and self.cancel_check is not None:
-            self.cancelled = self.cancel_check()
+        if not self.cancelled and self.cancel_check is not None and self.cancel_check():
+            self.cancelled = True
         if self.cancelled:raise Cancelled()
     def choice(self):
         while not self.choices:
@@ -392,7 +398,7 @@ class Task:
         if state:self.value['state']=state
         self.value.update(values)
         save(self.path,self.value)
-        self.channel.emit(event='task',task=self.value)
+        self.channel.emit_task(self.value)
 
     def execute(self, request):
         state = None
@@ -463,7 +469,7 @@ class Task:
     def progress(self, amount=0):
         self.channel.poll();self.value['bytes_done']+=amount
         if time.monotonic()-self.last_progress>.1:
-            self.channel.emit(event='task',task=self.value);self.last_progress=time.monotonic()
+            self.channel.emit_task(self.value);self.last_progress=time.monotonic()
     def copy_contents(self, reader, writer, size):
         position = 0
         for start, end in file_data_ranges(reader.fileno(), size):

@@ -503,7 +503,7 @@ class FileTasks(QObject):
         # Admission workers may finish in a different order than they committed.
         if self._pending and all(batch_id in self._accepted for batch_id in self._pending):
             self._running_batch = min(self._pending, key=self._accepted.__getitem__)
-            self.launch(dict(operation='run_batch',target_id=self._running_batch))
+            self.launch(dict(operation='run_batch',target_id=self._running_batch,sample_progress=True))
 
     @Slot(str)
     def cancelBatch(self,batch_id):

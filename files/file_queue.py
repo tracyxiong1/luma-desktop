@@ -14,6 +14,8 @@ import task_worker as w
 
 RECENT_SETTLED_LIMIT = 100
 DETAILS_PAGE_SIZE = 64
+BATCH_PROGRESS_INTERVAL = .1
+SAMPLED_BATCH_MIN_ITEMS = 64
 UNSETTLED_STATES = ('queued', 'running', 'needs_attention')
 UNSETTLED_SQL = 'state IN ("queued","running","needs_attention")'
 
@@ -436,10 +438,42 @@ def run(request,channel,directory):
         def cancel_requested():
             return bool(db.execute('SELECT cancel_requested FROM batches WHERE id=?', (batch_id,)).fetchone()[0])
 
+        sampled = request.get('sample_progress') and value['total'] >= SAMPLED_BATCH_MIN_ITEMS
+        batch_dirty = False
+        latest_task = None
+        next_report = 0.0
         next_check = 0.0
+
+        def report_progress(force=False):
+            nonlocal batch_dirty, latest_task, next_report
+            if not batch_dirty and latest_task is None:
+                return
+            now = time.monotonic()
+            if not force and sampled and now < next_report:
+                return
+            if batch_dirty:
+                channel.emit(event='batch', batch=summary(db, batch_id))
+                batch_dirty = False
+            if latest_task is not None:
+                channel.emit(event='task', task=latest_task)
+                latest_task = None
+            next_report = now + BATCH_PROGRESS_INTERVAL
+
+        def item_changed():
+            nonlocal batch_dirty
+            batch_dirty = True
+            report_progress()
+
+        def task_progress(task):
+            nonlocal latest_task
+            latest_task = task
+            # Flush the current durable counters before the corresponding prompt.
+            report_progress(force=task['state'] == 'waiting_conflict')
 
         def poll_cancellation():
             nonlocal next_check
+            if sampled:
+                report_progress()
             now = time.monotonic()
             if now < next_check:
                 return False
@@ -447,6 +481,8 @@ def run(request,channel,directory):
             return cancel_requested()
 
         channel.cancel_check = poll_cancellation
+        if sampled:
+            channel.task_progress = task_progress
         try:
             while True:
                 channel.poll()
@@ -460,7 +496,7 @@ def run(request,channel,directory):
                                    (state, time.time_ns(), batch_id))
                         return
                     db.execute('UPDATE items SET state="running" WHERE id=?',(row['id'],))
-                channel.emit(event='batch',batch=summary(db,batch_id))
+                item_changed()
                 child=json.loads(row['request'])
                 try:
                     task=w.Task(child,channel,directory)
@@ -472,7 +508,7 @@ def run(request,channel,directory):
                     state='needs_attention'
                     channel.emit(event='error',message=w.task_error_message(error))
                 with transaction(db):db.execute('UPDATE items SET state=? WHERE id=?',(state,row['id']))
-                channel.emit(event='batch',batch=summary(db,batch_id))
+                item_changed()
                 if state=='needs_attention':
                     with transaction(db):
                         if cancel_requested() or channel.cancelled:
@@ -485,7 +521,9 @@ def run(request,channel,directory):
                 finish_cancellation(db, batch_id)
         finally:
             channel.cancel_check = None
-            channel.emit(event='batch',batch=summary(db,batch_id))
+            channel.task_progress = None
+            batch_dirty = True
+            report_progress(force=True)
 
 
 def undo_batch(request, channel, directory):
