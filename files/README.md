@@ -15,6 +15,7 @@ Files 是独立的 Qt Quick 应用。从本项目会话的 Launcher 搜索 **Fil
 - **New Window** 或 Ctrl+N 从当前目录打开独立窗口。Ctrl+T 新建标签，Ctrl+Tab / Ctrl+Shift+Tab 切换，Ctrl+W 关闭当前标签。最后一个标签关闭所属窗口。Ctrl+Q 关闭所有 Files 窗口，活动文件任务仍需确认。
 - 按 Tab 进入标签栏后，用左右方向键或 Home／End 移动焦点，按 Enter 或 Space 打开。焦点移到视口外时标签栏会自动滚动，也能用鼠标滚轮浏览。Orca 会读出同名标签所在的父目录，按 Space 后播报选中。完整路径可从标签说明读取。[标签栏验证](../docs/verification/2026-11-24-m2-files-tabs.md)
 - 焦点在标签栏时，Ctrl+T 会聚焦新标签，Ctrl+W 会聚焦关闭后选中的相邻标签。
+- 拖动标签可调整顺序。拖到标签栏边缘会继续滚动，标线显示放下的位置。标签有焦点时也可以按 Ctrl+Shift+Left 或 Ctrl+Shift+Right 移动。Escape 取消拖动。会话恢复时沿用保存的顺序。
 - 打开多个标签时，可点 **Tabs** 查看全部标签。用滚轮或方向键浏览，Home／End 到首尾，Enter 打开，Escape 返回。
 - Ctrl+H 切换隐藏项；工具栏可按名称、大小、修改时间或类型排序，并反向排列。文件夹保持在前。
 
