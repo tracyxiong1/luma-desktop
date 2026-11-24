@@ -1,5 +1,7 @@
 """Durable batch admission; all file mutations still use v2 Task receipts."""
 from contextlib import contextmanager
+import fcntl
+from functools import cache
 import json
 import os
 from pathlib import Path
@@ -41,6 +43,8 @@ def connect(directory):
         db.execute('CREATE TABLE IF NOT EXISTS items(id TEXT PRIMARY KEY, batch TEXT NOT NULL REFERENCES batches(id), position INTEGER NOT NULL, request TEXT NOT NULL, state TEXT NOT NULL, UNIQUE(batch,position))')
         db.execute('CREATE INDEX IF NOT EXISTS items_batch ON items(batch,position)')
         db.execute('CREATE TABLE IF NOT EXISTS retries(item TEXT PRIMARY KEY REFERENCES items(id), batch TEXT NOT NULL UNIQUE REFERENCES batches(id))')
+        db.execute('CREATE TABLE IF NOT EXISTS dispatch(position INTEGER PRIMARY KEY AUTOINCREMENT, '
+                   'batch TEXT NOT NULL UNIQUE REFERENCES batches(id), pid INTEGER NOT NULL, birth TEXT NOT NULL)')
     return db
 
 
@@ -49,8 +53,86 @@ def valid_id(value):
     return value
 
 
+@cache
+def boot_id():
+    return Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+
+
+def process_birth(pid):
+    try:
+        fields = Path(f'/proc/{pid}/stat').read_text().rsplit(') ', 1)[1].split()
+    except (FileNotFoundError, ProcessLookupError):
+        return None
+    if fields[0] in ('Z', 'X'):
+        return None
+    return f'{boot_id()}:{fields[19]}'
+
+
+def reserve_dispatch(db, batch_id, pid):
+    birth = process_birth(pid)
+    if birth is None:
+        raise w.Cancelled()
+    db.execute('INSERT INTO dispatch(batch,pid,birth) VALUES(?,?,?)', (batch_id, pid, birth))
+
+
+def prune_dispatch(db):
+    # Retire only execution reservations. Interrupted or queued receipts remain visible.
+    db.execute('DELETE FROM dispatch WHERE EXISTS '
+               '(SELECT 1 FROM batches WHERE batches.id=dispatch.batch AND batches.state != "queued")')
+    parents = {}
+    for row in db.execute('SELECT DISTINCT pid,birth FROM dispatch').fetchall():
+        pid = row['pid']
+        if pid not in parents:
+            parents[pid] = process_birth(pid)
+        if row['birth'] != parents[pid]:
+            db.execute('DELETE FROM dispatch WHERE pid=? AND birth=?', (pid, row['birth']))
+
+
+def wait_for_dispatch(request, channel, directory, lock):
+    batch_id = valid_id(request['target_id'])
+    with connect(directory) as db:
+        with transaction(db):
+            prune_dispatch(db)
+            summary_row = summary(db, batch_id)
+            if summary_row['state'] == 'queued':
+                reservation = db.execute('SELECT pid FROM dispatch WHERE batch=?', (batch_id,)).fetchone()
+                if reservation is None:
+                    reserve_dispatch(db, batch_id, os.getpid())
+                elif reservation['pid'] != request['parent_pid']:
+                    raise ValueError('This batch is already scheduled by another Files process.')
+        try:
+            while True:
+                channel.poll()
+                if db.execute('SELECT state FROM batches WHERE id=?', (batch_id,)).fetchone()[0] == 'cancelled':
+                    return False
+                try:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    time.sleep(.05)
+                    continue
+                with transaction(db):
+                    prune_dispatch(db)
+                    state = db.execute('SELECT state FROM batches WHERE id=?', (batch_id,)).fetchone()[0]
+                    head = db.execute('SELECT batch FROM dispatch ORDER BY position LIMIT 1').fetchone()
+                if state != 'queued' or (head is not None and head['batch'] == batch_id):
+                    return True
+                fcntl.flock(lock, fcntl.LOCK_UN)
+                time.sleep(.05)
+        except w.Cancelled:
+            cancel(request, channel, directory)
+            return False
+
+
+def abandon_dispatch(request, directory):
+    with connect(directory) as db:
+        with transaction(db):
+            db.execute('DELETE FROM dispatch WHERE batch=? AND pid=? AND birth=?',
+                       (valid_id(request['target_id']), request['parent_pid'], process_birth(request['parent_pid'])))
+
+
 def summary(db,batch_id):
-    row=db.execute('SELECT * FROM batches WHERE id=?',(batch_id,)).fetchone()
+    row=db.execute('SELECT batches.*, dispatch.position AS dispatch_order FROM batches '
+                   'LEFT JOIN dispatch ON dispatch.batch=batches.id WHERE batches.id=?',(batch_id,)).fetchone()
     if row is None:raise ValueError('This batch does not exist')
     value=dict(row)
     value['cancel_requested'] = bool(value['cancel_requested'])
@@ -93,6 +175,7 @@ def finish_cancellation(db, batch_id):
     batch = summary(db, batch_id)
     state = 'needs_attention' if batch['counts'].get('needs_attention') else finished_run_state(batch)
     db.execute('UPDATE batches SET state=?,cancel_requested=0 WHERE id=?', (state, batch_id))
+    db.execute('DELETE FROM dispatch WHERE batch=?', (batch_id,))
 
 
 def reconcile_item(db, directory, item):
@@ -107,6 +190,9 @@ def reconcile_item(db, directory, item):
 
 def history(directory,idle=False):
     with connect(directory) as db:
+        if idle:
+            with transaction(db):
+                prune_dispatch(db)
         rows=[summary(db,row[0])for row in db.execute('SELECT id FROM batches ORDER BY created DESC,id DESC LIMIT 100').fetchall()]
         if idle:
             for row in rows:
@@ -217,6 +303,8 @@ def enqueue(request,channel,directory):
         with transaction(db):
             db.execute('INSERT INTO batches(id,created,operation,state) VALUES(?,?,?,?)',(batch_id,time.time_ns(),operation,'queued'))
             db.executemany('INSERT INTO items VALUES(?,?,?,?,?)',rows)
+            if request.get('schedule'):
+                reserve_dispatch(db, batch_id, request['parent_pid'])
         channel.emit(event='batch_accepted',batch=summary(db,batch_id))
 
 
@@ -273,6 +361,8 @@ def retry_item(request, channel, directory):
             db.execute('INSERT INTO items(id,batch,position,request,state) VALUES(?,?,?,?,?)',
                        (child['id'], batch_id, 0, json.dumps(child, ensure_ascii=True), 'queued'))
             db.execute('INSERT INTO retries(item,batch) VALUES(?,?)', (original, batch_id))
+            if request.get('schedule'):
+                reserve_dispatch(db, batch_id, request['parent_pid'])
         channel.emit(event='batch_accepted', batch=summary(db,batch_id))
 
 
@@ -280,7 +370,10 @@ def resume(request,channel,directory):
     batch_id=valid_id(request['target_id'])
     with connect(directory) as db:
         with transaction(db):
+            prune_dispatch(db)
             value=summary(db,batch_id)
+            if value['dispatch_order'] is not None:
+                raise ValueError('This batch is already scheduled.')
             if (value['cancel_requested'] or value['state'] not in ('queued','running','needs_attention','partial')
                     or not value['remaining']):
                 raise ValueError('This batch has no unstarted items to resume')
@@ -292,6 +385,8 @@ def resume(request,channel,directory):
                 except (OSError,ValueError,KeyError):pass
                 db.execute('UPDATE items SET state=? WHERE id=?',(state,row['id']))
             db.execute('UPDATE batches SET state="queued",message="Only unstarted items will run; interrupted items remain in task history." WHERE id=?',(batch_id,))
+            if request.get('schedule'):
+                reserve_dispatch(db, batch_id, request['parent_pid'])
         channel.emit(event='batch_resumed',batch=summary(db,batch_id))
 
 
@@ -304,6 +399,7 @@ def run(request,channel,directory):
                 return
             if value['state']!='queued':raise ValueError('This batch is already started; review its history before resuming')
             db.execute('UPDATE batches SET state="running" WHERE id=?',(batch_id,))
+            db.execute('DELETE FROM dispatch WHERE batch=?', (batch_id,))
 
         def cancel_requested():
             return bool(db.execute('SELECT cancel_requested FROM batches WHERE id=?', (batch_id,)).fetchone()[0])

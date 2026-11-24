@@ -65,9 +65,10 @@ def main():
             assert not job[0].stderr.read()
             result.setdefault('runs',[]).append(dict(request=job[1],events=events));return events
         def command(operation,**values):return finish(start(dict(operation=operation,**values)))
-        def enqueue(items,operation='copy',batch_id=None):
+        def enqueue(items,operation='copy',batch_id=None,*,schedule=False):
             request=dict(operation='enqueue_batch',file_operation=operation,items=items)
             if batch_id:request['id']=batch_id
+            if schedule:request['schedule']=True
             job=start(request);events=finish(job)
             assert any(e.get('event')=='batch_accepted'for e in events),events
             return job[1]['id']
@@ -233,6 +234,90 @@ raise SystemExit(w.main())
             events=finish(start(dict(operation='enqueue_batch',file_operation='copy',id=batch_id,items=[item(originals[0],dest/'duplicate')])) )
             assert any(e.get('event')=='error'for e in events)and not(dest/'duplicate').exists()
             check('duplicate batch UUID is rejected without admitting another copy')
+            if worker == WORKER:
+                owner_program = r'''
+import json
+import os
+import subprocess
+import sys
+
+def exchange(request):
+    request.update(parent_pid=os.getpid())
+    worker = subprocess.Popen([sys.executable, sys.argv[1]], stdin=subprocess.PIPE, stdout=subprocess.PIPE)
+    worker.stdin.write(json.dumps(request).encode() + b'\n')
+    worker.stdin.flush()
+    events = [json.loads(line) for line in worker.stdout]
+    assert worker.wait() == 0
+    return events
+
+request = json.loads(sys.argv[2])
+events = exchange(request)
+print(json.dumps(next(event['batch'] for event in events if event['event'] == 'batch_accepted')), flush=True)
+if sys.argv[3] == 'hold' and sys.stdin.readline() == 'run\n':
+    print(json.dumps(exchange(dict(operation='run_batch', target_id=request['id']))), flush=True)
+'''
+                def owner_args(batch_id, entry, mode):
+                    return [sys.executable, '-c', owner_program, str(worker),
+                            json.dumps(dict(operation='enqueue_batch', file_operation='copy', id=batch_id,
+                                            items=[entry], schedule=True)), mode]
+
+                def owner_reply(owner):
+                    assert select.select([owner.stdout], [], [], 10)[0], 'the independent owner did not reply'
+                    return json.loads(owner.stdout.readline())
+
+                ordered_target = dest/'dispatch-order.txt'
+                first_id = str(uuid.uuid4())
+                owner = subprocess.Popen(owner_args(first_id, item(originals[0], ordered_target), 'hold'),
+                                         stdin=subprocess.PIPE, stdout=subprocess.PIPE, env=env)
+                children.append(owner)
+                assert owner_reply(owner)['id']==first_id
+                second_id = enqueue([item(originals[1], ordered_target)], schedule=True)
+                view = command('queue_history')
+                assert batch(view, first_id)['dispatch_order'] < batch(view, second_id)['dispatch_order']
+                later = start(dict(operation='run_batch', target_id=second_id))
+                time.sleep(.17)
+                assert later[0].poll() is None and rows(second_id)[0][3]=='queued' and not ordered_target.exists()
+                owner.stdin.write(b'run\n')
+                owner.stdin.flush()
+                assert batch(owner_reply(owner), first_id)['state']=='completed' and owner.wait(timeout=5)==0
+                assert batch(finish(later), second_id)['state']=='skipped'
+                assert ordered_target.read_text() == 'original 0'
+                check('a later worker started first waits for the earlier admission before touching the shared destination')
+
+                cancelled_first = enqueue([item(originals[0], dest/'cancelled-head')], schedule=True)
+                released_path = dest/'after-cancelled-head'
+                released_id = enqueue([item(originals[1], released_path)], schedule=True)
+                later = start(dict(operation='run_batch', target_id=released_id))
+                assert batch(command('cancel_batch', target_id=cancelled_first), cancelled_first)['state']=='cancelled'
+                assert batch(finish(later), released_id)['state']=='completed'
+                assert released_path.read_text()=='original 1' and not (dest/'cancelled-head').exists()
+                check('cancelling the earlier scheduled batch releases its successor without starting the old work')
+
+                launch_failed_path = dest/'runner-never-started'
+                launch_failed_id = enqueue([item(originals[0], launch_failed_path)], schedule=True)
+                recovered_view = batch(command('abandon_dispatch', target_id=launch_failed_id), launch_failed_id)
+                assert recovered_view['state']=='queued' and recovered_view['dispatch_order'] is None
+                assert recovered_view['counts']=={'queued':1} and not launch_failed_path.exists()
+                retry = enqueue([item(originals[1], dest/'after-failed-launch')], schedule=True)
+                assert batch(command('run_batch', target_id=retry), retry)['state']=='completed'
+                assert not launch_failed_path.exists() and rows(launch_failed_id)[0][3]=='queued'
+                check('withdrawing a failed runner reservation leaves the original item available for explicit Resume')
+
+                orphan_path = dest/'queued-by-retired-app'
+                orphan_id = str(uuid.uuid4())
+                retired = subprocess.run(owner_args(orphan_id, item(originals[2], orphan_path), 'exit'),
+                            check=True, capture_output=True, env=env, timeout=10)
+                assert json.loads(retired.stdout)['dispatch_order'] is not None
+                newer = enqueue([item(originals[1], dest/'after-retired-owner')], schedule=True)
+                events = command('run_batch', target_id=newer)
+                assert batch(events, newer)['state']=='completed'
+                orphan = batch(events, orphan_id)
+                assert orphan['state']=='queued' and orphan['dispatch_order'] is None and not orphan_path.exists()
+                command('resume_batch',target_id=orphan_id,schedule=True)
+                assert batch(command('run_batch',target_id=orphan_id), orphan_id)['state']=='completed'
+                assert orphan_path.read_text()=='original 2'
+                check('a retired process leaves its queued data in place and only an explicit Resume starts it')
+
             stale=base/'stale.txt';stale.write_text('selected');good=base/'good.txt';good.write_text('unchanged')
             batch_id=enqueue([item(stale,dest/'stale.txt'),item(good,dest/'good.txt')]);stale.write_text('changed after admission')
             events=command('run_batch',target_id=batch_id)

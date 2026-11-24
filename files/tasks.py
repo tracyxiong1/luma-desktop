@@ -36,7 +36,7 @@ class FileTasks(QObject):
         self._feedback_batch_id = ''
         self._journal_ns = 0
         self._deferred_journal = None
-        self._sidecars={};self._pending=[];self._accepted=set();self._cancel_after_accept=set();self._batches=[];self._running_batch=None;self._batch_details={}
+        self._sidecars={};self._pending=[];self._accepted={};self._cancel_after_accept=set();self._batches=[];self._running_batch=None;self._batch_details={}
         QTimer.singleShot(0,lambda:self.launch(dict(operation='history')))
 
     @Property(bool,notify=changed)
@@ -54,7 +54,8 @@ class FileTasks(QObject):
     @Property('QVariantList',notify=changed)
     def batches(self):
         return [dict(row, operation_name=operation_name(row['operation']),
-                     can_resume=row['state'] in ('queued','needs_attention','partial') and row['remaining']>0)
+                     can_resume=row['state'] in ('queued','needs_attention','partial') and row['remaining']>0
+                     and row.get('dispatch_order') is None)
                 for row in self._batches]
 
     @Property('QVariantMap',notify=changed)
@@ -436,12 +437,17 @@ class FileTasks(QObject):
     def admit_batch(self, request, on_admitted):
         batch_id = str(uuid.uuid4())
         request['id'] = batch_id
+        request['schedule'] = True
         self._pending.append(batch_id)
         def admitted(events):
-            accepted=any(e.get('event')=='batch_accepted' and e['batch']['id']==batch_id for e in events)
-            if accepted:self._accepted.add(batch_id)
+            batch = next((e['batch'] for e in events if e.get('event') == 'batch_accepted'
+                          and e['batch']['id'] == batch_id), None)
+            accepted = batch is not None
+            if accepted:self._accepted[batch_id] = batch['dispatch_order']
             else:
                 if batch_id in self._pending:self._pending.remove(batch_id)
+                if not any(event.get('event') == 'error' for event in events):
+                    self.sidecar(dict(operation='abandon_dispatch', target_id=batch_id))
             if on_admitted is not None:on_admitted(accepted)
             if accepted and (self.closing or batch_id in self._cancel_after_accept):self.cancelBatch(batch_id)
             self._pump()
@@ -466,8 +472,9 @@ class FileTasks(QObject):
 
     def _pump(self):
         if self.closing or self.process is not None:return
-        if self._pending and self._pending[0]in self._accepted:
-            self._running_batch=self._pending[0]
+        # Admission workers may finish in a different order than they committed.
+        if self._pending and all(batch_id in self._accepted for batch_id in self._pending):
+            self._running_batch = min(self._pending, key=self._accepted.__getitem__)
             self.launch(dict(operation='run_batch',target_id=self._running_batch))
 
     @Slot(str)
@@ -477,11 +484,14 @@ class FileTasks(QObject):
         if batch_id in self._pending:self._pending.remove(batch_id)
         if batch_id not in self._accepted and batch_id not in {b['id']for b in self._batches}:
             self._cancel_after_accept.add(batch_id);return
+        self._accepted.pop(batch_id, None)
+        self._cancel_after_accept.discard(batch_id)
         self.sidecar(dict(operation='cancel_batch',target_id=batch_id),lambda _:self._pump())
 
     @Slot(str)
     def resumeBatch(self,batch_id):
-        if not self.busy and not self.closing:self.launch(dict(operation='resume_batch',target_id=batch_id))
+        if not self.busy and not self.closing:
+            self.launch(dict(operation='resume_batch', target_id=batch_id, schedule=True))
 
     @Slot()
     def reloadQueue(self):
@@ -533,7 +543,7 @@ class FileTasks(QObject):
             if kind=='batch' and value['state'] in ('partial','failed','needs_attention') and not self._message:
                 self._message=BATCH_REVIEW_MESSAGE
             if kind=='batch_resumed':
-                self._accepted.add(value['id'])
+                self._accepted[value['id']] = value['dispatch_order']
                 if self.closing:self.cancelBatch(value['id'])
                 elif value['id']not in self._pending:self._pending.append(value['id'])
 
@@ -655,9 +665,14 @@ class FileTasks(QObject):
             if request['operation']=='run_batch':
                 batch_id=request['target_id']
                 if batch_id in self._pending:self._pending.remove(batch_id)
+                self._accepted.pop(batch_id, None)
                 self._running_batch=None
+                if code:
+                    self.sidecar(dict(operation='abandon_dispatch', target_id=batch_id))
             if code or not received:
                 self._message='The file worker stopped. Check task history before trying again.'
+                if request['operation'] == 'resume_batch':
+                    self.sidecar(dict(operation='abandon_dispatch', target_id=request['target_id']))
             if errors:self._message='The file worker reported an error. Check task history.'
             process.deleteLater()
             history = journal_events.get('history')
@@ -681,8 +696,11 @@ class FileTasks(QObject):
                 self._message='Could not start the file worker. Queued items remain available in Queue.'
                 self.process=None
                 if request['operation']=='run_batch':
-                    if request['target_id'] in self._pending:self._pending.remove(request['target_id'])
+                    batch_id = request['target_id']
+                    if batch_id in self._pending:self._pending.remove(batch_id)
+                    self._accepted.pop(batch_id, None)
                     self._running_batch=None
+                    self.sidecar(dict(operation='abandon_dispatch', target_id=batch_id))
                 process.deleteLater()
                 self.flush_journal()
                 self.changed.emit();self.settled.emit()

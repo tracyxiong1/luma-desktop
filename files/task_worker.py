@@ -754,28 +754,31 @@ def main():
     if request['operation'] == 'queue_history':
         channel.emit(event='batches', batches=queue_snapshot(directory))
         return 0
-    if request['operation'] in ('enqueue_batch','retry_batch_item','cancel_batch','batch_details'):
+    if request['operation'] in ('enqueue_batch','retry_batch_item','cancel_batch','batch_details','abandon_dispatch'):
         import file_queue
         try:
             if request['operation']=='enqueue_batch':file_queue.enqueue(request,channel,directory)
             elif request['operation']=='retry_batch_item':file_queue.retry_item(request,channel,directory)
             elif request['operation']=='cancel_batch':file_queue.cancel(request,channel,directory)
             elif request['operation']=='batch_details':file_queue.details(request,channel,directory)
+            elif request['operation']=='abandon_dispatch':file_queue.abandon_dispatch(request,directory)
         except Exception as error:channel.emit(event='error',message=str(error))
         channel.emit(event='batches',batches=file_queue.history(directory))
         return 0
     lock=(directory/'.lock').open('a');locked=False
     try:
-        while True:
-            try:fcntl.flock(lock,fcntl.LOCK_EX|fcntl.LOCK_NB);break
+        if request['operation'] == 'run_batch':
+            import file_queue
+            locked = file_queue.wait_for_dispatch(request, channel, directory, lock)
+            if not locked:
+                channel.emit(event='batches', batches=file_queue.history(directory))
+                return 0
+        else:
+            try:
+                fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
             except BlockingIOError:
-                if request['operation']!='run_batch':raise ValueError('Another file task is running. Wait for it to finish, then refresh History.')
-                try:channel.poll()
-                except Cancelled:
-                    import file_queue
-                    file_queue.cancel(request,channel,directory);return 0
-                time.sleep(.05)
-        locked=True
+                raise ValueError('Another file task is running. Wait for it to finish, then refresh History.') from None
+            locked = True
         if request['operation']=='history':return 0
         if request['operation'] in ('inspect_recovery','recover'):
             from recovery import inspect, apply
