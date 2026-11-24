@@ -31,6 +31,7 @@ CLIENTS = {'gtk': 'gtk_pid', 'qt': 'demo_pid', 'chrome': 'chromium_pid', 'x11': 
 SERVICE_PIDS = ('session_pid', 'compositor_pid', 'shell_pid', 'dbus_pid', 'xwayland_pid')
 REFERENCE = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
 REPLACEMENT_TIMEOUT = 15
+ENDURANCE_SECONDS = 72 * 3600
 
 
 def log_sample(path, value):
@@ -203,17 +204,28 @@ def sample_resources(start, session, roots):
 
 def memory_summary(samples):
     comparable = [(r['elapsed_seconds'], r['pss_kib']) for r in samples if r['pss_kib'] is not None]
+    counts = dict(samples_with_total_pss=len(comparable), samples=len(samples))
     if len(comparable) != len(samples) or len(comparable) < 2:
-        return {'samples_with_total_pss': len(comparable), 'samples': len(samples)}
+        return dict(counts, budget_status='insufficient_samples')
     width = min(5, len(samples) // 2)
     times, values = zip(*comparable)
     initial = statistics.median(values[:width])
     final = statistics.median(values[-width:])
     budget = max(initial * .1, 128 * 1024)
     slope = statistics.linear_regression(times, values).slope
-    return dict(samples=len(samples), median_window_samples=width, initial_kib=initial, final_kib=final,
-                growth_kib=final-initial, growth_budget_kib=budget, within_growth_budget=final-initial <= budget,
+    growth = final - initial
+    return dict(counts, median_window_samples=width, initial_kib=initial, final_kib=final,
+                growth_kib=growth, growth_budget_kib=budget, within_growth_budget=growth <= budget,
+                budget_status='within_budget' if growth <= budget else 'over_budget',
                 slope_kib_per_hour=round(slope*3600, 2))
+
+
+def require_memory_budget(memory):
+    if memory['budget_status'] == 'insufficient_samples':
+        raise AssertionError('Steady-state samples do not establish complete session PSS')
+    if memory['budget_status'] == 'over_budget':
+        raise AssertionError(f"Steady-state PSS grew by {memory['growth_kib']:g} KiB "
+                             f"against a budget of {memory['growth_budget_kib']:g} KiB")
 
 
 def exercise(args, run, home, result, product, launch_options):
@@ -320,26 +332,25 @@ def exercise(args, run, home, result, product, launch_options):
                     sample['chromium_replacement'] = result['last_attempt']['chromium_replacement']
                 return sample
 
+            samples = []
             try:
                 for cycle in range(1, args.warmup + 1):
                     log_sample(run.parent / 'samples.jsonl', one_cycle(cycle, 'warmup'))
                 start = time.monotonic()
                 deadline = start + args.seconds
-                samples = []
                 while True:
                     cycle = args.warmup + len(samples) + 1
                     event = one_cycle(cycle, 'steady')
                     reading = sample_resources(start, session, roots)
-                    samples.append(reading)
                     log_sample(run.parent / 'samples.jsonl', {**event, **reading})
+                    samples.append(reading)
                     result['steady_cycles'] = len(samples)
                     remaining = deadline - time.monotonic()
                     if remaining <= 0:
                         break
                     if events := poll.poll(round(min(remaining, args.period) * 1000)):
                         alive(events)
-                result.update(elapsed_seconds=round(time.monotonic() - start, 3),
-                              memory=memory_summary(samples))
+                result['elapsed_seconds'] = round(time.monotonic() - start, 3)
             except Exception:
                 note_process_exits(poll.poll(0))
                 try:
@@ -349,6 +360,8 @@ def exercise(args, run, home, result, product, launch_options):
                 except Exception as error:
                     result['failure_capture_error'] = repr(error)
                 raise
+            finally:
+                result['memory'] = memory_summary(samples)
     assert process.returncode == 0, process.returncode
 
 
@@ -358,7 +371,9 @@ def interrupt(_signum, _frame):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--seconds', type=int, default=72 * 3600)
+    parser.add_argument('--seconds', type=int, default=ENDURANCE_SECONDS)
+    parser.add_argument('--require-memory-budget', action='store_true',
+                        help='require complete PSS samples and the growth budget even in short runs')
     parser.add_argument('--period', type=int, default=60, help='idle seconds between measured cycles')
     parser.add_argument('--warmup', type=int, default=5, help='number of cycles before steady measurement')
     parser.add_argument('--input', choices=('native', 'rfb'), default='native')
@@ -393,8 +408,10 @@ def main():
     home, run, report = base / 'home', base / 'live', base / 'result.json'
     home.mkdir(mode=0o700)
     identities = [path_identity(p) for p in REFERENCE]
+    memory_required = args.require_memory_budget or args.seconds >= ENDURANCE_SECONDS
     result = dict(status='running', started_ns=time.time_ns(), requested_seconds=args.seconds, input=args.input,
                   host_boot_id=Path('/proc/sys/kernel/random/boot_id').read_text().strip(),
+                  workload_finished=False, memory_budget_required=memory_required,
                   warmup_cycles=args.warmup, period_seconds=args.period, driver_pid=os.getpid(),
                   chromium_trace=args.chromium_trace,
                   driver_start_ticks=RESOURCE['process_stat'](os.getpid())[0],
@@ -408,6 +425,9 @@ def main():
         exercise(args, run, home, result, product, launch_options)
         assert result['elapsed_seconds'] >= args.seconds
         assert [path_identity(p) for p in REFERENCE] == identities, 'reference display changed'
+        result['workload_finished'] = True
+        if memory_required:
+            require_memory_budget(result['memory'])
         result['status'] = 'finished'
     except KeyboardInterrupt:
         result['status'] = 'interrupted'
