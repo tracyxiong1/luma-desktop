@@ -31,6 +31,8 @@ def main():
                 paths[identifier]=path
             unsupported=install_fixture_entry(data,'dbus.desktop','D-Bus application',['/bin/true'],visible=False)
             unsupported.write_text(unsupported.read_text()+'\nMimeType=text/plain;\nDBusActivatable=true\n')
+            inherited=home/'empty-config';inherited.mkdir()
+            (inherited/'mimeapps.list').write_text('[Default Applications]\ntext/plain=first.desktop;\n')
             def worker(request):
                 process=subprocess.Popen([sys.executable,str(ROOT/'scripts/default_applications_worker.py')],env=env,stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE)
                 try:output,error=process.communicate((json.dumps(request)+'\n').encode(),timeout=20)
@@ -81,6 +83,21 @@ finally:
                 assert worker(invalid)['status']=='error'
             assert not marker.exists()and (config/'mimeapps.list').read_text()==external
             check('invalid request shapes and noncanonical MIME values are rejected without changing configuration or running an application')
+            custom=config/'mimeapps.list'
+            external=external.replace('[Default Applications]\n','[Default Applications]\nimage/png=first.desktop;\n')
+            external+='[Removed Associations]\nimage/png=second.desktop;\n'
+            custom.write_text(external)
+            clear=dict(command='clear',mime_type='text/plain',snapshot=saved['snapshot'])
+            assert worker(clear)['status']=='error' and custom.read_text()==external
+            described=worker(dict(command='describe',mime_type='text/plain'))
+            assert described['has_override'] and described['default']=='second.desktop'
+            clear['snapshot']=described['snapshot']
+            cleared=worker(clear)
+            assert cleared['status']=='cleared' and not cleared['has_override'] and cleared['default']=='first.desktop', cleared
+            assert custom.read_text()==external.replace('text/plain=second.desktop;\n','',1)
+            assert subprocess.check_output([sys.executable,'-c',query_code],env=env,text=True).strip()=='first.desktop'
+            assert not marker.exists()
+            check('a stale clear is rejected, and a fresh clear removes only the explicit default and restores inherited GIO resolution')
             (config/'mimeapps.list').write_text('[broken\n')
             broken=worker(dict(command='describe',mime_type='text/plain'));assert broken['status']=='ready'and broken['snapshot']is None and broken['preference_error']
             assert (config/'mimeapps.list').read_text()=='[broken\n'and not marker.exists()

@@ -5,7 +5,7 @@ import QtQuick.Layouts
 ScrollView {
     id: root
     required property var settingsWindow
-    readonly property var focusControls: [search, typeList, applicationChoice, saveButton, reloadButton]
+    readonly property var focusControls: [search, typeList, applicationChoice, saveButton, reloadButton, clearButton]
     property alias typeSearch: search
     readonly property bool feedbackActive: visible && settingsWindow.active && !search.inputMethodComposing
                                           && (search.activeFocus || typeList.activeFocus)
@@ -69,7 +69,8 @@ ScrollView {
     function diagnostics() {
         return {search: settingsWindow.box(search), list: settingsWindow.box(typeList),
             application: settingsWindow.box(applicationChoice), save: settingsWindow.box(saveButton),
-            reload: settingsWindow.box(reloadButton), application_popup: applicationChoice.popup.visible,
+            reload: settingsWindow.box(reloadButton), clear_override: settingsWindow.box(clearButton),
+            application_popup: applicationChoice.popup.visible,
             type_index: typeList.currentIndex, application_index: applicationChoice.currentIndex,
             type_content_y: typeList.contentY, type_count: typeList.count,
             application_text: applicationChoice.contentItem.text, application_text_format: applicationChoice.contentItem.textFormat,
@@ -88,7 +89,7 @@ ScrollView {
         Label {
             Layout.fillWidth: true
             Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
-            text: "Choose which applications open files and web links."
+            text: "Choose which applications open files and links."
             textFormat: Text.PlainText; wrapMode: Text.WordWrap
             color: theme.tokens.colors.muted
         }
@@ -267,6 +268,13 @@ ScrollView {
                 Button { id: reloadButton; text: "Reload"; Accessible.name: "Reload default applications"; enabled: !preferences.busy && !preferences.closing; onClicked: preferences.reload() }
                 Item { Layout.fillWidth: true }
                 BusyIndicator { running: preferences.busy; visible: running; Layout.preferredWidth: 24; Layout.preferredHeight: 24 }
+            }
+            Button {
+                id: clearButton
+                text: "Clear Override"
+                Accessible.name: "Clear default application override"
+                enabled: preferences.canClearOverride
+                onClicked: preferences.clearOverride()
             }
         }
         Item { Layout.preferredHeight: theme.tokens.space.section }

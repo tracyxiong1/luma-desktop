@@ -10,7 +10,7 @@ from application_content import entry_plan
 from content_handlers import Gio,resolve
 from desktop_catalog import EntryError,scan_catalog
 from mime_associations import Associations
-from mime_preferences import snapshot,save
+from mime_preferences import clear_default, read_preferences, save
 
 MIME=re.compile(r'[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*')
 MAX_TYPES=16384
@@ -49,8 +49,12 @@ class MimeDatabase(Gio):
 
 
 def preference_snapshot(environment):
-    try:return snapshot(environment),''
-    except Exception as error:return None,str(error)[:256]
+    try:
+        preferences, snapshot = read_preferences(environment)
+        overrides = set(preferences['Default Applications']) if preferences.has_section('Default Applications') else set()
+        return snapshot, '', overrides
+    except Exception as error:
+        return None, str(error)[:256], set()
 
 
 def catalog(environment):
@@ -72,7 +76,7 @@ def catalog(environment):
 
 def describe(mime,environment):
     if mime != WEB_LINKS and not valid_type(mime):raise EntryError('Choose a valid file or link type')
-    before,error=preference_snapshot(environment)
+    before,error,overrides=preference_snapshot(environment)
     if mime == WEB_LINKS:
         results = [resolve(dict(uri=f'{scheme}://example.invalid/'), environment) for scheme in WEB_SCHEMES]
     elif mime == MAILTO:
@@ -92,12 +96,13 @@ def describe(mime,environment):
         try:fingerprint,_,_=entry_plan(entry,environment)
         except EntryError:continue
         handlers.append(dict(desktop_id=entry.desktop_id,name=entry.name,entry_fingerprint=fingerprint))
-    after,after_error=preference_snapshot(environment)
+    after,after_error,_=preference_snapshot(environment)
     if before!=after or error!=after_error:raise EntryError('Preferences changed while reading. Reload this page.')
     default=result['default']
     if mixed or default not in {r['desktop_id']for r in handlers}:default=None
+    mime_types = [item['mime_type'] for item in results]
     return dict(status='ready',mime_type=mime,handlers=handlers,default=default,
-        mime_types=[item['mime_type'] for item in results], mixed_defaults=mixed,
+        mime_types=mime_types, mixed_defaults=mixed, has_override=not overrides.isdisjoint(mime_types),
         unavailable_default=None if mixed else result['unavailable_default'],snapshot=after,preference_error=error,
         association_errors=result['association_errors'],catalog_errors=result['catalog_errors'])
 
@@ -114,12 +119,24 @@ def change(request,environment):
     return save(environment,request['snapshot'],current['mime_types'],entry.desktop_id,entries,Gio().is_a)
 
 
+def clear_override(request, environment):
+    mime = request['mime_type']
+    current = describe(mime, environment)
+    cleared = clear_default(environment, request['snapshot'], current['mime_types'])
+    updated = describe(mime, environment)
+    if updated['snapshot'] != cleared['snapshot']:
+        raise EntryError('The default override was cleared. Preferences then changed. Reload this page.')
+    return dict(updated, status='cleared')
+
+
 def handle(request,environment):
     if not isinstance(request,dict):raise EntryError('A preference request is required')
     command=request.get('command')
     fields={'catalog':{'command'},'describe':{'command','mime_type'},
-        'save':{'command','mime_type','desktop_id','entry_fingerprint','snapshot'}}
+        'save':{'command','mime_type','desktop_id','entry_fingerprint','snapshot'},
+        'clear':{'command','mime_type','snapshot'}}
     if command not in fields or set(request)!=fields[command]:raise EntryError('Invalid default application request')
     if command=='catalog':return catalog(environment)
     if command=='describe':return describe(request['mime_type'],environment)
+    if command=='clear':return clear_override(request,environment)
     return change(request,environment)

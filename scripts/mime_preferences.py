@@ -53,8 +53,13 @@ def parse(data):
     return parser
 
 
+def read_preferences(environment):
+    data, value = read_document(config_path(environment))
+    return parse(data), value
+
+
 def snapshot(environment):
-    data,value=read_document(config_path(environment));parse(data);return value
+    return read_preferences(environment)[1]
 
 
 def patch_key(text,section,key,value):
@@ -90,6 +95,9 @@ def patch_key(text,section,key,value):
 def render(data,mime_types,desktop_id):
     parser=parse(data);text=data.decode('utf-8')
     for mime in mime_types:
+        if desktop_id is None:
+            text=patch_key(text,'Default Applications',mime,None)
+            continue
         for section in ('Default Applications','Added Associations'):
             previous=Associations.ids(parser,section,mime)
             identifiers=[desktop_id,*[value for value in previous if value!=desktop_id]]
@@ -105,6 +113,14 @@ def render(data,mime_types,desktop_id):
 def save(environment,expected,mime_types,desktop_id,entries,is_a):
     if (not isinstance(desktop_id,str)or not re.fullmatch(r'[A-Za-z0-9._-]+\.desktop',desktop_id)
             or desktop_id not in entries):raise EntryError('The selected application is unavailable')
+    return publish(environment,expected,mime_types,desktop_id,entries,is_a)
+
+
+def clear_default(environment,expected,mime_types):
+    return publish(environment,expected,mime_types,None)
+
+
+def publish(environment,expected,mime_types,desktop_id,entries=None,is_a=None):
     if (not isinstance(mime_types,list)or not 1<=len(mime_types)<=64
             or any(not isinstance(m,str)or len(m)>256 or not re.fullmatch(r'[A-Za-z0-9!#$&^_.+-]+/[A-Za-z0-9!#$&^_.+-]+',m)for m in mime_types)):
         raise EntryError('Invalid default application file types')
@@ -121,9 +137,12 @@ def save(environment,expected,mime_types,desktop_id,entries,is_a):
         data,before=read_document(path)
         if before!=expected:raise EntryError('Default applications changed since this window opened. Close it and choose again.')
         updated=render(data,mime_types,desktop_id)
-        proposed=Associations(entries,environment,is_a,overrides={path:updated})
-        if any(proposed.resolve(mime)[1]!=desktop_id for mime in mime_types):
-            raise EntryError('A desktop-specific default overrides this selection. Its existing configuration was kept.')
+        if desktop_id is None:
+            if updated==data:raise EntryError('There is no custom default for this type.')
+        else:
+            proposed=Associations(entries,environment,is_a,overrides={path:updated})
+            if any(proposed.resolve(mime)[1]!=desktop_id for mime in mime_types):
+                raise EntryError('A desktop-specific default overrides this selection. Its existing configuration was kept.')
         # Hold the directory and publish only a complete, synced temporary file.
         temporary='.luma-mimeapps-'+secrets.token_hex(16)+'.tmp'
         fd=os.open(temporary,os.O_CREAT|os.O_EXCL|os.O_WRONLY|os.O_CLOEXEC|os.O_NOFOLLOW,0o600,dir_fd=directory)
@@ -143,7 +162,8 @@ def save(environment,expected,mime_types,desktop_id,entries,is_a):
         os.fsync(directory)
         actual,after=read_document(path)
         if actual!=updated:raise EntryError('Default applications changed immediately after saving. Reload the selection.')
-        return dict(status='saved',snapshot=after,mime_types=mime_types,desktop_id=desktop_id)
+        return dict(status='cleared' if desktop_id is None else 'saved',snapshot=after,
+                    mime_types=mime_types,desktop_id=desktop_id)
     except (OSError,EntryError)as error:
         if published:raise EntryError('Default applications may have changed, but saving could not be confirmed. Reopen to check the actual default.')from error
         raise

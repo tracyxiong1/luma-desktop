@@ -18,6 +18,7 @@ from control_client import ControlClient
 from document_portal_validation import SandboxValidation, enter_namespace, reap_adopted
 from session_profile import SessionProfile
 from validation import path_identity, wait
+from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -61,6 +62,9 @@ def install(profile, base, web_default=False):
         added[http] = common
         defaults[MAILTO] = APP_A+'.desktop;'
         added[MAILTO] = f'{APP_A}.desktop;{APP_C}.desktop;'
+        inherited = {mime: defaults[mime] for mime in (http, https, MAILTO)}
+        (data/'applications/mimeapps.list').write_text(
+            '[Default Applications]\n'+''.join(f'{mime}={value}\n' for mime,value in inherited.items()))
         for app_id, registered, field in (
             ('HttpsOnly', (https,), ' %U'), ('FilesOnly', schemes, ' %F'),
             ('MailFilesOnly', (MAILTO,), ' %F'),
@@ -144,6 +148,14 @@ class WebDefaultControls:
         wait(lambda: not self.model()['busy'] and self.model()['default'] == desktop_id,
              'the chosen default is confirmed')
 
+    def clear_override(self):
+        self.click('clear_override')
+        def cleared():
+            value = self.model()
+            if not value['busy'] and value['message'] == 'Default override cleared.' and not value['can_clear_override']:
+                return value
+        return wait(cleared, 'the original application override is cleared')
+
 
 def save_web_default(desk, base, opened, record):
     config = base/'profile/config/mimeapps.list'
@@ -210,6 +222,38 @@ def save_email_default(settings, base, opened, record):
         assert after[group][MAILTO].split(';')[0] == desktop_id
     assert b'# independent edit\n' in config.read_bytes()
     record('saving the email default preserves the browser defaults and the existing file associations without starting an app')
+
+
+def clear_link_defaults(settings, base, opened, record):
+    config = base/'profile/config/mimeapps.list'
+    inherited = base/'profile/data/applications/mimeapps.list'
+    original_inherited = inherited.read_bytes()
+    original_launches = opened()
+    activate_window_menu(settings.desk.control, settings.desk.run, settings.window['id'], settings.desk.send)
+    settings.select_type('web-links', 'Web links')
+    external = config.read_bytes()+b'# edit before clearing\n'
+    config.write_bytes(external)
+    settings.click('clear_override')
+    wait(lambda: not settings.model()['busy'] and settings.model()['error'],
+         'the stale clear shows a preference conflict')
+    assert config.read_bytes() == external
+    record('clearing from a stale Settings snapshot preserves the external preference edit')
+
+    assert settings.reload()['can_clear_override']
+    cleared = settings.clear_override()
+    assert cleared['default_name'] == 'Different HTTP and HTTPS defaults'
+    settings.select_type(MAILTO, 'mailto')
+    assert settings.model()['default'] == APP_C+'.desktop'
+    assert settings.clear_override()['default'] == APP_A+'.desktop'
+    before, after = ConfigParser(interpolation=None), ConfigParser(interpolation=None)
+    before.read_string(external.decode())
+    after.read_string(config.read_text())
+    keys = {'x-scheme-handler/http', 'x-scheme-handler/https', MAILTO}
+    assert dict(after['Default Applications']) == {key:value for key,value in before['Default Applications'].items() if key not in keys}
+    assert dict(after['Added Associations']) == dict(before['Added Associations'])
+    assert b'# edit before clearing\n' in config.read_bytes()
+    assert inherited.read_bytes() == original_inherited and opened() == original_launches
+    record('Clear Override removes both web defaults together and clears email separately without editing inherited settings')
 
 
 async def exercise(desk, base, record, sandbox, web_default):
@@ -362,6 +406,18 @@ async def exercise(desk, base, record, sandbox, web_default):
                                          'GetNameOwner', 's', [frontend])
             assert current == original and len(opened()) == 8 and not desk.window(CHOOSER)
             record('the same OpenURI frontend delivers exact HTTP, HTTPS and mailto URIs to the saved defaults')
+            clear_link_defaults(settings, base, opened, record)
+            for handler, uri in (
+                (APP_B, 'http://example.invalid/inherited'),
+                (APP_A, 'https://example.invalid/inherited'),
+                (APP_A, 'mailto:inherited@example.invalid?subject=Inherited%20draft'),
+            ):
+                assert await response(await open_uri(uri)) == [0, {}]
+                recipient(handler, uri)
+            current, = await caller.call('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
+                                         'GetNameOwner', 's', [frontend])
+            assert current == original and len(opened()) == 11 and not desk.window(CHOOSER)
+            record('the original OpenURI frontend uses the inherited web and email handlers after the overrides are cleared')
     finally:
         bus.disconnect()
 

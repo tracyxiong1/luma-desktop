@@ -16,6 +16,7 @@ class DefaultApplications(QObject):
         super().__init__(parent)
         self._types=[];self._query='';self._mime='';self._handlers=[];self._chosen='';self._default='';self._default_name=''
         self._mime_types = []
+        self._has_override = False
         self._snapshot=None;self._message='';self._error=False;self._loaded=False;self._closing=False
         self.process=None;self.workers=set();self.command='';self.output=bytearray();self._generation=0;self.last={}
         self.timer=QTimer(self);self.timer.setSingleShot(True);self.timer.setInterval(15000);self.timer.timeout.connect(self.timeout)
@@ -23,7 +24,7 @@ class DefaultApplications(QObject):
     @Property(bool,notify=changed)
     def busy(self):return self.process is not None
     @Property(bool,notify=changed)
-    def saving(self):return self.busy and self.command=='save'
+    def saving(self):return self.busy and self.command in ('save', 'clear')
     @Property(bool,notify=changed)
     def closing(self):return self._closing
     @Property(str,notify=changed)
@@ -53,9 +54,13 @@ class DefaultApplications(QObject):
     @Property(int,notify=changed)
     def generation(self):return self._generation
     @Property(bool,notify=changed)
-    def showResult(self):return bool(self._message)and((not self.busy and(self.command=='save'or self._error))or(self.saving and self._closing))
+    def showResult(self):return bool(self._message)and((not self.busy and(self.command in ('save', 'clear') or self._error))or(self.saving and self._closing))
     @Property(bool,notify=changed)
     def canSave(self):return bool(not self.busy and not self._closing and self._snapshot is not None and self._mime and self._chosen and self._chosen!=self._default and any(row['desktop_id']==self._chosen for row in self._handlers))
+
+    @Property(bool, notify=changed)
+    def canClearOverride(self):
+        return not self.busy and not self._closing and self._snapshot is not None and self._has_override
 
     def publish(self,message=None,error=False):
         if message is not None:self._message=message;self._error=error
@@ -97,6 +102,12 @@ class DefaultApplications(QObject):
         self.start(dict(command='save',mime_type=self._mime,desktop_id=chosen['desktop_id'],
             entry_fingerprint=chosen['entry_fingerprint'],snapshot=self._snapshot),'Saving default application…')
 
+    @Slot()
+    def clearOverride(self):
+        if self.canClearOverride:
+            self.start(dict(command='clear', mime_type=self._mime, snapshot=self._snapshot),
+                       'Clearing default override…')
+
     def start(self,request,message):
         old=self.process
         if old:old.kill()
@@ -133,7 +144,9 @@ class DefaultApplications(QObject):
             self.read(process);self.process=None;self.timer.stop()
             try:
                 if code or status!=QProcess.NormalExit:
-                    raise ValueError('Saving could not be confirmed. Reload to check the actual default.'if request['command']=='save'else'Could not read default applications. Reload to try again.')
+                    raise ValueError('The preference change could not be confirmed. Reload to check the actual default.'
+                                     if request['command'] in ('save', 'clear')
+                                     else 'Could not read default applications. Reload to try again.')
                 result=json.loads(self.output)
                 if request['command']=='catalog':
                     if result.get('status')!='ready':raise ValueError(result.get('message','Could not read file and link types.'))
@@ -142,20 +155,28 @@ class DefaultApplications(QObject):
                     if not any(row['mime_type']==selected for row in self._types):selected=self._types[0]['mime_type']if self._types else''
                     self.publish('')
                     if selected and not self._closing:self.selectMime(selected)
-                elif request['command']=='describe':
-                    if result.get('status')!='ready' or result.get('mime_type')!=request['mime_type']:raise ValueError(result.get('message','The type reply changed. Reload to try again.'))
+                elif request['command'] in ('describe', 'clear'):
+                    clearing = request['command'] == 'clear'
+                    expected_status = 'cleared' if clearing else 'ready'
+                    if result.get('status') != expected_status or result.get('mime_type') != request['mime_type']:
+                        raise ValueError(result.get('message', 'The type reply changed. Reload to try again.'))
+                    if clearing and (result['mime_types'] != self._mime_types or result['has_override']):
+                        raise ValueError('The clear reply does not match the selected types. Reload to check the actual default.')
                     self._handlers=result['handlers'];self._default=result.get('default')or'';self._snapshot=result.get('snapshot')
                     self._mime_types = result['mime_types']
+                    self._has_override = result['has_override']
                     self._chosen=self._default if any(row['desktop_id']==self._default for row in self._handlers)else(self._handlers[0]['desktop_id']if self._handlers else'')
                     empty_default = 'Different HTTP and HTTPS defaults' if result['mixed_defaults'] else 'No available default'
                     self._default_name=next((row['name']for row in self._handlers if row['desktop_id']==self._default),empty_default)
                     unavailable = ('No installed application can open both HTTP and HTTPS links.' if len(self._mime_types) > 1
                                    else 'No installed application can open this type.')
-                    self.publish(result.get('preference_error')or(''if self._handlers else unavailable),bool(result.get('preference_error')))
+                    notice = 'Default override cleared.' if clearing else ('' if self._handlers else unavailable)
+                    self.publish(result.get('preference_error') or notice, bool(result.get('preference_error')))
                 else:
                     if result.get('status')!='saved':raise ValueError(result.get('message','Could not save the default application.'))
                     if result.get('desktop_id')!=request['desktop_id']or result.get('mime_types')!=self._mime_types:raise ValueError('The preference reply does not match the original choice. Reload to check the actual default.')
                     self._snapshot=result['snapshot'];self._default=request['desktop_id'];self._default_name=next(row['name']for row in self._handlers if row['desktop_id']==self._default)
+                    self._has_override = True
                     self.publish('Default application saved.')
             except (ValueError,KeyError,TypeError,StopIteration)as error:
                 self._snapshot=None;self.publish(str(error)[:256],True)
@@ -175,5 +196,5 @@ class DefaultApplications(QObject):
 
     def state(self):return dict(busy=self.busy,saving=self.saving,closing=self._closing,mime_type=self._mime,query=self._query,
         type_count=len(self._types),filtered_types=self.types,handlers=self._handlers,chosen=self._chosen,default=self._default,
-        default_name=self._default_name,can_save=self.canSave,message=self._message,error=self._error,
+        default_name=self._default_name,can_save=self.canSave,can_clear_override=self.canClearOverride,message=self._message,error=self._error,
         worker_pid=self.process.processId()if self.process else None,workers=len(self.workers),generation=self._generation,last=self.last)
