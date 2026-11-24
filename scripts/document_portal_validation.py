@@ -149,9 +149,14 @@ class SandboxValidation:
 
 
 class Validation(SandboxValidation):
-    def request(self,client,method='OpenFile',**options):
+    def request(self,client,method='OpenFile',*, start_at=None, **options):
         n=client.send('request',method=method,options=options)
-        handle=self.event(client,'request',n)['handle'];self.adopt(handle);self.navigate(self.folder)
+        handle=self.event(client,'request',n)['handle'];self.adopt(handle)
+        if start_at is None:
+            self.navigate(self.folder)
+        else:
+            wait(lambda: (view := self.ui())['path'] == str(start_at) and not view['browser_busy'],
+                 'the sandbox folder hint resolves to the expected initial location')
         assert self.ui()['app_id']==client.app_id,self.ui()
         return handle
 
@@ -201,6 +206,20 @@ class Validation(SandboxValidation):
         before=self.call('List','s',[self.a.app_id]);h=self.request(self.a);self.click('cancel');self.response(self.a,h,1)
         assert self.call('List','s',[self.a.app_id])==before
         self.record('actual Cancel adds no document grant for the original sandbox caller')
+
+        handle = self.request(self.a, directory=True)
+        self.click('currentFolder')
+        [directory_uri] = self.response(self.a, handle, 0)['uris']
+        directory_id = self.doc_id(directory_uri)
+        hint = list(unquote_to_bytes(urlsplit(directory_uri).path) + b'\0')
+        for client, expected in ((self.a, self.folder), (self.b, self.folder.parent)):
+            before = self.call('List', 's', [client.app_id])
+            handle = self.request(client, current_folder=hint, start_at=expected)
+            self.click('cancel')
+            self.response(client, handle, 1)
+            assert self.call('List', 's', [client.app_id]) == before
+        self.call('RevokePermissions', 'ssas', [directory_id, self.a.app_id, ['read']])
+        self.record('the same directory hint opens the granted app’s host folder and leaves the unrelated app at Home without granting either app new access')
         self.document_birth=_transport.identity(self.session['portal_documents_pid']);assert self.document_birth
 
     def fault(self):

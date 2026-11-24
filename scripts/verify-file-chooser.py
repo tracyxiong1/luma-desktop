@@ -76,6 +76,7 @@ def main():
             if launcher.poll()is not None:raise RuntimeError(launcher.communicate())
             return (desktop/'session.json').exists()
         wait(ready,'private portal session',40);session=read(desktop/'session.json');result['core']=session['compositor_build'];result['qt']=session['qt_build']
+        result['frontend_sha256'] = sha(Path('/proc', str(session['portal_frontend_pid']), 'exe'))
         display_paths=display_pins.enter_context(pin_paths(x11_display_paths(session['display'])))
         with ControlClient(session['runtime'])as control:
             if args.remote_input:
@@ -149,6 +150,41 @@ def main():
                 click('listing');ev('key','Home')
                 for _ in range(index):ev('key','Down')
                 wait(lambda:ui()['selected']==index,'actual chooser row '+name)
+
+            hint = home / os.fsdecode(b'Chooser hint-\xff')
+            hint.mkdir()
+            suggested_file = hint/'suggested.txt'
+            suggested_file.write_text('selected from the suggested directory')
+            hint_path = list(os.fsencode(hint) + b'\0')
+            request(current_folder=hint_path)
+            assert ui()['path'] == str(hint), 'OpenFile dropped the caller’s current_folder hint'
+            settled(hint)
+            choose(suggested_file.name)
+            click('accept')
+            assert response(0)['uris'] == [suggested_file.as_uri()]
+            record('OpenFile starts in the requested raw-byte directory and returns the explicitly selected file')
+
+            request(directory=True, current_folder=hint_path)
+            assert ui()['path'] == str(hint)
+            settled(hint)
+            click('currentFolder')
+            assert response(0)['uris'] == [hint.as_uri()]
+            record('the directory picker also honors the public current_folder hint')
+
+            for ignored_hint in (b'../Source\0', os.fsencode(hint) + b'\0extra\0'):
+                request(current_folder=list(ignored_hint))
+                settled(home)
+                click('cancel')
+                response(1)
+            record('relative and malformed folder hints leave the chooser at its default location')
+
+            reply = subprocess.run(['busctl', '--address='+session['dbus_address'], 'get-property',
+                'org.freedesktop.portal.Desktop', '/org/freedesktop/portal/desktop',
+                'org.freedesktop.portal.FileChooser', 'version'], capture_output=True, text=True, check=True)
+            assert reply.stdout.strip() == 'u 4'
+            result['filechooser_version'] = 4
+            record('the public frontend advertises FileChooser version 4 for clients that gate current_folder')
+
             parent = home / 'New Folder fixture'
             parent.mkdir()
             occupied = parent / 'Occupied'
@@ -317,9 +353,13 @@ def main():
                 assert response(0)['uris'] == [(folder/second).as_uri()]
                 record('AT-SPI Press selects and focuses a file before keypad Enter sends its URI')
 
-                def at_row(index):
-                    return wait(lambda: value if (value := ui())['selected'] == index and value['ui']['listingFocused']
-                                else None, 'the keyboard moves to the expected file row')
+                def at_row(index, file_name=None):
+                    def matches():
+                        value = ui()
+                        if (value['selected'] == index and value['ui']['listingFocused']
+                                and (file_name is None or value['file_name'] == file_name)):
+                            return value
+                    return wait(matches, 'the keyboard moves to the expected file row and updates the save name')
 
                 def selected_names(view):
                     return [row['name'] for row in view['rows'] if row['selected']]
@@ -341,9 +381,9 @@ def main():
                 ev('key', 'Home')
                 assert at_row(0)['file_name'] == 'draft-name.txt'
                 ev('key', 'Down')
-                first_name = at_row(1)['file_name']
+                first_name = at_row(1, first)['file_name']
                 ev('key', 'End')
-                final_name = at_row(len(opened['rows'])-1)['file_name']
+                final_name = at_row(len(opened['rows'])-1, 'existing.txt')['file_name']
                 result['keyboard_save_names'] = dict(down=first_name, end=final_name)
                 assert final_name == 'existing.txt' and first_name == first, result['keyboard_save_names']
                 assert extended == focus_only == expected_files, result['keyboard_boundaries']
@@ -453,10 +493,11 @@ def main():
 
                 request('SaveFile', current_name='draft-name.txt')
                 navigate(prefixes)
-                ev('type', '--clearmodifiers', 'ne')
+                ev('type', '--clearmodifiers', 'n')
                 prefix_selection('Nectar.txt')
                 wait(lambda: ui()['file_name'] == 'Nectar.txt', 'the filename prefix selection updates the save draft')
                 ev('key', 'ctrl+l')
+                wait(lambda: ui()['ui']['addressFocused'], 'the address bar receives keyboard focus')
                 ev('type', '--clearmodifiers', 'z')
                 wait(lambda: ui()['ui']['addressFocused'] and ui()['ui']['addressText'] == 'z',
                      'text entered in the address field stays in the path editor')
@@ -773,7 +814,15 @@ asyncio.run(probe())
             current=dict(pid=active['pid'],handle=active['handle'],ui=desktop/(active['handle'].rsplit('/',1)[-1]+'-chooser.json'))
             uis[current['pid']]=_transport.identity(current['pid'])
             wait(lambda:window()and window()['visible']and ui().get('ui',{}).get('visible'),'ordinary Qt request opens actual chooser',20)
-            navigate(folder);choose('02-other.txt');click('accept')
+            result['qt_client_initial_folder'] = ui()['path']
+            if ui()['path'] == str(folder):
+                settled(folder)
+                click('address')
+                wait(lambda: (view := ui()['ui'])['addressFocused'] and view['active'],
+                     'the hinted Qt file chooser receives explicit input focus')
+            else:
+                navigate(folder)
+            choose('02-other.txt');click('accept')
             qt_result=wait(lambda:read(qt_state)if read(qt_state).get('result')is not None else None,'QFileDialog returns actual selected path',20)
             assert qt_result['result']==[str(folder/'02-other.txt')],qt_result
             result['qt_client']=qt_result;qt_click('close');assert qt_client.wait(timeout=5)==0

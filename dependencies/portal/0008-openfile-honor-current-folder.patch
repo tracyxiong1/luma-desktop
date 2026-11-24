@@ -1,0 +1,46 @@
+--- a/src/file-chooser.c
++++ b/src/file-chooser.c
+@@ -485,6 +485,34 @@
+       return G_DBUS_METHOD_INVOCATION_HANDLED;
+     }
+ 
++  {
++    g_autoptr(GVariant) hint = g_variant_lookup_value (arg_options, "current_folder",
++                                                        G_VARIANT_TYPE_BYTESTRING);
++    if (hint)
++      {
++        gsize length;
++        const char *path = g_variant_get_fixed_array (hint, &length, 1);
++        if (length >= 2 && path[0] == '/' && memchr (path, '\0', length) == path + length - 1)
++          {
++            g_autofree char *view = NULL;
++            g_autofree char *resolved = NULL;
++
++            if (!xdp_app_info_is_host (request->app_info))
++              view = xdp_get_alternate_document_path (path, app_id);
++            if (view)
++              {
++                resolved = get_real_path_for_doc_path (view, request->app_info);
++                /* An unavailable document hint is optional. */
++                if (!resolved || g_str_equal (resolved, view))
++                  g_clear_pointer (&resolved, g_free);
++                path = resolved;
++              }
++            if (path)
++              g_variant_builder_add (&options, "{sv}", "current_folder", g_variant_new_bytestring (path));
++          }
++      }
++  }
++
+   impl_request =
+     xdp_dbus_impl_request_proxy_new_sync (g_dbus_proxy_get_connection (G_DBUS_PROXY (impl)),
+                                           G_DBUS_PROXY_FLAGS_NONE,
+@@ -746,7 +774,7 @@
+ static void
+ file_chooser_init (FileChooser *fc)
+ {
+-  xdp_dbus_file_chooser_set_version (XDP_DBUS_FILE_CHOOSER (fc), 3);
++  xdp_dbus_file_chooser_set_version (XDP_DBUS_FILE_CHOOSER (fc), 4);
+ }
+ 
+ static void
