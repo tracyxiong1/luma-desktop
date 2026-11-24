@@ -1,6 +1,6 @@
 // Adapted from Smithay Smallvil v0.7.0; see licenses/Smithay-MIT.txt.
 use smithay::{
-    delegate_xdg_shell,
+    delegate_xdg_foreign, delegate_xdg_shell,
     desktop::{
         find_popup_root_surface, get_popup_toplevel_coords, PopupKeyboardGrab, PopupKind,
         PopupManager, PopupPointerGrab, PopupUngrabStrategy, Window,
@@ -24,6 +24,7 @@ use smithay::{
             PopupSurface, PositionerState, ToplevelSurface, XdgShellHandler, XdgShellState,
             XdgToplevelSurfaceData,
         },
+        xdg_foreign::{XdgForeignHandler, XdgForeignState},
     },
 };
 
@@ -33,6 +34,14 @@ use crate::{
     tiling::TileDrag,
     Luma,
 };
+
+impl XdgForeignHandler for Luma {
+    fn xdg_foreign_state(&mut self) -> &mut XdgForeignState {
+        &mut self.xdg_foreign_state
+    }
+}
+
+delegate_xdg_foreign!(Luma);
 
 impl XdgShellHandler for Luma {
     fn xdg_shell_state(&mut self) -> &mut XdgShellState {
@@ -49,6 +58,7 @@ impl XdgShellHandler for Luma {
     }
 
     fn toplevel_destroyed(&mut self, surface: ToplevelSurface) {
+        XdgForeignState::remove_toplevel(self, surface.wl_surface());
         let window = self
             .window_ids
             .keys()

@@ -44,7 +44,7 @@ def request_data(message):
     if not handle.startswith(OBJECT+'/request/'):raise ValueError('Invalid request handle')
     if len(app)>256 or len(parent)>1024 or len(title)>1024:raise ValueError('The request text exceeds its limit')
     request=dict(mode='save-files'if message.member=='SaveFiles'else'save'if message.member=='SaveFile'else'directory'if options.get('directory')else'open',app_id=app,parent_window=parent,title=title)
-    for key in ('accept_label','multiple','filters','current_filter','choices','current_name'):
+    for key in ('accept_label','modal','multiple','filters','current_filter','choices','current_name'):
         if key in options:request[key]=options[key]
     for key in ('current_folder','current_file'):
         if key in options:

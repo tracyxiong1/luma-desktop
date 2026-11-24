@@ -1,0 +1,322 @@
+--- a/src/wayland/xdg_foreign/mod.rs
++++ b/src/wayland/xdg_foreign/mod.rs
+@@ -36,9 +36,12 @@
+ 
+ use rand::distr::{Alphanumeric, SampleString};
+ use wayland_protocols::xdg::foreign::zv2::server::{
+-    zxdg_exporter_v2::ZxdgExporterV2, zxdg_imported_v2::ZxdgImportedV2, zxdg_importer_v2::ZxdgImporterV2,
++    zxdg_exporter_v2::ZxdgExporterV2, zxdg_imported_v2::ZxdgImportedV2,
++    zxdg_importer_v2::ZxdgImporterV2,
+ };
+-use wayland_server::{backend::GlobalId, protocol::wl_surface::WlSurface, DisplayHandle, GlobalDispatch};
++use wayland_server::{
++    backend::GlobalId, protocol::wl_surface::WlSurface, DisplayHandle, GlobalDispatch,
++};
+ 
+ mod handlers;
+ 
+@@ -86,7 +89,6 @@
+ #[derive(Debug)]
+ struct ExportedState {
+     exported_surface: WlSurface,
+-    requested_child: Option<(WlSurface, ZxdgImportedV2)>,
+     imported_by: HashSet<ZxdgImportedV2>,
+ }
+ 
+@@ -94,6 +96,7 @@
+ #[derive(Debug)]
+ pub struct XdgForeignState {
+     exported: HashMap<XdgForeignHandle, ExportedState>,
++    parents: HashMap<WlSurface, (XdgForeignHandle, ZxdgImportedV2)>,
+     exporter: GlobalId,
+     importer: GlobalId,
+ }
+@@ -113,9 +116,18 @@
+ 
+         Self {
+             exported: HashMap::new(),
++            parents: HashMap::new(),
+             exporter,
+             importer,
+         }
++    }
++
++    /// Returns whether a live import associates a child with this parent.
++    pub fn is_parent(&self, child: &WlSurface, parent: &WlSurface) -> bool {
++        self.parents
++            .get(child)
++            .and_then(|(handle, _)| self.exported.get(handle))
++            .is_some_and(|state| &state.exported_surface == parent)
+     }
+ 
+     /// Returns the xdg_exporter global.
+--- a/src/wayland/xdg_foreign/handlers.rs
++++ b/src/wayland/xdg_foreign/handlers.rs
+@@ -7,7 +7,8 @@
+     zxdg_importer_v2::{self, ZxdgImporterV2},
+ };
+ use wayland_server::{
+-    backend::ClientId, Client, DataInit, Dispatch, DisplayHandle, GlobalDispatch, New, Resource,
++    backend::ClientId, protocol::wl_surface::WlSurface, Client, DataInit, Dispatch, DisplayHandle,
++    GlobalDispatch, New, Resource,
+ };
+ 
+ use crate::wayland::{
+@@ -72,7 +73,6 @@
+                     handle,
+                     ExportedState {
+                         exported_surface: surface,
+-                        requested_child: None,
+                         imported_by: HashSet::new(),
+                     },
+                 );
+@@ -98,11 +98,13 @@
+     ) {
+     }
+ 
+-    fn destroyed(state: &mut D, _client: ClientId, _resource: &ZxdgExportedV2, data: &XdgExportedUserData) {
+-        // Revoke the previously exported surface.
+-        // This invalidates any relationship the importer may have set up using the xdg_imported created given the handle sent via xdg_exported.handle.
+-        invalidate_all_relationships(state, &data.handle);
+-        state.xdg_foreign_state().exported.remove(&data.handle);
++    fn destroyed(
++        state: &mut D,
++        _client: ClientId,
++        _resource: &ZxdgExportedV2,
++        data: &XdgExportedUserData,
++    ) {
++        revoke_export(state, &data.handle);
+     }
+ }
+ 
+@@ -184,49 +186,41 @@
+     ) {
+         match request {
+             zxdg_imported_v2::Request::SetParentOf { surface: child } => {
+-                if let Some((_, exported_state)) = state
++                let Some(parent) = state
+                     .xdg_foreign_state()
+                     .exported
+-                    .iter_mut()
+-                    .find(|(key, _)| key.as_str() == data.handle.as_str())
+-                {
+-                    let parent = &exported_state.exported_surface;
+-
+-                    let mut invalid = false;
+-                    let mut changed = false;
+-                    compositor::with_states(&child, |states| {
+-                        if let Some(data) = states.data_map.get::<XdgToplevelSurfaceData>() {
+-                            if is_valid_parent(&child, parent) {
+-                                let mut role = data.lock().unwrap();
+-                                changed = role.parent.as_ref() != Some(parent);
+-                                role.parent = Some(parent.clone());
+-                            } else {
+-                                invalid = true;
+-                            }
+-                        }
+-                    });
+-
+-                    if invalid {
+-                        resource.post_error(
+-                            zxdg_imported_v2::Error::InvalidSurface,
+-                            "invalid parent relationship",
+-                        );
+-                        return;
+-                    }
+-
+-                    exported_state.requested_child = Some((child.clone(), resource.clone()));
+-
+-                    if changed {
+-                        if let Some(toplevel) = state
+-                            .xdg_shell_state()
+-                            .toplevel_surfaces()
+-                            .iter()
+-                            .find(|toplevel| *toplevel.wl_surface() == child)
+-                            .cloned()
+-                        {
+-                            XdgShellHandler::parent_changed(state, toplevel);
+-                        }
+-                    }
++                    .get(&data.handle)
++                    .map(|state| state.exported_surface.clone())
++                else {
++                    return;
++                };
++                if !parent.is_alive() || !is_valid_parent(&child, &parent) {
++                    resource.post_error(
++                        zxdg_imported_v2::Error::InvalidSurface,
++                        "invalid parent relationship",
++                    );
++                    return;
++                }
++                let change = compositor::with_states(&child, |states| {
++                    let data = states.data_map.get::<XdgToplevelSurfaceData>()?;
++                    let mut role = data.lock().unwrap();
++                    let changed = role.parent.as_ref() != Some(&parent);
++                    role.parent = Some(parent);
++                    Some(changed)
++                });
++                let Some(changed) = change else {
++                    resource.post_error(
++                        zxdg_imported_v2::Error::InvalidSurface,
++                        "child is not a toplevel",
++                    );
++                    return;
++                };
++                state
++                    .xdg_foreign_state()
++                    .parents
++                    .insert(child.clone(), (data.handle.clone(), resource.clone()));
++                if changed {
++                    notify_parent_changed(state, &child);
+                 }
+             }
+             zxdg_imported_v2::Request::Destroy => {}
+@@ -234,7 +228,12 @@
+         }
+     }
+ 
+-    fn destroyed(state: &mut D, _client: ClientId, resource: &ZxdgImportedV2, data: &XdgImportedUserData) {
++    fn destroyed(
++        state: &mut D,
++        _client: ClientId,
++        resource: &ZxdgImportedV2,
++        data: &XdgImportedUserData,
++    ) {
+         if let Some((_, exported_state)) = state
+             .xdg_foreign_state()
+             .exported
+@@ -248,11 +247,33 @@
+     }
+ }
+ 
+-fn invalidate_all_relationships<D>(state: &mut D, handle: &XdgForeignHandle)
+-where
+-    D: XdgForeignHandler + XdgShellHandler,
+-{
++impl XdgForeignState {
++    /// Retire imports and exports tied to a destroyed toplevel role.
++    pub fn remove_toplevel<D: XdgForeignHandler + XdgShellHandler>(
++        state: &mut D,
++        surface: &WlSurface,
++    ) {
++        let foreign = state.xdg_foreign_state();
++        foreign.parents.remove(surface);
++        let exports: Vec<_> = foreign
++            .exported
++            .iter()
++            .filter(|(_, export)| &export.exported_surface == surface)
++            .map(|(handle, _)| handle.clone())
++            .collect();
++        for handle in exports {
++            revoke_export(state, &handle);
++        }
++    }
++}
++
++fn revoke_export<D: XdgForeignHandler + XdgShellHandler>(state: &mut D, handle: &XdgForeignHandle) {
+     invalidate_relationship_for(state, handle, None);
++    if let Some(exported) = state.xdg_foreign_state().exported.remove(handle) {
++        for import in exported.imported_by {
++            import.destroyed();
++        }
++    }
+ }
+ 
+ fn invalidate_relationship_for<D>(
+@@ -262,50 +283,52 @@
+ ) where
+     D: XdgForeignHandler + XdgShellHandler,
+ {
+-    let Some((_, exported_state)) = state
+-        .xdg_foreign_state()
++    let foreign = state.xdg_foreign_state();
++    let Some(parent) = foreign
+         .exported
+-        .iter_mut()
+-        .find(|(key, _)| key.as_str() == handle.as_str())
++        .get(handle)
++        .map(|export| export.exported_surface.clone())
+     else {
+         return;
+     };
+-
+-    let Some((requested_child, requested_by)) = exported_state.requested_child.as_ref() else {
+-        return;
+-    };
+-
+-    if let Some(invalidate_for) = invalidate_for {
+-        if invalidate_for != requested_by {
+-            return;
+-        }
+-    }
+-
+-    let mut changed = false;
+-    compositor::with_states(requested_child, |states| {
+-        let Some(data) = states.data_map.get::<XdgToplevelSurfaceData>() else {
+-            return;
+-        };
+-
+-        let data = &mut *data.lock().unwrap();
+-        if data.parent.as_ref() == Some(&exported_state.exported_surface) {
+-            data.parent = None;
+-            changed = true;
+-        }
+-    });
+-
+-    let requested_child = requested_child.clone();
+-    exported_state.requested_child = None;
+-
+-    if changed {
+-        if let Some(toplevel) = state
+-            .xdg_shell_state()
+-            .toplevel_surfaces()
+-            .iter()
+-            .find(|toplevel| *toplevel.wl_surface() == requested_child)
+-            .cloned()
+-        {
+-            XdgShellHandler::parent_changed(state, toplevel);
+-        }
+-    }
+-}
++    let children: Vec<_> = foreign
++        .parents
++        .iter()
++        .filter_map(|(child, (export, import))| {
++            (export == handle && invalidate_for.is_none_or(|owner| owner == import))
++                .then(|| child.clone())
++        })
++        .collect();
++    for child in &children {
++        foreign.parents.remove(child);
++    }
++    for child in children {
++        let changed = compositor::with_states(&child, |states| {
++            let Some(data) = states.data_map.get::<XdgToplevelSurfaceData>() else {
++                return false;
++            };
++            let mut role = data.lock().unwrap();
++            if role.parent.as_ref() == Some(&parent) {
++                role.parent = None;
++                true
++            } else {
++                false
++            }
++        });
++        if changed {
++            notify_parent_changed(state, &child);
++        }
++    }
++}
++
++fn notify_parent_changed<D: XdgShellHandler>(state: &mut D, child: &WlSurface) {
++    if let Some(toplevel) = state
++        .xdg_shell_state()
++        .toplevel_surfaces()
++        .iter()
++        .find(|toplevel| toplevel.wl_surface() == child)
++        .cloned()
++    {
++        XdgShellHandler::parent_changed(state, toplevel);
++    }
++}

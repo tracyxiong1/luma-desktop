@@ -8,6 +8,7 @@
 #include "luma-window-placement-v1-client.h"
 #include "luma-folder-open-v1-client.h"
 #include "ext-background-effect-v1-client.h"
+#include "xdg-foreign-unstable-v2-client.h"
 
 struct discovery {
     const struct wl_interface *interface;
@@ -71,6 +72,38 @@ static struct wl_proxy *connect_manager(struct wl_display *display,
                                        const struct wl_interface *interface)
 {
     return discover_manager(display, interface, NULL, NULL);
+}
+
+static void foreign_parent_revoked(void *data, struct zxdg_imported_v2 *parent)
+{
+    (void)data;
+    (void)parent;
+    /* The compositor detaches the chooser. It remains usable on its own. */
+}
+
+struct zxdg_imported_v2 *files_foreign_parent_import(struct wl_display *display, const char *handle)
+{
+    static const struct zxdg_imported_v2_listener events = { foreign_parent_revoked };
+    struct zxdg_importer_v2 *importer = (struct zxdg_importer_v2 *)
+        connect_manager(display, &zxdg_importer_v2_interface);
+    if (!importer) return NULL;
+    struct zxdg_imported_v2 *parent = zxdg_importer_v2_import_toplevel(importer, handle);
+    zxdg_importer_v2_destroy(importer);
+    if (parent && zxdg_imported_v2_add_listener(parent, &events, NULL) < 0) {
+        zxdg_imported_v2_destroy(parent);
+        return NULL;
+    }
+    return parent;
+}
+
+void files_foreign_parent_attach(struct zxdg_imported_v2 *parent, struct wl_surface *surface)
+{
+    zxdg_imported_v2_set_parent_of(parent, surface);
+}
+
+void files_foreign_parent_release(struct zxdg_imported_v2 *parent)
+{
+    zxdg_imported_v2_destroy(parent);
 }
 
 struct luma_window_placement_v1 *files_placement_connect(struct wl_display *display)

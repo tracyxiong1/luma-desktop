@@ -113,6 +113,7 @@ def build(component):
     output = LOCAL/component/('luma-lock' if locker else 'libfiles-placement.so')
     protocols = ['ext-session-lock-v1'] if locker else [
         'luma-window-placement-v1', 'luma-folder-open-v1', 'ext-background-effect-v1',
+        'xdg-foreign-unstable-v2',
     ]
     xml_files = [ROOT/'protocols'/f'{protocol}.xml' for protocol in protocols]
     if locker:

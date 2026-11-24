@@ -12,6 +12,7 @@
 #include <wayland-client.h>
 #include "xdg-shell-client.h"
 #include "xdg-dialog-client.h"
+#include "xdg-foreign-client.h"
 
 struct window {
     struct wl_surface *surface;
@@ -19,6 +20,10 @@ struct window {
     struct xdg_toplevel *top;
     struct xdg_dialog_v1 *dialog;
     struct wl_buffer *buffer;
+    struct zxdg_exported_v2 *export;
+    struct zxdg_imported_v2 *import;
+    char handle[64];
+    bool revoked;
     unsigned keys, key_releases, presses, releases, configures;
     uint32_t first_held, last_held;
     bool hold_configures;
@@ -31,12 +36,15 @@ static struct wl_compositor *compositor;
 static struct wl_shm *shm;
 static struct xdg_wm_base *wm;
 static struct xdg_wm_dialog_v1 *dialogs;
+static struct zxdg_exporter_v2 *exporter;
+static struct zxdg_importer_v2 *importer;
 static struct wl_keyboard *keyboard;
 static struct wl_pointer *pointer;
 static struct wl_seat *input_seat;
 static uint32_t press_serial;
 static int keyboard_focus = -1, pointer_focus = -1, sequence;
 static const char *destination;
+static const char *title_prefix;
 
 static int index_of(struct wl_surface *surface) {
     for (int i = 0; i < 4; i++) if (windows[i].surface == surface) return i;
@@ -49,10 +57,11 @@ static void save(void) {
     if (!out) abort();
     fprintf(out, "{\"sequence\":%d,\"keyboard\":%d,\"pointer\":%d,\"windows\":[", sequence, keyboard_focus, pointer_focus);
     for (int i = 0; i < 4; i++) {
-        fprintf(out, "%s{\"keys\":%u,\"key_releases\":%u,\"presses\":%u,\"releases\":%u,\"active\":%s,\"visible\":%s,\"resizing\":%s,\"configures\":%u}",
+        fprintf(out, "%s{\"keys\":%u,\"key_releases\":%u,\"presses\":%u,\"releases\":%u,\"active\":%s,\"visible\":%s,\"resizing\":%s,\"configures\":%u,\"handle\":\"%s\",\"revoked\":%s}",
                 i ? "," : "", windows[i].keys, windows[i].key_releases, windows[i].presses, windows[i].releases,
                 windows[i].active ? "true" : "false", windows[i].visible ? "true" : "false",
-                windows[i].resizing ? "true" : "false", windows[i].configures);
+                windows[i].resizing ? "true" : "false", windows[i].configures,
+                windows[i].handle, windows[i].revoked ? "true" : "false");
     }
     fputs("]}\n", out); fclose(out);
     if (rename(temporary, destination) != 0) abort();
@@ -119,6 +128,23 @@ static void seat_name(void *d, struct wl_seat *seat, const char *name) { (void)d
 static const struct wl_seat_listener seat_listener = {.capabilities=capabilities, .name=seat_name};
 static void ping(void *d, struct xdg_wm_base *base, uint32_t serial) { (void)d; xdg_wm_base_pong(base, serial); }
 static const struct xdg_wm_base_listener wm_listener = {.ping=ping};
+static void exported_handle(void *data, struct zxdg_exported_v2 *exported, const char *handle) {
+    (void)exported;
+    struct window *window = data;
+    if (strlen(handle) >= sizeof window->handle ||
+        strspn(handle, "abcdefghijklmnopqrstuvwxyzABCDEFGHIJKLMNOPQRSTUVWXYZ0123456789") != strlen(handle))
+        abort();
+    strcpy(window->handle, handle);
+    save();
+}
+static const struct zxdg_exported_v2_listener export_listener = { .handle=exported_handle };
+static void import_revoked(void *data, struct zxdg_imported_v2 *imported) {
+    (void)imported;
+    struct window *window = data;
+    window->revoked = true;
+    save();
+}
+static const struct zxdg_imported_v2_listener import_listener = { .destroyed=import_revoked };
 static void global(void *d, struct wl_registry *registry, uint32_t id, const char *name, uint32_t version) {
     (void)d; (void)version;
     if (!strcmp(name,"wl_compositor")) compositor = wl_registry_bind(registry,id,&wl_compositor_interface,4);
@@ -126,6 +152,8 @@ static void global(void *d, struct wl_registry *registry, uint32_t id, const cha
     else if (!strcmp(name,"xdg_wm_base")) {
         wm = wl_registry_bind(registry,id,&xdg_wm_base_interface,1); xdg_wm_base_add_listener(wm,&wm_listener,NULL);
     } else if (!strcmp(name,"xdg_wm_dialog_v1")) dialogs = wl_registry_bind(registry,id,&xdg_wm_dialog_v1_interface,1);
+    else if (!strcmp(name,"zxdg_exporter_v2")) exporter = wl_registry_bind(registry,id,&zxdg_exporter_v2_interface,1);
+    else if (!strcmp(name,"zxdg_importer_v2")) importer = wl_registry_bind(registry,id,&zxdg_importer_v2_interface,1);
     else if (!strcmp(name,"wl_seat")) {
         input_seat = wl_registry_bind(registry,id,&wl_seat_interface,4);
         wl_seat_add_listener(input_seat,&seat_listener,NULL);
@@ -162,7 +190,7 @@ static const struct xdg_toplevel_listener top_listener = {.configure=top_configu
 static void show(int id, int parent, int modal) {
     struct window *w = &windows[id];
     w->visible = true;
-    char title[64]; snprintf(title,sizeof title,"Luma Protocol %d",id);
+    char title[64]; snprintf(title,sizeof title,"%s %d",title_prefix,id);
     xdg_toplevel_set_title(w->top,title); xdg_toplevel_set_app_id(w->top,"org.luma.ModalProtocol");
     xdg_toplevel_set_parent(w->top,parent < 0 ? NULL : windows[parent].top);
     if (!w->dialog) w->dialog = xdg_wm_dialog_v1_get_xdg_dialog(dialogs,w->top);
@@ -193,6 +221,8 @@ static void create(int id, int parent, int modal) {
 }
 int main(void) {
     destination = getenv("LUMA_MODAL_PROTOCOL_LOG"); if (!destination) return 2;
+    title_prefix = getenv("LUMA_MODAL_PROTOCOL_TITLE");
+    if (!title_prefix) title_prefix = "Luma Protocol";
     display = wl_display_connect(NULL); if (!display) return 3;
     struct wl_registry *registry = wl_display_get_registry(display);
     wl_registry_add_listener(registry,&registry_listener,NULL);
@@ -213,6 +243,23 @@ int main(void) {
             if (id < 0 || id >= 4) return 10;
             struct window *w = &windows[id];
             if (!strcmp(op,"create")) create(id,value,modal);
+            else if (!strcmp(op,"export")) {
+                if (!exporter || !w->surface || w->export) abort();
+                w->export = zxdg_exporter_v2_export_toplevel(exporter, w->surface);
+                zxdg_exported_v2_add_listener(w->export, &export_listener, w);
+            } else if (!strcmp(op,"import")) {
+                char handle[64];
+                if (!importer || !w->surface || w->import ||
+                    sscanf(line,"%31s %d %63s",op,&id,handle) != 3) abort();
+                w->revoked = false;
+                w->import = zxdg_importer_v2_import_toplevel(importer, handle);
+                zxdg_imported_v2_add_listener(w->import, &import_listener, w);
+                zxdg_imported_v2_set_parent_of(w->import, w->surface);
+            } else if (!strcmp(op,"drop_import")) {
+                if (!w->import) abort();
+                zxdg_imported_v2_destroy(w->import);
+                w->import = NULL;
+            }
             else if (!strcmp(op,"hide")) {
                 w->visible = false;
                 wl_surface_attach(w->surface,NULL,0,0); wl_surface_commit(w->surface);

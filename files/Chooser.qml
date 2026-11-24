@@ -7,7 +7,6 @@ import "../ui/Luma" as Luma
 ApplicationWindow {
     id: root
     palette: Luma.ControlPalette { appearance: theme }
-    visible: true
     width: 840; height: 600
     minimumWidth: 540; minimumHeight: 320
     title: chooser.title + " — File Chooser"

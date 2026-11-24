@@ -25,6 +25,7 @@ use smithay::{
         shm::ShmState,
         socket::ListeningSocketSource,
         viewporter::ViewporterState,
+        xdg_foreign::XdgForeignState,
         xwayland_shell::XWaylandShellState,
     },
     xwayland::X11Wm,
@@ -115,6 +116,7 @@ pub struct Luma {
     pub fractional_scale_manager_state: FractionalScaleManagerState,
     pub viewporter_state: ViewporterState,
     pub xdg_shell_state: XdgShellState,
+    pub xdg_foreign_state: XdgForeignState,
     pub xdg_activation_state: smithay::wayland::xdg_activation::XdgActivationState,
     pub(crate) client_activation: crate::xdg_activation::ClientActivation,
     pub _xdg_dialog_state: smithay::wayland::shell::xdg::dialog::XdgDialogState,
@@ -156,6 +158,7 @@ impl Luma {
         smithay::wayland::cursor_shape::CursorShapeManagerState::new::<Self>(&dh);
         smithay::wayland::pointer_gestures::PointerGesturesState::new::<Self>(&dh);
         let xdg_shell_state = XdgShellState::new::<Self>(&dh);
+        let xdg_foreign_state = XdgForeignState::new::<Self>(&dh);
         let xdg_activation_state =
             smithay::wayland::xdg_activation::XdgActivationState::new::<Self>(&dh);
         let xdg_dialog_state =
@@ -275,6 +278,7 @@ impl Luma {
             fractional_scale_manager_state,
             viewporter_state,
             xdg_shell_state,
+            xdg_foreign_state,
             xdg_activation_state,
             client_activation: Default::default(),
             _xdg_dialog_state: xdg_dialog_state,

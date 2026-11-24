@@ -6,11 +6,12 @@ from pathlib import Path
 import sys
 
 from main import Browser,ROOT,Appearance,OutputObserver,display,shiboken6
-from PySide6.QtCore import QObject,Property,Signal,Slot,QProcess,QTimer,QUrl
+from PySide6.QtCore import QObject,Property,Signal,Slot,QProcess,QTimer,QUrl,Qt
 from PySide6.QtGui import QGuiApplication
 from PySide6.QtQml import QQmlApplicationEngine
 from chooser_batch import names as batch_names
 from task_worker import valid_entry_name
+from window_placement_client import ForeignParent
 
 
 class ChooserBrowser(Browser):
@@ -290,10 +291,19 @@ def main():
     engine.rootContext().setContextProperty('chooser',chooser);engine.rootContext().setContextProperty('browser',chooser.browser);engine.rootContext().setContextProperty('outputs',outputs)
     engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name('Chooser.qml'))))
     if not engine.rootObjects():return 1
-    chooser.browser.window=engine.rootObjects()[0];chooser.finished.connect(app.quit)
+    window = engine.rootObjects()[0]
+    chooser.browser.window = window
+    chooser.finished.connect(app.quit)
+    parent = ForeignParent(request.get('parent_window', ''))
+    if parent.handle and request.get('modal', True):
+        window.setModality(Qt.WindowModality.WindowModal)
+    window.show()
+    parent.attach(window)
     try:
         app.exec();print(json.dumps(chooser.result or dict(response=1,results={}),ensure_ascii=True),flush=True)
-    finally:shiboken6.delete(engine)
+    finally:
+        shiboken6.delete(engine)
+        parent.close()
     return 0
 
 

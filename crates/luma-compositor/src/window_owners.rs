@@ -201,6 +201,17 @@ impl Luma {
             return false;
         }
         self.launch_same_client(child, parent)
+            || child
+                .toplevel()
+                .zip(parent.toplevel())
+                .is_some_and(|(child, parent)| {
+                    // The parent exported this surface, and the child still holds
+                    // the import that installed its current xdg-shell relation.
+                    child.parent().as_ref() == Some(parent.wl_surface())
+                        && self
+                            .xdg_foreign_state
+                            .is_parent(child.wl_surface(), parent.wl_surface())
+                })
             || child.x11_surface().is_some()
                 && parent.x11_surface().is_some()
                 && self

@@ -14,8 +14,9 @@ and Shiboken are downloaded as unmodified wheels into the local environment;
 their bundled notices remain with the distributions. Qt licensing information:
 https://doc.qt.io/qtforpython-6/licenses.html
 
-The built-in locker uses the staging `ext-session-lock-v1` XML distributed by
-`wayland-protocols 0.32.13`. The copy in `protocols/` retains its upstream MIT notice.
+The built-in locker uses the staging `ext-session-lock-v1` XML and the file chooser
+uses the `xdg-foreign-unstable-v2` XML distributed by `wayland-protocols 0.32.13`.
+The copies in `protocols/` retain their upstream MIT notices.
 
 The application catalog uses pypinyin 0.55.0 for offline Mandarin search.
 The unmodified wheel is pinned by version and SHA-256 in

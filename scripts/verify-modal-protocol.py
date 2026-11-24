@@ -8,6 +8,8 @@ import os
 from pathlib import Path
 import signal
 import subprocess
+import sys
+import tempfile
 import time
 import traceback
 
@@ -24,32 +26,39 @@ ROOT = Path(__file__).resolve().parents[1]
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--foreign-parent', action='store_true', help='exercise exports across two real clients')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     run = ROOT / '.local/verification' / f"modal-protocol-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
-    build = ROOT / '.local' / ('build-' + run.name)
-    build.mkdir(mode=0o700)
+    temporary = tempfile.TemporaryDirectory(prefix='build-'+run.name, dir=ROOT/'.local')
+    build = Path(temporary.name)
     result = {'scope': 'real xdg-dialog-v1 with an unfiltered native shm client',
-              'remote_input': args.remote_input, 'checks': []}
+              'remote_input': args.remote_input, 'foreign_parent': args.foreign_parent, 'checks': []}
     references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     host_identities = [path_identity(path) for path in references]
     process = fixture = session = None
     sources = [ROOT / 'tests/clients/modal_protocol.c', Path(__file__)]
     try:
         scanner = ROOT / '.local/sysroot/usr/bin/wayland-scanner'
-        for name, relative in [('xdg-shell', 'xdg-shell/xdg-shell.xml'), ('xdg-dialog', 'xdg-dialog/xdg-dialog-v1.xml')]:
-            protocol = ROOT / '.local/qt-sdk/share/qt6/wayland/protocols' / relative
+        sdk = ROOT / '.local/qt-sdk/share/qt6/wayland/protocols'
+        for name, protocol in [('xdg-shell', sdk/'xdg-shell/xdg-shell.xml'),
+                               ('xdg-dialog', sdk/'xdg-dialog/xdg-dialog-v1.xml'),
+                               ('xdg-foreign', ROOT/'protocols/xdg-foreign-unstable-v2.xml')]:
             sources.append(protocol)
             subprocess.run([str(scanner), 'client-header', str(protocol), str(build / (name + '-client.h'))], check=True)
             subprocess.run([str(scanner), 'private-code', str(protocol), str(build / (name + '.c'))], check=True)
         binary = build / 'modal-protocol'
         subprocess.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
                         '-I' + str(ROOT / '.local/sysroot/usr/include'), '-I' + str(build),
-                        str(sources[0]), str(build / 'xdg-shell.c'), str(build / 'xdg-dialog.c'),
+                        str(sources[0]), str(build/'xdg-shell.c'), str(build/'xdg-dialog.c'),
+                        str(build/'xdg-foreign.c'),
                         '-l:libwayland-client.so.0', '-o', str(binary)], check=True)
         result['client_sha256'] = hashlib.sha256(binary.read_bytes()).hexdigest()
         flags = ['--with-remote'] if args.remote_input else []
-        launcher = [str(ROOT/'scripts/run-session.sh')]
+        if args.foreign_parent:
+            flags.append('--with-portal')
+        launcher = [str(ROOT/'scripts/run-session.sh'), '--profile', args.profile]
         bundle = None
         if args.installed_bundle:
             store, name = args.installed_bundle
@@ -187,6 +196,104 @@ def main():
             if not remote:
                 ev('windowfocus', '--sync', session['host_window'])
                 wait(lambda: control.request('metrics')['native_host_keys']['focused'], 'actual host keyboard focus')
+            if args.foreign_parent:
+                command('create 3 -1 0')
+                parent_id = wait(lambda: window(3), 'raw toplevel for export')['id']
+                activate(3)
+                command('export 3')
+                token = wait(lambda: state()['windows'][3]['handle'], 'actual Wayland export handle')
+                close_path, probe_state = run/'modeless-close', run/'modeless-probe.json'
+                options = run/'modeless-options.json'
+                options.write_text(json.dumps({'modal': False}))
+                with (run/'modeless-probe.log').open('wb') as log:
+                    probe = subprocess.Popen([sys.executable, str(ROOT/'scripts/portal_probe.py'),
+                        '--parent-window', 'wayland:'+token, '--options', str(options),
+                        '--state', str(probe_state), '--close-file', str(close_path)],
+                        env=dict(os.environ, DBUS_SESSION_BUS_ADDRESS=session['dbus_address']), stdout=log,
+                        stderr=subprocess.STDOUT)
+                try:
+                    def chooser():
+                        return next((row for row in control.state()['state']['windows']
+                                     if row['app_id'] == 'org.luma.FileChooser' and row['mapped']), None)
+
+                    window_id = wait(lambda: (child := chooser()) and child['parent'] == parent_id and child['id'],
+                                     'modeless portal request attaches to the real exported parent')
+                    assert not chooser()['modal_hint'] and window(3)['blocked_by'] is None
+                    result['modeless_portal'] = dict(parent=parent_id, child=window_id)
+                    close_path.touch()
+                    assert probe.wait(timeout=10) == 0 and json.loads(probe_state.read_bytes())['closed']
+                    wait(lambda: not chooser(), 'the original modeless portal request retires')
+                    record('a public modeless FileChooser request attaches without blocking its exported parent')
+                finally:
+                    if probe.poll() is None:
+                        probe.terminate()
+                        probe.wait(timeout=5)
+                guest_status = run/'foreign-guest.json'
+                environment = dict(fixture_environment, LUMA_MODAL_PROTOCOL_LOG=str(guest_status),
+                                   LUMA_MODAL_PROTOCOL_TITLE='Luma Foreign Guest')
+                with (run/'foreign-guest.log').open('wb') as log:
+                    guest = subprocess.Popen([str(binary)], env=environment, stdin=subprocess.PIPE,
+                                             stdout=log, stderr=log, start_new_session=True)
+                try:
+                    guest_sequence = 0
+
+                    def guest_state():
+                        return json.loads(guest_status.read_text())
+
+                    def guest_command(line):
+                        nonlocal guest_sequence
+                        guest_sequence += 1
+                        guest.stdin.write((line+'\n').encode())
+                        guest.stdin.flush()
+                        wait(lambda: guest_state()['sequence'] == guest_sequence, 'foreign guest command '+line.split()[0])
+
+                    def guest_window(index):
+                        return next((row for row in control.state()['state']['windows']
+                                     if row['pid'] == guest.pid and row['title'] == f'Luma Foreign Guest {index}'
+                                     and row['mapped']), None)
+
+                    root = wait(lambda: guest_status.exists() and guest_window(0), 'second Wayland client maps')
+                    dock_activate(root['id'])
+                    wait(lambda: guest_window(0)['active'] and guest_state()['keyboard'] == 0,
+                         'real input admits the guest connection')
+                    activate(3)
+                    for index in (1, 2):
+                        guest_command(f'create {index} -1 1')
+                        wait(lambda: guest_window(index), 'raw guest dialog maps')
+                        guest_command(f'import {index} {token}')
+                    wait(lambda: all(guest_window(index)['parent'] == parent_id for index in (1, 2)),
+                         'both foreign children attach to the exported parent')
+                    wait(lambda: window(3)['blocked_by'] in {guest_window(index)['id'] for index in (1, 2)},
+                         'a modal child blocks the exported parent')
+                    assert guest_window(0)['blocked_by'] is None
+                    record('one live export attaches two modal children across separate Wayland clients')
+
+                    guest_command('drop_import 1')
+                    wait(lambda: guest_window(1)['parent'] is None
+                         and guest_window(2)['parent'] == parent_id
+                         and window(3)['blocked_by'] == guest_window(2)['id'],
+                         'only the destroyed import stops blocking the parent')
+                    guest_command(f'import 1 {token}')
+                    assert guest_window(1)['parent'] == parent_id
+                    record('destroying one import leaves the other modal child and its parent relation active')
+
+                    command('destroy 3')
+                    wait(lambda: all(guest_state()['windows'][index]['revoked'] for index in (1, 2)),
+                         'destroying the original toplevel revokes both imports')
+                    assert all(guest_window(index)['parent'] is None for index in (1, 2))
+                    guest_command(f'import 0 {token}')
+                    assert guest_state()['windows'][0]['revoked'] and guest_window(0)['parent'] is None
+                    record('destroying the exported toplevel detaches both children and a stale handle cannot attach a third')
+                except Exception:
+                    result['foreign_failure_windows'] = [row for row in control.state()['state']['windows']
+                                                         if row['pid'] in (fixture.pid, guest.pid)]
+                    raise
+                finally:
+                    if guest.poll() is None:
+                        guest.terminate()
+                    guest.wait(timeout=5)
+                    wait(lambda: not any(row['pid'] == guest.pid for row in control.state()['state']['windows']),
+                         'guest Wayland connection retires')
             command('create 1 -1 0')
             wait(lambda: window(1), 'other root')
             activate(0)
@@ -578,6 +685,7 @@ def main():
             if process.poll() is None:
                 os.kill(session['session_pid'] if session else process.pid, signal.SIGTERM)
             process.communicate(timeout=20)
+        temporary.cleanup()
         if session:
             result['cleanup'] = not Path(session['runtime']).exists() and all(not Path(f'/proc/{pid}').exists() for pid in
                 [session['session_pid'], session['compositor_pid'], session['shell_pid'], session['demo_pid'],
@@ -585,7 +693,10 @@ def main():
             result['host_display_preserved'] = [path_identity(path) for path in references] == host_identities
             result['passed'] = result.get('passed', False) and result['cleanup'] and result['host_display_preserved']
         sources += [ROOT / 'shell/main.py', ROOT / 'scripts/validation_dock.py', ROOT / 'scripts/validation_remote.py',
-                    ROOT / 'dependencies/smithay/source.json', ROOT / 'dependencies/smithay/0001-x11-modal-state.patch']
+                    ROOT / 'dependencies/smithay/source.json', ROOT / 'dependencies/smithay/0001-x11-modal-state.patch',
+                    ROOT / 'dependencies/smithay/0045-track-foreign-toplevel-children.patch']
+        if args.foreign_parent:
+            sources += [ROOT/'files/chooser.py', ROOT/'scripts/portal_backend.py', ROOT/'scripts/portal_probe.py']
         sources += sorted((ROOT / 'crates/luma-compositor/src').rglob('*.rs'))
         result['source_sha256'] = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}
         run.mkdir(parents=True, exist_ok=True)

@@ -607,6 +607,10 @@ impl Luma {
             .map(|(w, _)| w.clone())
             .collect();
         for child in children {
+            let inherited = parent.as_ref().filter(|candidate| {
+                self.mapped_windows.contains(*candidate)
+                    && self.trusted_transient_relation(&child, candidate)
+            });
             if let Some(top) = child.toplevel() {
                 smithay::wayland::compositor::with_states(top.wl_surface(), |states| {
                     states
@@ -615,12 +619,10 @@ impl Luma {
                         .unwrap()
                         .lock()
                         .unwrap()
-                        .parent = parent
-                        .as_ref()
-                        .and_then(|p| p.wl_surface().map(|s| s.into_owned()));
+                        .parent = inherited.and_then(|p| p.wl_surface().map(|s| s.into_owned()));
                 });
             }
-            if let Some(parent) = parent.as_ref().filter(|p| self.mapped_windows.contains(*p)) {
+            if let Some(parent) = inherited {
                 self.window_parents.insert(child, parent.clone());
             } else {
                 self.window_parents.remove(&child);

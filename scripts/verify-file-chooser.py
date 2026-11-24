@@ -44,6 +44,11 @@ def main():
         *[ROOT/'scripts'/name for name in ('appearance_preferences.py','portal_settings.py','portal_backend.py','portal_ui.py','portal_runtime.py','portal_frontend.py','portal_probe.py','portal_documents.py','portal_sandbox.py','document_portal_probe.py','document_portal_control.py','document_portal_validation.py','display_lease.py','run-session.py','run-session.sh','qt_runtime.py','content_handlers.py','mime_associations.py','desktop_catalog.py','validation_remote.py','verify-remote-input-integration.py','validation.py','control_client.py','capture.py')]]
     if args.accessibility:
         sources.extend((ROOT/'scripts/verify-shell-accessibility.py', ROOT/'tests/clients/atspi_probe.py'))
+    sources.extend(ROOT/name for name in ('scripts/window_placement_client.py', 'scripts/build_native_helpers.py',
+        'protocols/xdg-foreign-unstable-v2.xml', 'crates/luma-compositor/src/handlers/xdg_shell.rs',
+        'crates/luma-compositor/src/state.rs', 'crates/luma-compositor/src/window_owners.rs',
+        'crates/luma-compositor/src/focus.rs',
+        'dependencies/smithay/source.json', 'dependencies/smithay/0045-track-foreign-toplevel-children.patch'))
     result=dict(scope='actual private standard portal frontend, real Qt Quick chooser input and caller responses; '+('real app-scoped FUSE clients and filtered bus proxies'if args.document_portal else'no sandbox document export acceptance'),remote=args.remote_input,document_portal=args.document_portal,
         contrast=args.contrast, accent=args.accent, checks=[],sources={str(p.relative_to(ROOT)):sha(p)for p in sources},references=_transport.reference_processes(),gpu_validation=False)
     clients=[];session=None;launcher=None;remote=None;uis={};readers={};document_suite=None
@@ -123,11 +128,11 @@ def main():
                 current=dict(handle=handle,pid=value['pid'],ui=desktop/(handle.rsplit('/',1)[-1]+'-chooser.json'))
                 uis[current['pid']]=_transport.identity(current['pid'])
                 wait(lambda:window()and window().get('buffer')and window().get('visible')and not window().get('layout_pending')and ui().get('ui',{}).get('visible'),'actual sandbox chooser frame',20)
-            def request(method='OpenFile',**options):
+            def request(method='OpenFile', *, parent_window='', **options):
                 nonlocal sequence,current
                 sequence+=1;options_path=run/f'options-{sequence}.json';options_path.write_text(json.dumps(options));client_state=run/f'client-{sequence}.json';close_file=run/f'close-{sequence}'
                 log=(run/f'client-{sequence}.log').open('wb')
-                try:p=subprocess.Popen([sys.executable,str(ROOT/'scripts/portal_probe.py'),'--options',str(options_path),'--state',str(client_state),'--method',method,'--title',f'Chooser proof {sequence}','--close-file',str(close_file)],env=dict(os.environ,DBUS_SESSION_BUS_ADDRESS=session['dbus_address']),stdout=log,stderr=subprocess.STDOUT)
+                try:p=subprocess.Popen([sys.executable,str(ROOT/'scripts/portal_probe.py'),'--options',str(options_path),'--state',str(client_state),'--method',method,'--title',f'Chooser proof {sequence}','--parent-window',parent_window,'--close-file',str(close_file)],env=dict(os.environ,DBUS_SESSION_BUS_ADDRESS=session['dbus_address']),stdout=log,stderr=subprocess.STDOUT)
                 finally:log.close()
                 clients.append(p)
                 def handle():
@@ -188,6 +193,15 @@ def main():
             assert reply.stdout.strip() == 'u 4'
             result['filechooser_version'] = 4
             record('the public frontend advertises FileChooser version 4 for clients that gate current_folder')
+
+            request(parent_window='wayland:unknown-surface-handle', modal=True)
+            settled(home)
+            chooser_id = window()['id']
+            assert window()['parent'] is None
+            assert all(value['blocked_by'] != chooser_id for value in state()['windows'])
+            click('cancel')
+            response(1)
+            record('an unknown Wayland parent still opens an independent chooser without blocking another window')
 
             initial_bytes = suggested_file.read_bytes()
             request('SaveFile', current_file=list(os.fsencode(suggested_file) + b'\0'),
@@ -830,11 +844,26 @@ asyncio.run(probe())
                 w=wait(qt_window,'ordinary Qt client frame');b=wait(lambda:read(qt_state).get(name),'actual Qt widget '+name);scale=state()['outputs'][0]['scale']
                 frame=read(qt_state)['frame']
                 ev('mousemove',round((w['x']-w['geometry_offset']['x']+frame.get('left',0)+b['x']+b['width']/2)*scale),round((w['y']-w['geometry_offset']['y']+frame.get('top',0)+b['y']+b['height']/2)*scale),'click',1)
-            qt_click('open')
-            active=wait(lambda:next((v for v in read(desktop/'portal-state.json').get('requests',[])if v['pid']),None),'actual QFileDialog request reaches Luma backend',25)
-            current=dict(pid=active['pid'],handle=active['handle'],ui=desktop/(active['handle'].rsplit('/',1)[-1]+'-chooser.json'))
-            uis[current['pid']]=_transport.identity(current['pid'])
-            wait(lambda:window()and window()['visible']and ui().get('ui',{}).get('visible'),'ordinary Qt request opens actual chooser',20)
+            def open_qt_chooser():
+                qt_click('open')
+                request = wait(lambda: next((row for row in read(desktop/'portal-state.json').get('requests', [])
+                                             if row['pid']), None), 'actual QFileDialog reaches the portal', 25)
+                adopt(request['handle'])
+
+                def attached():
+                    child, parent = window(), qt_window()
+                    if (child and parent and child['active'] and child['modal_hint']
+                            and child['parent'] == parent['id']
+                            and parent['blocked_by'] == child['id']):
+                        return dict(parent=parent['id'], child=child['id'], modal=child['modal_hint'])
+
+                return wait(attached, 'the Qt caller owns a focused modal chooser', 15)
+
+            def qt_focus_restored():
+                parent = qt_window()
+                return not window() and parent and parent['active'] and parent['blocked_by'] is None
+
+            result['qt_modal'] = {'accepted': open_qt_chooser()}
             result['qt_client_initial_folder'] = ui()['path']
             assert result['qt_client_initial_folder'] == str(folder)
             opened = settled(folder)
@@ -848,8 +877,16 @@ asyncio.run(probe())
             click('accept')
             qt_result=wait(lambda:read(qt_state)if read(qt_state).get('result')is not None else None,'QFileDialog returns actual selected path',20)
             assert qt_result['result']==[str(folder/'02-other.txt')],qt_result
-            result['qt_client']=qt_result;qt_click('close');assert qt_client.wait(timeout=5)==0
-            record('ordinary Qt Widgets QFileDialog uses the standard portal frontend and returns the genuinely selected local file')
+            wait(qt_focus_restored, 'accepting the result restores focus to the original Qt window')
+            result['qt_client']=qt_result
+            record('QFileDialog attaches to the actual Qt parent and restores its focus after accepting a selected file')
+            result['qt_modal']['cancelled'] = open_qt_chooser()
+            ev('key','Escape')
+            wait(lambda: (value := read(qt_state)).get('result') == [] and not value['pending'],
+                 'Escape returns cancellation to the actual Qt caller')
+            wait(qt_focus_restored, 'cancelling restores focus to the original Qt window')
+            qt_click('close');assert qt_client.wait(timeout=5)==0
+            record('a second Qt dialog imports the same parent, handles Escape and returns focus')
             if document_suite:document_suite.fault()
             else:
                 request();navigate(folder);backend_pid=session['portal_backend_pid'];result['backend_before_crash']=read(desktop/'portal-state.json')
