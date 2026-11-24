@@ -1740,8 +1740,9 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                             rejected = wait(lambda: (f if (f := files())['ui']['previewPageNumberError'] else None),
                                             'visible feedback for invalid PDF page entry')
                             assert rejected['preview']['generation'] == generation and rejected['preview']['page'] == 1
-                            entry = actor.node('PDF page number', 'text', focused=True)
-                            assert entry['description'] == 'Enter a page from 1 to 3.', entry
+                            wait(lambda: (entry := actor.find('PDF page number', 'text', focused=True))
+                                 and entry['description'] == 'Enter a page from 1 to 3.',
+                                 'AT-SPI receives the current invalid-page feedback')
                         record('invalid, empty and oversized PDF input keeps the same page and gives visible and accessible feedback')
 
                         page_entry('3')
@@ -1916,6 +1917,8 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                         assert not reopened['ui']['previewFindOpen'] and not reopened['preview']['pdf_find']['count']
                         assert reopened['preview']['page'] == 1 and digest(preview_folder/'03-pages.pdf') == preview_hashes['03-pages.pdf']
                         record('changing files cancels a real stopped PDF search and leaves the original PDF and new preview intact')
+                    actor.close()
+                    actor = None
                 target_zoom = min(8, files()['ui']['previewZoom'] * 1.5)
                 click('previewZoomIn')
                 wait(lambda: files()['ui']['previewZoom'] == target_zoom and not files()['preview']['busy']
@@ -1969,6 +1972,9 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 if args.preview_password:
                     from preview_fixtures import PROTECTED_PASSWORD
 
+                    actor = accessibility(session, run)
+                    wait(lambda: actor.request('retarget', pid=app_pid), 'Files AT-SPI for protected PDF')
+
                     def password_entry():
                         return next((node for node in actor.snapshot()
                                      if node.get('role') == 'text'
@@ -1998,7 +2004,8 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                              if event['sender'] == password_node['service'] and event['member'] == 'TextChanged']
                     assert all(isinstance(text, str) and not text.strip('•') for text in edits)
                     ev('key', 'Return')
-                    wait(lambda: 'Incorrect PDF password' in files()['preview']['message'], 'wrong password returns the prompt')
+                    wait(lambda: 'Incorrect PDF password' in files()['preview'].get('message', ''),
+                         'wrong password returns the prompt')
                     assert 'Incorrect PDF password' in locked('15-protected.pdf')['description']
                     record('a protected PDF focuses the masked entry and rejects an incorrect password without loading a page')
 
@@ -2023,18 +2030,17 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     found_label = actor.node('1 of 3 matches', 'label')
                     record('zoom and in-document Find reuse the password for the current PDF', result=found_label['name'])
 
-                    ev('key', 'Escape')
                     click('previewNext')
                     locked('16-another.pdf')
                     click('previewClose')
-                    wait(lambda: not files()['ui'].get('previewVisible'), 'close the second protected preview')
+                    wait(lambda: not (ui := files()['ui']).get('previewVisible') and ui['listingFocused'],
+                         'close the second protected preview and return focus to the list')
                     choose('15-protected.pdf', False)
                     ev('key', 'space')
                     locked('15-protected.pdf')
                     trace = ''.join((run/name).read_text() for name in ('input.jsonl', 'files-state.json', 'atspi-events.jsonl'))
                     assert PROTECTED_PASSWORD not in trace and wrong_password not in trace
                     record('a different file and reopening the original PDF require a fresh password with no plaintext in the recorded input or Files state')
-                if actor is not None:
                     actor.close()
                     actor = None
                 assert all(digest(preview_folder/name)==before for name,before in preview_hashes.items())
