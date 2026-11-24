@@ -135,6 +135,18 @@ ApplicationWindow {
     Dialog {
         id: previewDialog
         property real zoom: 1
+        property bool findOpen: false
+        readonly property var findView: filePreview.findView
+        readonly property int findScope: filePreview.findScope
+        readonly property var match: findOpen && findView.match.page === filePreview.page ? findView.match : null
+        onFindScopeChanged: {
+            const hadFindFocus = findOpen && findBar.activeFocus
+            findOpen = false
+            findQuery.text = ""
+            if (opened && hadFindFocus)
+                previewPane.forceActiveFocus()
+        }
+        onFindViewChanged: Qt.callLater(previewImageScroll.revealMatch)
         onZoomChanged: if (visible) Qt.callLater(updatePreviewViewport)
         parent: root.contentItem
         anchors.centerIn: parent
@@ -160,6 +172,21 @@ ApplicationWindow {
             else if (previewImage.visible)
                 previewImage.forceActiveFocus()
         }
+        function openFind() {
+            findOpen = true
+            Qt.callLater(() => {
+                if (findOpen) {
+                    findQuery.forceActiveFocus(Qt.ShortcutFocusReason)
+                    findQuery.selectAll()
+                }
+            })
+        }
+        function closeFind() {
+            findOpen = false
+            findQuery.text = ""
+            filePreview.clearFind()
+            previewImage.forceActiveFocus(Qt.OtherFocusReason)
+        }
         function changeZoom(value) {
             zoom = Math.max(0.5, Math.min(8, value))
         }
@@ -173,10 +200,22 @@ ApplicationWindow {
             focus: true
             spacing: 6
             Keys.onSpacePressed: filePreview.close()
-            Keys.onEscapePressed: filePreview.close()
+            Keys.onEscapePressed: {
+                if (previewDialog.findOpen) previewDialog.closeFind()
+                else filePreview.close()
+            }
             Keys.onPressed: event => {
-                if (filePreview.kind === "pdf"
-                        && (event.modifiers === Qt.NoModifier || event.modifiers === Qt.KeypadModifier)
+                const modifiers = event.modifiers & ~Qt.KeypadModifier
+                if (filePreview.kind === "pdf" && modifiers === Qt.ControlModifier && event.key === Qt.Key_F) {
+                    if (!event.isAutoRepeat)
+                        previewDialog.openFind()
+                    event.accepted = true
+                } else if (previewDialog.findOpen && event.key === Qt.Key_F3
+                           && (modifiers === Qt.NoModifier || modifiers === Qt.ShiftModifier)) {
+                    if (!event.isAutoRepeat)
+                        filePreview.stepMatch(modifiers === Qt.ShiftModifier ? -1 : 1)
+                    event.accepted = true
+                } else if (filePreview.kind === "pdf" && modifiers === Qt.NoModifier
                         && (event.key === Qt.Key_PageUp || event.key === Qt.Key_PageDown)) {
                     if (!event.isAutoRepeat && !filePreview.busy)
                         filePreview.stepPage(event.key === Qt.Key_PageDown ? 1 : -1)
@@ -185,7 +224,6 @@ ApplicationWindow {
                     if (!event.isAutoRepeat) filePreview.copyImage()
                     event.accepted = true
                 } else if (previewZoomOut.visible) {
-                    const modifiers = event.modifiers & ~Qt.KeypadModifier
                     const control = modifiers === Qt.ControlModifier
                     let targetZoom
                     if (event.matches(StandardKey.ZoomIn) || (control && event.key === Qt.Key_Equal))
@@ -258,10 +296,81 @@ ApplicationWindow {
                 Item { Layout.fillWidth: true }
                 Button { id: previewRetry; text: "Retry"; enabled: !filePreview.busy; onClicked: filePreview.retry() }
             }
-            RowLayout {
+            StackLayout {
                 Layout.fillWidth: true
-                Label { Layout.fillWidth: true; Layout.preferredHeight: 32; Layout.minimumHeight: 32; Layout.maximumHeight: 32; maximumLineCount: 2; elide: Text.ElideRight; text: previewPageNumber.errorText || (filePreview.busy ? "Loading preview…" : filePreview.message); textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: previewPageNumber.errorText ? theme.tokens.colors.errorStrong : theme.tokens.colors.muted }
-                Button { id: previewCopyImage; text: "Copy Image"; visible: filePreview.kind === "image"; enabled: filePreview.canCopyImage && !browser.busy; onClicked: filePreview.copyImage() }
+                Layout.preferredHeight: 32
+                Layout.minimumHeight: 32
+                Layout.maximumHeight: 32
+                currentIndex: previewDialog.findOpen ? 1 : 0
+                RowLayout {
+                    Layout.fillWidth: true
+                    Label { Layout.fillWidth: true; Layout.preferredHeight: 32; Layout.minimumHeight: 32; Layout.maximumHeight: 32; maximumLineCount: 2; elide: Text.ElideRight; text: previewPageNumber.errorText || (filePreview.busy ? "Loading preview…" : filePreview.message); textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: previewPageNumber.errorText ? theme.tokens.colors.errorStrong : theme.tokens.colors.muted }
+                    Button { id: previewCopyImage; text: "Copy Image"; visible: filePreview.kind === "image"; enabled: filePreview.canCopyImage && !browser.busy; onClicked: filePreview.copyImage() }
+                    Button { id: previewFind; text: "Find"; Accessible.name: "Find in PDF"; visible: filePreview.kind === "pdf" && !previewDialog.findOpen; onClicked: previewDialog.openFind() }
+                }
+                FocusScope {
+                    id: findBar
+                    implicitHeight: findControls.implicitHeight
+                    RowLayout {
+                        id: findControls
+                        width: parent.width
+                        anchors.verticalCenter: parent.verticalCenter
+                        TextField {
+                            id: findQuery
+                            Layout.fillWidth: true
+                            placeholderText: "Find in PDF"
+                            Accessible.name: "PDF search text"
+                            Accessible.description: "Press Enter to search or go to the next match."
+                            maximumLength: 256
+                            selectByMouse: true
+                            onTextEdited: filePreview.clearFind()
+                            onAccepted: filePreview.findText(text)
+                            Keys.onEscapePressed: previewDialog.closeFind()
+                        }
+                        Label {
+                            id: findStatus
+                            Layout.maximumWidth: findBar.width * 0.34
+                            elide: Text.ElideRight
+                            visible: previewDialog.findOpen && text !== ""
+                            color: theme.tokens.colors.muted
+                            text: {
+                                const view = previewDialog.findView
+                                if (view.busy) return "Searching PDF…"
+                                if (view.error) return view.error
+                                if (!view.searched) return ""
+                                if (!view.count) return view.limited ? "No matches within the search limit." : "No matches."
+                                return view.index + " of " + view.count + (view.limited ? " matches found within the search limit" : " matches")
+                            }
+                            onTextChanged: () => {
+                                if (visible && !previewDialog.findView.busy)
+                                    Accessible.announce(findStatus.text, Accessible.Polite)
+                            }
+                        }
+                        Button {
+                            id: findPrevious
+                            text: "‹"
+                            Accessible.name: "Previous PDF match"
+                            implicitWidth: 28
+                            enabled: previewDialog.findView.count > 0 && !browser.busy
+                            onClicked: filePreview.stepMatch(-1)
+                        }
+                        Button {
+                            id: findNext
+                            text: "›"
+                            Accessible.name: "Next PDF match"
+                            implicitWidth: 28
+                            enabled: findQuery.text.trim() !== "" && !previewDialog.findView.busy
+                                && !browser.busy
+                            onClicked: filePreview.findText(findQuery.text)
+                        }
+                        Button {
+                            text: "×"
+                            Accessible.name: "Close PDF search"
+                            implicitWidth: 28
+                            onClicked: previewDialog.closeFind()
+                        }
+                    }
+                }
             }
             Item {
                 id: previewViewport
@@ -275,6 +384,7 @@ ApplicationWindow {
                 Flickable {
                     id: previewImageScroll
                     property var viewMetrics: null
+                    property int revealedMatch: -1
                     width: viewMetrics ? viewMetrics.width : 0
                     height: viewMetrics ? viewMetrics.height : 0
                     visible: filePreview.kind === "image" || filePreview.kind === "pdf"
@@ -288,6 +398,23 @@ ApplicationWindow {
                     function pan(dx, dy) {
                         cancelFlick()
                         positionWithinBounds(contentX - originX + dx, contentY - originY + dy)
+                    }
+                    function revealMatch() {
+                        const match = previewDialog.match
+                        const revision = previewDialog.findView.revision
+                        if (!match || revealedMatch === revision || filePreview.status !== "ready"
+                                || previewImage.status !== Image.Ready)
+                            return
+                        reframe()
+                        if (!viewMetrics || viewMetrics.revision !== filePreview.viewRevision)
+                            return
+                        const box = match.boxes[0]
+                        const x = previewImage.x + (previewImage.width - previewImage.paintedWidth) / 2
+                        const y = previewImage.y + (previewImage.height - previewImage.paintedHeight) / 2
+                        cancelFlick()
+                        positionWithinBounds(x + (box.x + box.width / 2) * previewImage.paintedWidth - width / 2,
+                                             y + (box.y + box.height / 2) * previewImage.paintedHeight - height / 2)
+                        revealedMatch = revision
                     }
                     function reframe() {
                         if (!visible || previewViewport.width <= 0 || previewViewport.height <= 0)
@@ -334,7 +461,10 @@ ApplicationWindow {
                         height: previewImageScroll.viewMetrics ? previewImageScroll.viewMetrics.imageHeight : 0
                         source: filePreview.imageUrl
                         onSourceChanged: Qt.callLater(previewImageScroll.reframe)
-                        onStatusChanged: Qt.callLater(previewImageScroll.reframe)
+                        onStatusChanged: {
+                            Qt.callLater(previewImageScroll.reframe)
+                            Qt.callLater(previewImageScroll.revealMatch)
+                        }
                         onSourceSizeChanged: Qt.callLater(previewImageScroll.reframe)
                         cache: false
                         fillMode: Image.PreserveAspectFit
@@ -345,6 +475,20 @@ ApplicationWindow {
                         Accessible.name: filePreview.kind === "pdf"
                             ? filePreview.name + ", page " + filePreview.page + " of " + filePreview.pages
                             : filePreview.name
+                        Repeater {
+                            model: previewDialog.match && previewImage.status === Image.Ready
+                                && filePreview.status === "ready" ? previewDialog.match.boxes : []
+                            Rectangle {
+                                required property var modelData
+                                x: (previewImage.width - previewImage.paintedWidth) / 2 + modelData.x * previewImage.paintedWidth
+                                y: (previewImage.height - previewImage.paintedHeight) / 2 + modelData.y * previewImage.paintedHeight
+                                width: modelData.width * previewImage.paintedWidth
+                                height: modelData.height * previewImage.paintedHeight
+                                color: "#ffd34e"
+                                opacity: 0.46
+                                Accessible.ignored: true
+                            }
+                        }
                         Keys.onPressed: event => {
                             if (event.modifiers !== Qt.NoModifier && event.modifiers !== Qt.KeypadModifier)
                                 return
@@ -1327,6 +1471,8 @@ ApplicationWindow {
             previewNext: box(previewNext), previewPrevious: box(previewPrevious), previewPageNext: box(previewPageNext), previewPagePrevious: box(previewPagePrevious), previewRetry: box(previewRetry), previewCopyImage: box(previewCopyImage), previewClose: box(previewDialog.standardButton(Dialog.Close)),
             previewPageNumber: box(previewPageNumber), previewPageNumberVisible: previewPageNumber.visible,
             previewPageNumberText: previewPageNumber.text, previewPageNumberError: previewPageNumber.errorText,
+            previewFind: box(previewFind), previewFindPrevious: box(findPrevious), previewFindOpen: previewDialog.findOpen,
+            previewFindStatus: findStatus.text,
             selectedRows: browser.selectedRows, copyTask: box(copyTask), moveTask: box(moveTask), renameTask: box(renameTask), trashTask: box(trashTask),
             copyFiles: box(copyFiles), cutFiles: box(cutFiles), pasteFiles: box(pasteFiles),
             undoTask: box(undoTask), taskHistory: box(taskHistory), cancelTask: box(cancelTask),

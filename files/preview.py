@@ -10,7 +10,7 @@ import sys
 from PySide6.QtCore import QObject,Property,QProcess,QTimer,Signal,Slot
 from PySide6.QtGui import QImage
 from PySide6.QtQuick import QQuickImageProvider
-from preview_worker import CLIPBOARD_PNG_BYTES
+from preview_worker import CLIPBOARD_PNG_BYTES, MAX_MATCHES, MAX_MATCH_RECTS, valid_query
 from scan import display
 
 
@@ -28,6 +28,7 @@ class Images(QQuickImageProvider):
 class Preview(QObject):
     changed=Signal()
     settled=Signal()
+    findChanged = Signal()
 
     def __init__(self,browser,clipboard):
         super().__init__(browser);self.browser=browser;self.clipboard=clipboard;self.provider=Images()
@@ -37,6 +38,15 @@ class Preview(QObject):
         self._kind_hint='';self._pages_hint=0
         self._view_key = None
         self._view_revision = 0
+        self._find_worker = None
+        self._find_query = ''
+        self._target_identity = None
+        self._find_matches = []
+        self._find_index = -1
+        self._find_limited = False
+        self._find_error = ''
+        self._find_scope = 0
+        self._find_revision = 0
         self._page=0;self._width=1024;self._height=768;self._image_url='';self.closing=False
         self._resize=QTimer(self);self._resize.setSingleShot(True);self._resize.setInterval(100);self._resize.timeout.connect(self.refresh)
         browser.changed.connect(self.selection_changed)
@@ -74,6 +84,17 @@ class Preview(QObject):
         if value.get('kind')=='image':return f"{value.get('width',0)} × {value.get('height',0)} · {value.get('format','').upper()}"
         if value.get('kind')=='text':return value.get('encoding','')+(' · Limited preview'if value.get('truncated')else '')
         return ''
+
+    @Property(int, notify=findChanged)
+    def findScope(self):
+        return self._find_scope
+
+    @Property('QVariantMap', notify=findChanged)
+    def findView(self):
+        return dict(busy=self._find_worker is not None, count=len(self._find_matches), index=self._find_index + 1,
+                    match=self._find_matches[self._find_index] if self._find_index >= 0 else {},
+                    limited=self._find_limited, searched=bool(self._find_query), error=self._find_error,
+                    revision=self._find_revision)
 
     @property
     def quiet(self):return not self._workers
@@ -125,6 +146,7 @@ class Preview(QObject):
     @Slot()
     def close(self):
         self.cancel();self._opened=False;self._generation+=1;self._result={};self._image_url='';self._kind_hint='';self._pages_hint=0
+        self.reset_find_scope()
         self._view_key = None
         self._copy_message=''
         self.provider.image=QImage();self.provider.key='';self.changed.emit()
@@ -147,10 +169,97 @@ class Preview(QObject):
         row = self.selected()
         if row is None or self.signature(row) != self._signature:
             return False
+        self.open_page(row, page)
+        return True
+
+    def open_page(self, row, page):
         if page != self.page:
             self._page = page - 1
             self.start(row, copy_image=False)
-        return True
+
+    def current_pdf(self):
+        if not self._opened or self.closing or self.browser.busy or self.kind != 'pdf' or not self.pages:
+            return None
+        row = self.selected()
+        if row is not None and self.signature(row) == self._signature:
+            return row
+
+    def reset_find_scope(self):
+        self._target_identity = None
+        self._find_scope += 1
+        self.clearFind()
+
+    @Slot()
+    def clearFind(self):
+        worker, self._find_worker = self._find_worker, None
+        if worker is not None:
+            worker.kill()
+        self._find_query = ''
+        self._find_matches = []
+        self._find_index = -1
+        self._find_limited = False
+        self._find_error = ''
+        self.findChanged.emit()
+
+    @Slot(str)
+    def findText(self, query):
+        row = self.current_pdf()
+        query = query.strip()
+        target = self._target_identity
+        if row is None or target is None or not valid_query(query):
+            return
+        if query == self._find_query and not self._find_error:
+            self.stepMatch(1)
+            return
+        self.clearFind()
+        self._find_query = query
+        worker = QProcess(self)
+        self._find_worker = worker
+        scope = self._find_scope
+
+        def complete(value, error):
+            if self._find_worker is not worker:
+                return
+            self._find_worker = None
+            current = self.current_pdf()
+            if current is None or scope != self._find_scope:
+                self.clearFind()
+                return
+            if not error and value.get('status') == 'ready':
+                hits, limited = value.get('hits'), value.get('limited')
+                if (not isinstance(hits, list) or len(hits) > MAX_MATCHES or not isinstance(limited, bool)
+                        or not all(isinstance(hit, dict) and isinstance(hit.get('page'), int)
+                                   and 1 <= hit['page'] <= self.pages and isinstance(hit.get('boxes'), list)
+                                   and 1 <= len(hit['boxes']) <= MAX_MATCH_RECTS for hit in hits)
+                        or value.get('target_identity') != target):
+                    self._find_error = 'The PDF search returned an invalid response.'
+                    self.findChanged.emit()
+                    return
+                self._find_matches = hits
+                self._find_limited = limited
+                if self._find_matches:
+                    self.select_match(current, next((i for i, match in enumerate(self._find_matches)
+                                                     if match['page'] >= self.page), 0))
+                    return
+            else:
+                self._find_error = error or value.get('message', 'Could not search this PDF.')
+            self.findChanged.emit()
+
+        self.launch_worker(worker, row, dict(query=query, target_identity=target), complete, finding=True)
+        self.findChanged.emit()
+
+    def select_match(self, row, index):
+        self._find_index = index
+        self._find_revision += 1
+        self.open_page(row, self._find_matches[index]['page'])
+        self.findChanged.emit()
+
+    @Slot(int)
+    def stepMatch(self, direction):
+        row = self.current_pdf()
+        if row is None or not self._find_matches or direction not in (-1, 1):
+            return
+        self.select_match(row, (self._find_index + direction) % len(self._find_matches))
 
     @Slot()
     def retry(self):
@@ -177,83 +286,141 @@ class Preview(QObject):
         if view_key != self._view_key:
             self._view_key = view_key
             self._view_revision += 1
-        if signature!=self._signature:self._kind_hint='';self._pages_hint=0;self._copy_message=''
+        if signature != self._signature:
+            self._kind_hint = ''
+            self._pages_hint = 0
+            self._copy_message = ''
+            self.reset_find_scope()
         self._signature=signature;self._name=row['name'];self._source=row['_path']
         if copy_image:
             self._copying=True;self._copy_message='Copying image…'
         else:
             self._result={};self._image_url='';self.provider.image=QImage();self.provider.key=''
         viewport=(self._width,self._height)
-        process=QProcess(self);self._process=process;self._workers.add(process)
-        buffer=bytearray();stderr=bytearray();timed_out=False;reply_too_large=False
-        timer=QTimer(self);timer.setSingleShot(True);timer.setInterval(15000)
-        self._watchdogs[process]=timer
-        def live():return self._process is process and self._generation==generation and self._opened
+        process=QProcess(self);self._process=process
+
+        def complete(value, error):
+            if self._process is not process or self._generation != generation or not self._opened:
+                return
+            self._process=None;self._copying=False
+            try:
+                if error:
+                    raise ValueError(error)
+                if copy_image:
+                    if value.get('status')!='ready':raise ValueError(value.get('message','Image copy failed.'))
+                    selected=self.selected()
+                    if self.browser.busy or selected is None or self.signature(selected)!=signature:
+                        raise ValueError('The selected image changed. Try again.')
+                    encoded=base64.b64decode(value['image'],validate=True)
+                    if len(encoded)>CLIPBOARD_PNG_BYTES or not encoded.startswith(b'\x89PNG\r\n\x1a\n'):
+                        raise ValueError('The worker returned an invalid clipboard image.')
+                    self.clipboard.copy_image(encoded)
+                    self._copy_message='Image copied.'
+                elif 'image'in value:
+                    encoded=base64.b64decode(value.pop('image'),validate=True)
+                    if len(encoded)>20*1024*1024 or encoded[:8]!=b'\x89PNG\r\n\x1a\n' or encoded[12:16]!=b'IHDR':
+                        raise ValueError('The preview renderer returned an invalid image.')
+                    w,h=struct.unpack('>II',encoded[16:24])
+                    if not 0<w<=2048 or not 0<h<=2048:raise ValueError('The preview renderer exceeded its pixel limit.')
+                    image=QImage.fromData(encoded,'PNG')
+                    if image.isNull()or(image.width(),image.height())!=(w,h):raise ValueError('The preview image could not be displayed.')
+                    self.provider.image=image;self.provider.key=str(generation)
+                    self._image_url='image://preview/'+str(generation)
+                if not copy_image:
+                    self._result=value
+                    identity = value.get('target_identity') if value.get('kind') == 'pdf' else None
+                    if self._target_identity is not None and identity != self._target_identity:
+                        self.reset_find_scope()
+                    self._target_identity = identity
+                    self._kind_hint=value.get('kind',self._kind_hint);self._pages_hint=value.get('pages',self._pages_hint)
+                    if value.get("kind")=="text":self._resize.stop()
+            except (ValueError,KeyError,TypeError,struct.error)as exc:
+                if copy_image:self._copy_message=str(exc)or 'Image copy failed.'
+                else:
+                    self._result=dict(status='error',message=str(exc)or 'This preview could not be displayed.')
+                    if self._target_identity is not None:
+                        self.reset_find_scope()
+            if copy_image and viewport!=(self._width,self._height):self._resize.start()
+
+        self.launch_worker(process, row, dict(width=self._width, height=self._height, page=self._page,
+                                              clipboard=copy_image), complete)
+        self.changed.emit()
+
+    def launch_worker(self, process, row, operation, complete, *, finding=False):
+        self._workers.add(process)
+        buffer = bytearray()
+        error = ''
+        timer = QTimer(self)
+        timer.setSingleShot(True)
+        timer.setInterval(15000)
+        self._watchdogs[process] = timer
+        limit = 4 * 1024 * 1024 if finding else 32 * 1024 * 1024
+
         def receive():
-            nonlocal reply_too_large
-            buffer.extend(bytes(process.readAllStandardOutput()))
-            if len(buffer)>32*1024*1024:
-                reply_too_large=True
-                process.kill();buffer.clear()
-        def errors():
-            stderr.extend(bytes(process.readAllStandardError()));del stderr[:-4096]
+            nonlocal error
+            data = process.readAllStandardOutput()
+            if error:
+                return
+            if len(buffer) + data.size() > limit:
+                error = 'The preview exceeded its reply limit.'
+                buffer.clear()
+                process.kill()
+            else:
+                buffer.extend(bytes(data))
+
         def timeout():
-            nonlocal timed_out
-            timed_out=True;process.kill()
-        timer.timeout.connect(timeout)
-        def retire(code,status):
-            if process not in self._workers:return
-            receive();errors();timer.stop();timer.deleteLater();self._watchdogs.pop(process,None)
-            if live():
-                self._process=None;self._copying=False
+            nonlocal error
+            error = ('PDF search took too long. Try a more specific query.' if finding
+                     else 'Preview took too long. Try another file or retry.')
+            process.kill()
+
+        def retire(code, status=None):
+            if process not in self._workers:
+                return
+            receive()
+            timer.stop()
+            timer.deleteLater()
+            self._watchdogs.pop(process)
+            self._workers.remove(process)
+            process.deleteLater()
+            value = {}
+            problem = error
+            if not problem:
                 try:
-                    if timed_out:raise ValueError('Preview took too long. Try another file or retry.')
-                    if reply_too_large:raise ValueError('The preview exceeded its reply limit.')
-                    if code:raise ValueError('The preview worker stopped. Retry or choose another file.')
-                    value=json.loads(buffer)
-                    if copy_image:
-                        if value.get('status')!='ready':raise ValueError(value.get('message','Image copy failed.'))
-                        selected=self.selected()
-                        if self.browser.busy or selected is None or self.signature(selected)!=signature:
-                            raise ValueError('The selected image changed. Try again.')
-                        encoded=base64.b64decode(value['image'],validate=True)
-                        if len(encoded)>CLIPBOARD_PNG_BYTES or not encoded.startswith(b'\x89PNG\r\n\x1a\n'):
-                            raise ValueError('The worker returned an invalid clipboard image.')
-                        self.clipboard.copy_image(encoded)
-                        self._copy_message='Image copied.'
-                    elif 'image'in value:
-                        encoded=base64.b64decode(value.pop('image'),validate=True)
-                        if len(encoded)>20*1024*1024 or encoded[:8]!=b'\x89PNG\r\n\x1a\n' or encoded[12:16]!=b'IHDR':
-                            raise ValueError('The preview renderer returned an invalid image.')
-                        w,h=struct.unpack('>II',encoded[16:24])
-                        if not 0<w<=2048 or not 0<h<=2048:raise ValueError('The preview renderer exceeded its pixel limit.')
-                        image=QImage.fromData(encoded,'PNG')
-                        if image.isNull()or(image.width(),image.height())!=(w,h):raise ValueError('The preview image could not be displayed.')
-                        self.provider.image=image;self.provider.key=str(generation)
-                        self._image_url='image://preview/'+str(generation)
-                    if not copy_image:
-                        self._result=value
-                        self._kind_hint=value.get('kind',self._kind_hint);self._pages_hint=value.get('pages',self._pages_hint)
-                        if value.get("kind")=="text":self._resize.stop()
-                except (ValueError,KeyError,TypeError,struct.error)as error:
-                    if copy_image:self._copy_message=str(error)or 'Image copy failed.'
-                    else:self._result=dict(status='error',message=str(error)or 'This preview could not be displayed.')
-                if copy_image and viewport!=(self._width,self._height):self._resize.start()
-            self._workers.discard(process);process.deleteLater();self.changed.emit();self.settled.emit()
-        def failed(error):
-            if error==QProcess.FailedToStart:retire(1,None)
-        request=dict(path=row['_path'],identity=row['_identity'],width=self._width,height=self._height,page=self._page,
-                     parent_pid=os.getpid(),clipboard=copy_image)
-        process.readyReadStandardOutput.connect(receive);process.readyReadStandardError.connect(errors)
-        process.finished.connect(retire);process.errorOccurred.connect(failed)
-        process.started.connect(lambda:(process.write(json.dumps(request,ensure_ascii=True).encode()+b'\n'),process.closeWriteChannel(),timer.start()))
-        process.start(sys.executable,[str(Path(__file__).with_name('preview_worker.py'))]);self.changed.emit()
+                    if code:
+                        raise ValueError('The PDF search worker stopped. Try again.' if finding
+                                         else 'The preview worker stopped. Retry or choose another file.')
+                    value = json.loads(buffer)
+                    if not isinstance(value, dict):
+                        raise ValueError('The preview response is invalid.')
+                except ValueError as exc:
+                    problem = str(exc)
+            complete(value, problem)
+            if not finding:
+                self.changed.emit()
+                self.settled.emit()
+
+        request = dict(path=row['_path'], identity=row['_identity'], parent_pid=os.getpid(), **operation)
+
+        def send():
+            process.write(json.dumps(request, ensure_ascii=True).encode() + b'\n')
+            process.closeWriteChannel()
+
+        timer.timeout.connect(timeout)
+        process.readyReadStandardOutput.connect(receive)
+        process.readyReadStandardError.connect(process.readAllStandardError)
+        process.finished.connect(retire)
+        process.errorOccurred.connect(lambda error: retire(1) if error == QProcess.FailedToStart else None)
+        process.started.connect(send)
+        timer.start()
+        process.start(sys.executable, [str(Path(__file__).with_name('preview_worker.py'))])
 
     def snapshot(self):
         value={k:v for k,v in self._result.items()if k!='text'}
         text=self._result.get('text','')
         return dict(value,status=self.status,kind=self.kind,opened=self.opened,busy=self.busy,generation=self._generation,name=self.name,
             page=self.page,pages=self.pages,image_url=self.imageUrl,text_length=len(text),text_sha256=hashlib.sha256(text.encode()).hexdigest(),text_prefix=text[:512],
+            pdf_find=self.findView, pdf_find_worker=self._find_worker.processId() if self._find_worker else None,
             copying=self._copying,copy_message=self._copy_message,
             worker_pid=self._process.processId()if self._process else None,workers=[p.processId()for p in self._workers],request_width=self._width,request_height=self._height,
             watchdogs=[dict(pid=p.processId(),active=t.isActive(),remaining_ms=t.remainingTime())for p,t in self._watchdogs.items()])

@@ -2,6 +2,7 @@
 import base64
 import codecs
 import ctypes
+from contextlib import closing
 import json
 import math
 import os
@@ -15,6 +16,11 @@ MAX_FILE=64*1024*1024
 TEXT_BYTES=256*1024
 TEXT_CHARS=100000
 MAX_RENDER=2048
+MAX_QUERY = 256
+MAX_SEARCH_PAGES = 512
+MAX_MATCHES = 1000
+MAX_MATCH_RECTS = 32
+SEARCH_GRID = 10000
 # The same PNG can cross the session's capped XWayland selection bridge.
 CLIPBOARD_PNG_BYTES=4*1024*1024
 FORMATS={'png','jpeg','jpg','webp','gif','bmp','tiff','tif','ico','pbm','pgm','ppm','xbm','xpm'}
@@ -52,11 +58,9 @@ def raster(data,width,height,format_name,*,clipboard=False):
 
 def pdf(data,width,height,page_index):
     sys.path.insert(0,str(ROOT/'scripts'))
-    from preview_runtime import verify
-    directory=verify();sys.path.insert(0,str(directory))
-    import pypdfium2 as pdfium
+    from pdf_search_extract import load_pdfium
     from PySide6.QtGui import QImage
-    if pdfium.PDFIUM_INFO.flags:raise ValueError('The PDF preview runtime has unexpected features.')
+    pdfium = load_pdfium()
     document=None;page=None;bitmap=None
     try:
         document=pdfium.PdfDocument(data)
@@ -73,6 +77,48 @@ def pdf(data,width,height,page_index):
         if bitmap is not None:bitmap.close()
         if page is not None:page.close()
         if document is not None:document.close()
+
+
+def valid_query(query):
+    return isinstance(query, str) and 0 < len(query) <= MAX_QUERY and query.isprintable() and bool(query.strip())
+
+
+def match_rect(raw, page, bounds):
+    left, bottom, right, top = bounds
+    if not all(map(math.isfinite, bounds)):
+        return None
+    points = []
+    for x, y in ((left, bottom), (right, top)):
+        px, py = ctypes.c_int(), ctypes.c_int()
+        if not raw.FPDF_PageToDevice(page, 0, 0, SEARCH_GRID, SEARCH_GRID, 0, x, y, px, py):
+            return None
+        points.append(tuple(max(0, min(SEARCH_GRID, value.value)) / SEARCH_GRID for value in (px, py)))
+    (x1, y1), (x2, y2) = points
+    if x1 != x2 and y1 != y2:
+        return dict(x=min(x1, x2), y=min(y1, y2), width=abs(x2 - x1), height=abs(y2 - y1))
+
+
+def find_pdf(data, query):
+    if not valid_query(query):
+        raise ValueError('Enter up to 256 characters to find in the PDF.')
+    sys.path.insert(0, str(ROOT/'scripts'))
+    from pdf_search_extract import load_pdfium
+    pdfium = load_pdfium()
+    hits = []
+    with pdfium.PdfDocument(data) as document:
+        pages = min(len(document), MAX_SEARCH_PAGES)
+        for index in range(pages):
+            with closing(document[index]) as page, closing(page.get_textpage()) as text_page:
+                with closing(text_page.search(query)) as matches:
+                    while (occurrence := matches.get_next()) is not None:
+                        rects = min(text_page.count_rects(*occurrence), MAX_MATCH_RECTS)
+                        boxes = [box for i in range(rects)
+                                 if (box := match_rect(pdfium.raw, page, text_page.get_rect(i)))]
+                        if boxes:
+                            if len(hits) == MAX_MATCHES:
+                                return dict(status='ready', hits=hits, limited=True)
+                            hits.append(dict(page=index + 1, boxes=boxes))
+        return dict(status='ready', hits=hits, limited=pages < len(document))
 
 
 def text(data,total):
@@ -100,10 +146,13 @@ def text(data,total):
 def preview(request):
     path=request['path'];before=identity(os.lstat(path))
     clipboard=request.get('clipboard',False)
+    searching = 'query' in request
     if before!=request['identity']:raise ValueError('The selected item changed. Refresh the folder and try again.')
     fd=os.open(path,os.O_RDONLY|os.O_NONBLOCK)
     try:
         target=identity(os.fstat(fd))
+        if searching and target != request.get('target_identity', target):
+            raise ValueError('The PDF changed. Reopen its preview and search again.')
         if not stat.S_ISREG(target['mode']):return dict(status='unsupported',kind='special',message='Preview is available for regular files only.')
         if identity(os.lstat(path))!=before:raise ValueError('The selected item changed while opening it.')
         head=bytearray();head_limit=min(target['size'],TEXT_BYTES+4)
@@ -114,12 +163,16 @@ def preview(request):
         head=bytes(head)
         width=max(64,min(MAX_RENDER,int(request.get('width',1024))));height=max(64,min(MAX_RENDER,int(request.get('height',768))))
         try:
-            qt()
-            from PySide6.QtCore import QBuffer,QByteArray,QIODevice
-            from PySide6.QtGui import QImageReader
-            probe=QBuffer();probe.setData(QByteArray(head));probe.open(QIODevice.ReadOnly)
-            image_format=bytes(QImageReader.imageFormat(probe)).decode()
             is_pdf=head.lstrip().startswith(b'%PDF-')
+            if searching and not is_pdf:
+                raise ValueError('Find is available for PDF previews only.')
+            image_format = ''
+            if not searching:
+                qt()
+                from PySide6.QtCore import QBuffer,QByteArray,QIODevice
+                from PySide6.QtGui import QImageReader
+                probe=QBuffer();probe.setData(QByteArray(head));probe.open(QIODevice.ReadOnly)
+                image_format=bytes(QImageReader.imageFormat(probe)).decode()
             if clipboard and (is_pdf or image_format not in FORMATS):
                 raise ValueError('The selected file is not a supported raster image.')
             if is_pdf or image_format:
@@ -132,7 +185,12 @@ def preview(request):
                         chunk=os.read(fd,min(1024*1024,target['size']-len(data)))
                         if not chunk:break
                         data.extend(chunk)
-                    result=pdf(bytes(data),width,height,int(request.get('page',0))) if is_pdf else raster(bytes(data),width,height,image_format,clipboard=clipboard)
+                    if searching:
+                        result = find_pdf(bytes(data), request['query'])
+                    elif is_pdf:
+                        result = pdf(bytes(data), width, height, int(request.get('page', 0)))
+                    else:
+                        result = raster(bytes(data), width, height, image_format, clipboard=clipboard)
             else:result=text(head,target['size'])
         except Exception as error:
             result=dict(status='error',message=str(error)or 'This preview could not be read.')

@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Actual bounded preview worker with private text/raster/PDF sources."""
 import base64
+from contextlib import closing
 import ctypes
 import hashlib
 import io
@@ -17,6 +18,7 @@ import traceback
 import zlib
 
 from PIL import Image
+from pdf_search_extract import load_pdfium
 from preview_fixtures import create
 ROOT=Path(__file__).resolve().parents[1];WORKER=ROOT/'files/preview_worker.py'
 
@@ -27,7 +29,7 @@ def identity(path):
 
 def main():
     run=ROOT/'.local/verification'/f'preview-reader-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}';run.mkdir(parents=True)
-    paths=[WORKER,ROOT/'scripts/preview_runtime.py',ROOT/'dependencies/preview/source.json',Path(__file__),ROOT/'scripts/preview_fixtures.py',ROOT/'scripts/raster_image.py']
+    paths=[WORKER,ROOT/'scripts/preview_runtime.py',ROOT/'dependencies/preview/source.json',Path(__file__),ROOT/'scripts/preview_fixtures.py',ROOT/'scripts/raster_image.py',ROOT/'scripts/pdf_search_extract.py']
     result=dict(scope=__doc__,checks=[],sources={str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest()for p in paths})
     children=[]
     libc=ctypes.CDLL(None,use_errno=True);assert libc.prctl(36,1,0,0,0)==0
@@ -55,6 +57,42 @@ def main():
                 color=image.getpixel((round(image.width*.2),round(image.height*.1)))
                 assert color==((255,0,0)if page==0 else(0,0,255)),color
             check('real two-page Qt PDF is rendered by pinned PDFium with distinct correct page pixels')
+            found = read('03-pages.pdf', query='pdf page')
+            assert found['status'] == 'ready' and not found['limited']
+            assert [hit['page'] for hit in found['hits']] == [1, 2]
+            assert read('03-pages.pdf', query='absent')['hits'] == []
+            assert read('03-pages.pdf', query='ignore\0tail')['status'] == 'error'
+            assert read('03-pages.pdf', query='x'*257)['status'] == 'error'
+            assert read('03-pages.pdf', query='pdf', target_identity=identity(folder/'01-text.txt'))['status'] == 'error'
+            for image, hit in zip(pages, found['hits']):
+                assert hit['boxes']
+                for box in hit['boxes']:
+                    x, y, w, h = (box[key] for key in ('x', 'y', 'width', 'height'))
+                    area = image.crop((int(x*image.width), int(y*image.height),
+                                       int((x+w)*image.width)+1, int((y+h)*image.height)+1))
+                    assert area.width > 0 and area.height > 0 and area.convert('L').getextrema()[0] < 50
+            check('case-insensitive PDF search returns actual text rectangles, rejects invalid queries and checks the rendered target identity')
+            pdfium = load_pdfium()
+            turned = folder/'rotated.pdf'
+            with pdfium.PdfDocument(folder/'03-pages.pdf') as document:
+                with closing(document[1]) as page:
+                    page.set_cropbox(10, 70, 570, 780)
+                    page.set_rotation(90)
+                document.save(turned)
+            rotated = read(turned.name, page=1)
+            hits = read(turned.name, query='Page Two')['hits']
+            assert [hit['page'] for hit in hits] == [2]
+            canvas = Image.open(io.BytesIO(base64.b64decode(rotated['image']))).convert('L')
+            boxes = hits[0]['boxes']
+            left, top = min(b['x'] for b in boxes), min(b['y'] for b in boxes)
+            right, bottom = max(b['x']+b['width'] for b in boxes), max(b['y']+b['height'] for b in boxes)
+            assert (bottom-top)*canvas.height > (right-left)*canvas.width
+            for box in boxes:
+                x, y, w, h = (box[k] for k in ('x', 'y', 'width', 'height'))
+                area = canvas.crop((int(x*canvas.width), int(y*canvas.height),
+                                    int((x+w)*canvas.width)+1, int((y+h)*canvas.height)+1))
+                assert area.getextrema()[0] < 50 and area.getextrema()[1] > 240
+            check('rectangles on a cropped and rotated PDF page still align with actual glyph pixels')
             value=read('03-pages.pdf',page=99);assert value['status']=='error'
             value=read('07-broken.pdf');assert value['status']=='error'
             check('invalid page and malformed PDF return errors while the parent process remains usable')

@@ -61,6 +61,7 @@ def main():
     parser.add_argument('--preview-navigation', action='store_true', help='verify keyboard zoom and panning in Quick Preview')
     parser.add_argument('--preview-anchor', action='store_true', help='verify the preview retains its reading position across zoom and resize')
     parser.add_argument('--preview-page-jump', action='store_true', help='verify direct PDF page entry through keyboard and AT-SPI')
+    parser.add_argument('--preview-find', action='store_true', help='verify in-document PDF search and painted match highlights')
     parser.add_argument('--preview-layout', action='store_true', help='verify Quick Preview stays within the client during output changes')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'),
@@ -77,6 +78,7 @@ def main():
     if args.batch_keyboard_caret and not args.batch_status:
         parser.error('--batch-keyboard-caret requires --batch-status')
     args.tasks = args.tasks or args.batch_status
+    args.preview_page_jump = args.preview_page_jump or args.preview_find
     args.preview_navigation = args.preview_navigation or args.preview_anchor
     args.preview_layout = args.preview_layout or args.preview_anchor or args.preview_page_jump
     args.preview_keyboard = args.preview_keyboard or args.preview_navigation or args.preview_page_jump
@@ -105,7 +107,7 @@ def main():
           'run-session.py', 'application_model.py', 'application_service.py', 'application_content.py',
           'application_exec_gate.py', 'application_journal.py', 'desktop_catalog.py',
           'validation_remote.py', 'validation_dock.py', 'validation_shell_supervision.py', 'preview_runtime.py',
-          'preview_fixtures.py', 'raster_image.py', 'control_client.py', 'output_observer.py', 'capture.py')]]
+          'preview_fixtures.py', 'pdf_search_extract.py', 'raster_image.py', 'control_client.py', 'output_observer.py', 'capture.py')]]
     sources.extend((ROOT/'dependencies/preview/source.json', ROOT/'tests/clients/atspi_probe.py'))
     from qt_runtime import BUILD_INPUTS
     sources=list(dict.fromkeys([*sources,*(ROOT/name for name in BUILD_INPUTS),*sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]))
@@ -231,7 +233,7 @@ if sys.argv[0].endswith('/files/task_worker.py'):
         if args.preview:
             from preview_fixtures import create
             preview_folder=fixture/'Preview'
-            preview_expected=create(preview_folder, third_page=args.preview_page_jump)
+            preview_expected=create(preview_folder, third_page=args.preview_page_jump, search_text=args.preview_find)
             pdf_pages = 3 if args.preview_page_jump else 2
             (preview_folder/'11-held.txt').write_text('Actual held preview read')
             (preview_folder/'12-after.txt').write_text('Current selection after held read')
@@ -251,7 +253,15 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
     _preview_gate=Path(PREVIEW_GATE)
     _read=os.read
     _print=builtins.print
+    _loads=json.loads
     _late=False
+    _find_target=None
+    def _preview_loads(*args,**kwargs):
+        global _find_target
+        value=_loads(*args,**kwargs)
+        if isinstance(value,dict) and 'query' in value and 'parent_pid' in value:
+            _find_target=value.get('path')
+        return value
     def _hold(stage):
         ticks=Path('/proc/self/stat').read_text().rsplit(') ',1)[1].split()[19]
         (_preview_gate/'held.json').write_text(json.dumps(dict(pid=os.getpid(),parent=os.getppid(),start_ticks=ticks,stage=stage)))
@@ -264,6 +274,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
             except OSError:path=''
             if path==HELD_TARGET and (_preview_gate/'arm').exists():_hold('after_actual_read')
             if path==LATE_TARGET and (_preview_gate/'arm-late').exists():_late=True
+            if path==_find_target and (_preview_gate/'arm-find').exists():_hold('after_find_read')
         return data
     def _preview_print(*args,**kwargs):
         result=_print(*args,**kwargs)
@@ -271,6 +282,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
         return result
     os.read=_preview_read
     builtins.print=_preview_print
+    json.loads=_preview_loads
 """.replace('PREVIEW_GATE',repr(str(preview_gate))).replace('HELD_TARGET',repr(str(preview_folder/'11-held.txt'))).replace('LATE_TARGET',repr(str(preview_folder/'13-late.txt'))))
             result.setdefault('private_sources',{})[str(module.relative_to(ROOT))]=digest(module)
         for i,name in enumerate(('a.txt','b.bin','中文.txt')):os.utime(fixture/name,ns=(1_600_000_000_000_000_000+i*1_000_000_000,)*2)
@@ -1748,6 +1760,109 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                         assert reopened['preview']['page'] == 1 and reopened['ui']['previewPageNumberText'] == '1'
                         assert digest(preview_folder/'03-pages.pdf') == preview_hashes['03-pages.pdf']
                         record('changing files discards a draft page entry and reopens the original PDF on page 1')
+                    if args.preview_find:
+                        def find_text(value):
+                            actor.node('PDF search text', 'text', focused=True)
+                            ev('key', 'ctrl+a', 'BackSpace')
+                            ev('type', '--clearmodifiers', '--', value)
+                            ev('key', 'Return')
+
+                        def found(index, page):
+                            def after_paint():
+                                current = files()
+                                ui, preview = current['ui'], current['preview']
+                                find = preview['pdf_find']
+                                if (find['index'] == index and find['count'] == 3 and preview['page'] == page
+                                        and not preview['busy'] and ui['previewImageStatus'] == 1):
+                                    return current
+                            return wait(after_paint, f'PDF occurrence {index} on page {page}')
+
+                        actor.request('focus', path=second['path'])
+                        ev('key', 'ctrl+f')
+                        find_text('SeArCh MaRkEr')
+                        found(1, 2)
+                        actor.node('1 of 3 matches', 'label')
+                        ev('key', 'F3')
+                        found(2, 3)
+                        ev('key', 'F3')
+                        third_match = found(3, 3)
+                        assert third_match['preview']['pdf_find']['match']['boxes'][0]['y'] > 0.7
+                        ev('key', 'F3')
+                        found(1, 2)
+                        if remote:
+                            click('previewFindPrevious')
+                        else:
+                            ev('key', 'shift+F3')
+                        found(3, 3)
+                        actor.node('Previous PDF match' if remote else 'PDF search text', focused=True)
+                        record('Ctrl+F searches the PDF and forward and backward controls wrap across distinct occurrences within and between pages',
+                               previous_input='pointer' if remote else 'Shift+F3')
+
+                        click('previewZoomIn')
+                        wait(lambda: files()['ui']['previewZoom'] == 1.5 and not files()['preview']['busy'], 'search highlight zoom')
+                        if remote:
+                            click('previewFindPrevious')
+                        else:
+                            ev('key', 'shift+F3')
+                        found(2, 3)
+                        ev('key', 'F3')
+
+                        def yellow_match():
+                            value = found(3, 3)
+                            ui = value['ui']
+                            view, scroll, image = (ui[key] for key in ('previewViewport', 'previewImageScroll', 'previewImagePainted'))
+                            boxes = value['preview']['pdf_find']['match']['boxes']
+                            x, y = min(b['x'] for b in boxes), min(b['y'] for b in boxes)
+                            w = max(b['x']+b['width'] for b in boxes) - x
+                            h = max(b['y']+b['height'] for b in boxes) - y
+                            top = window()
+                            scale = state()['outputs'][0]['scale']
+                            left = (top['x'] - top['geometry_offset']['x'] + view['x'] + (scroll['width']-image['width'])/2
+                                    - scroll['x'] + x * image['width']) * scale
+                            upper = (top['y'] - top['geometry_offset']['y'] + view['y'] + (scroll['height']-image['height'])/2
+                                     - scroll['y'] + y * image['height']) * scale
+                            region = (round(left), round(upper), round(left + w * image['width'] * scale),
+                                      round(upper + h * image['height'] * scale))
+                            if scroll['y'] <= 0 or not all(0 <= i for i in region):
+                                return None
+                            shot = capture(session['display'], session['xauthority'], run/'preview-pdf-find.png', session['host_window'])
+                            yellow = sum(r - b >= 50 and g - b >= 40 and r - g >= 10
+                                         for r, g, b in shot.convert('RGB').crop(region).get_flattened_data())
+                            return dict(region=region, highlighted_pixels=yellow, scroll=scroll, viewport=view) if yellow > 8 else None
+
+                        result['pdf_find_highlight'] = wait(yellow_match, 'real yellow highlight at the scrolled PDF occurrence')
+                        record('the rendered highlight follows real PDF text geometry after zoom and scrolls the selected match into view')
+
+                        ev('key', 'Escape')
+                        actor.node('03-pages.pdf, page 3 of 3', 'graphic', focused=True)
+                        assert not files()['ui']['previewFindOpen'] and not files()['preview']['pdf_find']['count']
+                        click('previewFind')
+                        find_text('not present in this PDF')
+                        wait(lambda: files()['ui']['previewFindStatus'] == 'No matches.', 'search shows a no-match result')
+                        assert files()['preview']['page'] == 3
+                        record('Escape dismisses only Find, clears highlights and restores graphic focus; a missing phrase leaves the page unchanged')
+
+                        (preview_gate/'arm-find').touch()
+                        (preview_gate/'held.json').unlink(missing_ok=True)
+                        find_text('search marker')
+
+                        def held_find():
+                            gate = read('preview-gate-control/held.json')
+                            return gate if (gate.get('stage') == 'after_find_read' and
+                                            gate['pid'] == files()['preview']['pdf_find_worker']) else None
+
+                        held = wait(held_find, 'search paused at an actual PDF read')
+                        assert held['parent'] == app_pid and _transport.identity(held['pid'])['start_ticks'] == held['start_ticks']
+                        click('previewNext')
+                        preview_ready('04-binary.bin', status='unsupported')
+                        wait(lambda: not (proc := _transport.identity(held['pid'])) or proc['start_ticks'] != held['start_ticks'],
+                             'original search worker retired on file change')
+                        (preview_gate/'arm-find').unlink()
+                        click('previewPrevious')
+                        reopened = preview_ready('03-pages.pdf', 'pdf')
+                        assert not reopened['ui']['previewFindOpen'] and not reopened['preview']['pdf_find']['count']
+                        assert reopened['preview']['page'] == 1 and digest(preview_folder/'03-pages.pdf') == preview_hashes['03-pages.pdf']
+                        record('changing files cancels a real stopped PDF search and leaves the original PDF and new preview intact')
                     actor.close()
                     actor = None
                 click('previewZoomIn');wait(lambda:files()['ui']['previewZoom']>1 and not files()['preview']['busy']and files()['preview'].get('kind')=='pdf'and files()['ui']['previewImageStatus']==1,'actual bounded PDF zoom')
