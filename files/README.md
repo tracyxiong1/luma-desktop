@@ -128,6 +128,8 @@ python3 scripts/verify-files.py --tasks --task-recovery --batch-tasks --tasks-na
 
 在 PDF 预览中按 Ctrl+F 或点击 **Find**，输入词句并按 Enter。预览会定位并高亮命中，F3 跳到下一处，Shift+F3 回到上一处，查找栏按钮也可循环定位。按 Escape 关闭查找并返回预览。文内查找使用 PDF 的文字层，最多检查前 512 页并返回 1,000 处命中。
 
+在 Chromium 或 Firefox 中连接远程桌面时，先点击远程画布，再使用这些快捷键。焦点在网页工具栏时，Ctrl+F 留在本机浏览器。[浏览器实测](../docs/verification/2026-11-24-m1-browser-pdf-keys.md)
+
 缩放和调整窗口时，预览尽量保持当前阅读区域。翻到另一页 PDF 或打开另一份文件时，从新页面或文件的初始位置显示。
 
 `preview_worker.py` 独立读取与解析，`preview.py` 管理取消、代次与单张有界图片提供器。文本只读前 256 KiB，显示最多 100,000 个字符；图片/PDF 文件上限 64 MiB，栅格源图上限 64×1024×1024 像素，输出每边最多 2048 像素。PDF 使用[独立锁定运行时](../dependencies/preview/README.md)，不改动当前 Qt 构建。大文件、损坏内容或进程异常显示错误，Retry 重新核对目录身份后再读。
