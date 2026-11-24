@@ -43,7 +43,7 @@ def exercise(base, home, desk, record, x11_payload=None):
                      if w['app_id'] == documents.APP and w['title'] == 'Dropped text one / Dropped text two'
                      and w['mapped'] and w['buffer']), None)
 
-    entry = documents.install_reader(base, base/'profile')
+    entry = documents.install_reader(base, base/'profile', 'wayland')
     entry.write_text(entry.read_text().replace('NoDisplay=true', 'NoDisplay=false'))
     reader = desk.open_app('Document Reader', documents.APP, desktop_id=documents.DESKTOP)
     source = desk.open_app('Files', application.FILES)
