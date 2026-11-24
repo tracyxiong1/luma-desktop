@@ -58,10 +58,17 @@ enum Actor {
         popup_context: Option<u64>,
     },
 }
+
+#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+pub(crate) enum LockEntry {
+    MenuBar,
+    Launcher,
+}
+
 #[derive(Clone, Debug, PartialEq, Eq)]
 enum Action {
     ArmPointerMenu,
-    LockSession,
+    LockSession(LockEntry),
     NotificationQuiet(bool),
     ActivateApplication(u64),
     ActivateWindow(u64),
@@ -230,8 +237,13 @@ impl Request {
                 Action::ArmPointerMenu
             }
             Some("lock_session") => {
-                fields(&value["action"], &["type"])?;
-                Action::LockSession
+                fields(&value["action"], &["type", "source"])?;
+                let entry = match value["action"].get("source") {
+                    None => LockEntry::MenuBar,
+                    Some(source) if source.as_str() == Some("launcher") => LockEntry::Launcher,
+                    Some(_) => return Err("unsupported_lock_source"),
+                };
+                Action::LockSession(entry)
             }
             Some("notification_quiet") => {
                 fields(&value["action"], &["type", "enabled"])?;
@@ -409,23 +421,24 @@ impl Request {
         {
             return Err("unsupported_action");
         }
-        if matches!(action, Action::LockSession | Action::NotificationQuiet(_))
-            && !matches!(
-                actor,
-                Actor::Input {
-                    popup_context: Some(_),
-                    ..
-                } | Actor::NativeAccessibility {
-                    popup_context: Some(_),
-                    ..
-                }
-            )
-        {
+        if matches!(
+            action,
+            Action::LockSession(_) | Action::NotificationQuiet(_)
+        ) && !matches!(
+            actor,
+            Actor::Input {
+                popup_context: Some(_),
+                ..
+            } | Actor::NativeAccessibility {
+                popup_context: Some(_),
+                ..
+            }
+        ) {
             return Err("popup_context_required");
         }
         let allows_popup_context = matches!(
             action,
-            Action::LockSession
+            Action::LockSession(_)
                 | Action::NotificationQuiet(_)
                 | Action::OpenApplication(_)
                 | Action::Workspace {
@@ -729,7 +742,7 @@ impl Luma {
         if let Some(state) = self.shell_actions.replay(&request, origin)? {
             return Ok((request.id, state, true));
         }
-        if request.action == Action::LockSession
+        if matches!(request.action, Action::LockSession(_))
             && (!self.session_lock_available() || self.session_locked())
         {
             return Err("session_lock_unavailable");
@@ -841,7 +854,7 @@ impl Luma {
             }
             Action::Workspace { .. }
             | Action::ArmPointerMenu
-            | Action::LockSession
+            | Action::LockSession(_)
             | Action::NotificationQuiet(_) => None,
             Action::OpenApplication(target) => {
                 self.check_content_plan_source(target, request.content_source.as_ref())?;
@@ -894,7 +907,7 @@ impl Luma {
                         | Action::ConfirmSwitcher { .. }
                         | Action::OpenApplication(_)
                         | Action::Workspace { .. }
-                        | Action::LockSession
+                        | Action::LockSession(_)
                         | Action::NotificationQuiet(_)
                 ) {
                     self.shell_input
@@ -938,10 +951,10 @@ impl Luma {
                 ) = (&request.action, popup_context)
                 {
                     self.validate_launch_popup_surface(context, origin, &p.surface)?;
-                } else if let (Action::LockSession, Some(context)) =
+                } else if let (Action::LockSession(entry), Some(context)) =
                     (&request.action, popup_context)
                 {
-                    self.validate_menu_bar_popup(context, origin, Some(&p))?;
+                    self.validate_lock_popup(context, origin, Some(&p), *entry)?;
                 }
                 Some(p)
             }
@@ -950,8 +963,8 @@ impl Luma {
                 popup_context,
             } => {
                 if let Some(context) = popup_context {
-                    if request.action == Action::LockSession {
-                        self.validate_menu_bar_popup(context, origin, None)?;
+                    if let Action::LockSession(entry) = &request.action {
+                        self.validate_lock_popup(context, origin, None, *entry)?;
                     } else {
                         self.validate_popup_context(context, origin)?;
                     }
@@ -992,7 +1005,7 @@ impl Luma {
                     | Action::ConfirmSwitcher { .. }
                     | Action::OpenApplication(_)
                     | Action::Workspace { .. }
-                    | Action::LockSession
+                    | Action::LockSession(_)
                     | Action::NotificationQuiet(_)
             ) {
                 self.shell_actions.window_input_follows(permit.press_order)
@@ -1028,7 +1041,7 @@ impl Luma {
             });
             return Ok((id, ActionState::Submitted, false));
         }
-        if request.action == Action::LockSession {
+        if matches!(request.action, Action::LockSession(_)) {
             self.start_session_lock();
             let id = request.id.clone();
             self.shell_actions.results.push_back(ResultEntry {
@@ -1266,18 +1279,36 @@ mod tests {
     }
     #[test]
     fn lock_session_requires_a_popup_for_every_supported_actor() {
-        let mut value = request();
-        value["action"] = json!({"type":"lock_session"});
-        assert_eq!(Request::parse(&value), Err("popup_context_required"));
-        value["popup_context"] = json!("2");
-        assert_eq!(Request::parse(&value).unwrap().action, Action::LockSession);
+        for (action, entry) in [
+            (json!({"type":"lock_session"}), LockEntry::MenuBar),
+            (
+                json!({"type":"lock_session","source":"launcher"}),
+                LockEntry::Launcher,
+            ),
+        ] {
+            let mut value = request();
+            value["action"] = action;
+            assert_eq!(Request::parse(&value), Err("popup_context_required"));
+            value["popup_context"] = json!("2");
+            assert_eq!(
+                Request::parse(&value).unwrap().action,
+                Action::LockSession(entry)
+            );
 
-        value["actor"] = json!("native_accessibility");
-        value["invocation"] = json!("3");
-        value.as_object_mut().unwrap().remove("trigger");
-        assert!(Request::parse(&value).is_ok());
-        value.as_object_mut().unwrap().remove("popup_context");
-        assert_eq!(Request::parse(&value), Err("popup_context_required"));
+            value["actor"] = json!("native_accessibility");
+            value["invocation"] = json!("3");
+            value.as_object_mut().unwrap().remove("trigger");
+            assert_eq!(
+                Request::parse(&value).unwrap().action,
+                Action::LockSession(entry)
+            );
+            value.as_object_mut().unwrap().remove("popup_context");
+            assert_eq!(Request::parse(&value), Err("popup_context_required"));
+        }
+        let mut value = request();
+        value["popup_context"] = json!("2");
+        value["action"] = json!({"type":"lock_session","source":"unknown"});
+        assert_eq!(Request::parse(&value), Err("unsupported_lock_source"));
     }
     #[test]
     fn notification_preference_requires_a_popup_and_an_exact_boolean() {

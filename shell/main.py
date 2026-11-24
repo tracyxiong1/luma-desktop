@@ -372,7 +372,7 @@ class ApplicationDirectory(QObject):
                 query = search_text(self.query.lstrip()[1:])
                 first = query.partition(' ')[0]
                 explicit_undo = 'undo'.startswith(first) or '撤销'.startswith(first)
-                entries = ranked_entries([choice.row(state['revision']) for choice in desktop._system_actions.choices(state)
+                entries = ranked_entries([choice.row(state['revision']) for choice in desktop.system_choices()
                                           if choice.key != UNDO or explicit_undo], query)
         elif self.action_desktop_id:
             entry = next((entry for entry in self.entries if entry['desktop_id'] == self.action_desktop_id), {})
@@ -1101,13 +1101,14 @@ class Desktop(QObject):
                 if message["revision"] < self.revision:
                     continue
                 old_workspaces = self.workspaces
+                lock_available = self.sessionLockAvailable
                 self.revision = message["revision"]
                 self.last_snapshot = message
-                if old_workspaces != self.workspaces:
+                self._connected = True
+                if old_workspaces != self.workspaces or lock_available != self.sessionLockAvailable:
                     self.refresh_system_results()
                 self.update_applications(message["state"])
                 self._content_open.observe()
-                self._connected = True
                 self.changed.emit()
                 self.record_state()
 
@@ -1116,6 +1117,9 @@ class Desktop(QObject):
         if self._directory.systemMode:
             self._directory.filter()
             self._directory.changed.emit()
+
+    def system_choices(self):
+        return self._system_actions.choices(self.workspaces, lock_available=self.sessionLockAvailable)
 
     @Slot(str, str)
     def notification_action_reply(self, action_id, status):
@@ -1613,8 +1617,7 @@ class Desktop(QObject):
         if not context:
             raise ActionError('popup_context_required')
         choice = (self._automation.next_step() if self._directory.automationMode else
-                  next((choice for choice in self._system_actions.choices(self.workspaces)
-                        if choice.key == target), None))
+                  next((choice for choice in self.system_choices() if choice.key == target), None))
         if choice is None or choice.key != target:
             raise ActionError('desktop_action_unavailable')
         return owner, context, choice

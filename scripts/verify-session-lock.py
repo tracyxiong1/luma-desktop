@@ -22,7 +22,6 @@ ROOT = Path(__file__).resolve().parents[1]
 HELPERS = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 REMOTE_STRIP = runpy.run_path(str(ROOT/'scripts/verify-menu-bar-material.py'))['remote_strip']
 CLIENT = ROOT/'tests/clients/session-lock.c'
-CORE = ROOT/'target/debug/luma-compositor'
 BLACK = (0, 0, 0)
 LOCK_COLOR = (34, 75, 92)
 
@@ -48,7 +47,7 @@ def digest(path):
 
 
 def exercise(base, binary, *, remote_input, dual, record, result, options, premature=False, startup_timeout=False,
-             manual_retry=False):
+             manual_retry=False, launcher_entry=False, profile='debug'):
     home, run, commands = base/'home', base/'live', base/'commands'
     home.mkdir(0o700, parents=True)
     commands.mkdir(0o700)
@@ -58,14 +57,22 @@ def exercise(base, binary, *, remote_input, dual, record, result, options, prema
     locker.write_text('#!/bin/sh\nexec '+shlex.join([str(binary), str(commands)])+'\n')
     locker.chmod(0o700)
     extra = ['--session-locker', str(locker)]
+    if not result['bundle_commit']:
+        extra += ['--profile', profile]
     if dual:
         extra += ['--with-virtual-dual-output', '--virtual-secondary-scale', '1.25']
 
-    with HELPERS['launch'](run, home, None, remote=remote_input, extra_args=extra, **options) as (_, session):
+    environment = {'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'} if launcher_entry and not remote_input else None
+    with HELPERS['launch'](run, home, None, remote=remote_input, extra_args=extra,
+                           extra_env=environment, **options) as (_, session):
         assert session['display'] != ':1'
         exe = Path(f"/proc/{session['compositor_pid']}/exe")
         if result['bundle_commit']:
             assert exe.resolve() == options['session_root']/'target'/result['bundle_profile']/'luma-compositor'
+            if launcher_entry:
+                verify_qt = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))['verify_qt']
+                verify_qt(session['shell_pid'], options['session_root'], 'shell/main.py')
+                record('the running Shell and compositor come from the installed bundle')
         build = digest(exe)
         assert build == session['compositor_build']['sha256']
         result['compositor_builds'].append(build)
@@ -73,11 +80,113 @@ def exercise(base, binary, *, remote_input, dual, record, result, options, prema
             remote = RemoteInput(session, run, control) if remote_input else None
             try:
                 desktop = HELPERS['Desktop'](run, session, control, remote)
-                verify_lock(desktop, run, commands, binary, dual, record, result, premature, startup_timeout,
-                            options.get('session_root', ROOT) if manual_retry else None)
+                if launcher_entry:
+                    verify_launcher_lock(desktop, commands, record, result)
+                else:
+                    verify_lock(desktop, run, commands, binary, dual, record, result, premature, startup_timeout,
+                                options.get('session_root', ROOT) if manual_retry else None)
             finally:
                 if remote:
                     remote.close(control)
+
+
+def verify_launcher_lock(desktop, commands, record, result):
+    run, session = desktop.run, desktop.session
+
+    def shell():
+        return HELPERS['read'](run/'shell-state.json')
+
+    def metric():
+        return desktop.control.request('metrics')
+
+    def confirm_frame(mode, name, color):
+        expected = tuple((value, value) for value in color)
+        image = run / f'{mode}-{name}.png'
+        wait(lambda: capture(session['display'], session['xauthority'], image,
+                             session['host_window']).getextrema() == expected, name+' host pixels')
+        if desktop.remote:
+            wait(lambda: REMOTE_STRIP(desktop.remote, 80, 384, 96, y=120).getextrema() == expected,
+                 name+' authenticated RFB pixels')
+
+    def dock():
+        return wait(lambda: next((w for w in desktop.state()['windows'] if w.get('shell_panel') == 'dock'
+                                 and w['visible'] and w['buffer']), None), 'mapped Dock')
+
+    def query(text, *keys):
+        if not shell().get('catalog_popup_visible'):
+            button = wait(lambda: shell().get('switcher_ui', {}).get('buttons', {}).get('launcher'),
+                          'Launcher button')
+            desktop.click(dock(), button)
+        wait(lambda: shell().get('switcher_ui', {}).get('catalog_popup_native_focused')
+             and shell()['switcher_ui']['catalog_actions']['search_focused'], 'focused Launcher search')
+        desktop.send('key', 'ctrl+a', 'BackSpace')
+        desktop.send('type', '--clearmodifiers', '--', text)
+        wait(lambda: shell().get('catalog_query') == text
+             and [row.get('system_action') for row in shell()['filtered_catalog']] == list(keys),
+             'exact Launcher results for '+text)
+
+    wait(lambda: desktop.state().get('session_lock_available') is True, 'configured locker')
+    key = 'system:session.lock'
+    query('> lock session', key)
+    desktop.send('keydown', 'Return')
+    try:
+        wait(lambda: shell()['system_actions']['pending'] == 1, 'held lock press')
+        query('> lock session unknown')
+        wait(lambda: shell()['system_actions']['pending'] == 0, 'search revokes held lock press')
+    finally:
+        desktop.send('keyup', 'Return')
+    assert metric()['session_lock'] == 'unlocked' and not shell()['system_actions']['last']
+    assert not (commands/'locked').exists()
+    record('editing the query while Return is held cancels the original lock press')
+
+    actor = None
+    result['launcher_replies'] = {}
+    try:
+        if not desktop.remote:
+            Access = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+            actor = Access(session, run)
+            wait(lambda: actor.request('locate'), 'native Shell on AT-SPI')
+        for mode in ('keyboard', 'pointer', 'accessibility') if actor else ('keyboard', 'pointer'):
+            query('> lock screen', key)
+            previous = (shell()['system_actions']['last'] or {}).get('action_id')
+            if mode == 'keyboard':
+                desktop.send('key', 'Return')
+            elif mode == 'pointer':
+                box = wait(lambda: shell()['switcher_ui']['catalog_actions']['result'], 'Lock Screen geometry')
+                desktop.click(dock(), box)
+            else:
+                actor.press('Lock Screen')
+
+            def reply():
+                row = shell()['system_actions']['last'] or {}
+                return row if row.get('event') == 'reply' and row['action_id'] != previous else None
+
+            row = wait(reply, mode+' lock reply')
+            assert row['action'] == {'type': 'lock_session', 'source': 'launcher'}, row
+            assert row['status'] == 'accepted' and row['consumed'] and row['action_state'] == 'applied', row
+            assert row['actor'] == ('native_accessibility' if mode == 'accessibility' else 'input'), row
+            result['launcher_replies'][mode] = row
+            wait(lambda: metric()['session_lock'] == 'locked', mode+' locker confirmation')
+            wait(lambda: not shell()['catalog_popup_visible'], 'lock dismisses the Launcher')
+            assert metric()['presented_windows'] == []
+            confirm_frame(mode, 'protected', BLACK)
+            (commands/'draw').touch()
+            wait(lambda: (commands/'painted').is_file(), 'lock surface painted')
+            confirm_frame(mode, 'locker', LOCK_COLOR)
+            desktop.send('key', 'z', 'Return')
+            wait(lambda: (commands/'rejected').is_file(), 'incorrect fixture credential rejected')
+            assert metric()['session_lock'] == 'locked' and metric()['presented_windows'] == []
+            desktop.send('key', 'a', 'Return')
+            wait(lambda: metric()['session_lock'] == 'unlocked' and metric()['presented_windows'],
+                 'accepted fixture credential restores presentation')
+            for marker in commands.iterdir():
+                marker.unlink()
+            record(mode+' shows the protected frame and locker, then restores the desktop after approved authentication')
+        query('> undo')
+        record('Lock Screen has no Launcher undo')
+    finally:
+        if actor:
+            actor.close()
 
 
 def verify_lock(desktop, run, commands, binary, dual, record, result, premature, startup_timeout, retry_root):
@@ -336,8 +445,12 @@ def main():
     scenario = parser.add_mutually_exclusive_group()
     scenario.add_argument('--startup-timeout', action='store_true')
     scenario.add_argument('--manual-retry', action='store_true')
+    scenario.add_argument('--launcher', action='store_true')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if args.launcher and args.dual_output:
+        parser.error('--launcher validates a single output')
     options, bundle = {}, {}
     if args.installed_bundle:
         store, name = args.installed_bundle
@@ -347,7 +460,8 @@ def main():
             '/usr/bin/python3', str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
             'launch', '--bundle', name, '--',
         ])
-    base = Path(tempfile.mkdtemp(prefix='session-lock-', dir=ROOT/'.local/verification'))
+    scope = 'launcher-lock' if args.launcher else 'session-lock'
+    base = Path(tempfile.mkdtemp(prefix=scope+'-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     files = [Path(__file__).resolve(), CLIENT, ROOT/'dependencies/smithay/0026-session-lock-lifecycle.patch',
              ROOT/'dependencies/smithay/source.json', ROOT/'scripts/run-session.py']
@@ -356,8 +470,13 @@ def main():
         'remote_seat.rs', 'session_lock.rs', 'state.rs', 'switcher_input.rs', 'window_layout.rs',
         'winit.rs', 'winit/render.rs', 'xwayland.rs',
     ))
+    if args.launcher:
+        files.extend(ROOT/name for name in ('shell/Shell.qml', 'shell/main.py', 'shell/system_actions.py',
+                                           'crates/luma-compositor/src/shell_actions.rs',
+                                           'crates/luma-compositor/src/shell_input/popup.rs'))
     result = dict(passed=False, remote_input=args.remote_input, dual_output=args.dual_output,
                   startup_timeout=args.startup_timeout, manual_retry=args.manual_retry,
+                  launcher=args.launcher, profile=bundle.get('profile', args.profile),
                   compositor_builds=[], checks=[], bundle_commit=bundle.get('commit'),
                   bundle_profile=bundle.get('profile'),
                   source_sha256={str(path.relative_to(ROOT)): digest(path) for path in files})
@@ -373,12 +492,17 @@ def main():
         result['fixture_sha256'] = digest(binary)
         result['protocol_sha256'] = digest(protocol)
         exercise(base, binary, remote_input=args.remote_input, dual=args.dual_output, record=record,
-                 result=result, options=options, startup_timeout=args.startup_timeout, manual_retry=args.manual_retry)
-        if not (args.remote_input or args.dual_output or args.startup_timeout):
+                 result=result, options=options, startup_timeout=args.startup_timeout, manual_retry=args.manual_retry,
+                 launcher_entry=args.launcher, profile=args.profile)
+        if not (args.remote_input or args.dual_output or args.startup_timeout or args.launcher):
             exercise(base/'premature', binary, remote_input=False, dual=False, record=record,
-                     result=result, options=options, premature=True)
+                     result=result, options=options, premature=True, profile=args.profile)
         assert original == tuple(map(path_identity, reference))
         record('the reference display socket and lock retained their identity')
+        if args.installed_bundle:
+            assert releases.validate(name) == (product, bundle)
+            result['bundle_payload_sha256'] = bundle['payload']['sha256']
+            record('the installed bundle is still sealed after the run')
         result['passed'] = True
     finally:
         (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')

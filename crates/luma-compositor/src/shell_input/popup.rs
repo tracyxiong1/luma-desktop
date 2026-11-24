@@ -1,5 +1,6 @@
 //! Exact popup-role bindings. Registration is not acceptance; consume at grab.
 use super::*;
+use crate::shell_actions::LockEntry;
 use smithay::{
     desktop::{find_popup_root_surface, PopupKind},
     reexports::{
@@ -888,11 +889,12 @@ impl Luma {
         }
     }
 
-    pub(crate) fn validate_menu_bar_popup(
+    pub(crate) fn validate_lock_popup(
         &mut self,
         id: u64,
         origin: InputOrigin,
         input: Option<&GesturePermit>,
+        entry: LockEntry,
     ) -> Result<(), &'static str> {
         self.validate_popup_context(id, origin)?;
         let focus = self
@@ -915,7 +917,11 @@ impl Luma {
                     .as_ref()
                     .is_some_and(|target| target.surface() == popup)
                 && self.space.elements().any(|window| {
-                    self.is_menu_bar(window)
+                    let allowed = match entry {
+                        LockEntry::MenuBar => self.is_menu_bar(window),
+                        LockEntry::Launcher => self.is_dock(window),
+                    };
+                    allowed
                         && window.toplevel().is_some_and(|root| {
                             root.xdg_toplevel() == context.binding.root.xdg_toplevel()
                         })
@@ -923,7 +929,10 @@ impl Luma {
         }) {
             Ok(())
         } else {
-            Err("menu_bar_popup_required")
+            Err(match entry {
+                LockEntry::MenuBar => "menu_bar_popup_required",
+                LockEntry::Launcher => "launcher_popup_required",
+            })
         }
     }
 

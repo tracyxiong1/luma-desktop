@@ -2,7 +2,7 @@
 from dataclasses import dataclass
 import hashlib
 
-from actions import canonical_u64
+from actions import ActionError, canonical_u64
 from workspace_actions import WorkspaceActions
 
 
@@ -24,6 +24,7 @@ class Choice:
 
 SHOW = Choice('system:desktop.show', 'Show Desktop', 'show_desktop', keywords=('显示桌面',))
 RESTORE = Choice('system:desktop.restore', 'Restore Windows', 'hide_desktop', keywords=('恢复窗口',))
+LOCK = Choice('system:session.lock', 'Lock Screen', 'lock_session', keywords=('lock session', '锁屏', '锁定屏幕'))
 UNDO = 'system:undo'
 
 
@@ -37,7 +38,7 @@ class SystemActions(WorkspaceActions):
         self.undo = None
         self.feedback = ''
 
-    def choices(self, state):
+    def choices(self, state, *, lock_available):
         revision = state.get('revision')
         if not canonical_u64(revision):
             return []
@@ -50,12 +51,14 @@ class SystemActions(WorkspaceActions):
                 choices.append(Choice('system:dnd.' + label.lower(), f'Turn {label} Do Not Disturb',
                                       'notification_quiet', keywords=('quiet', alias), quiet=enabled,
                                       quiet_revision=self.notifications.quiet_revision))
+        if lock_available:
+            choices.append(LOCK)
         if self.undo and self.undo[0] == revision:
             choices.append(self.undo[1])
         return choices
 
     def inverse(self, choice, state):
-        if (choice.quiet is not None or choice.key == UNDO
+        if (choice.quiet is not None or choice.key in (UNDO, LOCK.key)
                 or (choice.operation == 'switch' and state['desktop_shown'])):
             return None
         if choice.operation == 'switch':
@@ -70,27 +73,31 @@ class SystemActions(WorkspaceActions):
         revision = str(int(state['revision']) + 1)
         return revision, Choice(UNDO, 'Undo ' + choice.name, operation, destination, ('撤销',))
 
-    def notification_operation(self, choice):
-        if not self.notifications.available or self.notifications.quiet_revision != choice.quiet_revision:
-            raise ActionError('notification_preference_changed')
-        return (('type', 'notification_quiet'), ('enabled', choice.quiet))
+    def service_operation(self, choice):
+        if choice.key == LOCK.key:
+            return (('type', 'lock_session'), ('source', 'launcher'))
+        if choice.quiet is not None:
+            if not self.notifications.available or self.notifications.quiet_revision != choice.quiet_revision:
+                raise ActionError('notification_preference_changed')
+            return (('type', 'notification_quiet'), ('enabled', choice.quiet))
+        return None
 
     def begin_choice(self, state, choice, receipt):
-        if choice.quiet is not None:
-            return self.begin_operation(self.notification_operation(choice), receipt)
+        if spec := self.service_operation(choice):
+            return self.begin_operation(spec, receipt)
         return self.begin(state, choice.operation, choice.destination, '', receipt)
 
     def finish_choice(self, handle, state, choice, receipt):
-        if choice.quiet is not None:
+        if choice.quiet is not None or choice.key == LOCK.key:
             action = self.take_press(handle)
-            if action.operation != self.notification_operation(choice):
-                raise ActionError('notification_preference_changed')
+            if action.operation != self.service_operation(choice):
+                raise ActionError('desktop_action_unavailable')
             return self.resolve_release(action, receipt)
         return self.finish(handle, state, receipt)
 
     def accessible_choice(self, state, choice):
-        if choice.quiet is not None:
-            return self.accessible_operation(self.notification_operation(choice))
+        if spec := self.service_operation(choice):
+            return self.accessible_operation(spec)
         return self.accessible(state, choice.operation, choice.destination, '')
 
     def prune(self):

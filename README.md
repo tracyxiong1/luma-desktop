@@ -213,7 +213,7 @@ Wayland 宿主提供直接触摸时，Luma 会把接触、移动和释放送给�
 启动时加入 `--with-screen-keyboard`，点击或触摸桌面右下方的 **Keyboard** 即可展开屏幕键盘。按键送往当前应用。另加 `--with-ime` 后，可用 **中 / 英** 切换实际 Fcitx 输入模式。[屏幕键盘验证](docs/verification/2026-11-20-m5-screen-keyboard.md)
 
 在隔离会话里可用 `scripts/run-session.sh --with-lock-screen` 启用内置 **Super+L** 锁屏。
-也可从菜单栏的 **Controls → Lock Screen** 锁定会话。
+也可从菜单栏的 **Controls → Lock Screen** 锁定会话，或在启动器搜索 `> lock screen` 或 `> 锁屏`。
 键入当前系统账号的密码并按 Enter。按 Esc 可清空输入或取消正在进行的认证。单次认证到 15 秒仍未完成时，会提示超时，可以重新输入密码。认证使用管理员配置的
 `/etc/pam.d/luma-lock`。构建和启动脚本保留宿主机的 PAM 配置。
 [内置锁屏配置与验证](docs/verification/2026-11-20-m1-pam-lock-screen.md)

@@ -88,6 +88,11 @@ def exercise(desk, record, preference):
     assert state()['active'] == '1' and not shell()['system_actions']['last']
     record('an invalid workspace argument produces no executable result')
 
+    assert desk.state()['session_lock_available'] is False
+    query('> lock screen')
+    wait(matches, 'the selected session has no locker')
+    record('Lock Screen is omitted when the session has no configured locker')
+
     action('> show desktop', 'system:desktop.show')
     apply('Show Desktop', 'show_desktop', lambda s: s['desktop_shown'])
     assert not desk.window('org.luma.Probe')
