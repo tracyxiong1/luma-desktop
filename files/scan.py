@@ -12,6 +12,7 @@ import sys
 import time
 
 POLL_INTERVAL = 2.0
+MOUNT_ESCAPE = re.compile(rb'\\([0-7]{3})')
 
 
 def display(value):
@@ -54,7 +55,23 @@ def size_label(size):
         size /= 1024
 
 
-def places(initial, desktop=None):
+def read_mounts(table):
+    if table is None:
+        return {}
+    table.seek(0)
+    mounts = {}
+    for line in table:
+        left, _, right = line.partition(b' - ')
+        fields, fs = left.split(), right.split()
+        if len(fields) < 6 or len(fs) < 3:
+            continue
+        path = os.fsdecode(MOUNT_ESCAPE.sub(lambda match: bytes((int(match[1], 8),)), fields[4]))
+        read_only = b'ro' in fields[5].split(b',') or b'ro' in fs[2].split(b',')
+        mounts[fields[0]] = (path, os.fsdecode(fs[0]), read_only)
+    return mounts
+
+
+def places(initial, desktop, mounts):
     home = str(Path.home())
     result = [dict(label='Home', path=home, mount=False)]
     if desktop and os.path.isabs(desktop):
@@ -79,30 +96,35 @@ def places(initial, desktop=None):
     result.append(root_place)
     pseudo = {'proc', 'sysfs', 'devtmpfs', 'devpts', 'tmpfs', 'cgroup', 'cgroup2',
               'mqueue', 'securityfs', 'debugfs', 'tracefs', 'pstore', 'configfs', 'fusectl', 'bpf', 'autofs'}
-    try:
-        lines = Path('/proc/self/mountinfo').read_text().splitlines()
-        seen = {'/'}
-        for line in lines:
-            left, right = line.split(' - ', 1)
-            fields, filesystem = left.split(), right.split()[0]
-            path = re.sub(r'\\([0-7]{3})', lambda m: chr(int(m[1], 8)), fields[4])
-            if path == '/':
-                root_place['read_only'] = 'ro' in fields[5].split(',')
-                continue
-            if (path.startswith(('/proc/', '/sys/', '/dev/')) or
-                    (path.startswith('/run/') and not path.startswith('/run/media/'))):
-                continue
-            if path in seen or filesystem in pseudo or not os.path.isdir(path):
-                continue
-            seen.add(path)
-            result.append(dict(label=Path(path).name or path, path=path, mount=True,
-                               read_only='ro' in fields[5].split(',')))
-    except (OSError, ValueError, IndexError):
-        pass
+    seen = {'/'}
+    for path, filesystem, read_only in mounts.values():
+        if path == '/':
+            root_place['read_only'] = read_only
+            continue
+        if (path.startswith(('/proc/', '/sys/', '/dev/')) or
+                (path.startswith('/run/') and not path.startswith('/run/media/'))):
+            continue
+        if path in seen or filesystem in pseudo or not os.path.isdir(path):
+            continue
+        seen.add(path)
+        result.append(dict(label=Path(path).name or path, path=path, mount=True, read_only=read_only))
     for item in result:
         item.update(directory_target(item['path'], item.get('read_only', False)))
         item['label'] = display(item['label'])
     return result
+
+
+def mount_change_affects_folder(previous, current, paths):
+    for identity in previous.keys() | current.keys():
+        old, new = previous.get(identity), current.get(identity)
+        if old == new:
+            continue
+        for entry in (old, new):
+            if entry is not None:
+                mount = Path(entry[0])
+                if any(path.is_relative_to(mount) or mount.parent == path for path in paths):
+                    return True
+    return False
 
 
 def scan(request):
@@ -195,12 +217,31 @@ def main():
     libc.prctl.restype = ctypes.c_int
     if libc.prctl(1, 9, 0, 0, 0) != 0 or os.getppid()!=request.get('parent_pid', os.getppid()):
         return 1
-    watched = None
+    watched = table = None
+    mounted = {}
+    paths = set()
+
+    def refresh_mounts(*, publish=False):
+        nonlocal mounted
+        current = read_mounts(table)
+        if publish or current != mounted:
+            emit(dict(event='places', places=places(request['initial'], request.get('desktop'), current)))
+            if mount_change_affects_folder(mounted, current, paths):
+                emit(dict(event='changed'))
+            mounted = current
+
     try:
         path = request['path']
         if request.get('favorite_drop_probe'):
             emit(directory_target(path))
             return 0
+        if not request.get('drop_probe'):
+            try:
+                table = open('/proc/self/mountinfo', 'rb')
+            except OSError:
+                pass
+        paths = {Path(path), Path(os.path.realpath(path))}
+        mounted = read_mounts(table)
         folder = os.stat(path)
         if request.get('drop_probe'):
             if not stat.S_ISDIR(folder.st_mode):
@@ -228,12 +269,15 @@ def main():
         emit(dict(event='done', read_only=read_only,
                   directory_identity=dict(dev=folder.st_dev, ino=folder.st_ino),
                   watching=True, watch_mode='poll' if watched is None else 'inotify',
-                  watch_errno=watch_error, places=places(request['initial'], request.get('desktop')),
+                  watch_errno=watch_error, places=places(request['initial'], request.get('desktop'), mounted),
                   breadcrumb_targets=breadcrumbs))
+
         while watched is None:
             # Per-user inotify limits can be exhausted by unrelated processes.
             # Install the replacement watch before the final check to cover the gap.
             time.sleep(POLL_INTERVAL)
+            if table is not None:
+                refresh_mounts()
             current = os.stat(path)
             watched, _ = watch(path)
             updated, updated_read_only = checked_scan(request, current)
@@ -245,15 +289,40 @@ def main():
             if watched is not None:
                 emit(dict(event='watch_restored'))
         del entries
-        while watched is not None:
-            select.select([watched], [], [])
-            if not os.read(watched, 65536): break
-            emit(dict(event='changed'))
-            time.sleep(.1)
+        notifications = select.poll()
+        notifications.register(watched, select.POLLIN)
+        if table is not None:
+            notifications.register(table, select.POLLPRI)
+        while True:
+            ready = {fd for fd, _ in notifications.poll()}
+            if table is not None and table.fileno() in ready:
+                refresh_mounts()
+            if watched in ready:
+                if not os.read(watched, 65536):
+                    break
+                emit(dict(event='changed'))
+                time.sleep(.1)
     except OSError as error:
-        emit(dict(event='error', message=error.strerror or str(error), errno=error.errno))
+        keep_locations = table is not None and error.errno in (errno.ENOENT, errno.ESTALE)
+        emit(dict(event='error', message=error.strerror or str(error), errno=error.errno,
+                  keep_locations=keep_locations))
+        if keep_locations:
+            # The path can disappear when a volume is withdrawn. Keep watching
+            # this namespace so a later attachment can reopen the same path.
+            if watched is not None:
+                os.close(watched)
+                watched = None
+            try:
+                refresh_mounts(publish=True)
+                notifications = select.poll()
+                notifications.register(table, select.POLLPRI)
+                while notifications.poll():
+                    refresh_mounts()
+            except OSError:
+                pass
     finally:
         if watched is not None: os.close(watched)
+        if table is not None: table.close()
     return 0
 
 

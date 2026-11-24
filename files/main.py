@@ -300,6 +300,11 @@ class Browser(QAbstractListModel):
     def places(self):
         return [dict(self.visible_row(item), path=display(item['path'])) for item in self._places]
 
+    def update_places(self, places):
+        if self._places != places:
+            self._places = places
+            self.placesChanged.emit()
+
     def place_by_index(self, index):
         return self._places[index] if 0 <= index < len(self._places) else None
 
@@ -704,7 +709,7 @@ class Browser(QAbstractListModel):
         pending, buffer = [], bytearray()
         complete = False
         def live(): return self._process is process and self._generation == generation
-        def fail(message):
+        def fail(message, *, stop_reader=True):
             nonlocal complete
             if not live(): return
             complete = True
@@ -715,7 +720,8 @@ class Browser(QAbstractListModel):
             tab.directory_identity = None
             tab.breadcrumb_targets = None
             self.endResetModel()
-            process.kill()
+            if stop_reader:
+                process.kill()
             self.publish()
         def receive():
             nonlocal complete
@@ -733,8 +739,10 @@ class Browser(QAbstractListModel):
                     if message['event'] == 'rows':
                         pending.extend(message['rows'])
                     elif message['event'] == 'error':
-                        fail(message['message'])
-                        return
+                        keep_locations = message.get('keep_locations', False)
+                        fail(message['message'], stop_reader=not keep_locations)
+                        if not keep_locations:
+                            return
                     elif message['event'] == 'done':
                         complete = True
                         same_directory = tab.directory_identity == message['directory_identity']
@@ -754,11 +762,8 @@ class Browser(QAbstractListModel):
                                 tab.selection = {tab.selected}
                                 tab.anchor = tab.selected
                         tab.selected_row = next((i for i, row in enumerate(pending) if row['_name']==tab.selected), -1)
-                        places_changed = self._places != message['places']
-                        self._places = message['places']
                         self.apply_scan_rows(tab, pending, previous_selection, same_directory)
-                        if places_changed:
-                            self.placesChanged.emit()
+                        self.update_places(message['places'])
                         tab.watching = message['watching']
                         if tab.saved_selection is not None:
                             self.checkpoint_selection(tab)
@@ -769,6 +774,9 @@ class Browser(QAbstractListModel):
                         # Coalesce with a bounded delay; continuous writes
                         # must not keep restarting a trailing debounce forever.
                         if not self._refresh.isActive(): self._refresh.start()
+                    elif message['event'] == 'places':
+                        self.update_places(message['places'])
+                        self.record()
                     elif message['event'] == 'watch_restored':
                         self.events.append(dict(event='watch_restored', generation=generation))
                         self.record()
