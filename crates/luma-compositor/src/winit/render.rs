@@ -460,6 +460,28 @@ fn output_elements(
         return Vec::new();
     }
     let fullscreen = state.foreground_fullscreen_on(output);
+    let desktop_popup = state.desktop_items_popup_on(output, fullscreen.as_ref());
+    if let Some((window, active)) = desktop_popup {
+        let root = window.toplevel().unwrap().wl_surface();
+        if let Some((popup, offset)) =
+            PopupManager::popups_for_surface(root).find(|(popup, _)| popup.wl_surface() == active)
+        {
+            // Lift only the active menu above applications. The grid stays
+            // behind them and the same popup is omitted from its normal layer.
+            let location = state.space.element_location(window).unwrap() + offset
+                - popup.geometry().loc
+                - logical.loc;
+            let surfaces = render_elements_from_surface_tree(
+                renderer,
+                active,
+                location.to_physical(1),
+                1.0,
+                1.0,
+                Kind::Unspecified,
+            );
+            append_surfaces(surfaces, scale, clip, elements);
+        }
+    }
     let thumbnail = state.dock_thumbnail_region();
     let popup_material = state
         .popup_material_radius
@@ -568,7 +590,20 @@ fn output_elements(
             }
         };
         let start;
-        if let Some((radius, root, active)) = popup_material.filter(|(_, root, _)| {
+        if desktop_popup.is_some_and(|(root, _)| root == window) {
+            start = elements.len();
+            let location =
+                state.space.element_location(window).unwrap() - window.geometry().loc - logical.loc;
+            let surfaces = render_elements_from_surface_tree(
+                renderer,
+                window.toplevel().unwrap().wl_surface(),
+                location.to_physical(1),
+                1.0,
+                1.0,
+                Kind::Unspecified,
+            );
+            append_surfaces(surfaces, scale, clip, elements);
+        } else if let Some((radius, root, active)) = popup_material.filter(|(_, root, _)| {
             window
                 .toplevel()
                 .is_some_and(|top| top.wl_surface() == *root)

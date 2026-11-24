@@ -147,8 +147,18 @@ class DesktopItems(QObject):
 
     @Slot(str, QObject, bool, str, result=str)
     def copyLocation(self, uri, window, urls, receipt):
-        if (not self.preference.shown or uri not in self.items or not receipt
-                or receipt != self.desktop.captureInput() or not self.desktop.panelRootFocused(window)):
+        if not receipt or receipt != self.desktop.captureInput() or not self.desktop.panelRootFocused(window):
+            return ''
+        return self.copy_location(uri, urls)
+
+    @Slot(str, QObject, QObject, bool, str, result=str)
+    def copyMenuLocation(self, uri, popup, item, urls, receipt):
+        if not self.desktop.menu_input_current(popup, item, receipt):
+            return ''
+        return self.copy_location(uri, urls)
+
+    def copy_location(self, uri, urls):
+        if not self.preference.shown or uri not in self.items:
             return ''
         try:
             _, path = normalize_uri(uri)

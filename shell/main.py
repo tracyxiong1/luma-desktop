@@ -1373,6 +1373,10 @@ class Desktop(QObject):
     def windowMenuFocused(self, popup):
         return self.ready and self._popups.menu_focused(popup)
 
+    def menu_input_current(self, popup, item, receipt):
+        return (self.ready and bool(receipt) and receipt == self.captureInput()
+                and bool(self._popups.menu_item_context(popup, item)))
+
     @Property(bool, notify=changed)
     def sessionLockAvailable(self):
         return (self.ready and self.last_snapshot is not None

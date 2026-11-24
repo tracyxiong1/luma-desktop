@@ -47,6 +47,21 @@ Window {
         status.Accessible.announce(message, Accessible.Polite)
         copyTimeout.restart()
     }
+    function openItemMenu(item, position, revision, trigger, press, release) {
+        if (revision !== desktopItems.revision || itemMenu.visible) {
+            bridge.releasePopupCapture(press)
+            bridge.releasePopupCapture(release)
+            return
+        }
+        if (!bridge.beginPopupInput(itemMenu, trigger, press, release)) return
+        rememberItem(item.modelData, item.index)
+        clearNamePrefix()
+        itemMenu.uri = item.modelData.uri
+        itemMenu.revision = revision
+        itemMenu.parentPosition = Qt.point(Math.max(0, Math.min(root.width - itemMenu.width, position.x)),
+                                          Math.max(0, Math.min(root.height - itemMenu.height, position.y)))
+        itemMenu.open()
+    }
     function jumpToName(event) {
         if (!event.text.trim()) return false
         if (event.isAutoRepeat) return true
@@ -160,6 +175,7 @@ Window {
     Connections {
         target: desktopItems
         function onChanged() {
+            itemMenu.close()
             root.clearNamePrefix()
             Qt.callLater(root.focusSelected)
         }
@@ -219,6 +235,39 @@ Window {
             }
             Keys.onTabPressed: event => root.navigate(event)
             Keys.onBacktabPressed: event => root.navigate(event)
+            Keys.onMenuPressed: event => {
+                if (event.isAutoRepeat || !root.bridge.panelRootFocused(root)) return
+                root.openItemMenu(item, item.mapToItem(root.contentItem, item.width/2, item.height/2),
+                                  desktopItems.revision, 1, root.bridge.capturePopupInput(), "")
+            }
+            TapHandler {
+                id: menuTap
+                acceptedButtons: Qt.RightButton
+                property string press: ""
+                property string revision: ""
+                function cancelPress() {
+                    root.bridge.releasePopupCapture(press)
+                    press = ""
+                }
+                onPressedChanged: {
+                    if (pressed) {
+                        cancelPress()
+                        revision = desktopItems.revision
+                        press = root.bridge.capturePopupInput()
+                    } else {
+                        const capture = press
+                        Qt.callLater(function() { root.bridge.releasePopupCapture(capture) })
+                    }
+                }
+                onTapped: point => {
+                    const capture = press
+                    press = ""
+                    root.openItemMenu(item, item.mapToItem(root.contentItem, point.position),
+                                      revision, 4, capture, root.bridge.capturePopupInput())
+                }
+                onCanceled: cancelPress()
+                Component.onDestruction: cancelPress()
+            }
             Keys.onPressed: event => {
                 let operation = ""
                 if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space)
@@ -284,6 +333,73 @@ Window {
                     background: Rectangle { color: theme.tokens.colors.panel; radius: 3 }
                 }
             }
+        }
+    }
+    Popup {
+        id: itemMenu
+        parent: root.contentItem
+        popupType: Popup.Window
+        property bool explicitPosition: true
+        property point parentPosition: Qt.point(0, 0)
+        property string uri: ""
+        property string revision: ""
+        width: 216
+        padding: 6
+        focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        x: parentPosition.x
+        y: parentPosition.y
+        Component.onCompleted: root.bridge.registerPopup(itemMenu)
+        onOpened: pathAction.forceActiveFocus(Qt.PopupFocusReason)
+        background: Rectangle {
+            color: theme.tokens.colors.panel
+            radius: theme.tokens.radius.medium
+        }
+        contentItem: Column {
+            LocationAction {
+                id: pathAction
+                text: "Copy Path"
+                urls: false
+                KeyNavigation.up: urlAction
+                KeyNavigation.down: urlAction
+            }
+            LocationAction {
+                id: urlAction
+                text: "Copy File URL"
+                urls: true
+                KeyNavigation.up: pathAction
+                KeyNavigation.down: pathAction
+            }
+        }
+    }
+    component LocationAction: Button {
+        id: action
+        required property bool urls
+        property int enterKey: 0
+        width: itemMenu.availableWidth
+        height: 36
+        palette: Luma.ControlPalette { appearance: theme }
+        focusPolicy: Qt.StrongFocus
+        Accessible.role: Accessible.MenuItem
+        function activate() {
+            if (itemMenu.revision !== desktopItems.revision) return
+            const message = desktopItems.copyMenuLocation(itemMenu.uri, itemMenu, action, urls, root.bridge.captureInput())
+            if (!message.length) return
+            root.showCopyNotice(message)
+            itemMenu.close()
+        }
+        onClicked: activate()
+        onActiveFocusChanged: if (!activeFocus) enterKey = 0
+        Keys.onPressed: event => {
+            if (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter) return
+            event.accepted = true
+            if (!event.isAutoRepeat && root.bridge.captureInput()) enterKey = event.key
+        }
+        Keys.onReleased: event => {
+            if (event.isAutoRepeat || enterKey !== event.key) return
+            event.accepted = true
+            enterKey = 0
+            activate()
         }
     }
     Label {

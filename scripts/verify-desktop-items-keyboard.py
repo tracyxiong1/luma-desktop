@@ -229,8 +229,7 @@ def main():
               'verify-document-recovery.py', 'verify-wallpaper.py', 'validation_orca.py', 'desktop_items_scan.py',
               'desktop_preferences.py', 'application_content.py', 'content_open_worker.py', 'filename_jump.py',
               'file_locations.py')]
-    if args.dual_output:
-        files += [ROOT/'scripts/verify-dual-output.py', ROOT/'scripts/capture.py']
+    files += [ROOT/'scripts/verify-dual-output.py', ROOT/'scripts/capture.py']
     sources.update({str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in files})
     result = dict(passed=False, remote=args.remote_input, dual_output=args.dual_output, checks=[], source_sha256=sources)
 
@@ -679,13 +678,107 @@ def main():
                     finally:
                         desk.send('keyup', shifted_c)
                     paste(raw.as_uri())
+                    record('a held clipboard shortcut cannot copy from a changed desktop selection after release')
+
+                    def icon_point():
+                        surface = desktop_items.panel(desk, 'desktop_items')
+                        row = wait(lambda: desktop_items.row(desk, ordinary.name), 'the menu fixture is visible')
+                        assert surface
+                        offset = surface['geometry_offset']
+                        return (round(surface['x'] - offset['x'] + row['x'] + row['width']/2),
+                                round(surface['y'] - offset['y'] + row['y'] + row['height']/2))
+
+                    def open_pointer_menu():
+                        desk.send('mousemove', *icon_point(), 'click', 3)
+                        return wait(lambda: control.request('metrics')['shell_popup_geometry'],
+                                    'a right click opens the native icon menu', 5)
+
+                    def click_menu_path(geometry, button='click'):
+                        desk.send('mousemove', round(geometry['x'] + geometry['width']/2),
+                                  round(geometry['y'] + geometry['height']/4), button, 1)
+
+                    def paste_from_menu(expected):
+                        wait(lambda: not control.request('metrics')['shell_popup_geometry'], 'the icon menu closed')
+                        wait(lambda: note()['active'], 'the pointer menu returns to the original Notes')
+                        desk.send('key', 'ctrl+a', 'key', 'BackSpace', 'key', 'ctrl+v')
+                        wait(lambda: helpers.read(run/'qt-ime.json').get('text') == expected,
+                             'menu clipboard text pastes into the original Notes')
+
+                    before = clipboard_generation()
+                    geometry = open_pointer_menu()
+                    actor.node('Copy Path', 'menu item')
+                    click_menu_path(geometry)
+                    wait(lambda: clipboard_generation() != before, 'pointer menu publishes a new clipboard offer')
+                    paste_from_menu(str(ordinary))
+                    record('right-click opens the native menu on the visible icon and copies its exact path')
+
+                    pick_by_name(ordinary.name, 'copied')
+                    before = clipboard_generation()
+                    desk.send('key', 'Menu')
+                    wait(lambda: control.request('metrics')['shell_popup_geometry'], 'the Menu key opens the same icon menu')
+                    actor.node('Copy Path', 'menu item', focused=True)
+                    desk.send('key', 'Down')
+                    actor.node('Copy File URL', 'menu item', focused=True)
+                    desk.send('key', 'Return')
+                    wait(lambda: clipboard_generation() != before, 'keyboard menu publishes the URL')
+                    wait(lambda: focused(desk, ordinary.name), 'the same icon regains keyboard focus after the menu closes')
+                    paste(ordinary.as_uri())
+                    record('the Menu key, arrows and Enter copy the URL and return focus to the same icon')
+
+                    before = clipboard_generation()
+                    geometry = open_pointer_menu()
+                    actor.node('Copy Path', 'menu item')
+                    click_menu_path(geometry, 'mousedown')
+                    parked = home/ordinary.name
+                    try:
+                        ordinary.rename(parked)
+                        wait(lambda: not desktop_items.row(desk, ordinary.name)
+                             and not control.request('metrics')['shell_popup_geometry'],
+                             'desktop refresh closes the menu before the held click is released')
+                    finally:
+                        desk.send('mouseup', 1)
+                    assert clipboard_generation() == before
+                    paste_from_menu(ordinary.as_uri())
+                    parked.rename(ordinary)
+                    record('directory refresh retires the original pointer menu and its held activation')
+
+                    overlap = load('desktop_menu_overlap', 'verify-dual-output.py')
+                    overlap.install_probe(base, profile, run)
+                    probe = desk.open_app('Output Probe', overlap.APP)
+                    x, y = icon_point()
+                    overlap.drag(desk, probe, x - probe['width'] + 10, y + 15)
+                    wait(lambda: (window := desk.window(overlap.APP)) and window['active']
+                         and x - 55 < window['x'] + window['width'] < x,
+                         'the red client covers part of the future menu and leaves the icon uncovered')
+
+                    def frame(name):
+                        return capture(session['display'], session['xauthority'], run/name, session['host_window'])
+
+                    original_frame = wait(
+                        lambda: image if (image := frame('before-menu-overlap.png')).getpixel((x - 100, y + 35))
+                        == overlap.COLOR else None, 'the relocated red client is painted before opening the menu')
+                    geometry = open_pointer_menu()
+                    point = (geometry['x'] + 32, round(geometry['y'] + geometry['height']/4))
+                    assert original_frame.getpixel(point) == overlap.COLOR, (point, geometry)
+                    pixel = wait(lambda: color if (color := frame('menu-overlap.png').getpixel(point)) != overlap.COLOR else None,
+                                 'the visible menu is painted above the red client')
+                    before = clipboard_generation()
+                    desk.send('mousemove', *point, 'click', 1)
+                    wait(lambda: clipboard_generation() != before and not control.request('metrics')['shell_popup_geometry'],
+                         'the visible overlapping menu receives the real click')
+                    assert desk.window(overlap.APP)['active']
+                    activate_window_menu(control, run, note_id, desk.send)
+                    paste_from_menu(str(ordinary))
+                    record('a native menu paints and receives clicks above another application while its icon stays visible',
+                           point=point, app_pixel=overlap.COLOR, menu_pixel=pixel)
+
                     for entry in (ordinary, newline, raw):
                         entry.unlink()
                     wait(lambda: grid(desk)['count'] == 2, 'clipboard fixtures are removed')
-                    record('a held clipboard shortcut cannot copy from a changed desktop selection after release')
 
-                    enter(folder.name)
-                    desk.send('key', 'Tab')
+                    desk.send('key', 'Super_L+F3')
+                    wait(lambda: pane(desk)['active'] and grid(desk)['native_focused'], 'the clean grid is focused')
+                    desk.send('key', 'Home', 'Tab')
                     enter(document.name)
                     desk.send('key', 'space')
                     desktop_items.chooser(desk, document, documents.DESKTOP)

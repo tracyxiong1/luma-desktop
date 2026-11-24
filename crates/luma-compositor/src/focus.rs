@@ -367,6 +367,8 @@ impl Luma {
                 let next = grab.current_grab().filter(IsAlive::alive).filter(|focus| {
                     self.space.elements().any(|window| {
                         self.mapped_windows.contains(window)
+                            && (!self.is_desktop_items(window)
+                                || self.desktop_items_keyboard_active())
                             && window
                                 .wl_surface()
                                 .is_some_and(|surface| *surface == *focus.surface())

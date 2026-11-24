@@ -2,11 +2,12 @@
 use std::time::Duration;
 
 use smithay::{
-    desktop::{space::SpaceElement, Window},
+    desktop::{space::SpaceElement, Window, WindowSurfaceType},
     output::Output,
     reexports::{
         calloop::timer::{TimeoutAction, Timer},
         wayland_protocols::xdg::shell::server::xdg_toplevel,
+        wayland_server::protocol::wl_surface::WlSurface,
     },
     utils::{Logical, Point, Rectangle, Serial},
     wayland::{
@@ -606,6 +607,22 @@ impl Luma {
         })
     }
 
+    pub(crate) fn desktop_items_popup_on(
+        &self,
+        output: &Output,
+        fullscreen: Option<&Window>,
+    ) -> Option<(&Window, &WlSurface)> {
+        let (root, popup) = self.active_shell_popup()?;
+        self.space.elements().find_map(|window| {
+            (window
+                .toplevel()
+                .is_some_and(|top| top.wl_surface() == root)
+                && self.is_desktop_items(window)
+                && self.window_is_presented_on(window, output, fullscreen))
+            .then_some((window, popup))
+        })
+    }
+
     pub(crate) fn window_is_presented_on(
         &self,
         window: &Window,
@@ -663,6 +680,18 @@ impl Luma {
         }
         let output = self.output_at(pos)?;
         let fullscreen = self.foreground_fullscreen_on(output);
+        if let Some((window, _)) = self.desktop_items_popup_on(output, fullscreen.as_ref()) {
+            let location = self.space.element_location(window)? - window.geometry().loc;
+            if window
+                .surface_under(
+                    pos - location.to_f64(),
+                    WindowSurfaceType::POPUP | WindowSurfaceType::SUBSURFACE,
+                )
+                .is_some()
+            {
+                return Some((window, location));
+            }
+        }
         let windows = self.space.elements().rev().filter(|w| {
             self.window_is_presented_on(w, output, fullscreen.as_ref())
                 && (self.overview.scene.is_none() || self.is_overview_status(w) || self.is_notification(w))
