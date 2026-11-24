@@ -91,7 +91,8 @@ def main():
             check('full-resolution JPEG PNG copies mirror and rotate the same four source regions')
 
             first_page = Image.new('RGB', (96, 64), (30, 60, 90))
-            second_page = Image.new('RGB', (96, 64), (240, 200, 160))
+            second_page = Image.new('RGB', (64, 96), (240, 200, 160))
+            tiff_pages = result['tiff_pages'] = {}
             for codec in ('raw', 'tiff_lzw'):
                 name = f'scan-{codec}.tiff'
                 first_page.save(folder/name, compression=codec, save_all=True, append_images=[second_page])
@@ -99,7 +100,31 @@ def main():
                 assert value['status'] == 'ready' and value['format'] == 'tiff' and not value['animated'], value.get('message')
                 with Image.open(io.BytesIO(base64.b64decode(value['image']))) as frame:
                     assert frame.size == first_page.size and frame.convert('RGB').getpixel((48, 32)) == (30, 60, 90)
-            check('ordinary uncompressed and LZW multipage TIFFs return the first raster without terminating the worker')
+                second = read(name, page=1, target_identity=value['target_identity'])
+                assert second['status'] == 'ready', second.get('message')
+                with Image.open(io.BytesIO(base64.b64decode(second['image']))) as frame:
+                    sample = frame.convert('RGB').getpixel((frame.width // 2, frame.height // 2))
+                    tiff_pages[codec] = dict(pages=value.get('pages'), size=frame.size, sample=sample)
+                    assert value.get('pages') == second.get('pages') == 2 and second.get('page') == 1, tiff_pages
+                    assert frame.size == second_page.size and sample == (240, 200, 160), tiff_pages
+                copied = read(name, page=1, clipboard=True, target_identity=value['target_identity'])
+                assert copied['status'] == 'ready', copied.get('message')
+                with Image.open(io.BytesIO(base64.b64decode(copied['image']))) as frame:
+                    assert frame.size == second_page.size and frame.convert('RGB').getpixel((32, 48)) == (240, 200, 160)
+                for invalid in (-1, 2):
+                    rejected = read(name, page=invalid)
+                    assert rejected['status'] == 'error' and 'image' not in rejected, rejected
+            check('raw and LZW TIFF count both pages, render and copy the requested raster, and reject out-of-range pages')
+
+            target = folder/'scan-tiff_lzw.tiff'
+            (folder/'scan-link.tiff').symlink_to(target.name)
+            selected = read('scan-link.tiff')
+            replacement = folder/'replacement.tiff'
+            second_page.save(replacement)
+            replacement.replace(target)
+            rejected = read('scan-link.tiff', page=1, clipboard=True, target_identity=selected['target_identity'])
+            assert rejected['status'] == 'error' and 'changed' in rejected['message'] and 'image' not in rejected, rejected
+            check('a TIFF page request bound to a selected symlink target refuses its replacement')
 
             (folder/'truncated.tiff').write_bytes((folder/'scan-raw.tiff').read_bytes()[:256])
             damaged_tiff = read('truncated.tiff')

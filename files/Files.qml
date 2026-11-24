@@ -366,6 +366,8 @@ ApplicationWindow {
         readonly property real renderScale: browser.renderScale
         property bool findOpen: false
         readonly property bool textFind: filePreview.kind === "text"
+        readonly property bool paged: filePreview.kind === "pdf" || (filePreview.kind === "image" && filePreview.pages > 1)
+        readonly property string pageFormat: filePreview.kind === "pdf" ? "PDF" : "TIFF"
         readonly property bool canFind: textFind ? filePreview.status === "ready"
             : filePreview.kind === "pdf" && filePreview.pages > 0 && !filePreview.passwordRequired
         readonly property var findView: filePreview.findView
@@ -415,7 +417,9 @@ ApplicationWindow {
             focusContent()
         }
         function focusContent() {
-            if (!opened || root.activeFocusItem !== previewPane || filePreview.busy)
+            const focused = root.activeFocusItem
+            // A disabled navigation button can leave focus on the popup itself.
+            if (!opened || !root.active || filePreview.busy || (focused !== previewPane && focused !== previewPane.parent))
                 return
             if (filePreview.passwordRequired) {
                 pdfPassword.forceActiveFocus()
@@ -476,7 +480,7 @@ ApplicationWindow {
                     if (!event.isAutoRepeat)
                         filePreview.stepMatch(modifiers === Qt.ShiftModifier ? -1 : 1)
                     event.accepted = true
-                } else if (filePreview.kind === "pdf" && modifiers === Qt.NoModifier
+                } else if (previewDialog.paged && modifiers === Qt.NoModifier
                         && (event.key === Qt.Key_PageUp || event.key === Qt.Key_PageDown)) {
                     if (!event.isAutoRepeat && !filePreview.busy)
                         filePreview.stepPage(event.key === Qt.Key_PageDown ? 1 : -1)
@@ -508,12 +512,12 @@ ApplicationWindow {
                 Layout.maximumHeight: 28
                 Button { id: previewPrevious; text: "Previous file"; enabled: browser.selectedRow > 0; onClicked: filePreview.stepFile(-1) }
                 Button { id: previewNext; text: "Next file"; enabled: browser.selectedRow + 1 < listing.count; onClicked: filePreview.stepFile(1) }
-                Button { id: previewPagePrevious; implicitWidth: 28; visible: filePreview.kind === "pdf" && !filePreview.passwordRequired; text: "‹"; Accessible.name: "Previous PDF page"; enabled: !filePreview.busy && filePreview.page > 1; onClicked: filePreview.stepPage(-1) }
-                Label { visible: filePreview.kind !== "pdf"; text: filePreview.details; color: theme.tokens.colors.muted }
+                Button { id: previewPagePrevious; implicitWidth: 28; visible: previewDialog.paged && !filePreview.passwordRequired; text: "‹"; Accessible.name: "Previous " + previewDialog.pageFormat + " page"; enabled: !filePreview.busy && filePreview.page > 1; onClicked: filePreview.stepPage(-1) }
+                Label { visible: !previewDialog.paged; text: filePreview.details; color: theme.tokens.colors.muted }
                 TextField {
                     id: previewPageNumber
                     objectName: "previewPageNumber"
-                    visible: filePreview.kind === "pdf" && filePreview.pages > 0
+                    visible: previewDialog.paged && filePreview.pages > 0
                     readOnly: filePreview.busy || browser.busy
                     property int viewRevision: filePreview.viewRevision
                     property string errorText: ""
@@ -523,7 +527,7 @@ ApplicationWindow {
                     horizontalAlignment: TextInput.AlignHCenter
                     selectByMouse: true
                     inputMethodHints: Qt.ImhDigitsOnly
-                    Accessible.name: "PDF page number"
+                    Accessible.name: previewDialog.pageFormat + " page number"
                     Accessible.description: errorText || "Page " + filePreview.page + " of " + filePreview.pages + ". Press Enter to go to a page."
                     function resetPage() {
                         text = String(filePreview.page)
@@ -550,7 +554,7 @@ ApplicationWindow {
                     }
                 }
                 Label { visible: previewPageNumber.visible; text: "of " + filePreview.pages; color: theme.tokens.colors.muted }
-                Button { id: previewPageNext; implicitWidth: 28; visible: previewPagePrevious.visible; text: "›"; Accessible.name: "Next PDF page"; enabled: !filePreview.busy && filePreview.page < filePreview.pages; onClicked: filePreview.stepPage(1) }
+                Button { id: previewPageNext; implicitWidth: 28; visible: previewPagePrevious.visible; text: "›"; Accessible.name: "Next " + previewDialog.pageFormat + " page"; enabled: !filePreview.busy && filePreview.page < filePreview.pages; onClicked: filePreview.stepPage(1) }
                 Button { id: previewZoomOut; visible: (filePreview.kind === "image" || filePreview.kind === "pdf") && filePreview.status === "ready"; text: "−"; Accessible.name: "Zoom out"; implicitWidth: 28; onClicked: previewDialog.changeZoom(previewDialog.zoom / 1.5) }
                 Button { id: previewZoomIn; visible: previewZoomOut.visible; text: "+"; Accessible.name: "Zoom in"; implicitWidth: 28; onClicked: previewDialog.changeZoom(previewDialog.zoom * 1.5) }
                 Button { id: previewFit; visible: previewZoomOut.visible; text: "Fit"; implicitWidth: 36; onClicked: previewDialog.changeZoom(1) }
@@ -795,7 +799,7 @@ ApplicationWindow {
                         if (sameView && old.width === w && old.height === h && old.aspect === aspect && old.zoom === zoom)
                             return
                         let centerX = 0.5
-                        let centerY = filePreview.kind === "pdf" ? 0 : 0.5
+                        let centerY = previewDialog.paged ? 0 : 0.5
                         if (sameView) {
                             const oldLeft = (old.contentWidth - old.imageWidth) / 2
                             const oldTop = (old.contentHeight - old.imageHeight) / 2
@@ -831,7 +835,7 @@ ApplicationWindow {
                         activeFocusOnTab: true
                         Accessible.role: Accessible.Graphic
                         Accessible.focusable: true
-                        Accessible.name: filePreview.kind === "pdf"
+                        Accessible.name: previewDialog.paged
                             ? filePreview.name + ", page " + filePreview.page + " of " + filePreview.pages
                             : filePreview.name
                         Repeater {

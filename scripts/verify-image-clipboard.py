@@ -7,6 +7,7 @@ import json
 import os
 from pathlib import Path
 import random
+import runpy
 import signal
 import subprocess
 import time
@@ -26,6 +27,7 @@ spec = importlib.util.spec_from_file_location('application_validation', ROOT/'sc
 application = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(application)
 helpers = application.helpers
+TIFF_PAGES = (((960, 640), (30, 60, 90)), ((640, 960), (240, 200, 160)), ((720, 720), (60, 140, 220)))
 
 
 def images(folder):
@@ -39,7 +41,8 @@ def images(folder):
     Image.new('RGB', (4600, 4600), (30, 50, 70)).save(folder/'03-cancel.png')
     (folder/'04-vector.svg').write_bytes(VECTOR_SVG)
     oriented_jpeg(folder/'05-camera.jpg', 6)
-    Image.new('RGB', (960, 640), (30, 60, 90)).save(folder/'06-scan.tiff', compression='tiff_lzw')
+    pages = [Image.new('RGB', size, color) for size, color in TIFF_PAGES]
+    pages[0].save(folder/'06-scan.tiff', compression='tiff_lzw', save_all=True, append_images=pages[1:])
     rgba = original.tobytes()
     return dict(size=original.size, rgba_sha256=hashlib.sha256(rgba).hexdigest(),
                 sample=list(original.getpixel((0, 0))))
@@ -61,14 +64,24 @@ def exercise(desk, folder, original, record):
     def activate(window):
         activate_window_menu(control, run, window['id'], desk.send)
 
-    def preview_ready(name):
+    def preview_ready(name, page=None):
         def ready():
             value = state()
             preview = value['preview']
             if (value['ui']['previewOpened'] and value['ui']['previewImageStatus'] == 1
-                    and preview['name'] == name and preview['status'] == 'ready'):
+                    and preview['name'] == name and preview['status'] == 'ready'
+                    and (page is None or preview['page'] == page)):
                 return value
         return wait(ready, 'rendered preview for '+name)
+
+    def preview_frame(ui):
+        frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+        viewport, painted = ui['previewViewport'], ui['previewImagePainted']
+        window = desk.window(application.FILES)
+        scale = desk.state()['outputs'][0]['scale']
+        left = window['x'] - window['geometry_offset']['x'] + viewport['x'] + (viewport['width'] - painted['width']) / 2
+        top = window['y'] - window['geometry_offset']['y'] + viewport['y'] + (viewport['height'] - painted['height']) / 2
+        return frame, left * scale, top * scale, painted['width'] * scale, painted['height'] * scale
 
     files = desk.open_app('Files', application.FILES)
     application.expect_tabs(run, [folder.parent], 0)
@@ -219,13 +232,8 @@ def exercise(desk, folder, original, record):
         for actual, side in zip(rendered, (800, 1200))), (reported, rendered, requested)
 
     def painted_portrait():
-        frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
-        viewport, painted = ui['previewViewport'], ui['previewImagePainted']
-        window = desk.window(application.FILES)
-        scale = desk.state()['outputs'][0]['scale']
-        left = window['x'] - window['geometry_offset']['x'] + viewport['x'] + (viewport['width'] - painted['width']) / 2
-        top = window['y'] - window['geometry_offset']['y'] + viewport['y'] + (viewport['height'] - painted['height']) / 2
-        samples = portrait_pixels(frame, left * scale, top * scale, painted['width'] * scale, painted['height'] * scale)
+        frame, *geometry = preview_frame(ui)
+        samples = portrait_pixels(frame, *geometry)
         if samples:
             frame.save(run/'camera-orientation.png')
             return samples
@@ -244,21 +252,76 @@ def exercise(desk, folder, original, record):
     record('native and XWayland GTK paste the upright full-size JPEG PNG and preserve the source bytes')
 
     activate(files)
+    scan_name = '06-scan.tiff'
+    scan_path = folder/scan_name
+    scan_hash = hashlib.sha256(scan_path.read_bytes()).hexdigest()
     desk.click(desk.window(application.FILES), state()['ui']['previewNext'])
-    scan = preview_ready('06-scan.tiff')
-    assert scan['preview']['format'] == 'tiff' and (scan['preview']['width'], scan['preview']['height']) == (960, 640)
+
+    def tiff_page(page):
+        value = preview_ready(scan_name, page)
+        size, color = TIFF_PAGES[page - 1]
+        preview = value['preview']
+        assert preview['format'] == 'tiff' and preview['pages'] == len(TIFF_PAGES)
+        assert (preview['width'], preview['height']) == size and not preview['animated']
+        assert value['ui']['previewPageNumberVisible'] and value['ui']['previewPageNumberText'] == str(page)
+
+        def painted():
+            frame, left, top, width, height = preview_frame(value['ui'])
+            if width and height and frame.getpixel((round(left + width / 4), round(top + height / 4))) == color:
+                return frame
+            return None
+
+        return value, wait(painted, f'TIFF page {page} paints the expected color')
+
+    accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+    actor = accessibility(desk.session, run)
+    try:
+        wait(lambda: actor.request('retarget', pid=files['pid']), 'Files AT-SPI for TIFF')
+        scan, _ = tiff_page(1)
+        assert not scan['ui']['previewPagePrevious']['enabled'] and scan['ui']['previewPageNext']['enabled']
+        actor.node(f'{scan_name}, page 1 of 3', 'graphic', focused=True)
+        desk.send('key', 'Page_Down')
+        tiff_page(2)
+        desk.send('key', 'Page_Up')
+        scan, _ = tiff_page(1)
+        desk.click(desk.window(application.FILES), scan['ui']['previewPageNext'])
+        scan, _ = tiff_page(2)
+        record('TIFF Page Down, Page Up and Next show the actual page pixels and page-specific dimensions')
+
+        entry = actor.node('TIFF page number', 'text')
+        assert actor.request('focus', path=entry['path'])
+        desk.send('key', 'ctrl+a')
+        desk.send('type', '4')
+        desk.send('key', 'Return')
+        wait(lambda: state()['ui']['previewPageNumberError'] == 'Enter a page from 1 to 3.',
+             'invalid TIFF page is reported without navigation')
+        assert state()['preview']['page'] == 2
+        desk.send('key', 'ctrl+a')
+        desk.send('type', '3')
+        desk.send('key', 'Return')
+        scan, frame = tiff_page(3)
+        actor.node(f'{scan_name}, page 3 of 3', 'graphic', focused=True)
+        assert not scan['ui']['previewPageNext']['enabled']
+        if desk.remote:
+            frame.save(run/'tiff-page-3.png')
+    finally:
+        actor.close()
+    record('the accessible TIFF page field rejects page four, opens page three and returns focus to its graphic')
+
     before = generation()
     desk.click(desk.window(application.FILES), scan['ui']['previewCopyImage'])
     wait(lambda: state()['preview']['copy_message'] == 'Image copied.' and generation() > before,
-         'the Files UI copies a TIFF after the preview reader exits')
+         'the Files UI copies the current TIFF page after the preview reader exits')
     for consumer, kind, count in ((gtk, 'gtk', 8), (legacy, 'x11', 4)):
         rgba = paste_image(consumer, kind, count)
-        assert rgba.size == (960, 640) and rgba.getpixel((480, 320)) == (30, 60, 90, 255)
+        assert rgba.size == (720, 720) and rgba.getpixel((360, 360)) == (60, 140, 220, 255)
+    assert hashlib.sha256(scan_path.read_bytes()).hexdigest() == scan_hash
     activate(files)
     desk.click(desk.window(application.FILES), state()['ui']['previewPrevious'])
-    preview_ready('05-camera.jpg')
+    camera_again = preview_ready('05-camera.jpg')
+    assert not camera_again['ui']['previewPageNumberVisible']
     assert desk.window(application.FILES)['pid'] == files['pid']
-    record('Files previews LZW TIFF and GTK receives the full PNG, then the same Files window returns to JPEG')
+    record('native and XWayland GTK get the full third TIFF page; returning to JPEG removes the page controls')
 
 
 def main():
@@ -273,7 +336,7 @@ def main():
     original = images(folder)
     paths = ('files/preview.py', 'files/preview_worker.py', 'files/preview_svg.py',
              'files/file_clipboard.py', 'scripts/raster_image.py', 'scripts/preview_fixtures.py', 'scripts/capture.py',
-             'scripts/validation_dock.py',
+             'scripts/validation_dock.py', 'scripts/verify-shell-accessibility.py', 'tests/clients/atspi_probe.py',
              'tests/clients/gtk_probe.py', 'tests/clients/chromium.html',
              str(Path(__file__).relative_to(ROOT)))
     sources = application.sources() | {path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths}
@@ -290,7 +353,7 @@ def main():
     try:
         with helpers.launch(run, home, base/'profile', remote=args.remote_input, demo=False,
                             extra_args=('--with-gtk', '--with-x11', '--with-chromium', '--profile', args.profile),
-                            extra_env={'LUMA_GTK_IMAGE_CLIPBOARD': '1'}) as (_, session):
+                            extra_env={'LUMA_GTK_IMAGE_CLIPBOARD': '1', 'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (_, session):
             result['running_core_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None

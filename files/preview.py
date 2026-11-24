@@ -195,7 +195,7 @@ class Preview(QObject):
     @Slot(int, result=bool)
     def goToPage(self, page):
         if (not self._opened or self.busy or self.browser.busy
-                or self.kind != 'pdf' or not 1 <= page <= self.pages):
+                or (self.kind != 'pdf' and self.pages <= 1) or not 1 <= page <= self.pages):
             return False
         row = self.selected()
         if row is None or self.signature(row) != self._signature:
@@ -487,6 +487,7 @@ class Preview(QObject):
     def start(self,row,*,copy_image):
         self.cancel();self._generation+=1;generation=self._generation
         signature=self.signature(row)
+        tiff_target = self._target_identity if signature == self._signature and self._kind_hint == 'image' else None
         view_key = (signature, self._page)
         if view_key != self._view_key:
             self._view_key = view_key
@@ -534,7 +535,8 @@ class Preview(QObject):
                     self._password_needed = value.get('status') == 'password_required'
                     if value.get('status') != 'ready' or value.get('kind') != 'pdf':
                         self._pdf_password = None
-                    identity = value.get('target_identity') if value.get('kind') == 'pdf' else None
+                    binds_target = value.get('kind') == 'pdf' or value.get('format') == 'tiff'
+                    identity = value.get('target_identity') if binds_target else None
                     if self._target_identity is not None and identity != self._target_identity:
                         self.reset_find_scope()
                     self._target_identity = identity
@@ -552,6 +554,8 @@ class Preview(QObject):
                 self._resize.start()
 
         operation = dict(width=self._width, height=self._height, page=self._page, clipboard=copy_image)
+        if tiff_target is not None:
+            operation['target_identity'] = tiff_target
         if self._pdf_password is not None:
             operation.update(password=self._pdf_password, target_identity=self._target_identity)
         self.launch_worker(process, row, operation, complete)

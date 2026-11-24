@@ -55,11 +55,17 @@ def png_result(image,*,clipboard=False,**metadata):
     return dict(status='ready',image=base64.b64encode(data).decode(),render_width=image.width(),render_height=image.height(),**metadata)
 
 
-def raster(data,width,height,format_name,*,clipboard=False):
-    from raster_image import decode_raster
-    image,size,animated=decode_raster(data,width,height,format_name,original_size=clipboard)
+def raster(data,width,height,format_name,*,page=0,clipboard=False):
+    from raster_image import decode_raster, decode_tiff_page
+    metadata = {}
+    if format_name == 'tiff':
+        image, size, pages = decode_tiff_page(data, width, height, page, original_size=clipboard)
+        metadata = dict(page=page, pages=pages)
+        animated = False
+    else:
+        image,size,animated=decode_raster(data,width,height,format_name,original_size=clipboard)
     return png_result(image,clipboard=clipboard,kind='image',width=size.width(),height=size.height(),format=format_name,
-                      animated=animated and format_name in ANIMATION_FORMATS)
+                      animated=animated and format_name in ANIMATION_FORMATS,**metadata)
 
 
 def animation(data, width, height, format_name):
@@ -225,7 +231,8 @@ def preview(request):
         if (password is not None and target != request.get('target_identity')
                 or searching and target != request.get('target_identity', target)):
             raise ValueError('The PDF changed. Reopen its preview and try again.')
-        if playing and (clipboard or searching or password is not None or target != request.get('target_identity')):
+        if ((playing and (clipboard or searching or password is not None or 'target_identity' not in request))
+                or target != request.get('target_identity', target)):
             raise ValueError('The image changed. Reopen its preview and try again.')
         if not stat.S_ISREG(target['mode']):return dict(status='unsupported',kind='special',message='Preview is available for regular files only.')
         if identity(os.lstat(path))!=before:raise ValueError('The selected item changed while opening it.')
@@ -291,7 +298,8 @@ def preview(request):
                         if playing:
                             result = animation(bytes(data), width, height, image_format)
                         else:
-                            result = raster(bytes(data), width, height, image_format, clipboard=clipboard)
+                            page = int(request.get('page', 0)) if image_format == 'tiff' else 0
+                            result = raster(bytes(data), width, height, image_format, page=page, clipboard=clipboard)
             else:result=text(head,target['size'])
         except PdfPasswordRequired:
             result = dict(status='password_required', kind='pdf',
