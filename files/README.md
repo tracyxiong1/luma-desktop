@@ -6,6 +6,7 @@ Files 是独立的 Qt Quick 应用。从本项目会话的 Launcher 搜索 **Fil
 
 - 地址栏接受绝对路径、相对路径及 `~` 路径。Enter 提交路径，直接确认当前显示文字会刷新原目录。Escape 放弃草稿，地址栏随当前位置更新。[地址栏验证](../docs/verification/2026-11-16-m2-files-browser.md#地址栏草稿与原始路径)
 - 文件夹可双击或用方向键选择后按 Enter 进入。侧栏和面包屑提供位置导航。
+- 按 Alt+↑ 或点工具栏向上按钮可返回父目录，选中并滚动到刚离开的文件夹。[父目录导航验证](../docs/verification/2026-11-16-m2-files-browser.md#返回上一级时选中原文件夹)
 - 右键文件行或在列表中按 Shift+F10 可打开操作菜单。右键点已选中的一行会保留整组选区，右键点其他行会选中该行。菜单可打开目录、预览文件、选择应用、复制、剪切、重命名和移入回收站。右键列表空白处可新建文件夹、粘贴或刷新。[菜单验证](../docs/verification/2026-11-16-m2-files-browser.md#文件列表操作菜单)
 - 文件行菜单的 **Copy Path** 和 **Copy File URL** 将所选项目按列表顺序复制为文本，每行一项。空白处菜单的 **Copy Folder Path** 和 **Copy Folder URL** 复制当前目录。路径含换行或非 UTF-8 字节时，请用 URL 操作保留原始文件名。
 - 文件列表获得焦点时，Ctrl+Shift+C 复制路径，Ctrl+Alt+C 复制文件 URL。空选区时复制当前文件夹的位置。[键盘复制验证](../docs/verification/2026-11-16-m2-files-browser.md#用键盘复制路径和文件-url)
