@@ -56,7 +56,8 @@ def focus_open(desk):
 
 def exercise_dual(desk, actor, base, profile, folder, document, record):
     dual = load('dual_desktop_output_validation', 'verify-dual-output.py')
-    probe_report = dual.install_probe(base, profile, desk.run)
+    close_marker = base/'close-output-probe'
+    probe_report = dual.install_probe(base, profile, desk.run, close_marker=close_marker)
     primary, secondary = desk.state()['outputs']
     assert primary['primary'] and not secondary['primary'] and secondary['scale'] == 1.5
     seam = primary['physical_width']
@@ -65,6 +66,18 @@ def exercise_dual(desk, actor, base, profile, folder, document, record):
 
     def probe():
         return desk.window(dual.APP)
+
+    def notes():
+        return next(w for w in desk.state()['windows'] if w['id'] == notes_id)
+
+    def editable(text):
+        wait(lambda: notes()['active'] and helpers.read(desk.run/'qt-ime.json').get('text') == text,
+             'the surviving Notes window is active and holds the expected text')
+
+    activate_window_menu(desk.control, desk.run, notes_id, desk.send)
+    desk.click(notes(), dict(x=100, y=205, width=0, height=0))
+    desk.send('type', '--clearmodifiers', '--', 'surviving note')
+    editable('surviving note')
 
     opened = desk.open_app('Output Probe', dual.APP)
     probe_id = opened['id']
@@ -135,6 +148,59 @@ def exercise_dual(desk, actor, base, profile, folder, document, record):
     desktop_items.wallpaper.key(desk, 'd')
     wait(lambda: fullscreen() and probe()['active'], 'explicit desktop toggle restores the fullscreen app')
     record('explicit Show Desktop still affects both outputs and survives leaving the grid')
+
+    def close_probe(origin):
+        close_marker.touch()
+        wait(lambda: not any(w['id'] == origin['id'] for w in desk.state()['windows']),
+             'the real foreground origin has withdrawn itself')
+        wait(lambda: not Path(f"/proc/{origin['pid']}").exists(), 'the probe process has exited')
+        close_marker.unlink()
+
+    enter(document.name)
+    original = pane(desk)
+    assert original['return_window'] == probe_id
+    close_probe(opened)
+    after_close = pane(desk)
+    assert after_close['active'] and after_close['generation'] == original['generation'], after_close
+    assert after_close['return_window'] is None and not notes()['visible']
+    actor.node(document.name, 'push button', focused=True)
+    desk.send('keydown', 'Return')
+    try:
+        wait(lambda: desk.control.request('metrics')['keyboard_forwarded_pressed_count'] == 1,
+             'the held key belongs to the grid')
+        desk.send('key', 'Escape')
+        editable('surviving note')
+        assert not pane(desk)['active'] and not desk.control.request('metrics')['keyboard_forwarded_pressed_count']
+    finally:
+        desk.send('keyup', 'Return')
+    assert not desktop_items.presented_chooser(desk)
+    desk.send('key', 'a')
+    editable('surviving notea')
+    record('closing the origin leaves the grid usable and Escape gives clean input to surviving Notes',
+           old_origin=probe_id, return_window=notes_id, preserved_generation=after_close['generation'])
+
+    replacement = desk.open_app('Output Probe', dual.APP)
+    assert replacement['id'] != probe_id
+    wait(lambda: (window := probe()) and window['active'], 'a fresh output probe becomes the origin')
+    enter(document.name)
+    original = pane(desk)
+    assert original['return_window'] == replacement['id']
+    desk.send('key', 'Return')
+    chooser, _ = desktop_items.chooser(desk, document, documents.DESKTOP)
+    close_probe(replacement)
+    assert any(w['id'] == chooser['id'] and w['active'] for w in desk.state()['windows'])
+    assert pane(desk)['generation'] == original['generation'] and pane(desk)['active']
+    desk.send('key', 'Escape')
+    wait(lambda: focused(desk, document.name) and not desktop_items.presented_chooser(desk),
+         'Escape from the chooser returns to the same item after its original app is gone')
+    actor.node(document.name, 'push button', focused=True)
+    desk.send('key', 'Super_L+F6')
+    wait(lambda: pane(desk)['panel'] == 'dock', 'the Dock inherits the focus return after its origin exited')
+    desk.send('key', 'Escape', 'key', 'b')
+    editable('surviving noteab')
+    assert not pane(desk)['active']
+    record('the chooser returns to its item after origin exit and a Dock handoff preserves the final return',
+           old_origin=replacement['id'], return_window=notes_id)
 
 
 def main():

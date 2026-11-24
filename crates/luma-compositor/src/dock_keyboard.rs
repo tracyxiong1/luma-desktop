@@ -46,12 +46,28 @@ impl ShellEntryTarget {
     }
 }
 
+#[derive(Clone)]
+enum DockReturn {
+    Original(Window),
+    Fallback,
+    Unfocused,
+}
+
+impl DockReturn {
+    fn original(&self) -> Option<&Window> {
+        match self {
+            Self::Original(window) => Some(window),
+            Self::Fallback | Self::Unfocused => None,
+        }
+    }
+}
+
 struct DockFocus {
     kind: ShellEntryTarget,
     origin: InputOrigin,
     shell: Window,
     surface: WlSurface,
-    target: Option<Window>,
+    target: DockReturn,
     order: u64,
     popups: Vec<WlSurface>,
     desktop_dialog: Option<(Window, WlSurface)>,
@@ -183,7 +199,7 @@ impl Luma {
             "panel": saved.map(|s| s.kind.name()),
             "generation": self.dock_keyboard.generation.to_string(),
             "shell_window": saved.and_then(|s| self.window_ids.get(&s.shell)),
-            "return_window": saved.and_then(|s| s.target.as_ref()).and_then(|w| self.window_ids.get(w)),
+            "return_window": saved.and_then(|s| s.target.original()).and_then(|w| self.window_ids.get(w)),
         })
     }
 
@@ -196,13 +212,14 @@ impl Luma {
     }
 
     pub(crate) fn invalidate_dock_return(&mut self, window: &Window) {
-        if self
-            .dock_keyboard
-            .current
-            .as_ref()
-            .is_some_and(|saved| &saved.shell == window || saved.target.as_ref() == Some(window))
-        {
-            self.cancel_dock_keyboard();
+        match self.dock_keyboard.current.as_mut() {
+            Some(saved) if &saved.shell == window => self.cancel_dock_keyboard(),
+            Some(saved) if saved.target.original() == Some(window) => {
+                // The borrowed Shell seat is still live. Resolve the next
+                // eligible app only when the user leaves that seat.
+                saved.target = DockReturn::Fallback;
+            }
+            _ => {}
         }
     }
 
@@ -233,6 +250,20 @@ impl Luma {
         true
     }
 
+    fn resolve_dock_return(&self, target: &DockReturn) -> Option<Window> {
+        match target {
+            DockReturn::Original(window) if self.popup_return_target_valid(window) => {
+                Some(window.clone())
+            }
+            DockReturn::Original(_) | DockReturn::Fallback => self
+                .space
+                .elements()
+                .rfind(|window| self.popup_return_target_valid(window))
+                .cloned(),
+            DockReturn::Unfocused => None,
+        }
+    }
+
     /// Quarantine has already made input_source() None. Preserve only the app
     /// resource for the existing neutral resume path, never the Dock authority.
     pub(crate) fn retiring_dock_target(&self) -> Option<Window> {
@@ -244,7 +275,7 @@ impl Luma {
                     && saved.surface.alive()
                     && saved.kind.matches(self, &saved.shell)
             })
-            .and_then(|saved| saved.target.clone())
+            .and_then(|saved| self.resolve_dock_return(&saved.target))
     }
 
     /// Host focus loss revokes the borrowed seat, including when it had no
@@ -254,7 +285,7 @@ impl Luma {
             .current
             .as_ref()
             .filter(|saved| self.dock_context_valid(saved))
-            .map(|saved| saved.target.clone())
+            .map(|saved| self.resolve_dock_return(&saved.target))
     }
 
     /// Preserve the exact return intent before withdrawal invalidates the
@@ -272,7 +303,7 @@ impl Luma {
                     && self.active_window.as_ref() == Some(window)
                     && self.dock_context_valid(saved)
             })
-            .map(|saved| saved.target.clone())
+            .map(|saved| self.resolve_dock_return(&saved.target))
     }
 
     fn dock_seat_ready(&self) -> bool {
@@ -337,12 +368,13 @@ impl Luma {
                 self.dock_context_valid(saved)
                     && focused.as_ref().is_some_and(|f| saved.contains(f))
             })
-            .and_then(|saved| saved.target.clone());
-        let target = original_target.or_else(|| {
+            .map(|saved| saved.target.clone());
+        let target = original_target.unwrap_or_else(|| {
             focused
                 .as_ref()
                 .and_then(|f| self.window_for_keyboard_focus(f))
                 .filter(|w| self.popup_return_target_valid(w))
+                .map_or(DockReturn::Unfocused, DockReturn::Original)
         });
         self.cancel_dock_keyboard();
         self.discard_pending_ime_keys();
@@ -398,8 +430,9 @@ impl Luma {
     /// synthetic releases to either Shell controls or the returning application.
     pub(crate) fn leave_dock_keyboard(&mut self, event: KeyEvent) {
         let saved = self.dock_keyboard.current.take().unwrap();
+        let target = self.resolve_dock_return(&saved.target);
         self.note_input_focus_choice(event.gesture);
-        self.restore_dock_keyboard_focus(saved.target, event.time);
+        self.restore_dock_keyboard_focus(target, event.time);
     }
 
     pub(crate) fn restore_dock_keyboard_focus(&mut self, target: Option<Window>, time: u32) {

@@ -24,7 +24,7 @@ APP = 'org.luma.OutputProbe'
 COLOR = (204, 40, 64)
 
 
-def install_probe(base, profile, run, *, paint_switch=False):
+def install_probe(base, profile, run, *, paint_switch=False, close_marker=None):
     state = run/'output-probe.json'
     script = base/'output-probe.py'
     script.write_text('''import json, sys
@@ -59,6 +59,9 @@ if PAINT_SWITCH:
     paint.activated.connect(lambda: window.setStyleSheet('background-color: #24b35c'))
 timer = QTimer(window, interval=150)
 def report():
+    if CLOSE_MARKER and Path(CLOSE_MARKER).exists():
+        window.close()
+        return
     def describe(screen):
         return dict(name=screen.name(), rect=screen.geometry().getRect(), scale=screen.devicePixelRatio())
     temporary = Path(REPORT).with_suffix('.tmp')
@@ -69,7 +72,8 @@ timer.timeout.connect(report)
 timer.start()
 raise SystemExit(app.exec())
 '''.replace('SCRIPTS', repr(str(ROOT/'scripts'))).replace('APP_ID', repr(APP))
-       .replace('REPORT', repr(str(state))).replace('PAINT_SWITCH', repr(paint_switch)))
+       .replace('REPORT', repr(str(state))).replace('PAINT_SWITCH', repr(paint_switch))
+       .replace('CLOSE_MARKER', repr(str(close_marker) if close_marker else None)))
     data = profile/'data'
     entry = 'org.luma.Files.desktop'
     argv = read_entry(entry, data/'applications'/entry, os.environ).argv(os.environ)
