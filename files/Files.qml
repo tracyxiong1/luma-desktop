@@ -2076,6 +2076,14 @@ ApplicationWindow {
                     ScrollBar.vertical: ScrollBar {}
                     TapHandler {
                         parent: listing
+                        acceptedButtons: Qt.LeftButton
+                        onTapped: point => {
+                            const p = listing.mapToItem(listing.contentItem, point.position)
+                            if (listing.indexAt(p.x, p.y) < 0) listing.forceActiveFocus(Qt.MouseFocusReason)
+                        }
+                    }
+                    TapHandler {
+                        parent: listing
                         acceptedButtons: Qt.RightButton
                         property int pressGeneration: -1
                         onPressedChanged: if (pressed) pressGeneration = browser.generation
