@@ -276,6 +276,57 @@ def main():
                 response(1)
                 record('a path set through AT-SPI opens the entered directory and returns focus to the listing')
 
+                mixed = home/'Mixed selection'
+                nested = mixed/'00 Folder'
+                other = mixed/'01 Folder'
+                nested.mkdir(parents=True)
+                other.mkdir()
+                first_file = mixed/'a.txt'
+                link = mixed/'b.txt'
+                link_target = home/'Target for selection'
+                first_file.touch()
+                link_target.touch()
+                link.symlink_to(link_target)
+
+                request(multiple=True)
+                wait(lambda: actor.request('retarget', pid=current['pid']), 'the chooser with files and folders')
+                navigate(mixed)
+                ev('key', 'Home', 'shift+End')
+                at_row(3)
+                ev('key', 'ctrl+Home')
+                result['open_range_with_folders'] = selected_names(at_row(0))
+                assert result['open_range_with_folders'] == [first_file.name, link.name], result['open_range_with_folders']
+                folder_node = actor.node(nested.name, 'list item', focused=True)
+                assert 'selected' not in folder_node['states']
+                click('accept')
+                assert response(0)['uris'] == [first_file.as_uri(), link.as_uri()]
+                record('a range spanning folders returns only the selected files while a folder holds keyboard focus')
+
+                request(multiple=True)
+                navigate(mixed)
+                ev('key', 'Home', 'shift+Down')
+                assert selected_names(at_row(1)) == [other.name]
+                click('accept')
+                settled(other)
+                click('cancel')
+                response(1)
+                record('a range containing only folders leaves the focused folder available for navigation')
+
+                request(multiple=True)
+                navigate(mixed)
+                ev('key', 'Home', 'shift+End')
+                assert selected_names(at_row(3)) == [first_file.name, link.name]
+                link_target.rename(home/'Original selection target')
+                link_target.mkdir()
+                (mixed/'watch-trigger.txt').touch()
+                refreshed = wait(lambda: view if (view := ui()) and not view['browser_busy']
+                                 and any(row['name'] == link.name and row['directory'] for row in view['rows']) else None,
+                                 'the actual listing reloads the link as a directory')
+                assert selected_names(refreshed) == [first_file.name]
+                click('accept')
+                assert response(0)['uris'] == [first_file.as_uri()]
+                record('a selected link that becomes a folder leaves the file selection when the reader refreshes')
+
             direct_code='''import asyncio,json,sys
 from pathlib import Path
 sys.path.insert(0,str(Path.cwd()/'scripts'))

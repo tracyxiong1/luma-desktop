@@ -13,11 +13,19 @@ from chooser_batch import names as batch_names
 
 
 class ChooserBrowser(Browser):
-    def __init__(self,directory):
+    def __init__(self, directory, *, multiple_files=False):
         self.filter_rules=[];self.directory_only=False
+        self.multiple_files = multiple_files
         super().__init__(directory,tools=False)
 
     def scanOptions(self):return dict(filter=self.filter_rules,directory_only=self.directory_only)
+
+    def filter_selection(self, rows, selection, focused):
+        if not self.multiple_files or len(selection) < 2:
+            return selection
+        files = {row['_name'] for row in rows if row['_name'] in selection and not row['directory']}
+        # A folder-only range keeps its focused folder available for navigation.
+        return files or selection.intersection({focused})
 
 
 class Chooser(QObject):
@@ -45,7 +53,9 @@ class Chooser(QObject):
         current=request.get('current_file')
         if current:directory=os.path.dirname(current)
         if not os.path.isabs(directory):raise ValueError('The initial folder must be absolute')
-        self.browser=ChooserBrowser(directory);self.browser.filter_rules=self.rules();self.browser.directory_only=self.mode in ('directory','save-files')
+        self.browser = ChooserBrowser(directory, multiple_files=self.mode == 'open' and self.multiple)
+        self.browser.filter_rules = self.rules()
+        self.browser.directory_only = self.mode in ('directory', 'save-files')
         self._name=os.path.basename(current)if current else request.get('current_name','')
         self._busy=False;self._message='';self._confirmation=None;self._items=[];self.process=None;self.result=None;self.closing=False
         self.ui={};self.workers=set();self.browser.changed.connect(self.changed);self.changed.connect(self.record)

@@ -801,6 +801,7 @@ class Browser(QAbstractListModel):
                             self.restore_selection(tab, by_name)
                         else:
                             self.reconcile_scan_selection(tab, by_name, same_directory)
+                        tab.selection = self.filter_selection(pending, tab.selection, tab.selected)
                         tab.selected_row = next((i for i, row in enumerate(pending) if row['_name']==tab.selected), -1)
                         self.apply_scan_rows(tab, pending, previous_selection, same_directory)
                         self.update_places(message['places'])
@@ -937,9 +938,13 @@ class Browser(QAbstractListModel):
         if item := self.place_by_index(index):
             self.go(item['path'])
 
+    def filter_selection(self, rows, selection, focused):
+        return selection
+
     def set_selection(self, selection):
         tab = self.current
         tab.selection_pending = False
+        selection = self.filter_selection(tab.rows, selection, tab.selected)
         changed = tab.selection ^ selection
         tab.selection = selection
         if changed:
