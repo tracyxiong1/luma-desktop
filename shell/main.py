@@ -39,6 +39,9 @@ from content_open import ContentOpen
 from file_search import FileSearch
 from gtk_menu import ApplicationMenu
 
+# Core's wire limit includes the newline at the end of each message.
+CONTROL_FRAME_BYTES = 65536
+
 
 class ShellHealth(QObject):
     """Answer the session supervisor on the same event loop as the UI."""
@@ -972,12 +975,20 @@ class Desktop(QObject):
         self.command("hello", version=1, token=self.token)
 
     def receive(self):
-        self.buffer.extend(bytes(self.socket.readAll()))
-        if len(self.buffer) > 65536:
-            self.socket.abort()
-            return
-        while b"\n" in self.buffer:
-            line, _, self.buffer = self.buffer.partition(b"\n")
+        while True:
+            end = self.buffer.find(b"\n")
+            if end == -1:
+                remaining = CONTROL_FRAME_BYTES - len(self.buffer)
+                if not remaining:
+                    self.socket.abort()
+                    return
+                chunk = self.socket.read(remaining)
+                if not chunk:
+                    return
+                self.buffer.extend(bytes(chunk))
+                continue
+            line = self.buffer[:end]
+            del self.buffer[:end + 1]
             try:
                 message = json.loads(line)
             except (ValueError, UnicodeDecodeError):
