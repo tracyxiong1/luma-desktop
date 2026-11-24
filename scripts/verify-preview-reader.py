@@ -20,7 +20,7 @@ import zlib
 
 from PIL import Image
 from pdf_search_extract import load_pdfium
-from preview_fixtures import create, png, VECTOR_SVG, PROTECTED_FIXTURE, PROTECTED_PASSWORD
+from preview_fixtures import animated, create, png, VECTOR_SVG, PROTECTED_FIXTURE, PROTECTED_PASSWORD
 ROOT=Path(__file__).resolve().parents[1];WORKER=ROOT/'files/preview_worker.py'
 
 
@@ -37,6 +37,7 @@ def main():
     try:
         with tempfile.TemporaryDirectory(prefix='fixture-',dir=run)as temporary:
             folder=Path(temporary);expected=create(folder,protected=True)
+            animated(folder)
             def read(name,**values):
                 path=folder/name;request=dict(path=str(path),identity=identity(path),parent_pid=os.getpid(),width=640,height=480,page=0);request.update(values)
                 process=subprocess.Popen([str(ROOT/'.local/venv/bin/python'),str(WORKER)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE);children.append(process)
@@ -47,7 +48,10 @@ def main():
                     escaped = json.dumps(request['password'], ensure_ascii=True)[1:-1].encode()
                     assert escaped not in out and request['password'].encode() not in err
                     request['password'] = '<redacted>'
-                result.setdefault('runs',[]).append(dict(request=request,result={k:v for k,v in value.items()if k!='image'},stderr=err.decode()[-4096:]))
+                details = {k:v for k,v in value.items() if k not in ('image', 'frames')}
+                if 'frames' in value:
+                    details['frame_delays'] = [frame['delay'] for frame in value['frames']]
+                result.setdefault('runs',[]).append(dict(request=request,result=details,stderr=err.decode()[-4096:]))
                 return value
             def check(name):result['checks'].append(dict(name=name,passed=True));print(name,flush=True)
             value=read('01-text.txt');assert value['status']=='ready'and value['text']==expected and not value['truncated']
@@ -55,6 +59,31 @@ def main():
             value=read('02-image.png');image=Image.open(io.BytesIO(base64.b64decode(value['image']))).convert('RGB')
             assert value['format']=='png'and image.size==(240,160)and image.getpixel((60,80))==(255,0,0)and image.getpixel((180,80))==(0,0,255)
             check('actual PNG is decoded outside GUI and returned pixels match both source color regions')
+
+            for name, repeats in (('17-animation.gif', -1), ('18-animation.webp', 0)):
+                poster = read(name)
+                assert poster['status'] == 'ready' and poster['animated'] and 'frames' not in poster
+                playback = read(name, width=120, height=80, animation=True, target_identity=poster['target_identity'])
+                assert playback['status'] == 'ready' and playback['repeats'] == repeats, playback.get('message')
+                frames = playback['frames']
+                assert [frame['delay'] for frame in frames] == [480, 720]
+                for frame, color in zip(frames, ((255, 0, 0), (0, 0, 255))):
+                    canvas = Image.open(io.BytesIO(base64.b64decode(frame['png']))).convert('RGB')
+                    assert canvas.size == (120, 80) and canvas.getpixel((60, 40)) == color
+                copied = read(name, width=120, height=80, clipboard=True)
+                canvas = Image.open(io.BytesIO(base64.b64decode(copied['image']))).convert('RGB')
+                assert canvas.size == (240, 160) and canvas.getpixel((120, 80)) == (255, 0, 0)
+            assert read('19-still.gif')['animated'] is False
+            check('animated GIF and WebP decode timed frames and loop counts separately from the still preview and full-size copy')
+
+            red, blue = Image.new('RGB', (10, 10), 'red'), Image.new('RGB', (10, 10), 'blue')
+            red.save(folder/'too-many.gif', save_all=True, append_images=[blue, red] * 60, duration=100)
+            poster = read('too-many.gif')
+            limited = read('too-many.gif', animation=True, target_identity=poster['target_identity'])
+            assert limited['status'] == 'error' and '120 frame' in limited['message'] and 'frames' not in limited
+            changed = read('17-animation.gif', animation=True, target_identity=identity(folder/'19-still.gif'))
+            assert changed['status'] == 'error' and 'changed' in changed['message'] and 'frames' not in changed
+            check('playback enforces the frame budget and independently rechecks the still preview source identity')
 
             vector_pixels = []
             for name, image_format in (('08-vector.svg', 'svg'), ('08-vector.svgz', 'svgz')):

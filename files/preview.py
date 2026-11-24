@@ -7,10 +7,12 @@ from pathlib import Path
 import struct
 import sys
 
-from PySide6.QtCore import QObject,Property,QProcess,QTimer,Signal,Slot
+from PySide6.QtCore import QObject,Property,QProcess,Qt,QTimer,Signal,Slot
 from PySide6.QtGui import QImage
 from PySide6.QtQuick import QQuickImageProvider
-from preview_worker import CLIPBOARD_PNG_BYTES, MAX_MATCHES, MAX_MATCH_RECTS, valid_pdf_password, valid_query
+from preview_worker import (CLIPBOARD_PNG_BYTES, MAX_ANIMATION_EDGE, MAX_ANIMATION_FRAMES,
+                            MAX_ANIMATION_PNG_BYTES, MAX_FRAME_DELAY, MAX_MATCHES, MAX_MATCH_RECTS,
+                            MIN_FRAME_DELAY, valid_pdf_password, valid_query)
 from scan import display
 
 
@@ -27,6 +29,7 @@ class Images(QQuickImageProvider):
 
 class Preview(QObject):
     changed=Signal()
+    imageChanged=Signal()
     settled=Signal()
     findChanged = Signal()
 
@@ -51,6 +54,18 @@ class Preview(QObject):
         self._find_revision = 0
         self._page=0;self._width=1024;self._height=768;self._image_url='';self.closing=False
         self._resize=QTimer(self);self._resize.setSingleShot(True);self._resize.setInterval(100);self._resize.timeout.connect(self.refresh)
+        self._animation_timer = QTimer(self)
+        self._animation_timer.setSingleShot(True)
+        self._animation_timer.setTimerType(Qt.PreciseTimer)
+        self._animation_timer.timeout.connect(self.advanceAnimation)
+        self._animation_worker = None
+        self._animation_frames = []
+        self._animation_index = 0
+        self._animation_repeats = 0
+        self._animation_passes = 0
+        self._animation_finished = False
+        self._animation_message = ''
+        self._frame_revision = 0
         browser.changed.connect(self.selection_changed)
         if clipboard is not None:clipboard.changed.connect(self.cancelCopy)
 
@@ -67,14 +82,20 @@ class Preview(QObject):
     @Property(bool, notify=changed)
     def passwordRequired(self):return self._password_needed
     @Property(str,notify=changed)
-    def message(self):return display(self._copy_message or self._result.get('message',''))
+    def message(self):return display(self._animation_message or self._copy_message or self._result.get('message',''))
     @Property(bool,notify=changed)
     def canCopyImage(self):
         return self.clipboard is not None and self._opened and not self._copying and self.kind=='image' and self.status=='ready'
     @Property(str,notify=changed)
     def text(self):return self._result.get('text','')
-    @Property(str,notify=changed)
+    @Property(str,notify=imageChanged)
     def imageUrl(self):return self._image_url
+    @Property(bool, notify=changed)
+    def canPlayAnimation(self):return self.status == 'ready' and self._result.get('animated') is True
+    @Property(bool, notify=changed)
+    def animationPlaying(self):return self._animation_timer.isActive()
+    @Property(bool, notify=changed)
+    def animationLoading(self):return self._animation_worker is not None
     @Property(int, notify=changed)
     def viewRevision(self):return self._view_revision
     @Property(int,notify=changed)
@@ -133,6 +154,7 @@ class Preview(QObject):
         if(width,height)==(self._width,self._height):return
         self._width,self._height=width,height
         if self._opened and not self._copying and self.kind!='text' and not self.passwordRequired:
+            self.pauseAnimation()
             self._resize.start()
             self.changed.emit()
 
@@ -152,12 +174,13 @@ class Preview(QObject):
     @Slot()
     def close(self):
         self.cancel();self._opened=False;self._generation+=1;self._result={};self._image_url='';self._kind_hint='';self._pages_hint=0
+        self.resetAnimation()
         self.reset_find_scope()
         self._pdf_password = None
         self._password_needed = False
         self._view_key = None
         self._copy_message=''
-        self.provider.image=QImage();self.provider.key='';self.changed.emit()
+        self.provider.image=QImage();self.provider.key='';self.imageChanged.emit();self.changed.emit()
 
     def shutdown(self):self.closing=True;self.close()
 
@@ -301,7 +324,132 @@ class Preview(QObject):
         if not self.canCopyImage or self.browser.busy:return
         row=self.selected()
         if row is None or self.signature(row)!=self._signature:return
+        self._animation_message = ''
         self.start(row,copy_image=True)
+
+    def showPng(self, encoded, key, *, max_side=2048):
+        if (not 24 <= len(encoded) <= 20 * 1024 * 1024
+                or encoded[:8] != b'\x89PNG\r\n\x1a\n' or encoded[12:16] != b'IHDR'):
+            raise ValueError('The preview renderer returned an invalid image.')
+        width, height = struct.unpack('>II', encoded[16:24])
+        if not 0 < width <= max_side or not 0 < height <= max_side:
+            raise ValueError('The preview renderer exceeded its pixel limit.')
+        image = QImage.fromData(encoded, 'PNG')
+        if image.isNull() or (image.width(), image.height()) != (width, height):
+            raise ValueError('The preview image could not be displayed.')
+        self.provider.image = image
+        self.provider.key = key
+        self._image_url = 'image://preview/' + key
+        self.imageChanged.emit()
+
+    @Slot()
+    def pauseAnimation(self):
+        active = self.animationPlaying or self.animationLoading
+        self._animation_timer.stop()
+        if self._animation_worker is not None:
+            worker, self._animation_worker = self._animation_worker, None
+            worker.kill()
+            self._animation_message = ''
+        if active:
+            self.changed.emit()
+
+    def resetAnimation(self):
+        self.pauseAnimation()
+        self._animation_frames = []
+        self._animation_index = self._animation_passes = 0
+        self._animation_finished = False
+        self._animation_message = ''
+
+    @Slot()
+    def toggleAnimation(self):
+        if self.animationPlaying or self.animationLoading:
+            self.pauseAnimation()
+            return
+        if not self._opened or not self.canPlayAnimation or self.browser.busy:
+            return
+        row = self.selected()
+        target = self._result.get('target_identity')
+        if row is None or self.signature(row) != self._signature or target is None:
+            return
+        self._animation_message = self._copy_message = ''
+        if self._animation_frames:
+            if self._animation_finished:
+                self._animation_index = self._animation_passes = 0
+                self._animation_finished = False
+                self.showAnimationFrame()
+            else:
+                self._animation_timer.start(self._animation_frames[self._animation_index][0])
+            self.changed.emit()
+            return
+
+        worker = QProcess(self)
+        self._animation_worker = worker
+        self._animation_message = 'Preparing animation…'
+        signature = self._signature
+
+        def complete(value, error):
+            if self._animation_worker is not worker:
+                return
+            self._animation_worker = None
+            self._animation_message = ''
+            row = self.selected()
+            if not self._opened or row is None or self.signature(row) != signature:
+                return
+            try:
+                if error or value.get('status') != 'ready':
+                    raise ValueError(error or value.get('message', 'The animation could not be played.'))
+                if value.get('target_identity') != target:
+                    raise ValueError('The image changed. Reopen its preview and try again.')
+                frames, repeats = value.get('frames'), value.get('repeats')
+                if (not isinstance(frames, list) or not 2 <= len(frames) <= MAX_ANIMATION_FRAMES
+                        or type(repeats) is not int or not -1 <= repeats <= 65535):
+                    raise ValueError('The animation response is invalid.')
+                decoded = []
+                total = 0
+                for frame in frames:
+                    delay = frame['delay']
+                    if type(delay) is not int or not MIN_FRAME_DELAY <= delay <= MAX_FRAME_DELAY:
+                        raise ValueError('The animation has invalid timing.')
+                    png = base64.b64decode(frame['png'], validate=True)
+                    total += len(png)
+                    if total > MAX_ANIMATION_PNG_BYTES:
+                        raise ValueError('The animation exceeded its playback limit.')
+                    decoded.append((delay, png))
+                self._animation_frames = decoded
+                self._animation_repeats = repeats
+                self._animation_index = self._animation_passes = 0
+                self._animation_finished = False
+                self.showAnimationFrame()
+            except (ValueError, KeyError, TypeError) as exc:
+                self._animation_message = str(exc)
+
+        operation = dict(animation=True, width=self._width, height=self._height, target_identity=target)
+        self.launch_worker(worker, row, operation, complete)
+        self.changed.emit()
+
+    def showAnimationFrame(self):
+        delay, png = self._animation_frames[self._animation_index]
+        self._frame_revision += 1
+        try:
+            self.showPng(png, f'frame-{self._frame_revision}', max_side=MAX_ANIMATION_EDGE)
+        except ValueError as exc:
+            self.resetAnimation()
+            self._animation_message = str(exc)
+            self.changed.emit()
+            return
+        self._animation_timer.start(delay)
+
+    def advanceAnimation(self):
+        if self._animation_index + 1 < len(self._animation_frames):
+            self._animation_index += 1
+        elif self._animation_repeats < 0 or self._animation_passes < self._animation_repeats:
+            self._animation_index = 0
+            self._animation_passes += 1
+        else:
+            self._animation_finished = True
+            self.changed.emit()
+            return
+        self.showAnimationFrame()
 
     def start(self,row,*,copy_image):
         self.cancel();self._generation+=1;generation=self._generation
@@ -321,7 +469,9 @@ class Preview(QObject):
         if copy_image:
             self._copying=True;self._copy_message='Copying image…'
         else:
+            self.resetAnimation()
             self._result={};self._image_url='';self.provider.image=QImage();self.provider.key=''
+            self.imageChanged.emit()
         viewport=(self._width,self._height)
         attempting_password = self._password_needed
         process=QProcess(self);self._process=process
@@ -345,14 +495,7 @@ class Preview(QObject):
                     self._copy_message='Image copied.'
                 elif 'image'in value:
                     encoded=base64.b64decode(value.pop('image'),validate=True)
-                    if len(encoded)>20*1024*1024 or encoded[:8]!=b'\x89PNG\r\n\x1a\n' or encoded[12:16]!=b'IHDR':
-                        raise ValueError('The preview renderer returned an invalid image.')
-                    w,h=struct.unpack('>II',encoded[16:24])
-                    if not 0<w<=2048 or not 0<h<=2048:raise ValueError('The preview renderer exceeded its pixel limit.')
-                    image=QImage.fromData(encoded,'PNG')
-                    if image.isNull()or(image.width(),image.height())!=(w,h):raise ValueError('The preview image could not be displayed.')
-                    self.provider.image=image;self.provider.key=str(generation)
-                    self._image_url='image://preview/'+str(generation)
+                    self.showPng(encoded, str(generation))
                 if not copy_image:
                     self._result=value
                     self._password_needed = value.get('status') == 'password_required'
@@ -459,5 +602,6 @@ class Preview(QObject):
             page=self.page,pages=self.pages,image_url=self.imageUrl,text_length=len(text),text_sha256=hashlib.sha256(text.encode()).hexdigest(),text_prefix=text[:512],
             pdf_find=self.findView, pdf_find_worker=self._find_worker.processId() if self._find_worker else None,
             copying=self._copying,copy_message=self._copy_message,
+            animation_playing=self.animationPlaying, animation_loading=self.animationLoading, animation_message=self._animation_message,
             worker_pid=self._process.processId()if self._process else None,workers=[p.processId()for p in self._workers],request_width=self._width,request_height=self._height,
             watchdogs=[dict(pid=p.processId(),active=t.isActive(),remaining_ms=t.remainingTime())for p,t in self._watchdogs.items()])

@@ -26,6 +26,12 @@ SEARCH_GRID = 10000
 # The same PNG can cross the session's capped XWayland selection bridge.
 CLIPBOARD_PNG_BYTES=4*1024*1024
 FORMATS={'png','jpeg','jpg','webp','gif','bmp','tiff','tif','ico','pbm','pgm','ppm','xbm','xpm'}
+ANIMATION_FORMATS = {'gif', 'webp'}
+MAX_ANIMATION_EDGE = 1024
+MAX_ANIMATION_FRAMES = 120
+MAX_ANIMATION_PNG_BYTES = 12 * 1024 * 1024
+MIN_FRAME_DELAY = 50
+MAX_FRAME_DELAY = 60_000
 
 
 def identity(s):return dict(dev=s.st_dev,ino=s.st_ino,mode=s.st_mode,size=s.st_size,mtime=s.st_mtime_ns,ctime=s.st_ctime_ns)
@@ -37,11 +43,15 @@ def preload_qt():
     preload_python_gui()
 
 
-def png_result(image,*,clipboard=False,**metadata):
+def encode_png(image):
     from PySide6.QtCore import QBuffer,QByteArray,QIODevice
     encoded=QByteArray();out=QBuffer(encoded);out.open(QIODevice.WriteOnly)
     if not image.save(out,'PNG'):raise ValueError('The preview image could not be encoded.')
-    data=bytes(encoded)
+    return bytes(encoded)
+
+
+def png_result(image,*,clipboard=False,**metadata):
+    data = encode_png(image)
     if clipboard and len(data)>CLIPBOARD_PNG_BYTES:
         raise ValueError('The full-size PNG exceeds the 4 MiB clipboard limit.')
     if len(data)>20*1024*1024:raise ValueError('The preview image exceeds its output limit.')
@@ -52,7 +62,31 @@ def raster(data,width,height,format_name,*,clipboard=False):
     from raster_image import decode_raster
     image,size,animated=decode_raster(data,width,height,format_name,original_size=clipboard)
     return png_result(image,clipboard=clipboard,kind='image',width=size.width(),height=size.height(),format=format_name,
-                      message='First frame' if animated else '')
+                      animated=animated and format_name in ANIMATION_FORMATS)
+
+
+def animation(data, width, height, format_name):
+    from raster_image import raster_reader, read_raster_frame
+
+    width, height = min(width, MAX_ANIMATION_EDGE), min(height, MAX_ANIMATION_EDGE)
+    reader, buffer, _ = raster_reader(data, width, height, format_name)
+    if not reader.supportsAnimation():
+        raise ValueError('This image does not contain a supported animation.')
+    frames = []
+    total = 0
+    while reader.canRead():
+        if len(frames) == MAX_ANIMATION_FRAMES:
+            raise ValueError('This animation exceeds the 120 frame preview limit.')
+        image = read_raster_frame(reader, width, height)
+        delay = max(MIN_FRAME_DELAY, min(MAX_FRAME_DELAY, reader.nextImageDelay()))
+        png = encode_png(image)
+        total += len(png)
+        if total > MAX_ANIMATION_PNG_BYTES:
+            raise ValueError('This animation exceeds the 12 MiB playback limit.')
+        frames.append(dict(delay=delay, png=base64.b64encode(png).decode()))
+    if len(frames) < 2:
+        raise ValueError('This image does not contain a supported animation.')
+    return dict(status='ready', frames=frames, repeats=reader.loopCount())
 
 
 class PdfPasswordRequired(Exception):
@@ -169,6 +203,7 @@ def preview(request):
     path=request['path'];before=identity(os.lstat(path))
     clipboard=request.get('clipboard',False)
     searching = 'query' in request
+    playing = request.get('animation', False)
     password = request.get('password')
     if 'password' in request and not valid_pdf_password(password):
         raise ValueError('Enter a valid PDF password.')
@@ -179,6 +214,8 @@ def preview(request):
         if (password is not None and target != request.get('target_identity')
                 or searching and target != request.get('target_identity', target)):
             raise ValueError('The PDF changed. Reopen its preview and try again.')
+        if playing and (clipboard or searching or password is not None or target != request.get('target_identity')):
+            raise ValueError('The image changed. Reopen its preview and try again.')
         if not stat.S_ISREG(target['mode']):return dict(status='unsupported',kind='special',message='Preview is available for regular files only.')
         if identity(os.lstat(path))!=before:raise ValueError('The selected item changed while opening it.')
         head=bytearray();head_limit=min(target['size'],TEXT_BYTES+4)
@@ -210,6 +247,8 @@ def preview(request):
                     if not image_format and extension in SVG_FORMATS:
                         image_format = 'svg'
             vector = image_format in SVG_FORMATS
+            if playing and image_format not in ANIMATION_FORMATS:
+                raise ValueError('Playback is available for animated GIF and WebP files.')
             if clipboard and (is_pdf or (image_format not in FORMATS and not vector)):
                 raise ValueError('The selected file is not a supported image.')
             if is_pdf or image_format:
@@ -238,7 +277,10 @@ def preview(request):
                         result = pdf(bytes(data), width, height, int(request.get('page', 0)), password)
                     else:
                         application = QCoreApplication([])
-                        result = raster(bytes(data), width, height, image_format, clipboard=clipboard)
+                        if playing:
+                            result = animation(bytes(data), width, height, image_format)
+                        else:
+                            result = raster(bytes(data), width, height, image_format, clipboard=clipboard)
             else:result=text(head,target['size'])
         except PdfPasswordRequired:
             result = dict(status='password_required', kind='pdf',

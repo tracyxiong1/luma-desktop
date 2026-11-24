@@ -29,6 +29,17 @@ VECTOR_SVG = b'''<svg xmlns="http://www.w3.org/2000/svg" width="240" height="160
 </svg>'''
 
 
+def animated(directory):
+    from PIL import Image
+
+    red = Image.new('RGB', (240, 160), (255, 0, 0))
+    blue = Image.new('RGB', red.size, (0, 0, 255))
+    red.save(directory/'17-animation.gif', save_all=True, append_images=[blue], duration=[480, 720], loop=0)
+    red.save(directory/'18-animation.webp', save_all=True, append_images=[blue], duration=[480, 720],
+             loop=1, lossless=True)
+    red.save(directory/'19-still.gif')
+
+
 def create(directory, *, third_page=False, search_text=False, protected=False):
     directory=Path(directory);directory.mkdir(parents=True,exist_ok=True)
     content='<b>Literal preview</b>\n中文与 emoji 🐱 · e\u0301\nمرحبا — Hello\n'

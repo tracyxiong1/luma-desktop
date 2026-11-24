@@ -63,6 +63,7 @@ def main():
     parser.add_argument('--preview-page-jump', action='store_true', help='verify direct PDF page entry through keyboard and AT-SPI')
     parser.add_argument('--preview-find', action='store_true', help='verify in-document PDF search and painted match highlights')
     parser.add_argument('--preview-password', action='store_true', help='verify unlocking a protected PDF and clearing its password')
+    parser.add_argument('--preview-animation', action='store_true', help='verify GIF and WebP preview playback and cancellation')
     parser.add_argument('--standard-find-announcements', action='store_true',
                         help='require the PDF search reader to receive the standard AT-SPI Announcement signal')
     parser.add_argument('--preview-layout', action='store_true', help='verify Quick Preview stays within the client during output changes')
@@ -88,7 +89,7 @@ def main():
     args.preview_navigation = args.preview_navigation or args.preview_anchor
     args.preview_layout = args.preview_layout or args.preview_anchor or args.preview_page_jump
     args.preview_keyboard = args.preview_keyboard or args.preview_navigation or args.preview_page_jump
-    args.preview = args.preview or args.preview_keyboard or args.preview_layout
+    args.preview = args.preview or args.preview_keyboard or args.preview_layout or args.preview_animation
     args.batch_tasks = args.batch_tasks or args.batch_status
     args.breadcrumb_focus = args.breadcrumb_focus or args.breadcrumb_wheel
     task_speech = bool(args.orca_runtime and args.task_recovery)
@@ -241,7 +242,7 @@ if sys.argv[0].endswith('/files/task_worker.py'):
 """.replace('TASK_GATE',repr(str(task_gate))))
             result.setdefault('private_sources',{})[str(module.relative_to(ROOT))]=digest(module)
         if args.preview:
-            from preview_fixtures import create
+            from preview_fixtures import animated, create
             preview_folder=fixture/'Preview'
             preview_expected=create(preview_folder, third_page=args.preview_page_jump, search_text=args.preview_find,
                                     protected=args.preview_password)
@@ -250,6 +251,8 @@ if sys.argv[0].endswith('/files/task_worker.py'):
             (preview_folder/'12-after.txt').write_text('Current selection after held read')
             (preview_folder/'13-late.txt').write_text('Completed old response must stay old')
             (preview_folder/'14-after-late.txt').write_text('Current selection after completed old response')
+            if args.preview_animation:
+                animated(preview_folder)
             preview_hashes={p.name:digest(p)for p in preview_folder.iterdir()if p.is_file()}
             if not args.held_read and not args.task_recovery and not args.batch_tasks:
                 gate=run/'preview-gate';gate.mkdir();module=gate/'sitecustomize.py';module.write_text('')
@@ -267,11 +270,14 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
     _loads=json.loads
     _late=False
     _find_target=None
+    _animation_target=None
     def _preview_loads(*args,**kwargs):
-        global _find_target
+        global _find_target,_animation_target
         value=_loads(*args,**kwargs)
         if isinstance(value,dict) and 'query' in value and 'parent_pid' in value:
             _find_target=value.get('path')
+        if isinstance(value,dict) and value.get('animation') is True and 'parent_pid' in value:
+            _animation_target=value.get('path')
         return value
     def _hold(stage):
         ticks=Path('/proc/self/stat').read_text().rsplit(') ',1)[1].split()[19]
@@ -286,6 +292,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
             if path==HELD_TARGET and (_preview_gate/'arm').exists():_hold('after_actual_read')
             if path==LATE_TARGET and (_preview_gate/'arm-late').exists():_late=True
             if path==_find_target and (_preview_gate/'arm-find').exists():_hold('after_find_read')
+            if path==_animation_target and (_preview_gate/'arm-animation').exists():_hold('after_animation_read')
         return data
     def _preview_print(*args,**kwargs):
         result=_print(*args,**kwargs)
@@ -342,10 +349,10 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 if pid and pid not in readers:
                     info=_transport.identity(pid)
                     if info:readers[pid]=info
-                pid=value.get('preview',{}).get('worker_pid')
-                if pid and pid not in preview_workers:
-                    info=_transport.identity(pid)
-                    if info:preview_workers[pid]=info
+                for pid in value.get('preview', {}).get('workers', ()):
+                    if pid and pid not in preview_workers:
+                        info=_transport.identity(pid)
+                        if info:preview_workers[pid]=info
                 return value
 
             def event_mark():
@@ -1549,7 +1556,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                         y=(w['y']-w['geometry_offset']['y']+box['y']+(box['height']-painted['height'])/2+painted['height']*fraction_y)*scale
                         shot=capture(session['display'],session['xauthority'],run/filename,session['host_window'])
                         actual=shot.getpixel((round(x),round(y)))[:3]
-                        return dict(actual=actual,expected=expected,x=x,y=y)if actual==expected else None
+                        return dict(actual=actual,expected=expected,x=x,y=y)if expected is None or actual==expected else None
                     return wait(observed,'actual rendered preview pixels '+filename,15)
                 image_red=preview_pixel(.25,.5,(255,0,0),'preview-image.png');image_blue=preview_pixel(.75,.5,(0,0,255),'preview-image.png')
                 result['preview_image_pixels']=[image_red,image_blue]
@@ -2107,6 +2114,72 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                         orca = speech = None
                     actor.close()
                     actor = None
+                if args.preview_animation:
+                    click('previewClose')
+                    wait(lambda: not files()['ui'].get('previewVisible'), 'close before the animated image')
+                    choose('17-animation.gif', False)
+                    ev('key', 'space')
+                    preview_ready('17-animation.gif', 'image')
+                    time.sleep(.55)
+                    assert not files()['preview']['animation_playing']
+                    red = (255, 0, 0)
+                    blue = (0, 0, 255)
+                    preview_pixel(.25, .55, red, 'preview-animation-poster.png')
+
+                    (preview_gate/'held.json').unlink(missing_ok=True)
+                    (preview_gate/'arm-animation').touch()
+                    click('previewAnimation')
+                    held = wait(lambda: (reading := read('preview-gate-control/held.json'))
+                                and reading['stage'] == 'after_animation_read'
+                                and reading['pid'] in files()['preview']['workers'] and reading,
+                                'the playback worker is stopped during its actual read')
+                    assert held['parent'] == app_pid
+                    assert _transport.identity(held['pid'])['start_ticks'] == held['start_ticks']
+                    click('previewNext')
+                    preview_ready('18-animation.webp', 'image')
+                    wait(lambda: not (info := _transport.identity(held['pid']))
+                         or info['start_ticks'] != held['start_ticks'], 'changing document reaps the held playback worker')
+                    assert not files()['preview']['animation_playing']
+                    (preview_gate/'arm-animation').unlink()
+                    record('changing files reaps a stopped real playback worker and leaves the next image paused')
+
+                    click('previewPrevious')
+                    preview_ready('17-animation.gif', 'image')
+                    accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+                    actor = accessibility(session, run)
+                    wait(lambda: actor.request('retarget', pid=app_pid), 'Files AT-SPI application for animation')
+                    play = actor.node('Play animation', 'push button')
+                    actor.request('focus', path=play['path'])
+                    ev('key', 'space')
+                    wait(lambda: files()['preview']['animation_playing'], 'Space plays from the focused animation button')
+                    actor.node('Pause animation', 'push button', focused=True)
+                    gif_blue = preview_pixel(.25, .55, blue, 'preview-animation-gif-blue.png')
+                    gif_red = preview_pixel(.25, .55, red, 'preview-animation-gif-repeat.png')
+                    ev('key', 'space')
+                    wait(lambda: not files()['preview']['animation_playing'], 'Space pauses the focused animation')
+                    paused = preview_pixel(.25, .55, None, 'preview-animation-gif-paused.png')
+                    time.sleep(.8)
+                    assert preview_pixel(.25, .55, None, 'preview-animation-gif-paused.png')['actual'] == paused['actual']
+                    record('keyboard-accessible GIF playback advances and loops actual pixels, then holds the paused frame',
+                           pixels=[gif_blue, gif_red, paused])
+                    actor.close()
+                    actor = None
+
+                    click('previewNext')
+                    preview_ready('18-animation.webp', 'image')
+                    click('previewAnimation')
+                    wait(lambda: files()['preview']['animation_playing'], 'WebP starts playback')
+                    webp_blue = preview_pixel(.25, .55, blue, 'preview-animation-webp-blue.png')
+                    wait(lambda: not files()['preview']['animation_playing'], 'one-pass WebP stops on its last frame')
+                    assert preview_pixel(.25, .55, None, 'preview-animation-webp-finished.png')['actual'] == blue
+                    click('previewAnimation')
+                    wait(lambda: files()['preview']['animation_playing'], 'finished WebP can be replayed')
+                    replay = preview_pixel(.25, .55, red, 'preview-animation-webp-replay.png')
+                    click('previewNext')
+                    still = preview_ready('19-still.gif', 'image')
+                    assert not still['preview']['animation_playing'] and not still['ui']['previewAnimation']
+                    record('one-pass WebP stops on its last frame, replays from the first, and single-frame GIF hides Play',
+                           pixels=[webp_blue, replay])
                 assert all(digest(preview_folder/name)==before for name,before in preview_hashes.items())
                 result['preview_final']=files();result['preview_source_hashes']=preview_hashes
                 click('previewClose');wait(lambda:not files()['ui'].get('previewVisible'),'normal preview Close')

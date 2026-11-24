@@ -120,9 +120,11 @@ python3 scripts/verify-files.py --tasks --task-recovery --batch-tasks --tasks-na
 
 ## 快速预览
 
-在文件列表选择普通文件后按 Space 打开预览。Space、Escape 或 Close 关闭。Previous/Next 切换文件。PDF 可用 Page Down 和 Page Up 翻页，也可以在页码框输入页码，按 Enter 直接跳转。图片和 PDF 提供缩放、滚动与 Fit。打开文本时，键盘焦点进入只读正文，可选择和复制，HTML 标记按文字显示。当前支持 UTF-8、带 BOM 的 UTF-16、Qt 支持的常见栅格图片、自包含 SVG 和 SVGZ，以及 PDF。动画栅格图显示首帧，矢量图以静态方式渲染。默认应用打开见上方“打开方式”。
+在文件列表选择普通文件后按 Space 打开预览。Space、Escape 或 Close 关闭。Previous/Next 切换文件。PDF 可用 Page Down 和 Page Up 翻页，也可以在页码框输入页码，按 Enter 直接跳转。图片和 PDF 提供缩放、滚动与 Fit。打开文本时，键盘焦点进入只读正文，可选择和复制，HTML 标记按文字显示。当前支持 UTF-8、带 BOM 的 UTF-16、Qt 支持的常见栅格图片、自包含 SVG 和 SVGZ，以及 PDF。矢量图以静态方式渲染。默认应用打开见上方“打开方式”。
 
-在图片预览中使用 **Copy Image** 或 Ctrl+C，可把 PNG 放入会话剪贴板。栅格图保留原分辨率，矢量图按文档默认像素尺寸生成，二者都保留透明度。PNG 上限为 4 MiB，超过上限时原剪贴板仍可使用。切换选中项、关闭预览、失去窗口焦点或有更新的剪贴板内容时，待完成的复制会取消。
+GIF 和 WebP 动图打开时显示首帧。选择 **Play** 播放，选择 **Pause** 停在当前帧。按钮获得焦点后可用 Space 操作。播放遵循文件的循环设置，有限循环结束后保留末帧，下一次播放从首帧开始。窗口失去焦点时暂停，切换文件或重新渲染视口后回到首帧。播放最多解码 120 帧，每边最多 1024 像素，解码后的 PNG 合计最多 12 MiB，单帧延时限制在 50 毫秒至 60 秒。超限时仍可查看和复制首帧。
+
+在图片预览中使用 **Copy Image** 或 Ctrl+C，可把 PNG 放入会话剪贴板。栅格图保留原分辨率，动图复制首帧，矢量图按文档默认像素尺寸生成，均保留透明度。PNG 上限为 4 MiB，超过上限时原剪贴板仍可使用。切换选中项、关闭预览、失去窗口焦点或有更新的剪贴板内容时，待完成的复制会取消。
 
 图片和 PDF 预览中，Ctrl+= 放大，Ctrl+- 缩小，Ctrl+0 恢复 Fit。预览图形有焦点边框时，可以用方向键查看放大后超出显示区域的部分。
 
@@ -147,6 +149,7 @@ python3 scripts/verify-image-clipboard.py --remote-input
 python3 scripts/verify-files.py --preview
 python3 scripts/verify-files.py --preview --remote-input
 python3 scripts/verify-files.py --preview-password
+python3 scripts/verify-files.py --preview-animation
 ```
 
 完整格式和 PDF 加密方式矩阵、字体和色彩一致性、超长文档、读屏、混合 DPI、多屏及长期资源预算仍待验证。

@@ -32,7 +32,12 @@ ApplicationWindow {
         fileWindows.closeWindow(browser)
     }
     Connections { target: browser; function onCloseReady() { root.close(); } }
-    onActiveChanged: if (!active) filePreview.cancelCopy()
+    onActiveChanged: {
+        if (!active) {
+            filePreview.cancelCopy()
+            filePreview.pauseAnimation()
+        }
+    }
     onVisibleChanged: if (visible) fitToOutput()
     function focusFiles() { listing.forceActiveFocus(Qt.OtherFocusReason); }
     function locate() { address.forceActiveFocus(); address.selectAll(); }
@@ -320,6 +325,14 @@ ApplicationWindow {
                 RowLayout {
                     Layout.fillWidth: true
                     Label { id: previewStatus; Layout.fillWidth: true; Layout.preferredHeight: 32; Layout.minimumHeight: 32; Layout.maximumHeight: 32; maximumLineCount: 2; elide: Text.ElideRight; text: previewPageNumber.errorText || (filePreview.busy ? "Loading preview…" : filePreview.message); textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: previewPageNumber.errorText ? theme.tokens.colors.errorStrong : theme.tokens.colors.muted }
+                    Button {
+                        id: previewAnimation
+                        visible: filePreview.canPlayAnimation
+                        enabled: !browser.busy
+                        text: filePreview.animationLoading ? "Cancel" : filePreview.animationPlaying ? "Pause" : "Play"
+                        Accessible.name: text + " animation"
+                        onClicked: filePreview.toggleAnimation()
+                    }
                     Button { id: previewCopyImage; text: "Copy Image"; visible: filePreview.kind === "image"; enabled: filePreview.canCopyImage && !browser.busy; onClicked: filePreview.copyImage() }
                     Button { id: previewFind; text: "Find"; Accessible.name: "Find in PDF"; visible: filePreview.kind === "pdf" && filePreview.pages > 0 && !filePreview.passwordRequired && !previewDialog.findOpen; onClicked: previewDialog.openFind() }
                 }
@@ -1568,7 +1581,7 @@ ApplicationWindow {
             queueButton: box(queueButton), queueVisible: queueDialog.visible, batchDetailsVisible: batchDetailsDialog.visible, batchDetailsCount: batchDetailsList.count, batchButtons: batchButtons, retryButtons: retryButtons,
             previewVisible: previewDialog.visible, previewOpened: previewDialog.opened, previewTextLength: previewText.text.length, previewTextPrefix: previewText.text.slice(0,512), previewReadOnly: previewText.readOnly, previewTextFormat: previewText.textFormat,
             previewImageStatus: previewImage.status, previewZoom: previewDialog.zoom, previewZoomIn: box(previewZoomIn), previewFit: box(previewFit), previewImageScroll: {x:previewImageScroll.contentX,y:previewImageScroll.contentY,width:previewImageScroll.contentWidth,height:previewImageScroll.contentHeight}, previewImagePainted: {width:previewImage.paintedWidth,height:previewImage.paintedHeight}, previewImageSize: {width: previewImage.sourceSize.width,height: previewImage.sourceSize.height}, previewViewport: box(previewViewport),
-            previewNext: box(previewNext), previewPrevious: box(previewPrevious), previewPageNext: box(previewPageNext), previewPagePrevious: box(previewPagePrevious), previewRetry: box(previewRetry), previewCopyImage: box(previewCopyImage), previewClose: box(previewDialog.standardButton(Dialog.Close)),
+            previewNext: box(previewNext), previewPrevious: box(previewPrevious), previewPageNext: box(previewPageNext), previewPagePrevious: box(previewPagePrevious), previewRetry: box(previewRetry), previewCopyImage: box(previewCopyImage), previewAnimation: previewAnimation.visible ? box(previewAnimation) : ({}), previewClose: box(previewDialog.standardButton(Dialog.Close)),
             previewPageNumber: box(previewPageNumber), previewPageNumberVisible: previewPageNumber.visible,
             previewPageNumberText: previewPageNumber.text, previewPageNumberError: previewPageNumber.errorText,
             previewPassword: box(pdfPassword),
