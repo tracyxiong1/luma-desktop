@@ -1750,6 +1750,7 @@ ApplicationWindow {
                             enabled: modelData.available
                             highlighted: browser.path === modelData.path
                             Accessible.name: modelData.label + (modelData.read_only ? ", read-only location" : "")
+                            Keys.onReturnPressed: clicked()
                             onClicked: { Qt.callLater(root.focusFiles); browser.place(index); }
                             contentItem: Label { text: placeRow.text; textFormat: Text.PlainText; color: theme.tokens.colors.text; elide: Text.ElideRight }
                             background: Rectangle {

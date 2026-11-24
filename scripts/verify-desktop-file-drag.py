@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise desktop icon drags through Files and the running Files Dock entry."""
+"""Exercise file drags between the desktop, Files and the running Files Dock entry."""
 import argparse
 import hashlib
 import json
@@ -22,8 +22,8 @@ DESKTOP = ICONS['desktop_items']
 FILES = COPY['FILES']
 
 
-def exercise(home, desk, record):
-    desktop, destination = home/'Desktop', home/'Destination'
+def exercise(home, desktop, desk, record):
+    destination = home/'Destination'
     raw = desktop/os.fsdecode(b'raw-\xff.txt')
     raw.write_bytes(b'native desktop drag\x00\n')
     album = desktop/'Album'
@@ -98,6 +98,72 @@ def exercise(home, desk, record):
                      f'Files reports a new batch with {expected}')
         wait(settled, 'the native drop ends and releases the pointer')
         return batch['id']
+
+    def desktop_location():
+        return next((row for row in ui()['visiblePlaces'] if row['path'] == str(desktop)), None)
+
+    def wait_for_files():
+        return wait(lambda: not files()['busy'] and not files()['task_busy']
+                    and files()['generation'] == ui()['generation'], 'the Files listing and queue are current')
+
+    def drag_to_desktop(source, mode):
+        wait_for_files()
+        row = wait(lambda: next((row for row in ui()['visibleRows'] if row['name'] == source.name), None),
+                   'the source row in Files is visible')
+        window = desk.window(FILES)
+        x, y = point(window, row['geometry'])
+        location = wait(desktop_location, 'the configured desktop is a visible Files location')
+        desk.send('mousemove', x, y)
+        wait(lambda: metrics()['pointer_window'] == window['id'], 'the pointer reaches the source Files window')
+        if mode == 'move':
+            desk.send('keydown', 'Shift_L')
+        desk.send('mousedown', 1, 'sleep', .06, 'mousemove', x + 25, y)
+        wait(lambda: ui()['fileDragActive'], 'Files starts the native file drag')
+        target_x, target_y = point(window, location['geometry'])
+        desk.send('mousemove', target_x, target_y, 'sleep', .08, 'mousemove', target_x + 2, target_y)
+        wait(lambda: (row := desktop_location()) and row['mode'] == mode, f'Desktop highlights the {mode} drop')
+
+    def finish_move(expected):
+        try:
+            return finish(expected)
+        finally:
+            desk.send('keyup', 'Shift_L')
+
+    locations = files()['places']
+    assert [row['path'] for row in locations if row['label'] == 'Desktop'] == [str(desktop)], locations
+    assert not any(row['path'] == str(home/'Desktop') for row in locations)
+    desk.click(desk.window(FILES), wait(desktop_location, 'the configured Desktop shortcut is visible')['geometry'])
+    APPLICATION['expect_tabs'](desk.run, [desktop], 0)
+    wait(lambda: any(row['name'] == 'Album' for row in ui()['visibleRows']), 'Files displays the desktop folder contents')
+    APPLICATION['navigate'](desk, destination)
+    APPLICATION['expect_tabs'](desk.run, [destination], 0)
+    record('the Desktop location opens the same custom XDG directory used by the actual desktop icons')
+
+    to_copy = destination/'Copy to Desktop.txt'
+    to_move = destination/'Move to Desktop.txt'
+    to_copy.write_bytes(b'copy to desktop\x00')
+    to_move.write_bytes(b'move to desktop\x00')
+    original_inode = to_move.stat().st_ino
+    clipboard = metrics()['clipboard_generation']
+    drag_to_desktop(to_copy, 'copy')
+    batch = finish({'completed': 1})
+    copied = desktop/to_copy.name
+    assert copied.read_bytes() == to_copy.read_bytes() and copied.stat().st_ino != to_copy.stat().st_ino
+    wait(lambda: DESKTOP.row(desk, copied.name), 'the copied file appears as an actual desktop icon')
+    APPLICATION['expect_tabs'](desk.run, [destination], 0)
+    record('a Files drop on Desktop copies the original bytes and immediately appears on the desktop', batch=batch)
+
+    drag_to_desktop(to_move, 'move')
+    batch = finish_move({'completed': 1})
+    moved = desktop/to_move.name
+    assert not to_move.exists() and moved.stat().st_ino == original_inode
+    wait(lambda: DESKTOP.row(desk, moved.name), 'the moved file appears on the desktop')
+    undo = wait(lambda: (button := ui()['undoTask']) and button['enabled'] and button, 'Undo is enabled')
+    desk.click(desk.window(FILES), undo)
+    wait(lambda: to_move.exists() and not moved.exists(), 'Undo returns the moved file to Files')
+    wait(lambda: not DESKTOP.row(desk, moved.name), 'the undone move leaves the desktop listing')
+    assert to_move.stat().st_ino == original_inode and metrics()['clipboard_generation'] == clipboard
+    record('Shift drop moves to Desktop and Undo restores the original inode and updates the icons', batch=batch)
 
     clipboard = metrics()['clipboard_generation']
     start_drag(raw, list_point(), copy_highlighted)
@@ -194,6 +260,22 @@ def exercise(home, desk, record):
     wait(settled, 'the successful Dock drop releases the pointer')
     record('a fresh desktop directory drag opens a tab in the already running Files window')
 
+    APPLICATION['navigate'](desk, destination)
+    APPLICATION['expect_tabs'](desk.run, [destination, destination], 1)
+    before = batches()
+    drag_to_desktop(to_move, 'move')
+    displaced = desktop.with_name('Displaced desk')
+    desktop.rename(displaced)
+    desktop.mkdir()
+    desk.send('mouseup', 1, 'keyup', 'Shift_L')
+    wait(lambda: 'drop destination folder changed' in files()['task_message'].lower(),
+         'the queue refuses the replaced desktop folder')
+    wait(settled, 'a refused drop releases the pointer')
+    assert batches() == before
+    assert to_move.stat().st_ino == original_inode
+    assert not list(desktop.iterdir()) and not (displaced/to_move.name).exists()
+    record('the Desktop location refuses a folder replaced while the drop is held')
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -202,6 +284,8 @@ def main():
     base = ROOT/'.local/verification'/f'desktop-file-drag-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run, profile = (base/name for name in ('home', 'session', 'profile'))
     (home/'Desktop').mkdir(mode=0o700, parents=True)
+    desktop = home/'Workspace Desk'
+    desktop.mkdir()
     (home/'Destination').mkdir()
     result = dict(passed=False, remote_input=args.remote_input, checks=[])
 
@@ -212,11 +296,14 @@ def main():
     try:
         lease = SessionProfile(profile)
         try:
-            (Path(lease.environment()['XDG_CONFIG_HOME'])/'show-desktop-items').write_text('1\n')
+            config = Path(lease.environment()['XDG_CONFIG_HOME'])
+            (config/'show-desktop-items').write_text('1\n')
+            (config/'user-dirs.dirs').write_text('XDG_DESKTOP_DIR="$HOME/Workspace Desk"\n')
         finally:
             lease.close()
         sources = ('shell/DesktopItemsWindow.qml', 'shell/desktop_items.py', 'shell/Shell.qml', 'shell/content_open.py',
-                   'files/Files.qml', 'files/tasks.py', 'files/file_queue.py', 'scripts/file_clipboard_formats.py',
+                   'files/Files.qml', 'files/main.py', 'files/scan.py', 'files/tasks.py', 'files/file_queue.py',
+                   'scripts/file_clipboard_formats.py',
                    'scripts/content_open_worker.py', 'scripts/verify-desktop-file-drag.py')
         result['sources'] = {name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in sources}
         with HELPERS.launch(run, home, profile, remote=args.remote_input, demo=False,
@@ -225,7 +312,7 @@ def main():
             client = RemoteInput(session, run, control) if args.remote_input else None
             desk = HELPERS.Desktop(run, session, control, client)
             try:
-                exercise(home, desk, record)
+                exercise(home, desktop, desk, record)
             finally:
                 if desk.remote:
                     desk.remote.close(control)

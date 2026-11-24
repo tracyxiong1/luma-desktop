@@ -14,7 +14,10 @@ sys.path.insert(0, str(ROOT / 'scripts'))
 from qt_runtime import preload_python_gui
 PROJECT_QT_GUI = preload_python_gui() is not None
 
-from PySide6.QtCore import QAbstractListModel, QEvent, QModelIndex, QObject, Property, Signal, Slot, Qt, QUrl, QProcess, QTimer
+from PySide6.QtCore import (
+    QAbstractListModel, QEvent, QModelIndex, QObject, Property, QProcess, QStandardPaths, Qt, QTimer, QUrl,
+    Signal, Slot,
+)
 from PySide6.QtGui import QAccessible, QAccessibleEvent, QGuiApplication, QKeySequence, QShortcut
 from PySide6.QtQml import QQmlApplicationEngine
 from application_content import FIELDS
@@ -793,7 +796,8 @@ class Browser(QAbstractListModel):
         process.errorOccurred.connect(error)
         request = dict(path=tab.path, initial=self.initial, hidden=tab.hidden,
                        sort=('name', 'size', 'modified', 'kind')[tab.sort], descending=tab.descending,
-                       parent_pid=os.getpid(), breadcrumb_targets=self.tasks is not None)
+                       parent_pid=os.getpid(), breadcrumb_targets=self.tasks is not None,
+                       desktop=QStandardPaths.writableLocation(QStandardPaths.DesktopLocation))
         request.update(self.scanOptions())
         def started():
             if not live():

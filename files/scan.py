@@ -54,9 +54,15 @@ def size_label(size):
         size /= 1024
 
 
-def places(initial):
+def places(initial, desktop=None):
     home = str(Path.home())
     result = [dict(label='Home', path=home, mount=False)]
+    if desktop and os.path.isabs(desktop):
+        desktop = os.path.normpath(desktop)
+        if desktop != home and os.path.isdir(desktop):
+            result.append(dict(label='Desktop', path=desktop, mount=False))
+        else:
+            desktop = None
     for label in ('Documents', 'Downloads'):
         path = str(Path(home) / label)
         if os.path.isdir(path):
@@ -67,7 +73,7 @@ def places(initial):
             path = str(Path(remote) / label)
             if os.path.isdir(path):
                 result.append(dict(label='Remote ' + label, path=path, mount=False))
-    if initial != home:
+    if initial != home and initial != desktop:
         result.append(dict(label=Path(initial).name or '/', path=initial, mount=False))
     root_place = dict(label='Filesystem', path='/', mount=True, read_only=False)
     result.append(root_place)
@@ -222,7 +228,8 @@ def main():
         emit(dict(event='done', read_only=read_only,
                   directory_identity=dict(dev=folder.st_dev, ino=folder.st_ino),
                   watching=True, watch_mode='poll' if watched is None else 'inotify',
-                  watch_errno=watch_error, places=places(request['initial']), breadcrumb_targets=breadcrumbs))
+                  watch_errno=watch_error, places=places(request['initial'], request.get('desktop')),
+                  breadcrumb_targets=breadcrumbs))
         while watched is None:
             # Per-user inotify limits can be exhausted by unrelated processes.
             # Install the replacement watch before the final check to cover the gap.
