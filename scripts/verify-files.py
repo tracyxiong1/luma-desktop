@@ -1865,7 +1865,11 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                         record('changing files cancels a real stopped PDF search and leaves the original PDF and new preview intact')
                     actor.close()
                     actor = None
-                click('previewZoomIn');wait(lambda:files()['ui']['previewZoom']>1 and not files()['preview']['busy']and files()['preview'].get('kind')=='pdf'and files()['ui']['previewImageStatus']==1,'actual bounded PDF zoom')
+                target_zoom = min(8, files()['ui']['previewZoom'] * 1.5)
+                click('previewZoomIn')
+                wait(lambda: files()['ui']['previewZoom'] == target_zoom and not files()['preview']['busy']
+                     and files()['preview']['kind'] == 'pdf' and files()['ui']['previewImageStatus'] == 1,
+                     'actual bounded PDF zoom')
                 assert files()['preview']['render_width']<=2048 and files()['preview']['render_height']<=2048
                 click('previewFit');wait(lambda:files()['ui']['previewZoom']==1 and not files()['preview']['busy'],'actual PDF Fit')
                 record('actual PDF page controls change original page pixels and zoom stays inside the renderer pixel budget')
