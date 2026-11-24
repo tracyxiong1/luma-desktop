@@ -45,10 +45,10 @@ def pane(desk):
     return desk.state()['dock_keyboard']
 
 
-def focus_open(desk, actor):
+def focus_open(desk, actor, label='Open'):
     wait(lambda: (window := desktop_items.presented_chooser(desk)) and window['active'],
          'the confirmation window has native keyboard focus')
-    button = actor.node('Open', 'push button')['path']
+    button = actor.node(label, 'push button')['path']
 
     def visible_focus():
         return {node['path'] for node in actor.snapshot()
@@ -62,7 +62,7 @@ def focus_open(desk, actor):
         focus = wait(lambda: new if (new := visible_focus()) and new != focus else None,
                      'the next confirmation control receives Tab focus')
     if button not in focus:
-        raise AssertionError('The actual Open button could not be reached by Tab')
+        raise AssertionError(f'The actual {label} button could not be reached by Tab')
 
 
 def exercise_dual(desk, actor, base, profile, folder, document, record):
@@ -240,7 +240,9 @@ def main():
               'verify-document-recovery.py', 'verify-wallpaper.py', 'validation_orca.py', 'desktop_items_scan.py',
               'desktop_preferences.py', 'application_content.py', 'content_open_worker.py', 'filename_jump.py',
               'file_locations.py')]
-    files += [ROOT/'scripts/verify-dual-output.py', ROOT/'scripts/capture.py']
+    files += [ROOT/name for name in ('scripts/verify-dual-output.py', 'scripts/capture.py',
+              'scripts/application_service.py', 'scripts/application_exec_gate.py', 'files/main.py',
+              'files/Files.qml', 'files/scan.py', 'files/tab_session.py')]
     sources.update({str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in files})
     result = dict(passed=False, remote=args.remote_input, dual_output=args.dual_output, checks=[], source_sha256=sources)
 
@@ -705,9 +707,12 @@ def main():
                         return wait(lambda: control.request('metrics')['shell_popup_geometry'],
                                     'a right click opens the native icon menu', 5)
 
+                    def menu_action_point(geometry, index):
+                        return (round(geometry['x'] + geometry['width']/2),
+                                round(geometry['y'] + geometry['height']*(index + .5)/4))
+
                     def click_menu_action(geometry, index, button='click'):
-                        desk.send('mousemove', round(geometry['x'] + geometry['width']/2),
-                                  round(geometry['y'] + geometry['height']*(index + .5)/3), button, 1)
+                        desk.send('mousemove', *menu_action_point(geometry, index), button, 1)
 
                     def paste_from_menu(expected):
                         wait(lambda: not control.request('metrics')['shell_popup_geometry'], 'the icon menu closed')
@@ -854,7 +859,7 @@ def main():
                         lambda: image if (image := frame('before-menu-overlap.png')).getpixel((x - 100, y + 35))
                         == overlap.COLOR else None, 'the relocated red client is painted before opening the menu')
                     geometry = open_pointer_menu()
-                    point = (geometry['x'] + 32, round(geometry['y'] + geometry['height']/2))
+                    point = (geometry['x'] + 32, menu_action_point(geometry, 1)[1])
                     assert original_frame.getpixel(point) == overlap.COLOR, (point, geometry)
                     pixel = wait(lambda: color if (color := frame('menu-overlap.png').getpixel(point)) != overlap.COLOR else None,
                                  'the visible menu is painted above the red client')
@@ -868,6 +873,65 @@ def main():
                     record('a native menu paints and receives clicks above another application while its icon stays visible',
                            point=point, app_pixel=overlap.COLOR, menu_pixel=pixel,
                            probe_window=probe['id'], probe_before=overlap.rect(probe), probe_after=overlap.rect(placed))
+
+                    def confirm_reveal(path):
+                        desktop_items.chooser(desk, path, desktop_items.FOLDER_HANDLER)
+                        assert desk.window('org.luma.Files') is None
+                        focus_open(desk, actor, 'Show in Files')
+                        desk.send('key', 'Return')
+
+                    def revealed(path):
+                        window = wait(lambda: w if (w := desk.window('org.luma.Files')) and w['active']
+                                      and not desktop_items.presented_chooser(desk) else None,
+                                      'the real Files window receives focus from the reveal confirmation')
+
+                        def selection():
+                            state = helpers.read(run/'files-state.json')
+                            if state.get('path') != str(path.parent) or state.get('busy') or state.get('error'):
+                                return None
+                            visible = {row['index'] for row in state.get('ui', {}).get('visibleRows', [])}
+                            selected = state['selected_rows']
+                            if len(selected) == 1 and selected[0] in visible and state['rows'][selected[0]]['name'] == path.name:
+                                return state
+
+                        state = wait(selection, 'the exact original item is the visible Files selection')
+                        desk.click(window, state['ui']['chrome']['close'])
+                        wait(lambda: not desk.window('org.luma.Files'), 'the revealed Files window closes')
+                        return dict(folder=state['path'], selected=path.name, window=window['id'])
+
+                    geometry = open_pointer_menu(ordinary.name)
+                    actor.node('Show in Files…', 'menu item')
+                    click_menu_action(geometry, 3)
+                    confirm_reveal(ordinary)
+                    record('pointer Show in Files opens the desktop folder with the exact Unicode file selected',
+                           **revealed(ordinary))
+
+                    pick_by_name(folder.name, 'album')
+                    desk.send('key', 'shift+F10')
+                    actor.node('Open…', 'menu item', focused=True)
+                    desk.send('key', 'Up')
+                    actor.node('Show in Files…', 'menu item', focused=True)
+                    desk.send('key', 'Return')
+                    confirm_reveal(folder)
+                    record('Shift+F10 Show in Files selects the folder row without entering that folder', **revealed(folder))
+
+                    geometry = open_pointer_menu(ordinary.name)
+                    click_menu_action(geometry, 3)
+                    desktop_items.chooser(desk, ordinary, desktop_items.FOLDER_HANDLER)
+                    focus_open(desk, actor, 'Show in Files')
+                    parked = home/'original reveal file'
+                    ordinary.rename(parked)
+                    try:
+                        ordinary.write_text('same name, different item', encoding='utf-8')
+                        desk.send('key', 'Return')
+                        wait(lambda: 'changed' in desktop_items.shell(desk)['content_open']['message'].lower(),
+                             'the execution gate rejects the same-name replacement before Files opens')
+                        assert desk.window('org.luma.Files') is None
+                        desk.send('key', 'Escape')
+                        wait(lambda: not desktop_items.presented_chooser(desk), 'the stale reveal can be dismissed')
+                    finally:
+                        parked.replace(ordinary)
+                    record('replacing a file after selecting Show in Files cannot select or launch the replacement')
 
                     desk.send('key', 'Super_L+F3', 'key', 'Home')
                     wait(lambda: pane(desk)['active'] and focused(desk, folder.name), 'the folder has keyboard focus')

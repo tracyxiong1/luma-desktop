@@ -2,12 +2,13 @@
 import json
 import os
 import ctypes
+from pathlib import Path
 import resource
 import stat
 import sys
 from desktop_catalog import EntryError, normalize_uri, read_entry, resolve_entry_path
 from content_handlers import Gio, inspect_uri, resolve
-from application_content import ContentIntent, FOLDER_HANDLER, entry_plan, launch_argv
+from application_content import ContentIntent, ContentSource, FOLDER_HANDLER, current_identity, entry_plan, launch_argv
 from mime_preferences import snapshot
 
 parent=os.getppid()
@@ -45,6 +46,26 @@ def resolve_dock_drop(request):
                 handlers=[dict(desktop_id=entry.desktop_id, name=entry.name)])
 
 
+def files_handler(content):
+    path = resolve_entry_path(FOLDER_HANDLER, os.environ)
+    if path is None:
+        raise EntryError('Files is unavailable')
+    entry = read_entry(FOLDER_HANDLER, path, os.environ, for_handlers=True)
+    entry.argv(os.environ, content.uris)
+    return dict(status='ready', content=content.public(), handlers=[
+        dict(desktop_id=FOLDER_HANDLER, name=entry.name, default=True)])
+
+
+def resolve_desktop_reveal(source):
+    item = ContentSource.parse(source, local=True, directory=None)
+    path = Path(normalize_uri(item.uri)[1])
+    parent = path.parent
+    directory = ContentSource(parent.as_uri(), current_identity(parent.lstat()), current_identity(parent.stat()))
+    content = ContentIntent.parse(ContentIntent((directory,), item, desktop_reveal=True).public())
+    content.validate_files()
+    return files_handler(content)
+
+
 def main():
     resource.setrlimit(resource.RLIMIT_CPU,(5,5))
     resource.setrlimit(resource.RLIMIT_AS,(512*1024*1024,512*1024*1024))
@@ -62,6 +83,9 @@ def main():
         if isinstance(request,dict) and set(request)=={'dock_drop'}:
             print(json.dumps(resolve_dock_drop(request['dock_drop']), ensure_ascii=True), flush=True)
             return
+        if isinstance(request, dict) and set(request) == {'desktop_reveal'}:
+            print(json.dumps(resolve_desktop_reveal(request['desktop_reveal']), ensure_ascii=True), flush=True)
+            return
         if not isinstance(request,dict)or set(request) not in ({'sources'},{'sources','desktop_item'}):raise EntryError('Invalid selection request')
         sources=request['sources']
         if not isinstance(sources,list)or not 1<=len(sources)<=64:raise EntryError('Choose one to 64 files')
@@ -78,12 +102,7 @@ def main():
             frozen.append(dict(uri=result['uri'],identity=result['source_identity'],target_identity=result['target_identity']))
         if desktop_item and stat.S_ISDIR(frozen[0]['target_identity']['mode']):
             content=ContentIntent.parse(dict(version=2,sources=frozen))
-            path=resolve_entry_path(FOLDER_HANDLER,os.environ)
-            if path is None:raise EntryError('Files is unavailable')
-            entry=read_entry(FOLDER_HANDLER,path,os.environ,for_handlers=True)
-            entry.argv(os.environ,content.uris)
-            print(json.dumps(dict(status='ready',content=content.public(),handlers=[
-                dict(desktop_id=FOLDER_HANDLER,name=entry.name,default=True)]),ensure_ascii=True),flush=True)
+            print(json.dumps(files_handler(content), ensure_ascii=True), flush=True)
             return
         content=ContentIntent.parse(dict(version=1,sources=frozen))
         common=set(row['desktop_id']for row in results[0]['handlers'])

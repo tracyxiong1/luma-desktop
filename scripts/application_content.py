@@ -51,7 +51,9 @@ class ContentSource:
         if set(item) != {'uri', 'identity', 'target_identity'}:
             raise EntryError('Local content items require both source identities')
         own, target = file_identity(item['identity']), file_identity(item['target_identity'])
-        supported = stat.S_ISDIR if directory else stat.S_ISREG
+        def supported(mode):
+            return ((directory is not True and stat.S_ISREG(mode))
+                    or (directory is not False and stat.S_ISDIR(mode)))
         if not (supported(own[2]) or stat.S_ISLNK(own[2])) or not supported(target[2]):
             raise EntryError('Files requires a folder' if directory else 'Application content must refer to regular files')
         if not stat.S_ISLNK(own[2]) and own != target:
@@ -70,30 +72,32 @@ class ContentIntent:
     sources: tuple
     reveal: ContentSource | None = None
     grant: ContentSource | None = None
+    desktop_reveal: bool = False
 
     @classmethod
     def parse(cls,value):
-        if not isinstance(value,dict) or type(value.get('version')) is not int or value['version'] not in (1,2,3):
+        if not isinstance(value,dict) or type(value.get('version')) is not int or value['version'] not in (1,2,3,4):
             raise EntryError('Unsupported application content intent')
         version = value['version']
-        required = {'version', 'sources', 'reveal'} if version == 3 else {'version', 'sources'}
+        has_reveal = version in (3, 4)
+        required = {'version', 'sources', 'reveal'} if has_reveal else {'version', 'sources'}
         if set(value) != required and (version != 3 or set(value) != required | {'grant'}):
             raise EntryError('Invalid application content intent fields')
-        folder = version in (2, 3)
+        folder = version != 1
         sources=value['sources']
         if not isinstance(sources,list)or not 1<=len(sources)<=64:raise EntryError('Choose between one and 64 content items')
         if folder and len(sources)!=1:raise EntryError('Choose one folder to open in Files')
         frozen = tuple(ContentSource.parse(item, directory=folder) for item in sources)
         reveal = grant = None
-        if version == 3:
-            reveal = ContentSource.parse(value['reveal'], local=True)
+        if has_reveal:
+            reveal = ContentSource.parse(value['reveal'], local=True, directory=None if version == 4 else False)
             directory = normalize_uri(frozen[0].uri)[1]
             path = normalize_uri(reveal.uri)[1]
             if str(Path(path).parent) != directory:
                 raise EntryError('The file to reveal must be a direct child of the target folder')
             if 'grant' in value:
                 grant = ContentSource.parse(value['grant'], local=True)
-        intent=cls(frozen, reveal, grant)
+        intent=cls(frozen, reveal, grant, desktop_reveal=version == 4)
         if len(intent.encoded())>65536:raise EntryError('Application content intent exceeds 64 KiB')
         return intent
 
@@ -107,7 +111,7 @@ class ContentIntent:
     def public(self):
         value = dict(version=2 if self.folder else 1, sources=[source.public() for source in self.sources])
         if self.reveal is not None:
-            value.update(version=3, reveal=self.reveal.public())
+            value.update(version=4 if self.desktop_reveal else 3, reveal=self.reveal.public())
             if self.grant is not None:
                 value['grant'] = self.grant.public()
         return value

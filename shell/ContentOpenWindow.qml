@@ -40,8 +40,8 @@ Window {
         anchors.fill: parent
         anchors.margins: 16
         spacing: 10
-        Label { text: root.controller.dockAppName ? "Open in " + root.controller.dockAppName : root.controller.folder ? "Open Folder" : "Open With"; textFormat: Text.PlainText; font.pixelSize: 22; color: theme.tokens.colors.text }
-        Label { visible: !root.controller.dockAppName; text: root.controller.folder ? "Open this folder in Files." : "Choose an application for these files."; color: theme.tokens.colors.text }
+        Label { text: root.controller.revealingItem ? "Show in Files" : root.controller.dockAppName ? "Open in " + root.controller.dockAppName : root.controller.folder ? "Open Folder" : "Open With"; textFormat: Text.PlainText; font.pixelSize: 22; color: theme.tokens.colors.text }
+        Label { visible: !root.controller.dockAppName; text: root.controller.revealingItem ? "Open the containing folder and select this item." : root.controller.folder ? "Open this folder in Files." : "Choose an application for these files."; color: theme.tokens.colors.text }
         ScrollView {
             Layout.fillWidth: true
             Layout.preferredHeight: 84
@@ -52,7 +52,7 @@ Window {
                 textFormat: TextEdit.PlainText
                 wrapMode: TextEdit.WrapAnywhere
                 selectByMouse: true
-                Accessible.name: root.controller.folder ? "Selected folder" : "Selected files"
+                Accessible.name: root.controller.revealingItem ? "Selected item" : root.controller.folder ? "Selected folder" : "Selected files"
             }
         }
         ListView {
@@ -66,7 +66,7 @@ Window {
             activeFocusOnTab: true
             Accessible.role: Accessible.List
             Accessible.name: "Applications that can open the selection"
-            Accessible.description: "Press Enter to focus Open, then press Enter again to confirm."
+            Accessible.description: "Press Enter to focus " + openButton.text + ", then press Enter again to confirm."
             property int confirmationKey: 0
             onActiveFocusChanged: if (!activeFocus) confirmationKey = 0
             Keys.onPressed: function(event) {
@@ -127,7 +127,7 @@ Window {
             Button {
                 id: openButton
                 objectName: "content-open-confirm"
-                text: "Open"
+                text: root.controller.revealingItem ? "Show in Files" : "Open"
                 enabled: root.controller.ready
                 property string launchTarget: root.controller.target.desktop_id || ""
                 property string launchFingerprint: root.controller.target.entry_fingerprint || ""

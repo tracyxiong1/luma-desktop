@@ -30,6 +30,7 @@ class ContentOpen(QObject):
         self.incoming=bytearray();self.output=bytearray();self.peer_pid=None
         self.ui={}
         self.direct=False;self.input_source=None;self.item_origin='';self.dock_drop=None
+        self.revealing_item = False
         self.folder_stage = ''
         self.folder_lookup = None
         self.defaults=DefaultApplications(self)
@@ -55,6 +56,8 @@ class ContentOpen(QObject):
     def opened(self):return bool(self.identity)and not self.direct and not self.folder_stage
     @Property(bool,notify=changed)
     def desktopItem(self):return self.item_origin=='desktop'
+    @Property(bool, notify=changed)
+    def revealingItem(self):return self.revealing_item
     @Property(bool,notify=changed)
     def searchResult(self):return self.item_origin=='launcher'
     @Property(str,notify=changed)
@@ -70,7 +73,8 @@ class ContentOpen(QObject):
     @Property(str,notify=changed)
     def files(self):
         if self.content:
-            return '\n'.join(json.dumps(normalize_uri(uri)[1]or uri,ensure_ascii=False)[1:-1].encode('utf-8','backslashreplace').decode()for uri in self.content.uris)
+            uris = (self.content.reveal.uri,) if self.content.desktop_reveal else self.content.uris
+            return '\n'.join(json.dumps(normalize_uri(uri)[1]or uri,ensure_ascii=False)[1:-1].encode('utf-8','backslashreplace').decode()for uri in uris)
         return ''
     @Property('QVariantMap',notify=changed)
     def target(self):return self.rows[self.index]if 0<=self.index<len(self.rows)else{}
@@ -127,7 +131,7 @@ class ContentOpen(QObject):
         if self.identity:self.cancel();return
         try:
             request=json.loads(self.incoming.partition(b'\n')[0]);self.identity=secrets.token_hex(16)
-            if not isinstance(request,dict) or {'desktop_item','dock_drop'} & request.keys():raise ValueError('Invalid Files selection request.')
+            if not isinstance(request,dict) or {'desktop_item','desktop_reveal','dock_drop'} & request.keys():raise ValueError('Invalid Files selection request.')
             if 'activation'in request:
                 activation=request.pop('activation')
                 windows=[row for row in (self.desktop.last_snapshot or{}).get('state',{}).get('windows',[])
@@ -138,13 +142,14 @@ class ContentOpen(QObject):
         except(ValueError,UnicodeError)as error:self.cancel(str(error));return
         self.start_lookup(request)
 
-    def open_local_item(self, source, *, origin):
+    def open_local_item(self, source, *, origin, reveal=False):
         if self.identity or self.peer or self.defaults.busy or len(self.workers)>=4:
             return False
         self.identity=secrets.token_hex(16)
         self.item_origin = origin
+        self.revealing_item = reveal
         self.timer.start()
-        self.start_lookup(dict(sources=[source],desktop_item=True))
+        self.start_lookup(dict(desktop_reveal=source) if reveal else dict(sources=[source], desktop_item=True))
         return True
 
     @Slot(str,str,str,str,QByteArray,result=bool)
@@ -375,6 +380,7 @@ class ContentOpen(QObject):
         self.pending='';self.awaiting='';self.accepted_instance='';self.content=None;self.rows=[];self.index=-1
         self.accepted_bus = False
         self.direct=False;self.input_source=None;self.item_origin='';self.dock_drop=None
+        self.revealing_item = False
         self.folder_stage = ''
         self.folder_lookup = None
         if self.process:self.process.kill();self.process=None

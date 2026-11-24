@@ -361,6 +361,9 @@ Window {
             root.showCopyNotice(message)
             close()
         }
+        function openLocation(action, reveal) {
+            if (desktopItems.openMenuItem(uri, itemMenu, action, root.bridge.captureInput(), reveal)) close()
+        }
         Component.onCompleted: root.bridge.registerPopup(itemMenu)
         onOpened: openAction.forceActiveFocus(Qt.PopupFocusReason)
         background: Rectangle {
@@ -371,12 +374,9 @@ Window {
             ItemMenuAction {
                 id: openAction
                 text: "Open…"
-                KeyNavigation.up: urlAction
+                KeyNavigation.up: revealAction
                 KeyNavigation.down: pathAction
-                onInvoked: {
-                    if (desktopItems.openMenuItem(itemMenu.uri, itemMenu, openAction, root.bridge.captureInput()))
-                        itemMenu.close()
-                }
+                onInvoked: itemMenu.openLocation(openAction, false)
             }
             ItemMenuAction {
                 id: pathAction
@@ -389,8 +389,15 @@ Window {
                 id: urlAction
                 text: "Copy File URL"
                 KeyNavigation.up: pathAction
-                KeyNavigation.down: openAction
+                KeyNavigation.down: revealAction
                 onInvoked: itemMenu.copyLocation(urlAction, true)
+            }
+            ItemMenuAction {
+                id: revealAction
+                text: "Show in Files…"
+                KeyNavigation.up: urlAction
+                KeyNavigation.down: openAction
+                onInvoked: itemMenu.openLocation(revealAction, true)
             }
         }
     }

@@ -571,7 +571,7 @@ class ApplicationService(NativeWindowOwners):
         if request.get('core_epoch') != self.journal.core_epoch:
             raise EntryError('Application prepare core epoch changed')
         content=ContentIntent.parse(request['content'])if'content'in request else None
-        if content is not None and content.reveal is not None:
+        if content is not None and content.reveal is not None and not content.desktop_reveal:
             raise EntryError('Revealing a portal file requires the private portal channel')
         content_source=ContentInput.parse(request['content_source'])if'content_source'in request else None
         if content_source is not None and content is None:raise EntryError('Content input requires immutable file content')
@@ -834,7 +834,7 @@ class ApplicationService(NativeWindowOwners):
                 validate_reader(reader)
             require_live_request(*readers)
             content = ContentIntent.parse(intent)
-            if len(content.sources) != 1 or (content.folder and content.reveal is None):
+            if content.desktop_reveal or len(content.sources) != 1 or (content.folder and content.reveal is None):
                 raise EntryError('Invalid portal launch content')
             self.refresh()
             entry = self.plan_entry(desktop_id, content)

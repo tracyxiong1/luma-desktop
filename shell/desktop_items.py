@@ -145,8 +145,8 @@ class DesktopItems(QObject):
         if self.desktop.panelRootFocused(window):
             self.choose(uri)
 
-    @Slot(str, QObject, QObject, str, result=bool)
-    def openMenuItem(self, uri, popup, item, receipt):
+    @Slot(str, QObject, QObject, str, bool, result=bool)
+    def openMenuItem(self, uri, popup, item, receipt, reveal):
         if (not self.preference.shown or uri not in self.items
                 or not self.desktop.menu_input_current(popup, item, receipt)):
             return False
@@ -154,7 +154,7 @@ class DesktopItems(QObject):
 
         def open_selection():
             if self.desktop.ready and self.generation == generation:
-                self.choose(uri)
+                self.choose(uri, reveal=reveal)
 
         # Let the desktop popup finish closing before the confirmation maps.
         return bool(QObject.connect(popup, SIGNAL('closed()'), self,
@@ -186,12 +186,12 @@ class DesktopItems(QObject):
         QGuiApplication.clipboard().setText(text)
         return 'Copied URL.' if urls else 'Copied path.'
 
-    def choose(self, uri):
+    def choose(self, uri, *, reveal=False):
         item = self.items.get(uri)
         if not self.preference.shown or not item:
             return False
         source = {key: item[key] for key in ('uri', 'identity', 'target_identity')}
-        return self.desktop.contentOpen.open_local_item(source, origin='desktop')
+        return self.desktop.contentOpen.open_local_item(source, origin='desktop', reveal=reveal)
 
     @Slot(QObject, int, int, int, int)
     def setInputRegion(self, window, x, y, width, height):
