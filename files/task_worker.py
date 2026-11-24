@@ -78,7 +78,8 @@ def folder_creation_destination(request):
 
 def resolve_drop_link(link, expected_directory=None):
     path = Path(link['path'])
-    message = 'The drop destination link changed; try dragging again'
+    message = ('The paste destination link changed; select the folder and paste again'
+               if link.get('paste') else 'The drop destination link changed; try dragging again')
     try:
         before = identity(path)
         if not stat.S_ISLNK(before['mode']) or before != link['identity']:

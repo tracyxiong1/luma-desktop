@@ -140,12 +140,14 @@ def enqueue(request,channel,directory):
             folder = Path(w.absolute_item(clipboard['path']))
             if link_identity := clipboard.get('link_identity'):
                 drop_link = dict(path=str(folder), identity=link_identity)
+                if clipboard.get('paste'):
+                    drop_link['paste'] = True
                 folder = w.resolve_drop_link(drop_link)
         else:
             folder = Path(clipboard['path']).resolve(strict=True)
         current = w.identity(folder)
         if not stat.S_ISDIR(current['mode']) or any(current[key] != folder_identity[key] for key in ('dev', 'ino')):
-            if folder_row or drop_tab is not None:
+            if (folder_row and not clipboard.get('paste')) or drop_tab is not None:
                 raise ValueError('The drop destination folder changed; try dragging again')
             raise ValueError('The paste destination folder changed; reopen it and try again')
     rows=[];seen=set();already_there=0

@@ -900,6 +900,22 @@ class Browser(QAbstractListModel):
     @Slot(int)
     def select(self,index):self.pick(index,0)
 
+    def folder_row_target(self, tab, index):
+        if tab.loading or not 0 <= index < len(tab.rows):
+            return None
+        row = tab.rows[index]
+        if not row['directory'] or not row['readable'] or row['read_only'] or row['unavailable']:
+            return None
+        identity = row.get('_identity')
+        if not identity:
+            return None
+        target = dict(path=row['_path'], folder_row=True)
+        if row['link']:
+            if not row.get('_directory_identity'):
+                return None
+            return dict(target, identity=row['_directory_identity'], link_identity=identity)
+        return dict(target, identity={key: identity[key] for key in ('dev', 'ino')})
+
     @Slot(int, result='QVariantMap')
     def menuActions(self, index):
         tab = self.current
@@ -912,6 +928,7 @@ class Browser(QAbstractListModel):
         single = len(items) == 1
         available = all(entry.get('_identity') for entry in items)
         return dict(folder=single and row['directory'], readable=row['readable'],
+                    pasteInto=single and self.folder_row_target(tab, index) is not None,
                     preview=single and not row['directory'] and row['readable'],
                     openWith=available and len(items) <= 64
                     and all(not entry['directory'] and entry['readable'] for entry in items),

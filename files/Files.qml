@@ -207,6 +207,12 @@ ApplicationWindow {
             onTriggered: if (fileMenu.current()) fileTasks.cutFiles()
         }
         ContextAction {
+            text: "Paste Into Folder"
+            included: !fileMenu.backgroundMenu && fileMenu.actions.folder === true
+            enabled: fileMenu.actions.pasteInto === true && fileClipboard.available
+            onTriggered: if (fileMenu.current()) fileTasks.pasteIntoFolder(fileMenu.row, fileMenu.directoryGeneration)
+        }
+        ContextAction {
             text: "Rename…"
             included: !fileMenu.backgroundMenu
             enabled: fileMenu.actions.rename === true && browser.canCreateFolder

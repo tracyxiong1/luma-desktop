@@ -940,6 +940,9 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     return wait(in_view, 'the named row is visible: '+name)
 
                 def show_row_menu(name):
+                    wait(lambda: (ui := files()['ui'])['listingFocused'] and not ui['contextVisible']
+                         and not files()['busy'] and files()['generation'] == ui['generation'],
+                         'the previous menu is closed and the current listing has focus')
                     row = file_row(name)
                     ev('mousemove', *box_point(row['geometry']), 'click', 3)
                     wait(lambda: (ui := files()['ui'])['contextEntries'] and ui['contextRow'] == row['index'],
@@ -1111,6 +1114,67 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                      'the same paste action completes the original cut')
                 assert (target/'c.txt').read_bytes() == contents['c.txt']
                 record('context Cut and Paste move the original file through the file queue')
+
+                direct = fixture/'Direct folder paste'
+                direct.mkdir()
+                outside = fixture/'Paste outside'
+                outside.mkdir()
+                alias = direct/'Linked folder'
+                alias.symlink_to(outside, target_is_directory=True)
+                locked = direct/'Locked folder'
+                locked.mkdir(mode=0o555)
+                raw = direct/os.fsdecode(b'raw-\xff.txt')
+                payload = b'preserve a raw filename\0'
+                raw.write_bytes(payload)
+                show_folder(direct)
+                show_row_menu('Linked folder')
+                assert not menu_item('Paste Into Folder')['enabled']
+                ev('key', 'Escape')
+                show_row_menu('raw-�.txt')
+                choose_menu_item('Copy')
+                wait(lambda: files()['task_message'] == 'Copied 1 item.' and files()['ui']['pasteFiles']['enabled'],
+                     'the source is ready to paste')
+                show_row_menu('Locked folder')
+                assert not menu_item('Paste Into Folder')['enabled']
+                ev('key', 'Escape')
+                show_row_menu('Linked folder')
+                choose_menu_item('Paste Into Folder')
+                wait(lambda: not files()['task_busy'] and (outside/raw.name).exists(), 'paste into the linked folder')
+                assert (outside/raw.name).read_bytes() == payload and raw.read_bytes() == payload
+                assert files()['path'] == str(direct) and selected_names() == {'Linked folder'}
+                record('Paste Into Folder copies raw filename bytes through a linked folder without leaving the listing')
+
+                inode = raw.stat().st_ino
+                show_row_menu('raw-�.txt')
+                choose_menu_item('Cut')
+                wait(lambda: files()['task_message'] == 'Cut 1 item.', 'the original item is cut')
+                show_row_menu('Linked folder')
+                action = menu_item('Paste Into Folder')
+                assert action['enabled']
+                before = {batch['id'] for batch in files()['batches']}
+                displaced = outside.with_name('Displaced paste folder')
+                outside.rename(displaced)
+                outside.mkdir()
+                click_box(action)
+                wait(lambda: 'paste destination folder changed' in files()['task_message'].lower()
+                     and not files()['task_busy'] and not files()['busy'] and files()['ui']['pasteFiles']['enabled'],
+                     'the replaced folder is refused while the cut remains available')
+                assert {batch['id'] for batch in files()['batches']} == before
+                assert raw.stat().st_ino == inode and not list(outside.iterdir())
+                assert (displaced/raw.name).read_bytes() == payload
+                record('a linked folder replaced after its menu opens receives nothing and the original cut is retained')
+
+                show_row_menu('Linked folder')
+                choose_menu_item('Paste Into Folder')
+                wait(lambda: not files()['task_busy'] and not raw.exists() and (outside/raw.name).exists(),
+                     'a fresh menu moves the original cut after checking the new folder')
+                assert (outside/raw.name).stat().st_ino == inode and not files()['ui']['pasteFiles']['enabled']
+                undo = wait(lambda: (button := files()['ui']['undoTask'])['enabled'] and button, 'Undo is enabled')
+                click_box(undo)
+                wait(lambda: not files()['task_busy'] and raw.exists() and not (outside/raw.name).exists(),
+                     'Undo restores the moved item')
+                assert raw.stat().st_ino == inode
+                record('a fresh Paste Into Folder consumes the cut and its move can be undone')
                 show_folder(fixture)
             if args.copy_location:
                 source = fixture/'Path with spaces'

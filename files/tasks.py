@@ -228,9 +228,12 @@ class FileTasks(QObject):
 
     @Slot()
     def pasteFiles(self):
-        if self.closing or not self.clipboard:
-            return
-        self.transfer_into_folder(self.clipboard.read)
+        self.transfer_into_folder(-1)
+
+    @Slot(int, int)
+    def pasteIntoFolder(self, index, generation):
+        if index >= 0 and self.browser.generation == generation and self.browser.selectedRows == [index]:
+            self.transfer_into_folder(index)
 
     @Property(int, constant=True)
     def dragDistance(self):
@@ -289,17 +292,9 @@ class FileTasks(QObject):
         if row and row['link'] and row['unavailable']:
             return None
         if row and row['directory']:
-            if not row['readable'] or row['read_only'] or not row.get('_identity'):
-                return None
             if source and any(item['source'] == row['_path'] for item in source.items):
                 return None
-            if row['link']:
-                identity = row.get('_directory_identity')
-                if not identity:
-                    return None
-                return dict(path=row['_path'], identity=identity, folder_row=True, link_identity=row['_identity'])
-            identity = {name: row['_identity'][name] for name in ('dev', 'ino')}
-            return dict(path=row['_path'], identity=identity, folder_row=True)
+            return self.browser.folder_row_target(tab, index)
         if tab.read_only or (source is not None and source.owner is self
                              and tab.directory_identity == source.directory_identity):
             return None
@@ -365,17 +360,29 @@ class FileTasks(QObject):
         self.enqueue(operation, items, on_admitted=admitted, clipboard_destination=target)
         return True
 
-    def transfer_into_folder(self, receive):
+    def paste_target(self, tab, index):
+        if index >= 0:
+            return self.browser.folder_row_target(tab, index)
+        if not tab.loading and tab.directory_identity and not tab.read_only:
+            return dict(path=tab.path, identity=tab.directory_identity)
+        return None
+
+    def transfer_into_folder(self, index):
+        if self.closing or not self.clipboard:
+            return False
         tab = self.browser.current
-        if tab.loading or not tab.directory_identity or tab.read_only:
+        view_path = tab.path
+        generation = self.browser.generation
+        folder = self.paste_target(tab, index)
+        if folder is None:
             self._message = 'Open a writable folder before pasting.'
             self.changed.emit()
             return False
-        folder = dict(path=tab.path, identity=tab.directory_identity)
         try:
-            operation, items, offer = receive()
-            if (self.closing or tab is not self.browser.current or tab.path != folder['path']
-                    or tab.directory_identity != folder['identity']):
+            operation, items, offer = self.clipboard.read()
+            if (self.closing or tab is not self.browser.current or self.paste_target(tab, index) != folder
+                    or (index >= 0 and (self.browser.generation != generation
+                                       or self.browser.selectedRows != [index]))):
                 raise ValueError('The paste destination changed.')
             pending_cut = self.clipboard.reserve_move(offer, items) if operation == 'move' else None
         except ValueError as error:
@@ -385,7 +392,12 @@ class FileTasks(QObject):
         def admitted(accepted):
             if pending_cut is not None:
                 self.clipboard.finish_move_admission(pending_cut, accepted)
+            if (index >= 0 and not accepted and not self.closing and tab is self.browser.current
+                    and tab.path == view_path and not tab.loading):
+                self.browser.refresh()
 
+        if index >= 0:
+            folder['paste'] = True
         self.enqueue(operation, items, on_admitted=admitted, clipboard_destination=folder)
         return True
 
