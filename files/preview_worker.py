@@ -237,7 +237,7 @@ def preview(request):
     fd=os.open(path,os.O_RDONLY|os.O_NONBLOCK)
     try:
         target=identity(os.fstat(fd))
-        if (password is not None and target != request.get('target_identity')
+        if ((password is not None or request.get('expected_kind') == 'pdf') and target != request.get('target_identity')
                 or searching and target != request.get('target_identity', target)):
             raise ValueError('The PDF changed. Reopen its preview and try again.')
         if ((playing and (clipboard or searching or password is not None or 'target_identity' not in request))

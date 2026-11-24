@@ -213,6 +213,7 @@ class Preview(QObject):
     def close(self):
         self.cancel();self._opened=False;self._generation+=1;self._result={};self._image_url='';self._kind_hint='';self._pages_hint=0
         self.resetAnimation()
+        self._target_identity = None
         self.reset_find_scope()
         self._pdf_password = None
         self._password_needed = False
@@ -269,7 +270,6 @@ class Preview(QObject):
         return True
 
     def reset_find_scope(self):
-        self._target_identity = None
         self._find_scope += 1
         self.clearFind()
 
@@ -528,7 +528,7 @@ class Preview(QObject):
     def start(self,row,*,copy_image):
         self.cancel();self._generation+=1;generation=self._generation
         signature=self.signature(row)
-        tiff_target = self._target_identity if signature == self._signature and self._kind_hint == 'image' else None
+        document_target = self._target_identity if signature == self._signature else None
         copy_target = self._result['target_identity'] if copy_image else None
         view_key = (signature, self._page)
         if view_key != self._view_key:
@@ -540,6 +540,7 @@ class Preview(QObject):
             self._pages_hint = 0
             self._pdf_password = None
             self._password_needed = False
+            self._target_identity = None
             self.reset_find_scope()
         self._signature=signature;self._name=row['name'];self._source=row['_path']
         if copy_image:
@@ -583,7 +584,8 @@ class Preview(QObject):
                     identity = value.get('target_identity') if binds_target else None
                     if self._target_identity is not None and identity != self._target_identity:
                         self.reset_find_scope()
-                    self._target_identity = identity
+                    # A failed render must keep the binding for later page and resize requests.
+                    self._target_identity = identity or document_target
                     self._kind_hint=value.get('kind',self._kind_hint);self._pages_hint=value.get('pages',self._pages_hint)
                     if value.get("kind")=="text":self._resize.stop()
             except (ValueError,KeyError,TypeError,struct.error)as exc:
@@ -598,8 +600,10 @@ class Preview(QObject):
                 self._resize.start()
 
         operation = dict(width=self._width, height=self._height, page=self._page, clipboard=copy_image)
-        if target := copy_target or tiff_target:
+        if target := copy_target or document_target:
             operation['target_identity'] = target
+        if document_target is not None and self._kind_hint == 'pdf':
+            operation['expected_kind'] = 'pdf'
         if self._pdf_password is not None:
             operation.update(password=self._pdf_password, target_identity=self._target_identity)
         self.launch_worker(process, row, operation, complete)

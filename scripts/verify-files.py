@@ -77,6 +77,7 @@ def main():
     parser.add_argument('--preview-find', action='store_true', help='verify in-document PDF search and painted match highlights')
     parser.add_argument('--preview-text-find', action='store_true', help='verify in-document text search and selection')
     parser.add_argument('--preview-password', action='store_true', help='verify unlocking a protected PDF and clearing its password')
+    parser.add_argument('--preview-pdf-target', action='store_true', help='verify paging and zoom keep the original PDF target')
     parser.add_argument('--preview-animation', action='store_true', help='verify GIF and WebP preview playback and cancellation')
     parser.add_argument('--standard-find-announcements', action='store_true',
                         help='require the PDF search reader to receive the standard AT-SPI Announcement signal')
@@ -926,6 +927,74 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
             (fixture/'created-live.txt').rename(fixture/'renamed-live.txt')
             wait(lambda:any(r['name']=='renamed-live.txt'for r in files()['rows'])and not any(r['name']=='created-live.txt'for r in files()['rows']),'actual rename refresh')
             record('real filesystem create and rename refresh the same window without UI mutation hooks')
+            if args.preview_pdf_target:
+                from PIL import Image
+
+                links = fixture/'Linked preview'
+                links.mkdir()
+                target = run/'preview-pdf-target.pdf'
+                alias = links/'Linked PDF.pdf'
+                alias.symlink_to(target)
+
+                def replace_pdf(colors):
+                    pages = [Image.new('RGB', (180, 120), color) for color in colors]
+                    replacement = target.with_name('preview-pdf-replacement.pdf')
+                    pages[0].save(replacement, save_all=True, append_images=pages[1:])
+                    replacement.replace(target)
+                    return target.stat().st_ino
+
+                first = replace_pdf(['red', 'blue'])
+                wait(lambda: not files()['busy'] and any(row['name'] == links.name for row in files()['rows']),
+                     'the directory reader lists the new linked preview fixture')
+                choose(links.name)
+                loaded(links)
+                choose(alias.name, False)
+                ev('key', 'space')
+
+                def settled_pdf(after=-1):
+                    def rendered():
+                        view = files()
+                        preview, ui = view['preview'], view['ui']
+                        if (preview['name'] == alias.name and preview['generation'] > after
+                                and ui['previewOpened'] and not preview['busy']
+                                and (preview['status'] == 'error'
+                                     or preview['status'] == 'ready' and ui['previewImageStatus'] == 1)):
+                            return preview
+                    return wait(rendered, 'linked PDF render settles')
+
+                preview = settled_pdf()
+                assert preview['page'] == 1 and preview['pages'] == 2 and preview['target_identity']['ino'] == first
+                second = replace_pdf(['green', 'yellow', 'blue'])
+                assert second != first
+                click('previewPageNext')
+                refused = settled_pdf(preview['generation'])
+                result['linked_pdf_first_turn'] = {key: refused.get(key) for key in
+                                                   ('status', 'page', 'pages', 'message', 'target_identity')}
+                assert refused['status'] == 'error', result['linked_pdf_first_turn']
+                assert 'PDF changed' in refused['message'] and not refused['image_url']
+                click('previewPagePrevious')
+                again = settled_pdf(refused['generation'])
+                assert again['status'] == 'error' and not again['image_url'] and 'PDF changed' in again['message']
+                record('Next and Previous cannot display pages from a replacement PDF through an unchanged link')
+
+                click('previewRetry')
+                preview = settled_pdf(again['generation'])
+                assert preview['status'] == 'ready' and preview['page'] == 1 and preview['pages'] == 3
+                assert preview['target_identity']['ino'] == second
+                third = replace_pdf(['purple', 'orange'])
+                assert third != second
+                click('previewZoomIn')
+                refused = settled_pdf(preview['generation'])
+                assert refused['status'] == 'error' and 'PDF changed' in refused['message'] and not refused['image_url']
+                click('previewRetry')
+                preview = settled_pdf(refused['generation'])
+                assert preview['status'] == 'ready' and preview['page'] == 1 and preview['pages'] == 2
+                assert preview['target_identity']['ino'] == third
+                record('zoom cannot substitute a different PDF and explicit Retry opens the latest target from page one')
+                click('previewClose')
+                wait(lambda: not files()['ui']['previewVisible'], 'close linked PDF preview')
+                ev('key', 'alt+Left')
+                loaded(fixture)
             if args.parent_selection:
                 parent = fixture/'Parent selection'
                 child_name = 'zz-child-�'
