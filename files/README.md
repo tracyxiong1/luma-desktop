@@ -6,6 +6,7 @@ Files 是独立的 Qt Quick 应用。从本项目会话的 Launcher 搜索 **Fil
 
 - 地址栏可输入绝对路径、相对路径及 `~` 路径；Enter 进入，Escape 放弃草稿。
 - 文件夹可双击或用方向键选择后按 Enter 进入。侧栏和面包屑提供位置导航。
+- 文件列表有焦点时，可直接输入名称开头并跳到匹配项，可见名称匹配忽略大小写。连续键入匹配完整前缀，重复首字母且完整前缀无命中时循环。一秒未输入后开始新的定位。按 Enter 打开选中项，地址栏和预览保留各自的文字和快捷键操作。
 - Shift+方向键/Home/End 连选，Ctrl+单击增减项目，Ctrl+A 全选，Escape 清除选择；Ctrl+方向键仅移动焦点。每个标签保留自己的选择，排序和刷新按原名称保留仍存在的项目。
 - Alt+Left/Right/Up 为后退、前进和父目录；Ctrl+L 聚焦地址，Ctrl+R 或 F5 刷新。
 - **New Window** 或 Ctrl+N 从当前目录打开独立窗口。Ctrl+T 新建标签，Ctrl+Tab / Ctrl+Shift+Tab 切换，Ctrl+W 关闭当前标签。最后一个标签关闭所属窗口。Ctrl+Q 关闭所有 Files 窗口，活动文件任务仍需确认。
@@ -56,6 +57,7 @@ python3 scripts/verify-files.py --large-directory --held-read --recovery
 python3 scripts/verify-files.py --large-directory --held-read --recovery --remote-input
 python3 scripts/verify-files.py --close-error
 python3 scripts/verify-files.py --close-error --remote-input
+python3 scripts/verify-files.py --filename-jump
 python3 scripts/verify-files-reader.py
 ```
 

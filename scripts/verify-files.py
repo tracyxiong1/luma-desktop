@@ -38,6 +38,7 @@ def main():
     parser.add_argument('--directory-size', type=int, default=2500, help='number of entries for --large-directory')
     parser.add_argument('--sort-trials', type=int, default=1, help='sort reversals to measure with --large-directory')
     parser.add_argument('--scan-stability', action='store_true', help='verify file row identity across real directory scans')
+    parser.add_argument('--filename-jump', action='store_true', help='verify keyboard filename prefix navigation')
     parser.add_argument('--breadcrumb-focus', action='store_true', help='verify keyboard focus reveals clipped path buttons')
     parser.add_argument('--breadcrumb-wheel', action='store_true', help='verify a wheel can reach clipped path buttons')
     parser.add_argument('--recovery', action='store_true')
@@ -589,6 +590,137 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
             (fixture/'created-live.txt').rename(fixture/'renamed-live.txt')
             wait(lambda:any(r['name']=='renamed-live.txt'for r in files()['rows'])and not any(r['name']=='created-live.txt'for r in files()['rows']),'actual rename refresh')
             record('real filesystem create and rename refresh the same window without UI mutation hooks')
+            if args.filename_jump:
+                directory = run/'filename-jump'
+                directory.mkdir()
+                for name in ('00-start.txt', 'Amber.txt', 'apricot.txt', 'Azalea.txt', 'Straße.txt', 'Zulu target.txt'):
+                    (directory/name).touch()
+                for index in range(2500):
+                    (directory/f'mid-{index:04}.txt').touch()
+                output = state()['outputs'][0]
+                if remote:
+                    remote.configure_output(640, 480, 1.5)
+                    wait(lambda: files()['ui']['scale'] == 1.5 and not window()['layout_pending'],
+                         'actual narrow output for filename navigation')
+
+                def chosen(name):
+                    def check():
+                        value = files()
+                        index = value['selected']
+                        if 0 <= index < len(value['rows']) and value['rows'][index]['name'] == name:
+                            return value
+                    return wait(check, 'filename navigation selects '+name, 5)
+
+                def first_row():
+                    ev('key', 'Home')
+                    chosen('00-start.txt')
+
+                ev('key', 'ctrl+l', 'ctrl+a')
+                ev('type', '--clearmodifiers', '--', str(directory))
+                ev('key', 'Return')
+                loaded(directory)
+                if files()['sort'] != 0:
+                    click('sort')
+                    wait(lambda: files()['ui'].get('sortPopupVisible'), 'the real sort menu opens')
+                    ev('key', 'Home', 'Return')
+                    wait(lambda: not files()['busy'] and files()['sort'] == 0, 'name order applied')
+                if files()['descending']:
+                    click('descending')
+                    wait(lambda: not files()['busy'] and not files()['descending'], 'ascending order applied')
+                list_focus()
+                first_row()
+                ev('key', 'a')
+                chosen('Amber.txt')
+                ev('key', 'p')
+                chosen('apricot.txt')
+                record('successive printable keys extend the filename prefix in the real list')
+
+                first_row()
+                ev('key', 'a', 'a')
+                chosen('apricot.txt')
+                ev('key', 'a')
+                chosen('Azalea.txt')
+                ev('key', 'a')
+                chosen('Amber.txt')
+                record('repeating a single key cycles and wraps in current name order')
+
+                first_row()
+                ev('key', 'a')
+                chosen('Amber.txt')
+                time.sleep(1.15)
+                ev('type', '--clearmodifiers', '--', 'STRASSE')
+                chosen('Straße.txt')
+                record('the typing prefix expires and the next query uses Unicode case folding')
+
+                first_row()
+                ev('key', 'a')
+                chosen('Amber.txt')
+                ev('key', 'ctrl+l', 'ctrl+a')
+                ev('type', '--clearmodifiers', '--', 'z')
+                wait(lambda: files()['ui']['addressText'] == 'z', 'the address keeps its own typed input')
+                chosen('Amber.txt')
+                ev('key', 'Escape')
+                wait(lambda: files()['ui']['listingFocused'], 'Escape restores list focus')
+                ev('key', 'z')
+                zulu = chosen('Zulu target.txt')
+                assert zulu['selected_rows'] == [zulu['selected']]
+                def revealed():
+                    ui = files()['ui']
+                    if ui['selectedRows'] != [zulu['selected']]:
+                        return None
+                    view = ui['listing']
+                    for row in ui['visibleRows']:
+                        box = row['geometry']
+                        if (row['name'] == 'Zulu target.txt' and box['y'] >= view['y']
+                                and box['y'] + box['height'] <= view['y'] + view['height'] + 1):
+                            return dict(row=row, listing=view, content_y=ui['contentY'])
+
+                result['filename_jump_visible'] = wait(revealed, 'the off-screen row is scrolled fully into view')
+                result['filename_jump_visible']['total_rows'] = len(zulu['rows'])
+                result['filename_jump_visible']['scale'] = files()['ui']['scale']
+                assert len(zulu['rows']) == 2506 and result['filename_jump_visible']['content_y'] > 0
+                capture(session['display'], session['xauthority'], run/'filename-jump.png', session['host_window'])
+                record('address input leaves selection untouched and returning to Files reveals a match beyond 2500 rows')
+
+                ev('key', 'ctrl+a')
+                wait(lambda: len(files()['ui']['selectedRows']) == 2506, 'Select All retains its original shortcut')
+                first_row()
+                ev('key', 'x')
+                ev('key', 'a')
+                chosen('Amber.txt')
+                ev('key', 'space')
+                wait(lambda: files()['ui']['previewOpened'] and files()['preview']['name'] == 'Amber.txt',
+                     'Space still opens Quick Preview for the selected row')
+                ev('key', 'Escape')
+                wait(lambda: not files()['ui']['previewVisible'] and files()['ui']['listingFocused'],
+                     'Escape closes Quick Preview and returns focus')
+                ev('key', 'Escape')
+                wait(lambda: not files()['ui']['selectedRows'], 'Escape still clears the file selection')
+                record('prefix navigation coexists with Select All, Quick Preview and clearing the selection')
+
+                child = directory/'Keyboard folder'
+                child.mkdir()
+                (child/'00-first.txt').touch()
+                (child/'Zen.txt').touch()
+                wait(lambda: not files()['busy'] and any(row['name'] == child.name for row in files()['rows']),
+                     'real directory watch lists the new folder')
+                ev('key', 'k')
+                chosen(child.name)
+                ev('key', 'Return')
+                loaded(child)
+                wait(lambda: files()['ui']['listingFocused'], 'opening a typed folder restores list focus')
+                ev('key', 'z')
+                chosen('Zen.txt')
+                record('Enter opens the folder selected by typing and the new directory accepts a fresh prefix')
+
+                ev('key', 'ctrl+l', 'ctrl+a')
+                ev('type', '--clearmodifiers', '--', str(fixture))
+                ev('key', 'Return')
+                loaded(fixture)
+                if remote:
+                    remote.configure_output(output['width'], output['height'], output['scale'])
+                    wait(lambda: files()['ui']['scale'] == output['scale'] and not window()['layout_pending'],
+                         'the Files window returns to the original output')
             if args.scan_stability:
                 scan = fixture/'Scan'
                 scan.mkdir()

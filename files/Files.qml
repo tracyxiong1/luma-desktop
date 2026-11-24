@@ -1201,6 +1201,36 @@ ApplicationWindow {
                     activeFocusOnTab: true
                     model: browser
                     currentIndex: browser.selectedRow
+                    property string namePrefix: ""
+                    readonly property int nameJumpGeneration: browser.generation
+                    readonly property bool canJumpToName: root.active && activeFocus && !root.chromeBlocked
+                        && !previewDialog.visible && !browser.busy
+                    onCanJumpToNameChanged: if (!canJumpToName) clearNamePrefix()
+                    onNameJumpGenerationChanged: clearNamePrefix()
+                    Timer {
+                        id: nameJumpTimeout
+                        interval: 1000
+                        onTriggered: listing.namePrefix = ""
+                    }
+                    function clearNamePrefix() {
+                        namePrefix = ""
+                        nameJumpTimeout.stop()
+                    }
+                    function jumpToName(event) {
+                        if (!canJumpToName || !event.text.trim()
+                                || (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)))
+                            return false
+                        if (event.isAutoRepeat) return true
+                        const next = namePrefix + event.text
+                        if (browser.pickNamePrefix(next, namePrefix !== ""))
+                            namePrefix = next
+                        else if (namePrefix.toLowerCase() === event.text.toLowerCase()
+                                && browser.pickNamePrefix(event.text, false))
+                            namePrefix = event.text
+                        if (namePrefix)
+                            nameJumpTimeout.restart()
+                        return true
+                    }
                     Accessible.role: Accessible.List
                     Accessible.name: "Files in this folder"
                     readonly property bool _lumaReportsAccessibleSelection: true
@@ -1257,8 +1287,8 @@ ApplicationWindow {
                         }
                     }
                     ScrollBar.vertical: ScrollBar {}
-                    Keys.onDownPressed: event => { browser.stepModified(1, event.modifiers); event.accepted = true; }
-                    Keys.onUpPressed: event => { browser.stepModified(-1, event.modifiers); event.accepted = true; }
+                    Keys.onDownPressed: event => { clearNamePrefix(); browser.stepModified(1, event.modifiers); event.accepted = true; }
+                    Keys.onUpPressed: event => { clearNamePrefix(); browser.stepModified(-1, event.modifiers); event.accepted = true; }
                     Keys.onPressed: event => {
                         if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                             event.accepted = true
@@ -1286,7 +1316,9 @@ ApplicationWindow {
                             event.accepted = true
                         }
                         else if (event.key === Qt.Key_Escape) { browser.clearSelection(); event.accepted = true; }
+                        else if (jumpToName(event)) { event.accepted = true; return; }
                         else event.accepted = false;
+                        clearNamePrefix()
                     }
                     property var keyboardOpen: null
                     onActiveFocusChanged: {
@@ -1332,6 +1364,7 @@ ApplicationWindow {
                         Component.onCompleted: selectionEventsReady = true
                         onClicked: selectRow()
                         function selectRow() {
+                            listing.clearNamePrefix()
                             browser.select(index)
                             listing.forceActiveFocus()
                         }
@@ -1346,6 +1379,7 @@ ApplicationWindow {
                             property int pressGeneration
                             property int pressModifiers
                             onPressed: mouse => {
+                                listing.clearNamePrefix()
                                 pressPoint = Qt.point(mouse.x, mouse.y)
                                 pressGeneration = browser.generation
                                 pressModifiers = mouse.modifiers
