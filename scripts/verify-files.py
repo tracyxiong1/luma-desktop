@@ -657,8 +657,25 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                          'the right click opens the empty-space menu')
 
                 def menu_item(text):
-                    return wait(lambda: next((item['geometry'] for item in files()['ui'].get('contextEntries', [])
-                                              if item['text'] == text), None), 'the actual menu item '+text)
+                    previous = None
+                    changed_at = time.monotonic()
+
+                    def settled():
+                        nonlocal previous, changed_at
+                        ui = files()['ui']
+                        entries = ui['contextEntries']
+                        outer = ui['contextGeometry']
+                        if entries != previous:
+                            previous = entries
+                            changed_at = time.monotonic()
+                        if not entries or not outer or time.monotonic() - changed_at < .1:
+                            return None
+                        boxes = [item['geometry'] for item in entries]
+                        if any(first['y'] + first['height'] > second['y'] for first, second in zip(boxes, boxes[1:])):
+                            return None
+                        return next((item['geometry'] for item in entries if item['text'] == text), None)
+
+                    return wait(settled, 'the actual menu item '+text)
 
                 def choose_menu_item(text):
                     item = menu_item(text)
