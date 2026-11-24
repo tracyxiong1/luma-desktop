@@ -13,6 +13,7 @@ import zlib
 ROOT=Path(__file__).resolve().parents[1]
 PROTECTED_FIXTURE = ROOT/'tests/fixtures/preview-protected.pdf'
 PROTECTED_PASSWORD = 'FixturePreview-43'
+JPEG_QUADRANTS = ((255, 0, 0), (0, 255, 0), (0, 0, 255), (255, 255, 0))
 
 
 def png(width=240,height=160):
@@ -38,6 +39,18 @@ def animated(directory):
     red.save(directory/'18-animation.webp', save_all=True, append_images=[blue], duration=[480, 720],
              loop=1, lossless=True)
     red.save(directory/'19-still.gif')
+
+
+def oriented_jpeg(path, orientation):
+    from PIL import Image
+
+    image = Image.new('RGB', (1200, 800))
+    for index, color in enumerate(JPEG_QUADRANTS):
+        x, y = index % 2 * 600, index // 2 * 400
+        image.paste(color, (x, y, x + 600, y + 400))
+    exif = Image.Exif()
+    exif[274] = orientation
+    image.save(path, quality=100, subsampling=0, exif=exif)
 
 
 def create(directory, *, third_page=False, search_text=False, protected=False, center_marker=False):

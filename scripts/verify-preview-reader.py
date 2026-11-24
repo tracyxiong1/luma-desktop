@@ -20,7 +20,7 @@ import zlib
 
 from PIL import Image
 from pdf_search_extract import load_pdfium
-from preview_fixtures import animated, create, png, VECTOR_SVG, PROTECTED_FIXTURE, PROTECTED_PASSWORD
+from preview_fixtures import animated, create, oriented_jpeg, png, JPEG_QUADRANTS, VECTOR_SVG, PROTECTED_FIXTURE, PROTECTED_PASSWORD
 ROOT=Path(__file__).resolve().parents[1];WORKER=ROOT/'files/preview_worker.py'
 
 
@@ -59,6 +59,36 @@ def main():
             value=read('02-image.png');image=Image.open(io.BytesIO(base64.b64decode(value['image']))).convert('RGB')
             assert value['format']=='png'and image.size==(240,160)and image.getpixel((60,80))==(255,0,0)and image.getpixel((180,80))==(0,0,255)
             check('actual PNG is decoded outside GUI and returned pixels match both source color regions')
+
+            orientations = ((0, 1, 2, 3), (1, 0, 3, 2), (3, 2, 1, 0), (2, 3, 0, 1),
+                            (0, 2, 1, 3), (2, 0, 3, 1), (3, 1, 2, 0), (1, 3, 0, 2))
+            jpeg_views = result['jpeg_orientation'] = []
+            for orientation, order in enumerate(orientations, 1):
+                name = f'camera-orientation-{orientation}.jpg'
+                path = folder/name
+                oriented_jpeg(path, orientation)
+                original_hash = hashlib.sha256(path.read_bytes()).hexdigest()
+                for clipboard in (False, True):
+                    value = read(name, width=320, height=600, clipboard=clipboard)
+                    assert value['status'] == 'ready' and value['format'] == 'jpeg', value.get('message')
+                    with Image.open(io.BytesIO(base64.b64decode(value['image']))) as raster:
+                        canvas = raster.convert('RGB')
+                    samples = [canvas.getpixel((canvas.width * x // 4, canvas.height * y // 4))
+                               for y in (1, 3) for x in (1, 3)]
+                    expected_colors = [JPEG_QUADRANTS[index] for index in order]
+                    assert all(max(abs(a - b) for a, b in zip(actual, wanted)) <= 4
+                               for actual, wanted in zip(samples, expected_colors)), (orientation, samples)
+                    jpeg_views.append(dict(orientation=orientation, clipboard=clipboard, image_dimensions=canvas.size,
+                                           reported_size=(value['width'], value['height']), samples=samples))
+                assert hashlib.sha256(path.read_bytes()).hexdigest() == original_hash
+            for view in jpeg_views:
+                swap_axes = view['orientation'] >= 5
+                displayed_size = (800, 1200) if swap_axes else (1200, 800)
+                fitted_size = (320, 480) if swap_axes else (320, 213)
+                assert view['reported_size'] == displayed_size, view
+                assert view['image_dimensions'] == (displayed_size if view['clipboard'] else fitted_size), view
+            check('all eight JPEG orientations report upright dimensions and fit the display bounds')
+            check('full-resolution JPEG PNG copies mirror and rotate the same four source regions')
 
             for name, repeats in (('17-animation.gif', -1), ('18-animation.webp', 0)):
                 poster = read(name)

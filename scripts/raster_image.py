@@ -3,7 +3,7 @@
 
 def decode_raster(data, width, height, format_name, *, original_size=False):
     from PySide6.QtCore import QBuffer, QByteArray, QIODevice, QSize, Qt
-    from PySide6.QtGui import QImageReader
+    from PySide6.QtGui import QImageIOHandler, QImageReader
 
     buffer = QBuffer()
     buffer.setData(QByteArray(data))
@@ -11,13 +11,17 @@ def decode_raster(data, width, height, format_name, *, original_size=False):
     reader = QImageReader(buffer, QByteArray(format_name.encode()))
     reader.setAutoTransform(True)
     QImageReader.setAllocationLimit(128)
-    size = reader.size()
-    if size.width() <= 0 or size.height() <= 0:
+    source_size = reader.size()
+    if source_size.width() <= 0 or source_size.height() <= 0:
         raise ValueError('This image has invalid dimensions.')
-    if size.width() * size.height() > 64 * 1024 * 1024:
+    if source_size.width() * source_size.height() > 64 * 1024 * 1024:
         raise ValueError('This image exceeds the 64 megapixel limit.')
+    # The decoder scales stored pixels before applying the orientation tag.
+    swap_axes = bool(reader.transformation() & QImageIOHandler.Transformation.TransformationRotate90)
+    size = source_size.transposed() if swap_axes else source_size
     if not original_size and (size.width() > width or size.height() > height):
-        reader.setScaledSize(size.scaled(QSize(width, height), Qt.KeepAspectRatio))
+        fit = size.scaled(QSize(width, height), Qt.KeepAspectRatio)
+        reader.setScaledSize(fit.transposed() if swap_axes else fit)
     image = reader.read()
     if image.isNull():
         raise ValueError('This image could not be decoded: ' + reader.errorString())

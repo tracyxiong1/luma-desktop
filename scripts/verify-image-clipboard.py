@@ -13,8 +13,9 @@ import time
 
 from PIL import Image
 
+from capture import capture
 from control_client import ControlClient
-from preview_fixtures import VECTOR_SVG
+from preview_fixtures import JPEG_QUADRANTS, VECTOR_SVG, oriented_jpeg
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
@@ -37,6 +38,7 @@ def images(folder):
     large.save(folder/'02-over-limit.png')
     Image.new('RGB', (4600, 4600), (30, 50, 70)).save(folder/'03-cancel.png')
     (folder/'04-vector.svg').write_bytes(VECTOR_SVG)
+    oriented_jpeg(folder/'05-camera.jpg', 6)
     rgba = original.tobytes()
     return dict(size=original.size, rgba_sha256=hashlib.sha256(rgba).hexdigest(),
                 sample=list(original.getpixel((0, 0))))
@@ -84,7 +86,14 @@ def exercise(desk, folder, original, record):
     legacy = wait(lambda: named('Luma X11 Probe'), 'XWayland GTK window')
     assert files['backend'] == gtk['backend'] == 'wayland' and legacy['backend'] == 'x11'
 
-    def paste_gtk(window, kind, count, *, vector=False):
+    def portrait_pixels(image, x, y, width, height):
+        samples = [image.getpixel((round(x + width * column / 4), round(y + height * row / 4)))[:3]
+                   for row in (1, 3) for column in (1, 3)]
+        expected = [JPEG_QUADRANTS[index] for index in (2, 0, 3, 1)]
+        return samples if all(max(abs(a - b) for a, b in zip(pixel, color)) <= 4
+                              for pixel, color in zip(samples, expected)) else None
+
+    def paste_gtk(window, kind, count, *, vector=False, portrait=False):
         activate(window)
         desk.send('key', 'ctrl+v')
         wait(lambda: helpers.read(run/f'{kind}-state.json').get('image_pastes') == count,
@@ -96,6 +105,8 @@ def exercise(desk, folder, original, record):
                 assert rgba.getpixel((60, 80)) == (255, 0, 0, 255)
                 assert rgba.getpixel((180, 80)) == (0, 0, 255, 255)
                 assert rgba.getpixel((230, 10))[3] == 0
+            elif portrait:
+                assert rgba.size == (800, 1200) and portrait_pixels(rgba, 0, 0, *rgba.size)
             else:
                 assert rgba.size == tuple(original['size'])
                 assert hashlib.sha256(rgba.tobytes()).hexdigest() == original['rgba_sha256']
@@ -190,6 +201,44 @@ def exercise(desk, folder, original, record):
     paste_gtk(legacy, 'x11', 2, vector=True)
     record('native and XWayland GTK paste the actual SVG copy as a 240×160 PNG with correct colors and transparency')
 
+    activate(files)
+    camera = folder/'05-camera.jpg'
+    camera_hash = hashlib.sha256(camera.read_bytes()).hexdigest()
+    desk.click(desk.window(application.FILES), state()['ui']['previewNext'])
+    value = preview_ready(camera.name)
+    preview, ui = value['preview'], value['ui']
+    reported = preview['width'], preview['height']
+    rendered = preview['render_width'], preview['render_height']
+    requested = preview['request_width'], preview['request_height']
+    fit = min(1, requested[0] / 800, requested[1] / 1200)
+    assert reported == (800, 1200) and all(abs(actual - side * fit) <= 1
+        for actual, side in zip(rendered, (800, 1200))), (reported, rendered, requested)
+
+    def painted_portrait():
+        frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+        viewport, painted = ui['previewViewport'], ui['previewImagePainted']
+        window = desk.window(application.FILES)
+        scale = desk.state()['outputs'][0]['scale']
+        left = window['x'] - window['geometry_offset']['x'] + viewport['x'] + (viewport['width'] - painted['width']) / 2
+        top = window['y'] - window['geometry_offset']['y'] + viewport['y'] + (viewport['height'] - painted['height']) / 2
+        samples = portrait_pixels(frame, left * scale, top * scale, painted['width'] * scale, painted['height'] * scale)
+        if samples:
+            frame.save(run/'camera-orientation.png')
+            return samples
+        return None
+
+    corners = wait(painted_portrait, 'actual preview paints all four upright JPEG regions')
+    record('the actual Files portrait preview reports upright dimensions and uses the fitted pixel budget',
+           reported=reported, rendered=rendered, requested=requested, pixels=corners)
+    before = generation()
+    desk.click(desk.window(application.FILES), ui['previewCopyImage'])
+    wait(lambda: state()['preview']['copy_message'] == 'Image copied.' and generation() > before,
+         'Copy Image publishes the upright portrait PNG')
+    paste_gtk(gtk, 'gtk', 7, portrait=True)
+    paste_gtk(legacy, 'x11', 3, portrait=True)
+    assert hashlib.sha256(camera.read_bytes()).hexdigest() == camera_hash
+    record('native and XWayland GTK paste the upright full-size JPEG PNG and preserve the source bytes')
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -202,7 +251,8 @@ def main():
     folder = home/'Pictures'
     original = images(folder)
     paths = ('files/preview.py', 'files/preview_worker.py', 'files/preview_svg.py',
-             'files/file_clipboard.py', 'scripts/raster_image.py', 'scripts/preview_fixtures.py', 'scripts/validation_dock.py',
+             'files/file_clipboard.py', 'scripts/raster_image.py', 'scripts/preview_fixtures.py', 'scripts/capture.py',
+             'scripts/validation_dock.py',
              'tests/clients/gtk_probe.py', 'tests/clients/chromium.html',
              str(Path(__file__).relative_to(ROOT)))
     sources = application.sources() | {path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths}
@@ -212,8 +262,8 @@ def main():
                   chromium_version=subprocess.check_output(['chromium','--version'], text=True).strip(),
                   input_mode='authenticated RFB' if args.remote_input else 'native XTEST')
 
-    def record(name):
-        result['checks'].append(dict(name=name, passed=True))
+    def record(name, **details):
+        result['checks'].append(dict(name=name, passed=True, **details))
         print(name, flush=True)
 
     try:
