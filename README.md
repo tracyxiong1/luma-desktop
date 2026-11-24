@@ -536,7 +536,7 @@ X11后台晚出窗的画面与输入可附加 `--first-map-admission` 验证；�
 
 启用桌面项目后，按 **Super+F3** 可显示并聚焦图标。方向键或 Tab 切换项目，Enter 或 Space 打开确认窗。按 Escape 从确认窗回到原图标，再按一次回到原窗口。进入前已显示桌面时，退出图标导航后保持显示桌面。[键盘与读屏验证](docs/verification/2026-11-19-m2-desktop-items-keyboard.md)
 
-目录实时刷新时，焦点可跟随改名后的图标。选中项移走后，焦点停在附近的图标。[桌面图标刷新验证](docs/verification/2026-11-19-m2-desktop-items-keyboard.md#刷新时保留图标焦点)
+目录实时刷新时，焦点可跟随改名后的图标。选中项移走后，焦点停在附近的图标。输出尺寸变化时，当前键盘项保持可见。[桌面图标验证](docs/verification/2026-11-19-m2-desktop-items-keyboard.md#刷新时保留图标焦点)
 
 在 **System Settings → Wallpaper** 勾选 **Show Calendar Widget** 可显示当月月历。月历按会话本地时间高亮今天，开关独立于壁纸和桌面图标，随会话配置保存。[月历验证](docs/verification/2026-11-19-m2-desktop-calendar.md)
 
