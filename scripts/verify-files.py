@@ -762,6 +762,88 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     result['orca_cleanup'] = orca.close(wake=lambda: actor.request('focus', path=refresh_node['path']))
                     orca = None
 
+                picker = actor.find('Show folder tabs', 'push button')
+                result['tab_picker'] = dict(available=bool(picker), count=len(files()['tabs']),
+                    viewport=files()['ui']['tabs'], visible=[i for i in range(16) if tab_in_view(i)])
+                assert picker, 'no visible, accessible control to list all folder tabs'
+
+                def tab_choice(index, *, focused=False):
+                    ui = files()['ui']
+                    if not ui['tabMenuOpened'] or ui['tabMenuMoving'] or len(ui['tabChoices']) != 16:
+                        return None
+                    viewport = ui['tabMenuViewport']
+                    box = ui['tabChoices'][index]['geometry']
+                    return box if ((not focused or box['focused']) and box['y'] >= viewport['y'] - .5
+                                   and box['y'] + box['height'] <= viewport['y'] + viewport['height'] + .5) else None
+
+                active = files()['active']
+                assert not tab_in_view(15)
+                click('tabPicker')
+                first_menu = wait(lambda: files()['ui'] if tab_choice(active, focused=True) else None,
+                                  'pointer opens the menu with focus on the current tab')
+                assert [entry['name'] for entry in first_menu['tabChoices']] == tab_names
+                assert [i for i, entry in enumerate(first_menu['tabChoices']) if entry['checked']] == [active]
+                selected_entry = actor.node(tab_names[active], 'menu item', focused=True)
+                assert 'checked' in selected_entry['states'] and selected_entry['description'] == str(folders[active])
+                viewport = first_menu['tabMenuViewport']
+                if remote:
+                    assert not tab_choice(15), 'the narrow menu itself must scroll'
+                result['tab_picker'].update(menu_viewport=viewport, selected_name=selected_entry['name'])
+                if remote:
+                    capture(session['display'], session['xauthority'], run/'tab-picker.png', session['host_window'])
+                for _ in range(8):
+                    if tab_choice(15):
+                        break
+                    ev('mousemove', *box_point(viewport), 'click', 5)
+                    time.sleep(.10)
+                    wait(lambda: not files()['ui']['tabMenuMoving'], 'the popup finishes its wheel scroll')
+                tail = wait(lambda: tab_choice(15), 'wheel can expose the last clipped menu entry')
+                click_box(tail)
+                assert [row['name'] for row in loaded(folders[15])['rows']] == ['Page-15.txt']
+                wait(lambda: tab_in_view(15, focused=True), 'pointer choice focuses and reveals its tab')
+                record('Tabs lists all sixteen real paths and mouse scrolling and click open the clipped last tab')
+
+                assert actor.request('focus', path=picker['path'])
+                ev('key', 'space')
+                wait(lambda: tab_choice(15, focused=True), 'Space opens the menu at the current last tab')
+                ev('key', 'Home')
+                wait(lambda: tab_choice(0, focused=True), 'Home reveals the first choice')
+                ev('key', 'Escape')
+                wait(lambda: not files()['ui']['tabMenuOpened'] and files()['ui']['tabPicker']['focused'],
+                     'Escape closes the menu and returns focus to Tabs')
+                assert files()['active'] == 15
+                ev('key', 'space')
+                wait(lambda: tab_choice(15, focused=True), 'reopen the menu without committing the cancelled choice')
+                ev('key', 'Home')
+                wait(lambda: tab_choice(0, focused=True), 'keyboard returns to the first same-name tab')
+                ev('key', 'Return')
+                assert [row['name'] for row in loaded(folders[0])['rows']] == ['Page-00.txt']
+                wait(lambda: tab_in_view(0, focused=True), 'keyboard choice focuses the first same-name tab')
+                record('Space, Home and Return open the other same-name folder, and Escape preserves the active tab')
+
+                click('tabPicker')
+                wait(lambda: tab_choice(0, focused=True), 'real menu opens on the first tab for assistive input')
+                accessible_menu = []
+                for index, name in enumerate(tab_names):
+                    wait(lambda: tab_choice(index, focused=True), f'full menu entry {index + 1} is focused')
+                    entry = actor.node(name, 'menu item', focused=True)
+                    assert entry['description'] == str(folders[index]) and ('checked' in entry['states']) == (index == 0)
+                    accessible_menu.append(dict(name=entry['name'], description=entry['description'], path=entry['path']))
+                    if index < len(tab_names) - 1:
+                        ev('key', 'Down')
+                assert len({entry['path'] for entry in accessible_menu}) == 16
+                result['tab_picker']['accessible_entries'] = accessible_menu
+                ev('key', 'Home')
+                wait(lambda: tab_choice(0, focused=True), 'Home brings the first menu choice back into view')
+                ev('key', 'End')
+                wait(lambda: tab_choice(15, focused=True), 'End brings the last menu choice into view')
+                menu_last = actor.node(tab_names[15], 'menu item', focused=True)
+                assert accessible_menu[0]['description'] != menu_last['description']
+                assert actor.request('press', path=menu_last['path'])
+                loaded(folders[15])
+                wait(lambda: tab_in_view(15, focused=True), 'the menu accessibility action opens the last folder')
+                record('AT-SPI activates the selected menu item using its distinct directory identity')
+
                 def current_tab_nodes():
                     nodes = {node['path']: node for node in actor.snapshot() if not node.get('error')}
                     children = nodes[tab_list['path']]['children']

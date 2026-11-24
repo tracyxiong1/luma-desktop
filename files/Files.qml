@@ -2,6 +2,7 @@ import QtQuick
 import QtQuick.Window
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQml.Models
 import "../ui/Luma" as Luma
 
 ApplicationWindow {
@@ -16,7 +17,7 @@ ApplicationWindow {
     color: "transparent"
     readonly property bool compactHeight: height < 400
     readonly property string browsingStatus: browser.busy ? "Loading…" : browser.status
-    readonly property bool chromeBlocked: operationDialog.visible || conflictDialog.visible || closeTask.visible || historyDialog.visible || recoveryDialog.visible || queueDialog.visible || batchDetailsDialog.visible || fileMenu.visible
+    readonly property bool chromeBlocked: operationDialog.visible || conflictDialog.visible || closeTask.visible || historyDialog.visible || recoveryDialog.visible || queueDialog.visible || batchDetailsDialog.visible || fileMenu.visible || tabMenu.visible
     background: Luma.WindowBackdrop { targetWindow: root; appearance: theme }
     header: Luma.WindowTitleBar { id: chrome; targetWindow: root; appearance: theme; modalBlocked: root.chromeBlocked }
     function fitToOutput() {
@@ -37,6 +38,7 @@ ApplicationWindow {
     onActiveChanged: {
         if (!active) {
             fileMenu.close()
+            tabMenu.close()
             filePreview.cancelCopy()
             filePreview.pauseAnimation()
         }
@@ -1208,6 +1210,11 @@ ApplicationWindow {
                         const button = tabButtons.itemAt(index)
                         if (button) button.forceActiveFocus(Qt.TabFocusReason)
                     }
+                    function activateTab(index) {
+                        if (index < 0 || !root.active || root.chromeBlocked || previewDialog.visible) return
+                        focusTab(index)
+                        browser.switchTab(index)
+                    }
                     function selectionChanged() {
                         if (focusedTab) focusTab(selectedIndex)
                         revealCurrent()
@@ -1269,9 +1276,9 @@ ApplicationWindow {
                                 Accessible.selected: selected
                                 Accessible.onSelectedChanged: if (selectionEventsReady && root.active)
                                     tabSelectionEvents.queue(tabButton, selected)
-                                Accessible.onPressAction: activate()
+                                Accessible.onPressAction: tabs.activateTab(index)
                                 Component.onCompleted: selectionEventsReady = true
-                                onClicked: activate()
+                                onClicked: tabs.activateTab(index)
                                 onActiveFocusChanged: if (activeFocus) tabs.reveal(tabButton)
                                 Keys.onLeftPressed: tabs.focusTab(index - 1)
                                 Keys.onRightPressed: tabs.focusTab(index + 1)
@@ -1280,14 +1287,8 @@ ApplicationWindow {
                                     event.accepted = true
                                     tabs.focusTab(event.key === Qt.Key_Home ? 0 : tabButtons.count - 1)
                                 }
-                                Keys.onReturnPressed: activate()
-                                Keys.onEnterPressed: activate()
-
-                                function activate() {
-                                    if (!root.active || root.chromeBlocked || previewDialog.visible) return
-                                    forceActiveFocus()
-                                    browser.switchTab(index)
-                                }
+                                Keys.onReturnPressed: tabs.activateTab(index)
+                                Keys.onEnterPressed: tabs.activateTab(index)
                                 contentItem: Label {
                                     text: tabButton.text
                                     textFormat: Text.PlainText
@@ -1331,6 +1332,113 @@ ApplicationWindow {
                 }
                 ToolButton { id: newTab; text: "+"; Accessible.name: "New tab"; onClicked: browser.newTab() }
                 ToolButton { id: closeTab; text: "×"; Accessible.name: "Close tab"; onClicked: root.closeCurrentTab() }
+                ToolButton {
+                    id: tabPicker
+                    visible: tabButtons.count > 1
+                    text: "Tabs ▾"
+                    Accessible.name: "Show folder tabs"
+                    onClicked: {
+                        if (!root.active || root.chromeBlocked || previewDialog.visible || listing.Drag.active) return
+                        tabPicker.forceActiveFocus(Qt.OtherFocusReason)
+                        tabMenu.open()
+                    }
+
+                    Menu {
+                        id: tabMenu
+                        popupType: Popup.Item
+                        x: tabPicker.width - width
+                        y: tabPicker.height
+                        margins: 8
+                        width: Math.min(416, root.width - 16)
+                        height: Math.min(implicitHeight, 360,
+                            root.contentItem.height - tabPicker.mapToItem(root.contentItem, 0, tabPicker.height).y - 8)
+                        property int requestedTab: 0
+
+                        function focusEntry(index) {
+                            const entry = itemAt(index)
+                            if (!entry) return
+                            currentIndex = index
+                            contentItem.positionViewAtIndex(index, ListView.Contain)
+                            entry.forceActiveFocus(Qt.TabFocusReason)
+                        }
+                        function finish() {
+                            if (visible) return
+                            const index = browser.tabs.findIndex(entry => entry.id === requestedTab)
+                            requestedTab = 0
+                            tabs.activateTab(index)
+                        }
+                        onAboutToShow: requestedTab = 0
+                        onOpened: focusEntry(browser.activeTab)
+                        onClosed: Qt.callLater(finish)
+
+                        Connections {
+                            target: browser
+                            enabled: tabMenu.visible
+                            function onPathChanged() {
+                                tabMenu.requestedTab = 0
+                                tabMenu.close()
+                            }
+                        }
+                        Instantiator {
+                            model: browser.tabModel
+                            onObjectAdded: (index, item) => tabMenu.insertItem(index, item)
+                            onObjectRemoved: (index, item) => tabMenu.removeItem(item)
+                            delegate: MenuItem {
+                                id: menuTab
+                                required property int index
+                                required property var tabEntry
+                                text: tabEntry.accessible_name
+                                checkable: true
+                                autoExclusive: true
+                                checked: tabEntry.id === tabs.selectedIdentity
+                                // Layout changes from keyboard scrolling do not transfer focus to the mouse.
+                                hoverEnabled: false
+                                readonly property color foreground: highlighted || down ? palette.highlightedText : palette.text
+                                Accessible.name: text
+                                Accessible.description: tabEntry.path
+                                onTriggered: if (tabMenu.opened && root.active) tabMenu.requestedTab = tabEntry.id
+                                Keys.onPressed: event => {
+                                    let next
+                                    switch (event.key) {
+                                    case Qt.Key_Home: next = 0; break
+                                    case Qt.Key_End: next = tabMenu.count - 1; break
+                                    case Qt.Key_Up: next = (index + tabMenu.count - 1) % tabMenu.count; break
+                                    case Qt.Key_Down: next = (index + 1) % tabMenu.count; break
+                                    default: return
+                                    }
+                                    event.accepted = true
+                                    tabMenu.focusEntry(next)
+                                }
+                                HoverHandler { id: pointerHover }
+                                background: Rectangle {
+                                    color: menuTab.highlighted || menuTab.down ? menuTab.palette.highlight
+                                        : pointerHover.hovered ? menuTab.palette.alternateBase : "transparent"
+                                }
+                                contentItem: Label {
+                                    text: menuTab.text
+                                    textFormat: Text.PlainText
+                                    color: menuTab.foreground
+                                    font: menuTab.font
+                                    leftPadding: menuTab.mirrored ? 0 : menuTab.indicator.width + menuTab.spacing
+                                    rightPadding: menuTab.mirrored ? menuTab.indicator.width + menuTab.spacing : 0
+                                    verticalAlignment: Text.AlignVCenter
+                                    elide: Text.ElideMiddle
+                                }
+                                indicator: Label {
+                                    x: menuTab.mirrored ? menuTab.width - width - menuTab.rightPadding : menuTab.leftPadding
+                                    y: menuTab.topPadding
+                                    width: 14
+                                    height: menuTab.availableHeight
+                                    text: "✓"
+                                    color: menuTab.foreground
+                                    visible: menuTab.checked
+                                    verticalAlignment: Text.AlignVCenter
+                                    Accessible.ignored: true
+                                }
+                            }
+                        }
+                    }
+                }
                 ToolButton { text: "New Window"; onClicked: fileWindows.newWindow(browser) }
             }
         }
@@ -2144,6 +2252,13 @@ ApplicationWindow {
                 const item = tabButtons.itemAt(index);
                 if (item) tabTargets.push({index: index, mode: item.dropMode, geometry: box(item)});
             }
+            let tabChoices = [];
+            if (tabMenu.opened) {
+                for (let index = 0; index < tabMenu.count; ++index) {
+                    const item = tabMenu.itemAt(index);
+                    tabChoices.push({name: item.text, checked: item.checked, geometry: box(item)});
+                }
+            }
             for (let item of listing.contentItem.children) {
                 if (item.objectName && item.objectName.indexOf("file-row-") === 0)
                     rows.push({index: item.index, name: item.nameLabel.text, textFormat: item.nameLabel.textFormat, geometry: box(item), dropTarget: item.dropTarget});
@@ -2211,6 +2326,9 @@ ApplicationWindow {
             favoriteToggle: box(favoriteToggle), favoriteTogglePressed: favoriteToggle.pressed,
             favoriteRows: favoriteRows, favoriteList: box(favoriteList),
             tabs: box(tabs), tabTargets: tabTargets, listingFocused: listing.activeFocus,
+            tabPicker: tabPicker.visible ? box(tabPicker) : ({}), tabMenuOpened: tabMenu.opened,
+            tabMenuMoving: tabMenu.opened && tabMenu.contentItem.moving,
+            tabMenuViewport: tabMenu.opened ? box(tabMenu.contentItem) : ({}), tabChoices: tabChoices,
             fileDragActive: listing.Drag.active, fileDropActive: fileDrop.showingTarget,
             fileDropMode: fileDrop.showingTarget ? fileDrop.mode : "", contentY: listing.contentY,
             rowHeight: 48, rootActive: root.active, focusItem: root.activeFocusItem ? root.activeFocusItem.objectName : "",
