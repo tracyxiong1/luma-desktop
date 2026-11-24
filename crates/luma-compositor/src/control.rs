@@ -1182,10 +1182,7 @@ impl Luma {
                 "client_generation":self.launch_window_client_generation(window).map(|g|g.to_string()),
                 "window_generation":id.to_string(),
                 "launch_instance_generation":self.launch_window_instance(window).map(|g|g.to_string()),
-                "x11_owner":self.window_owners.window_snapshot(window),
                 "xwayland_generation":window.x11_surface().map(|_|self.xwayland_generation.to_string()),
-                "input_popups":input_popups,
-                "buffer":buffer,
                 "mapped":self.mapped_windows.contains(window),
                 "minimized":self.minimized_windows.contains_key(window),
                 "restoring":self.restoring_windows.contains_key(window),
@@ -1199,9 +1196,12 @@ impl Luma {
                 "can_tile":self.can_tile(window),
                 "tile_left_refusal": tile_refusals["left"],
                 "tile_right_refusal": tile_refusals["right"],
-                "tile_refusals":tile_refusals,
                 "layout_pending":self.window_layouts.get(window).is_some_and(|layout| layout.is_pending()),
                 "active":self.active_window.as_ref() == Some(window)});
+                value["x11_owner"] = self.window_owners.window_snapshot(window);
+                value["input_popups"] = Value::Array(input_popups);
+                value["buffer"] = buffer.unwrap_or(Value::Null);
+                value["tile_refusals"] = Value::Object(tile_refusals);
                 if window.x11_surface().is_some() {
                     value["x11_document_root"] = json!(self.x11_document_window_key(window).is_some());
                 }
@@ -1292,9 +1292,8 @@ impl Luma {
         {
             workspace_model["last_window"] = Value::Null;
         }
-        let mut model = json!({"windows":windows, "applications":self.applications.model, "switcher":self.switcher, "workspaces":workspace_model, "window_placement_storage":self.window_placements.model(), "scrolling":self.scrolling.model(), "outputs":outputs, "shell_connected":self.shell_pid.is_some(), "xwayland_display":self.xdisplay,
+        let mut model = json!({"applications":self.applications.model, "switcher":self.switcher, "window_placement_storage":self.window_placements.model(), "scrolling":self.scrolling.model(), "shell_connected":self.shell_pid.is_some(), "xwayland_display":self.xdisplay,
             "session_lock_available":self.session_lock_available(),
-            "output_canvas":output_canvas,
             "display_profile":self.display_profile.model(),
             "virtual_secondary_connected":self.virtual_secondary.as_ref().map(crate::winit::VirtualSecondary::connected),
             "launch_intents":self.launch_intents.snapshot(),
@@ -1307,6 +1306,12 @@ impl Luma {
             "input_method_pid":self.input_method_pid.load(std::sync::atomic::Ordering::Relaxed),
             "input_method_connected":self.input_method_connected,
             "input_method_keyboard_grabbed":self.seat.input_method().keyboard_grabbed()});
+        // Transfer the existing JSON trees into the snapshot. Passing them
+        // through json! would serialize each window and output a second time.
+        model["windows"] = Value::Array(windows);
+        model["outputs"] = Value::Array(outputs);
+        model["workspaces"] = workspace_model;
+        model["output_canvas"] = output_canvas.unwrap_or(Value::Null);
         if let Some(overview) = self.overview_summary(model["windows"].as_array().unwrap()) {
             model["overview"] = overview;
         }
