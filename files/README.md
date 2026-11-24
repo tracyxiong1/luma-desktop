@@ -13,6 +13,7 @@ Files 是独立的 Qt Quick 应用。从本项目会话的 Launcher 搜索 **Fil
 - Shift+方向键/Home/End 连选，Ctrl+单击增减项目，Ctrl+A 全选，Escape 清除选择；Ctrl+方向键仅移动焦点。每个标签保留自己的选择，排序和刷新按原名称保留仍存在的项目。
 - Alt+Left/Right/Up 为后退、前进和父目录；Ctrl+L 聚焦地址，Ctrl+R 或 F5 刷新。
 - **New Window** 或 Ctrl+N 从当前目录打开独立窗口。Ctrl+T 新建标签，Ctrl+Tab / Ctrl+Shift+Tab 切换，Ctrl+W 关闭当前标签。最后一个标签关闭所属窗口。Ctrl+Q 关闭所有 Files 窗口，活动文件任务仍需确认。
+- 按 Ctrl+Shift+T 或点击标签栏的 **Reopen Closed Tab** 按钮，按关闭顺序从最近一项开始恢复。恢复标签回到原来的排列位置，并带回导航历史、排序、隐藏项和仍能确认身份的选区。每个窗口保留最近 16 个关闭记录，窗口关闭时清除。
 - 按 Tab 进入标签栏后，用左右方向键或 Home／End 移动焦点，按 Enter 或 Space 打开。焦点移到视口外时标签栏会自动滚动，也能用鼠标滚轮浏览。Orca 会读出同名标签所在的父目录，按 Space 后播报选中。完整路径可从标签说明读取。[标签栏验证](../docs/verification/2026-11-24-m2-files-tabs.md)
 - 焦点在标签栏时，Ctrl+T 会聚焦新标签，Ctrl+W 会聚焦关闭后选中的相邻标签。
 - 拖动标签可调整顺序。拖到标签栏边缘会继续滚动，标线显示放下的位置。标签有焦点时也可以按 Ctrl+Shift+Left 或 Ctrl+Shift+Right 移动。Escape 取消拖动。会话恢复时沿用保存的顺序。
