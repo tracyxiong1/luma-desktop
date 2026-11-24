@@ -76,6 +76,44 @@ class Tab:
         return self.history[self.position]
 
 
+class TabModel(QAbstractListModel):
+    EntryRole = int(Qt.UserRole) + 1
+
+    def __init__(self, entries, parent):
+        super().__init__(parent)
+        self.entries = entries
+
+    def roleNames(self):
+        return {self.EntryRole: b'tabEntry'}
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.entries)
+
+    def data(self, index, role=Qt.DisplayRole):
+        if index.isValid() and role == self.EntryRole and 0 <= index.row() < len(self.entries):
+            return self.entries[index.row()]
+        return None
+
+    def update(self, entries):
+        # The browser keeps tabs in creation order and appends new tabs.
+        identities = {entry['id'] for entry in entries}
+        root = QModelIndex()
+        for row in range(len(self.entries) - 1, -1, -1):
+            if self.entries[row]['id'] not in identities:
+                self.beginRemoveRows(root, row, row)
+                self.entries.pop(row)
+                self.endRemoveRows()
+        for row, entry in enumerate(entries):
+            if row == len(self.entries):
+                self.beginInsertRows(root, row, row)
+                self.entries.append(entry)
+                self.endInsertRows()
+            elif self.entries[row] != entry:
+                self.entries[row] = entry
+                index = self.index(row)
+                self.dataChanged.emit(index, index, [self.EntryRole])
+
+
 class Browser(QAbstractListModel):
     changed = Signal()
     renderScaleChanged = Signal()
@@ -111,6 +149,7 @@ class Browser(QAbstractListModel):
                 self.current.hidden = reveal[0].startswith('.')
                 self.current.saved_selection = SelectionState((reveal,), reveal, reveal)
                 self.current.selection_pending = True
+        self._tab_model = TabModel(self.tab_entries(), self)
         self._diagnostic_path = None
         destination = os.environ.get('LUMA_FILES_STATE_LOG')
         if tools and destination:
@@ -186,8 +225,7 @@ class Browser(QAbstractListModel):
         parts = Path(self.current.path).parts
         return [dict(label=display(part), depth=index) for index, part in enumerate(parts)]
 
-    @Property('QVariantList', notify=tabsChanged)
-    def tabs(self):
+    def tab_entries(self):
         tabs = [dict(id=tab.identity, title=display(Path(tab.path).name or '/'), path=display(tab.path))
                 for tab in self._tabs]
         titles = Counter(tab['title'] for tab in tabs)
@@ -209,8 +247,17 @@ class Browser(QAbstractListModel):
             tab['accessible_name'] = name
         return tabs
 
+    @Property('QVariantList', notify=tabsChanged)
+    def tabs(self): return self._tab_model.entries
+
+    @Property(QObject, constant=True)
+    def tabModel(self): return self._tab_model
+
     @Property(int, notify=changed)
     def activeTab(self): return self._active
+
+    @Property(int, notify=changed)
+    def activeTabId(self): return self.current.identity
 
     @Property(bool, constant=True)
     def diagnostics(self): return self._diagnostic_path is not None
@@ -346,7 +393,9 @@ class Browser(QAbstractListModel):
             self.cancel_favorite_probe()
             self.save_tab_state()
             self.pathChanged.emit()
-        if tabs: self.tabsChanged.emit()
+        if tabs:
+            self._tab_model.update(self.tab_entries())
+            self.tabsChanged.emit()
         self.changed.emit()
         self.record()
 

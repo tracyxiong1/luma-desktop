@@ -761,6 +761,55 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     record('Orca distinguishes same-name tabs by parent folder and confirms selection after Space')
                     result['orca_cleanup'] = orca.close(wake=lambda: actor.request('focus', path=refresh_node['path']))
                     orca = None
+
+                def current_tab_nodes():
+                    nodes = {node['path']: node for node in actor.snapshot() if not node.get('error')}
+                    children = nodes[tab_list['path']]['children']
+                    return [nodes[path] for _, path in children if nodes.get(path, {}).get('role') == 'page tab']
+
+                index = 7
+                assert actor.request('press', path=tab_nodes[index]['path'])
+                loaded(folders[index])
+                renamed = folders[index].with_name('Renamed folder')
+                folders[index].rename(renamed)
+                locate_tab_folder(renamed)
+                after_rename = current_tab_nodes()
+                assert after_rename[index]['name'] == renamed.name and after_rename[index]['description'] == str(renamed)
+                assert actor.request('press', path=after_rename[index]['path'])
+                wait(lambda: tab_in_view(index, focused=True), 'the tab to close has keyboard focus')
+                ev('key', 'ctrl+w')
+                closed = loaded(folders[index + 1])
+                assert len(closed['tabs']) == 15 and closed['active'] == index
+                after_close = current_tab_nodes()
+                close_focus = bool(tab_in_view(index, focused=True))
+
+                # Run the insertion case even if removal lost focus on the baseline.
+                if not close_focus:
+                    assert actor.request('focus', path=after_close[index]['path'])
+                    wait(lambda: tab_in_view(index, focused=True), 'focus the successor before opening another tab')
+                ev('key', 'ctrl+t')
+                wait(lambda: len(files()['tabs']) == 16 and files()['active'] == 15, 'new tab at end after removal')
+                loaded(folders[index + 1])
+                after_open = current_tab_nodes()
+                open_focus = bool(tab_in_view(15, focused=True))
+                paths = result['tab_lifecycle'] = dict(
+                    before=[node['path'] for node in tab_nodes],
+                    after_rename=[node['path'] for node in after_rename],
+                    after_close=[node['path'] for node in after_close],
+                    after_open=[node['path'] for node in after_open],
+                    close_keeps_focus=close_focus, open_focuses_new=open_focus)
+                assert paths['after_rename'] == paths['before'], paths
+                assert paths['after_close'] == paths['before'][:index] + paths['before'][index + 1:], paths
+                assert paths['after_open'][:-1] == paths['after_close'] and paths['after_open'][-1] not in paths['before'], paths
+                assert close_focus and open_focus, paths
+                assert 'focused' in after_close[index]['states'] and 'focused' in after_open[-1]['states']
+                record('actual path changes, close and new tab retain surviving AT-SPI objects and keep keyboard navigation in the strip')
+                assert actor.request('press', path=tab_nodes[12]['path'])
+                assert [row['name'] for row in loaded(folders[12])['rows']] == ['Page-12.txt']
+                assert files()['active'] == 11
+                wait(lambda: tab_in_view(11, focused=True), 'the surviving AT-SPI action follows its tab after the index changes')
+                record('an AT-SPI reference from before removal opens the same directory at its new index')
+
                 actor.close()
                 actor = None
                 for count in range(15, 0, -1):
@@ -771,7 +820,9 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     remote.configure_output(output['width'], output['height'], output['scale'])
                     wait(lambda: files()['ui']['scale'] == output['scale'] and not window()['layout_pending'],
                          'the Files window returns to the original output')
-            click('sort');ev('key','Down');ev('key','Return')
+            click('sort')
+            wait(lambda: files()['ui']['sortPopupVisible'], 'the sort menu is visible before keyboard input')
+            ev('key', 'Down', 'Return')
             wait(lambda:files()['sort']==1 and not files()['busy'],'actual size sorting')
             regular=[r for r in files()['rows']if not r['directory']];assert[r['size']for r in regular]==sorted(r['size']for r in regular)
             click('descending');wait(lambda:files()['descending']and not files()['busy'],'actual descending order')

@@ -44,6 +44,11 @@ ApplicationWindow {
     onVisibleChanged: if (visible) fitToOutput()
     function focusFiles() { listing.forceActiveFocus(Qt.OtherFocusReason); }
     function locate() { address.forceActiveFocus(); address.selectAll(); }
+    function closeCurrentTab() {
+        const focusWasInStrip = tabs.focusedTab !== null
+        if (!browser.closeTab()) root.close()
+        else if (focusWasInStrip) tabs.focusTab(browser.activeTab)
+    }
     function focusAfterFavoriteRemoval() {
         if (favoriteToggle.enabled)
             favoriteToggle.forceActiveFocus(Qt.OtherFocusReason);
@@ -337,7 +342,7 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+L"; onActivated: root.locate() }
     Shortcut { sequence: "Ctrl+N"; onActivated: fileWindows.newWindow(browser) }
     Shortcut { sequence: "Ctrl+T"; onActivated: browser.newTab() }
-    Shortcut { sequence: "Ctrl+W"; onActivated: if (!browser.closeTab()) root.close() }
+    Shortcut { sequence: "Ctrl+W"; onActivated: root.closeCurrentTab() }
     Shortcut { sequence: "Ctrl+Tab"; onActivated: browser.cycleTab(1) }
     Shortcut { sequence: "Ctrl+Shift+Tab"; onActivated: browser.cycleTab(-1) }
     Shortcut { sequence: "Alt+Left"; onActivated: browser.back() }
@@ -1184,6 +1189,7 @@ ApplicationWindow {
                     Accessible.name: "Folder tabs"
                     readonly property bool _lumaReportsAccessibleSelection: true
                     readonly property int selectedIndex: browser.activeTab
+                    readonly property int selectedIdentity: browser.activeTabId
                     readonly property Item focusedTab: root.activeFocusItem && root.activeFocusItem.parent === tabRow
                         ? root.activeFocusItem : null
                     readonly property int keyboardIndex: focusedTab ? focusedTab.index : selectedIndex
@@ -1206,7 +1212,7 @@ ApplicationWindow {
                         if (focusedTab) focusTab(selectedIndex)
                         revealCurrent()
                     }
-                    onSelectedIndexChanged: Qt.callLater(selectionChanged)
+                    onSelectedIdentityChanged: Qt.callLater(selectionChanged)
                     onContentWidthChanged: Qt.callLater(revealCurrent)
                     onWidthChanged: Qt.callLater(revealCurrent)
 
@@ -1239,25 +1245,25 @@ ApplicationWindow {
                         spacing: 4
                         Repeater {
                             id: tabButtons
-                            model: browser.tabs
+                            model: browser.tabModel
                             Button {
                                 id: tabButton
                                 required property int index
-                                required property var modelData
+                                required property var tabEntry
                                 objectName: "file-tab-" + index
                                 property bool selectionEventsReady: false
-                                readonly property bool selected: tabs.selectedIndex === index
+                                readonly property bool selected: tabs.selectedIdentity === tabEntry.id
                                 readonly property string dropMode: tabDrop.showingTarget ? tabDrop.mode : ""
                                 width: Math.min(tabs.width, 220, Math.max(100, implicitWidth))
                                 height: root.compactHeight ? 28 : 36
-                                text: modelData.title
+                                text: tabEntry.title
                                 checked: selected
                                 checkable: true
                                 autoExclusive: true
                                 focusPolicy: tabs.keyboardIndex === index ? Qt.StrongFocus : Qt.ClickFocus
                                 Accessible.role: Accessible.PageTab
-                                Accessible.name: modelData.accessible_name
-                                Accessible.description: modelData.path
+                                Accessible.name: tabEntry.accessible_name
+                                Accessible.description: tabEntry.path
                                 Accessible.focusable: true
                                 Accessible.selectable: true
                                 Accessible.selected: selected
@@ -1311,12 +1317,12 @@ ApplicationWindow {
                                     id: tabDrop
                                     anchors.fill: parent
                                     destinationKind: "tab"
-                                    destinationIndex: tabButton.modelData.id
+                                    destinationIndex: tabButton.tabEntry.id
                                 }
                                 ToolTip {
                                     id: tabTip
                                     visible: tabButton.hovered
-                                    text: modelData.path
+                                    text: tabEntry.path
                                     contentItem: Label { text: tabTip.text; textFormat: Text.PlainText; color: theme.tokens.colors.text }
                                 }
                             }
@@ -1324,7 +1330,7 @@ ApplicationWindow {
                     }
                 }
                 ToolButton { id: newTab; text: "+"; Accessible.name: "New tab"; onClicked: browser.newTab() }
-                ToolButton { id: closeTab; text: "×"; Accessible.name: "Close tab"; onClicked: if (!browser.closeTab()) root.close() }
+                ToolButton { id: closeTab; text: "×"; Accessible.name: "Close tab"; onClicked: root.closeCurrentTab() }
                 ToolButton { text: "New Window"; onClicked: fileWindows.newWindow(browser) }
             }
         }
