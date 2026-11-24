@@ -3,17 +3,20 @@ import json
 from pathlib import Path
 import socket
 
+from control_frames import ControlFrames
+
 
 class ControlClient:
     def __init__(self, runtime):
         self.socket = socket.socket(socket.AF_UNIX)
         self.socket.settimeout(3)
         self.socket.connect(str(Path(runtime) / "control.sock"))
-        self.reader = self.socket.makefile("rb")
+        self.frames = ControlFrames()
         self.sequence = 0
         self.epoch = None
         self.snapshot = None
-        reply = self.request("hello", version=1, token=(Path(runtime) / "control.token").read_text())
+        reply = self.request("hello", version=1, snapshot_streams=True,
+                             token=(Path(runtime) / "control.token").read_text())
         if reply["status"] != "accepted":
             raise RuntimeError("Control authentication failed")
         self.epoch = reply["epoch"]
@@ -24,10 +27,12 @@ class ControlClient:
         message.update(values)
         self.socket.sendall((json.dumps(message) + "\n").encode())
         while True:
-            line = self.reader.readline(65537)
-            if not line or len(line) > 65536:
-                raise RuntimeError("Control socket closed or exceeded message limit")
-            reply = json.loads(line)
+            try:
+                reply = self.frames.read(self.socket.recv)
+            except ValueError as error:
+                raise RuntimeError("Invalid control reply") from error
+            if reply is None:
+                raise RuntimeError("Control socket closed")
             if reply.get("event") == "snapshot":
                 self.snapshot = reply
             if reply.get("event") == "reply" and reply.get("id") == self.sequence:
@@ -40,7 +45,6 @@ class ControlClient:
         return self.snapshot
 
     def close(self):
-        self.reader.close()
         self.socket.close()
 
     def __enter__(self):

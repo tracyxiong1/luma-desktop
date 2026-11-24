@@ -16,10 +16,11 @@ import struct
 import threading
 import time
 
+from control_frames import ControlFrames
+
 
 CONTROL_TIMEOUT = 3.0
 TERMINAL_WAIT = 3.0
-MAX_REPLY = 65536
 CLIPBOARD_MAX_BYTES = 3072
 TEXT_INPUT_MAX_BYTES = 2048
 CLIPBOARD_INVALID = re.compile(r"[\x00-\x08\x0b\x0c\x0e-\x1f\x7f-\x9f]")
@@ -65,7 +66,7 @@ class InputOwner:
         self._event = event or (lambda *_args, **_values: None)
         self._request_lock, self._state_lock = threading.Lock(), threading.Lock()
         self._socket = None
-        self._buffer = bytearray()
+        self._frames = ControlFrames()
         self._sequence = 0
         self._epoch = None
         self._snapshot = None
@@ -87,7 +88,7 @@ class InputOwner:
             connection.settimeout(CONTROL_TIMEOUT)
             connection.connect(str(Path(runtime) / 'control.sock'))
             with self._serial() as deadline:
-                reply = self._rpc('hello', deadline, version=1,
+                reply = self._rpc('hello', deadline, version=1, snapshot_streams=True,
                                   token=(Path(runtime) / 'control.token').read_text())
                 if reply.get('status') != 'accepted' or not isinstance(reply.get('epoch'), str):
                     raise OwnerError('control_authentication_failed')
@@ -160,21 +161,15 @@ class InputOwner:
                 connection.settimeout(left)
             budget()
             connection.sendall((json.dumps(request, separators=(',', ':'), ensure_ascii=False) + '\n').encode())
+            def receive(size):
+                budget()
+                chunk = connection.recv(min(size, 16384))
+                if not chunk:
+                    raise EOFError()
+                return chunk
             while True:
-                while b'\n' not in self._buffer:
-                    if len(self._buffer) > MAX_REPLY:
-                        raise ValueError()
-                    budget()
-                    data = connection.recv(min(16384, MAX_REPLY + 1 - len(self._buffer)))
-                    if not data:
-                        raise EOFError()
-                    self._buffer.extend(data)
-                end = self._buffer.index(b'\n')
-                if end > MAX_REPLY:
-                    raise ValueError()
-                reply = json.loads(self._buffer[:end])
-                del self._buffer[:end + 1]
-                if not isinstance(reply, dict) or (self._epoch is not None and reply.get('epoch') != self._epoch):
+                reply = self._frames.read(receive)
+                if self._epoch is not None and reply.get('epoch') != self._epoch:
                     raise ValueError()
                 if reply.get('event') == 'snapshot' and command == 'snapshot':
                     self._snapshot = reply

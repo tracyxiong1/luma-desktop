@@ -6,6 +6,8 @@ from pathlib import Path
 from PySide6.QtCore import QObject, Property, Signal, QTimer
 from PySide6.QtNetwork import QLocalSocket
 
+from control_frames import ControlFrames
+
 
 class OutputObserver(QObject):
     changed = Signal()
@@ -13,7 +15,8 @@ class OutputObserver(QObject):
 
     def __init__(self, parent=None):
         super().__init__(parent)
-        self._area, self._areas, self._epoch, self._buffer = {}, {}, None, bytearray()
+        self._area, self._areas, self._epoch = {}, {}, None
+        self._frames = ControlFrames()
         self.socket = QLocalSocket(self)
         self.retry = QTimer(self)
         self.retry.setSingleShot(True)
@@ -48,10 +51,11 @@ class OutputObserver(QObject):
             self.socket.connectToServer(str(Path(runtime)/'control.sock'))
 
     def hello(self):
-        self._epoch, self._buffer = None, bytearray()
+        self._epoch = None
+        self._frames.clear()
         try:
             token = (Path(os.environ['XDG_RUNTIME_DIR'])/'control.token').read_text()
-            self.write(dict(command='hello', id=1, version=1, token=token))
+            self.write(dict(command='hello', id=1, version=1, snapshot_streams=True, token=token))
         except OSError:
             self.socket.abort()
 
@@ -62,18 +66,15 @@ class OutputObserver(QObject):
     def disconnected(self):
         self.update_areas([])
         self._epoch = None
+        self._frames.clear()
         self.retry.start()
 
     def receive(self):
-        self._buffer.extend(bytes(self.socket.readAll()))
-        while b'\n' in self._buffer:
-            line, _, remaining = self._buffer.partition(b'\n')
-            self._buffer = bytearray(remaining)
-            if len(line)>131072:
-                self.socket.abort()
-                return
+        while True:
             try:
-                value = json.loads(line)
+                value = self._frames.read(self.socket.read)
+                if value is None:
+                    return
                 if value.get('event') == 'reply' and value.get('id') == 1:
                     if value.get('status') != 'accepted':
                         self.socket.abort()
@@ -82,7 +83,6 @@ class OutputObserver(QObject):
                     self.write(dict(command='subscribe', id=2, epoch=self._epoch))
                 elif value.get('event') == 'snapshot' and value.get('epoch') == self._epoch:
                     self.update_areas(value['state']['outputs'])
-            except (ValueError, KeyError, TypeError):
+            except (ValueError, RecursionError, KeyError, TypeError):
                 self.socket.abort()
                 return
-        if len(self._buffer)>131072: self.socket.abort()

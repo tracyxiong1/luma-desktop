@@ -1,13 +1,16 @@
 //! Bounded M0 control transport. Images remain on Wayland; Shell receives state only.
 use std::{
-    io::{self, Read, Write},
+    cell::OnceCell,
+    io::{self, IoSlice, Read, Write},
     os::unix::{
         fs::PermissionsExt,
         net::{UnixListener, UnixStream},
     },
+    rc::Rc,
     time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
+use serde::Serialize;
 use serde_json::{json, Value};
 use smithay::{
     backend::renderer::{buffer_dimensions, utils::with_renderer_surface_state},
@@ -40,10 +43,96 @@ pub(crate) const RETIRED_MUTATIONS: &[&str] = &[
 
 const MAX_MESSAGE: usize = 8192;
 const MAX_QUEUE: usize = 65536;
+const MAX_SNAPSHOT: usize = 4 * 1024 * 1024;
 // Reserve room in the frame for the snapshot envelope. Replies are separate
 // frames, so their maximum size need not reduce the window preview budget.
 const SWITCHER_MODEL_BUDGET: usize = MAX_QUEUE - 1024;
 const MAX_PEERS: usize = 16;
+
+fn json_bytes(value: &Value) -> usize {
+    serde_json::to_vec(value)
+        .expect("JSON value is serializable")
+        .len()
+}
+
+struct SnapshotWire {
+    header: Vec<u8>,
+    body: Vec<u8>,
+}
+
+impl SnapshotWire {
+    fn encode(epoch: &str, revision: u64, state: &Value) -> Option<Rc<Self>> {
+        #[derive(Serialize)]
+        struct Snapshot<'a> {
+            epoch: &'a str,
+            event: &'static str,
+            revision: u64,
+            state: &'a Value,
+            version: u32,
+        }
+
+        #[derive(Default)]
+        struct Body(Vec<u8>);
+
+        impl Write for Body {
+            fn write(&mut self, bytes: &[u8]) -> io::Result<usize> {
+                if bytes.len() >= MAX_SNAPSHOT - self.0.len() {
+                    return Err(io::Error::other("snapshot exceeds its size limit"));
+                }
+                self.0.extend_from_slice(bytes);
+                Ok(bytes.len())
+            }
+
+            fn flush(&mut self) -> io::Result<()> {
+                Ok(())
+            }
+        }
+
+        let mut body = Body::default();
+        serde_json::to_writer(
+            &mut body,
+            &Snapshot {
+                epoch,
+                event: "snapshot",
+                revision,
+                state,
+                version: 1,
+            },
+        )
+        .ok()?;
+        let mut body = body.0;
+        body.push(b'\n');
+        let header = if body.len() > MAX_QUEUE {
+            let mut bytes = serde_json::to_vec(&json!({"event":"snapshot_stream", "version":1,
+                "epoch":epoch, "revision":revision, "bytes":body.len()}))
+            .expect("serializable header");
+            bytes.push(b'\n');
+            bytes
+        } else {
+            Vec::new()
+        };
+        Some(Rc::new(Self { header, body }))
+    }
+}
+
+struct SnapshotWrite {
+    wire: Rc<SnapshotWire>,
+    sent: usize,
+    // Count of ordinary queued bytes that precede the streamed snapshot.
+    prefix: usize,
+}
+
+impl SnapshotWrite {
+    fn write(&self, stream: &mut UnixStream) -> io::Result<usize> {
+        let header = &self.wire.header[self.sent.min(self.wire.header.len())..];
+        let start = self.sent.saturating_sub(self.wire.header.len());
+        let end = (start + MAX_QUEUE - header.len()).min(self.wire.body.len());
+        stream.write_vectored(&[
+            IoSlice::new(header),
+            IoSlice::new(&self.wire.body[start..end]),
+        ])
+    }
+}
 
 struct Peer {
     id: u64,
@@ -51,6 +140,8 @@ struct Peer {
     pid: i32,
     input: Vec<u8>,
     output: Vec<u8>,
+    snapshot_write: Option<SnapshotWrite>,
+    snapshot_streams: bool,
     authenticated: bool,
     subscribed_revision: Option<u64>,
     shell: bool,
@@ -63,14 +154,20 @@ impl Peer {
     fn wants_snapshot(&self, revision: u64) -> bool {
         !self.closed
             && self.output.is_empty()
+            && self.snapshot_write.is_none()
             && self
                 .subscribed_revision
                 .is_some_and(|queued| queued != revision)
     }
 
     fn queue(&mut self, message: &Value) {
-        let bytes = serde_json::to_vec(message).expect("JSON value is serializable");
-        let Some(room_before_frame) = MAX_QUEUE.checked_sub(bytes.len() + 1) else {
+        let mut bytes = serde_json::to_vec(message).expect("JSON value is serializable");
+        bytes.push(b'\n');
+        self.queue_frame(&bytes);
+    }
+
+    fn queue_frame(&mut self, bytes: &[u8]) {
+        let Some(room_before_frame) = MAX_QUEUE.checked_sub(bytes.len()) else {
             self.closed = true;
             return;
         };
@@ -82,8 +179,27 @@ impl Peer {
             self.closed = true;
             return;
         }
-        self.output.extend(bytes);
-        self.output.push(b'\n');
+        self.output.extend_from_slice(bytes);
+    }
+
+    fn queue_snapshot(&mut self, wire: Option<&Rc<SnapshotWire>>) -> Result<(), &'static str> {
+        let wire = wire.ok_or("snapshot_too_large")?;
+        if wire.header.is_empty() {
+            self.queue_frame(&wire.body);
+        } else {
+            if !self.snapshot_streams {
+                return Err("snapshot_too_large");
+            }
+            if self.snapshot_write.is_some() {
+                return Err("snapshot_pending");
+            }
+            self.snapshot_write = Some(SnapshotWrite {
+                wire: Rc::clone(wire),
+                sent: 0,
+                prefix: self.output.len(),
+            });
+        }
+        Ok(())
     }
 
     fn read(&mut self) -> Vec<Value> {
@@ -113,13 +229,31 @@ impl Peer {
     }
 
     fn flush(&mut self) {
-        if self.output.is_empty() {
+        let prefix = self
+            .snapshot_write
+            .as_ref()
+            .map_or(self.output.len(), |stream| stream.prefix);
+        let written = if prefix > 0 {
+            self.stream.write(&self.output[..prefix])
+        } else if let Some(snapshot) = &self.snapshot_write {
+            snapshot.write(&mut self.stream)
+        } else {
             return;
-        }
-        match self.stream.write(&self.output) {
+        };
+        match written {
             Ok(0) => self.closed = true,
             Ok(size) => {
-                self.output.drain(..size);
+                if prefix > 0 {
+                    self.output.drain(..size);
+                    if let Some(snapshot) = &mut self.snapshot_write {
+                        snapshot.prefix -= size;
+                    }
+                } else if let Some(snapshot) = &mut self.snapshot_write {
+                    snapshot.sent += size;
+                    if snapshot.sent == snapshot.wire.header.len() + snapshot.wire.body.len() {
+                        self.snapshot_write = None;
+                    }
+                }
             }
             Err(error) if error.kind() == io::ErrorKind::WouldBlock => {}
             Err(_) => self.closed = true,
@@ -144,6 +278,8 @@ mod tests {
                 pid: 1,
                 input: Vec::new(),
                 output: Vec::new(),
+                snapshot_write: None,
+                snapshot_streams: true,
                 authenticated: true,
                 subscribed_revision: Some(1),
                 shell: false,
@@ -193,6 +329,80 @@ mod tests {
         peer.subscribed_revision = Some(3);
         assert!(!peer.wants_snapshot(3));
     }
+
+    #[test]
+    fn streamed_snapshot_keeps_complete_state_between_ordered_replies() {
+        let (mut peer, mut reader) = local_peer();
+        rustix::net::sockopt::set_socket_send_buffer_size(&peer.stream, 4096).unwrap();
+        reader.set_nonblocking(true).unwrap();
+        let state = json!({"windows":[{"title":"😀".repeat(38000)}]});
+        let wire = SnapshotWire::encode("epoch", 5, &state).unwrap();
+        let header: Value = serde_json::from_slice(&wire.header).unwrap();
+        assert_eq!(header["bytes"], wire.body.len());
+        assert_eq!(header["revision"], 5);
+        let decoded: Value = serde_json::from_slice(&wire.body).unwrap();
+        assert_eq!(decoded["state"], state);
+
+        let before = json!({"event":"reply", "id":7});
+        let after = json!({"event":"reply", "id":8});
+        peer.queue(&before);
+        peer.queue_snapshot(Some(&wire)).unwrap();
+        peer.queue(&after);
+        for _ in 0..4 {
+            peer.flush();
+        }
+        let pending = peer.snapshot_write.as_ref().unwrap();
+        assert!(pending.sent > 0 && pending.sent < wire.body.len());
+        assert!(!peer.wants_snapshot(6));
+        assert_eq!(peer.queue_snapshot(Some(&wire)), Err("snapshot_pending"));
+
+        let mut received = Vec::new();
+        for _ in 0..128 {
+            peer.flush();
+            let mut bytes = [0; 8192];
+            loop {
+                match reader.read(&mut bytes) {
+                    Ok(size) if size > 0 => received.extend_from_slice(&bytes[..size]),
+                    Err(error) if error.kind() == io::ErrorKind::WouldBlock => break,
+                    other => panic!("unexpected read result: {other:?}"),
+                }
+            }
+            if peer.snapshot_write.is_none() && peer.output.is_empty() {
+                break;
+            }
+        }
+        assert_eq!(
+            received,
+            [
+                format!("{before}\n").as_bytes(),
+                &wire.header,
+                &wire.body,
+                format!("{after}\n").as_bytes()
+            ]
+            .concat()
+        );
+        assert!(!peer.closed && peer.wants_snapshot(6));
+    }
+
+    #[test]
+    fn snapshot_limits_leave_legacy_peers_connected() {
+        let (mut peer, _reader) = local_peer();
+        peer.snapshot_streams = false;
+        let ordinary = SnapshotWire::encode("epoch", 1, &json!({"windows":[]})).unwrap();
+        assert!(ordinary.header.is_empty());
+        let streamed =
+            SnapshotWire::encode("epoch", 2, &json!({"text":"x".repeat(MAX_QUEUE)})).unwrap();
+        assert_eq!(
+            peer.queue_snapshot(Some(&streamed)),
+            Err("snapshot_too_large")
+        );
+        assert!(
+            SnapshotWire::encode("epoch", 3, &json!({"text":"x".repeat(MAX_SNAPSHOT)})).is_none()
+        );
+        assert!(peer.queue_snapshot(Some(&ordinary)).is_ok());
+        assert_eq!(peer.output, ordinary.body);
+        assert!(!peer.closed);
+    }
 }
 
 pub struct Control {
@@ -203,6 +413,7 @@ pub struct Control {
     epoch: String,
     revision: u64,
     model: Value,
+    snapshot: OnceCell<Option<Rc<SnapshotWire>>>,
 }
 
 impl Control {
@@ -231,11 +442,8 @@ impl Control {
             ),
             revision: 0,
             model: Value::Null,
+            snapshot: OnceCell::new(),
         })
-    }
-
-    fn snapshot(epoch: &str, revision: u64, model: &Value) -> Value {
-        json!({"event":"snapshot", "version":1, "epoch":epoch, "revision":revision, "state":model})
     }
 
     fn refresh(&mut self, state: &mut Luma) -> bool {
@@ -244,16 +452,17 @@ impl Control {
         if changed {
             self.model = model;
             self.revision += 1;
+            self.snapshot.take();
         }
-        let mut snapshot = None;
         for peer in &mut self.peers {
             // A full subscription snapshot supersedes earlier revisions that
             // have not been queued. Leave queued replies and partial frames in
             // order, then send the newest revision once their bytes drain.
             if peer.wants_snapshot(self.revision) {
-                peer.queue(snapshot.get_or_insert_with(|| {
-                    Self::snapshot(&self.epoch, self.revision, &self.model)
-                }));
+                let wire = self
+                    .snapshot
+                    .get_or_init(|| SnapshotWire::encode(&self.epoch, self.revision, &self.model));
+                let _ = peer.queue_snapshot(wire.as_ref());
                 peer.subscribed_revision = Some(self.revision);
             }
         }
@@ -287,6 +496,8 @@ impl Control {
                         pid: credentials.pid.as_raw_nonzero().get(),
                         input: Vec::new(),
                         output: Vec::new(),
+                        snapshot_write: None,
+                        snapshot_streams: false,
                         authenticated: false,
                         subscribed_revision: None,
                         shell: false,
@@ -305,7 +516,6 @@ impl Control {
         }
         state.refresh_shell_actions();
         let mut refresh_after_io = self.refresh(state);
-        let mut snapshot = None;
         for peer in &mut self.peers {
             if !peer.authenticated && peer.connected.elapsed() > Duration::from_secs(2) {
                 peer.closed = true;
@@ -353,6 +563,7 @@ impl Control {
                         && request["token"].as_str() == Some(&self.token)
                     {
                         peer.authenticated = true;
+                        peer.snapshot_streams = request["snapshot_streams"].as_bool() == Some(true);
                         reply["status"] = json!("accepted");
                     } else {
                         peer.closed = true;
@@ -385,13 +596,19 @@ impl Control {
                             reply["remote_input"] = state.remote_input.snapshot();
                         }
                         "subscribe" | "snapshot" => {
-                            if command == "subscribe" || peer.subscribed_revision.is_some() {
-                                peer.subscribed_revision = Some(self.revision);
+                            let wire = self.snapshot.get_or_init(|| {
+                                SnapshotWire::encode(&self.epoch, self.revision, &self.model)
+                            });
+                            match peer.queue_snapshot(wire.as_ref()) {
+                                Ok(()) => {
+                                    if command == "subscribe" || peer.subscribed_revision.is_some()
+                                    {
+                                        peer.subscribed_revision = Some(self.revision);
+                                    }
+                                    reply["status"] = json!("accepted");
+                                }
+                                Err(reason) => reply["reason"] = json!(reason),
                             }
-                            reply["status"] = json!("accepted");
-                            peer.queue(snapshot.get_or_insert_with(|| {
-                                Self::snapshot(&self.epoch, self.revision, &self.model)
-                            }));
                         }
                         "usage_foreground" => {
                             reply["status"] = json!("accepted");
@@ -1412,28 +1629,45 @@ impl Luma {
         if self.screen_keyboard.enabled() {
             model["screen_keyboard"] = self.screen_keyboard_model();
         }
-        while self.switcher.active
-            && serde_json::to_vec(&model)
-                .expect("JSON value is serializable")
-                .len()
-                > SWITCHER_MODEL_BUDGET
-        {
-            // Long UTF-8 labels can exceed the transport budget well before
-            // reaching the candidate-count limit. Keep the selected target and
-            // the remaining order; never serialize a different selection from
-            // the one that confirmation would activate.
-            if let Some(index) = self
-                .switcher
-                .entries
-                .iter()
-                .rposition(|entry| Some(entry.id) != self.switcher.selected)
-            {
-                self.switcher.entries.remove(index);
-                self.switcher.truncated = true;
-            } else {
-                self.cancel_switcher();
+        if self.switcher.active {
+            let size = json_bytes(&model);
+            if size > SWITCHER_MODEL_BUDGET {
+                let preview = &model["switcher"];
+                let other_bytes = size - json_bytes(preview);
+                let entries = &preview["entries"];
+                let selected_bytes = entries
+                    .as_array()
+                    .and_then(|entries| {
+                        entries
+                            .iter()
+                            .find(|entry| entry["id"] == preview["selected"])
+                    })
+                    .map_or(0, json_bytes);
+                let minimum = size - json_bytes(entries) + selected_bytes + 2; // array delimiters
+                let budget = if minimum <= SWITCHER_MODEL_BUDGET {
+                    SWITCHER_MODEL_BUDGET
+                } else {
+                    // A complete preview is still useful when the desktop
+                    // already requires a streamed snapshot. Limit its extra
+                    // bytes independent of the size of the full window list.
+                    (other_bytes + MAX_QUEUE).min(MAX_SNAPSHOT - 1024)
+                };
+                while self.switcher.active && other_bytes + json_bytes(&model["switcher"]) > budget
+                {
+                    if let Some(index) = self
+                        .switcher
+                        .entries
+                        .iter()
+                        .rposition(|entry| Some(entry.id) != self.switcher.selected)
+                    {
+                        self.switcher.entries.remove(index);
+                        self.switcher.truncated = true;
+                    } else {
+                        self.cancel_switcher();
+                    }
+                    model["switcher"] = json!(self.switcher);
+                }
             }
-            model["switcher"] = json!(self.switcher);
         }
         model
     }

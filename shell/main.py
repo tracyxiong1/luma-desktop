@@ -36,11 +36,9 @@ from launch_actions import LaunchActions
 from launch_owners import LaunchOwners, ITEM_ID as LAUNCH_ITEM_ID
 from clipboard_history import ClipboardHistory
 from content_open import ContentOpen
+from control_frames import ControlFrames
 from file_search import FileSearch
 from gtk_menu import ApplicationMenu
-
-# Core's wire limit includes the newline at the end of each message.
-CONTROL_FRAME_BYTES = 65536
 
 
 class ShellHealth(QObject):
@@ -586,7 +584,7 @@ class Desktop(QObject):
         self.revision = -1
         self.sequence = 0
         self.pending = {}
-        self.buffer = bytearray()
+        self.control_frames = ControlFrames()
         self._clipboard_history = ClipboardHistory(self, ClipboardHistoryModel(self))
         self._switcher_ui = {}
         self._dock_keyboard_focus = dict(key='', entry_generation='0', navigation=0)
@@ -972,27 +970,16 @@ class Desktop(QObject):
             self.command("set_application_material", enabled=enabled)
 
     def hello(self):
-        self.command("hello", version=1, token=self.token)
+        self.command("hello", version=1, snapshot_streams=True, token=self.token)
 
     def receive(self):
         while True:
-            end = self.buffer.find(b"\n")
-            if end == -1:
-                remaining = CONTROL_FRAME_BYTES - len(self.buffer)
-                if not remaining:
-                    self.socket.abort()
-                    return
-                chunk = self.socket.read(remaining)
-                if not chunk:
-                    return
-                self.buffer.extend(bytes(chunk))
-                continue
-            line = self.buffer[:end]
-            del self.buffer[:end + 1]
             try:
-                message = json.loads(line)
-            except (ValueError, UnicodeDecodeError):
+                message = self.control_frames.read(self.socket.read)
+            except (ValueError, RecursionError):
                 self.socket.abort()
+                return
+            if message is None:
                 return
             if message.get("event") == "reply":
                 command = self.pending.pop(message.get("id"), None)
@@ -1236,7 +1223,7 @@ class Desktop(QObject):
         self.epoch = None
         self.revision = -1
         self.pending.clear()
-        self.buffer.clear()
+        self.control_frames.clear()
         self._switcher_ui.clear()
         self._thumbnail_request = None
         if self._content_open.folder_stage:

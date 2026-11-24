@@ -248,11 +248,9 @@ class RemoteSupervisor:
             except OSError:
                 pass
             try:
-                client.reader.close()
+                client.close()
             except OSError:
                 pass
-            finally:
-                client.socket.close()
 
 
 if __name__ == '__main__':
