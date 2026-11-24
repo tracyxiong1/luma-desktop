@@ -65,6 +65,23 @@ def presented_chooser(desk):
                  and w['visible'] and w['buffer']), None)
 
 
+def directory_watcher(session):
+    shell = session['shell_pid']
+    children = Path(f'/proc/{shell}/task/{shell}/children').read_text().split()
+    scanner = os.fsencode(ROOT/'scripts/desktop_items_scan.py')
+    for child in children:
+        proc = Path('/proc')/child
+        try:
+            if scanner not in (proc/'cmdline').read_bytes().split(b'\0'):
+                continue
+            start = (proc/'stat').read_text().rsplit(') ', 1)[1].split()[19]
+            if any(os.readlink(fd) == 'anon_inode:inotify' for fd in (proc/'fd').iterdir()):
+                return int(child), int(start)
+        except FileNotFoundError:
+            continue
+    return None
+
+
 def chooser(desk, path, handler):
     def ready():
         state = shell(desk).get('content_open', {})
@@ -94,7 +111,6 @@ def main():
     document = directory/'02 中文 <test>.txt'
     document.write_text('desktop test original text', encoding='utf-8')
     (directory/'.hidden').touch()
-    (directory/'broken').symlink_to('absent')
     os.mkfifo(directory/'pipe')
     (home/'Home-only.txt').touch()
     lease = SessionProfile(profile)
@@ -136,6 +152,46 @@ def main():
                     assert pref.read_text() == '1\n'
                     capture(session['display'], session['xauthority'], run/'desktop-items.png', session['host_window'])
                     record('the actual checkbox displays the configured folder items on Show Desktop')
+
+                    watcher = wait(lambda: directory_watcher(session), 'Shell child with a live inotify descriptor')
+                    # Cross the old 2.5-second retry interval with an unchanged directory.
+                    time.sleep(3.1)
+                    assert directory_watcher(session) == watcher, 'idle desktop reader was restarted'
+                    trigger = directory/'Watcher event.txt'
+                    trigger.write_text('directory event', encoding='utf-8')
+                    wait(lambda: row(desk, trigger.name), 'new file appears in the live desktop grid')
+                    next_watcher = wait(lambda: current if (current := directory_watcher(session))
+                                        and current != watcher else None, 'file event replaces the idle reader')
+                    trigger.unlink()
+                    wait(lambda: not row(desk, trigger.name), 'deleted file leaves the live desktop grid')
+                    record('the desktop watcher stays alive while idle and refreshes on a file event',
+                           idle_seconds=3.1, idle_reader=watcher, event_reader=next_watcher)
+
+                    displaced_directory = home/'Displaced desktop'
+                    directory.rename(displaced_directory)
+                    wait(lambda: not panel(desk, 'desktop_items'), 'missing desktop withdraws the surface')
+                    parent_watcher = wait(lambda: directory_watcher(session), 'watcher for the missing desktop folder')
+                    displaced_directory.rename(directory)
+                    wait(lambda: row(desk, document.name) and row(desk, folder.name), 'recreated desktop restores items')
+                    record('moving the Desktop folder away and back refreshes through the parent watcher',
+                           missing_reader=parent_watcher)
+
+                    external = home/'External target.txt'
+                    link = directory/'External link.txt'
+                    watcher = wait(lambda: directory_watcher(session), 'watcher on the restored directory')
+                    link.symlink_to(external)
+                    wait(lambda: (current := directory_watcher(session)) and current != watcher,
+                         'watcher observes the dangling symlink')
+                    assert not row(desk, link.name)
+                    external.write_text('first external target', encoding='utf-8')
+                    wait(lambda: row(desk, link.name), 'link to an external file appears')
+                    external.unlink()
+                    wait(lambda: not row(desk, link.name), 'externally removed target withdraws the link')
+                    external.write_text('replacement target', encoding='utf-8')
+                    wait(lambda: row(desk, link.name), 'externally recreated target restores the link')
+                    link.unlink()
+                    wait(lambda: not row(desk, link.name), 'link fixture is removed')
+                    record('a link with a target outside the Desktop refreshes when its target disappears and returns')
 
                     click_item(desk, document.name)
                     dialog, ui = chooser(desk, document, documents.DESKTOP)
@@ -223,10 +279,12 @@ def main():
                 try:
                     desk = helpers.Desktop(second, session, control, client)
                     wait(lambda: row(desk, renamed.name), 'saved enable shows actual items after restart')
+                    wait(lambda: directory_watcher(session), 'reopened desktop starts a watcher')
                     toggled(desk, False)
                     wait(lambda: not panel(desk, 'desktop_items'), 'real checkbox withdraws desktop item surface')
+                    wait(lambda: not directory_watcher(session), 'disabling desktop items closes the watcher')
                     assert (folder/'Inside.txt').is_file() and renamed.is_file() and pref.read_text() == '0\n'
-                    record('saved visibility survives session reopen and the real checkbox withdraws items live')
+                    record('saved visibility survives session reopen and disabling withdraws items and closes the watcher')
                 finally:
                     if client:
                         client.close(control)
