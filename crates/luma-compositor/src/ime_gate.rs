@@ -21,7 +21,7 @@ use smithay::{
     },
 };
 
-use crate::{focus::KeyboardFocus, Luma};
+use crate::{focus::KeyboardFocus, shell_input::F10_EVDEV, Luma};
 
 const MAX_KEYS: usize = 128;
 const WAIT_LIMIT: Duration = Duration::from_secs(1);
@@ -201,15 +201,27 @@ impl Luma {
         if stale_ime {
             keyboard.unset_grab(self);
         }
+        let code = event.code.raw().saturating_sub(8);
+        let shift_f10 = code == F10_EVDEV && event.state == KeyState::Pressed && {
+            // Keep the seat's modifier state at delivery, before Shift can be released.
+            let mods = keyboard.modifier_state();
+            mods.shift
+                && !mods.ctrl
+                && !mods.alt
+                && !mods.logo
+                && !mods.iso_level3_shift
+                && !mods.iso_level5_shift
+        };
         let serial = SERIAL_COUNTER.next_serial();
         self.with_shell_input_delivery(
             crate::shell_input::InputDelivery {
                 origin: event.origin,
                 gesture: event.gesture,
+                shift_f10,
                 event: crate::shell_input::InputEvent {
                     kind: crate::shell_input::InputKind::Key,
                     serial: serial.into(),
-                    code: event.code.raw().saturating_sub(8),
+                    code,
                     state: u32::from(event.state == KeyState::Pressed),
                     time: event.time,
                 },

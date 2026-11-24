@@ -45,15 +45,24 @@ def pane(desk):
     return desk.state()['dock_keyboard']
 
 
-def focus_open(desk):
+def focus_open(desk, actor):
     wait(lambda: (window := desktop_items.presented_chooser(desk)) and window['active'],
          'the confirmation window has native keyboard focus')
+    button = actor.node('Open', 'push button')['path']
+
+    def visible_focus():
+        return {node['path'] for node in actor.snapshot()
+                if {'focused', 'showing', 'visible'}.issubset(node.get('states', ()))}
+
+    focus = visible_focus()
     for _ in range(8):
-        if desktop_items.shell(desk)['content_open']['ui']['open'].get('focused'):
-            return
+        if button in focus:
+            break
         desk.send('key', 'Tab')
-        time.sleep(.15)
-    raise AssertionError('The actual Open button could not be reached by Tab')
+        focus = wait(lambda: new if (new := visible_focus()) and new != focus else None,
+                     'the next confirmation control receives Tab focus')
+    if button not in focus:
+        raise AssertionError('The actual Open button could not be reached by Tab')
 
 
 def exercise_dual(desk, actor, base, profile, folder, document, record):
@@ -740,6 +749,42 @@ def main():
                     record('keyboard Open preserves the selected icon and the original two-stage focus return',
                            generation=context['generation'], return_window=note_id)
 
+                    pick_by_name(ordinary.name, 'copied')
+                    context = pane(desk)
+                    accepted = control.request('metrics')['shell_input']['popup_authority']['accepted']
+                    desk.send('key', 'F10', 'key', 'ctrl+shift+F10', 'key', 'Home')
+                    wait(lambda: focused(desk, folder.name), 'Home after the other F10 combinations reaches the grid')
+                    metrics = control.request('metrics')
+                    assert not metrics['shell_popup_geometry']
+                    assert metrics['shell_input']['popup_authority']['accepted'] == accepted
+                    desk.send('key', 'c')
+                    wait(lambda: focused(desk, ordinary.name), 'the file is selected for Shift+F10')
+                    desk.send('keydown', 'Shift_L', 'keydown', 'F10')
+                    try:
+                        wait(lambda: control.request('metrics')['shell_popup_geometry'],
+                             'Shift+F10 opens the native icon menu', 5)
+                        actor.node('Open…', 'menu item', focused=True)
+                    finally:
+                        desk.send('keyup', 'F10', 'keyup', 'Shift_L')
+                    desk.send('key', 'Escape')
+                    wait(lambda: not control.request('metrics')['shell_popup_geometry']
+                         and focused(desk, ordinary.name), 'Shift+F10 menu Escape returns to the same icon')
+                    actor.node(ordinary.name, 'push button', focused=True)
+                    desk.send('key', 'shift+F10')
+                    wait(lambda: control.request('metrics')['shell_popup_geometry'],
+                         'a quick Shift+F10 press and release also opens the menu', 5)
+                    desk.send('key', 'Escape')
+                    wait(lambda: not control.request('metrics')['shell_popup_geometry']
+                         and focused(desk, ordinary.name), 'the quick chord also restores the same icon')
+                    assert pane(desk)['generation'] == context['generation']
+                    metrics = control.request('metrics')
+                    assert metrics['shell_input']['popup_authority']['accepted'] == accepted + 2
+                    assert metrics['system_keys']['physical_keys'] == 0
+                    desk.send('key', 'Escape')
+                    wait(lambda: note()['active'] and not pane(desk)['active'], 'second Escape restores Notes')
+                    record('only Shift+F10 opens the native icon menu and preserves both focus returns',
+                           generation=context['generation'], return_window=note_id)
+
                     before = clipboard_generation()
                     geometry = open_pointer_menu()
                     actor.node('Copy Path', 'menu item')
@@ -817,7 +862,7 @@ def main():
                     desk.send('key', 'Return')
                     desktop_items.chooser(desk, folder, desktop_items.FOLDER_HANDLER)
                     assert desk.window('org.luma.Files') is None
-                    focus_open(desk)
+                    focus_open(desk, actor)
                     desk.send('key', 'Return')
                     files_window = wait(lambda: desk.window('org.luma.Files'), 'confirming the folder opens real Files')
                     wait(lambda: helpers.read(run/'files-state.json').get('path') == str(folder),
@@ -830,7 +875,7 @@ def main():
                     actor.node('Open…', 'menu item', focused=True)
                     desk.send('key', 'Return')
                     desktop_items.chooser(desk, ordinary, documents.DESKTOP)
-                    focus_open(desk)
+                    focus_open(desk, actor)
                     desk.send('key', 'Return')
                     reader = wait(lambda: w if (w := desk.window(documents.APP)) and w['active']
                                   and not desktop_items.presented_chooser(desk) else None,
@@ -851,7 +896,7 @@ def main():
                     enter(document.name)
                     desk.send('key', 'space')
                     desktop_items.chooser(desk, document, documents.DESKTOP)
-                    focus_open(desk)
+                    focus_open(desk, actor)
                     desk.send('key', 'Return')
                     target = wait(lambda: desk.window(documents.APP), 'managed reader opens from keyboard confirmation')
                     assert target['title'] == document.read_text()

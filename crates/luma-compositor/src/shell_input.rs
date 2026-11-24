@@ -59,6 +59,7 @@ const MAX_FEEDS: usize = 64;
 const MAX_CLIENT_FEEDS: usize = 4;
 const MAX_RECEIPTS: usize = 256;
 const RECEIPT_TTL: Duration = Duration::from_secs(30);
+pub(crate) const F10_EVDEV: u32 = 68;
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub struct InputOrigin {
@@ -80,6 +81,7 @@ pub struct InputDelivery {
     pub origin: Option<InputOrigin>,
     pub gesture: Option<GestureEdge<InputOrigin>>,
     pub event: InputEvent,
+    pub shift_f10: bool,
 }
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
@@ -182,6 +184,7 @@ struct Receipt {
     origin: InputOrigin,
     event: InputEvent,
     gesture: GestureEdge<InputOrigin>,
+    shift_f10: bool,
 }
 
 struct ContentPlanBinding {
@@ -347,6 +350,7 @@ impl ShellInput {
                 origin,
                 event,
                 gesture,
+                shift_f10: delivery.shift_f10,
             });
             feed.send(surface, event, id);
         }

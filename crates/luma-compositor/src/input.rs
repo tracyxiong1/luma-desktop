@@ -411,6 +411,7 @@ impl Luma {
             crate::shell_input::InputDelivery {
                 origin,
                 gesture,
+                shift_f10: false,
                 event: crate::shell_input::InputEvent {
                     kind: crate::shell_input::InputKind::Button,
                     serial: serial.into(),

@@ -235,11 +235,13 @@ Window {
             }
             Keys.onTabPressed: event => root.navigate(event)
             Keys.onBacktabPressed: event => root.navigate(event)
-            Keys.onMenuPressed: event => {
+            function openKeyboardMenu(event) {
+                event.accepted = true
                 if (event.isAutoRepeat || !root.bridge.panelRootFocused(root)) return
                 root.openItemMenu(item, item.mapToItem(root.contentItem, item.width/2, item.height/2),
                                   desktopItems.revision, 1, root.bridge.capturePopupInput(), "")
             }
+            Keys.onMenuPressed: event => item.openKeyboardMenu(event)
             TapHandler {
                 id: menuTap
                 acceptedButtons: Qt.RightButton
@@ -269,6 +271,10 @@ Window {
                 Component.onDestruction: cancelPress()
             }
             Keys.onPressed: event => {
+                if (event.key === Qt.Key_F10 && event.modifiers === Qt.ShiftModifier) {
+                    item.openKeyboardMenu(event)
+                    return
+                }
                 let operation = ""
                 if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space)
                     operation = "open"

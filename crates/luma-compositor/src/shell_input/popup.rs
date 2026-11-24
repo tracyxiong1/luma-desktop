@@ -506,14 +506,16 @@ impl Luma {
             }
         }
         // A live resource is insufficient after its toplevel was withdrawn.
-        if !self.space.elements().any(|window| {
+        let Some(root) = self.space.elements().find(|window| {
             self.is_shell(window)
                 && window
                     .toplevel()
                     .is_some_and(|top| top.xdg_toplevel() == binding.root.xdg_toplevel())
-        }) {
+        }) else {
             return Err("popup_root_unavailable");
-        }
+        };
+        let desktop_items =
+            self.is_desktop_items(root) && &binding.parent == binding.root.wl_surface();
         if &binding.seat != seat
             || Seat::<Luma>::from_resource(seat).as_ref() != Some(&self.seat)
             || popup.get_parent_surface().as_ref() != Some(&binding.parent)
@@ -575,8 +577,9 @@ impl Luma {
                     return Err("popup_trigger_mismatch");
                 }
                 let now = Instant::now();
+                let menu_key = matches!(p.event.code, 108 | 127) || (desktop_items && p.shift_f10);
                 match (kind, p.event.kind, p.event.code) {
-                    (1, InputKind::Key, 108 | 127) if release == 0 => {
+                    (1, InputKind::Key, _) if release == 0 && menu_key => {
                         input
                             .gestures
                             .consume_press(p.gesture, Some(origin), now)
