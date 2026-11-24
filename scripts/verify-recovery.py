@@ -209,6 +209,7 @@ def main():
                 details, roots, ui, shell_generation = wait(
                     lambda: presented_shell(control, run, previous=previous),
                     f'generation {cycle} authenticated and presented', 5)
+                panels_checked_ns = time.monotonic_ns()
                 exit_record = details['shell_last_exit']
                 assert exit_record['pid'] == previous and exit_record['exit_code'] == -signal.SIGKILL
                 assert exit_record['generation'] == cycle - 1
@@ -216,9 +217,6 @@ def main():
                 assert details['shell_restarts'] == cycle
                 assert shell_generation > last_generation
                 last_generation = shell_generation
-                assert control.epoch == epoch and original_windows(state(), pids) == expected
-                if args.large_snapshot:
-                    assert long_windows(ui['state']) == titles
                 dock, menu = roots['dock'], roots['menu_bar']
                 launcher = ui['switcher_ui']['buttons']['launcher']
                 points = {
@@ -226,20 +224,27 @@ def main():
                     'menu bar': (menu['x'] + menu['width'] - 8, menu['y'] + 14, 'header'),
                 }
                 def painted():
-                    image = capture(session['display'], session['xauthority'], run/'latest.png', session['host_window'])
+                    image = capture(session['display'], session['xauthority'], None, session['host_window'])
                     actual = {name: image.getpixel((round(x), round(y)))[:3] for name, (x,y,_) in points.items()}
-                    return actual if all(actual[name] == tuple(bytes.fromhex(palette[token][1:]))
-                                         for name, (_,_,token) in points.items()) else None
-                pixels = wait(painted, 'both replacement panels paint their expected colors', 3)
+                    if all(actual[name] == tuple(bytes.fromhex(palette[token][1:]))
+                           for name, (_,_,token) in points.items()):
+                        return actual, image
+
+                pixels, image = wait(painted, 'both replacement panels paint their expected colors', 3)
                 painted_ns = time.monotonic_ns()
                 duration = (painted_ns - exit_record['detected_ns']) / 1e9
                 result['cycles'].append(dict(cycle=cycle, old_pid=previous, pid=details['shell_pid'],
                     shell_generation=shell_generation, fault_sent_ns=failed_ns, detected_ns=exit_record['detected_ns'],
                     started_ns=details['shell_started_ns'],
-                    ready_ns=details['shell_ready_ns'], pixels_ns=painted_ns, detected_to_pixels_seconds=duration,
+                    ready_ns=details['shell_ready_ns'], panels_checked_ns=panels_checked_ns,
+                    pixels_ns=painted_ns, detected_to_pixels_seconds=duration,
                     dock=dock['id'], menu_bar=menu['id'], pixels=pixels))
                 if early is None and duration >= 2:
                     print(f'Recovery {cycle} exceeded the 2 second budget ({duration:.4f} s)', flush=True)
+                    image.save(run/'over-budget.png')
+                assert control.epoch == epoch and original_windows(state(), pids) == expected
+                if args.large_snapshot:
+                    assert long_windows(ui['state']) == titles
                 if early is not None:
                     assert early['pid'] == details['shell_pid']
                     assert early['sent_ns'] < details['shell_ready_ns']

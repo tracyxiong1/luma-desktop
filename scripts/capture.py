@@ -22,7 +22,8 @@ def capture(display, authority, destination, window=None):
         raise ValueError("Unexpected Xvfb channel masks")
     pixels = raw[size + colors * 12:]
     result = Image.frombytes("RGB", (width, height), pixels, "raw", "BGRX", stride)
-    result.save(destination)
+    if destination is not None:
+        result.save(destination)
     return result
 
 
