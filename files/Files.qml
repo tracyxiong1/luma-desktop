@@ -1338,14 +1338,12 @@ ApplicationWindow {
                 ToolButton { id: back; text: "‹"; enabled: browser.canBack; Accessible.name: "Back"; onClicked: { Qt.callLater(root.focusFiles); browser.back(); } }
                 ToolButton { id: forward; text: "›"; enabled: browser.canForward; Accessible.name: "Forward"; onClicked: { Qt.callLater(root.focusFiles); browser.forward(); } }
                 ToolButton { id: up; text: "↑"; Accessible.name: "Parent folder"; onClicked: { Qt.callLater(root.focusFiles); browser.up(); } }
-                TextField {
+                FolderAddress {
                     id: address
                     Layout.fillWidth: true
-                    text: browser.path
-                    Accessible.name: "Folder path"
-                    selectByMouse: true
-                    onAccepted: { browser.go(text); listing.forceActiveFocus(); }
-                    Keys.onEscapePressed: { text = browser.path; listing.forceActiveFocus(); }
+                    fileBrowser: browser
+                    onSubmitted: listing.forceActiveFocus()
+                    Keys.onEscapePressed: { address.resetDraft(); listing.forceActiveFocus(); }
                 }
                 ToolButton { id: refresh; text: "↻"; Accessible.name: "Refresh folder"; onClicked: browser.refresh() }
             }

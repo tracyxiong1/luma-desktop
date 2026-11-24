@@ -40,6 +40,7 @@ def main():
     parser.add_argument('--sort-trials', type=int, default=1, help='sort reversals to measure with --large-directory')
     parser.add_argument('--scan-stability', action='store_true', help='verify file row identity across real directory scans')
     parser.add_argument('--history-selection', action='store_true', help='verify selection and focus across directory history')
+    parser.add_argument('--address-path', action='store_true', help='verify address drafts and literal paths')
     parser.add_argument('--rename-draft', action='store_true', help='verify the Rename editor and raw filename handling')
     parser.add_argument('--preview-neighbors', action='store_true', help='verify Quick Preview follows its file across listing changes')
     parser.add_argument('--filename-jump', action='store_true', help='verify keyboard filename prefix navigation')
@@ -923,6 +924,76 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
             (fixture/'created-live.txt').rename(fixture/'renamed-live.txt')
             wait(lambda:any(r['name']=='renamed-live.txt'for r in files()['rows'])and not any(r['name']=='created-live.txt'for r in files()['rows']),'actual rename refresh')
             record('real filesystem create and rename refresh the same window without UI mutation hooks')
+            if args.address_path:
+                path_fixture = fixture/'Address paths'
+                raw = path_fixture/os.fsdecode(b'raw-\xff')
+                literal = path_fixture/'raw-�'
+                plain = path_fixture/'Plain'
+                raw.mkdir(parents=True)
+                plain.mkdir()
+                (raw/'original.txt').touch()
+
+                def address_submit(value=None):
+                    ev('key', 'ctrl+l')
+                    wait(lambda: files()['ui']['address']['focused'], 'the actual path editor has focus')
+                    if value is not None:
+                        ev('key', 'ctrl+a')
+                        ev('type', '--clearmodifiers', str(value))
+                        wait(lambda: files()['ui']['addressText'] == str(value), 'the path editor holds the typed path')
+                    ev('key', 'Return')
+
+                def new_listing(previous, path):
+                    wait(lambda: files()['generation'] > previous, 'the request starts a new directory read')
+                    return loaded(path)
+
+                address_submit(path_fixture)
+                loaded(path_fixture)
+                choose(literal.name)
+                before = loaded(literal)
+                assert [row['name'] for row in before['rows']] == ['original.txt']
+                address_submit()
+                after = new_listing(before['generation'], literal)
+                assert [row['name'] for row in after['rows']] == ['original.txt']
+
+                literal.mkdir()
+                (literal/'literal.txt').touch()
+                ev('key', 'ctrl+l')
+                wait(lambda: files()['ui']['address']['focused'], 'the displayed path is available for copying')
+                ev('key', 'ctrl+a', 'ctrl+c', 'BackSpace')
+                wait(lambda: files()['ui']['addressText'] == '', 'clear the address before pasting')
+                ev('key', 'ctrl+v')
+                wait(lambda: files()['ui']['addressText'] == str(literal), 'paste the literal Unicode path as a new draft')
+                ev('key', 'Return')
+                after = new_listing(after['generation'], literal)
+                aliased_rows = [row['name'] for row in after['rows']]
+                result['address_literal_rows'] = aliased_rows
+
+                address_submit(plain)
+                loaded(plain)
+                ev('key', 'ctrl+l')
+                ev('type', '--clearmodifiers', 'discard this draft')
+                wait(lambda: files()['ui']['addressText'] == 'discard this draft', 'the address contains a draft')
+                ev('key', 'Escape')
+                wait(lambda: files()['ui']['addressText'] == str(plain) and files()['ui']['listingFocused'],
+                     'Escape discards the path draft and returns to the list')
+                ev('key', 'alt+Left')
+                back = loaded(literal)
+                result['address_after_escape'] = back['ui']['addressText']
+                assert aliased_rows == ['literal.txt'], aliased_rows
+                assert back['ui']['addressText'] == str(literal), back['ui']['addressText']
+                record('submitting unchanged text keeps the raw directory; typing the literal path opens its distinct sibling')
+                record('Escape leaves the address synchronized when actual Back changes the folder')
+
+                address_submit(plain)
+                before = loaded(plain)
+                address_submit('.')
+                after = new_listing(before['generation'], plain)
+                assert after['ui']['addressText'] == str(plain)
+                ev('key', 'alt+Left')
+                loaded(literal)
+                record('submitting an equivalent relative path refreshes once and preserves the Back destination')
+                address_submit(fixture)
+                loaded(fixture)
             if args.history_selection:
                 history = fixture/'Navigation history'
                 first, second, branch = (history/name for name in ('First', 'Second', 'Branch'))

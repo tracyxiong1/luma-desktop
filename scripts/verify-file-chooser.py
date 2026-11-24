@@ -263,6 +263,19 @@ def main():
                 assert not (folder/'draft-name.txt').exists()
                 record('Save uses the existing filename selected by keyboard and confirms before returning its URI')
 
+                request()
+                wait(lambda: actor.request('retarget', pid=current['pid']), 'the chooser for accessible path editing')
+                click('address')
+                field = actor.node('Folder path', 'text', focused=True)
+                assert actor.request('set_text', path=field['path'], text=str(folder/'Nested'))
+                wait(lambda: ui()['ui']['addressText'] == str(folder/'Nested'), 'AT-SPI sets the real path field')
+                ev('key', 'Return')
+                settled(folder/'Nested')
+                wait(lambda: ui()['ui']['listingFocused'], 'address submission returns focus to the listing')
+                click('cancel')
+                response(1)
+                record('a path set through AT-SPI opens the entered directory and returns focus to the listing')
+
             direct_code='''import asyncio,json,sys
 from pathlib import Path
 sys.path.insert(0,str(Path.cwd()/'scripts'))

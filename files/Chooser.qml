@@ -185,7 +185,7 @@ ApplicationWindow {
             Layout.fillWidth: true
             Button { id: back; text: "‹"; Accessible.name: "Back"; enabled: browser.canBack; onClicked: browser.back() }
             Button { id: up; text: "↑"; Accessible.name: "Parent folder"; onClicked: browser.up() }
-            TextField { id: address; Layout.fillWidth: true; text: browser.path; Accessible.name: "Folder path"; selectByMouse: true; onAccepted: { browser.go(text); listing.forceActiveFocus(); } }
+            FolderAddress { id: address; Layout.fillWidth: true; fileBrowser: browser; onSubmitted: listing.forceActiveFocus() }
             Button { id: refresh; text: "↻"; Accessible.name: "Refresh"; onClicked: browser.refresh() }
         }
         RowLayout {

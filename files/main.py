@@ -904,13 +904,13 @@ class Browser(QAbstractListModel):
             self.current.error = 'The folder path is not valid.'
             self.publish()
             return
-        if path == self.path:
-            self.refresh()
+        if not path:
             return
-        if not path: return
-        raw = os.path.expanduser(path)
-        if not os.path.isabs(raw): raw = os.path.join(self.current.path, raw)
-        self.navigate(os.path.abspath(raw))
+        resolved = os.path.abspath(os.path.join(self.current.path, os.path.expanduser(path)))
+        if resolved == self.current.path:
+            self.refresh()
+        else:
+            self.navigate(resolved)
 
     @Slot()
     def back(self):
