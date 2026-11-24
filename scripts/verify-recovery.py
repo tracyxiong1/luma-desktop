@@ -15,8 +15,9 @@ import traceback
 
 from capture import capture
 from control_client import ControlClient
-from validation import wait
+from validation import path_identity, wait
 from validation_dock import activate_window_menu
+from validation_launch import launch_fifo_fixture
 from validation_remote import RemoteInput
 from validation_shell_supervision import pause_shell, presented_shell, send_owned
 
@@ -40,6 +41,9 @@ def main():
     parser.add_argument('--cycles', type=int, default=3)
     parser.add_argument('--toolkits', action='store_true')
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--large-snapshot', action='store_true',
+                        help='preserve 22 long-title windows across replacement and cancel a held switcher')
     parser.add_argument('--dock-startup', action='store_true',
                         help='pause the replacement before readiness and exercise the first fresh Dock shortcut')
     args = parser.parse_args()
@@ -49,20 +53,29 @@ def main():
     source_files = [Path(__file__), *sorted((ROOT/'shell').glob('*.py')),
                     *sorted((ROOT/'shell').glob('*.qml')), ROOT/'ui/tokens.json',
                     *[ROOT/'scripts'/name for name in ('run-session.py', 'run-session.sh', 'control_client.py',
+                                                      'control_frames.py', 'validation_launch.py',
                                                       'validation_remote.py', 'validation_dock.py',
-                                                      'validation_shell_supervision.py', 'capture.py')],
+                                                      'validation_shell_supervision.py', 'capture.py',
+                                                      'output_observer.py', 'validation.py')],
+                    ROOT/'tests/clients/switcher_budget.py', ROOT/'tests/clients/stdin_fixture.py',
+                    *[ROOT/'remote'/name for name in ('gateway.py', 'input_owner.py', 'transport.py')],
                     *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
     hashes = {str(path.relative_to(ROOT)): digest(path) for path in source_files}
     result = dict(scope='SIGKILL to supervised Shell startup and actual rendered panels',
                   input='RFB' if args.remote_input else 'Native XTEST', toolkits=args.toolkits,
-                  gpu_validation=False, dock_startup=args.dock_startup, checks=[], cycles=[], source_sha256=hashes)
+                  gpu_validation=False, dock_startup=args.dock_startup, large_snapshot=args.large_snapshot,
+                  checks=[], cycles=[], source_sha256=hashes)
     flags = ['--with-gtk', '--with-chromium', '--with-x11'] if args.toolkits else []
     if args.remote_input:
         flags.append('--with-remote')
-    process = subprocess.Popen([str(ROOT/'scripts/run-session.sh'), '--with-demo', *flags, '--output-dir', str(run)],
+    process = subprocess.Popen([str(ROOT/'scripts/run-session.sh'), '--profile', args.profile,
+                                '--with-demo', *flags, '--output-dir', str(run)],
                                cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
-    session = remote = None
+    session = remote = fixture = None
     replaced = []
+    held_switcher = False
+    reference = (Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock'))
+    reference_before = tuple(map(path_identity, reference))
 
     def manifest():
         return json.loads((run/'session.json').read_text())
@@ -105,6 +118,27 @@ def main():
             result['initial_ready_ns'] = initial[0]['shell_ready_ns']
             last_generation = initial[3]
             epoch = control.epoch
+
+            def long_windows(snapshot):
+                return {w['id']: w['title'] for w in snapshot['windows'] if w['pid'] == fixture.pid
+                        and w['role'] == 'application' and w['mapped'] and w['buffer']}
+
+            if args.large_snapshot:
+                fixture = launch_fifo_fixture(control, session, run, send,
+                    desktop_id='org.luma.SwitcherBudget.desktop', name='Budget Probe',
+                    argv=[ROOT/'.local/venv/bin/python', ROOT/'tests/clients/switcher_budget.py'],
+                    app_ids=['org.luma.SwitcherBudget'], environment={
+                        'LUMA_SWITCHER_BUDGET_LOG': run/'long-title-windows.json',
+                        'LUMA_SWITCHER_BUDGET_WINDOWS': 22})
+                pids.add(fixture.pid)
+                wait(lambda: len(long_windows(state())) == 22, '22 long-title fixture windows commit buffers')
+                titles = long_windows(state())
+                assert set(titles.values()) == {'😀' * 512}
+                payload_bytes = len(json.dumps(control.state(), ensure_ascii=False, separators=(',', ':')).encode()) + 1
+                assert payload_bytes > 65536
+                result['large_snapshot_bytes'] = payload_bytes
+                record('all long-title roots require a streamed control snapshot', windows=len(titles), payload_bytes=payload_bytes)
+
             def all_apps():
                 found = original_windows(state(), pids)
                 return found if {w['pid'] for w in found.values()} == pids else None
@@ -126,6 +160,19 @@ def main():
                 previous = manifest()['shell_pid']
                 replaced.append(previous)
                 assert text_path.read_text() == text
+                if args.large_snapshot and cycle == 1:
+                    send('keydown', 'Super_L')
+                    held_switcher = True
+                    send('key', 'Tab')
+
+                    def switcher():
+                        preview = state()['switcher']
+                        return preview if preview['active'] and preview['keyboard'] else None
+
+                    preview = wait(switcher, 'the original Shell owns an active keyboard switcher')
+                    selected = next(w['window'] for w in preview['entries'] if w['id'] == preview['selected'])
+                    assert selected != note['id']
+                    result['interrupted_switcher'] = dict(generation=preview['generation'], selected=selected)
                 fd = os.pidfd_open(previous)
                 try:
                     failed_ns = time.monotonic_ns()
@@ -170,6 +217,8 @@ def main():
                 assert shell_generation > last_generation
                 last_generation = shell_generation
                 assert control.epoch == epoch and original_windows(state(), pids) == expected
+                if args.large_snapshot:
+                    assert long_windows(ui['state']) == titles
                 dock, menu = roots['dock'], roots['menu_bar']
                 launcher = ui['switcher_ui']['buttons']['launcher']
                 points = {
@@ -186,11 +235,12 @@ def main():
                 duration = (painted_ns - exit_record['detected_ns']) / 1e9
                 result['cycles'].append(dict(cycle=cycle, old_pid=previous, pid=details['shell_pid'],
                     shell_generation=shell_generation, fault_sent_ns=failed_ns, detected_ns=exit_record['detected_ns'],
+                    started_ns=details['shell_started_ns'],
                     ready_ns=details['shell_ready_ns'], pixels_ns=painted_ns, detected_to_pixels_seconds=duration,
                     dock=dock['id'], menu_bar=menu['id'], pixels=pixels))
-                if early is None:
-                    assert duration < 2, result['cycles'][-1]
-                else:
+                if early is None and duration >= 2:
+                    print(f'Recovery {cycle} exceeded the 2 second budget ({duration:.4f} s)', flush=True)
+                if early is not None:
                     assert early['pid'] == details['shell_pid']
                     assert early['sent_ns'] < details['shell_ready_ns']
                     assert not state()['dock_keyboard']['active']
@@ -199,6 +249,20 @@ def main():
                     result['cycles'][-1]['early_input'] = dict(**early, ready_ns=details['shell_ready_ns'],
                                                               first_fresh_entry=entry)
                     record('a stale directory snapshot can precede the replacement Dock; only a fresh shortcut enters it')
+                if held_switcher:
+                    send('keyup', 'Super_L')
+                    held_switcher = False
+
+                    def released():
+                        metrics = control.request('metrics')
+                        keys = metrics['system_keys']
+                        return metrics['keyboard_pressed_count'] == keys['physical_keys'] == keys['consumed_keys'] == 0
+
+                    wait(released, 'original Super release has drained')
+                    renewed = state()
+                    assert not renewed['switcher']['active']
+                    assert next(w['id'] for w in renewed['windows'] if w['active']) == note['id']
+                    record('releasing the old Super after replacement keeps focus on the original Notes')
                 assert text_path.read_text() == text
                 suffix = str(cycle % 10)
                 send('type', '--clearmodifiers', suffix)
@@ -239,14 +303,23 @@ def main():
         result['passed'] = True
         if not args.dock_startup:
             durations = sorted(c['detected_to_pixels_seconds'] for c in result['cycles'])
+            result['over_budget_cycles'] = [c['cycle'] for c in result['cycles'] if c['detected_to_pixels_seconds'] >= 2]
+            result['passed'] = not result['over_budget_cycles']
             result.update(maximum_seconds=max(durations), median_seconds=statistics.median(durations),
                           p95_seconds=durations[math.ceil(len(durations)*.95) - 1],
                           p99_seconds=durations[math.ceil(len(durations)*.99) - 1])
     except Exception as error:
         result.update(passed=False, error=str(error), traceback=traceback.format_exc())
     finally:
+        if held_switcher:
+            try:
+                send('keyup', 'Super_L')
+            except (OSError, subprocess.SubprocessError) as error:
+                result['input_cleanup_error'] = str(error)
         if remote and remote.socket:
             remote.socket.close()
+        if fixture:
+            fixture.close()
         if process.poll() is None:
             if session:
                 os.kill(session['session_pid'], signal.SIGTERM)
@@ -263,13 +336,17 @@ def main():
                 owned.append(xvfb)
             owned += [pid for field, pid in session.items() if field.endswith('_pid') and type(pid) is int]
             owned += session.get('remote_pids', [])
+            if fixture:
+                owned.append(fixture.pid)
             displays = [str(session[key]).removeprefix(':') for key in ('display', 'xwayland_display') if session[key]]
             result['cleanup'] = (process.returncode == 0 and not Path(session['runtime']).exists()
                                  and all(not Path('/proc', str(pid)).exists() for pid in owned)
                                  and all(not Path('/tmp/.X11-unix/X'+d).exists()
                                          and not Path('/tmp/.X'+d+'-lock').exists() for d in displays))
         result['sources_unchanged'] = all(digest(ROOT/name) == sha for name,sha in hashes.items())
-        result['passed'] = result.get('passed', False) and result['cleanup'] and result['sources_unchanged']
+        result['reference_display_unchanged'] = tuple(map(path_identity, reference)) == reference_before
+        result['passed'] = (result.get('passed', False) and result['cleanup'] and result['sources_unchanged']
+                            and result['reference_display_unchanged'])
         (run/'result.json').write_text(json.dumps(result, indent=2)+'\n')
         print(run, flush=True)
     return 0 if result['passed'] else 1
