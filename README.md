@@ -66,7 +66,7 @@ PDF 快速预览支持 Ctrl+F 文内查找。输入词句后按 Enter，预览�
 
 应用也可通过 **PickColor** 请求单个像素的 RGB。选择 **Choose Color** 后，可在同一帧快照中通过放大镜或方向键定位，再选择 **Use Color** 交付颜色。[取色验证](docs/verification/2026-11-20-m1-portal-pick-color.md)
 
-System Settings 的 **Default Apps** 页面可按类型搜索、选择并保存默认应用，随后 Files 使用该选择打开。交互、冲突和范围见[设置说明](settings/README.md)及[实际验证](docs/verification/2026-11-17-m2-default-applications-settings.md)。
+System Settings 的 **Default Apps** 页面可按类型搜索、选择并保存默认应用，随后 Files 使用该选择打开文件。选择 **Web links (HTTP and HTTPS)** 可一次为两个协议设置默认应用，启用门户的会话随后通过 OpenURI 使用新选择。[设置说明](settings/README.md#default-apps) · [实际验证](docs/verification/2026-11-17-m2-default-applications-settings.md#网页链接默认应用)
 
 按 `Super+F6` 后按 `Space` 可打开应用启动器。搜索支持本地化名称和关键词，中文应用名称及译名可以用全拼或首字母查询。安装、修改或删除 `.desktop` 条目后，当前查询会自动更新。[搜索与失败恢复](docs/verification/2026-11-19-m1-launcher-search.md) · [拼音验证](docs/verification/2026-11-19-m1-launcher-pinyin.md) · [实时更新验证](docs/verification/2026-11-19-m1-launcher-catalog-live.md)
 

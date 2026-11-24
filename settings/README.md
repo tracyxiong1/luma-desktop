@@ -1,6 +1,6 @@
 # System Settings
 
-从 Launcher 搜索 **System Settings**。Displays 调整当前独立会话的输出，Appearance 选择 Luma 的明暗外观，Default Apps 管理文件类型的默认应用。
+从 Launcher 搜索 **System Settings**。Displays 调整当前独立会话的输出，Appearance 选择 Luma 的明暗外观，Default Apps 管理文件和网页链接的默认应用。
 
 ## 查找设置
 
@@ -33,6 +33,8 @@
 ## Default Apps
 
 搜索文件类型名称（如 PDF）或 MIME 名称（如 `text/plain`），选择类型后，在应用下拉框中选择处理器，再点击 **Set as Default**。方向键/Home/End 可选择文件类型，Tab 在控件间移动；窄屏会将焦点控件和保存／错误反馈滚入可视区。名称按 PlainText 显示。
+
+选择 **Web links (HTTP and HTTPS)** 可同时修改两种链接的默认应用。页面会提示两个协议已有不同默认项，并只提供能处理两种链接的候选。启用门户的会话随后把 OpenURI 请求交给保存的应用，当前门户进程可直接使用新配置。[网页链接验证](../docs/verification/2026-11-17-m2-default-applications-settings.md#网页链接默认应用)
 
 查看、搜索和选择应用不执行应用命令。保存成功后，Files 中实际按回车或双击文件会读取该默认项。没有可用处理器时显示原因；仅支持 D-Bus 激活或终端启动的程序暂不列为可选处理器。
 
