@@ -17,6 +17,7 @@ import sys
 import termios
 import time
 import traceback
+from urllib.parse import unquote_to_bytes, urlsplit
 
 from application_model import install_fixture_entry
 from capture import capture
@@ -42,6 +43,7 @@ def main():
     parser.add_argument('--favorites', action='store_true', help='verify the sidebar and profile-persisted folder favorites')
     parser.add_argument('--new-folder', action='store_true', help='create and undo folders through the Files dialog and queue')
     parser.add_argument('--context-menu', action='store_true', help='exercise row and background menus with real input')
+    parser.add_argument('--copy-location', action='store_true', help='paste Files path and URL text into the real Notes editor')
     parser.add_argument('--breadcrumb-focus', action='store_true', help='verify keyboard focus reveals clipped path buttons')
     parser.add_argument('--breadcrumb-wheel', action='store_true', help='verify a wheel can reach clipped path buttons')
     parser.add_argument('--recovery', action='store_true')
@@ -131,6 +133,7 @@ def main():
     digest = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
     result = dict(scope='real Files browsing via original Launcher/worker with private fixture filesystem',
         remote=args.remote_input, favorites=args.favorites, new_folder=args.new_folder, context_menu=args.context_menu,
+        copy_location=args.copy_location,
         gpu_validation=False,
         checks=[], sources={str(p.relative_to(product_root)):digest(p)for p in sources},
         held_read=args.held_read,large_directory=args.large_directory,recovery=args.recovery,contrast=args.contrast,accent=args.accent,close_error=args.close_error,
@@ -435,8 +438,8 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
             time.sleep(.12)
             capture(session['display'],session['xauthority'],run/'files-list.png',session['host_window'])
             record('original Files worker lists the real private directory, Unicode, symlinks, hidden filtering and actual mount sidebar')
-            def box_point(box):
-                w=window();scale=state()['outputs'][0]['scale']
+            def box_point(box, target=None):
+                w=target or window();scale=state()['outputs'][0]['scale']
                 return (round((w['x']-w['geometry_offset']['x']+box['x']+box['width']/2)*scale),
                         round((w['y']-w['geometry_offset']['y']+box['y']+box['height']/2)*scale))
             def click_box(box):
@@ -620,19 +623,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
             (fixture/'created-live.txt').rename(fixture/'renamed-live.txt')
             wait(lambda:any(r['name']=='renamed-live.txt'for r in files()['rows'])and not any(r['name']=='created-live.txt'for r in files()['rows']),'actual rename refresh')
             record('real filesystem create and rename refresh the same window without UI mutation hooks')
-            if args.context_menu:
-                source = fixture/'Context menu'
-                target = source/'Destination'
-                target.mkdir(parents=True)
-                contents = {'a.txt': b'first selected file', 'b.txt': b'second selected file',
-                            'c.txt': b'actual context preview'}
-                for name, data in contents.items():
-                    (source/name).write_bytes(data)
-                ev('key', 'ctrl+l')
-                ev('type', '--clearmodifiers', str(source))
-                ev('key', 'Return')
-                loaded(source)
-
+            if args.context_menu or args.copy_location:
                 def selected_names():
                     value = files()
                     return {value['rows'][i]['name'] for i in value['selected_rows']}
@@ -654,7 +645,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 def show_row_menu(name):
                     row = file_row(name)
                     ev('mousemove', *box_point(row['geometry']), 'click', 3)
-                    wait(lambda: (ui := files()['ui'])['contextVisible'] and ui['contextRow'] == row['index'],
+                    wait(lambda: (ui := files()['ui'])['contextEntries'] and ui['contextRow'] == row['index'],
                          'the right click opens the intended row menu')
 
                 def show_background_menu():
@@ -662,7 +653,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     box = ui['listing']
                     blank = dict(box, y=box['y'] + box['height'] - 12, height=8)
                     ev('mousemove', *box_point(blank), 'click', 3)
-                    wait(lambda: (snapshot := files()['ui'])['contextVisible'] and snapshot['contextRow'] == -1,
+                    wait(lambda: (ui := files()['ui'])['contextEntries'] and ui['contextRow'] == -1,
                          'the right click opens the empty-space menu')
 
                 def menu_item(text):
@@ -673,6 +664,22 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     item = menu_item(text)
                     assert item['enabled']
                     click_box(item)
+
+                def show_folder(path):
+                    ev('key', 'ctrl+l')
+                    ev('type', '--clearmodifiers', str(path))
+                    ev('key', 'Return')
+                    loaded(path)
+
+            if args.context_menu:
+                source = fixture/'Context menu'
+                target = source/'Destination'
+                target.mkdir(parents=True)
+                contents = {'a.txt': b'first selected file', 'b.txt': b'second selected file',
+                            'c.txt': b'actual context preview'}
+                for name, data in contents.items():
+                    (source/name).write_bytes(data)
+                show_folder(source)
 
                 def compact_menu_items():
                     ui = files()['ui']
@@ -728,7 +735,8 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 choose_menu_item('Open Folder')
                 assert loaded(target)['rows'] == []
                 show_background_menu()
-                assert all(item['text'] in ('New Folder…', 'Paste', 'Refresh') for item in files()['ui']['contextEntries'])
+                assert {item['text'] for item in files()['ui']['contextEntries']} == {
+                    'New Folder…', 'Paste', 'Refresh', 'Copy Folder Path', 'Copy Folder URL'}
                 compact_menu_items()
                 choose_menu_item('Paste')
                 wait(lambda: not files()['task_busy'] and all((target/name).is_file() for name in ('a.txt', 'b.txt')),
@@ -786,28 +794,137 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                      'the same paste action completes the original cut')
                 assert (target/'c.txt').read_bytes() == contents['c.txt']
                 record('context Cut and Paste move the original file through the file queue')
-                if remote:
-                    output = state()['outputs'][0]
-                    remote.configure_output(640, 480, 1.5)
-                    wait(lambda: files()['ui']['scale'] == 1.5 and not window()['layout_pending'],
-                         'the context menu is exercised in the compact session')
-                    choose('c.txt', False)
-                    show_row_menu('c.txt')
-                    bounds = [item['geometry'] for item in files()['ui']['contextEntries']]
-                    assert all(0 <= box['x'] and box['x'] + box['width'] <= window()['width'] + 1
-                               and 0 <= box['y'] and box['y'] + box['height'] <= window()['height'] + 1
-                               for box in bounds), bounds
-                    ev('key', 'Escape')
-                    wait(lambda: not files()['ui']['contextVisible'] and files()['ui']['listingFocused'],
-                         'the compact menu closes to its original file list')
-                    remote.configure_output(output['width'], output['height'], output['scale'])
-                    wait(lambda: files()['ui']['scale'] == output['scale'] and not window()['layout_pending'],
-                         'the original output is restored')
-                    record('the real context menu fits the compact client at 1.5x')
-                ev('key', 'ctrl+l')
-                ev('type', '--clearmodifiers', str(fixture))
-                ev('key', 'Return')
-                loaded(fixture)
+                show_folder(fixture)
+            if args.copy_location:
+                source = fixture/'Path with spaces'
+                source.mkdir()
+                ordinary = source/'中文 #100%.txt'
+                second = source/'second file.txt'
+                line = source/'line\nbreak'
+                raw = source/os.fsdecode(b'raw-\xff')
+                for path in (ordinary, second, raw):
+                    path.touch()
+                line.mkdir()
+                show_folder(source)
+
+                def copy_location(action, message):
+                    choose_menu_item(action)
+                    wait(lambda: files()['task_message'] == message and not files()['ui']['contextVisible'],
+                         f'Files reports {message} after {action}')
+
+                def activate(app_id):
+                    def mapped():
+                        return next((w for w in state()['windows'] if w['app_id'] == app_id and w['mapped']), None)
+                    target_window = wait(mapped, f'{app_id} is mapped')
+                    if not target_window['active']:
+                        activate_window_menu(control, run, target_window['id'], ev)
+                    return wait(lambda: w if (w := mapped()) and w['active'] else None, f'{app_id} is active')
+
+                def paste_in_notes(expected):
+                    notes = activate('org.luma.Probe')
+                    editor = dict(x=110, y=180, width=0, height=0)
+                    ev('mousemove', *box_point(editor, notes), 'click', 1)
+                    wait(lambda: read('qt-ime.json').get('focused'), 'real Notes editor has focus')
+                    log = run/'input.txt'
+
+                    def input_text():
+                        return log.read_text() if log.exists() else ''
+
+                    ev('key', 'ctrl+a', 'key', 'BackSpace')
+                    wait(lambda: input_text() == '', 'Notes is ready to receive the clipboard')
+                    ev('key', 'ctrl+v')
+                    wait(lambda: input_text() == expected, 'exact text pasted into Notes')
+                    activate('org.luma.Files')
+
+                def verify_urls(paths):
+                    urls = [path.as_uri() for path in paths]
+                    for url, path in zip(urls, paths):
+                        parts = urlsplit(url)
+                        assert (parts.scheme, parts.netloc, parts.query, parts.fragment) == ('file', '', '', '')
+                        assert unquote_to_bytes(parts.path) == os.fsencode(path)
+                    paste_in_notes('\n'.join(urls))
+
+                show_row_menu(ordinary.name)
+                choose_menu_item('Copy')
+                wait(lambda: files()['ui']['pasteFiles']['enabled'], 'regular Copy offers actual files')
+                show_row_menu(ordinary.name)
+                capture(session['display'], session['xauthority'], run/'copy-location.png', session['host_window'])
+                copy_location('Copy Path', 'Copied 1 path.')
+                wait(lambda: not files()['ui']['pasteFiles']['enabled'], 'the copied path is plain text')
+                paste_in_notes(str(ordinary))
+                show_row_menu(ordinary.name)
+                copy_location('Copy File URL', 'Copied 1 URL.')
+                verify_urls([ordinary])
+                record('Files replaces a file offer with plain-text path or escaped URL that pastes into Notes')
+
+                error = 'Copy the URL for paths with line breaks or non-UTF-8 bytes.'
+                for name in ('raw-�', 'line\\nbreak'):
+                    show_row_menu(name)
+                    copy_location('Copy Path', error)
+                    verify_urls([ordinary])
+                paths = {ordinary.name: ordinary, second.name: second, 'raw-�': raw, 'line\\nbreak': line}
+                displayed = [row['name'] for row in loaded(source)['rows']]
+                regular = [name for name in displayed if paths[name] in (ordinary, second)]
+                click_box(file_row(regular[1])['geometry'])
+                ev('keydown', 'Control_L')
+                try:
+                    click_box(file_row(regular[0])['geometry'])
+                finally:
+                    ev('keyup', 'Control_L')
+                wait(lambda: selected_names() == set(regular), 'two regular paths are selected')
+                show_row_menu(regular[1])
+                copy_location('Copy Path', 'Copied 2 paths.')
+                expected_paths = '\n'.join(str(paths[name]) for name in regular)
+                paste_in_notes(expected_paths)
+                record('multiple plain paths paste one per line in display order, after a reversed selection')
+
+                ev('key', 'ctrl+a')
+                wait(lambda: selected_names() == set(paths), 'all actual rows are selected')
+                show_row_menu(ordinary.name)
+                copy_location('Copy Path', error)
+                paste_in_notes(expected_paths)
+                show_row_menu(ordinary.name)
+                copy_location('Copy File URL', 'Copied 4 URLs.')
+                verify_urls([paths[name] for name in displayed])
+                record('multiselect URLs keep display order and round-trip newline and non-UTF-8 filename bytes')
+
+                show_background_menu()
+                assert selected_names() == set(paths)
+                copy_location('Copy Folder Path', 'Copied 1 path.')
+                paste_in_notes(str(source))
+                show_background_menu()
+                copy_location('Copy Folder URL', 'Copied 1 URL.')
+                verify_urls([source])
+                choose('line\\nbreak')
+                loaded(str(source/'line\\nbreak'))
+                show_background_menu()
+                copy_location('Copy Folder Path', error)
+                verify_urls([source])
+                show_background_menu()
+                copy_location('Copy Folder URL', 'Copied 1 URL.')
+                verify_urls([line])
+                record('empty-space actions copy the real current folder, including an escaped newline in its URL')
+                show_folder(fixture)
+            if args.context_menu and remote:
+                show_folder(fixture/'Context menu/Destination')
+                output = state()['outputs'][0]
+                remote.configure_output(640, 480, 1.5)
+                wait(lambda: files()['ui']['scale'] == 1.5 and not window()['layout_pending'],
+                     'the context menu is exercised in the compact session')
+                choose('c.txt', False)
+                show_row_menu('c.txt')
+                bounds = [item['geometry'] for item in files()['ui']['contextEntries']]
+                assert all(0 <= box['x'] and box['x'] + box['width'] <= window()['width'] + 1
+                           and 0 <= box['y'] and box['y'] + box['height'] <= window()['height'] + 1
+                           for box in bounds), bounds
+                ev('key', 'Escape')
+                wait(lambda: not files()['ui']['contextVisible'] and files()['ui']['listingFocused'],
+                     'the compact menu closes to its original file list')
+                remote.configure_output(output['width'], output['height'], output['scale'])
+                wait(lambda: files()['ui']['scale'] == output['scale'] and not window()['layout_pending'],
+                     'the original output is restored')
+                record('the real context menu fits the compact client at 1.5x')
+                show_folder(fixture)
             if args.new_folder:
                 create_shortcut = 'ctrl+shift+N' if remote else 'ctrl+shift+n'
                 read_only = fixture/'Readonly'

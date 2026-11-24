@@ -191,6 +191,25 @@ class FileTasks(QObject):
     def cutFiles(self):
         self.publishFiles('move')
 
+    @Slot(bool, bool)
+    def copyLocations(self, folder, urls):
+        if self.closing or not self.clipboard or self.browser.busy:
+            return
+        tab = self.browser.current
+        paths = [tab.path] if folder else [row['_path'] for row in tab.rows if row['_name'] in tab.selection]
+        if not paths:
+            return
+        try:
+            self.clipboard.publish_locations(paths, urls)
+        except ValueError as error:
+            self._message = str(error)
+        else:
+            count = len(paths)
+            label = 'URL' if urls else 'path'
+            suffix = 's' if count > 1 else ''
+            self._message = f'Copied {count} {label}{suffix}.'
+        self.changed.emit()
+
     def publishFiles(self, operation):
         if self.closing or not self.clipboard:
             return

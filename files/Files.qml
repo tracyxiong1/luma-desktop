@@ -172,6 +172,16 @@ ApplicationWindow {
             included: fileMenu.backgroundMenu
             onTriggered: if (fileMenu.current()) browser.refresh()
         }
+        ContextAction {
+            text: fileMenu.backgroundMenu ? "Copy Folder Path" : "Copy Path"
+            included: true
+            onTriggered: if (fileMenu.current()) fileTasks.copyLocations(fileMenu.backgroundMenu, false)
+        }
+        ContextAction {
+            text: fileMenu.backgroundMenu ? "Copy Folder URL" : "Copy File URL"
+            included: true
+            onTriggered: if (fileMenu.current()) fileTasks.copyLocations(fileMenu.backgroundMenu, true)
+        }
     }
     component FileDropArea: DropArea {
         id: area
@@ -1996,7 +2006,7 @@ ApplicationWindow {
                     locations.push({index: item.index, path: item.modelData.path, mode: item.dropMode, geometry: box(item)});
             }
             let contextEntries = [];
-            if (fileMenu.visible) {
+            if (fileMenu.opened) {
                 for (let i = 0; i < fileMenu.count; ++i) {
                     const item = fileMenu.itemAt(i)
                     if (item.visible && item.text)
