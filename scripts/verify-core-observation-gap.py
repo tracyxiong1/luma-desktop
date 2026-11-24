@@ -114,20 +114,27 @@ def exercise(launcher, desktop, *, exhaust_grace, record):
         wait(lambda: launcher.poll() is not None, 'the failed session retires', 20)
         terminal = state()
         assert terminal['session_status'] == 'failed'
-        assert terminal['session_failure']['exit_code'] == -signal.SIGKILL
-        assert terminal['session_failure']['process_sample']['state'] == 'T'
+        failure = terminal['session_failure']
+        assert failure['exit_code'] == -signal.SIGKILL
+        early, final = failure['early_process_sample'], failure['process_sample']
+        assert early['state'] == final['state'] == 'T' and early['start_ticks'] == final['start_ticks']
+        assert early['host_machine'] == final['host_machine'] == os.uname().machine
+        assert (failure['probe_sent_ns'] < early['monotonic_ns'] <= early['collection_finished_ns']
+                < final['monotonic_ns'] <= final['collection_finished_ns'])
         assert not Path(initial['runtime']).exists()
         record('the confirmed failure terminates the original Core and removes the private session')
+        record('the two samples belong to the stopped Core and the probe that failed')
     return terminal
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--exhaust-grace', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
-    product, launcher, package = ROOT, None, None
+    product, launcher, package = ROOT, [str(ROOT/'scripts/run-session.sh'), '--profile', args.profile], None
     if args.installed_bundle:
         from releasectl import Releases
         releases = Releases(Path(args.installed_bundle[0]))

@@ -85,9 +85,14 @@ def exercise(ready, manifest, desktop, run, initial, args, result):
                 assert failure['pid'] == initial['shell_pid'] and failure['reason'] == 'health_timeout'
                 assert failure['detected_ns'] >= gap['deadline_ns']
                 assert failure['observation_gap'] == gap and failure['probe_written']
-                assert failure['process_sample']['state'] == 'T'
+                early, final = failure['early_process_sample'], failure['process_sample']
+                assert early['state'] == final['state'] == 'T' and early['start_ticks'] == final['start_ticks']
+                assert early['host_machine'] == final['host_machine'] == os.uname().machine
+                assert (failure['probe_sent_ns'] < early['monotonic_ns'] <= early['collection_finished_ns']
+                        < final['monotonic_ns'] <= final['collection_finished_ns'])
                 result['exit_record'] = failure
                 record('a second observer pause cannot renew the same probe again')
+                record('the two samples belong to the stopped Shell and the probe that failed')
         finally:
             try:
                 signal.pidfd_send_signal(shell, signal.SIGCONT)

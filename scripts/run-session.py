@@ -61,15 +61,40 @@ SHELL_RESTART_LIMIT = 5
 
 def stalled_process_sample(pid):
     proc = Path('/proc') / str(pid)
-    sample = {'monotonic_ns': time.monotonic_ns()}
+    sample = {'monotonic_ns': time.monotonic_ns(), 'host_machine': os.uname().machine}
     with suppress(OSError, IndexError, ValueError):
         fields = (proc / 'stat').read_text().rsplit(') ', 1)[1].split()
         sample.update(state=fields[0], start_ticks=int(fields[19]), major_faults=int(fields[9]))
     with suppress(OSError):
         sample['wait_channel'] = (proc / 'wchan').read_text().strip()
+    with suppress(OSError, IndexError, ValueError):
+        # Keep the syscall number without recording its arguments or addresses.
+        entry = (proc / 'syscall').read_text().split(maxsplit=1)[0]
+        if entry == 'running':
+            sample['syscall_state'] = 'running'
+        else:
+            number = int(entry)
+            sample['syscall_state'] = 'in_syscall' if number >= 0 else 'no_syscall'
+            if number >= 0:
+                sample['syscall_number'] = number
     with suppress(OSError, ValueError):
         running, runnable_wait, slices = map(int, (proc / 'schedstat').read_text().split())
         sample.update(running_ns=running, runnable_wait_ns=runnable_wait, run_slices=slices)
+    pressure = {}
+    for resource in ('cpu', 'memory', 'io'):
+        with suppress(OSError, ValueError):
+            rows = (Path('/proc/pressure') / resource).read_text().splitlines()
+            totals = {row.split()[0]: int(row.rsplit('total=', 1)[-1]) for row in rows if 'total=' in row}
+            if totals:
+                pressure[resource] = totals
+    if pressure:
+        sample['host_pressure_total_us'] = pressure
+    with suppress(OSError, IndexError, ValueError):
+        for line in Path('/proc/meminfo').read_text().splitlines():
+            field, _, value = line.partition(':')
+            if field in ('MemAvailable', 'SwapFree'):
+                sample['mem_available_kib' if field == 'MemAvailable' else 'swap_free_kib'] = int(value.split()[0])
+    sample['collection_finished_ns'] = time.monotonic_ns()
     return sample
 
 
@@ -1376,6 +1401,7 @@ def launch_generation(parser, args, core_recovery=None):
         healthy_since_ns = next_probe_ns = probe_sent_ns = restart_deadline_ns = None
         shell_probe_written = False
         shell_watchdog_observation_gap = shell_timeout_details = None
+        shell_early_sample = None
         last_shell_check_ns = time.monotonic_ns()
         ime_restarts = []
         ime_circuit_open = False
@@ -1384,6 +1410,7 @@ def launch_generation(parser, args, core_recovery=None):
         core_probe_sent_ns = None
         core_probe_written = False
         core_watchdog_observation_gap = None
+        core_early_sample = None
         next_core_probe_ns = last_core_check_ns = time.monotonic_ns()
         while True:
             if usage_process and manifest['usage_time_pid'] is not None and usage_process.poll() is not None:
@@ -1456,6 +1483,8 @@ def launch_generation(parser, args, core_recovery=None):
                     core_watchdog_observation_gap = dict(
                         probe_sent_ns=core_probe_sent_ns, observed_ns=core_check_ns,
                         gap_ns=core_check_gap_ns, deadline_ns=core_check_ns + CORE_PROBE_TIMEOUT_NS)
+                    if core_early_sample is None:
+                        core_early_sample = stalled_process_sample(compositor.pid)
                     manifest['core_watchdog_observation_gap'] = core_watchdog_observation_gap
                     save_manifest()
                 elif core_check_ns >= (core_watchdog_observation_gap['deadline_ns'] if core_watchdog_observation_gap
@@ -1465,18 +1494,22 @@ def launch_generation(parser, args, core_recovery=None):
                                                        reason='health_timeout', probe_sent_ns=core_probe_sent_ns,
                                                        probe_written=core_probe_written, detected_ns=core_check_ns,
                                                        supervisor_check_gap_ns=core_check_gap_ns,
-                                                       observation_gap=core_watchdog_observation_gap)
+                                                       observation_gap=core_watchdog_observation_gap,
+                                                       early_process_sample=core_early_sample)
                     try:
                         manifest['session_failure']['process_sample'] = stalled_process_sample(compositor.pid)
                     finally:
                         compositor.kill()
                     raise RuntimeError("Compositor event loop did not answer its watchdog probe")
+                elif core_early_sample is None and core_check_ns - core_probe_sent_ns >= CORE_PROBE_TIMEOUT_NS // 2:
+                    core_early_sample = stalled_process_sample(compositor.pid)
             elif core_check_ns >= next_core_probe_ns:
                 try:
                     core_probe_written = core_health.send(b'P') == 1
                 except (BlockingIOError, ConnectionError):
                     core_probe_written = False
                 core_probe_sent_ns = core_check_ns
+                core_early_sample = None
             pending_logind_retries = logind_retry_requests
             retry_logind = pending_logind_retries != handled_logind_retry_requests
             handled_logind_retry_requests = pending_logind_retries
@@ -1520,6 +1553,7 @@ def launch_generation(parser, args, core_recovery=None):
                     shell_health = None
                 healthy_since_ns = next_probe_ns = probe_sent_ns = restart_deadline_ns = None
                 shell_watchdog_observation_gap = shell_timeout_details = None
+                shell_early_sample = None
                 now = time.monotonic()
                 restarts = [stamp for stamp in restarts if now - stamp < 10]
                 # A startup timeout can outlast the crash window. Also bound
@@ -1573,6 +1607,8 @@ def launch_generation(parser, args, core_recovery=None):
                         shell_watchdog_observation_gap = dict(
                             probe_sent_ns=probe_sent_ns, observed_ns=now_ns, gap_ns=shell_check_gap_ns,
                             deadline_ns=now_ns + SHELL_PROBE_TIMEOUT_NS)
+                        if shell_early_sample is None:
+                            shell_early_sample = stalled_process_sample(shell.pid)
                         manifest['shell_watchdog_observation_gap'] = shell_watchdog_observation_gap
                         save_manifest()
                     elif now_ns >= (shell_watchdog_observation_gap['deadline_ns'] if shell_watchdog_observation_gap
@@ -1580,17 +1616,21 @@ def launch_generation(parser, args, core_recovery=None):
                         shell_stop_reason = 'health_timeout'
                         shell_timeout_details = dict(probe_sent_ns=probe_sent_ns, probe_written=shell_probe_written,
                                                      supervisor_check_gap_ns=shell_check_gap_ns,
-                                                     observation_gap=shell_watchdog_observation_gap)
+                                                     observation_gap=shell_watchdog_observation_gap,
+                                                     early_process_sample=shell_early_sample)
                         try:
                             shell_timeout_details['process_sample'] = stalled_process_sample(shell.pid)
                         finally:
                             shell.kill()
+                    elif shell_early_sample is None and now_ns - probe_sent_ns >= SHELL_PROBE_TIMEOUT_NS // 2:
+                        shell_early_sample = stalled_process_sample(shell.pid)
                 elif now_ns >= next_probe_ns:
                     try:
                         shell_probe_written = shell_health.send(b'P') == 1
                     except (BlockingIOError, ConnectionError):
                         shell_probe_written = False
                     probe_sent_ns = now_ns
+                    shell_early_sample = None
             if ime_restart_requested:
                 ime_restart_requested = False
                 ime_restarts.clear()
