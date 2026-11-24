@@ -1,5 +1,7 @@
 # 受控 exporter：固定构建与远程输入终止边界
 
+2026-11-24，第六个锁定补丁修复带修饰键的功能键。现有 XKB 状态已对应请求的功能键时，导出器保留该状态。独立 X11 对照复现了旧版 Shift+F3 中的多余 Shift 释放和补按。新版验证包括左右 Shift、多个并行功能键、Ctrl+Shift+F5 和断开回收。[功能键修饰验证](../../docs/verification/2026-11-24-m1-rfb-function-key-modifiers.md)
+
 2026-11-22，第五个锁定补丁把滚轮转发扩展到 RFB 按钮 6 和 7。新构建的运行核验也包含控制按钮上限的 `params.h`。同日将导出器编译级别从 `-O0` 调整为 `-O2`，保留调试信息和帧指针。[性能对照](../../docs/verification/2026-11-22-m0-rfb-delivery-timing.md)
 
 在新目录构建后，用 `python3 scripts/remote_exporter.py --activate-build .local/remote-exporter-optimized` 选择它。默认启动先解析 `.local/remote-exporter-current`，未选择时检查 `.local/remote-exporter`。选择影响后续会话。使用 `--remote-exporter-build` 可显式指定同样满足当前来源锁的构建。旧 `-O0` 构建对应此前的来源锁，更新检出后需重新构建。
@@ -21,7 +23,7 @@ python3 -B scripts/verify-remote-exporter.py --build-dir .local/remote-exporter
 python3 -B dependencies/remote-exporter/verify_modifiers.py --build-dir .local/remote-exporter
 ```
 
-输出目录必须位于本仓库 `.local` 下且不存在。脚本不覆盖旧构建，失败会保留下载、日志和 `build.json`；重试须选择新目录。第一个验证入口默认验证五项：正常断开、LibVNCServer 延迟指针、x11vnc 延迟指针、客户端伪造终止键、并发第二 client。可用 `--cases` 额外选择 `baseline`、`truncated-1` 至 `truncated-7`；这些额外场景是否已运行，以各次 `result.json` 为准。第二个入口验证 23 项受限 modifier 场景；可用 `--cases auto:shift,noxkb:shift` 选择其子集。两个入口都先核对构建 manifest、锁定输入、源码和 ELF，并在结束时检查源码未变。
+输出目录必须位于本仓库 `.local` 下且不存在。脚本不覆盖旧构建，失败会保留下载、日志和 `build.json`；重试须选择新目录。第一个验证入口默认验证五项：正常断开、LibVNCServer 延迟指针、x11vnc 延迟指针、客户端伪造终止键、并发第二 client。可用 `--cases` 额外选择 `baseline`、`truncated-1` 至 `truncated-7`；这些额外场景是否已运行，以各次 `result.json` 为准。第二个入口验证 24 项受限 modifier 场景；可用 `--cases auto:function-keys` 单测功能键。两个入口都先核对构建 manifest、锁定输入、源码和 ELF，并在结束时检查源码未变。
 
 ## 来源与构建边界
 
