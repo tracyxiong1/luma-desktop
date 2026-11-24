@@ -303,7 +303,7 @@ def supervisor_parent(config_path):
     core = supervisor = None
     try:
         with Path(config['core_log']).open('wb') as log:
-            core = subprocess.Popen([str(ROOT / 'target/debug/luma-compositor')], env=config['environment'],
+            core = subprocess.Popen([config['compositor']], env=config['environment'],
                                     cwd=ROOT, stdout=log, stderr=log, start_new_session=True)
         def ready():
             if core.poll() is not None:
@@ -348,7 +348,7 @@ def supervisor_parent(config_path):
                 core.kill(); core.wait(timeout=3)
 
 
-def verify_supervisor(directory, expected_sha):
+def verify_supervisor(directory, compositor, expected_sha):
     directory.mkdir(mode=0o700)
     runtime = Path(tempfile.mkdtemp(prefix='luma-remote-supervisor-'))
     source = secrets.token_hex(16)
@@ -398,7 +398,8 @@ def verify_supervisor(directory, expected_sha):
         track(xvfb.pid); wait_xserver(xvfb, lease.number)
         paths = [Path('/tmp/.X11-unix/X' + str(lease.number)), Path('/tmp/.X' + str(lease.number) + '-lock')]
         config = directory / 'parent-config.json'
-        config.write_text(json.dumps({'source': source, 'environment': environment, 'core_log': str(directory / 'compositor.log')}))
+        config.write_text(json.dumps({'source': source, 'environment': environment, 'compositor': str(compositor),
+                                      'core_log': str(directory / 'compositor.log')}))
         config.chmod(0o600)
         with (directory / 'parent-stderr.log').open('wb') as log:
             parent = subprocess.Popen([sys.executable, str(Path(__file__)), '--supervisor-parent', str(config)],
@@ -503,8 +504,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output-dir', type=Path)
     parser.add_argument('--expected-compositor-sha256', required=True)
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--remote-exporter-build', type=Path, default=default_exporter_build())
     args = parser.parse_args()
+    compositor = ROOT / 'target' / args.profile / 'luma-compositor'
     case = (args.output_dir or ROOT / '.local/verification' /
             f'remote-input-integration-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}').resolve()
     case.mkdir(parents=True, exist_ok=False, mode=0o700)
@@ -605,12 +608,12 @@ def main():
         immutable_files[str(build_dir / build['binary']['path'])] = build['binary']['sha256']
         immutable_files.update({str(build_dir / path): expected for path, expected in build['built_sources'].items()})
         immutable_files.update(build['linked_libraries'])
-        immutable_files[str(ROOT / 'target/debug/luma-compositor')] = args.expected_compositor_sha256
+        immutable_files[str(compositor)] = args.expected_compositor_sha256
         qt_environment, qt_build = prepare_qt(os.environ, 'luma')
         immutable_files[qt_build['receipt_library']] = qt_build['library_sha256']
         assert all(digest(path) == expected for path, expected in immutable_files.items())
         result['artifact_sha256'] = immutable_files.copy()
-        result['supervisor_validation'] = verify_supervisor(case / 'supervisor', args.expected_compositor_sha256)
+        result['supervisor_validation'] = verify_supervisor(case / 'supervisor', compositor, args.expected_compositor_sha256)
         assert result['supervisor_validation']['passed'], result['supervisor_validation'].get('error', 'supervisor cleanup failed')
         for check in result['supervisor_validation']['checks']:
             record(check['name'], **{key: value for key, value in check.items() if key not in ('name', 'passed')})
@@ -621,7 +624,7 @@ def main():
         if QT_PREFIX_ENV in qt_environment:
             environment[QT_PREFIX_ENV] = qt_environment[QT_PREFIX_ENV]
         environment['WAYLAND_DEBUG'] = 'server'
-        command = [str(ROOT / 'scripts/run-session.sh'), '--with-demo', '--with-gtk', '--with-remote',
+        command = [str(ROOT / 'scripts/run-session.sh'), '--profile', args.profile, '--with-demo', '--with-gtk', '--with-remote',
                    '--remote-exporter-build', str(build_dir), '--output-dir', str(run)]
         result['session_command'] = command
         with (case / 'supervisor.log').open('wb') as log:

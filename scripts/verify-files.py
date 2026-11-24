@@ -1789,14 +1789,11 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                         assert third_match['preview']['pdf_find']['match']['boxes'][0]['y'] > 0.7
                         ev('key', 'F3')
                         found(1, 2)
-                        if remote:
-                            click('previewFindPrevious')
-                        else:
-                            ev('key', 'shift+F3')
+                        ev('key', 'shift+F3')
                         found(3, 3)
-                        actor.node('Previous PDF match' if remote else 'PDF search text', focused=True)
-                        record('Ctrl+F searches the PDF and forward and backward controls wrap across distinct occurrences within and between pages',
-                               previous_input='pointer' if remote else 'Shift+F3')
+                        actor.node('PDF search text', 'text', focused=True)
+                        record('Ctrl+F searches the PDF and F3 and Shift+F3 wrap across distinct occurrences within and between pages',
+                               previous_input='Shift+F3')
 
                         click('previewZoomIn')
                         wait(lambda: files()['ui']['previewZoom'] == 1.5 and not files()['preview']['busy'], 'search highlight zoom')

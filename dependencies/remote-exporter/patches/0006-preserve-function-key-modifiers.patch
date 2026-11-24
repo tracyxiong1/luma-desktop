@@ -1,0 +1,27 @@
+--- a/src/keyboard.c
++++ b/src/keyboard.c
+@@ -42,4 +42,5 @@
+ #include "rates.h"
+ #include "cleanup.h"
++#include "connections.h"
+ #include "allowed_input_t.h"
+ #include "unixpw.h"
+@@ -2051,4 +2052,18 @@
+                            XkbGetState(dpy, XkbUseCoreKbd, &kbstate);
+                          got_kbstate = 1;
++		}
++
++		/* A function key can already translate to the requested keysym
++		 * under the owner's held modifiers. Do not release and restore
++		 * those modifiers just to match the cached unmodified level. */
++		if (keysym >= XK_F1 && keysym <= XK_F35 && luma_fence_enabled()) {
++			unsigned int remaining;
++			KeySym current;
++			unsigned int lookup = XkbBuildCoreState(kbstate.lookup_mods, kbstate.group);
++
++			if (XkbLookupKeySym(dpy, Kc_f, lookup, &remaining, &current) &&
++			    current == keysym) {
++				state = kbstate.mods;
++			}
+ 		}
+ 

@@ -170,6 +170,34 @@ def scenario(mode, name, run, build, manifest, lock):
             assert xstate(display,'group')['xkb']['locked_group']==1
         elif name=='mapping-guard':
             subprocess.run(['xmodmap','-e','keycode 38 = b B'],env=env,check=True,capture_output=True)
+        elif name == 'function-keys':
+            shift, right_shift, ctrl = 0xffe1, 0xffe2, 0xffe3
+            f1, f3, f5, f12 = 0xffbe, 0xffc0, 0xffc2, 0xffc9
+            cases = (
+                ((f3, True, 0), (f3, False, 0)),
+                ((shift, True, 0), (f3, True, 1), (shift, False, 1), (f3, False, 0)),
+                ((right_shift, True, 0), (f1, True, 1), (f12, True, 1), (f12, False, 1),
+                 (f1, False, 1), (right_shift, False, 1)),
+                ((ctrl, True, 0), (shift, True, 4), (f5, True, 5), (f5, False, 5),
+                 (shift, False, 5), (ctrl, False, 4)),
+            )
+            for expected in cases:
+                before = len(events())
+                peer.sendall(b''.join(key(symbol, down) for symbol, down, _ in expected))
+                wait(lambda: len(events()) >= before + len(expected), 'function-key chord reaches X11')
+                assert neutral(xstate(display))
+                observed = events()[before:]
+                actual = tuple((e['symbol'], e['down'], e['state']) for e in observed if e['kind'] == 'key')
+                assert actual == expected, (expected, actual)
+                for symbol in (f1, f3, f5, f12):
+                    codes = [e['code'] for e in observed if e.get('symbol') == symbol]
+                    assert not codes or len(codes) == 2 and codes[0] == codes[1]
+            result['checks'].append('plain and shifted function keys retain physical modifier state and paired releases')
+            before = len(events())
+            peer.sendall(key(shift, True) + key(f3, True))
+            wait(lambda: len(xstate(display)['keys']) == 2, 'function key and Shift held at disconnect')
+            wait(lambda: len(events()) >= before+2, 'held function key reaches the X11 observer')
+            assert [(e['symbol'], e['down'], e['state']) for e in events()[before:]] == [(shift, True, 0), (f3, True, 1)]
         result['before_close']=xstate(display)
         peer.close(); peers.remove(peer)
         if name.endswith('-guard'):
@@ -243,12 +271,12 @@ def scenario(mode, name, run, build, manifest, lock):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--build-dir', type=Path, default=ROOT / '.local/remote-exporter')
-    parser.add_argument('--cases', help='Comma-separated mode:name pairs; default is all 23 cases')
+    parser.add_argument('--cases', help='Comma-separated mode:name pairs; default is all cases')
     args = parser.parse_args()
     cases = [(mode, name) for mode in ('auto', 'noxkb') for name in (
         'shift', 'mode', 'iso', 'same-key', 'xkb-history', 'forged', 'lib-queue', 'x11-queue')]
     cases += [('auto', name) for name in (
-        'lock-guard', 'latch-guard', 'group-guard', 'mapping-guard', 'missing-opt-in', 'dynamic-map-guard')]
+        'lock-guard', 'latch-guard', 'group-guard', 'mapping-guard', 'missing-opt-in', 'dynamic-map-guard', 'function-keys')]
     cases += [('noxkb', 'missing-lowest')]
     if args.cases:
         selected = [tuple(name.split(':')) for name in args.cases.split(',')]

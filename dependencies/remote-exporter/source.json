@@ -217,6 +217,11 @@
       "file": "patches/0005-forward-horizontal-wheel-buttons.patch",
       "sha256": "d26cabe3aaeabc4fe4fa944d35f73d126b2dc15bd044e8e259382643c92d427b",
       "size": 273
+    },
+    {
+      "file": "patches/0006-preserve-function-key-modifiers.patch",
+      "sha256": "4b5a3cb6b25998301b4e68938ed2cd0ab193d39b41208a4c857dca5996130361",
+      "size": 863
     }
   ],
   "source_packages": [
