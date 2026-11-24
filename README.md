@@ -26,6 +26,8 @@ Files 已接入独立文本、栅格图片和 PDF 快速预览：在列表选中
 
 PDF 快速预览支持 Ctrl+F 文内查找。输入词句后按 Enter，预览会跳到命中页、滚动到匹配文字并高亮。读屏可播报当前命中序号、总数和无匹配结果，输入焦点留在搜索框。[PDF 文内查找验证](docs/verification/2026-11-24-m3-preview-find.md)
 
+需要密码的 PDF 可在快速预览中解锁，再使用翻页、缩放和文内查找。关闭预览或切换文件时清除本次密码。[Files 操作说明](files/README.md#快速预览)
+
 独立会话可用 `--with-portal` 启动标准 FileChooser 前端和 Luma Qt Quick 打开／保存／目录选择窗口；已验证普通 Qt Widgets 消费端及原生/RFB 输入。SaveFiles 可批量选择保存目录、审阅冲突后的名称并按原顺序返回位置，见[批量保存记录](docs/verification/2026-11-18-m2-save-files.md)。`--with-document-portal` 可启用真实 FUSE 文档授权，配置、实际隔离客户端与剩余范围见[文档授权记录](docs/verification/2026-11-18-m2-document-portal.md)及[门户依赖](dependencies/portal/README.md)。
 
 启用门户时，应用也可通过标准 Settings 门户读取生效的明暗、强调色、高对比度与减少动态效果，并订阅变更。使用标准平台主题的 Qt 客户端已验证收到计划的明暗切换。[Settings 门户验证](docs/verification/2026-11-19-m1-settings-portal.md)

@@ -62,6 +62,7 @@ def main():
     parser.add_argument('--preview-anchor', action='store_true', help='verify the preview retains its reading position across zoom and resize')
     parser.add_argument('--preview-page-jump', action='store_true', help='verify direct PDF page entry through keyboard and AT-SPI')
     parser.add_argument('--preview-find', action='store_true', help='verify in-document PDF search and painted match highlights')
+    parser.add_argument('--preview-password', action='store_true', help='verify unlocking a protected PDF and clearing its password')
     parser.add_argument('--standard-find-announcements', action='store_true',
                         help='require the PDF search reader to receive the standard AT-SPI Announcement signal')
     parser.add_argument('--preview-layout', action='store_true', help='verify Quick Preview stays within the client during output changes')
@@ -69,6 +70,7 @@ def main():
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'),
                         help='verify the installed product and its sealed runtime')
     args = parser.parse_args()
+    args.preview_find = args.preview_find or args.preview_password
     if args.directory_size < 2 or args.sort_trials < 1:
         parser.error('--directory-size requires at least two entries and --sort-trials a positive count')
     if not args.large_directory and (args.directory_size != 2500 or args.sort_trials != 1):
@@ -113,6 +115,8 @@ def main():
           'validation_remote.py', 'validation_dock.py', 'validation_shell_supervision.py', 'preview_runtime.py',
           'preview_fixtures.py', 'pdf_search_extract.py', 'raster_image.py', 'control_client.py', 'output_observer.py', 'capture.py')]]
     sources.extend((ROOT/'dependencies/preview/source.json', ROOT/'tests/clients/atspi_probe.py'))
+    if args.preview_password:
+        sources.append(ROOT/'tests/fixtures/preview-protected.pdf')
     from qt_runtime import BUILD_INPUTS
     sources=list(dict.fromkeys([*sources,*(ROOT/name for name in BUILD_INPUTS),*sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]))
     sources = [product_root/p.relative_to(ROOT) for p in sources]
@@ -237,7 +241,8 @@ if sys.argv[0].endswith('/files/task_worker.py'):
         if args.preview:
             from preview_fixtures import create
             preview_folder=fixture/'Preview'
-            preview_expected=create(preview_folder, third_page=args.preview_page_jump, search_text=args.preview_find)
+            preview_expected=create(preview_folder, third_page=args.preview_page_jump, search_text=args.preview_find,
+                                    protected=args.preview_password)
             pdf_pages = 3 if args.preview_page_jump else 2
             (preview_folder/'11-held.txt').write_text('Actual held preview read')
             (preview_folder/'12-after.txt').write_text('Current selection after held read')
@@ -293,8 +298,9 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
         with ControlClient(session['runtime'])as control:
             def state():return control.state()['state']
             if args.remote_input:remote=RemoteInput(session,run,control)
-            def ev(*values):
-                with (run/'input.jsonl').open('a')as log:log.write(json.dumps(dict(time_ns=time.monotonic_ns(),arguments=values))+'\n')
+            def ev(*values, sensitive=False):
+                arguments = ['<redacted password input>'] if sensitive else values
+                with (run/'input.jsonl').open('a')as log:log.write(json.dumps(dict(time_ns=time.monotonic_ns(),arguments=arguments))+'\n')
                 if remote:remote.input(*values)
                 else:subprocess.run(['xdotool',*map(str,values)],check=True,capture_output=True,
                     env=dict(os.environ,DISPLAY=session['display'],XAUTHORITY=session['xauthority']))
@@ -1910,8 +1916,6 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                         assert not reopened['ui']['previewFindOpen'] and not reopened['preview']['pdf_find']['count']
                         assert reopened['preview']['page'] == 1 and digest(preview_folder/'03-pages.pdf') == preview_hashes['03-pages.pdf']
                         record('changing files cancels a real stopped PDF search and leaves the original PDF and new preview intact')
-                    actor.close()
-                    actor = None
                 target_zoom = min(8, files()['ui']['previewZoom'] * 1.5)
                 click('previewZoomIn')
                 wait(lambda: files()['ui']['previewZoom'] == target_zoom and not files()['preview']['busy']
@@ -1962,6 +1966,77 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 (preview_gate/'arm').unlink();click('previewRetry');preview_ready('11-held.txt','text')
                 result['preview_timeout_worker']=timeout_worker
                 record('actual preview wall timeout kills its stopped reader and real Retry restores usable preview')
+                if args.preview_password:
+                    from preview_fixtures import PROTECTED_PASSWORD
+
+                    def password_entry():
+                        return next((node for node in actor.snapshot()
+                                     if node.get('role') == 'text'
+                                     and node.get('description', '').startswith('PDF password. ')
+                                     and {'visible', 'showing', 'focused'} <= set(node.get('states', ()))
+                                     and not node.get('error')), None)
+
+                    def locked(name):
+                        value = preview_ready(name, 'pdf', status='password_required')
+                        assert not value['preview']['image_url'] and value['preview']['pages'] == 0
+                        assert not value['ui']['previewFindOpen'] and not value['preview']['pdf_find']['count']
+                        return wait(password_entry, 'actual protected PDF accessibility focus')
+
+                    click('previewClose')
+                    wait(lambda: not files()['ui'].get('previewVisible'), 'close before opening the protected PDF')
+                    choose('15-protected.pdf', False)
+                    ev('key', 'space')
+                    password_node = locked('15-protected.pdf')
+                    ev('key', 'ctrl+f')
+                    assert not files()['ui']['previewFindOpen']
+                    wrong_password = 'Wrong-Preview-11'
+                    event_start = max((e['sequence'] for e in actor.request('events')), default=0)
+                    ev('type', '--clearmodifiers', '--', wrong_password, sensitive=True)
+                    wait(lambda: (entry := password_entry())
+                         and entry.get('text') == '•' * len(wrong_password), 'AT-SPI sees only the password mask')
+                    edits = [event['args'][3] for event in actor.request('events', after=event_start)
+                             if event['sender'] == password_node['service'] and event['member'] == 'TextChanged']
+                    assert all(isinstance(text, str) and not text.strip('•') for text in edits)
+                    ev('key', 'Return')
+                    wait(lambda: 'Incorrect PDF password' in files()['preview']['message'], 'wrong password returns the prompt')
+                    assert 'Incorrect PDF password' in locked('15-protected.pdf')['description']
+                    record('a protected PDF focuses the masked entry and rejects an incorrect password without loading a page')
+
+                    ev('type', '--clearmodifiers', '--', PROTECTED_PASSWORD, sensitive=True)
+                    ev('key', 'Return')
+                    first = actor.node('15-protected.pdf, page 1 of 3', 'graphic', focused=True)
+                    assert preview_ready('15-protected.pdf', 'pdf')['preview']['pages'] == 3
+                    red = preview_pixel(.2, .1, (255, 0, 0), 'preview-protected-first.png')
+                    ev('key', 'Page_Down')
+                    second_page = actor.node('15-protected.pdf, page 2 of 3', 'graphic', focused=True)
+                    assert first['path'] == second_page['path']
+                    blue = preview_pixel(.2, .1, (0, 0, 255), 'preview-protected-second.png')
+                    record('the correct password paints the protected PDF, hands focus to the graphic and permits keyboard paging',
+                           pixels=[red, blue])
+                    click('previewZoomIn')
+                    wait(lambda: files()['ui']['previewZoom'] == 1.5 and not files()['preview']['busy']
+                         and files()['ui']['previewImageStatus'] == 1, 'the unlocked PDF redraws at a new zoom')
+                    actor.request('focus', path=second_page['path'])
+                    ev('key', 'ctrl+f')
+                    find_text('Search marker')
+                    found(1, 2)
+                    found_label = actor.node('1 of 3 matches', 'label')
+                    record('zoom and in-document Find reuse the password for the current PDF', result=found_label['name'])
+
+                    ev('key', 'Escape')
+                    click('previewNext')
+                    locked('16-another.pdf')
+                    click('previewClose')
+                    wait(lambda: not files()['ui'].get('previewVisible'), 'close the second protected preview')
+                    choose('15-protected.pdf', False)
+                    ev('key', 'space')
+                    locked('15-protected.pdf')
+                    trace = ''.join((run/name).read_text() for name in ('input.jsonl', 'files-state.json', 'atspi-events.jsonl'))
+                    assert PROTECTED_PASSWORD not in trace and wrong_password not in trace
+                    record('a different file and reopening the original PDF require a fresh password with no plaintext in the recorded input or Files state')
+                if actor is not None:
+                    actor.close()
+                    actor = None
                 assert all(digest(preview_folder/name)==before for name,before in preview_hashes.items())
                 result['preview_final']=files();result['preview_source_hashes']=preview_hashes
                 click('previewClose');wait(lambda:not files()['ui'].get('previewVisible'),'normal preview Close')

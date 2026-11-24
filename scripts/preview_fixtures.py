@@ -3,12 +3,15 @@ import codecs
 import json
 import os
 from pathlib import Path
+import shutil
 import struct
 import subprocess
 import sys
 import zlib
 
 ROOT=Path(__file__).resolve().parents[1]
+PROTECTED_FIXTURE = ROOT/'tests/fixtures/preview-protected.pdf'
+PROTECTED_PASSWORD = 'FixturePreview-43'
 
 
 def png(width=240,height=160):
@@ -17,7 +20,7 @@ def png(width=240,height=160):
     return b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',width,height,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(pixels))+chunk(b'IEND',b'')
 
 
-def create(directory, *, third_page=False, search_text=False):
+def create(directory, *, third_page=False, search_text=False, protected=False):
     directory=Path(directory);directory.mkdir(parents=True,exist_ok=True)
     content='<b>Literal preview</b>\n中文与 emoji 🐱 · e\u0301\nمرحبا — Hello\n'
     (directory/'01-text.txt').write_text(content)
@@ -54,4 +57,7 @@ painter.end()
 '''
     subprocess.run([str(ROOT/'.local/venv/bin/python'), '-c', code, request, str(third_page), str(search_text)],
                    check=True, capture_output=True)
+    if protected:
+        shutil.copyfile(PROTECTED_FIXTURE, directory/'15-protected.pdf')
+        shutil.copyfile(PROTECTED_FIXTURE, directory/'16-another.pdf')
     return content

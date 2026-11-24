@@ -20,6 +20,7 @@ MAX_QUERY = 256
 MAX_SEARCH_PAGES = 512
 MAX_MATCHES = 1000
 MAX_MATCH_RECTS = 32
+MAX_PASSWORD_CHARS = 256
 SEARCH_GRID = 10000
 # The same PNG can cross the session's capped XWayland selection bridge.
 CLIPBOARD_PNG_BYTES=4*1024*1024
@@ -56,14 +57,37 @@ def raster(data,width,height,format_name,*,clipboard=False):
                       message='First frame' if animated else '')
 
 
-def pdf(data,width,height,page_index):
+class PdfPasswordRequired(Exception):
+    pass
+
+
+def valid_pdf_password(value):
+    if not isinstance(value, str) or not 0 < len(value) <= MAX_PASSWORD_CHARS or '\0' in value:
+        return False
+    try:
+        value.encode('utf-8')
+    except UnicodeError:
+        return False
+    return True
+
+
+def open_pdf(pdfium, data, password):
+    try:
+        return pdfium.PdfDocument(data, password=password)
+    except pdfium.PdfiumError as error:
+        if error.err_code == pdfium.raw.FPDF_ERR_PASSWORD:
+            raise PdfPasswordRequired from None
+        raise
+
+
+def pdf(data,width,height,page_index,password=None):
     sys.path.insert(0,str(ROOT/'scripts'))
     from pdf_search_extract import load_pdfium
     from PySide6.QtGui import QImage
     pdfium = load_pdfium()
     document=None;page=None;bitmap=None
     try:
-        document=pdfium.PdfDocument(data)
+        document=open_pdf(pdfium, data, password)
         count=len(document)
         if not 0<=page_index<count:raise ValueError('This PDF page is outside the document.')
         page=document[page_index];pw,ph=page.get_size()
@@ -98,14 +122,14 @@ def match_rect(raw, page, bounds):
         return dict(x=min(x1, x2), y=min(y1, y2), width=abs(x2 - x1), height=abs(y2 - y1))
 
 
-def find_pdf(data, query):
+def find_pdf(data, query, password=None):
     if not valid_query(query):
         raise ValueError('Enter up to 256 characters to find in the PDF.')
     sys.path.insert(0, str(ROOT/'scripts'))
     from pdf_search_extract import load_pdfium
     pdfium = load_pdfium()
     hits = []
-    with pdfium.PdfDocument(data) as document:
+    with open_pdf(pdfium, data, password) as document:
         pages = min(len(document), MAX_SEARCH_PAGES)
         for index in range(pages):
             with closing(document[index]) as page, closing(page.get_textpage()) as text_page:
@@ -147,12 +171,16 @@ def preview(request):
     path=request['path'];before=identity(os.lstat(path))
     clipboard=request.get('clipboard',False)
     searching = 'query' in request
+    password = request.get('password')
+    if 'password' in request and not valid_pdf_password(password):
+        raise ValueError('Enter a valid PDF password.')
     if before!=request['identity']:raise ValueError('The selected item changed. Refresh the folder and try again.')
     fd=os.open(path,os.O_RDONLY|os.O_NONBLOCK)
     try:
         target=identity(os.fstat(fd))
-        if searching and target != request.get('target_identity', target):
-            raise ValueError('The PDF changed. Reopen its preview and search again.')
+        if (password is not None and target != request.get('target_identity')
+                or searching and target != request.get('target_identity', target)):
+            raise ValueError('The PDF changed. Reopen its preview and try again.')
         if not stat.S_ISREG(target['mode']):return dict(status='unsupported',kind='special',message='Preview is available for regular files only.')
         if identity(os.lstat(path))!=before:raise ValueError('The selected item changed while opening it.')
         head=bytearray();head_limit=min(target['size'],TEXT_BYTES+4)
@@ -166,6 +194,8 @@ def preview(request):
             is_pdf=head.lstrip().startswith(b'%PDF-')
             if searching and not is_pdf:
                 raise ValueError('Find is available for PDF previews only.')
+            if password is not None and (not is_pdf or clipboard):
+                raise ValueError('The selected item is no longer a PDF preview.')
             image_format = ''
             if not searching:
                 qt()
@@ -186,12 +216,16 @@ def preview(request):
                         if not chunk:break
                         data.extend(chunk)
                     if searching:
-                        result = find_pdf(bytes(data), request['query'])
+                        result = find_pdf(bytes(data), request['query'], password)
                     elif is_pdf:
-                        result = pdf(bytes(data), width, height, int(request.get('page', 0)))
+                        result = pdf(bytes(data), width, height, int(request.get('page', 0)), password)
                     else:
                         result = raster(bytes(data), width, height, image_format, clipboard=clipboard)
             else:result=text(head,target['size'])
+        except PdfPasswordRequired:
+            result = dict(status='password_required', kind='pdf',
+                          message='Incorrect PDF password. Try again.' if password is not None
+                          else 'Enter the password to preview this PDF.')
         except Exception as error:
             result=dict(status='error',message=str(error)or 'This preview could not be read.')
         if identity(os.fstat(fd))!=target or identity(os.lstat(path))!=before:

@@ -19,7 +19,7 @@ import zlib
 
 from PIL import Image
 from pdf_search_extract import load_pdfium
-from preview_fixtures import create
+from preview_fixtures import create, PROTECTED_FIXTURE, PROTECTED_PASSWORD
 ROOT=Path(__file__).resolve().parents[1];WORKER=ROOT/'files/preview_worker.py'
 
 
@@ -29,19 +29,23 @@ def identity(path):
 
 def main():
     run=ROOT/'.local/verification'/f'preview-reader-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}';run.mkdir(parents=True)
-    paths=[WORKER,ROOT/'scripts/preview_runtime.py',ROOT/'dependencies/preview/source.json',Path(__file__),ROOT/'scripts/preview_fixtures.py',ROOT/'scripts/raster_image.py',ROOT/'scripts/pdf_search_extract.py']
+    paths=[WORKER,ROOT/'scripts/preview_runtime.py',ROOT/'dependencies/preview/source.json',Path(__file__),ROOT/'scripts/preview_fixtures.py',ROOT/'scripts/raster_image.py',ROOT/'scripts/pdf_search_extract.py',PROTECTED_FIXTURE]
     result=dict(scope=__doc__,checks=[],sources={str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest()for p in paths})
     children=[]
     libc=ctypes.CDLL(None,use_errno=True);assert libc.prctl(36,1,0,0,0)==0
     try:
         with tempfile.TemporaryDirectory(prefix='fixture-',dir=run)as temporary:
-            folder=Path(temporary);expected=create(folder)
+            folder=Path(temporary);expected=create(folder,protected=True)
             def read(name,**values):
                 path=folder/name;request=dict(path=str(path),identity=identity(path),parent_pid=os.getpid(),width=640,height=480,page=0);request.update(values)
                 process=subprocess.Popen([str(ROOT/'.local/venv/bin/python'),str(WORKER)],stdin=subprocess.PIPE,stdout=subprocess.PIPE,stderr=subprocess.PIPE);children.append(process)
                 out,err=process.communicate(json.dumps(request,ensure_ascii=True).encode()+b'\n',timeout=20)
                 assert process.returncode==0,err.decode()
                 value=json.loads(out)
+                if 'password' in request:
+                    escaped = json.dumps(request['password'], ensure_ascii=True)[1:-1].encode()
+                    assert escaped not in out and request['password'].encode() not in err
+                    request['password'] = '<redacted>'
                 result.setdefault('runs',[]).append(dict(request=request,result={k:v for k,v in value.items()if k!='image'},stderr=err.decode()[-4096:]))
                 return value
             def check(name):result['checks'].append(dict(name=name,passed=True));print(name,flush=True)
@@ -96,6 +100,25 @@ def main():
             value=read('03-pages.pdf',page=99);assert value['status']=='error'
             value=read('07-broken.pdf');assert value['status']=='error'
             check('invalid page and malformed PDF return errors while the parent process remains usable')
+            locked = read('15-protected.pdf')
+            assert locked['status'] == 'password_required' and locked['kind'] == 'pdf' and 'image' not in locked
+            target = locked['target_identity']
+            wrong = read('15-protected.pdf', password='wrong-document-key', target_identity=target)
+            assert wrong['status'] == 'password_required' and 'Incorrect' in wrong['message'] and 'image' not in wrong
+            assert read('15-protected.pdf', password='try\0truncated', target_identity=target)['status'] == 'error'
+            check('encrypted PDF and incorrect password return a typed challenge without pixels or echoed credentials')
+            unlocked = read('15-protected.pdf', password=PROTECTED_PASSWORD, target_identity=target, page=1)
+            assert unlocked['status'] == 'ready' and unlocked['pages'] == 3 and unlocked['page'] == 1
+            unlocked_image = Image.open(io.BytesIO(base64.b64decode(unlocked['image']))).convert('RGB')
+            assert unlocked_image.getpixel((80, 60)) == (0,0,255)
+            matches = read('15-protected.pdf', query='Search marker', password=PROTECTED_PASSWORD, target_identity=target)
+            assert [hit['page'] for hit in matches['hits']] == [2,3,3]
+            check('the authorized render and text search open the same protected PDF in bounded workers')
+            same_bytes = read('16-another.pdf', password=PROTECTED_PASSWORD, target_identity=target)
+            assert same_bytes['status'] == 'error' and 'changed' in same_bytes['message']
+            assert read('15-protected.pdf', password=PROTECTED_PASSWORD)['status'] == 'error'
+            assert (folder/'15-protected.pdf').read_bytes() == PROTECTED_FIXTURE.read_bytes()
+            check('a password bound to one protected PDF cannot be replayed by a worker against a distinct file identity')
             value=read('04-binary.bin');assert value['status']=='unsupported'
             value=read('08-unsupported.svg');assert value['status']=='unsupported'
             value=read('10-fifo');assert value['status']=='unsupported'

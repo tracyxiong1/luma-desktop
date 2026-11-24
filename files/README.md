@@ -128,6 +128,8 @@ python3 scripts/verify-files.py --tasks --task-recovery --batch-tasks --tasks-na
 
 在 PDF 预览中按 Ctrl+F 或点击 **Find**，输入词句并按 Enter。预览会定位并高亮命中，F3 跳到下一处，Shift+F3 回到上一处，查找栏按钮也可循环定位。按 Escape 关闭查找并返回预览。文内查找使用 PDF 的文字层，最多检查前 512 页并返回 1,000 处命中。
 
+打开需要密码的 PDF 时，在 **PDF password** 中输入文档密码，按 Enter 或点击 **Unlock**。解锁后可翻页、缩放和查找。密码只在当前预览期间保存在内存中，关闭预览或切换文件时清除。
+
 在 Chromium 或 Firefox 中连接远程桌面时，先点击远程画布，再使用这些快捷键。焦点在网页工具栏时，Ctrl+F 留在本机浏览器。[浏览器实测](../docs/verification/2026-11-24-m1-browser-pdf-keys.md)
 
 缩放和调整窗口时，预览尽量保持当前阅读区域。翻到另一页 PDF 或打开另一份文件时，从新页面或文件的初始位置显示。
@@ -144,9 +146,10 @@ python3 scripts/verify-image-clipboard.py
 python3 scripts/verify-image-clipboard.py --remote-input
 python3 scripts/verify-files.py --preview
 python3 scripts/verify-files.py --preview --remote-input
+python3 scripts/verify-files.py --preview-password
 ```
 
-完整格式、加密 PDF、字体和色彩一致性、超长文档、读屏、混合 DPI、多屏及长期资源预算仍待验证。
+完整格式和 PDF 加密方式矩阵、字体和色彩一致性、超长文档、读屏、混合 DPI、多屏及长期资源预算仍待验证。
 
 ## 文件选择门户
 

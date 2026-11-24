@@ -165,14 +165,20 @@ ApplicationWindow {
             focusContent()
         }
         function focusContent() {
-            if (!opened || root.activeFocusItem !== previewPane || filePreview.status !== "ready")
+            if (!opened || root.activeFocusItem !== previewPane || filePreview.busy)
                 return
+            if (filePreview.passwordRequired) {
+                pdfPassword.forceActiveFocus()
+                return
+            }
+            if (filePreview.status !== "ready") return
             if (previewText.visible)
                 previewText.forceActiveFocus()
             else if (previewImage.visible)
                 previewImage.forceActiveFocus()
         }
         function openFind() {
+            if (filePreview.passwordRequired || !filePreview.pages) return
             findOpen = true
             Qt.callLater(() => {
                 if (findOpen) {
@@ -206,7 +212,8 @@ ApplicationWindow {
             }
             Keys.onPressed: event => {
                 const modifiers = event.modifiers & ~Qt.KeypadModifier
-                if (filePreview.kind === "pdf" && modifiers === Qt.ControlModifier && event.key === Qt.Key_F) {
+                if (filePreview.kind === "pdf" && filePreview.pages && !filePreview.passwordRequired
+                        && modifiers === Qt.ControlModifier && event.key === Qt.Key_F) {
                     if (!event.isAutoRepeat)
                         previewDialog.openFind()
                     event.accepted = true
@@ -247,7 +254,7 @@ ApplicationWindow {
                 Layout.maximumHeight: 28
                 Button { id: previewPrevious; text: "Previous file"; enabled: browser.selectedRow > 0; onClicked: filePreview.stepFile(-1) }
                 Button { id: previewNext; text: "Next file"; enabled: browser.selectedRow + 1 < listing.count; onClicked: filePreview.stepFile(1) }
-                Button { id: previewPagePrevious; implicitWidth: 28; visible: filePreview.kind === "pdf"; text: "‹"; Accessible.name: "Previous PDF page"; enabled: !filePreview.busy && filePreview.page > 1; onClicked: filePreview.stepPage(-1) }
+                Button { id: previewPagePrevious; implicitWidth: 28; visible: filePreview.kind === "pdf" && !filePreview.passwordRequired; text: "‹"; Accessible.name: "Previous PDF page"; enabled: !filePreview.busy && filePreview.page > 1; onClicked: filePreview.stepPage(-1) }
                 Label { visible: filePreview.kind !== "pdf"; text: filePreview.details; color: theme.tokens.colors.muted }
                 TextField {
                     id: previewPageNumber
@@ -289,7 +296,7 @@ ApplicationWindow {
                     }
                 }
                 Label { visible: previewPageNumber.visible; text: "of " + filePreview.pages; color: theme.tokens.colors.muted }
-                Button { id: previewPageNext; implicitWidth: 28; visible: filePreview.kind === "pdf"; text: "›"; Accessible.name: "Next PDF page"; enabled: !filePreview.busy && filePreview.page < filePreview.pages; onClicked: filePreview.stepPage(1) }
+                Button { id: previewPageNext; implicitWidth: 28; visible: previewPagePrevious.visible; text: "›"; Accessible.name: "Next PDF page"; enabled: !filePreview.busy && filePreview.page < filePreview.pages; onClicked: filePreview.stepPage(1) }
                 Button { id: previewZoomOut; visible: (filePreview.kind === "image" || filePreview.kind === "pdf") && filePreview.status === "ready"; text: "−"; Accessible.name: "Zoom out"; implicitWidth: 28; onClicked: previewDialog.changeZoom(previewDialog.zoom / 1.5) }
                 Button { id: previewZoomIn; visible: previewZoomOut.visible; text: "+"; Accessible.name: "Zoom in"; implicitWidth: 28; onClicked: previewDialog.changeZoom(previewDialog.zoom * 1.5) }
                 Button { id: previewFit; visible: previewZoomOut.visible; text: "Fit"; implicitWidth: 36; onClicked: previewDialog.changeZoom(1) }
@@ -304,9 +311,9 @@ ApplicationWindow {
                 currentIndex: previewDialog.findOpen ? 1 : 0
                 RowLayout {
                     Layout.fillWidth: true
-                    Label { Layout.fillWidth: true; Layout.preferredHeight: 32; Layout.minimumHeight: 32; Layout.maximumHeight: 32; maximumLineCount: 2; elide: Text.ElideRight; text: previewPageNumber.errorText || (filePreview.busy ? "Loading preview…" : filePreview.message); textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: previewPageNumber.errorText ? theme.tokens.colors.errorStrong : theme.tokens.colors.muted }
+                    Label { id: previewStatus; Layout.fillWidth: true; Layout.preferredHeight: 32; Layout.minimumHeight: 32; Layout.maximumHeight: 32; maximumLineCount: 2; elide: Text.ElideRight; text: previewPageNumber.errorText || (filePreview.busy ? "Loading preview…" : filePreview.message); textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: previewPageNumber.errorText ? theme.tokens.colors.errorStrong : theme.tokens.colors.muted }
                     Button { id: previewCopyImage; text: "Copy Image"; visible: filePreview.kind === "image"; enabled: filePreview.canCopyImage && !browser.busy; onClicked: filePreview.copyImage() }
-                    Button { id: previewFind; text: "Find"; Accessible.name: "Find in PDF"; visible: filePreview.kind === "pdf" && !previewDialog.findOpen; onClicked: previewDialog.openFind() }
+                    Button { id: previewFind; text: "Find"; Accessible.name: "Find in PDF"; visible: filePreview.kind === "pdf" && filePreview.pages > 0 && !filePreview.passwordRequired && !previewDialog.findOpen; onClicked: previewDialog.openFind() }
                 }
                 FocusScope {
                     id: findBar
@@ -414,13 +421,67 @@ ApplicationWindow {
                 Screen.onDevicePixelRatioChanged: if (previewDialog.visible) Qt.callLater(previewDialog.updatePreviewViewport)
                 onWidthChanged: if (previewDialog.visible) Qt.callLater(previewDialog.updatePreviewViewport)
                 onHeightChanged: if (previewDialog.visible) Qt.callLater(previewDialog.updatePreviewViewport)
+                RowLayout {
+                    id: passwordPrompt
+                    anchors.centerIn: parent
+                    width: Math.max(0, Math.min(parent.width - 16, 360))
+                    visible: filePreview.passwordRequired
+                    onVisibleChanged: if (visible) Qt.callLater(() => {
+                        if (visible && previewDialog.opened && !filePreview.busy)
+                            pdfPassword.forceActiveFocus()
+                    })
+                    function submit() {
+                        if (filePreview.busy || !pdfPassword.length) return
+                        const accepted = filePreview.unlockPdf(pdfPassword.text)
+                        pdfPassword.clear()
+                        if (accepted) previewPane.forceActiveFocus()
+                    }
+                    Item {
+                        Layout.fillWidth: true
+                        implicitHeight: pdfPassword.implicitHeight
+                        implicitWidth: pdfPassword.implicitWidth
+                        TextField {
+                            id: pdfPassword
+                            anchors.fill: parent
+                            placeholderText: "PDF password"
+                            // Qt text events can carry the raw edit. Expose only the sibling's mask to AT-SPI.
+                            Accessible.ignored: true
+                            Accessible.role: Accessible.Pane
+                            echoMode: TextInput.Password
+                            passwordMaskDelay: 0
+                            inputMethodHints: Qt.ImhHiddenText | Qt.ImhSensitiveData | Qt.ImhNoPredictiveText
+                            maximumLength: 256
+                            readOnly: filePreview.busy || browser.busy
+                            onVisibleChanged: if (!visible) clear()
+                            onAccepted: passwordPrompt.submit()
+                            Keys.onEscapePressed: filePreview.close()
+                        }
+                        Item {
+                            anchors.fill: parent
+                            readonly property string text: "•".repeat(pdfPassword.length)
+                            Accessible.role: Accessible.EditableText
+                            Accessible.name: "PDF password"
+                            Accessible.labelledBy: previewStatus
+                            Accessible.description: "PDF password. " + filePreview.message
+                            Accessible.passwordEdit: true
+                            Accessible.focused: pdfPassword.activeFocus
+                            Accessible.onPressAction: pdfPassword.forceActiveFocus()
+                            onActiveFocusChanged: if (activeFocus) pdfPassword.forceActiveFocus()
+                        }
+                    }
+                    Button {
+                        text: "Unlock"
+                        enabled: !pdfPassword.readOnly && pdfPassword.length > 0
+                        onClicked: passwordPrompt.submit()
+                    }
+                }
                 Flickable {
                     id: previewImageScroll
                     property var viewMetrics: null
                     property int revealedMatch: -1
                     width: viewMetrics ? viewMetrics.width : 0
                     height: viewMetrics ? viewMetrics.height : 0
-                    visible: filePreview.kind === "image" || filePreview.kind === "pdf"
+                    visible: !filePreview.passwordRequired && (filePreview.kind === "image" || filePreview.kind === "pdf")
                     clip: true
                     contentWidth: viewMetrics ? viewMetrics.contentWidth : 0
                     contentHeight: viewMetrics ? viewMetrics.contentHeight : 0
@@ -1504,6 +1565,7 @@ ApplicationWindow {
             previewNext: box(previewNext), previewPrevious: box(previewPrevious), previewPageNext: box(previewPageNext), previewPagePrevious: box(previewPagePrevious), previewRetry: box(previewRetry), previewCopyImage: box(previewCopyImage), previewClose: box(previewDialog.standardButton(Dialog.Close)),
             previewPageNumber: box(previewPageNumber), previewPageNumberVisible: previewPageNumber.visible,
             previewPageNumberText: previewPageNumber.text, previewPageNumberError: previewPageNumber.errorText,
+            previewPassword: box(pdfPassword),
             previewFind: box(previewFind), previewFindPrevious: box(findPrevious), previewFindOpen: previewDialog.findOpen,
             previewFindStatus: findStatus.text,
             selectedRows: browser.selectedRows, copyTask: box(copyTask), moveTask: box(moveTask), renameTask: box(renameTask), trashTask: box(trashTask),

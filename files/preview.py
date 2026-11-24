@@ -10,7 +10,7 @@ import sys
 from PySide6.QtCore import QObject,Property,QProcess,QTimer,Signal,Slot
 from PySide6.QtGui import QImage
 from PySide6.QtQuick import QQuickImageProvider
-from preview_worker import CLIPBOARD_PNG_BYTES, MAX_MATCHES, MAX_MATCH_RECTS, valid_query
+from preview_worker import CLIPBOARD_PNG_BYTES, MAX_MATCHES, MAX_MATCH_RECTS, valid_pdf_password, valid_query
 from scan import display
 
 
@@ -41,6 +41,8 @@ class Preview(QObject):
         self._find_worker = None
         self._find_query = ''
         self._target_identity = None
+        self._pdf_password = None
+        self._password_needed = False
         self._find_matches = []
         self._find_index = -1
         self._find_limited = False
@@ -62,6 +64,8 @@ class Preview(QObject):
     def kind(self):return self._result.get('kind',self._kind_hint)
     @Property(str,notify=changed)
     def status(self):return 'loading'if self.busy else self._result.get('status','')
+    @Property(bool, notify=changed)
+    def passwordRequired(self):return self._password_needed
     @Property(str,notify=changed)
     def message(self):return display(self._copy_message or self._result.get('message',''))
     @Property(bool,notify=changed)
@@ -128,7 +132,9 @@ class Preview(QObject):
         width=max(64,min(2048,width));height=max(64,min(2048,height))
         if(width,height)==(self._width,self._height):return
         self._width,self._height=width,height
-        if self._opened and not self._copying and self.kind!='text':self._resize.start();self.changed.emit()
+        if self._opened and not self._copying and self.kind!='text' and not self.passwordRequired:
+            self._resize.start()
+            self.changed.emit()
 
     def cancel(self):
         self._resize.stop()
@@ -147,6 +153,8 @@ class Preview(QObject):
     def close(self):
         self.cancel();self._opened=False;self._generation+=1;self._result={};self._image_url='';self._kind_hint='';self._pages_hint=0
         self.reset_find_scope()
+        self._pdf_password = None
+        self._password_needed = False
         self._view_key = None
         self._copy_message=''
         self.provider.image=QImage();self.provider.key='';self.changed.emit()
@@ -183,6 +191,18 @@ class Preview(QObject):
         row = self.selected()
         if row is not None and self.signature(row) == self._signature:
             return row
+
+    @Slot(str, result=bool)
+    def unlockPdf(self, password):
+        if (not self._opened or self.busy or self.browser.busy or not self.passwordRequired
+                or self._target_identity is None or not valid_pdf_password(password)):
+            return False
+        row = self.selected()
+        if row is None or self.signature(row) != self._signature:
+            return False
+        self._pdf_password = password
+        self.start(row, copy_image=False)
+        return True
 
     def reset_find_scope(self):
         self._target_identity = None
@@ -245,7 +265,10 @@ class Preview(QObject):
                 self._find_error = error or value.get('message', 'Could not search this PDF.')
             self.findChanged.emit()
 
-        self.launch_worker(worker, row, dict(query=query, target_identity=target), complete, finding=True)
+        operation = dict(query=query, target_identity=target)
+        if self._pdf_password is not None:
+            operation['password'] = self._pdf_password
+        self.launch_worker(worker, row, operation, complete, finding=True)
         self.findChanged.emit()
 
     def select_match(self, row, index):
@@ -263,6 +286,7 @@ class Preview(QObject):
 
     @Slot()
     def retry(self):
+        self._pdf_password = None
         self._signature=None;self._copy_message='';self.browser.refresh()
 
     @Slot()
@@ -290,6 +314,8 @@ class Preview(QObject):
             self._kind_hint = ''
             self._pages_hint = 0
             self._copy_message = ''
+            self._pdf_password = None
+            self._password_needed = False
             self.reset_find_scope()
         self._signature=signature;self._name=row['name'];self._source=row['_path']
         if copy_image:
@@ -297,6 +323,7 @@ class Preview(QObject):
         else:
             self._result={};self._image_url='';self.provider.image=QImage();self.provider.key=''
         viewport=(self._width,self._height)
+        attempting_password = self._password_needed
         process=QProcess(self);self._process=process
 
         def complete(value, error):
@@ -328,6 +355,9 @@ class Preview(QObject):
                     self._image_url='image://preview/'+str(generation)
                 if not copy_image:
                     self._result=value
+                    self._password_needed = value.get('status') == 'password_required'
+                    if value.get('status') != 'ready' or value.get('kind') != 'pdf':
+                        self._pdf_password = None
                     identity = value.get('target_identity') if value.get('kind') == 'pdf' else None
                     if self._target_identity is not None and identity != self._target_identity:
                         self.reset_find_scope()
@@ -338,12 +368,17 @@ class Preview(QObject):
                 if copy_image:self._copy_message=str(exc)or 'Image copy failed.'
                 else:
                     self._result=dict(status='error',message=str(exc)or 'This preview could not be displayed.')
+                    self._pdf_password = None
+                    self._password_needed = False
                     if self._target_identity is not None:
                         self.reset_find_scope()
-            if copy_image and viewport!=(self._width,self._height):self._resize.start()
+            if (copy_image or attempting_password and not self.passwordRequired) and viewport!=(self._width,self._height):
+                self._resize.start()
 
-        self.launch_worker(process, row, dict(width=self._width, height=self._height, page=self._page,
-                                              clipboard=copy_image), complete)
+        operation = dict(width=self._width, height=self._height, page=self._page, clipboard=copy_image)
+        if self._pdf_password is not None:
+            operation.update(password=self._pdf_password, target_identity=self._target_identity)
+        self.launch_worker(process, row, operation, complete)
         self.changed.emit()
 
     def launch_worker(self, process, row, operation, complete, *, finding=False):
@@ -377,6 +412,7 @@ class Preview(QObject):
         def retire(code, status=None):
             if process not in self._workers:
                 return
+            request.pop('password', None)
             receive()
             timer.stop()
             timer.deleteLater()
@@ -404,6 +440,7 @@ class Preview(QObject):
 
         def send():
             process.write(json.dumps(request, ensure_ascii=True).encode() + b'\n')
+            request.pop('password', None)
             process.closeWriteChannel()
 
         timer.timeout.connect(timeout)
