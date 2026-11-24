@@ -54,7 +54,7 @@ PDF 快速预览支持 Ctrl+F 文内查找。输入词句后按 Enter，预览�
 
 确认截图后，文档导出失败会返回标准失败状态。已用真实隔离应用在本地和认证 RFB 验证整屏和区域请求。[导出失败验证](docs/verification/2026-11-20-m1-screenshot-export-failure.md)
 
-外部链接可通过标准 OpenURI 交给默认应用。调用方要求选择时，**Open Link With** 会显示关联应用。本地和认证 RFB 已验证普通及隔离客户端。[OpenURI 验证](docs/verification/2026-11-20-m1-open-uri.md)
+外部链接可通过标准 OpenURI 交给默认应用。调用方要求选择时，**Open Link With** 会显示关联应用。本地和认证 RFB 已验证普通及隔离客户端，并实测在同一会话中切换 Chromium 和 Firefox 的 HTTP 与 HTTPS 默认项。[OpenURI 验证](docs/verification/2026-11-20-m1-open-uri.md)
 
 普通和隔离应用可通过 **OpenFile** 传入文件描述符，向关联应用打开本地文件。确认期间替换文件、撤销沙箱读取授权或锁屏，会撤销本次打开。[OpenFile 验证](docs/verification/2026-11-20-m1-portal-open-file.md)
 
