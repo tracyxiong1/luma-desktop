@@ -93,6 +93,16 @@ impl SystemKeys {
         self.passthrough = false;
         self.gesture = self.physical.iter().any(|key| prefix_modifier(*key));
     }
+
+    pub(crate) fn claim_dock_exit(&mut self) {
+        // Keep the real releases local without carrying a claimed prefix to
+        // the returning application.
+        self.consumed.extend(self.physical.iter().copied());
+        self.clear_prefix();
+        self.passthrough = false;
+        self.gesture = false;
+    }
+
     pub fn reset(&mut self) {
         self.physical.clear();
         self.consumed.clear();
@@ -310,15 +320,7 @@ impl Luma {
         }
 
         if pressed && event.code.raw() == 9 && self.dock_escape_ready(event) {
-            // Do not carry held Space (or its later real release) into the app.
-            // A queued Super prefix is cancelled too. Its release is consumed
-            // below, so no claimed-prefix state may be left waiting for it.
-            self.system_keys.clear_prefix();
-            self.system_keys.gesture = false;
-            self.system_keys.passthrough = false;
-            self.system_keys
-                .consumed
-                .extend(self.system_keys.physical.iter().copied());
+            self.system_keys.claim_dock_exit();
             self.leave_dock_keyboard(event);
             return true;
         }

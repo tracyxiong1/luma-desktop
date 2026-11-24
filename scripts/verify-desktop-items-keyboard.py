@@ -300,6 +300,52 @@ def main():
                     assert not desktop_items.workspace.model(desk)['desktop_shown']
                     record('Escape restores the original fullscreen focus and drops the held activation')
 
+                    enter(document.name)
+                    actor.node(document.name, 'push button', focused=True)
+                    displaced = [(item, home/item.name) for item in (folder, document)]
+
+                    def move_entries(away):
+                        for item, parked in displaced:
+                            if away:
+                                item.rename(parked)
+                            else:
+                                parked.rename(item)
+
+                    def seat():
+                        metrics = control.request('metrics')
+                        return dict(
+                            physical=metrics['system_keys']['physical_keys'],
+                            consumed=metrics['system_keys']['consumed_keys'],
+                            pressed=metrics['keyboard_pressed_count'],
+                            forwarded=metrics['keyboard_forwarded_pressed_count'],
+                        )
+
+                    desk.send('keydown', 'Return')
+                    try:
+                        before = wait(lambda: (keys if (keys := seat())['forwarded'] == 1 else None),
+                                      'the live desktop seat has forwarded the held Return')
+                        move_entries(away=True)
+                        wait(lambda: not desktop_items.panel(desk, 'desktop_items') and not pane(desk)['active']
+                             and note()['active'] and note()['fullscreen'],
+                             'an empty desktop withdraws its grid and restores the previous fullscreen window')
+                        after = seat()
+                        result['empty_grid_held_return'] = dict(before=before, after=after)
+                        move_entries(away=False)
+                        wait(lambda: desktop_items.row(desk, document.name), 'reinserted entries publish a fresh desktop grid')
+                        assert note()['active'] and not pane(desk)['active']
+                    finally:
+                        desk.send('keyup', 'Return')
+                    assert after == dict(physical=1, consumed=1, pressed=0, forwarded=0), after
+                    wait(lambda: not any(seat().values()), 'the real release drains only the physical key')
+                    assert not desktop_items.presented_chooser(desk)
+                    assert helpers.read(run/'qt-ime.json')['text'] == 'original text'
+                    desk.send('key', 'q')
+                    wait(lambda: helpers.read(run/'qt-ime.json').get('text') == 'original textq',
+                         'fresh text reaches the original editor without clicking it again')
+                    desk.send('key', 'BackSpace')
+                    wait(lambda: helpers.read(run/'qt-ime.json').get('text') == 'original text', 'editor content is reset')
+                    record('withdrawing the last desktop item returns original focus and isolates an outstanding key')
+
                     activate_window_menu(control, run, note_id, desk.send, operation='unfullscreen')
                     wait(lambda: not note()['fullscreen'] and not note()['layout_pending'], 'Notes restores before item open')
                     enter(document.name)
@@ -320,9 +366,28 @@ def main():
                     desk.send('key', 'Escape')
                     wait(lambda: not pane(desk)['active'] and not grid(desk)['native_focused'], 'explicit desktop focus leaves')
                     assert desktop_items.workspace.model(desk)['desktop_shown']
+                    enter(document.name)
+                    assert pane(desk)['return_window'] is None
+                    desk.send('keydown', 'Return')
+                    try:
+                        wait(lambda: seat()['forwarded'] == 1, 'Return is forwarded to the desktop icon')
+                        move_entries(away=True)
+                        wait(lambda: not desktop_items.panel(desk, 'desktop_items') and not pane(desk)['active'],
+                             'the explicitly shown desktop becomes empty')
+                        assert seat() == dict(physical=1, consumed=1, pressed=0, forwarded=0)
+                        assert desktop_items.workspace.model(desk)['desktop_shown'] and not note()['visible']
+                    finally:
+                        desk.send('keyup', 'Return')
+                    wait(lambda: not any(seat().values()), 'releasing the old key leaves the seat idle')
+                    move_entries(away=False)
+                    wait(lambda: desktop_items.row(desk, document.name), 'items return on the explicit desktop')
+                    assert desktop_items.workspace.model(desk)['desktop_shown'] and not pane(desk)['active']
+                    enter(document.name)
+                    desk.send('key', 'Escape')
+                    wait(lambda: not pane(desk)['active'], 'a new desktop focus session ends normally')
                     desktop_items.wallpaper.key(desk, 'd')
                     wait(lambda: note()['active'], 'Show Desktop restores the original application')
-                    record('leaving the item grid preserves an explicitly shown desktop')
+                    record('Escape and an empty grid both preserve an explicitly shown desktop')
 
                     def resize(width, height, scale):
                         if client:
@@ -340,6 +405,8 @@ def main():
                         wait(committed, 'the desktop grid surface has the new output size')
 
                     enter(document.name)
+                    items_id = wait(lambda: desktop_items.panel(desk, 'desktop_items'),
+                                    'the remapped grid is presented before the resize')['id']
                     resize(1280, 800, 1)
                     names = [f'Work File {i:02d}.txt' for i in range(11)]
                     for name in names:

@@ -257,6 +257,24 @@ impl Luma {
             .map(|saved| saved.target.clone())
     }
 
+    /// Preserve the exact return intent before withdrawal invalidates the
+    /// focused desktop grid. An explicitly shown desktop may have no app.
+    pub(crate) fn desktop_items_return_on_withdrawal(
+        &self,
+        window: &Window,
+    ) -> Option<Option<Window>> {
+        self.dock_keyboard
+            .current
+            .as_ref()
+            .filter(|saved| {
+                saved.kind == ShellEntryTarget::DesktopItems
+                    && &saved.shell == window
+                    && self.active_window.as_ref() == Some(window)
+                    && self.dock_context_valid(saved)
+            })
+            .map(|saved| saved.target.clone())
+    }
+
     fn dock_seat_ready(&self) -> bool {
         self.popup_grab.is_none()
             && self.pressed_pointer_buttons.is_empty()
@@ -381,12 +399,13 @@ impl Luma {
     pub(crate) fn leave_dock_keyboard(&mut self, event: KeyEvent) {
         let saved = self.dock_keyboard.current.take().unwrap();
         self.note_input_focus_choice(event.gesture);
-        self.drain_dock_keyboard_seat(event.time);
-        if let Some(target) = saved.target.filter(|w| self.popup_return_target_valid(w)) {
-            let target = self.modal_target(&target);
-            if self.popup_return_target_valid(&target) {
-                self.activate(&target);
-            }
+        self.restore_dock_keyboard_focus(saved.target, event.time);
+    }
+
+    pub(crate) fn restore_dock_keyboard_focus(&mut self, target: Option<Window>, time: u32) {
+        self.drain_dock_keyboard_seat(time);
+        if let Some(target) = target {
+            self.restore_remote_focus(target);
         }
         self.needs_redraw = true;
     }
