@@ -1885,8 +1885,8 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                         if find_speech:
                             record('Orca speaks the search result, next match and no-match status while the original search field keeps focus',
                                    standard_announcement=args.standard_find_announcements)
-                            result['pdf_search_orca_cleanup'] = orca.close()
-                            assert result['pdf_search_orca_cleanup']
+                            result['orca_cleanup'] = orca.close()
+                            assert result['orca_cleanup']
                             orca = None
 
                         (preview_gate/'arm-find').touch()
