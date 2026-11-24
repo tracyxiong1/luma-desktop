@@ -390,10 +390,11 @@ def check_copy_inventory(path, expected, message, channel=None):
 
 
 class Task:
-    def __init__(self, request, channel, directory, *, conflict_rules=None, has_remaining=False):
+    def __init__(self, request, channel, directory, *, conflict_rules=None, has_remaining=False, batch_uses_source=None):
         self.channel,self.directory=channel,directory
         self.conflict_rules = {} if conflict_rules is None else conflict_rules
         self.has_remaining = has_remaining
+        self.batch_uses_source = batch_uses_source
         self.value=dict(version=2,id=request['id'],operation=request['operation'],state='preparing',
             source=request.get('source'),destination=request.get('destination'),bytes_done=0,bytes_total=0,created_ns=time.time_ns(),undo_available=False,mutations=[])
         self.path=directory/(self.value['id']+'.json')
@@ -531,6 +532,13 @@ class Task:
                 if source_stat.st_nlink>1:hardlinks[key]=(target,before)
         else:raise ValueError('This file type cannot be copied yet')
         if identity(source)!=before:raise ValueError('The source changed during the copy; no destination was published')
+    def replacement_error(self, source, target, expected):
+        if stat.S_ISDIR(expected['mode']) and Path(source).is_relative_to(target):
+            return 'The destination contains the source item and cannot be replaced.'
+        if self.batch_uses_source is not None and self.batch_uses_source(target):
+            return 'The destination is or contains another source item in this batch and cannot be replaced.'
+        return ''
+
     def resolve(self, source, target):
         try:
             expected = identity(target)
@@ -540,17 +548,18 @@ class Task:
         if (original.st_dev, original.st_ino) == (expected['dev'], expected['ino']):
             raise ValueError('The source and destination are the same item')
         types = (stat.S_IFMT(original.st_mode), stat.S_IFMT(expected['mode']))
-        can_replace = not (types[1] == stat.S_IFDIR and Path(source).is_relative_to(target))
+        replace_error = self.replacement_error(source, target, expected)
         choice = self.conflict_rules.get(types)
-        if choice is None or (choice == 'replace' and not can_replace):
+        if choice is None or (choice == 'replace' and replace_error):
             item_id = self.value['id']
             self.update('waiting_conflict', conflict=dict(path=target, name=Path(target).name,
                                                            can_apply_remaining=self.has_remaining,
-                                                           can_replace=can_replace))
+                                                           can_replace=not replace_error,
+                                                           replace_error=replace_error))
             answer = self.channel.choice(item_id)
             choice = answer.get('choice')
-            if choice == 'replace' and not can_replace:
-                raise ValueError('The destination contains the source item and cannot be replaced')
+            if choice == 'replace' and replace_error:
+                raise ValueError(replace_error)
             if (self.has_remaining and answer.get('item_id') == item_id
                     and answer.get('apply_remaining') is True and choice in ('keep_both', 'replace', 'skip')):
                 self.conflict_rules[types] = choice
@@ -672,6 +681,8 @@ class Task:
         self.update('committing')
         if replacement:
             if identity(destination)!=replacement:raise ValueError('The destination changed while you were choosing')
+            if replace_error := self.replacement_error(source, destination, replacement):
+                raise ValueError(replace_error)
             backup=self.trash(destination,'replaced');self.update(replaced=backup)
         try:
             if operation=='copy'or not same_device:self.mutate(payload,destination)

@@ -162,6 +162,10 @@ class FileTasks(QObject):
     def conflictCanReplace(self):
         return self.conflict and self._task.get('conflict', {}).get('can_replace', True)
 
+    @Property(str, notify=changed)
+    def conflictReplaceError(self):
+        return self._task.get('conflict', {}).get('replace_error', '')
+
     @Property(bool, notify=changed)
     def conflictCanApplyRemaining(self):
         return self.conflict and self._task.get('conflict', {}).get('can_apply_remaining', False)

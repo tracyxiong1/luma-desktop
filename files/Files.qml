@@ -1143,7 +1143,7 @@ ApplicationWindow {
             Label {
                 Layout.fillWidth: true
                 text: fileTasks.conflictCanReplace ? "Replace keeps the existing item in Trash for undo."
-                    : "This folder contains the source item and cannot be replaced."
+                    : fileTasks.conflictReplaceError
                 wrapMode: Text.WordWrap
             }
             CheckBox {

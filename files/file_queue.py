@@ -424,6 +424,25 @@ def resume(request,channel,directory):
         channel.emit(event='batch_resumed',batch=summary(db,batch_id))
 
 
+def batch_source_locations(db, batch_id, channel):
+    locations = {}
+    # Include settled copies. Their originals are still part of this selection.
+    for row in db.execute('SELECT request FROM items WHERE batch=?', (batch_id,)):
+        channel.poll()
+        child = json.loads(row['request'])
+        if not (expected := child.get('source_identity')):
+            continue
+        source = Path(child['source'])
+        try:
+            source = source.parent.resolve() / source.name
+        except (OSError, RuntimeError):
+            continue
+        original = (source, expected['dev'], expected['ino'])
+        for location in (source, *source.parents):
+            locations.setdefault(location, []).append(original)
+    return locations
+
+
 def run(request,channel,directory):
     batch_id=valid_id(request['target_id'])
     with connect(directory) as db:
@@ -482,6 +501,21 @@ def run(request,channel,directory):
             next_check = now + .1
             return cancel_requested()
 
+        @cache
+        def selected_locations():
+            return batch_source_locations(db, batch_id, channel)
+
+        def batch_uses_source(target):
+            for source, device, inode in selected_locations().get(Path(target), ()):
+                channel.poll()
+                try:
+                    current = w.identity(source)
+                except (FileNotFoundError, NotADirectoryError):
+                    continue
+                if (current['dev'], current['ino']) == (device, inode):
+                    return True
+            return False
+
         channel.cancel_check = poll_cancellation
         if sampled:
             channel.task_progress = task_progress
@@ -502,7 +536,8 @@ def run(request,channel,directory):
                 remaining -= 1
                 child=json.loads(row['request'])
                 try:
-                    task=w.Task(child,channel,directory,conflict_rules=conflict_rules,has_remaining=remaining > 0)
+                    task=w.Task(child,channel,directory,conflict_rules=conflict_rules,has_remaining=remaining > 0,
+                                batch_uses_source=batch_uses_source if value['total'] > 1 else None)
                     task.execute(child)
                     state=task.value['state']
                 except BaseException as error:

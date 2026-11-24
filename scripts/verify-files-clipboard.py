@@ -141,6 +141,29 @@ def exercise(base, home, desk, fixture, record):
         desk.remote.configure_output(640, 480, 1.5)
         wait(lambda: state(2)['ui'].get('scale') == 1.5
              and not files.by_id(desk.control, second['id'])['layout_pending'], 'narrow Files viewport at 1.5×')
+    overlap = destination/'overlap'
+    original_folder = overlap/'shared'
+    original_folder.mkdir(parents=True)
+    earlier = stale/original_folder.name
+    earlier.write_text('incoming file')
+    nested = original_folder/'original.txt'
+    nested.write_text('selected original inside the conflict')
+    original_inode = nested.stat().st_ino
+    navigate(overlap, 2)
+    set_external(('\r\n'.join(path.as_uri() for path in (earlier, nested))+'\r\n').encode('ascii'))
+
+    def skip_overlapping_source():
+        desk.send('key', 'ctrl+v')
+        wait(lambda: state(2)['ui'].get('conflictOpened'), 'clipboard conflict with another selected source is fully open')
+        assert not state(2)['ui']['replaceTask']['enabled'], 'Replace would remove a different selected source'
+        assert state(2)['ui']['keepBoth']['enabled']
+        click_action('skipTask')
+
+    paste_result(2, {'skipped': 1, 'completed': 1}, skip_overlapping_source)
+    assert nested.stat().st_ino == original_inode and nested.read_text() == 'selected original inside the conflict'
+    assert (overlap/nested.name).read_text() == nested.read_text()
+    record('Files protects the folder containing another clipboard source and Skip still copies the other file')
+
     navigate(external, 2)
     click_action('copyFiles')
     wait(lambda: state(2).get('task_message') == 'Copied 1 item.', 'Copy Files button')
@@ -184,6 +207,7 @@ def exercise(base, home, desk, fixture, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     args = parser.parse_args()
     base = ROOT/'.local/verification'/f'files-clipboard-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
@@ -205,7 +229,8 @@ def main():
     references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     reference_before = [path_identity(path) for path in references]
     try:
-        with helpers.launch(run, home, base/'profile', remote=args.remote_input, demo=False) as (_, session):
+        with helpers.launch(run, home, base/'profile', remote=args.remote_input, demo=False,
+                            extra_args=('--profile', args.profile)) as (_, session):
             result['running_core_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None

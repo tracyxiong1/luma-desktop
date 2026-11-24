@@ -299,6 +299,54 @@ raise SystemExit(w.main())
                 assert replaceable.read_bytes() == originals[0].read_bytes() and nested.read_text() == 'keep this source'
                 check('a remembered Replace stops and offers a fresh choice when a later destination contains its source')
 
+                shared = dest/'another-source-folder'
+                shared.mkdir()
+                nested = shared/'nested.txt'
+                nested.write_text('original nested source')
+                alias = base/'source-alias'
+                alias.symlink_to(shared, target_is_directory=True)
+                copied = dest/'nested-copy.txt'
+                original_identity = identity(nested)
+                scope_id = enqueue([item(originals[0], shared), item(alias/nested.name, copied)])
+                job = start(dict(operation='run_batch', target_id=scope_id))
+                prompt = conflict_prompt(job)
+                choose_conflict(job, prompt, 'replace')
+                counts = batch(finish(job), scope_id)['counts']
+                result['overlapping_sources'] = dict(counts=counts, source_retained=nested.exists(),
+                                                     replace_enabled=prompt['conflict']['can_replace'])
+                assert not prompt['conflict']['can_replace'] and counts == {'failed': 1, 'completed': 1}, result['overlapping_sources']
+                assert identity(nested) == original_identity and copied.read_bytes() == nested.read_bytes()
+                check('direct Replace cannot remove a folder containing another queued source reached through an alias')
+
+                copied = dest/'already-copied.txt'
+                scope_id = enqueue([item(originals[1], copied), item(originals[0], originals[1])])
+                job = start(dict(operation='run_batch', target_id=scope_id))
+                prompt = conflict_prompt(job)
+                assert not prompt['conflict']['can_replace']
+                choose_conflict(job, prompt, 'keep_both')
+                assert batch(finish(job), scope_id)['counts'] == {'completed': 2}
+                duplicate = originals[1].with_name(originals[1].stem+' (2)'+originals[1].suffix)
+                assert copied.read_bytes() == originals[1].read_bytes() == b'original 1'
+                assert duplicate.read_bytes() == originals[0].read_bytes()
+                check('a selected source remains protected after its own copy completes and Keep both uses a separate name')
+
+                folder = dest/'after-move'
+                folder.mkdir()
+                original = folder/'moving.txt'
+                original.write_text('move before replacing its old folder')
+                incoming = base/'replace-after-move.txt'
+                incoming.write_text('replacement')
+                moved = dest/'moved.txt'
+                scope_id = enqueue([item(original, moved), item(incoming, folder)], operation='move')
+                job = start(dict(operation='run_batch', target_id=scope_id))
+                prompt = conflict_prompt(job)
+                assert prompt['conflict']['can_replace'] and prompt['conflict']['path'] == str(folder)
+                choose_conflict(job, prompt, 'replace')
+                assert batch(finish(job), scope_id)['counts'] == {'completed': 2}
+                assert moved.read_text() == 'move before replacing its old folder'
+                assert folder.read_text() == 'replacement'
+                check('Replace remains available after a moved source leaves its original folder')
+
                 owner_program = r'''
 import json
 import os
