@@ -3662,8 +3662,9 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                             if scroll['y'] <= 0 or not all(0 <= i for i in region):
                                 return None
                             shot = capture(session['display'], session['xauthority'], run/'preview-pdf-find.png', session['host_window'])
+                            rgb = shot.convert('RGB').crop(region).tobytes()
                             yellow = sum(r - b >= 50 and g - b >= 40 and r - g >= 10
-                                         for r, g, b in shot.convert('RGB').crop(region).get_flattened_data())
+                                         for r, g, b in zip(rgb[::3], rgb[1::3], rgb[2::3]))
                             return dict(region=region, highlighted_pixels=yellow, scroll=scroll, viewport=view) if yellow > 8 else None
 
                         result['pdf_find_highlight'] = wait(yellow_match, 'real yellow highlight at the scrolled PDF occurrence')
