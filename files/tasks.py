@@ -8,6 +8,7 @@ import uuid
 from PySide6.QtCore import QByteArray, QObject, Property, QProcess, QTimer, Signal, Slot
 from PySide6.QtGui import QGuiApplication
 from file_clipboard import MAX_FILES
+from file_clipboard_formats import bind_desktop_copy
 from scan import display
 from task_worker import valid_entry_name
 
@@ -326,8 +327,8 @@ class FileTasks(QObject):
         if self._drop_hover is not None and self._drop_hover[0] is area:
             self._drop_hover = None
 
-    @Slot(QObject, str, int, QObject, QByteArray, result=bool)
-    def dropFiles(self, area, kind, index, origin, payload):
+    @Slot(QObject, str, int, QObject, QByteArray, bool, QByteArray, result=bool)
+    def dropFiles(self, area, kind, index, origin, payload, desktop_copy, binding):
         hover = self._drop_hover
         if hover is None or hover[0] is not area:
             return False
@@ -344,6 +345,8 @@ class FileTasks(QObject):
             if operation == 'move' and (source.origin is not origin or source.payload != payload):
                 raise ValueError('The move must come from the original Files drag.')
             items = self.clipboard.drop_items(payload)
+            if desktop_copy:
+                items = bind_desktop_copy(bytes(binding), operation, items, source='drop')
         except ValueError as error:
             self._message = str(error)
             self.changed.emit()

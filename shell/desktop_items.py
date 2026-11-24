@@ -10,7 +10,7 @@ from PySide6.QtGui import QGuiApplication, QRegion, QWindow
 
 from desktop_catalog import normalize_uri
 from desktop_preferences import DesktopVisibilityPreference
-from file_clipboard_formats import set_desktop_copy
+from file_clipboard_formats import DESKTOP_COPY, URI_LIST, desktop_copy_binding, set_desktop_copy, uri_payload
 from file_locations import location_text
 from filename_jump import find_name_prefix
 
@@ -192,6 +192,20 @@ class DesktopItems(QObject):
         except ValueError as error:
             return str(error)
         return 'Copied URL.' if kind == 'url' else 'Copied path.'
+
+    @Slot(str, str, result='QVariantMap')
+    def dragPayload(self, uri, revision):
+        entry = self.items.get(uri)
+        if not self.preference.shown or entry is None or revision != self.revision:
+            return {}
+        try:
+            _, path = normalize_uri(uri)
+            if path is None:
+                return {}
+            return {URI_LIST: uri_payload([dict(source=path)]).decode('ascii'),
+                    DESKTOP_COPY: desktop_copy_binding(path, entry['identity'], entry['target_identity']).decode('ascii')}
+        except ValueError:
+            return {}
 
     def choose(self, uri, *, reveal=False):
         item = self.items.get(uri)

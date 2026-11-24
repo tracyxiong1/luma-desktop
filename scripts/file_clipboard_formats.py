@@ -29,28 +29,41 @@ def set_file_formats(offer, payload, operation):
     offer.setData(GNOME_FILES, gnome_payload)
 
 
-def set_desktop_copy(offer, path, identity):
+def desktop_copy_binding(path, identity, target_identity=None):
     file_identity(identity)
-    payload = uri_payload([dict(source=path)])
     binding = dict(version=1, uri=Path(path).as_uri(), identity=identity)
-    set_file_formats(offer, payload, 'copy')
-    offer.setData(DESKTOP_COPY, json.dumps(binding, ensure_ascii=True, separators=(',', ':')).encode('ascii'))
+    if target_identity is not None:
+        file_identity(target_identity)
+        binding['target_identity'] = target_identity
+    return json.dumps(binding, ensure_ascii=True, separators=(',', ':')).encode('ascii')
 
 
-def bind_desktop_copy(payload, operation, items):
-    error = 'The desktop clipboard item is invalid. Copy it again.'
+def set_desktop_copy(offer, path, identity):
+    set_file_formats(offer, uri_payload([dict(source=path)]), 'copy')
+    offer.setData(DESKTOP_COPY, desktop_copy_binding(path, identity))
+
+
+def bind_desktop_copy(payload, operation, items, *, source='clipboard'):
+    error = ('The desktop drag item is invalid. Drag it again.' if source == 'drop'
+             else 'The desktop clipboard item is invalid. Copy it again.')
     if len(payload) > MAX_BYTES or operation != 'copy' or len(items) != 1:
         raise ValueError(error)
     try:
         binding = json.loads(payload)
-        if (not isinstance(binding, dict) or set(binding) != {'version', 'uri', 'identity'}
+        required = {'version', 'uri', 'identity'}
+        if (not isinstance(binding, dict) or set(binding) not in (required, required | {'target_identity'})
                 or type(binding['version']) is not int or binding['version'] != 1
                 or not isinstance(binding['uri'], str)):
             raise ValueError(error)
         file_identity(binding['identity'])
-        paths = parse_local_uri_list(binding['uri'].encode('ascii'), 'clipboard', max_bytes=MAX_BYTES, max_items=1)
+        if 'target_identity' in binding:
+            file_identity(binding['target_identity'])
+        paths = parse_local_uri_list(binding['uri'].encode('ascii'), source, max_bytes=MAX_BYTES, max_items=1)
         if list(paths) != [items[0]['source']]:
             raise ValueError(error)
     except (ValueError, RecursionError) as cause:
         raise ValueError(error) from cause
-    return [dict(items[0], source_identity=binding['identity'])]
+    item = dict(items[0], source_identity=binding['identity'])
+    if 'target_identity' in binding:
+        item['target_identity'] = binding['target_identity']
+    return [item]

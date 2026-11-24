@@ -31,10 +31,16 @@ def resolve_dock_drop(request):
     uris = request['uris']
     if not isinstance(uris, list) or not 1 <= len(uris) <= 64:
         raise EntryError('Drop between one and 64 files')
+    desktop_source = request.get('desktop_source')
+    if desktop_source is not None and (len(uris) != 1 or normalize_uri(uris[0])[1] != desktop_source['source']):
+        raise EntryError('The desktop drag source changed.')
     for uri in uris:
-        uri, mime, meta = inspect_uri(uri, gio)
+        expected = desktop_source['source_identity'] if desktop_source is not None else None
+        uri, mime, meta = inspect_uri(uri, gio, expected)
         if not meta:
             raise EntryError('The drop must contain local files.')
+        if desktop_source is not None and meta['target_identity'] != desktop_source['target_identity']:
+            raise EntryError('The desktop drag target changed. Drag the item again.')
         if not any(gio.is_a(mime, candidate) for candidate in entry.mime_types):
             raise EntryError(f'This application does not open {mime} files.')
         sources.append(dict(uri=uri, identity=meta['source_identity'],

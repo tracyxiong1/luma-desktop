@@ -41,6 +41,15 @@ Window {
         namePrefix = ""
         nameTimeout.stop()
     }
+    function startItemDrag(item, uri, revision) {
+        if (items.Drag.active || itemMenu.visible || uri !== item.modelData.uri) return
+        const payload = desktopItems.dragPayload(uri, revision)
+        if (!payload["text/uri-list"]) return
+        clearNamePrefix()
+        rememberItem(item.modelData, item.index)
+        items.Drag.mimeData = payload
+        items.Drag.active = true
+    }
     function showCopyNotice(message) {
         if (!message.length) return
         copyNotice = message
@@ -91,7 +100,8 @@ Window {
             rows.push({name: child.text, x: point.x, y: point.y, width: child.width, height: child.height,
                 focused: focused && child.activeFocus})
         }
-        bridge.recordDesktopItemsUi({rows: rows, count: items.count, selected: root.selected, native_focused: focused})
+        bridge.recordDesktopItemsUi({rows: rows, count: items.count, selected: root.selected,
+                                     native_focused: focused, drag_active: items.Drag.active})
     }
     function gridResized() {
         if (bridge.panelRootFocused(root) && items.currentIndex >= 0 && items.currentIndex < items.count) {
@@ -197,6 +207,15 @@ Window {
         boundsBehavior: Flickable.StopAtBounds
         keyNavigationEnabled: false
         model: desktopItems.rows
+        Drag.source: desktopDragSource
+        Drag.dragType: Drag.Automatic
+        Drag.supportedActions: Qt.CopyAction
+        Drag.onActiveChanged: Qt.callLater(root.record)
+        Drag.onDragFinished: {
+            Drag.active = false
+            Drag.mimeData = ({})
+        }
+        Item { id: desktopDragSource }
         Keys.onPressed: event => root.navigate(event)
         onXChanged: Qt.callLater(root.record)
         onWidthChanged: Qt.callLater(root.gridResized)
@@ -213,12 +232,18 @@ Window {
             focus: GridView.isCurrentItem
             topPadding: 9
             property bool doubleActivation: false
+            property string dragRevision: ""
+            property string dragUri: ""
             text: modelData.name
             Accessible.name: text
             Accessible.role: Accessible.Button
             Accessible.onPressAction: desktopItems.openAccessible(modelData.uri, root)
             ToolTip.visible: hovered && label.truncated
             ToolTip.text: text
+            onPressed: {
+                dragRevision = root.bridge.captureInput() ? desktopItems.revision : ""
+                dragUri = modelData.uri
+            }
             onClicked: {
                 root.clearNamePrefix()
                 root.rememberItem(modelData, index)
@@ -229,6 +254,18 @@ Window {
                 doubleActivation = false
             }
             onCanceled: doubleActivation = false
+            DragHandler {
+                target: null
+                acceptedButtons: Qt.LeftButton
+                acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                acceptedModifiers: Qt.NoModifier
+                onActiveChanged: {
+                    if (!active) return
+                    const revision = item.dragRevision
+                    item.dragRevision = ""
+                    if (revision.length) root.startItemDrag(item, item.dragUri, revision)
+                }
+            }
             onActiveFocusChanged: {
                 if (!activeFocus) root.activationKey = 0
                 Qt.callLater(root.record)

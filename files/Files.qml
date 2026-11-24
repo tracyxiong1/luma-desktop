@@ -334,8 +334,11 @@ ApplicationWindow {
         onPositionChanged: drag => updateTarget(drag, false)
         onExited: resetDrag()
         onDropped: drop => {
+            const bindingFormat = "application/x-luma-desktop-file-copy+json"
+            const desktopCopy = drop.formats.indexOf(bindingFormat) >= 0
             if (offersCopy(drop) && fileTasks.dropFiles(area, destinationKind, indexAt(drop), drop.source || null,
-                                                       drop.getDataAsArrayBuffer("text/uri-list")))
+                                                       drop.getDataAsArrayBuffer("text/uri-list"), desktopCopy,
+                                                       desktopCopy ? drop.getDataAsArrayBuffer(bindingFormat) : new ArrayBuffer(0)))
                 drop.accept(Qt.CopyAction)
             else drop.accepted = false
             resetDrag()

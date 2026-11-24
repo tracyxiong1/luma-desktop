@@ -1237,10 +1237,13 @@ ApplicationWindow {
                                     onDropped: drop => {
                                         const owner = dropOwner
                                         dropOwner = ""
+                                        const bindingFormat = "application/x-luma-desktop-file-copy+json"
+                                        const desktopCopy = drop.formats.indexOf(bindingFormat) >= 0
                                         if (offersFiles(drop)
                                                 && owner === applicationButton.launchOwnerKey + ":" + applicationButton.launchFingerprint
                                                 && desktop.contentOpen.openDockDrop(applicationButton.launchTarget, applicationButton.launchFingerprint,
-                                                    applicationInfo.name, applicationTarget, drop.getDataAsArrayBuffer("text/uri-list")))
+                                                    applicationInfo.name, applicationTarget, drop.getDataAsArrayBuffer("text/uri-list"), desktopCopy,
+                                                    desktopCopy ? drop.getDataAsArrayBuffer(bindingFormat) : new ArrayBuffer(0)))
                                             drop.accept(Qt.CopyAction)
                                         else drop.accepted = false
                                     }

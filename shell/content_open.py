@@ -16,6 +16,7 @@ from application_content import ContentIntent,ContentInput,FOLDER_HANDLER
 from launch_actions import LaunchOwner
 from actions import ActionError
 from desktop_catalog import normalize_uri, parse_local_uri_list
+from file_clipboard_formats import bind_desktop_copy
 from default_applications import DefaultApplications
 
 ROOT=Path(__file__).resolve().parents[1]
@@ -152,8 +153,8 @@ class ContentOpen(QObject):
         self.start_lookup(dict(desktop_reveal=source) if reveal else dict(sources=[source], desktop_item=True))
         return True
 
-    @Slot(str,str,str,str,QByteArray,result=bool)
-    def openDockDrop(self, desktop_id, fingerprint, name, application, payload):
+    @Slot(str,str,str,str,QByteArray,bool,QByteArray,result=bool)
+    def openDockDrop(self, desktop_id, fingerprint, name, application, payload, desktop_copy, binding):
         if not self.desktop.ready or not self.desktop._directory.ready:
             return False
         if self.identity or self.peer or self.defaults.busy or len(self.workers)>=4:
@@ -164,12 +165,19 @@ class ContentOpen(QObject):
             if not self.dock_target_is_current():
                 raise ValueError('This Dock application does not have a launchable file handler.')
             paths = parse_local_uri_list(bytes(payload), 'drop', max_bytes=12000, max_items=64)
+            source = None
+            if desktop_copy:
+                source, = bind_desktop_copy(bytes(binding), 'copy', [dict(source=path) for path in paths], source='drop')
+                if 'target_identity' not in source:
+                    raise ValueError('The desktop drag item is invalid. Drag it again.')
         except ValueError as error:
             self.publish(str(error))
         else:
             self.timer.start()
             lookup = dict(dock_drop=dict(desktop_id=desktop_id, entry_fingerprint=fingerprint,
                                          uris=list(paths.values())))
+            if source is not None:
+                lookup['dock_drop']['desktop_source'] = source
             if desktop_id == FOLDER_HANDLER and application:
                 self.folder_stage, self.folder_lookup = 'reserve', lookup
                 self.desktop.command('dock_folder_reserve', action_id=self.identity, application=application)
