@@ -105,9 +105,20 @@ class Chooser(QObject):
     def pick(self,index,modifiers):
         if self.busy:return
         self.browser.pick(index,modifiers if self.multiple else 0)
-        if self.mode=='save'and 0<=index<len(self.browser.current.rows):
-            row=self.browser.current.rows[index]
-            if not row['directory']:self._name=row['_name'];self.changed.emit()
+        self.update_save_name(index)
+
+    @Slot(int, int)
+    def stepSelection(self, distance, modifiers):
+        if self.busy or self.browser.busy or self.confirming:
+            return
+        self.browser.stepModified(distance, modifiers if self.multiple else 0)
+        self.update_save_name(self.browser.selectedRow)
+
+    def update_save_name(self, index):
+        rows = self.browser.current.rows
+        if self.mode == 'save' and 0 <= index < len(rows) and not rows[index]['directory']:
+            self._name = rows[index]['_name']
+            self.changed.emit()
     @Slot(int, bool)
     def activate(self, index, keep_selection):
         tab = self.browser.current

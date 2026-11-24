@@ -223,6 +223,46 @@ def main():
                 assert response(0)['uris'] == [(folder/second).as_uri()]
                 record('AT-SPI Press selects and focuses a file before keypad Enter sends its URI')
 
+                def at_row(index):
+                    return wait(lambda: value if (value := ui())['selected'] == index and value['ui']['listingFocused']
+                                else None, 'the keyboard moves to the expected file row')
+
+                def selected_names(view):
+                    return [row['name'] for row in view['rows'] if row['selected']]
+
+                request(multiple=True)
+                opened = navigate(folder)
+                end = len(opened['rows']) - 1
+                expected_files = [row['name'] for row in opened['rows'] if not row['directory']]
+                ev('key', 'Home', 'Down', 'shift+End')
+                extended = selected_names(at_row(end))
+                ev('key', 'ctrl+Home')
+                focus_only = selected_names(at_row(0))
+                result['keyboard_boundaries'] = dict(extended=extended, focus_only=focus_only, expected=expected_files)
+                click('cancel')
+                response(1)
+
+                request('SaveFile', current_name='draft-name.txt')
+                opened = navigate(folder)
+                ev('key', 'Home')
+                assert at_row(0)['file_name'] == 'draft-name.txt'
+                ev('key', 'Down')
+                first_name = at_row(1)['file_name']
+                ev('key', 'End')
+                final_name = at_row(len(opened['rows'])-1)['file_name']
+                result['keyboard_save_names'] = dict(down=first_name, end=final_name)
+                assert final_name == 'existing.txt' and first_name == first, result['keyboard_save_names']
+                assert extended == focus_only == expected_files, result['keyboard_boundaries']
+                record('Shift+End extends the selection and Ctrl+Home moves focus without changing it')
+
+                click('accept')
+                wait(lambda: ui()['ui']['overwriteVisible'], 'the keyboard-selected destination prompts for overwrite')
+                click('overwriteYes')
+                assert response(0)['uris'] == [(folder/'existing.txt').as_uri()]
+                assert sha(folder/'existing.txt') == original[str(folder/'existing.txt')]
+                assert not (folder/'draft-name.txt').exists()
+                record('Save uses the existing filename selected by keyboard and confirms before returning its URI')
+
             direct_code='''import asyncio,json,sys
 from pathlib import Path
 sys.path.insert(0,str(Path.cwd()/'scripts'))

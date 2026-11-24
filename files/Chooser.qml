@@ -222,16 +222,16 @@ ApplicationWindow {
                         view: listing
                         publishAllowed: listing.interactionAllowed
                     }
-                    Keys.onDownPressed: event => { browser.stepModified(1, chooser.multiple ? event.modifiers : 0); event.accepted = true; }
-                    Keys.onUpPressed: event => { browser.stepModified(-1, chooser.multiple ? event.modifiers : 0); event.accepted = true; }
+                    Keys.onDownPressed: event => { chooser.stepSelection(1, event.modifiers); event.accepted = true; }
+                    Keys.onUpPressed: event => { chooser.stepSelection(-1, event.modifiers); event.accepted = true; }
                     Keys.onPressed: event => {
                         if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                             if (!event.isAutoRepeat)
                                 chooser.activate(browser.selectedRow, true);
                             event.accepted = true;
                         }
-                        else if (event.key === Qt.Key_Home) { browser.select(0); event.accepted = true; }
-                        else if (event.key === Qt.Key_End) { browser.select(count - 1); event.accepted = true; }
+                        else if (event.key === Qt.Key_Home) { chooser.stepSelection(-count, event.modifiers); event.accepted = true; }
+                        else if (event.key === Qt.Key_End) { chooser.stepSelection(count, event.modifiers); event.accepted = true; }
                         else if (event.key === Qt.Key_A && (event.modifiers & Qt.ControlModifier) && chooser.multiple) { chooser.selectAll(); event.accepted = true; }
                     }
                     delegate: Rectangle {
