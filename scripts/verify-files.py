@@ -40,6 +40,7 @@ def main():
     parser.add_argument('--scan-stability', action='store_true', help='verify file row identity across real directory scans')
     parser.add_argument('--filename-jump', action='store_true', help='verify keyboard filename prefix navigation')
     parser.add_argument('--favorites', action='store_true', help='verify the sidebar and profile-persisted folder favorites')
+    parser.add_argument('--new-folder', action='store_true', help='create and undo folders through the Files dialog and queue')
     parser.add_argument('--breadcrumb-focus', action='store_true', help='verify keyboard focus reveals clipped path buttons')
     parser.add_argument('--breadcrumb-wheel', action='store_true', help='verify a wheel can reach clipped path buttons')
     parser.add_argument('--recovery', action='store_true')
@@ -128,7 +129,8 @@ def main():
     sources = [product_root/p.relative_to(ROOT) for p in sources]
     digest = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
     result = dict(scope='real Files browsing via original Launcher/worker with private fixture filesystem',
-        remote=args.remote_input, favorites=args.favorites, gpu_validation=False, checks=[], sources={str(p.relative_to(product_root)):digest(p)for p in sources},
+        remote=args.remote_input, favorites=args.favorites, new_folder=args.new_folder, gpu_validation=False,
+        checks=[], sources={str(p.relative_to(product_root)):digest(p)for p in sources},
         held_read=args.held_read,large_directory=args.large_directory,recovery=args.recovery,contrast=args.contrast,accent=args.accent,close_error=args.close_error,
         references=_transport.reference_processes())
     if bundle:
@@ -148,7 +150,7 @@ def main():
         flags=['--with-remote']if args.remote_input else['--max-output-size','3200x2400']
         environment = (dict(os.environ, QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1')
                        if args.orca_runtime or args.scan_stability or args.batch_status or args.breadcrumb_focus
-                       or args.preview_keyboard else None)
+                       or args.preview_keyboard or args.new_folder else None)
         process=subprocess.Popen([*launch,'--with-demo',*flags,'--output-dir',str(run)], env=environment,
             stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
         def ready():
@@ -616,6 +618,117 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
             (fixture/'created-live.txt').rename(fixture/'renamed-live.txt')
             wait(lambda:any(r['name']=='renamed-live.txt'for r in files()['rows'])and not any(r['name']=='created-live.txt'for r in files()['rows']),'actual rename refresh')
             record('real filesystem create and rename refresh the same window without UI mutation hooks')
+            if args.new_folder:
+                create_shortcut = 'ctrl+shift+N' if remote else 'ctrl+shift+n'
+                read_only = fixture/'Readonly'
+                choose(read_only.name)
+                loaded(read_only)
+                assert not files()['ui']['newFolderTask']['enabled']
+                ev('key', create_shortcut)
+                assert not files()['ui']['operationVisible']
+                ev('key', 'alt+Left')
+                loaded(fixture)
+                record('a read-only folder disables New Folder and its shortcut')
+
+                parent = fixture/'Empty'
+                choose(parent.name)
+                assert loaded(parent)['rows'] == []
+                output = state()['outputs'][0]
+                if remote:
+                    remote.configure_output(640, 480, 1.5)
+                    wait(lambda: files()['ui']['scale'] == 1.5 and not window()['layout_pending'],
+                         'New Folder is tested in the narrow 1.5x session')
+                accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+                actor = accessibility(session, run)
+                wait(lambda: actor.request('retarget', pid=app_pid), 'Files AT-SPI application for New Folder')
+
+                def open_mkdir(*, shortcut=False):
+                    before = files()['ui']['operationOpening']
+                    if shortcut:
+                        ev('key', create_shortcut)
+                    else:
+                        click('newFolderTask')
+                    wait(lambda: (ui := files()['ui'])['operationVisible'] and ui['operationKind'] == 'mkdir'
+                         and ui['operationOpening'] > before and ui['destination']['focused'], 'actual New Folder dialog')
+                    return actor.node('Folder name', 'text', focused=True)['path']
+
+                def set_name(field, name):
+                    assert actor.request('set_text', path=field, text=name)
+                    wait(lambda: files()['ui']['destinationText'] == name, 'the actual name field contains '+name)
+
+                def task_finished(state, target, previous):
+                    def finished():
+                        value = files()
+                        task = value.get('task', {})
+                        return task if (not value['task_busy'] and task.get('id') != previous and
+                                        task.get('operation') == 'mkdir' and task.get('state') == state
+                                        and task.get('destination') == str(target)) else None
+                    return wait(finished, 'the New Folder queue item reaches '+state)
+
+                field = open_mkdir(shortcut=True)
+                ev('key', 'ctrl+a')
+                ev('type', '--clearmodifiers', '../outside')
+                wait(lambda: files()['ui']['destinationText'] == '../outside'
+                     and not files()['ui']['operationAccept']['enabled'], 'the invalid name disables submission')
+                ev('key', 'Return')
+                assert files()['ui']['operationVisible'] and not (fixture/'outside').exists()
+                folder = parent/'资料 # %'
+                set_name(field, folder.name)
+                wait(lambda: files()['ui']['operationAccept']['enabled'], 'a Unicode folder name enables submission')
+                capture(session['display'], session['xauthority'], run/'new-folder.png', session['host_window'])
+                ev('key', 'Return')
+                created = task_finished('completed', folder, None)
+                assert folder.is_dir() and not list(folder.iterdir()) and created['undo_available']
+                wait(lambda: any(row['name'] == folder.name for row in loaded(parent)['rows']), 'the new folder is visible')
+                assert any(batch['operation'] == 'mkdir' and batch['counts'] == {'completed': 1}
+                           for batch in files()['batches'])
+                record('the shortcut and accessible name field create a Unicode directory as a durable queue item')
+
+                inside = folder/'keep.txt'
+                inside.write_bytes(b'keep original directory')
+                original_inode = folder.stat().st_ino
+                set_name(open_mkdir(), folder.name)
+                click('operationAccept')
+                refused = task_finished('failed', folder, created['id'])
+                assert 'already exists' in refused['message'] and not refused['mutations']
+                assert folder.stat().st_ino == original_inode and inside.read_bytes() == b'keep original directory'
+                click('undoTask')
+                wait(lambda: not files()['task_busy'] and 'changed since the task completed' in files()['task_message'],
+                     'Undo refuses a new folder that has been populated')
+                assert inside.read_bytes() == b'keep original directory'
+                record('a duplicate name and Undo after adding content preserve the existing directory and its file')
+
+                empty = parent/'Undo empty folder'
+                set_name(open_mkdir(), empty.name)
+                click('operationAccept')
+                empty_task = task_finished('completed', empty, refused['id'])
+                click('undoTask')
+                wait(lambda: not files()['task_busy'] and any(task['state'] == 'undone' and task['id'] == empty_task['id']
+                     for task in files()['task_history']), 'Undo settles the actual empty directory creation')
+                assert not empty.exists() and folder.exists()
+                record('Undo moves the unchanged empty folder to Trash and reconciles its receipt')
+
+                saved_batches = {batch['id'] for batch in files()['batches']}
+                set_name(open_mkdir(), 'Stale creation')
+                displaced = fixture/'Original Empty'
+                parent.rename(displaced)
+                parent.mkdir()
+                click('operationAccept')
+                wait(lambda: not files()['task_busy'] and 'parent folder changed' in files()['task_message'],
+                     'admission refuses the replacement of the captured parent folder')
+                assert not (parent/'Stale creation').exists() and not (displaced/'Stale creation').exists()
+                assert {batch['id'] for batch in files()['batches']} == saved_batches
+                parent.rmdir()
+                displaced.rename(parent)
+                actor.close()
+                actor = None
+                if remote:
+                    remote.configure_output(output['width'], output['height'], output['scale'])
+                    wait(lambda: files()['ui']['scale'] == output['scale'] and not window()['layout_pending'],
+                         'New Folder restores the original output for later checks')
+                ev('key', 'alt+Left')
+                loaded(fixture)
+                record('replacing the parent while the dialog is open cannot enqueue creation in either location')
             if args.favorites:
                 alpha, empty = fixture/'Alpha', fixture/'Empty'
                 saved = run/'state/luma/files-favorites.json'

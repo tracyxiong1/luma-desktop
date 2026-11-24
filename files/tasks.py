@@ -9,10 +9,14 @@ from PySide6.QtCore import QByteArray, QObject, Property, QProcess, QTimer, Sign
 from PySide6.QtGui import QGuiApplication
 from file_clipboard import MAX_FILES
 from scan import display
+from task_worker import valid_entry_name
 
 
 BATCH_REVIEW_MESSAGE = 'Some batch items need review. Open Queue for individual results.'
 READ_ONLY_TASK_REQUESTS = ('history', 'inspect_recovery')
+
+def operation_name(operation):
+    return 'New folder' if operation == 'mkdir' else operation
 
 
 class FileTasks(QObject):
@@ -45,7 +49,9 @@ class FileTasks(QObject):
 
     @Property('QVariantList',notify=changed)
     def batches(self):
-        return [dict(row,can_resume=row['state'] in ('queued','needs_attention','partial') and row['remaining']>0)for row in self._batches]
+        return [dict(row, operation_name=operation_name(row['operation']),
+                     can_resume=row['state'] in ('queued','needs_attention','partial') and row['remaining']>0)
+                for row in self._batches]
 
     @Property('QVariantMap',notify=changed)
     def batchDetails(self):return self._batch_details
@@ -71,7 +77,7 @@ class FileTasks(QObject):
         if not task:return ''
         total=task.get('bytes_total',0)
         count=f" · {task.get('bytes_done',0)} / {total} bytes" if total else ''
-        return task.get('operation','').title()+' · '+task.get('state','').replace('_',' ')+count
+        return operation_name(task.get('operation','')).title()+' · '+task.get('state','').replace('_',' ')+count
 
     @Property(str, notify=changed)
     def taskAnnouncement(self):
@@ -82,14 +88,14 @@ class FileTasks(QObject):
             batch = next((row for row in self._batches if row['id'] == self._feedback_batch_id), None)
         if self.process is not None and self._request_operation == 'run_batch':
             if batch and batch['total'] > 1:
-                operation = batch['operation'].capitalize()
+                operation = operation_name(batch['operation']).capitalize()
                 return f"{operation} batch. {batch['finished']} of {batch['total']} processed."
-            operation = self._task.get('operation', '').capitalize()
+            operation = operation_name(self._task.get('operation', '')).capitalize()
             return f'{operation} in progress.' if operation else ''
         if self.mutating:
             return ''
         if batch:
-            operation = batch['operation'].capitalize()
+            operation = operation_name(batch['operation']).capitalize()
             if batch['total'] > 1 and batch['state'] in ('completed', 'partial', 'failed', 'skipped', 'cancelled', 'needs_attention'):
                 counts = batch['counts']
                 labels = (('completed', 'completed'), ('skipped', 'skipped'), ('failed', 'failed'),
@@ -124,13 +130,18 @@ class FileTasks(QObject):
 
     @Property('QVariantList',notify=changed)
     def history(self):
-        return [dict(id=t['id'],operation=t['operation'],state=t['state'],source=display(t.get('source') or ''),
+        return [dict(id=t['id'],operation=operation_name(t['operation']),state=t['state'],source=display(t.get('source') or ''),
                      destination=display(t.get('destination') or ''),undo=t.get('undo_available',False),message=display(t.get('message','')),can_recover=t['state']=='needs_attention',
                      recovery=('\n'.join(display(step['source'])+' → '+display(step['destination']) for step in t.get('mutations',[])+t.get('recovery_mutations',[])) + ('\nStaging: '+display(t['stage']) if t.get('stage') and not t.get('stage_removed') else '')) if t['state']=='needs_attention' else '')
                 for t in self._history]
 
     @Property(str,notify=changed)
-    def draftName(self):return str(len(self._draft.get('items',[])))+' selected items' if self.draftBatch else display(Path(self._draft.get('source','')).name)
+    def draftName(self):
+        if self._draft.get('operation') == 'mkdir':
+            return display(self._draft['folder'])
+        if self.draftBatch:
+            return str(len(self._draft['items']))+' selected items'
+        return display(Path(self._draft.get('source','')).name)
 
     @Property(bool,notify=changed)
     def draftBatch(self):return len(self._draft.get('items',[]))>1
@@ -138,6 +149,7 @@ class FileTasks(QObject):
     @Property(str,notify=changed)
     def suggestion(self):
         source=self._draft.get('source','')
+        if self._draft.get('operation') == 'mkdir':return 'New Folder'
         if self.draftBatch:return display(self._draft['folder'])
         if self._draft.get('operation')=='rename':return display(Path(source).name)
         path=Path(source)
@@ -146,10 +158,19 @@ class FileTasks(QObject):
     @Slot(str,result=bool)
     def prepare(self,operation):
         if self.closing:return False
-        items=self.selected_items(operation)
-        if not items:return False
-        self._draft=dict(operation=operation,source=items[0]['source'],items=items,folder=self.browser.current.path)
+        tab = self.browser.current
+        if operation == 'mkdir':
+            if not self.browser.canCreateFolder:return False
+            self._draft = dict(operation=operation, folder=tab.path, folder_identity=tab.directory_identity)
+        else:
+            items=self.selected_items(operation)
+            if not items:return False
+            self._draft=dict(operation=operation,source=items[0]['source'],items=items,folder=tab.path)
         self._message='';self.changed.emit();return True
+
+    @Slot(str, result=bool)
+    def validFolderName(self, name):
+        return valid_entry_name(name)
 
     def selected_items(self, operation='copy'):
         rows=[r for r in self.browser.current.rows if r['_name'] in self.browser.current.selection]
@@ -349,6 +370,15 @@ class FileTasks(QObject):
     @Slot(str)
     def submit(self,destination):
         if not self._draft or self.closing:return
+        if self._draft['operation'] == 'mkdir':
+            if not valid_entry_name(destination):
+                self._message = 'Enter a folder name without a slash.'
+                self.changed.emit()
+                return
+            item = dict(name=destination, folder=self._draft['folder'], folder_identity=self._draft['folder_identity'])
+            self._draft = {}
+            self.enqueue('mkdir', [item])
+            return
         operation=self._draft['operation'];items=[dict(i)for i in self._draft['items']]
         if operation=='rename':
             if not destination or destination in ('.','..')or '/' in destination or '\x00' in destination:

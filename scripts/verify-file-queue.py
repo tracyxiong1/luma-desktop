@@ -8,6 +8,7 @@ from pathlib import Path
 import select
 import signal
 import sqlite3
+import struct
 import subprocess
 import sys
 import tempfile
@@ -24,7 +25,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--prior-worker', type=Path, help='prepare the initial failure using an earlier installed worker')
     parser.add_argument('--space-volume', type=Path, help='test ENOSPC on a private 12 MiB tmpfs mount')
+    parser.add_argument('--new-folder', action='store_true', help='exercise durable directory creation and interruption')
     args = parser.parse_args()
+    if args.new_folder and args.prior_worker:
+        parser.error('--new-folder requires the current worker')
     worker = args.prior_worker.resolve(strict=True) if args.prior_worker else WORKER
     run=ROOT/'.local/verification'/f'file-queue-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}';run.mkdir(parents=True)
     sources=[WORKER,ROOT/'files/file_queue.py',ROOT/'files/recovery.py',Path(__file__)]
@@ -476,9 +480,9 @@ sys.path.insert(0,{str(WORKER.parent)!r})
 import task_worker as w
 original=w.rename_new
 held=False
-def rename(source,target):
+def rename(source,target,**kwargs):
     global held
-    original(source,target)
+    original(source,target,**kwargs)
     if not held:
         held=True
         open({str(ready)!r},'w').write('renamed')
@@ -559,6 +563,105 @@ raise SystemExit(w.main())
             complete = batch(command('undo_batch', target_id=crash_id), crash_id)
             assert complete['counts'] == {'undone': 2} and not any(path.exists() for path in crash_paths)
             check('a real interruption during batch Undo blocks further mutations until the affected item is recovered')
+
+            if args.new_folder:
+                folder_parent = base/'new-folders'
+                folder_parent.mkdir()
+
+                def creation(name):
+                    return enqueue([dict(name=name, folder=str(folder_parent), folder_identity=identity(folder_parent))],
+                                   'mkdir')
+
+                folder_parent.chmod(0o2775)
+                acl_entries = [(1, 7, 0xffffffff), (2, 5, 65534), (4, 5, 0xffffffff),
+                               (16, 5, 0xffffffff), (32, 0, 0xffffffff)]
+                default_acl = struct.pack('<I', 2) + b''.join(struct.pack('<HHI', *entry) for entry in acl_entries)
+                os.setxattr(folder_parent, 'system.posix_acl_default', default_acl)
+                direct = folder_parent/'direct'
+                direct.mkdir()
+                created = folder_parent/'queued'
+                create_id = creation(created.name)
+                assert not created.exists() and rows(create_id)[0][3] == 'queued'
+                assert batch(command('run_batch', target_id=create_id), create_id)['counts'] == {'completed': 1}
+                assert (created.stat().st_mode, created.stat().st_gid) == (direct.stat().st_mode, direct.stat().st_gid)
+                for attribute in ('system.posix_acl_default', 'system.posix_acl_access'):
+                    assert os.getxattr(created, attribute) == os.getxattr(direct, attribute)
+                undone = batch(command('undo_batch', target_id=create_id), create_id)
+                assert undone['counts'] == {'undone': 1} and not created.exists() and direct.is_dir()
+                check('queued folder creation inherits mode, group and POSIX ACL like mkdir and supports batch Undo')
+
+                late = folder_parent/'late conflict'
+                late_id = creation(late.name)
+                collision = f"""import os
+import sys
+sys.path.insert(0, {str(WORKER.parent)!r})
+import task_worker as w
+original = w.rename_new
+def collide(source, target, *, directory_fd):
+    fd = os.open(target, os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600, dir_fd=directory_fd)
+    with os.fdopen(fd, 'wb') as other:
+        other.write(b'arrived before rename')
+    original(source, target, directory_fd=directory_fd)
+w.rename_new = collide
+raise SystemExit(w.main())
+"""
+                events = finish(start(dict(operation='run_batch', target_id=late_id), collision))
+                assert batch(events, late_id)['counts'] == {'failed': 1}
+                receipt = next(event['task'] for event in reversed(events) if event.get('event') == 'task')
+                assert receipt['stage_removed'] and not receipt['mutations'] and 'already exists' in receipt['message']
+                assert late.read_bytes() == b'arrived before rename' and not list(folder_parent.glob('.luma-task-*'))
+                check('an item created at the final mkdir rename is preserved and the private stage is removed')
+
+                stale_id = creation('stale')
+                old_parent = folder_parent.with_name('displaced parent')
+                folder_parent.rename(old_parent)
+                folder_parent.mkdir()
+                assert batch(command('run_batch', target_id=stale_id), stale_id)['counts'] == {'failed': 1}
+                assert not (folder_parent/'stale').exists() and not (old_parent/'stale').exists()
+                check('queued creation rejects a replaced parent at execution')
+
+                interrupted_path = folder_parent/'interrupted creation'
+                interrupted_id = creation(interrupted_path.name)
+                stopped = stop_after_rename('run_batch', interrupted_id)
+                inode = interrupted_path.stat().st_ino
+                stopped[0].kill()
+                assert stopped[0].wait(timeout=5) == -signal.SIGKILL
+                child_id = rows(interrupted_id)[0][0]
+                interrupted = command('history')
+                assert batch(interrupted, interrupted_id)['state'] == 'needs_attention'
+                assert any(task['id'] == child_id and task['state'] == 'needs_attention'
+                           for event in interrupted if event.get('event') == 'history' for task in event['tasks'])
+                recovery = command('inspect_recovery', target_id=child_id)
+                plan = next(event['plan'] for event in recovery if event.get('event') == 'recovery_plan')
+                assert plan['can_apply'] and plan['actions'][0]['kind'] == 'trash_copy'
+                command('recover', target_id=child_id, receipt=plan['receipt'])
+                receipt_path = Path(env['XDG_STATE_HOME'])/'luma/file-tasks'/(child_id+'.json')
+                recovered = json.loads(receipt_path.read_text())
+                assert recovered['state'] == 'recovered' and not interrupted_path.exists()
+                assert Path(recovered['recovery_saved_0']['path']).stat().st_ino == inode
+                assert rows(interrupted_id)[0][3] == 'recovered'
+                check('interruption after publishing a directory keeps its inode recoverable through the journal')
+
+                final_id = creation('at final rename')
+                moved = base/'parent at final rename'
+                rename_parent = f"""import os
+import sys
+sys.path.insert(0, {str(WORKER.parent)!r})
+import task_worker as w
+original = w.rename_new
+def relocate(source, target, *, directory_fd):
+    os.rename({str(folder_parent)!r}, {str(moved)!r})
+    os.mkdir({str(folder_parent)!r})
+    original(source, target, directory_fd=directory_fd)
+w.rename_new = relocate
+raise SystemExit(w.main())
+"""
+                events = finish(start(dict(operation='run_batch', target_id=final_id), rename_parent))
+                assert batch(events, final_id)['counts'] == {'needs_attention': 1}
+                assert list(folder_parent.iterdir()) == [] and (moved/'at final rename').is_dir()
+                receipt = next(event['task'] for event in reversed(events) if event.get('event') == 'task')
+                assert not receipt['undo_available'] and receipt['mutations'][0]['state'] == 'prepared'
+                check('renaming the open parent at publication cannot create anything in its replacement')
             result['passed']=True
         except BaseException:
             result['passed']=False;result['error']=traceback.format_exc();print(result['error'],flush=True)

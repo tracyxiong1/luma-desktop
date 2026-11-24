@@ -19,6 +19,9 @@ import uuid
 
 class Cancelled(Exception): pass
 
+FOLDER_CHANGED = 'The parent folder changed; reopen it and try again.'
+FOLDER_EXISTS = 'A file or folder with that name already exists.'
+
 
 def task_error_message(error):
     if isinstance(error, Cancelled):
@@ -49,6 +52,28 @@ def absolute_item(path):
 
 def identity(path):
     return stat_identity(os.lstat(path))
+
+
+def valid_entry_name(name):
+    return isinstance(name, str) and name not in ('', '.', '..') and '/' not in name and '\0' not in name
+
+
+def folder_creation_destination(request):
+    name = request['name']
+    folder = request['folder']
+    if not valid_entry_name(name):
+        raise ValueError('Enter a folder name without a slash.')
+    if not os.path.isabs(folder) or '\0' in folder:
+        raise ValueError('Choose a valid parent folder.')
+    try:
+        parent = Path(folder).resolve(strict=True)
+        current = identity(parent)
+        expected = request['folder_identity']
+        if not stat.S_ISDIR(current['mode']) or any(current[key] != expected[key] for key in ('dev', 'ino')):
+            raise ValueError(FOLDER_CHANGED)
+    except (OSError, RuntimeError):
+        raise ValueError(FOLDER_CHANGED) from None
+    return parent/name
 
 
 def resolve_drop_link(link, expected_directory=None):
@@ -84,11 +109,11 @@ def resolve_drop_tab(tab, expected_directory=None):
 def exists(path): return os.path.lexists(path)
 
 
-def rename_new(source, target):
+def rename_new(source, target, *, directory_fd=-100):
     libc=ctypes.CDLL(None,use_errno=True)
     libc.renameat2.argtypes=[ctypes.c_int,ctypes.c_char_p,ctypes.c_int,ctypes.c_char_p,ctypes.c_uint]
     libc.renameat2.restype=ctypes.c_int
-    if libc.renameat2(-100,os.fsencode(source),-100,os.fsencode(target),1):
+    if libc.renameat2(directory_fd,os.fsencode(source),directory_fd,os.fsencode(target),1):
         error=ctypes.get_errno()
         raise OSError(error,os.strerror(error),str(target))
 
@@ -385,7 +410,7 @@ class Task:
         if state is not None or final:
             self.update(state, **final)
 
-    def mutate(self, source, target, trash_info=None, copy_snapshot=None):
+    def mutate(self, source, target, trash_info=None, copy_snapshot=None, *, folder_creation=None):
         # Persist intent before the syscall, including both recoverable locations.
         step=dict(source=str(source),destination=str(target),identity=identity(source),
                   state='prepared',**tree_fingerprints(source))
@@ -399,10 +424,25 @@ class Task:
             self.value.setdefault('recovery_mutations',[]).append(step)
         else:self.value['mutations'].append(step)
         self.update()
-        rename_new(source,target)
+        if folder_creation is None:
+            rename_new(source,target)
+        else:
+            try:
+                self.publish_folder(Path(source), Path(target), folder_creation)
+            except (ValueError, FileExistsError) as error:
+                # The rename did not publish anything and the stage still owns the payload.
+                self.value['mutations'].pop()
+                if isinstance(error, FileExistsError):
+                    raise ValueError(FOLDER_EXISTS) from error
+                raise
+            if folder_creation_destination(folder_creation) != Path(target):
+                raise ValueError(FOLDER_CHANGED)
         sync_directory(Path(source).parent)
         sync_directory(Path(target).parent)
-        step.update(state='applied',result_identity=identity(target))
+        result = identity(target)
+        if folder_creation is not None and any(result[key] != step['identity'][key] for key in ('dev', 'ino')):
+            raise ValueError(FOLDER_CHANGED)
+        step.update(state='applied',result_identity=result)
         self.update()
 
     def trash(self, source, field, copy_snapshot=None):
@@ -485,8 +525,59 @@ class Task:
             return str(path.with_name(f'{path.stem} ({index}){path.suffix}')),None
         if choice=='replace':return target,expected
         raise ValueError('Unknown conflict choice')
+
+    def make_stage(self, parent):
+        stage = parent/('.luma-task-'+self.value['id'])
+        stage.mkdir(mode=0o700)
+        self.stage = stage
+        self.stage_identity = identity(stage)
+        self.update('running', stage=str(stage), stage_identity=self.stage_identity)
+        mode = stat.S_IMODE(self.stage_identity['mode'])
+        if mode & 0o700 != 0o700:
+            stage.chmod(mode | 0o700)
+        return stage
+
+    def publish_folder(self, source, target, request):
+        if folder_creation_destination(request) != target:
+            raise ValueError(FOLDER_CHANGED)
+        parent = target.parent
+        fd = os.open(parent, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW)
+        try:
+            info = os.fstat(fd)
+            expected = request['folder_identity']
+            if (info.st_dev, info.st_ino) != (expected['dev'], expected['ino']):
+                raise ValueError(FOLDER_CHANGED)
+            # Both operands use the same open parent, even if its name is reused
+            # while the kernel performs the no-replace rename.
+            rename_new(source.relative_to(parent), target.name, directory_fd=fd)
+        finally:
+            os.close(fd)
+
+    def create_folder(self, request):
+        destination = folder_creation_destination(request)
+        if destination != Path(request['destination']):
+            raise ValueError(FOLDER_CHANGED)
+        if exists(destination):
+            raise ValueError(FOLDER_EXISTS)
+        self.channel.poll()
+        # The private stage inherits the parent's default ACL and setgid. Create
+        # the new directory inside it so the inode can be journaled before publication.
+        payload = self.make_stage(destination.parent)/'payload'
+        payload.mkdir()
+        sync_directory(payload)
+        fingerprints = tree_fingerprints(payload, self.channel)
+        self.channel.poll()
+        self.update('committing')
+        self.mutate(payload, destination, folder_creation=request)
+        output = self.value['mutations'][-1]['result_identity']
+        self.update('completed', published=True, output_identity=output,
+                    undo_available=True, message='Folder created.', **fingerprints)
+
     def run(self, request):
         if request.get('preflight_error'):raise ValueError(request['preflight_error'])
+        if request['operation'] == 'mkdir':
+            self.create_folder(request)
+            return
         operation=request['operation'];source=absolute_item(request['source'])
         self.value['source']=source
         expected=request.get('source_identity') or identity(source)
@@ -524,15 +615,9 @@ class Task:
             if operation=='rename'and not same_device:raise ValueError('Rename requires a destination on the same filesystem')
             copy_snapshot=copy_inventory(source,self.channel)
             self.value['bytes_total']=copy_snapshot[0]
-            stage=parent/('.luma-task-'+self.value['id'])
-            stage.mkdir(mode=0o700)
-            self.stage=stage;self.stage_identity=identity(stage)
-            self.update('running',stage=str(stage),stage_identity=self.stage_identity)
+            stage=self.make_stage(parent)
             # The destination's default ACL can remove owner permissions or
             # silently grant entries to payload children. Start with a private stage.
-            mode=stat.S_IMODE(self.stage_identity['mode'])
-            if mode&0o700!=0o700:
-                stage.chmod(mode|0o700)
             for name in file_attributes(stage):
                 os.removexattr(stage,name,follow_symlinks=False)
             payload=stage/'payload';self.copy(source,payload,{})
@@ -607,7 +692,7 @@ def undo(request, channel, directory):
             or not same_tree(tree_fingerprints(output,channel),value)):
         raise ValueError('The result changed since the task completed; it has been kept')
     operation=value['operation'];source=value['source']
-    if operation!='copy'and exists(source):raise FileExistsError('The original location is occupied; nothing was overwritten')
+    if operation not in ('copy','mkdir') and exists(source):raise FileExistsError('The original location is occupied; nothing was overwritten')
     for key in ('replaced','source_trash','trash'):
         item=value.get(key)
         if item and (not exists(item['path']) or not Path(item['info']).is_file() or
@@ -618,7 +703,7 @@ def undo(request, channel, directory):
     task.channel,task.directory,task.path,task.value=channel,directory,path,value
     task.update('undoing',undo_available=False,undo_start=len(value['mutations']))
     try:
-        if operation=='copy':value['undo_trash']=task.trash(output,'undo_trash')
+        if operation in ('copy','mkdir'):value['undo_trash']=task.trash(output,'undo_trash')
         elif operation=='trash':task.restore(value['trash'],source)
         elif value.get('source_trash'):
             task.restore(value['source_trash'],source)

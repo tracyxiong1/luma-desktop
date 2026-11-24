@@ -734,7 +734,7 @@ ApplicationWindow {
     }
     property int operationOpening: 0
     function taskDialog(operation) {
-        if (!fileTasks.prepare(operation)) return;
+        if (operationDialog.visible || !fileTasks.prepare(operation)) return;
         operationOpening += 1;
         operationDialog.operation = operation;
         destination.text = fileTasks.suggestion;
@@ -742,28 +742,56 @@ ApplicationWindow {
         if (operation !== "trash") Qt.callLater(() => { destination.forceActiveFocus(); destination.selectAll(); });
     }
     Shortcut { sequence: "F2"; onActivated: root.taskDialog("rename") }
+    Shortcut {
+        sequence: "Ctrl+Shift+N"
+        enabled: browser.canCreateFolder && !root.chromeBlocked && !previewDialog.visible
+        onActivated: root.taskDialog("mkdir")
+    }
     Dialog {
         id: operationDialog
         height: Math.min(230, root.height - 24)
         property string operation: "copy"
+        readonly property bool creatingFolder: operation === "mkdir"
+        readonly property bool validDestination: !creatingFolder || fileTasks.validFolderName(destination.text)
         anchors.centerIn: parent
         width: Math.min(500, root.width - 24)
         modal: true
-        title: operation === "trash" ? "Move to Trash" : operation.charAt(0).toUpperCase() + operation.slice(1)
+        title: creatingFolder ? "New Folder" : (operation === "trash" ? "Move to Trash"
+            : operation.charAt(0).toUpperCase() + operation.slice(1))
         standardButtons: Dialog.Ok | Dialog.Cancel
+        onOpened: {
+            const button = standardButton(Dialog.Ok)
+            button.enabled = Qt.binding(() => operationDialog.validDestination)
+            button.text = creatingFolder ? "Create" : qsTr("OK")
+        }
         onAccepted: fileTasks.submit(destination.text)
         contentItem: ColumnLayout {
             Label { Layout.fillWidth: true; text: fileTasks.draftName; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere; maximumLineCount: 3; elide: Text.ElideMiddle }
-            Label { Layout.fillWidth: true; text: operationDialog.operation === "trash" ? "You can undo this task from its history." : operationDialog.operation === "rename" ? "New name" : fileTasks.draftBatch ? "Destination folder for all selected items" : "Destination path, including the file name"; wrapMode: Text.WordWrap }
+            Label {
+                Layout.fillWidth: true
+                text: operationDialog.creatingFolder ? "Folder name" : (operationDialog.operation === "trash"
+                    ? "You can undo this task from its history." : operationDialog.operation === "rename"
+                    ? "New name" : fileTasks.draftBatch ? "Destination folder for all selected items"
+                    : "Destination path, including the file name")
+                wrapMode: Text.WordWrap
+            }
             TextField {
                 id: destination
                 objectName: "task-destination"
                 Layout.fillWidth: true
                 visible: operationDialog.operation !== "trash"
-                Accessible.name: "Task destination"
+                Accessible.name: operationDialog.creatingFolder ? "Folder name" : "Task destination"
                 selectByMouse: true
                 onTextEdited: taskNotice.destinationEdited()
-                onAccepted: operationDialog.accept()
+                onAccepted: if (operationDialog.validDestination) operationDialog.accept()
+            }
+            Label {
+                Layout.fillWidth: true
+                visible: !operationDialog.validDestination
+                text: "Enter a folder name without a slash."
+                color: theme.tokens.colors.errorStrong
+                wrapMode: Text.WordWrap
+                Accessible.role: Accessible.AlertMessage
             }
         }
     }
@@ -870,7 +898,7 @@ ApplicationWindow {
                 required property var modelData
                 width: ListView.view.width
                 objectName: "queue-row-" + modelData.id
-                Label { Layout.fillWidth: true; text: (modelData.retry_of ? "Retry · " : "") + modelData.operation + " · " + modelData.state.replace(/_/g, " ") + " · " + modelData.finished + " / " + modelData.total + " processed"; textFormat: Text.PlainText }
+                Label { Layout.fillWidth: true; text: (modelData.retry_of ? "Retry · " : "") + modelData.operation_name + " · " + modelData.state.replace(/_/g, " ") + " · " + modelData.finished + " / " + modelData.total + " processed"; textFormat: Text.PlainText }
                 RowLayout {
                     Button { objectName: "details-batch-" + modelData.id; text: "Details"; onClicked: fileTasks.reviewBatch(modelData.id) }
                     Button { objectName: "cancel-batch-" + modelData.id; text: "Cancel batch"; visible: modelData.state === "queued" || modelData.state === "running"; onClicked: fileTasks.cancelBatch(modelData.id) }
@@ -1033,6 +1061,7 @@ ApplicationWindow {
         }
         RowLayout {
             Layout.fillWidth: true
+            Button { id: newFolderTask; text: "New Folder…"; enabled: browser.canCreateFolder; onClicked: root.taskDialog("mkdir") }
             Button { text: "Open With…"; enabled: browser.selectedCount > 0; onClicked: fileOpener.showSelected() }
             Button { id: copyFiles; text: "Copy Files"; enabled: browser.selectedCount > 0; onClicked: fileTasks.copyFiles() }
             Button { id: cutFiles; text: "Cut Files"; enabled: browser.selectedCount > 0; onClicked: fileTasks.cutFiles() }
@@ -1878,7 +1907,7 @@ ApplicationWindow {
             previewTextMatch: {start: previewText.selectionStart, end: previewText.selectionEnd,
                 y: previewText.y + previewText.positionToRectangle(previewText.selectionStart).y,
                 scrollY: previewTextScroll.contentItem.contentY},
-            selectedRows: browser.selectedRows, copyTask: box(copyTask), moveTask: box(moveTask), renameTask: box(renameTask), trashTask: box(trashTask),
+            selectedRows: browser.selectedRows, newFolderTask: box(newFolderTask), copyTask: box(copyTask), moveTask: box(moveTask), renameTask: box(renameTask), trashTask: box(trashTask),
             copyFiles: box(copyFiles), cutFiles: box(cutFiles), pasteFiles: box(pasteFiles),
             undoTask: box(undoTask), taskHistory: box(taskHistory), cancelTask: box(cancelTask),
             taskFeedbackVisible: statusFooter.hasTaskFeedback,

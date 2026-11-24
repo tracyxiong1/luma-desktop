@@ -115,9 +115,10 @@ def history(directory,idle=False):
 
 def enqueue(request,channel,directory):
     batch_id=valid_id(request['id']);items=request['items'];operation=request['file_operation']
-    if operation not in ('copy','move','rename','trash'):raise ValueError('Unknown batch operation')
+    if operation not in ('copy','move','rename','trash','mkdir'):raise ValueError('Unknown batch operation')
     if not 1<=len(items)<=4096:raise ValueError('Select between 1 and 4096 items for one batch')
     if operation=='rename' and len(items)!=1:raise ValueError('Rename one item at a time')
+    if operation == 'mkdir' and len(items) != 1:raise ValueError('Create one folder at a time')
     clipboard = request.get('clipboard_destination')
     if clipboard is not None:
         if operation not in ('copy', 'move'):
@@ -149,7 +150,14 @@ def enqueue(request,channel,directory):
             raise ValueError('The paste destination folder changed; reopen it and try again')
     rows=[];seen=set();already_there=0
     for index,item in enumerate(items):
-        channel.poll();source=os.path.abspath(item['source'])
+        channel.poll()
+        if operation == 'mkdir':
+            destination = w.folder_creation_destination(item)
+            child = dict(id=str(uuid.uuid4()), operation=operation, destination=str(destination),
+                         name=item['name'], folder=item['folder'], folder_identity=item['folder_identity'])
+            rows.append((child['id'], batch_id, index, json.dumps(child, ensure_ascii=True), 'queued'))
+            continue
+        source=os.path.abspath(item['source'])
         if source in seen:raise ValueError('The same item appears more than once')
         seen.add(source)
         expected=item.get('source_identity')
@@ -358,7 +366,7 @@ def details(request,channel,directory):
             receipt=item_receipt(directory, row['id'])
             actual=receipt.get('state')
             if actual in ('completed','failed','cancelled','skipped','undone','recovered','needs_attention'):state=actual
-            items.append(dict(id=row['id'],position=row['position'],source=child['source'],destination=child.get('destination',''),
+            items.append(dict(id=row['id'],position=row['position'],source=child.get('source',''),destination=child.get('destination',''),
                 state=state,message=receipt.get('message',''),undo=receipt.get('undo_available',False) and state=='completed',
                 can_recover=state=='needs_attention', retry_batch=row['retry_batch'] or '',
                 can_retry=not row['retry_batch'] and can_retry(row, child, receipt, value['state'])))

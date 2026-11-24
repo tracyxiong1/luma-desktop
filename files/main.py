@@ -252,6 +252,10 @@ class Browser(QAbstractListModel):
         return (self._favorites is not None and not self._closing and
                 (self.currentFavorite or self.current.directory_identity is not None))
 
+    @Property(bool, notify=changed)
+    def canCreateFolder(self):
+        return not self._closing and self.current.directory_identity is not None and not self.current.read_only
+
     @Property(str, notify=changed)
     def favoriteWarning(self):
         return self._favorite_error or (self._favorites.warning if self._favorites is not None else '')
