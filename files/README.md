@@ -193,7 +193,9 @@ python3 scripts/verify-files.py --preview-animation
 
 ## 文件选择门户
 
-独立会话可通过 `scripts/run-session.sh --with-portal` 启动标准门户前端及 Luma Qt Quick 文件选择器。使用门户的客户端可请求打开、多选、保存或目录选择；过滤器和附加选择随结果返回。保存已有文件需要覆盖确认；确认对象改变时重新选择。选择器只返回位置，不创建或覆盖文件；实际读写由调用应用负责。
+独立会话可通过 `scripts/run-session.sh --with-portal` 启动标准门户前端及 Luma Qt Quick 文件选择器。使用门户的客户端可请求打开、多选、保存或目录选择。过滤器和附加选择随结果返回。保存已有文件需要覆盖确认，确认对象改变时重新选择。选择器返回文件位置，实际保存由调用应用负责。
+
+在保存窗口或目录选择器中，点击 **New Folder…** 或按 Ctrl+Shift+N。确认创建后会自动进入新目录，保存时保留已输入的文件名。按 Esc 可关闭新建弹窗并返回列表。已经创建的文件夹会在取消保存后保留。[新建文件夹验证](../docs/verification/2026-11-16-m2-file-chooser.md#在保存窗口或目录选择器中新建文件夹)
 
 文件列表接受方向键、Home 和 End。多选时按住 Shift 扩展选区，单按 Ctrl 配合这些键只移动焦点。在保存对话框中，用键盘选中文件会把该文件名填入名称框。选中目录时保留草稿名称。[选择器键盘验证](../docs/verification/2026-11-16-m2-file-chooser.md#键盘选择和保存文件名)
 
@@ -201,7 +203,7 @@ python3 scripts/verify-files.py --preview-animation
 
 列表有焦点时，直接输入名称开头可定位文件或文件夹。重复首字母会循环同组条目，停约一秒可开始输入新前缀。保存时，定位到文件会同步填写名称框。[前缀定位验证](../docs/verification/2026-11-16-m2-file-chooser.md#键入文件名定位)
 
-后端与普通 Files 共用异步目录模型，选择器不创建文件任务或预览控制器，也不读取任务历史。验证和覆盖身份核对在独立只读 worker 中执行；Cancel、标准 Request.Close、调用方消失和 UI 故障会回收原请求。启用 `--with-document-portal` 时，标准前端为受支持的沙箱调用方返回应用专属的文档 URI。[文档门户运行条件与验证](../docs/verification/2026-11-18-m2-document-portal.md)
+后端与普通 Files 共用异步目录模型。选择验证、覆盖身份核对及显式创建文件夹使用独立 worker。Cancel、标准 Request.Close、调用方消失和 UI 故障会回收原请求。启用 `--with-document-portal` 时，标准前端为受支持的沙箱调用方返回应用专属的文档 URI。[文档门户运行条件与验证](../docs/verification/2026-11-18-m2-document-portal.md)
 
 ```bash
 python3 scripts/bootstrap-portal.py
