@@ -569,7 +569,38 @@ ApplicationWindow {
                 currentIndex: previewDialog.findOpen ? 1 : 0
                 RowLayout {
                     Layout.fillWidth: true
-                    Label { id: previewStatus; Layout.fillWidth: true; Layout.preferredHeight: 32; Layout.minimumHeight: 32; Layout.maximumHeight: 32; maximumLineCount: 2; elide: Text.ElideRight; text: previewPageNumber.errorText || (filePreview.busy ? "Loading preview…" : filePreview.message); textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: previewPageNumber.errorText ? theme.tokens.colors.errorStrong : theme.tokens.colors.muted }
+                    Label {
+                        id: previewStatus
+                        readonly property bool hasCopyResult: visible && text.length > 0 && text === filePreview.copyNotice
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 32
+                        Layout.minimumHeight: 32
+                        Layout.maximumHeight: 32
+                        leftPadding: 4
+                        rightPadding: 4
+                        maximumLineCount: 2
+                        elide: Text.ElideRight
+                        text: previewPageNumber.errorText || (filePreview.busy ? "Loading preview…" : filePreview.message)
+                        textFormat: Text.PlainText
+                        wrapMode: Text.WordWrap
+                        color: previewPageNumber.errorText ? theme.tokens.colors.errorStrong : theme.tokens.colors.muted
+                        Accessible.name: text
+                        Accessible.focusable: hasCopyResult
+                        onHasCopyResultChanged: {
+                            // Qt only removes a tab stop after it has lost focus.
+                            if (!hasCopyResult && activeFocus) {
+                                previewPane.forceActiveFocus(Qt.OtherFocusReason)
+                                previewDialog.focusContent()
+                            }
+                            activeFocusOnTab = hasCopyResult
+                        }
+                        background: Rectangle {
+                            visible: previewStatus.activeFocus && previewStatus.hasCopyResult && root.active
+                            color: "transparent"
+                            border.width: 2
+                            border.color: theme.tokens.colors.focus
+                        }
+                    }
                     Button {
                         id: previewAnimation
                         visible: filePreview.canPlayAnimation

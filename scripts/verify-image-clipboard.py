@@ -104,6 +104,16 @@ def exercise(desk, folder, original, record):
         return [event for event in actor.request('events', after=after)
                 if event['member'] == 'Announcement' and event['args'][3] == text]
 
+    def keyboard_copy_result(actor, text):
+        status = actor.node(text, 'label')
+        assert 'focusable' in status['states'] and 'focused' not in status['states'], status
+        desk.send('key', 'shift+Tab')
+        focused = actor.node(text, 'label', focused=True)
+        assert focused['path'] == status['path']
+        desk.send('key', 'Tab')
+        actor.node('Copy Image', 'push button', focused=True)
+        return focused
+
     actor = accessibility(desk.session, run)
     try:
         wait(lambda: actor.request('retarget', pid=files['pid']), 'Files AT-SPI for image copy')
@@ -120,10 +130,14 @@ def exercise(desk, folder, original, record):
                  and event['args'][:2] == ['showing', 1]]
         assert len(shown) == 1 and shown[0]['sender'] == notice['service'], shown
         assert actor.node('01-full-size.png', 'graphic', focused=True)['path'] == image['path']
+        desk.send('key', 'shift+Tab')
+        actor.node('Copy Image', 'push button', focused=True)
+        readable_success = keyboard_copy_result(actor, copied_text)
     finally:
         actor.close()
     record('Qt preview Ctrl+C publishes an image and a legacy result notification without moving graphic focus',
            showing=shown[0])
+    record('keyboard focus can return to the visible copied result and continue to Copy Image', status=readable_success)
 
     gtk = wait(lambda: named('Luma GTK Probe'), 'native GTK window')
     legacy = wait(lambda: named('Luma X11 Probe'), 'XWayland GTK window')
@@ -202,6 +216,17 @@ def exercise(desk, folder, original, record):
         events = wait(lambda: announcements(actor, mark, limit_text), 'copy limit has an AT-SPI Announcement')
         assert len(events) == 1 and events[0]['sender'] == scope['service'] and events[0]['args'][1] == 1
         assert not actor.find(limit_text, 'notification')
+        button = actor.node('Copy Image', 'push button')
+        assert actor.request('focus', path=button['path'])
+        actor.node('Copy Image', 'push button', focused=True)
+        readable_error = keyboard_copy_result(actor, limit_text)
+        desk.send('key', 'shift+Tab')
+        actor.node(limit_text, 'label', focused=True)
+        mark = last_event(actor)
+        desk.send('key', 'ctrl+c')
+        actor.node('02-over-limit.png', 'graphic', focused=True)
+        repeat_events = wait(lambda: announcements(actor, mark, limit_text), 'retry announces the current copy limit')
+        assert len(repeat_events) == 1, repeat_events
     finally:
         actor.close()
     assert generation() == before
@@ -209,6 +234,8 @@ def exercise(desk, folder, original, record):
     paste_gtk(gtk, 'gtk', 3)
     record('oversized copy sends one polite AT-SPI Announcement and keeps the preview and old clipboard usable',
            announcement=events[0])
+    record('keyboard focus exposes the complete copy error even in the narrow preview', status=readable_error)
+    record('retrying a copy from the focused result returns focus to the image and reports the new result')
 
     activate(files)
     desk.click(desk.window(application.FILES), state()['ui']['previewPrevious'])
