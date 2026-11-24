@@ -34,6 +34,7 @@ BROWSER_LIMITS = {
     'probe_timeout_s': 3.0,
     'graphics_timeout_s': 3.0,
     'graphics_progress_limit_s': 12.0,
+    'layout_frame_limit_s': 24.0,
     'receipt_window_bytes': LIMITS['receipt_window_bytes'],
     'send_bytes': 64 * 1024,
     'send_age_s': 1.0,
@@ -178,6 +179,9 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False):
     started = time.monotonic()
     next_ping = started + LIMITS['heartbeat_interval_s']
     websocket.receipt_window = receipts
+    # Read ahead by one receipt window. Once the browser is pacing delivery,
+    # let the backend socket carry the rest of the backpressure.
+    output_limit = LIMITS['receipt_window_bytes'] if receipts else LIMITS['output_bytes']
     stats = {'reason': 'closed', 'peak_input_bytes': 0, 'peak_output_bytes': 0,
              'peak_input_chunks': 0, 'peak_output_chunks': 0, 'peak_unconfirmed_bytes': 0}
     websocket.setblocking(False)
@@ -197,10 +201,13 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False):
         if receipts:
             if ((outgoing or websocket.sent_bytes > websocket.received_bytes)
                     and now - websocket.last_receipt >= LIMITS['output_age_s']):
+                stats['output_timeout_phase'] = 'receipt'
                 raise Expired('output_timeout')
             if outgoing and now - outgoing[0][1] >= LIMITS['oldest_output_s']:
+                stats['output_timeout_phase'] = 'queue'
                 raise Expired('output_timeout')
         elif outgoing and now - outgoing[0][1] >= LIMITS['output_age_s']:
+            stats['output_timeout_phase'] = 'queue'
             raise Expired('output_timeout')
         if websocket.message_started is not None and now - websocket.message_started >= LIMITS['input_age_s']:
             raise Expired('message_timeout')
@@ -227,7 +234,7 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False):
                                    + len(outgoing[0][0]) <= LIMITS['receipt_window_bytes']):
                     pending = ('data', outgoing[0][0])
             reads = [websocket]
-            if output_size < LIMITS['output_bytes'] and len(outgoing) < LIMITS['queue_chunks']:
+            if output_size < output_limit and len(outgoing) < LIMITS['queue_chunks']:
                 reads.append(target)
             writes = ([websocket] if pending else []) + ([target] if incoming else [])
             readable, writable, _ = select.select(reads, writes, [], 0 if websocket.pending() else .05)
@@ -291,7 +298,7 @@ def proxy(websocket, target, cancelled=lambda: False, *, receipts=False):
                     pass
             if target in readable:
                 try:
-                    data = target.recv(min(CHUNK, LIMITS['output_bytes'] - output_size))
+                    data = target.recv(min(CHUNK, output_limit - output_size))
                     if not data:
                         raise Expired('target_closed')
                     now = time.monotonic()

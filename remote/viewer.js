@@ -114,13 +114,15 @@ class ClearRFB extends RFB {
   _framebufferUpdate() {
     const complete = super._framebufferUpdate();
     if (complete) {
-      if (this.unpaintedFrame?.length === 0) {
+      const fullFrame = this.unpaintedFrame?.length === 0;
+      if (fullFrame) {
         this.fullFrameReady = true;
         this.unpaintedFrame = null;
       }
-      this.health?.frameDecoded();
+      this.health?.frameDecoded(fullFrame);
       if (this.waitingForOutputBoundary && this.outputRefresh.boundaryReceived) {
         this.outputRefresh.startedAt = performance.now();
+        this.outputRefresh.deadline = this.health.startLayoutFrame(this.outputRefresh.startedAt);
         if (this.encodingsDeferred) {
           this.encodingsDeferred = false;
           this._sendEncodings();
@@ -646,12 +648,19 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
       const secondaryReady = !secondaryChange ||
         (rotating ? right?.rotation === secondaryChange.rotation : secondary === secondaryChange.connected);
       const hasPresentation = !refreshNeeded || output.presented_configuration_id === applied.configuration_id;
+      const now = performance.now();
       if (hasExpectedGeometry && secondaryReady && hasPresentation) {
-        frameDeadline ??= performance.now() + frameBudget;
+        frameDeadline ??= now + frameBudget;
         if (refreshNeeded && !refresh) {
           refresh = client.requestOutputFrame();
         }
       }
+      // Keep the marker deadline short. Only a marker decoded within it
+      // starts the bounded budget for transferring the fresh full frame.
+      const startedAt = refresh?.startedAt;
+      const deadline = startedAt != null && startedAt < frameDeadline
+        ? refresh.deadline : frameDeadline ?? geometryDeadline;
+      if (now >= deadline) throw new Error('Output did not settle');
       if (hasExpectedGeometry && secondaryReady && hasPresentation && (!refreshNeeded || refresh) &&
           client.fullFrameReady &&
           !client._display.pending()) {
@@ -673,12 +682,6 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
           (imeEnabled ? '中文请点击“中 / 英”后输入拼音。' : '此会话未启用中文输入法。');
         return;
       }
-      // Draining through the marker and receiving the requested full refresh
-      // are separate phases. A late marker cannot renew an expired wait.
-      const startedAt = refresh?.startedAt;
-      const deadline = startedAt != null && startedAt < frameDeadline
-        ? startedAt + frameBudget : frameDeadline ?? geometryDeadline;
-      if (performance.now() >= deadline) throw new Error('Output did not settle');
       await new Promise(resolve => setTimeout(resolve, 100));
     }
   } catch {

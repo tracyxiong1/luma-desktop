@@ -11,6 +11,7 @@ export class ConnectionHealth {
     this.framePending = null;
     this.frameProgressAt = null;
     this.frameProgressBytes = 0;
+    this.layoutFrameDeadline = null;
     this.receivedBytes = 0;
     this.acknowledgedBytes = 0;
     this.sentBytes = 0;
@@ -66,10 +67,17 @@ export class ConnectionHealth {
     this.tick();
   }
 
-  frameDecoded() {
+  startLayoutFrame(startedAt) {
+    const limit = this.limits.layout_frame_limit_s ?? this.limits.graphics_progress_limit_s ?? this.limits.graphics_timeout_s;
+    this.layoutFrameDeadline = startedAt + limit * 1000;
+    return this.layoutFrameDeadline;
+  }
+
+  frameDecoded(fullFrame = false) {
     if (!this.check()) return;
     this.framePending = null;
     this.frameProgressAt = null;
+    if (fullFrame) this.layoutFrameDeadline = null;
   }
 
   frameFragment() {
@@ -130,8 +138,9 @@ export class ConnectionHealth {
       const frameAge = now - this.framePending;
       const timeout = this.limits.graphics_timeout_s * 1000;
       const lastProgressAge = this.frameProgressAt === null ? null : now - this.frameProgressAt;
+      const deadline = this.layoutFrameDeadline ?? this.framePending + this.limits.graphics_progress_limit_s * 1000;
       const progressing = this.limits.receipt_window_bytes && lastProgressAge !== null &&
-        lastProgressAge < timeout && frameAge < this.limits.graphics_progress_limit_s * 1000;
+        lastProgressAge < timeout && now < deadline;
       if (frameAge >= timeout && !progressing) {
         this.fail('graphics_timeout', {pendingFrameAgeMs: Math.round(frameAge),
           lastFrameProgressAgeMs: lastProgressAge === null ? null : Math.round(lastProgressAge)});
