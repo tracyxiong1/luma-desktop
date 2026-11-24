@@ -142,7 +142,7 @@ GIF 和 WebP 动图打开时显示首帧。选择 **Play** 播放，选择 **Pau
 
 JPEG 按 EXIF 方向显示转正后的宽高，复制转正后的原尺寸像素。[JPEG 方向验证](../docs/verification/2026-11-16-m2-file-preview.md#jpeg-的-exif-方向与缩放)
 
-多页 TIFF 显示和复制首幅图像。[TIFF 验证](../docs/verification/2026-11-16-m2-file-preview.md#tiff-读取与释放)
+多页 TIFF 可用 Page Down／Page Up、前后页按钮或页码框翻页。Copy Image 复制当前页的原尺寸像素。[TIFF 翻页验证](../docs/verification/2026-11-16-m2-file-preview.md#多页-tiff-翻页与复制)
 
 图片和 PDF 预览中，Ctrl+= 放大，Ctrl+- 缩小，Ctrl+0 恢复 Fit。预览图形有焦点边框时，可以用方向键查看放大后超出显示区域的部分。
 
