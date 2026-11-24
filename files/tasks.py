@@ -157,6 +157,10 @@ class FileTasks(QObject):
     @Property(str,notify=changed)
     def conflictName(self):return display(self._task.get('conflict',{}).get('name',''))
 
+    @Property(bool, notify=changed)
+    def conflictCanApplyRemaining(self):
+        return self.conflict and self._task.get('conflict', {}).get('can_apply_remaining', False)
+
     @Property(bool,notify=changed)
     def canUndo(self):return not self.busy and latest_undo(self._history) is not None
 
@@ -635,10 +639,11 @@ class FileTasks(QObject):
                 and any(row['id'] == batch_id and row.get('can_undo_completed') for row in self._batches)):
             self.launch(dict(operation='undo_batch', target_id=batch_id))
 
-    @Slot(str)
-    def choose(self,choice):
+    @Slot(str, bool)
+    def choose(self, choice, apply_remaining):
         if self.conflict:
-            self.send(dict(command='choice',choice=choice))
+            self.send(dict(command='choice', choice=choice, item_id=self._task['id'],
+                           apply_remaining=apply_remaining and self.conflictCanApplyRemaining))
             # Hide the prompt while the worker applies the original answer.
             self._task=dict(self._task,state='resolving_conflict');self.changed.emit()
 

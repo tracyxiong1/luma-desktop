@@ -235,6 +235,52 @@ raise SystemExit(w.main())
             assert any(e.get('event')=='error'for e in events)and not(dest/'duplicate').exists()
             check('duplicate batch UUID is rejected without admitting another copy')
             if worker == WORKER:
+                def conflict_prompt(job):
+                    while (event := message(job)) is not None:
+                        if event.get('task', {}).get('state') == 'waiting_conflict':
+                            return event['task']
+                    raise AssertionError('the queue worker exited before offering the conflict')
+
+                def choose_conflict(job, task, choice, *, apply_remaining=False):
+                    answer = dict(command='choice', choice=choice, item_id=task['id'],
+                                  apply_remaining=apply_remaining)
+                    job[0].stdin.write(json.dumps(answer).encode()+b'\n')
+                    job[0].stdin.flush()
+
+                targets = [dest/f'policy-{index}.txt' for index in range(3)]
+                for target in targets:
+                    target.write_text('occupied')
+                scope_id = enqueue([item(source, target) for source, target in zip(originals, targets[:2])])
+                job = start(dict(operation='run_batch', target_id=scope_id))
+                earlier = conflict_prompt(job)
+                choose_conflict(job, earlier, 'skip')
+                later = conflict_prompt(job)
+                assert later['id'] != earlier['id'] and not later['conflict']['can_apply_remaining']
+                choose_conflict(job, earlier, 'replace', apply_remaining=True)
+                choose_conflict(job, later, 'cancel')
+                assert batch(finish(job), scope_id)['counts'] == {'skipped': 1, 'cancelled': 1}
+                assert all(target.read_text() == 'occupied' for target in targets)
+                check('an answer tied to an earlier conflict cannot replace the next destination')
+
+                targets[1].unlink()
+                targets[1].mkdir()
+                scope_id = enqueue([item(source, target) for source, target in zip(originals, targets)])
+                job = start(dict(operation='run_batch', target_id=scope_id))
+                first_prompt = conflict_prompt(job)
+                assert first_prompt['conflict']['can_apply_remaining']
+                choose_conflict(job, first_prompt, 'skip', apply_remaining=True)
+                assert conflict_prompt(job)['conflict']['path'] == str(targets[1])
+                job[0].kill()
+                assert job[0].wait(timeout=5) == -signal.SIGKILL
+                command('resume_batch', target_id=scope_id)
+                resumed = start(dict(operation='run_batch', target_id=scope_id))
+                last = conflict_prompt(resumed)
+                assert last['conflict']['path'] == str(targets[2]) and not last['conflict']['can_apply_remaining']
+                choose_conflict(resumed, last, 'skip')
+                assert batch(finish(resumed), scope_id)['counts'] == {'needs_attention': 1, 'skipped': 2}
+                assert targets[2].read_text() == 'occupied'
+                check('restarting an interrupted batch asks for a fresh decision on its unstarted conflicts')
+
                 owner_program = r'''
 import json
 import os

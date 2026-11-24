@@ -1106,16 +1106,31 @@ ApplicationWindow {
         contentItem: ColumnLayout {
             Label { Layout.fillWidth: true; text: fileTasks.conflictName; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
             Label { Layout.fillWidth: true; text: "Replace keeps the existing item in Trash for undo."; wrapMode: Text.WordWrap }
+            CheckBox {
+                id: applyRemaining
+                text: "Apply to remaining conflicts of this kind"
+                visible: fileTasks.conflictCanApplyRemaining
+            }
             RowLayout {
-                Button { id: keepBoth; text: "Keep both"; onClicked: fileTasks.choose("keep_both") }
-                Button { id: replaceTask; text: "Replace"; onClicked: fileTasks.choose("replace") }
-                Button { id: skipTask; text: "Skip"; onClicked: fileTasks.choose("skip") }
-                Button { id: cancelConflict; text: "Cancel"; onClicked: fileTasks.choose("cancel") }
+                Button { id: keepBoth; text: "Keep both"; onClicked: fileTasks.choose("keep_both", applyRemaining.checked) }
+                Button { id: replaceTask; text: "Replace"; onClicked: fileTasks.choose("replace", applyRemaining.checked) }
+                Button { id: skipTask; text: "Skip"; onClicked: fileTasks.choose("skip", applyRemaining.checked) }
+                Button { id: cancelConflict; text: "Cancel"; onClicked: fileTasks.choose("cancel", false) }
                 Button { id: closeConflict; text: "Close Files…"; onClicked: root.close() }
             }
         }
     }
-    Connections { target: fileTasks; function onChanged() { if (fileTasks.conflict) conflictDialog.open(); else conflictDialog.close(); } }
+    Connections {
+        target: fileTasks
+        function onChanged() {
+            if (fileTasks.conflict) {
+                conflictDialog.open();
+            } else {
+                applyRemaining.checked = false;
+                conflictDialog.close();
+            }
+        }
+    }
     Dialog {
         id: closeTask
         anchors.centerIn: parent
@@ -2525,6 +2540,9 @@ ApplicationWindow {
             recoveryPlan: fileTasks.recoveryPlan,
             operationVisible: operationDialog.visible, operationOpening: operationOpening, operationKind: operationDialog.operation, operationAccept: box(operationDialog.standardButton(Dialog.Ok)), destination: box(destination), destinationText: destination.text,
             conflictVisible: conflictDialog.visible, keepBoth: box(keepBoth), replaceTask: box(replaceTask), skipTask: box(skipTask), cancelConflict: box(cancelConflict),
+            conflictOpened: conflictDialog.opened,
+            conflictApplyRemaining: applyRemaining.visible ? box(applyRemaining) : null,
+            conflictApplyRemainingChecked: applyRemaining.checked,
             visibleRows: rows, visiblePlaces: locations, crumbs: crumbs});
         }
     }

@@ -174,14 +174,18 @@ class Channel:
         messages=self.pending+self.read();self.pending=[]
         for message in messages:
             if message.get('command')=='cancel':self.cancelled=True
-            elif message.get('command')=='choice':self.choices.append(message['choice'])
+            elif message.get('command')=='choice':self.choices.append(message)
         if not self.cancelled and self.cancel_check is not None and self.cancel_check():
             self.cancelled = True
         if self.cancelled:raise Cancelled()
-    def choice(self):
-        while not self.choices:
-            self.poll();time.sleep(.02)
-        return self.choices.pop(0)
+    def choice(self, item_id):
+        while True:
+            self.poll()
+            while self.choices:
+                message = self.choices.pop(0)
+                if 'item_id' not in message or message['item_id'] == item_id:
+                    return message
+            time.sleep(.02)
 
 
 def trash_location(source):
@@ -386,8 +390,10 @@ def check_copy_inventory(path, expected, message, channel=None):
 
 
 class Task:
-    def __init__(self, request, channel, directory):
+    def __init__(self, request, channel, directory, *, conflict_rules=None, has_remaining=False):
         self.channel,self.directory=channel,directory
+        self.conflict_rules = {} if conflict_rules is None else conflict_rules
+        self.has_remaining = has_remaining
         self.value=dict(version=2,id=request['id'],operation=request['operation'],state='preparing',
             source=request.get('source'),destination=request.get('destination'),bytes_done=0,bytes_total=0,created_ns=time.time_ns(),undo_available=False,mutations=[])
         self.path=directory/(self.value['id']+'.json')
@@ -526,11 +532,24 @@ class Task:
         else:raise ValueError('This file type cannot be copied yet')
         if identity(source)!=before:raise ValueError('The source changed during the copy; no destination was published')
     def resolve(self, source, target):
-        if not exists(target):return target,None
-        if os.path.samestat(os.lstat(source),os.lstat(target)):raise ValueError('The source and destination are the same item')
-        expected=identity(target)
-        self.update('waiting_conflict',conflict=dict(path=target,name=Path(target).name))
-        choice=self.channel.choice()
+        try:
+            expected = identity(target)
+        except FileNotFoundError:
+            return target, None
+        original = os.lstat(source)
+        if (original.st_dev, original.st_ino) == (expected['dev'], expected['ino']):
+            raise ValueError('The source and destination are the same item')
+        types = (stat.S_IFMT(original.st_mode), stat.S_IFMT(expected['mode']))
+        choice = self.conflict_rules.get(types)
+        if choice is None:
+            item_id = self.value['id']
+            self.update('waiting_conflict', conflict=dict(path=target, name=Path(target).name,
+                                                           can_apply_remaining=self.has_remaining))
+            answer = self.channel.choice(item_id)
+            choice = answer.get('choice')
+            if (self.has_remaining and answer.get('item_id') == item_id
+                    and answer.get('apply_remaining') is True and choice in ('keep_both', 'replace', 'skip')):
+                self.conflict_rules[types] = choice
         if choice=='cancel':raise Cancelled()
         if choice=='skip':return None,None
         if choice=='keep_both':

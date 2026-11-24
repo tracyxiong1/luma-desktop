@@ -439,6 +439,8 @@ def run(request,channel,directory):
             return bool(db.execute('SELECT cancel_requested FROM batches WHERE id=?', (batch_id,)).fetchone()[0])
 
         sampled = request.get('sample_progress') and value['total'] >= SAMPLED_BATCH_MIN_ITEMS
+        remaining = value['remaining']
+        conflict_rules = {}
         batch_dirty = False
         latest_task = None
         next_report = 0.0
@@ -497,9 +499,10 @@ def run(request,channel,directory):
                         return
                     db.execute('UPDATE items SET state="running" WHERE id=?',(row['id'],))
                 item_changed()
+                remaining -= 1
                 child=json.loads(row['request'])
                 try:
-                    task=w.Task(child,channel,directory)
+                    task=w.Task(child,channel,directory,conflict_rules=conflict_rules,has_remaining=remaining > 0)
                     task.execute(child)
                     state=task.value['state']
                 except BaseException as error:
