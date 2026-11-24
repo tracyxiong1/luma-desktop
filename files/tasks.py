@@ -2,6 +2,7 @@
 import json
 import os
 from pathlib import Path
+import stat
 import sys
 import uuid
 
@@ -187,9 +188,21 @@ class FileTasks(QObject):
         source=self._draft.get('source','')
         if self._draft.get('operation') == 'mkdir':return 'New Folder'
         if self.draftBatch:return display(self._draft['folder'])
-        if self._draft.get('operation')=='rename':return display(Path(source).name)
         path=Path(source)
+        if self._draft.get('operation') == 'rename':
+            # The visible label can contain escape sequences or replacement characters.
+            # Start with an empty editor when it cannot represent the original name.
+            return path.name if display(path.name) == path.name else ''
         return display(str(path.with_name(path.stem+' copy'+path.suffix))) if source else ''
+
+    @Property(int, notify=changed)
+    def renameSelectionEnd(self):
+        if self._draft.get('operation') != 'rename':
+            return 0
+        name = self.suggestion
+        mode = self._draft['items'][0]['source_identity']['mode']
+        stem = name if stat.S_ISDIR(mode) else Path(name).stem
+        return len(stem.encode('utf-16-le')) // 2
 
     @Slot(str,result=bool)
     def prepare(self,operation):
@@ -205,7 +218,7 @@ class FileTasks(QObject):
         self._message='';self.changed.emit();return True
 
     @Slot(str, result=bool)
-    def validFolderName(self, name):
+    def validEntryName(self, name):
         return valid_entry_name(name)
 
     def selected_items(self, operation='copy'):
@@ -450,9 +463,12 @@ class FileTasks(QObject):
             return
         operation=self._draft['operation'];items=[dict(i)for i in self._draft['items']]
         if operation=='rename':
-            if not destination or destination in ('.','..')or '/' in destination or '\x00' in destination:
+            if not valid_entry_name(destination):
                 self._message='Enter a file name without a slash.';self.changed.emit();return
-            items[0]['destination']=str(Path(items[0]['source']).with_name(destination))
+            source = Path(items[0]['source'])
+            if destination == source.name:
+                return
+            items[0]['destination'] = str(source.with_name(destination))
         elif operation!='trash':
             if not os.path.isabs(destination)or '\x00' in destination:
                 self._message='Enter an absolute destination '+('folder.'if len(items)>1 else 'path including the file name.');self.changed.emit();return

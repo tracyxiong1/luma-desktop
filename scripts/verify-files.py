@@ -40,6 +40,7 @@ def main():
     parser.add_argument('--sort-trials', type=int, default=1, help='sort reversals to measure with --large-directory')
     parser.add_argument('--scan-stability', action='store_true', help='verify file row identity across real directory scans')
     parser.add_argument('--history-selection', action='store_true', help='verify selection and focus across directory history')
+    parser.add_argument('--rename-draft', action='store_true', help='verify the Rename editor and raw filename handling')
     parser.add_argument('--filename-jump', action='store_true', help='verify keyboard filename prefix navigation')
     parser.add_argument('--favorites', action='store_true', help='verify the sidebar and profile-persisted folder favorites')
     parser.add_argument('--new-folder', action='store_true', help='create and undo folders through the Files dialog and queue')
@@ -1003,6 +1004,86 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 assert history_selection(loaded(branch)) == dict(selection=['branch.txt'], focus='branch.txt')
                 record('repeat visits have independent selections and a new branch replaces the old forward history')
                 navigate_history(fixture)
+            if args.rename_draft:
+                rename_folder = fixture/'Rename draft'
+                rename_folder.mkdir()
+                ordinary = rename_folder/'report-😀.tar.gz'
+                hidden_name = rename_folder/'.profile'
+                directory = rename_folder/'Planning.v2'
+                raw = rename_folder/os.fsdecode(b'raw-\xff.txt')
+                control_name = rename_folder/'line\nbreak.txt'
+                directory.mkdir()
+                for path in (ordinary, hidden_name, raw, control_name):
+                    path.write_bytes(b'original bytes')
+
+                def show_path(path):
+                    ev('key', 'ctrl+l', 'ctrl+a')
+                    ev('type', '--clearmodifiers', str(path))
+                    ev('key', 'Return')
+                    return loaded(path)
+
+                def open_rename(display_name, keyboard=True):
+                    choose(display_name, False)
+                    opening = files()['ui']['operationOpening']
+                    if keyboard:
+                        ev('key', 'F2')
+                    else:
+                        click('renameTask')
+                    value = wait(lambda: ui if (ui := files()['ui'])['operationVisible']
+                                 and ui['operationOpening'] > opening and ui['destination']['focused'] else None,
+                                 'the actual Rename editor is focused')
+                    return dict(text=value['destinationText'], selection=value['destinationSelection'],
+                                accepts=value['operationAccept']['enabled'])
+
+                def cancel_rename():
+                    ev('key', 'Escape')
+                    wait(lambda: not files()['ui']['operationVisible'], 'the Rename editor cancels')
+
+                def rename_and_undo(original, typed, renamed):
+                    identity = original.stat().st_ino
+                    ev('type', '--clearmodifiers', typed)
+                    wait(lambda: files()['ui']['destinationText'] == renamed.name
+                         and files()['ui']['operationAccept']['enabled'], 'the typed name is eligible')
+                    ev('key', 'Return')
+                    wait(lambda: renamed.exists() and not files()['task_busy']
+                         and not files()['ui']['operationVisible'], 'the queued Rename completes')
+                    assert not original.exists() and renamed.stat().st_ino == identity and renamed.read_bytes() == b'original bytes'
+                    loaded(rename_folder)
+                    click('undoTask')
+                    wait(lambda: original.exists() and not files()['task_busy'], 'Undo restores the original entry')
+                    assert not renamed.exists() and original.stat().st_ino == identity
+                    loaded(rename_folder)
+
+                show_path(rename_folder)
+                result['rename_editor'] = dict(ordinary=open_rename(ordinary.name))
+                cancel_rename()
+                result['rename_editor']['raw'] = open_rename('raw-�.txt', keyboard=False)
+                cancel_rename()
+                assert result['rename_editor']['ordinary'] == dict(text=ordinary.name, selection='report-😀.tar', accepts=False)
+                assert result['rename_editor']['raw'] == dict(text='', selection='', accepts=False)
+
+                open_rename(ordinary.name)
+                ev('key', 'Return')
+                wait(lambda: files()['ui']['operationVisible'] and not files()['ui']['operationAccept']['enabled'],
+                     'an unchanged name leaves the Rename editor open')
+                rename_and_undo(ordinary, 'updated', rename_folder/'updated.gz')
+                record('F2 selects the Unicode stem, preserves the final suffix and keeps Rename and Undo on the original inode')
+
+                for path in (directory, hidden_name):
+                    assert open_rename(path.name) == dict(text=path.name, selection=path.name, accepts=False)
+                    cancel_rename()
+                record('a dotted folder and a leading-dot filename select the full name')
+
+                for path, display_name in ((raw, 'raw-�.txt'), (control_name, r'line\nbreak.txt')):
+                    assert open_rename(display_name, keyboard=False) == dict(text='', selection='', accepts=False)
+                    previous = files()['task_history']
+                    ev('key', 'Return')
+                    wait(lambda: files()['ui']['operationVisible'] and not files()['ui']['operationAccept']['enabled'],
+                         'the raw name requires an explicit destination')
+                    assert path.exists() and files()['task_history'] == previous
+                    rename_and_undo(path, 'safe.txt', rename_folder/'safe.txt')
+                record('lossy display names open a blank field and only an explicit new name starts a reversible task')
+                show_path(fixture)
             if args.context_menu or args.copy_location:
                 def selected_names():
                     value = files()

@@ -1047,7 +1047,13 @@ ApplicationWindow {
         operationDialog.operation = operation;
         destination.text = fileTasks.suggestion;
         operationDialog.open();
-        if (operation !== "trash") Qt.callLater(() => { destination.forceActiveFocus(); destination.selectAll(); });
+        const opening = operationOpening;
+        if (operation !== "trash") Qt.callLater(() => {
+            if (!operationDialog.visible || operationOpening !== opening) return;
+            destination.forceActiveFocus();
+            if (operation === "rename") destination.select(0, fileTasks.renameSelectionEnd);
+            else destination.selectAll();
+        });
     }
     Shortcut { sequence: "F2"; onActivated: root.taskDialog("rename") }
     Shortcut {
@@ -1060,7 +1066,9 @@ ApplicationWindow {
         height: Math.min(230, root.height - 24)
         property string operation: "copy"
         readonly property bool creatingFolder: operation === "mkdir"
-        readonly property bool validDestination: !creatingFolder || fileTasks.validFolderName(destination.text)
+        readonly property bool renaming: operation === "rename"
+        readonly property bool validName: (!creatingFolder && !renaming) || fileTasks.validEntryName(destination.text)
+        readonly property bool validDestination: validName && (!renaming || destination.text !== fileTasks.suggestion)
         anchors.centerIn: parent
         width: Math.min(500, root.width - 24)
         modal: true
@@ -1078,7 +1086,7 @@ ApplicationWindow {
             Label {
                 Layout.fillWidth: true
                 text: operationDialog.creatingFolder ? "Folder name" : (operationDialog.operation === "trash"
-                    ? "You can undo this task from its history." : operationDialog.operation === "rename"
+                    ? "You can undo this task from its history." : operationDialog.renaming
                     ? "New name" : fileTasks.draftBatch ? "Destination folder for all selected items"
                     : "Destination path, including the file name")
                 wrapMode: Text.WordWrap
@@ -1088,15 +1096,15 @@ ApplicationWindow {
                 objectName: "task-destination"
                 Layout.fillWidth: true
                 visible: operationDialog.operation !== "trash"
-                Accessible.name: operationDialog.creatingFolder ? "Folder name" : "Task destination"
+                Accessible.name: operationDialog.creatingFolder ? "Folder name" : (operationDialog.renaming ? "New name" : "Task destination")
                 selectByMouse: true
                 onTextEdited: taskNotice.destinationEdited()
                 onAccepted: if (operationDialog.validDestination) operationDialog.accept()
             }
             Label {
                 Layout.fillWidth: true
-                visible: !operationDialog.validDestination
-                text: "Enter a folder name without a slash."
+                visible: !operationDialog.validName
+                text: operationDialog.creatingFolder ? "Enter a folder name without a slash." : "Enter a name without a slash."
                 color: theme.tokens.colors.errorStrong
                 wrapMode: Text.WordWrap
                 Accessible.role: Accessible.AlertMessage
@@ -2684,6 +2692,7 @@ ApplicationWindow {
             closeConflict: box(closeConflict), recoveryVisible: recoveryDialog.visible, recoveryAccept: box(recoveryDialog.standardButton(Dialog.Ok)), recoveryReject: box(recoveryDialog.standardButton(Dialog.Cancel)),
             recoveryPlan: fileTasks.recoveryPlan,
             operationVisible: operationDialog.visible, operationOpening: operationOpening, operationKind: operationDialog.operation, operationAccept: box(operationDialog.standardButton(Dialog.Ok)), destination: box(destination), destinationText: destination.text,
+            destinationSelection: destination.selectedText,
             conflictVisible: conflictDialog.visible, keepBoth: box(keepBoth), replaceTask: box(replaceTask), skipTask: box(skipTask), cancelConflict: box(cancelConflict),
             conflictOpened: conflictDialog.opened,
             conflictApplyRemaining: applyRemaining.visible ? box(applyRemaining) : null,
