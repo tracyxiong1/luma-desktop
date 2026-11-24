@@ -459,6 +459,52 @@ def exercise(desk, folder, original, record):
     assert rgba.size == (160, 120) and rgba.getpixel((80, 60)) == (20, 160, 85, 255)
     record('reopening the link previews and copies the replacement pixels at full size')
 
+    def image_render_after(previous):
+        def settled():
+            view = state()
+            preview = view['preview']
+            if (preview['generation'] > previous and preview['name'] == '08-linked.png'
+                    and view['ui']['previewOpened'] and not preview['busy']
+                    and (preview['status'] == 'error'
+                         or preview['status'] == 'ready' and view['ui']['previewImageStatus'] == 1)):
+                return preview
+        return wait(settled, 'the linked image render settles')
+
+    activate(files)
+    old = preview_ready('08-linked.png')
+    assert old['preview']['copy_message'] == copied_text
+    Image.new('RGB', (160, 120), (25, 80, 210)).save(replacement)
+    replacement.replace(target)
+    assert target.stat().st_ino != old['preview']['target_identity']['ino']
+    assert preview_center() == (20, 160, 85)
+    before = generation()
+    desk.click(desk.window(application.FILES), old['ui']['previewZoomIn'])
+    refused = image_render_after(old['preview']['generation'])
+    assert refused['status'] == 'error', f"zoom adopted a replacement image: {refused['status']}"
+    assert 'image changed' in refused['message'].lower() and not refused['image_url'] and not refused['copy_message']
+    assert generation() == before
+
+    response = (desk.remote.configure_output(800, 600, 1.25) if desk.remote else
+                control.request('configure_output', width=800, height=600, scale=1.25))
+    assert response['status'] == 'accepted', response
+    wait(lambda: state()['ui'].get('scale') == 1.25 and not desk.window(application.FILES)['layout_pending'],
+         'the original preview window settles on the resized output')
+    resized = image_render_after(refused['generation'])
+    assert resized['status'] == 'error' and 'image changed' in resized['message'].lower()
+    assert not resized['image_url'] and generation() == before
+    record('zoom and a later output change refuse a replaced image without restoring a previous success message')
+
+    desk.click(desk.window(application.FILES), state()['ui']['previewRetry'])
+    updated = image_render_after(resized['generation'])
+    assert updated['status'] == 'ready' and updated['target_identity']['ino'] == target.stat().st_ino
+    wait(lambda: preview_center() == (25, 80, 210), 'Retry paints the new image')
+    desk.click(desk.window(application.FILES), state()['ui']['previewCopyImage'])
+    wait(lambda: state()['preview']['copy_message'] == copied_text and generation() > before,
+         'the refreshed preview copies the new image')
+    rgba = paste_image(gtk, 'gtk', 12)
+    assert rgba.size == (160, 120) and rgba.getpixel((80, 60)) == (25, 80, 210, 255)
+    record('explicit Retry reads the replacement and makes its full-size pixels available to GTK')
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

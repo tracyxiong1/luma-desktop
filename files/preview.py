@@ -528,7 +528,7 @@ class Preview(QObject):
     def start(self,row,*,copy_image):
         self.cancel();self._generation+=1;generation=self._generation
         signature=self.signature(row)
-        document_target = self._target_identity if signature == self._signature else None
+        preview_target = self._target_identity if signature == self._signature else None
         copy_target = self._result['target_identity'] if copy_image else None
         view_key = (signature, self._page)
         if view_key != self._view_key:
@@ -580,12 +580,12 @@ class Preview(QObject):
                     self._password_needed = value.get('status') == 'password_required'
                     if value.get('status') != 'ready' or value.get('kind') != 'pdf':
                         self._pdf_password = None
-                    binds_target = value.get('kind') == 'pdf' or value.get('format') == 'tiff'
+                    binds_target = value.get('kind') in ('image', 'pdf')
                     identity = value.get('target_identity') if binds_target else None
                     if self._target_identity is not None and identity != self._target_identity:
                         self.reset_find_scope()
                     # A failed render must keep the binding for later page and resize requests.
-                    self._target_identity = identity or document_target
+                    self._target_identity = identity or preview_target
                     self._kind_hint=value.get('kind',self._kind_hint);self._pages_hint=value.get('pages',self._pages_hint)
                     if value.get("kind")=="text":self._resize.stop()
             except (ValueError,KeyError,TypeError,struct.error)as exc:
@@ -596,13 +596,15 @@ class Preview(QObject):
                     self._password_needed = False
                     if self._target_identity is not None:
                         self.reset_find_scope()
+            if not copy_image and self._result.get('status') != 'ready':
+                self._copy_message = ''
             if (copy_image or attempting_password and not self.passwordRequired) and viewport!=(self._width,self._height):
                 self._resize.start()
 
         operation = dict(width=self._width, height=self._height, page=self._page, clipboard=copy_image)
-        if target := copy_target or document_target:
+        if target := copy_target or preview_target:
             operation['target_identity'] = target
-        if document_target is not None and self._kind_hint == 'pdf':
+        if preview_target is not None and self._kind_hint == 'pdf':
             operation['expected_kind'] = 'pdf'
         if self._pdf_password is not None:
             operation.update(password=self._pdf_password, target_identity=self._target_identity)
