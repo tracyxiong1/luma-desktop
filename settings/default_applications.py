@@ -15,6 +15,7 @@ class DefaultApplications(QObject):
     def __init__(self,parent=None):
         super().__init__(parent)
         self._types=[];self._query='';self._mime='';self._handlers=[];self._chosen='';self._default='';self._default_name=''
+        self._mime_types = []
         self._snapshot=None;self._message='';self._error=False;self._loaded=False;self._closing=False
         self.process=None;self.workers=set();self.command='';self.output=bytearray();self._generation=0;self.last={}
         self.timer=QTimer(self);self.timer.setSingleShot(True);self.timer.setInterval(15000);self.timer.timeout.connect(self.timeout)
@@ -35,6 +36,8 @@ class DefaultApplications(QObject):
         return [row for row in self._types if query in row['mime_type'].casefold()or query in row['label'].casefold()]
     @Property(str,notify=changed)
     def mimeType(self):return self._mime
+    @Property('QStringList',notify=changed)
+    def mimeTypes(self):return self._mime_types
     @Property(str,notify=changed)
     def typeLabel(self):return next((row['label']for row in self._types if row['mime_type']==self._mime),'')
     @Property('QVariantList',notify=changed)
@@ -71,12 +74,14 @@ class DefaultApplications(QObject):
     def reload(self):
         if self.saving or self._closing:return
         self._snapshot=None;self._handlers=[];self._chosen='';self._default='';self._default_name=''
-        self.start(dict(command='catalog'),'Loading file types…')
+        self._mime_types = []
+        self.start(dict(command='catalog'),'Loading file and link types…')
 
     @Slot(str)
     def selectMime(self,mime):
         if self.saving or self._closing or not any(row['mime_type']==mime for row in self._types):return
         self._mime=mime;self._snapshot=None;self._handlers=[];self._chosen='';self._default='';self._default_name=''
+        self._mime_types = []
         self.start(dict(command='describe',mime_type=mime),'Finding applications…')
 
     @Slot(int)
@@ -131,21 +136,25 @@ class DefaultApplications(QObject):
                     raise ValueError('Saving could not be confirmed. Reload to check the actual default.'if request['command']=='save'else'Could not read default applications. Reload to try again.')
                 result=json.loads(self.output)
                 if request['command']=='catalog':
-                    if result.get('status')!='ready':raise ValueError(result.get('message','Could not read file types.'))
+                    if result.get('status')!='ready':raise ValueError(result.get('message','Could not read file and link types.'))
                     self._types=result['types'];self._loaded=True;self.typesChanged.emit()
                     selected=self._mime if any(row['mime_type']==self._mime for row in self._types)else'text/plain'
                     if not any(row['mime_type']==selected for row in self._types):selected=self._types[0]['mime_type']if self._types else''
                     self.publish('')
                     if selected and not self._closing:self.selectMime(selected)
                 elif request['command']=='describe':
-                    if result.get('status')!='ready' or result.get('mime_type')!=request['mime_type']:raise ValueError(result.get('message','The file type reply changed. Reload to try again.'))
+                    if result.get('status')!='ready' or result.get('mime_type')!=request['mime_type']:raise ValueError(result.get('message','The type reply changed. Reload to try again.'))
                     self._handlers=result['handlers'];self._default=result.get('default')or'';self._snapshot=result.get('snapshot')
+                    self._mime_types = result['mime_types']
                     self._chosen=self._default if any(row['desktop_id']==self._default for row in self._handlers)else(self._handlers[0]['desktop_id']if self._handlers else'')
-                    self._default_name=next((row['name']for row in self._handlers if row['desktop_id']==self._default),'No available default')
-                    self.publish(result.get('preference_error')or(''if self._handlers else'No installed application can open this file type.'),bool(result.get('preference_error')))
+                    empty_default = 'Different HTTP and HTTPS defaults' if result['mixed_defaults'] else 'No available default'
+                    self._default_name=next((row['name']for row in self._handlers if row['desktop_id']==self._default),empty_default)
+                    unavailable = ('No installed application can open both HTTP and HTTPS links.' if len(self._mime_types) > 1
+                                   else 'No installed application can open this type.')
+                    self.publish(result.get('preference_error')or(''if self._handlers else unavailable),bool(result.get('preference_error')))
                 else:
                     if result.get('status')!='saved':raise ValueError(result.get('message','Could not save the default application.'))
-                    if result.get('desktop_id')!=request['desktop_id']or result.get('mime_types')!=[request['mime_type']]:raise ValueError('The preference reply does not match the original choice. Reload to check the actual default.')
+                    if result.get('desktop_id')!=request['desktop_id']or result.get('mime_types')!=self._mime_types:raise ValueError('The preference reply does not match the original choice. Reload to check the actual default.')
                     self._snapshot=result['snapshot'];self._default=request['desktop_id'];self._default_name=next(row['name']for row in self._handlers if row['desktop_id']==self._default)
                     self.publish('Default application saved.')
             except (ValueError,KeyError,TypeError,StopIteration)as error:

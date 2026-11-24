@@ -14,6 +14,8 @@ from mime_preferences import snapshot,save
 
 MIME=re.compile(r'[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*/[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*')
 MAX_TYPES=16384
+WEB_LINKS = 'web-links'
+WEB_SCHEMES = ('http', 'https')
 
 
 def valid_type(value):return isinstance(value,str)and len(value)<=256 and MIME.fullmatch(value)is not None
@@ -59,32 +61,42 @@ def catalog(environment):
         for section in parser.sections():types.update(t for t in parser[section]if valid_type(t))
     if len(types)>MAX_TYPES:raise EntryError('The application catalog contains too many file types')
     rows=[dict(mime_type=t,label=gio.label(t))for t in sorted(types)]
+    rows.insert(0, dict(mime_type=WEB_LINKS, label='Web links (HTTP and HTTPS)', grouped=True))
     return dict(status='ready',types=rows,catalog_errors=errors,association_errors=associations.errors,runtime=gio.runtime())
 
 
 def describe(mime,environment):
-    if not valid_type(mime):raise EntryError('Choose a valid file type')
+    if mime != WEB_LINKS and not valid_type(mime):raise EntryError('Choose a valid file or link type')
     before,error=preference_snapshot(environment)
-    result=resolve(dict(mime_type=mime),environment)
+    if mime == WEB_LINKS:
+        results = [resolve(dict(uri=f'{scheme}://example.invalid/'), environment) for scheme in WEB_SCHEMES]
+    else:
+        results = [resolve(dict(mime_type=mime), environment)]
+    result = results[0]
+    candidates = {row['desktop_id'] for row in result['handlers']}
+    for item in results[1:]:
+        candidates.intersection_update(row['desktop_id'] for row in item['handlers'])
+    defaults = {item['default'] or item['unavailable_default'] for item in results}
+    mixed = len(defaults) > 1
     entries,_=scan_catalog(environment,for_handlers=True);handlers=[]
     for row in result['handlers']:
         entry=entries.get(row['desktop_id'])
-        if entry is None:continue
+        if entry is None or entry.desktop_id not in candidates:continue
         try:fingerprint,_,_=entry_plan(entry,environment)
         except EntryError:continue
         handlers.append(dict(desktop_id=entry.desktop_id,name=entry.name,entry_fingerprint=fingerprint))
     after,after_error=preference_snapshot(environment)
     if before!=after or error!=after_error:raise EntryError('Preferences changed while reading. Reload this page.')
     default=result['default']
-    if default not in {r['desktop_id']for r in handlers}:default=None
+    if mixed or default not in {r['desktop_id']for r in handlers}:default=None
     return dict(status='ready',mime_type=mime,handlers=handlers,default=default,
-        unavailable_default=result['unavailable_default'],snapshot=after,preference_error=error,
+        mime_types=[item['mime_type'] for item in results], mixed_defaults=mixed,
+        unavailable_default=None if mixed else result['unavailable_default'],snapshot=after,preference_error=error,
         association_errors=result['association_errors'],catalog_errors=result['catalog_errors'])
 
 
 def change(request,environment):
     mime=request['mime_type']
-    if not valid_type(mime):raise EntryError('Choose a valid file type')
     current=describe(mime,environment)
     match=next((row for row in current['handlers']if row['desktop_id']==request['desktop_id']and row['entry_fingerprint']==request['entry_fingerprint']),None)
     if match is None:raise EntryError('The selected application changed or is no longer available. Reload this page.')
@@ -92,7 +104,7 @@ def change(request,environment):
     entry=entries.get(request['desktop_id'])
     if entry is None or entry_plan(entry,environment)[0]!=request['entry_fingerprint']:
         raise EntryError('The selected application changed. Reload this page.')
-    return save(environment,request['snapshot'],[mime],entry.desktop_id,entries,Gio().is_a)
+    return save(environment,request['snapshot'],current['mime_types'],entry.desktop_id,entries,Gio().is_a)
 
 
 def handle(request,environment):

@@ -345,7 +345,7 @@ ApplicationWindow {
                     keywords: "transparency material 应用 背景模糊"},
                 {title: "Default Applications", section: "applications", navigation: applicationsNavigation,
                     destination: defaultApplicationsPage.typeSearch,
-                    keywords: "handler mime file type association open with 默认应用 文件关联 打开方式"},
+                    keywords: "handler mime file type association open with browser web links http https 默认应用 默认浏览器 文件关联 打开方式"},
                 {title: "Session Recovery", section: "recovery", navigation: recoveryNavigation,
                     keywords: "restore startup reopen applications documents 恢复 会话"},
                 {title: "Wallpaper", section: "wallpaper", navigation: wallpaperNavigation, destination: wallpaperPage.chooseImage,

@@ -41,7 +41,7 @@ ScrollView {
     }
     Connections { target: preferences; function onChanged() { root.revealResult() } }
     function typeName(entry) {
-        return qsTr("%1, %2").arg(entry.label).arg(entry.mime_type)
+        return entry.grouped ? entry.label : qsTr("%1, %2").arg(entry.label).arg(entry.mime_type)
     }
     function scheduleSearchSummary() {
         searchFeedback.stop()
@@ -57,8 +57,8 @@ ScrollView {
             if (!root.feedbackActive) return
             const count = typeList.count
             if (count > 0) {
-                root.searchSummary = count === 1 ? qsTr("1 matching file type.")
-                                                 : qsTr("%1 matching file types.").arg(count)
+                root.searchSummary = count === 1 ? qsTr("1 matching type.")
+                                                 : qsTr("%1 matching types.").arg(count)
             } else if (preferences.catalogReady) {
                 root.searchSummary = noMatches.text
             }
@@ -88,7 +88,7 @@ ScrollView {
         Label {
             Layout.fillWidth: true
             Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
-            text: "Choose which application opens each file type."
+            text: "Choose which applications open files and web links."
             textFormat: Text.PlainText; wrapMode: Text.WordWrap
             color: theme.tokens.colors.muted
         }
@@ -97,8 +97,8 @@ ScrollView {
             Layout.fillWidth: true
             Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
             enabled: !preferences.closing
-            placeholderText: "Search file types, such as PDF or plain text"
-            Accessible.name: "Search default application file types"
+            placeholderText: "Search types, such as PDF or web links"
+            Accessible.name: "Search default application types"
             Accessible.description: root.searchSummary
             text: preferences.query
             onTextEdited: preferences.setQuery(text)
@@ -135,7 +135,7 @@ ScrollView {
                 }
                 activeFocusOnTab: true
                 enabled: !preferences.saving && !preferences.closing
-                Accessible.name: "File types"
+                Accessible.name: "File and link types"
                 Accessible.role: Accessible.List
                 currentIndex: -1
                 function choose(index) {
@@ -169,7 +169,7 @@ ScrollView {
                     Accessible.onPressAction: if (settingsWindow.active) activate(Qt.OtherFocusReason)
                     contentItem: Column {
                         Text { width: parent.width; text: modelData.label; textFormat: Text.PlainText; elide: Text.ElideRight; color: theme.tokens.colors.text; font: theme.uiFont }
-                        Text { width: parent.width; text: modelData.mime_type; textFormat: Text.PlainText; elide: Text.ElideRight; color: theme.tokens.colors.muted; font: theme.uiFont }
+                        Text { width: parent.width; visible: !modelData.grouped; text: modelData.mime_type; textFormat: Text.PlainText; elide: Text.ElideRight; color: theme.tokens.colors.muted; font: theme.uiFont }
                     }
                     background: Rectangle { color: highlighted ? theme.tokens.colors.selection : theme.tokens.colors.transparent; radius: theme.tokens.radius.small }
                     onClicked: activate(Qt.MouseFocusReason)
@@ -188,14 +188,16 @@ ScrollView {
             Layout.fillWidth: true
             Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
             visible: typeList.count === 0 && !preferences.busy
-            text: preferences.query.length ? qsTr("No matching file types.") : qsTr("No file types are available.")
+            text: preferences.query.length ? qsTr("No matching types.") : qsTr("No types are available.")
             textFormat: Text.PlainText; wrapMode: Text.WordWrap
             color: theme.tokens.colors.muted
         }
         Label {
             Layout.fillWidth: true
             Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
-            text: preferences.typeLabel.length ? preferences.typeLabel + " · " + preferences.mimeType : "Choose a file type."
+            text: !preferences.typeLabel.length ? "Choose a file or link type."
+                : preferences.mimeTypes.length === 1 ? preferences.typeLabel + " · " + preferences.mimeType
+                : preferences.typeLabel
             textFormat: Text.PlainText; wrapMode: Text.WordWrap
             font.bold: true
         }
@@ -215,7 +217,7 @@ ScrollView {
             textRole: "name"
             currentIndex: preferences.applicationIndex
             enabled: !preferences.busy && !preferences.closing && count > 0
-            Accessible.name: "Application for " + preferences.mimeType
+            Accessible.name: "Application for " + (preferences.mimeTypes.length === 1 ? preferences.mimeType : preferences.typeLabel)
             contentItem: Text {
                 text: applicationChoice.displayText; textFormat: Text.PlainText
                 color: theme.tokens.colors.text; font: theme.uiFont; elide: Text.ElideRight

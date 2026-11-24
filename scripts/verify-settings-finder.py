@@ -28,7 +28,7 @@ def exercise_file_type_actions(desk, actor, record):
         desk.send('key', 'ctrl+a')
         desk.send('type', '--clearmodifiers', '--', mime)
 
-    field_name = 'Search default application file types'
+    field_name = 'Search default application types'
     field = actor.node(field_name, 'text', focused=True)
     previous_events = actor.request('events')
     checkpoint = previous_events[-1]['sequence'] if previous_events else 0
@@ -49,7 +49,7 @@ def exercise_file_type_actions(desk, actor, record):
     wait(lambda: state()['ui']['finder']['names'] == ['Default Applications'], 'returning to Default Applications')
     desk.send('key', 'Return')
     wait(lambda: (search := actor.find(field_name, 'text', focused=True))
-         and search['description'] == '1 matching file type.',
+         and search['description'] == '1 matching type.',
          'the original query is described again after returning to the field')
     record('returning to the file type field restores the description for the current query')
 
@@ -93,7 +93,7 @@ def exercise_file_types(desk, orca, record):
     entries = results('image/', populated=True)
     assert len(entries) > 1
     assert current()['ui']['defaults']['search']['focused']
-    summary = f'{len(entries)} matching file types.'
+    summary = f'{len(entries)} matching types.'
     record('Orca speaks the number of matching file types without moving focus',
            speech=orca.hear(checkpoint, summary))
 
@@ -102,7 +102,7 @@ def exercise_file_types(desk, orca, record):
     try:
         settings = desk.window(APP_ID)
         wait(lambda: actor.request('retarget', pid=settings['pid']), 'accessible Settings process')
-        search = actor.node('Search default application file types', 'text', focused=True)
+        search = actor.node('Search default application types', 'text', focused=True)
         assert search['description'] == summary
         record('the original focused search field exposes the result count on AT-SPI', count=len(entries))
     finally:
@@ -121,10 +121,10 @@ def exercise_file_types(desk, orca, record):
     checkpoint = orca.checkpoint()
     desk.send('key', 'shift+Tab')
     wait(lambda: current()['ui']['defaults']['search']['focused'], 'Shift+Tab returns to the file type filter')
-    orca.hear(checkpoint, 'Search default application file types')
+    orca.hear(checkpoint, 'Search default application types')
     checkpoint = orca.checkpoint()
     results('zzzz-no-luma-file-type', populated=False)
-    record('Orca speaks when no file types match', speech=orca.hear(checkpoint, 'No matching file types.'))
+    record('Orca speaks when no file types match', speech=orca.hear(checkpoint, 'No matching types.'))
 
 
 def exercise(desk, args, record, orca):
@@ -302,6 +302,7 @@ def exercise(desk, args, record, orca):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--optionals', action='store_true', help='enable Widgets and Usage Time')
     parser.add_argument('--orca-runtime', type=Path, help='verify actual Orca speech in the isolated session')
     args = parser.parse_args()
@@ -323,7 +324,9 @@ def main():
         result['checks'].append(dict(name=name, **detail))
         print(name, flush=True)
 
-    flags = [] if args.remote_input else ['--max-output-size', '3200x2400']
+    flags = ['--profile', args.profile]
+    if not args.remote_input:
+        flags += ['--max-output-size', '3200x2400']
     if args.optionals:
         flags += ['--with-widget-manager', '--with-usage-time']
     try:

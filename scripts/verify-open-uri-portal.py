@@ -2,6 +2,7 @@
 """Drive real OpenURI callers, the chooser and a Wayland URI handler."""
 import argparse
 import asyncio
+from configparser import ConfigParser
 import hashlib
 import json
 import os
@@ -9,6 +10,7 @@ from pathlib import Path
 import runpy
 import signal
 import tempfile
+import traceback
 from uuid import uuid4
 
 from application_model import install_fixture_entry
@@ -22,18 +24,23 @@ ROOT = Path(__file__).resolve().parents[1]
 PORTAL = runpy.run_path(str(ROOT/'scripts/verify-screenshot-portal.py'))
 HELPERS = PORTAL['HELPERS']
 APP_A, APP_B = 'org.luma.PortalUriA', 'org.luma.PortalUriB'
+APP_C = 'org.luma.PortalUriC'
 PROBE = ROOT/'tests/clients/portal_uri_probe.py'
 INTERFACE = 'org.freedesktop.portal.OpenURI'
 CHOOSER = 'org.luma.OpenLink'
 
 
-def install(profile, base):
+def install(profile, base, web_default=False):
     SessionProfile(profile).close()
     data = profile/'data'
-    for app_id in (APP_A, APP_B):
+    members = (APP_A, APP_B, APP_C) if web_default else (APP_A, APP_B)
+    https = 'x-scheme-handler/https'
+    http = 'x-scheme-handler/http'
+    schemes = (http, https) if web_default else (https,)
+    for app_id in members:
         entry = install_fixture_entry(data, app_id+'.desktop', 'URI Handler '+app_id[-1],
             [ROOT/'.local/venv/bin/python', PROBE, app_id, base/'opened.jsonl'],
-            visible=True, app_ids=(app_id,), mime_types=('x-scheme-handler/https',))
+            visible=True, app_ids=(app_id,), mime_types=schemes)
         lines = entry.read_text().splitlines()
         entry.write_text('\n'.join(line+' %U' if line.startswith('Exec=') else line for line in lines)+'\n')
     broken = base/'broken-handler'
@@ -43,16 +50,115 @@ def install(profile, base):
         [broken], mime_types=('x-scheme-handler/luma-fail',))
     lines = failed.read_text().splitlines()
     failed.write_text('\n'.join(line+' %U' if line.startswith('Exec=') else line for line in lines)+'\n')
-    (data/'applications/mimeinfo.cache').write_text(
-        f'[MIME Cache]\nx-scheme-handler/https={APP_A}.desktop;{APP_B}.desktop;\n'
-        'x-scheme-handler/luma-fail=org.luma.PortalUriFail.desktop;\n')
-    (profile/'config/mimeapps.list').write_text(
-        f'[Default Applications]\nx-scheme-handler/https={APP_A}.desktop;\n'
-        f'[Added Associations]\nx-scheme-handler/https={APP_A}.desktop;{APP_B}.desktop;\n'
-        'x-scheme-handler/luma-fail=org.luma.PortalUriFail.desktop;\n')
+    common = ''.join(f'{app}.desktop;' for app in members)
+    added = {https: common, 'x-scheme-handler/luma-fail': 'org.luma.PortalUriFail.desktop;'}
+    defaults = {https: APP_A+'.desktop;'}
+    if web_default:
+        defaults[http] = APP_B+'.desktop;'
+        defaults['text/plain'] = 'org.luma.Notes.desktop;'
+        added[http] = common
+        for app_id, registered, field in (
+            ('HttpsOnly', (https,), ' %U'), ('FilesOnly', schemes, ' %F'),
+        ):
+            name = 'org.luma.'+app_id+'.desktop'
+            entry = install_fixture_entry(data, name, app_id, ['/bin/true'], mime_types=registered)
+            entry.write_text('\n'.join(line+field if line.startswith('Exec=') else line
+                                       for line in entry.read_text().splitlines())+'\n')
+            for scheme in registered:
+                added[scheme] += name+';'
+    cache = ''.join(f'{mime}={value}\n' for mime, value in added.items())
+    (data/'applications/mimeinfo.cache').write_text('[MIME Cache]\n'+cache)
+    current = ''.join(f'{mime}={value}\n' for mime, value in defaults.items())
+    (profile/'config/mimeapps.list').write_text('[Default Applications]\n'+current+'[Added Associations]\n'+cache)
 
 
-async def exercise(desk, base, record, sandbox):
+def save_web_default(desk, base, opened, record):
+    settings = 'org.luma.Settings'
+    config = base/'profile/config/mimeapps.list'
+    initial = config.read_bytes()
+    opened_before = opened()
+    desk.open_app('System Settings', settings)
+    desk.control_click('display-settings.json', settings, 'applications')
+
+    def state():
+        return HELPERS['read'](desk.run/'display-settings.json')
+
+    def model():
+        return state().get('defaults', {})
+
+    def click(name):
+        def available():
+            value = state().get('ui', {})
+            box = value.get('defaults', {}).get(name)
+            window = desk.window(settings)
+            if not window or window['layout_pending'] or not value.get('native_focused') or not box or not box['enabled']:
+                return None
+            viewport = value['viewport']
+            if viewport['y'] <= box['y'] and box['y']+box['height'] <= viewport['y']+viewport['height']+1:
+                return window, box
+        desk.click(*wait(available, f'original default applications control {name} is visible'))
+
+    def ready():
+        value = model()
+        return value if value.get('mime_type') == 'web-links' and not value['busy'] and value['handlers'] else None
+
+    def reload():
+        generation = model()['generation']
+        click('reload')
+        return wait(lambda: (value := ready()) and value['generation'] > generation and value,
+                    'the new preference description completes')
+
+    wait(lambda: (value := model()).get('mime_type') == 'text/plain' and not value['busy'], 'Settings initial type')
+    click('search')
+    desk.send('type', '--clearmodifiers', '--', 'Web links')
+    wait(lambda: [row['mime_type'] for row in model().get('filtered_types', [])] == ['web-links'],
+         'the Web links type is discoverable from Settings search')
+    desk.send('key', 'Down')
+    chosen = wait(ready, 'the web link defaults are described')
+    assert config.read_bytes() == initial and opened() == opened_before
+    handlers = {row['desktop_id'] for row in chosen['handlers']}
+    assert {app+'.desktop' for app in (APP_A, APP_B, APP_C)} <= handlers, handlers
+    assert not handlers.intersection({'org.luma.HttpsOnly.desktop', 'org.luma.FilesOnly.desktop'}), handlers
+    assert chosen['default_name'] == 'Different HTTP and HTTPS defaults' and not chosen['default']
+    record('Settings reports split HTTP and HTTPS defaults and lists only applications that accept both link schemes')
+
+    def choose_handler():
+        click('application')
+        wait(lambda: state()['ui']['defaults']['application_popup'], 'original browser selection popup')
+        desk.send('key', 'Home')
+        index = [row['desktop_id'] for row in model()['handlers']].index(APP_C+'.desktop')
+        for _ in range(index):
+            desk.send('key', 'Down')
+        desk.send('key', 'Return')
+        wait(lambda: model()['chosen'] == APP_C+'.desktop' and not state()['ui']['defaults']['application_popup'],
+             'actual application selection for both schemes')
+
+    choose_handler()
+    external = initial+b'# independent edit\n'
+    config.write_bytes(external)
+    click('save')
+    wait(lambda: not model()['busy'] and model()['error'], 'stale web defaults are refused')
+    assert config.read_bytes() == external and opened() == opened_before
+    record('a stale web setting preserves the external edit and both prior defaults')
+    assert reload()['can_save']
+    choose_handler()
+    click('save')
+    wait(lambda: not model()['busy'] and model()['default'] == APP_C+'.desktop',
+         'the shared default is confirmed after both changes')
+    assert opened() == opened_before and b'# independent edit\n' in config.read_bytes()
+    actual = ConfigParser(interpolation=None)
+    actual.read_string(config.read_text())
+    defaults = actual['Default Applications']
+    assert defaults['text/plain'] == 'org.luma.Notes.desktop;'
+    for scheme in ('http', 'https'):
+        key = 'x-scheme-handler/'+scheme
+        for group in (defaults, actual['Added Associations']):
+            assert group[key].split(';', 1)[0] == APP_C+'.desktop'
+    assert reload()['default'] == APP_C+'.desktop'
+    record('one confirmed Settings action saves both associations and reloads them without starting a handler')
+
+
+async def exercise(desk, base, record, sandbox, web_default):
     frontend, object_path, backend = (PORTAL[key] for key in ('FRONTEND', 'OBJECT', 'BACKEND'))
     bus = await PORTAL['MessageBus'](bus_address=desk.session['dbus_address'], negotiate_unix_fd=True).connect()
     caller = PORTAL['PortalClient'](bus)
@@ -180,6 +286,21 @@ async def exercise(desk, base, record, sandbox):
         recipient(APP_A, recovered)
         assert len(opened()) == 3
         record('the real stalled worker rejects the expired original and a subsequent request launches normally')
+        if web_default:
+            original, = await caller.call('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
+                                          'GetNameOwner', 's', [frontend])
+            uri = 'http://example.invalid/before-save%20link'
+            assert await response(await open_uri(uri)) == [0, {}]
+            recipient(APP_B, uri)
+            save_web_default(desk, base, opened, record)
+            for scheme in ('http', 'https'):
+                uri = f'{scheme}://example.invalid/after-save%20link?flag=%26#fragment'
+                assert await response(await open_uri(uri)) == [0, {}]
+                recipient(APP_C, uri)
+            current, = await caller.call('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
+                                         'GetNameOwner', 's', [frontend])
+            assert current == original and len(opened()) == 6 and not desk.window(CHOOSER)
+            record('the original OpenURI frontend sends exact HTTP and HTTPS links to the new shared default')
     finally:
         bus.disconnect()
 
@@ -188,6 +309,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--sandbox', action='store_true')
+    parser.add_argument('--web-default', action='store_true')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     args = parser.parse_args()
     if args.sandbox:
         enter_namespace(Path(__file__).resolve())
@@ -195,7 +318,7 @@ def main():
     print(base, flush=True)
     home, profile, run = (base/name for name in ('home', 'profile', 'desktop'))
     home.mkdir(mode=0o700)
-    install(profile, base)
+    install(profile, base, args.web_default)
     reference = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in reference]
     names = ('scripts/portal_backend.py', 'scripts/portal_open_uri.py', 'scripts/portal_uri_chooser.py',
@@ -205,14 +328,21 @@ def main():
              'crates/luma-compositor/src/launch_intents/capacity.rs', 'scripts/application_exec_gate.py',
              'dependencies/portal/frontend-source.json', 'dependencies/portal/0002-openuri-through-luma-worker.patch')
     inputs = [Path(__file__), PROBE, *(ROOT/name for name in names)]
-    result = dict(passed=False, remote_input=args.remote_input, sandbox=args.sandbox, checks=[],
+    if args.web_default:
+        inputs.extend(ROOT/name for name in (
+            'settings/Displays.qml', 'settings/DefaultApplications.qml', 'settings/default_applications.py',
+            'scripts/default_applications_model.py', 'scripts/default_applications_worker.py',
+            'scripts/content_handlers.py', 'scripts/mime_preferences.py', 'scripts/mime_associations.py',
+        ))
+    result = dict(passed=False, remote_input=args.remote_input, sandbox=args.sandbox, web_default=args.web_default, checks=[],
                   sources={str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in inputs})
     def record(note):
         result['checks'].append(note)
         print(note, flush=True)
     try:
         with HELPERS['launch'](run, home, profile, demo=False, remote=args.remote_input,
-                               extra_args=['--with-document-portal' if args.sandbox else '--with-portal'],
+                               extra_args=['--profile', args.profile,
+                                           '--with-document-portal' if args.sandbox else '--with-portal'],
                                extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (_, session):
             result['core'] = session['compositor_build']
             with ControlClient(session['runtime']) as control:
@@ -223,7 +353,8 @@ def main():
                         if sandbox:
                             sandbox.check_identities()
                             record('the real filtered caller and its read-only application identity were verified')
-                        asyncio.run(exercise(HELPERS['Desktop'](run, session, control, remote), base, record, sandbox))
+                        asyncio.run(exercise(HELPERS['Desktop'](run, session, control, remote), base, record, sandbox,
+                                             args.web_default))
                     finally:
                         if sandbox:
                             sandbox.close()
@@ -235,6 +366,9 @@ def main():
         assert before == [path_identity(path) for path in reference]
         record('the private application runtime retired without changing the reference display')
         result['passed'] = True
+    except Exception:
+        result['error'] = traceback.format_exc()
+        raise
     finally:
         (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
 
