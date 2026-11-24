@@ -6,7 +6,7 @@ ColumnLayout {
     id: root
     required property var entries
     required property var settingsWindow
-    signal openResult(string section, Item destination, Item navigation)
+    signal openResult(var entry)
 
     readonly property string query: field.text.trim().toLowerCase()
     readonly property bool searching: query.length > 0
@@ -46,8 +46,9 @@ ColumnLayout {
         field.forceActiveFocus(Qt.OtherFocusReason)
     }
     function choose(entry) {
-        if (entry && matches.some(current => current.title === entry.title && current.section === entry.section))
-            openResult(entry.section, entry.destination || null, entry.navigation)
+        if (!entry) return
+        const current = matches.find(result => result.title === entry.title && result.section === entry.section)
+        if (current) openResult(current)
     }
     function resultName(entry) {
         const category = entry.navigation.Accessible.name

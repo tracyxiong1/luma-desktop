@@ -17,6 +17,7 @@ class DefaultApplications(QObject):
         self._types=[];self._query='';self._mime='';self._handlers=[];self._chosen='';self._default='';self._default_name=''
         self._mime_types = []
         self._has_override = False
+        self._catalog_selection = ''
         self._snapshot=None;self._message='';self._error=False;self._loaded=False;self._closing=False
         self.process=None;self.workers=set();self.command='';self.output=bytearray();self._generation=0;self.last={}
         self.timer=QTimer(self);self.timer.setSingleShot(True);self.timer.setInterval(15000);self.timer.timeout.connect(self.timeout)
@@ -74,6 +75,17 @@ class DefaultApplications(QObject):
     @Slot()
     def activate(self):
         if not self._loaded and not self.busy and not self._closing:self.reload()
+
+    @Slot(str, str)
+    def showType(self, mime, query):
+        if self.saving or self._closing:
+            return
+        self.setQuery(query)
+        if not self._loaded or (self.busy and self.command == 'catalog'):
+            self._catalog_selection = mime
+            self.activate()
+        else:
+            self.selectMime(mime)
 
     @Slot()
     def reload(self):
@@ -151,7 +163,9 @@ class DefaultApplications(QObject):
                 if request['command']=='catalog':
                     if result.get('status')!='ready':raise ValueError(result.get('message','Could not read file and link types.'))
                     self._types=result['types'];self._loaded=True;self.typesChanged.emit()
-                    selected=self._mime if any(row['mime_type']==self._mime for row in self._types)else'text/plain'
+                    requested = self._catalog_selection or self._mime
+                    self._catalog_selection = ''
+                    selected = requested if any(row['mime_type'] == requested for row in self._types) else 'text/plain'
                     if not any(row['mime_type']==selected for row in self._types):selected=self._types[0]['mime_type']if self._types else''
                     self.publish('')
                     if selected and not self._closing:self.selectMime(selected)

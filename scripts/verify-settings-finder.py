@@ -268,6 +268,50 @@ def exercise(desk, args, record, orca):
     record('optional pages are searchable only when their original navigation is available', enabled=args.optionals)
     query('rotation', [])
     desk.send('key', 'Escape')
+
+    applications = run / 'data/applications'
+    applications.mkdir(parents=True, exist_ok=True)
+    mailto = 'x-scheme-handler/mailto'
+    web_schemes = ('x-scheme-handler/http', 'x-scheme-handler/https')
+    defaults = {}
+    for name, schemes in [('Mail', (mailto,)), ('Browser', web_schemes)]:
+        desktop_id = f'org.luma.Finder{name}.desktop'
+        (applications / desktop_id).write_text(
+            f'[Desktop Entry]\nType=Application\nName=Finder {name}\nExec=/usr/bin/true %u\n'
+            f'MimeType={";".join(schemes)};\n')
+        defaults.update({scheme: desktop_id for scheme in schemes})
+    preferences = run / 'config/mimeapps.list'
+    original = '[Default Applications]\n' + ''.join(f'{scheme}={app};\n' for scheme, app in defaults.items())
+    preferences.write_text(original)
+
+    def selected_type(mime, desktop_id):
+        page('applications')
+
+        def ready():
+            state = SESSION['read'](run / 'display-settings.json')
+            model, controls = state['defaults'], state['ui']['defaults']
+            return (not model['busy'] and not model['error'] and model['last']['command'] == 'describe'
+                    and model['mime_type'] == mime and model['default'] == desktop_id
+                    and [entry['mime_type'] for entry in model['filtered_types']] == [mime]
+                    and controls['search']['focused'] and controls['application']['enabled'])
+
+        wait(ready, 'the matching type and its current application are selected')
+        assert preferences.read_text() == original
+
+    assert SESSION['read'](run / 'display-settings.json')['defaults']['type_count'] == 0
+    query('default mail client', ['Email links (mailto)'])
+    desk.send('key', 'Return')
+    selected_type(mailto, defaults[mailto])
+    record('a keyboard result opens the email type before the first catalog load without editing defaults')
+
+    title = 'Web links (HTTP and HTTPS)'
+    query('default browser', [title])
+    row = wait(lambda: next((r['box'] for r in finder()['rows'] if r['title'] == title), None),
+               'the browser result has a rendered row')
+    desk.click(desk.window(APP_ID), row)
+    selected_type('web-links', defaults[web_schemes[0]])
+    record('a pointer result replaces the email filter and selects both web schemes without editing defaults')
+
     query('mime handler', ['Default Applications'])
     desk.send('key', 'Return')
     page('applications')

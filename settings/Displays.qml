@@ -16,6 +16,7 @@ ApplicationWindow {
     background: Luma.WindowBackdrop { targetWindow: window; appearance: theme }
     property string section: "displays"
     readonly property string sidebarSection: finder.searching ? "" : section
+    readonly property bool linkTypeAvailable: !preferences.saving && !preferences.closing
     property bool allowClose: false
     onClosing: close => { if (!allowClose && !preferences.requestClose()) close.accepted = false }
     Connections { target: preferences; function onCloseReady() { window.allowClose = true; window.close() } }
@@ -25,11 +26,13 @@ ApplicationWindow {
         section = name
         if (name === "applications") preferences.activate()
     }
-    function openSearchResult(name, destination, navigation) {
-        openSection(name)
+    function openSearchResult(entry) {
+        openSection(entry.section)
+        if (entry.mimeType) preferences.showType(entry.mimeType, entry.typeQuery)
         Qt.callLater(function() {
-            if (section !== name || finder.searching) return
-            const control = destination && destination.visible && destination.enabled ? destination : navigation
+            if (section !== entry.section || finder.searching) return
+            const destination = entry.destination
+            const control = destination && destination.visible && destination.enabled ? destination : entry.navigation
             control.forceActiveFocus(Qt.TabFocusReason)
             if (control === destination) revealControl(control)
             record()
@@ -309,7 +312,7 @@ ApplicationWindow {
             Layout.rowSpan: searching ? 2 : 1
             Layout.fillWidth: true
             Layout.fillHeight: searching
-            onOpenResult: (name, destination, navigation) => window.openSearchResult(name, destination, navigation)
+            onOpenResult: entry => window.openSearchResult(entry)
             entries: [
                 {title: "Displays", section: "displays", navigation: displayNavigation,
                     keywords: "monitor output screen resolution sdr srgb 显示器 显示 分辨率"},
@@ -345,7 +348,15 @@ ApplicationWindow {
                     keywords: "transparency material 应用 背景模糊"},
                 {title: "Default Applications", section: "applications", navigation: applicationsNavigation,
                     destination: defaultApplicationsPage.typeSearch,
-                    keywords: "handler mime file type association open with browser web links http https 默认应用 默认浏览器 文件关联 打开方式"},
+                    keywords: "handler mime file type association open with 默认应用 文件关联 打开方式"},
+                {title: "Web links (HTTP and HTTPS)", section: "applications", navigation: applicationsNavigation,
+                    destination: defaultApplicationsPage.typeSearch, mimeType: "web-links", typeQuery: "web links",
+                    available: window.linkTypeAvailable,
+                    keywords: "default browser website 默认浏览器 浏览器 网页链接"},
+                {title: "Email links (mailto)", section: "applications", navigation: applicationsNavigation,
+                    destination: defaultApplicationsPage.typeSearch, mimeType: "x-scheme-handler/mailto", typeQuery: "mailto",
+                    available: window.linkTypeAvailable,
+                    keywords: "default mail client email address 默认邮件 邮件链接 邮件客户端"},
                 {title: "Session Recovery", section: "recovery", navigation: recoveryNavigation,
                     keywords: "restore startup reopen applications documents 恢复 会话"},
                 {title: "Wallpaper", section: "wallpaper", navigation: wallpaperNavigation, destination: wallpaperPage.chooseImage,
