@@ -35,7 +35,7 @@ OpenURI 和 OpenFile 的 D-Bus 处理器通过 `busctl` 在本会话的私有总
 
 普通模式在自身 D-Bus 上运行 permission store、FileChooser backend 和标准 frontend。backend 提供 OpenFile、SaveFile、SaveFiles，报告 version 2；包含过滤器、附加选择、多选和目录选择。变更方法只接受本会话标准 frontend 的实际 owner。
 
-公开 FileChooser 接口报告 version 4，OpenFile 和目录选择可从应用提供的 `current_folder` 打开。沙箱应用在文档挂载中提供目录提示时，前端通过该应用自己的文档视图定位。目录提示只影响选择器的起始位置，最终位置仍由用户确认。[初始目录验证](../../docs/verification/2026-11-16-m2-file-chooser.md#按应用提示打开初始目录)
+公开 FileChooser 接口报告 version 4。OpenFile、SaveFile 与 SaveFiles 可从应用提供的 `current_folder` 打开。SaveFile 的有效 `current_file` 同时指定目录和文件名。前端通过调用应用自己的文档视图解析沙箱路径。文件和目录提示只影响选择器的起始位置，最终位置仍由用户确认。[初始目录验证](../../docs/verification/2026-11-16-m2-file-chooser.md#按应用提示打开初始目录) · [保存位置验证](../../docs/verification/2026-11-16-m2-file-chooser.md#恢复保存窗口的文件和目录)
 
 文档模式通过 `run-session.sh` 进入私有用户／挂载命名空间，再创建本会话 D-Bus；已处于兼容的私有命名空间时复用该映射。内部 UID 0 仅映射当前调用用户，挂载传播为 private。它不授予宿主 root 权限；该模式需要可用的 user namespace、`/dev/fuse` 和 FUSE 挂载能力。普通应用应由该独立会话启动，以使用兼容的 D-Bus UID 映射与文档视图。直接运行 Python 入口而缺少所需命名空间会拒绝启动。
 
