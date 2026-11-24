@@ -131,6 +131,12 @@ ApplicationWindow {
             onTriggered: if (fileMenu.current()) fileOpener.activateFolder(fileMenu.row)
         }
         ContextAction {
+            text: "Open in New Tab"
+            included: fileMenu.actions.folder === true && !fileMenu.backgroundMenu
+            enabled: fileMenu.actions.openInNewTab === true
+            onTriggered: if (fileMenu.current()) browser.openFolderTab(fileMenu.row)
+        }
+        ContextAction {
             id: defaultOpen
             text: "Open"
             included: fileMenu.actions.openWith === true && !fileMenu.backgroundMenu

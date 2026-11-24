@@ -47,6 +47,7 @@ def main():
     parser.add_argument('--favorites', action='store_true', help='verify the sidebar and profile-persisted folder favorites')
     parser.add_argument('--new-folder', action='store_true', help='create and undo folders through the Files dialog and queue')
     parser.add_argument('--context-menu', action='store_true', help='exercise row and background menus with real input')
+    parser.add_argument('--folder-new-tab', action='store_true', help='open a directory from its real row menu in a new tab')
     parser.add_argument('--copy-location', action='store_true', help='paste Files path and URL text into the real Notes editor')
     parser.add_argument('--breadcrumb-focus', action='store_true', help='verify keyboard focus reveals clipped path buttons')
     parser.add_argument('--breadcrumb-wheel', action='store_true', help='verify a wheel can reach clipped path buttons')
@@ -166,7 +167,7 @@ def main():
         environment = (dict(os.environ, QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1')
                        if args.orca_runtime or args.scan_stability or args.batch_status or args.breadcrumb_focus
                        or args.preview_keyboard or args.preview_animation or args.new_folder or args.context_menu
-                       or args.tab_accessibility else None)
+                       or args.tab_accessibility or args.folder_new_tab else None)
         process=subprocess.Popen([*launch,'--with-demo',*flags,'--output-dir',str(run)], env=environment,
             stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
         def ready():
@@ -1228,7 +1229,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 record('mixed selection previews only its file and a live insert updates its navigation')
                 ev('key', 'alt+Left')
                 loaded(fixture)
-            if args.context_menu or args.copy_location:
+            if args.context_menu or args.copy_location or args.folder_new_tab:
                 def selected_names():
                     value = files()
                     return {value['rows'][i]['name'] for i in value['selected_rows']}
@@ -1296,6 +1297,72 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     ev('key', 'Return')
                     loaded(path)
 
+            if args.folder_new_tab:
+                parent = fixture/'Folder tab source'
+                raw = parent/os.fsdecode(b'raw-\xff')
+                raw.mkdir(parents=True)
+                (raw/'from-raw.txt').touch()
+                link = parent/'Directory link'
+                link.symlink_to(fixture/'Readonly', target_is_directory=True)
+                show_folder(parent)
+                if remote:
+                    remote.configure_output(640, 480, 1.5)
+                    wait(lambda: files()['ui']['scale'] == 1.5 and not window()['layout_pending'],
+                         'the folder menu will open on the narrow fractional output')
+
+                show_row_menu('raw-�')
+                result['folder_tab_initial_menu'] = [entry['text'] for entry in files()['ui']['contextEntries']]
+                assert 'Open in New Tab' in result['folder_tab_initial_menu'], result['folder_tab_initial_menu']
+                choose_menu_item('Open in New Tab')
+                opened = loaded(parent/'raw-�')
+                assert len(opened['tabs']) == 2 and opened['active'] == 1
+                assert [row['name'] for row in opened['rows']] == ['from-raw.txt']
+                ev('key', 'ctrl+shift+Tab')
+                assert loaded(parent)['active'] == 0 and selected_names() == {'raw-�'}
+                record('the row menu opens the raw-byte directory in a new tab and retains the parent selection')
+
+                choose(link.name, False)
+                ev('key', 'shift+F10')
+                wait(lambda: menu_item('Open Folder')['focused'], 'the ordinary folder entry keeps its keyboard position')
+                accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+                actor = accessibility(session, run)
+                wait(lambda: actor.request('retarget', pid=app_pid), 'Files AT-SPI application for folder actions')
+                ev('key', 'Down')
+                actor.node('Open in New Tab', 'menu item', focused=True)
+                ev('key', 'Return')
+                opened = loaded(link)
+                assert len(opened['tabs']) == 3 and opened['active'] == 2 and opened['read_only']
+                assert [row['name'] for row in opened['rows']] == ['read.txt']
+                actor.close()
+                actor = None
+                ev('key', 'ctrl+w')
+                loaded(parent/'raw-�')
+                ev('key', 'ctrl+w')
+                loaded(parent)
+                record('keyboard and AT-SPI reach the new-tab action for a link to a read-only directory')
+
+                show_row_menu('raw-�')
+                generation = files()['generation']
+                (parent/'observer.txt').touch()
+                wait(lambda: (value := files())['generation'] > generation and not value['ui']['contextVisible'],
+                     'the original folder menu closes after a real directory refresh')
+                assert len(loaded(parent)['tabs']) == 1
+                for count in range(2, 17):
+                    ev('key', 'ctrl+t')
+                    wait(lambda: len(files()['tabs']) == count and not files()['busy'], 'open another actual tab')
+                show_row_menu('raw-�')
+                assert not menu_item('Open in New Tab')['enabled'] and menu_item('Open Folder')['enabled']
+                ev('key', 'Escape')
+                wait(lambda: not files()['ui']['contextVisible'], 'close the menu at the tab limit')
+                for count in range(15, 0, -1):
+                    ev('key', 'ctrl+w')
+                    wait(lambda: len(files()['tabs']) == count and not files()['busy'], 'close an extra actual tab')
+                show_row_menu('raw-�')
+                assert menu_item('Open in New Tab')['enabled']
+                ev('key', 'Escape')
+                wait(lambda: not files()['ui']['contextVisible'], 'close the restored menu')
+                record('a stale folder menu closes and a full tab strip disables the new-tab entry until a slot opens')
+                show_folder(fixture)
             if args.context_menu:
                 source = fixture/'Context menu'
                 target = source/'Destination'

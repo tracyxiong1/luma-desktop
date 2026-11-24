@@ -979,6 +979,20 @@ class Browser(QAbstractListModel):
             return dict(target, identity=row['_directory_identity'], link_identity=identity)
         return dict(target, identity={key: identity[key] for key in ('dev', 'ino')})
 
+    def folder_tab_path(self, index):
+        tab = self.current
+        if self._closing or tab.loading or len(self._tabs) >= MAX_TABS or not 0 <= index < len(tab.rows):
+            return None
+        row = tab.rows[index]
+        if row['directory'] and row['readable'] and tab.selection == {row['_name']}:
+            return row['_path']
+        return None
+
+    @Slot(int)
+    def openFolderTab(self, index):
+        if path := self.folder_tab_path(index):
+            self.open_tab(path)
+
     @Slot(int, result='QVariantMap')
     def menuActions(self, index):
         tab = self.current
@@ -991,6 +1005,7 @@ class Browser(QAbstractListModel):
         single = len(items) == 1
         available = all(entry.get('_identity') for entry in items)
         return dict(folder=single and row['directory'], readable=row['readable'],
+                    openInNewTab=self.folder_tab_path(index) is not None,
                     pasteInto=single and self.folder_row_target(tab, index) is not None,
                     preview=single and not row['directory'] and row['readable'],
                     openWith=available and len(items) <= 64
