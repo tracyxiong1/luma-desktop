@@ -829,10 +829,23 @@ def main():
                     overlap.install_probe(base, profile, run)
                     probe = desk.open_app('Output Probe', overlap.APP)
                     x, y = icon_point()
-                    overlap.drag(desk, probe, x - probe['width'] + 10, y + 15)
-                    wait(lambda: (window := desk.window(overlap.APP)) and window['active']
-                         and x - 55 < window['x'] + window['width'] < x,
-                         'the red client covers part of the future menu and leaves the icon uncovered')
+                    desk.send('mousemove', probe['x'] + 30, probe['y'] + 15)
+                    wait(lambda: control.request('metrics')['pointer_window'] == probe['id'],
+                         'the pointer reaches the red client before pressing')
+                    desk.send('mousedown', 1)
+                    try:
+                        wait(lambda: control.request('metrics')['pointer_move_window'] == probe['id'],
+                             'the compositor accepts the red client move request')
+                        desk.send('mousemove', x - probe['width'] + 10, y + 15)
+                        placed = wait(lambda: window if (window := desk.window(overlap.APP))
+                                      and window['id'] == probe['id'] and window['active']
+                                      and x - 55 < window['x'] + window['width'] < x else None,
+                                      'the red client moves beneath the future menu and leaves the icon uncovered')
+                    finally:
+                        desk.send('mouseup', 1)
+                    wait(lambda: not (metrics := control.request('metrics'))['pointer_grabbed']
+                         and metrics['pointer_buttons_pressed'] == 0 and metrics['pointer_move_window'] is None,
+                         'the completed probe move releases the pointer')
 
                     def frame(name):
                         return capture(session['display'], session['xauthority'], run/name, session['host_window'])
@@ -853,7 +866,8 @@ def main():
                     activate_window_menu(control, run, note_id, desk.send)
                     paste_from_menu(str(ordinary))
                     record('a native menu paints and receives clicks above another application while its icon stays visible',
-                           point=point, app_pixel=overlap.COLOR, menu_pixel=pixel)
+                           point=point, app_pixel=overlap.COLOR, menu_pixel=pixel,
+                           probe_window=probe['id'], probe_before=overlap.rect(probe), probe_after=overlap.rect(placed))
 
                     desk.send('key', 'Super_L+F3', 'key', 'Home')
                     wait(lambda: pane(desk)['active'] and focused(desk, folder.name), 'the folder has keyboard focus')

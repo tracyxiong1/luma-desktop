@@ -20,7 +20,7 @@ use smithay::{
     wayland::{compositor::with_states, seat::WaylandFocus, shell::xdg::XdgToplevelSurfaceData},
 };
 
-use crate::{focus::KeyboardFocus, Luma};
+use crate::{focus::KeyboardFocus, grabs::move_grab::MoveSurfaceGrab, Luma};
 use smithay::wayland::input_method::InputMethodSeat;
 
 /// These mutation RPCs carried no original input authority. Standard client
@@ -889,23 +889,35 @@ impl Control {
                                     })
                                 })
                                 .unwrap_or(Value::Null);
-                            let location = state
-                                .seat
-                                .get_pointer()
-                                .map(|pointer| pointer.current_location());
+                            let pointer = state.seat.get_pointer();
+                            let location =
+                                pointer.as_ref().map(|pointer| pointer.current_location());
                             reply["pointer_window"] = json!(location.and_then(|point| {
                                 state
                                     .window_under(point)
                                     .and_then(|(window, _)| state.window_ids.get(window).copied())
                             }));
+                            reply["pointer_move_window"] =
+                                json!(pointer.as_ref().and_then(|pointer| {
+                                    pointer
+                                        .with_grab(|_, grab| {
+                                            let window = grab
+                                                .downcast_ref::<MoveSurfaceGrab>()?
+                                                .window
+                                                .as_ref()
+                                                .filter(|window| {
+                                                    state.mapped_windows.contains(*window)
+                                                })?;
+                                            state.window_ids.get(window).copied()
+                                        })
+                                        .flatten()
+                                }));
                             reply["pointer_grabbed"] =
-                                json!(state.seat.get_pointer().is_some_and(|p| p.is_grabbed()));
+                                json!(pointer.as_ref().is_some_and(|p| p.is_grabbed()));
                             reply["pointer_buttons_pressed"] =
                                 json!(state.pressed_pointer_buttons.len());
-                            reply["pointer_internal_pressed_count"] = json!(state
-                                .seat
-                                .get_pointer()
-                                .map_or(0, |p| p.pressed_buttons().len()));
+                            reply["pointer_internal_pressed_count"] =
+                                json!(pointer.map_or(0, |p| p.pressed_buttons().len()));
                             reply["rendered_frames"] = json!(state.rendered_frames);
                             reply["render_backend"] = state.render_backend.clone();
                             reply["clipboard_generation"] = json!(state.clipboard_generation);
