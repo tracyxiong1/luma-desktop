@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import time
 
+from capture import capture
 from control_client import ControlClient
 from validation import wait
 from validation_dock import activate_window_menu
@@ -53,14 +54,98 @@ def focus_open(desk):
     raise AssertionError('The actual Open button could not be reached by Tab')
 
 
+def exercise_dual(desk, actor, base, profile, folder, document, record):
+    dual = load('dual_desktop_output_validation', 'verify-dual-output.py')
+    probe_report = dual.install_probe(base, profile, desk.run)
+    primary, secondary = desk.state()['outputs']
+    assert primary['primary'] and not secondary['primary'] and secondary['scale'] == 1.5
+    seam = primary['physical_width']
+    notes_id = next(w['id'] for w in desk.state()['windows'] if w['pid'] == desk.session['demo_pid'])
+    items_id = desktop_items.panel(desk, 'desktop_items')['id']
+
+    def probe():
+        return desk.window(dual.APP)
+
+    opened = desk.open_app('Output Probe', dual.APP)
+    probe_id = opened['id']
+    dual.drag(desk, opened, seam + 160, 220)
+    wait(lambda: helpers.read(probe_report).get('window', {}).get('name') == secondary['name'],
+         'real probe is on the secondary Wayland output')
+    desk.send('key', 'F11')
+
+    def fullscreen():
+        w = probe()
+        return w and w['id'] == probe_id and w['fullscreen'] and not w['layout_pending'] and dual.rect(w) == dual.rect(secondary)
+
+    wait(lambda: fullscreen() and probe()['active'], 'secondary probe is fullscreen and focused')
+    point = (seam + secondary['physical_width'] // 2, secondary['physical_height'] // 2)
+
+    def right_pixel(filename):
+        return capture(desk.session['display'], desk.session['xauthority'], desk.run/filename,
+                       desk.session['host_window']).getpixel(point)
+
+    wait(lambda: right_pixel('right-before-focus.png') == dual.COLOR, 'actual secondary fullscreen is painted')
+    assert notes_id in desk.control.request('metrics')['presented_windows']
+
+    def enter(name):
+        desk.send('key', 'Super_L+F3')
+        wait(lambda: pane(desk)['panel'] == 'desktop_items' and focused(desk, name),
+             'primary icon grid has native focus')
+        actor.node(name, 'push button', focused=True)
+
+    enter(folder.name)
+    assert pane(desk)['return_window'] == probe_id
+    wait(lambda: (shown := desk.control.request('metrics')['presented_windows'])
+         and items_id in shown and notes_id not in shown, 'primary grid is presented instead of Notes')
+    actual = right_pixel('right-during-focus.png')
+    assert actual == dual.COLOR and fullscreen(), (actual, probe())
+    record('the primary keyboard grid opens from the secondary fullscreen app and retains the secondary pixels',
+           position=point, pixel=actual, return_window=probe_id)
+
+    desk.send('key', 'Tab')
+    wait(lambda: focused(desk, document.name), 'Tab reaches the desktop document')
+    desk.send('key', 'Return')
+    desktop_items.chooser(desk, document, documents.DESKTOP)
+    assert fullscreen() and right_pixel('right-during-chooser.png') == dual.COLOR
+    desk.send('key', 'Escape')
+    wait(lambda: focused(desk, document.name) and not desktop_items.presented_chooser(desk), 'Escape returns to the item')
+    desk.send('key', 'Escape')
+    wait(lambda: not pane(desk)['active'] and fullscreen() and probe()['active'],
+         'leaving the grid returns to the original secondary fullscreen window')
+    wait(lambda: notes_id in desk.control.request('metrics')['presented_windows'], 'primary Notes is presented again')
+    record('the chooser returns to its item and then to the same secondary fullscreen window')
+
+    enter(document.name)
+    clicked = helpers.read(probe_report).get('click')
+    desk.send('mousemove', *point, 'click', 1)
+    wait(lambda: not pane(desk)['active'] and fullscreen() and probe()['active'],
+         'a real secondary click exits primary keyboard navigation')
+    wait(lambda: helpers.read(probe_report).get('click') != clicked, 'secondary application receives the click')
+    wait(lambda: notes_id in desk.control.request('metrics')['presented_windows'], 'click restores the primary window')
+    record('clicking the still visible secondary app delivers input and returns focus to it')
+
+    desktop_items.wallpaper.key(desk, 'd')
+    wait(lambda: desk.state()['workspaces']['desktop_shown'] and not probe(), 'explicit Show Desktop hides the secondary app')
+    wait(lambda: right_pixel('right-explicitly-hidden.png') != dual.COLOR, 'explicit Show Desktop removes secondary pixels')
+    desk.send('key', 'Super_L+F3')
+    wait(lambda: focused(desk, document.name), 'the selected item is reachable during explicit Show Desktop')
+    desk.send('key', 'Escape')
+    wait(lambda: not pane(desk)['active'] and desk.state()['workspaces']['desktop_shown'] and not probe(),
+         'the explicit desktop remains shown on both outputs')
+    desktop_items.wallpaper.key(desk, 'd')
+    wait(lambda: fullscreen() and probe()['active'], 'explicit desktop toggle restores the fullscreen app')
+    record('explicit Show Desktop still affects both outputs and survives leaving the grid')
+
+
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--dual-output', action='store_true')
     parser.add_argument('--orca-runtime', type=Path)
     args = parser.parse_args()
-    if args.remote_input and args.orca_runtime:
-        parser.error('Orca and the AT-SPI action exercise use a native session')
+    if (args.remote_input or args.dual_output) and args.orca_runtime:
+        parser.error('the Orca exercise uses a native single-output session')
 
     base = ROOT/'.local/verification'/f'desktop-items-keyboard-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, profile = base/'home', base/'profile'
@@ -77,8 +162,10 @@ def main():
     files += [ROOT/'scripts'/name for name in ('verify-desktop-items.py', 'verify-shell-accessibility.py',
               'verify-document-recovery.py', 'verify-wallpaper.py', 'validation_orca.py', 'desktop_items_scan.py',
               'desktop_preferences.py', 'application_content.py', 'content_open_worker.py')]
+    if args.dual_output:
+        files += [ROOT/'scripts/verify-dual-output.py', ROOT/'scripts/capture.py']
     sources.update({str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in files})
-    result = dict(passed=False, remote=args.remote_input, checks=[], source_sha256=sources)
+    result = dict(passed=False, remote=args.remote_input, dual_output=args.dual_output, checks=[], source_sha256=sources)
 
     def record(name, **values):
         result['checks'].append(dict(name=name, passed=True, **values))
@@ -87,8 +174,11 @@ def main():
     environment = dict(QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1', GSETTINGS_BACKEND='memory')
     try:
         run = base/'desktop'
+        flags = ['--profile', args.profile]
+        if args.dual_output:
+            flags += ['--with-virtual-dual-output', '--virtual-secondary-scale', '1.5']
         with helpers.launch(run, home, profile, remote=args.remote_input, extra_env=environment,
-                            extra_args=('--profile', args.profile)) as (_, session):
+                            extra_args=flags) as (_, session):
             result['running_core_sha256'] = session['compositor_build']['sha256']
             documents.install_reader(base, profile, 'wayland')
             with ControlClient(session['runtime']) as control:
@@ -98,6 +188,12 @@ def main():
                     desk = helpers.Desktop(run, session, control, client)
                     desktop_items.toggled(desk, True)
                     wait(lambda: desktop_items.panel(desk, 'desktop_items'), 'real nonempty desktop items')
+                    if args.dual_output:
+                        actor = accessibility.Accessibility(session, run)
+                        wait(lambda: actor.request('locate'), 'actual Shell accessibility bus')
+                        exercise_dual(desk, actor, base, profile, folder, document, record)
+                        result['passed'] = True
+                        return
                     note_id = next(w['id'] for w in desk.state()['windows'] if w['pid'] == session['demo_pid'])
 
                     def note():
@@ -306,6 +402,9 @@ def main():
                     if client:
                         client.close(control)
         result['passed'] = True
+    except BaseException:
+        result['passed'] = False
+        raise
     finally:
         (base/'result.json').write_text(json.dumps(result, indent=2, ensure_ascii=False)+'\n')
         print(base, flush=True)
