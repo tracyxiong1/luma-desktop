@@ -32,6 +32,7 @@ class Preview(QObject):
     imageChanged=Signal()
     settled=Signal()
     findChanged = Signal()
+    fileNavigationChanged = Signal()
 
     def __init__(self,browser,clipboard):
         super().__init__(browser);self.browser=browser;self.clipboard=clipboard;self.provider=Images()
@@ -67,6 +68,7 @@ class Preview(QObject):
         self._animation_message = ''
         self._frame_revision = 0
         browser.changed.connect(self.selection_changed)
+        browser.changed.connect(self.fileNavigationChanged)
         if clipboard is not None:clipboard.changed.connect(self.cancelCopy)
 
     @Property(bool,notify=changed)
@@ -128,12 +130,43 @@ class Preview(QObject):
     @property
     def quiet(self):return not self._workers
 
+    @staticmethod
+    def can_preview_row(row):
+        return not row['directory'] and bool(row.get('_identity'))
+
+    def selected_index(self):
+        tab = self.browser.current
+        if not tab.selection:
+            return -1
+        focus = tab.selected_row
+        if 0 <= focus < len(tab.rows):
+            row = tab.rows[focus]
+            if row['_name'] in tab.selection and self.can_preview_row(row):
+                return focus
+        return next((i for i, row in enumerate(tab.rows)
+                     if row['_name'] in tab.selection and self.can_preview_row(row)), -1)
+
     def selected(self):
-        tab=self.browser.current
-        rows=[row for row in tab.rows if row['_name']in tab.selection]
-        if not rows:return None
-        focused=tab.rows[tab.selected_row]if 0<=tab.selected_row<len(tab.rows)else None
-        return focused if focused in rows else rows[0]
+        index = self.selected_index()
+        return self.browser.current.rows[index] if index >= 0 else None
+
+    def adjacent_file(self, direction):
+        if self.browser.busy:
+            return -1
+        current = self.selected_index()
+        if current < 0:
+            return -1
+        rows = self.browser.current.rows
+        stop = len(rows) if direction > 0 else -1
+        return next((i for i in range(current + direction, stop, direction) if self.can_preview_row(rows[i])), -1)
+
+    @Property(bool, notify=fileNavigationChanged)
+    def canPreviewPrevious(self):
+        return self.adjacent_file(-1) >= 0
+
+    @Property(bool, notify=fileNavigationChanged)
+    def canPreviewNext(self):
+        return self.adjacent_file(1) >= 0
 
     @staticmethod
     def signature(row):return (row['_path'],tuple(sorted((row.get('_identity')or {}).items())))
@@ -190,7 +223,10 @@ class Preview(QObject):
 
     @Slot(int)
     def stepFile(self,distance):
-        self.browser.step(distance)
+        if self._opened and distance in (-1, 1):
+            target = self.adjacent_file(distance)
+            if target >= 0:
+                self.browser.select(target)
 
     @Slot(int)
     def stepPage(self,distance):

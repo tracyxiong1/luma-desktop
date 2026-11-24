@@ -526,8 +526,8 @@ ApplicationWindow {
                 Layout.preferredHeight: 28
                 Layout.minimumHeight: 28
                 Layout.maximumHeight: 28
-                Button { id: previewPrevious; text: "Previous file"; enabled: browser.selectedRow > 0; onClicked: filePreview.stepFile(-1) }
-                Button { id: previewNext; text: "Next file"; enabled: browser.selectedRow + 1 < listing.count; onClicked: filePreview.stepFile(1) }
+                Button { id: previewPrevious; text: "Previous file"; enabled: previewDialog.opened && filePreview.canPreviewPrevious; onClicked: filePreview.stepFile(-1) }
+                Button { id: previewNext; text: "Next file"; enabled: previewDialog.opened && filePreview.canPreviewNext; onClicked: filePreview.stepFile(1) }
                 Button { id: previewPagePrevious; implicitWidth: 28; visible: previewDialog.paged && !filePreview.passwordRequired; text: "‹"; Accessible.name: "Previous " + previewDialog.pageFormat + " page"; enabled: !filePreview.busy && filePreview.page > 1; onClicked: filePreview.stepPage(-1) }
                 Label { visible: !previewDialog.paged; text: filePreview.details; color: theme.tokens.colors.muted }
                 TextField {

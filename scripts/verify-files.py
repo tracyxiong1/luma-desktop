@@ -41,6 +41,7 @@ def main():
     parser.add_argument('--scan-stability', action='store_true', help='verify file row identity across real directory scans')
     parser.add_argument('--history-selection', action='store_true', help='verify selection and focus across directory history')
     parser.add_argument('--rename-draft', action='store_true', help='verify the Rename editor and raw filename handling')
+    parser.add_argument('--preview-neighbors', action='store_true', help='verify Quick Preview follows its file across listing changes')
     parser.add_argument('--filename-jump', action='store_true', help='verify keyboard filename prefix navigation')
     parser.add_argument('--favorites', action='store_true', help='verify the sidebar and profile-persisted folder favorites')
     parser.add_argument('--new-folder', action='store_true', help='create and undo folders through the Files dialog and queue')
@@ -1084,6 +1085,78 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     rename_and_undo(path, 'safe.txt', rename_folder/'safe.txt')
                 record('lossy display names open a blank field and only an explicit new name starts a reversible task')
                 show_path(fixture)
+            if args.preview_neighbors:
+                neighbors = fixture/'Preview neighbors'
+                neighbors.mkdir()
+                folder = neighbors/'Folder'
+                folder.mkdir()
+                (neighbors/'Folder link').symlink_to(folder, target_is_directory=True)
+                names = ['a.txt', 'b.txt', 'c.txt', 'd.txt']
+                for name in names:
+                    (neighbors/name).write_text(f'text for {name}')
+
+                def preview_file(name):
+                    return wait(lambda: value if (value := files())['ui']['previewOpened']
+                                and value['preview']['name'] == name and value['preview']['status'] == 'ready'
+                                else None, f'Quick Preview renders {name}')
+
+                def close_preview():
+                    ev('key', 'Escape')
+                    wait(lambda: not files()['ui']['previewVisible'] and files()['ui']['listingFocused'],
+                         'close Quick Preview and return focus to the list')
+
+                click('descending')
+                wait(lambda: not files()['descending'], 'ascending order for the preview fixture')
+                ev('key', 'ctrl+l', 'ctrl+a')
+                ev('type', '--clearmodifiers', str(neighbors))
+                ev('key', 'Return')
+                loaded(neighbors)
+                choose('a.txt', False)
+                ev('key', 'space')
+                first = preview_file('a.txt')
+                result['preview_first_has_previous'] = first['ui']['previewPrevious']['enabled']
+                close_preview()
+
+                choose('b.txt', False)
+                ev('key', 'ctrl+Down')
+                wait(lambda: (value := files())['rows'][value['selected']]['name'] == 'c.txt'
+                     and [value['rows'][index]['name'] for index in value['selected_rows']] == ['b.txt'],
+                     'move keyboard focus independently of the selected file')
+                ev('key', 'space')
+                preview_file('b.txt')
+                click('previewNext')
+                next_view = wait(lambda: value if (value := files())['preview']['status'] == 'ready'
+                                 and value['preview']['name'] != 'b.txt' else None,
+                                 'the actual Next file button renders a different file')
+                result['preview_next_from_unfocused_selection'] = next_view['preview']['name']
+                assert result['preview_next_from_unfocused_selection'] == 'c.txt', result['preview_next_from_unfocused_selection']
+                assert not result['preview_first_has_previous']
+                click('previewNext')
+                assert not preview_file('d.txt')['ui']['previewNext']['enabled']
+                click('previewPrevious')
+                after = preview_file('c.txt')
+                assert [after['rows'][index]['name'] for index in after['selected_rows']] == ['c.txt']
+                close_preview()
+                record('Quick Preview navigates from the displayed file and stops at the file bounds without selecting folders')
+
+                choose('Folder link', False)
+                ev('key', 'shift+Down', 'ctrl+Up')
+                wait(lambda: (value := files())['rows'][value['selected']]['name'] == 'Folder link'
+                     and len(value['selected_rows']) == 2, 'select a folder link and a text file with the folder focused')
+                ev('key', 'space')
+                first = preview_file('a.txt')
+                assert not first['ui']['previewPrevious']['enabled']
+                inserted = neighbors/'0.txt'
+                inserted.write_text('text for 0.txt')
+                wait(lambda: (value := files())['generation'] > first['generation']
+                     and value['ui']['previewPrevious']['enabled'] and value['preview']['name'] == 'a.txt',
+                     'the watcher enables Previous after a real file insertion')
+                click('previewPrevious')
+                assert not preview_file(inserted.name)['ui']['previewPrevious']['enabled']
+                close_preview()
+                record('mixed selection previews only its file and a live insert updates its navigation')
+                ev('key', 'alt+Left')
+                loaded(fixture)
             if args.context_menu or args.copy_location:
                 def selected_names():
                     value = files()
