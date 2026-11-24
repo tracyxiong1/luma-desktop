@@ -193,6 +193,8 @@ python3 scripts/verify-files.py --preview-animation
 
 文件列表接受方向键、Home 和 End。多选时按住 Shift 扩展选区，单按 Ctrl 配合这些键只移动焦点。在保存对话框中，用键盘选中文件会把该文件名填入名称框。选中目录时保留草稿名称。[选择器键盘验证](../docs/verification/2026-11-16-m2-file-chooser.md#键盘选择和保存文件名)
 
+在多文件打开对话框中，跨过文件夹的范围选区只保留文件。焦点可以移到文件夹，纯文件夹范围保留焦点所在目录，可用 **Open** 进入。[多文件选择验证](../docs/verification/2026-11-16-m2-file-chooser.md#多文件选区与文件夹导航)
+
 后端与普通 Files 共用异步目录模型，选择器不创建文件任务或预览控制器，也不读取任务历史。验证和覆盖身份核对在独立只读 worker 中执行；Cancel、标准 Request.Close、调用方消失和 UI 故障会回收原请求。启用 `--with-document-portal` 时，标准前端为受支持的沙箱调用方返回应用专属的文档 URI。[文档门户运行条件与验证](../docs/verification/2026-11-18-m2-document-portal.md)
 
 ```bash
