@@ -1351,6 +1351,7 @@ ApplicationWindow {
                     contentHeight: height
                     flickableDirection: Flickable.HorizontalFlick
                     boundsBehavior: Flickable.StopAtBounds
+                    acceptedButtons: Qt.NoButton
                     clip: true
                     Accessible.role: Accessible.PageTabList
                     Accessible.name: "Folder tabs"
@@ -1361,6 +1362,22 @@ ApplicationWindow {
                         ? root.activeFocusItem : null
                     readonly property int keyboardIndex: focusedTab ? focusedTab.index : selectedIndex
                     readonly property real endX: Math.max(0, contentWidth - width)
+                    readonly property string tabDragFormat: "application/x-luma-folder-tab"
+                    readonly property bool canReorder: root.active && !root.chromeBlocked && !previewDialog.visible
+                        && !listing.Drag.active && tabButtons.count > 1
+                    property int draggedTab: 0
+                    property real dragX: -1
+                    readonly property bool reordering: draggedTab !== 0 && dragX >= 0
+                    readonly property int insertionIndex: reordering ? insertionAt(dragX, contentX) : -1
+
+                    Drag.source: tabDragSource
+                    Drag.dragType: Drag.Automatic
+                    Drag.supportedActions: Qt.MoveAction
+                    Drag.onDragFinished: {
+                        draggedTab = 0
+                        dragX = -1
+                        Drag.active = false
+                    }
 
                     function reveal(button) {
                         if (!button) return
@@ -1384,10 +1401,89 @@ ApplicationWindow {
                         if (focusedTab) focusTab(selectedIndex)
                         revealCurrent()
                     }
+                    function moveFocused(button, distance) {
+                        if (!canReorder || Drag.active) return
+                        const destination = button.index + distance
+                        if (!tabButtons.itemAt(destination)) return
+                        const next = tabButtons.itemAt(distance < 0 ? destination : destination + 1)
+                        if (browser.moveTabBefore(button.tabEntry.id, next ? next.tabEntry.id : 0))
+                            Qt.callLater(reveal, button)
+                    }
+                    function insertionAt(x, offset) {
+                        for (let index = 0; index < tabButtons.count; ++index) {
+                            const button = tabButtons.itemAt(index)
+                            if (button && x + offset < button.x + button.width / 2) return index
+                        }
+                        return tabButtons.count
+                    }
+                    function insertionX() {
+                        const button = tabButtons.itemAt(insertionIndex)
+                        return (button ? button.x - tabRow.spacing / 2 : tabRow.implicitWidth) - contentX
+                    }
+                    function startReorder(button) {
+                        if (!canReorder || Drag.active) return
+                        cancelFlick()
+                        draggedTab = button.tabEntry.id
+                        Drag.mimeData = ({ [tabDragFormat]: "tab" })
+                        Drag.active = true
+                    }
+                    function acceptsReorder(drag) {
+                        return canReorder && draggedTab !== 0 && drag.source === tabDragSource
+                    }
+                    function trackReorder(drag) {
+                        if (!acceptsReorder(drag)) {
+                            drag.accepted = false
+                            dragX = -1
+                            return
+                        }
+                        dragX = drag.x
+                        drag.accept(Qt.MoveAction)
+                    }
+                    onCanReorderChanged: if (!canReorder) {
+                        draggedTab = 0
+                        dragX = -1
+                    }
                     onSelectedIdentityChanged: Qt.callLater(selectionChanged)
                     onContentWidthChanged: Qt.callLater(revealCurrent)
                     onWidthChanged: Qt.callLater(revealCurrent)
 
+                    Item { id: tabDragSource }
+                    DropArea {
+                        parent: tabs
+                        z: 2
+                        anchors.fill: parent
+                        keys: [tabs.tabDragFormat]
+                        onEntered: drag => tabs.trackReorder(drag)
+                        onPositionChanged: drag => tabs.trackReorder(drag)
+                        onExited: tabs.dragX = -1
+                        onDropped: drop => {
+                            if (!tabs.acceptsReorder(drop)) {
+                                drop.accepted = false
+                                return
+                            }
+                            const next = tabButtons.itemAt(tabs.insertionAt(drop.x, tabs.contentX))
+                            browser.moveTabBefore(tabs.draggedTab, next ? next.tabEntry.id : 0)
+                            tabs.dragX = -1
+                            drop.accept(Qt.MoveAction)
+                        }
+                    }
+                    Rectangle {
+                        parent: tabs
+                        z: 3
+                        width: 3
+                        height: tabs.height
+                        visible: tabs.reordering
+                        x: Math.max(0, Math.min(tabs.insertionX() - width / 2, tabs.width - width))
+                        color: theme.tokens.colors.focus
+                    }
+                    Timer {
+                        interval: 25
+                        repeat: true
+                        readonly property int direction: tabs.dragX < 24 && tabs.contentX > 0 ? -1
+                            : tabs.dragX > tabs.width - 24 && tabs.contentX < tabs.endX ? 1 : 0
+                        running: tabs.reordering && direction !== 0
+                        onTriggered: tabs.contentX = Math.max(0, Math.min(tabs.endX, tabs.contentX + 12 * direction))
+                    }
                     FileSelectionEvents {
                         id: tabSelectionEvents
                         fileBrowser: browser
@@ -1445,8 +1541,16 @@ ApplicationWindow {
                                 Component.onCompleted: selectionEventsReady = true
                                 onClicked: tabs.activateTab(index)
                                 onActiveFocusChanged: if (activeFocus) tabs.reveal(tabButton)
-                                Keys.onLeftPressed: tabs.focusTab(index - 1)
-                                Keys.onRightPressed: tabs.focusTab(index + 1)
+                                Keys.onLeftPressed: event => {
+                                    if (event.modifiers === (Qt.ControlModifier | Qt.ShiftModifier))
+                                        tabs.moveFocused(tabButton, -1)
+                                    else tabs.focusTab(index - 1)
+                                }
+                                Keys.onRightPressed: event => {
+                                    if (event.modifiers === (Qt.ControlModifier | Qt.ShiftModifier))
+                                        tabs.moveFocused(tabButton, 1)
+                                    else tabs.focusTab(index + 1)
+                                }
                                 Keys.onPressed: event => {
                                     if (event.key !== Qt.Key_Home && event.key !== Qt.Key_End) return
                                     event.accepted = true
@@ -1485,10 +1589,18 @@ ApplicationWindow {
                                     destinationKind: "tab"
                                     destinationIndex: tabButton.tabEntry.id
                                 }
+                                DragHandler {
+                                    target: null
+                                    acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                                    acceptedModifiers: Qt.NoModifier
+                                    yAxis.enabled: false
+                                    enabled: tabs.canReorder
+                                    onActiveChanged: if (active) tabs.startReorder(tabButton)
+                                }
                                 ToolTip {
                                     id: tabTip
-                                    visible: tabButton.hovered
-                                    text: tabEntry.path
+                                    visible: tabButton.hovered && !tabs.Drag.active
+                                    text: tabEntry.path + (tabButtons.count > 1 ? "\nDrag to reorder · Ctrl+Shift+←/→" : "")
                                     contentItem: Label { text: tabTip.text; textFormat: Text.PlainText; color: theme.tokens.colors.text }
                                 }
                             }
@@ -1545,13 +1657,14 @@ ApplicationWindow {
                             }
                         }
                         Instantiator {
-                            model: browser.tabModel
+                            model: tabMenu.visible ? browser.tabs : []
                             onObjectAdded: (index, item) => tabMenu.insertItem(index, item)
                             onObjectRemoved: (index, item) => tabMenu.removeItem(item)
                             delegate: MenuItem {
                                 id: menuTab
                                 required property int index
-                                required property var tabEntry
+                                required property var modelData
+                                readonly property var tabEntry: modelData
                                 text: tabEntry.accessible_name
                                 checkable: true
                                 autoExclusive: true
@@ -2514,6 +2627,7 @@ ApplicationWindow {
             favoriteToggle: box(favoriteToggle), favoriteTogglePressed: favoriteToggle.pressed,
             favoriteRows: favoriteRows, favoriteList: box(favoriteList),
             tabs: box(tabs), tabTargets: tabTargets, listingFocused: listing.activeFocus,
+            tabReorderActive: tabs.Drag.active, tabInsertionIndex: tabs.insertionIndex,
             tabPicker: tabPicker.visible ? box(tabPicker) : ({}), tabMenuOpened: tabMenu.opened,
             tabMenuMoving: tabMenu.opened && tabMenu.contentItem.moving,
             tabMenuViewport: tabMenu.opened ? box(tabMenu.contentItem) : ({}), tabChoices: tabChoices,

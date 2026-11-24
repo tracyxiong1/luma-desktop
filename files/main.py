@@ -97,7 +97,6 @@ class TabModel(QAbstractListModel):
         return None
 
     def update(self, entries):
-        # The browser keeps tabs in creation order and appends new tabs.
         identities = {entry['id'] for entry in entries}
         root = QModelIndex()
         for row in range(len(self.entries) - 1, -1, -1):
@@ -114,6 +113,13 @@ class TabModel(QAbstractListModel):
                 self.entries[row] = entry
                 index = self.index(row)
                 self.dataChanged.emit(index, index, [self.EntryRole])
+
+    def move(self, source, destination):
+        root = QModelIndex()
+        before = destination + int(destination > source)
+        self.beginMoveRows(root, source, source, root, before)
+        self.entries.insert(destination, self.entries.pop(source))
+        self.endMoveRows()
 
 
 class Browser(QAbstractListModel):
@@ -1056,6 +1062,26 @@ class Browser(QAbstractListModel):
 
     @Slot(int)
     def cycleTab(self, direction): self.switchTab((self._active+direction) % len(self._tabs))
+
+    @Slot(int, int, result=bool)
+    def moveTabBefore(self, identity, before):
+        moving = self.tab_by_id(identity)
+        target = self.tab_by_id(before) if before else None
+        if self._closing or moving is None or (before and target is None):
+            return False
+        source = self._tabs.index(moving)
+        boundary = self._tabs.index(target) if target is not None else len(self._tabs)
+        destination = boundary - int(boundary > source)
+        if source == destination:
+            return False
+        current = self.current
+        self._tabs.pop(source)
+        self._tabs.insert(destination, moving)
+        self._active = self._tabs.index(current)
+        self._tab_model.move(source, destination)
+        self.save_tab_state()
+        self.publish(tabs=True)
+        return True
 
     @Slot(result=bool)
     def closeTab(self):
