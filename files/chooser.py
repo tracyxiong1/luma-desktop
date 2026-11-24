@@ -124,6 +124,13 @@ class Chooser(QObject):
         self.browser.stepModified(distance, modifiers if self.multiple else 0)
         self.update_save_name(self.browser.selectedRow)
 
+    @Slot(str, bool, result=bool)
+    def pickNamePrefix(self, prefix, include_current):
+        if self.busy or self.confirming or not self.browser.pickNamePrefix(prefix, include_current):
+            return False
+        self.update_save_name(self.browser.selectedRow)
+        return True
+
     def update_save_name(self, index):
         rows = self.browser.current.rows
         if self.mode == 'save' and 0 <= index < len(rows) and not rows[index]['directory']:

@@ -327,6 +327,53 @@ def main():
                 assert response(0)['uris'] == [first_file.as_uri()]
                 record('a selected link that becomes a folder leaves the file selection when the reader refreshes')
 
+                prefixes = home/'Name prefixes'
+                prefixes.mkdir()
+                for index in range(36):
+                    (prefixes/f'item-{index:02}.txt').touch()
+                for name in ('Nectar.txt', 'Zebra.txt', 'Zest.txt'):
+                    (prefixes/name).write_text(name)
+
+                def prefix_selection(name):
+                    def matches():
+                        view = ui()
+                        if view['selected'] >= 0 and view['ui']['listingFocused']:
+                            focused = view['rows'][view['selected']]
+                            if focused['name'] == name and selected_names(view) == [name]:
+                                return view
+                    return wait(matches, 'typing locates the real chooser entry '+name, 5)
+
+                request()
+                wait(lambda: actor.request('retarget', pid=current['pid']), 'the chooser for filename matching')
+                navigate(prefixes)
+                ev('type', '--clearmodifiers', 'z')
+                prefix_selection('Zebra.txt')
+                ev('type', '--clearmodifiers', 'z')
+                prefix_selection('Zest.txt')
+                ev('type', '--clearmodifiers', 'eb')
+                prefix_selection('Zebra.txt')
+                actor.node('Zebra.txt', 'list item', focused=True, selected=True)
+                ev('key', 'Return')
+                assert response(0)['uris'] == [(prefixes/'Zebra.txt').as_uri()]
+                record('type-ahead jumps past the viewport, cycles a repeated initial and returns the selected file URI')
+
+                request('SaveFile', current_name='draft-name.txt')
+                navigate(prefixes)
+                ev('type', '--clearmodifiers', 'ne')
+                prefix_selection('Nectar.txt')
+                wait(lambda: ui()['file_name'] == 'Nectar.txt', 'the filename prefix selection updates the save draft')
+                ev('key', 'ctrl+l')
+                ev('type', '--clearmodifiers', 'z')
+                wait(lambda: ui()['ui']['addressFocused'] and ui()['ui']['addressText'] == 'z',
+                     'text entered in the address field stays in the path editor')
+                assert selected_names(ui()) == ['Nectar.txt'] and ui()['file_name'] == 'Nectar.txt'
+                click('accept')
+                wait(lambda: ui()['ui']['overwriteVisible'], 'the located existing name requires confirmation')
+                click('overwriteYes')
+                assert response(0)['uris'] == [(prefixes/'Nectar.txt').as_uri()]
+                assert (prefixes/'Nectar.txt').read_text() == 'Nectar.txt'
+                record('Save type-ahead updates the name while address focus and overwrite confirmation keep their behavior')
+
             direct_code='''import asyncio,json,sys
 from pathlib import Path
 sys.path.insert(0,str(Path.cwd()/'scripts'))

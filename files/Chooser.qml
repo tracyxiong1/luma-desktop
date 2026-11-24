@@ -216,14 +216,20 @@ ApplicationWindow {
                     readonly property bool interactionAllowed: root.active && !chooser.confirming
                     boundsBehavior: Flickable.StopAtBounds
                     onCurrentIndexChanged: if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain)
+                    FileNameJump {
+                        id: nameJump
+                        available: listing.interactionAllowed && listing.activeFocus && !browser.busy && !chooser.busy
+                        modelGeneration: browser.generation
+                        pick: (prefix, includeCurrent) => chooser.pickNamePrefix(prefix, includeCurrent)
+                    }
                     FileSelectionEvents {
                         id: selectionEvents
                         fileBrowser: listing.model
                         view: listing
                         publishAllowed: listing.interactionAllowed
                     }
-                    Keys.onDownPressed: event => { chooser.stepSelection(1, event.modifiers); event.accepted = true; }
-                    Keys.onUpPressed: event => { chooser.stepSelection(-1, event.modifiers); event.accepted = true; }
+                    Keys.onDownPressed: event => { nameJump.clear(); chooser.stepSelection(1, event.modifiers); event.accepted = true; }
+                    Keys.onUpPressed: event => { nameJump.clear(); chooser.stepSelection(-1, event.modifiers); event.accepted = true; }
                     Keys.onPressed: event => {
                         if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                             if (!event.isAutoRepeat)
@@ -233,6 +239,9 @@ ApplicationWindow {
                         else if (event.key === Qt.Key_Home) { chooser.stepSelection(-count, event.modifiers); event.accepted = true; }
                         else if (event.key === Qt.Key_End) { chooser.stepSelection(count, event.modifiers); event.accepted = true; }
                         else if (event.key === Qt.Key_A && (event.modifiers & Qt.ControlModifier) && chooser.multiple) { chooser.selectAll(); event.accepted = true; }
+                        else if (nameJump.handleKey(event)) { event.accepted = true; return; }
+                        else event.accepted = false;
+                        nameJump.clear()
                     }
                     delegate: Rectangle {
                         id: row
@@ -242,7 +251,11 @@ ApplicationWindow {
                         color: entryInfo.selected ? theme.tokens.colors.selection : theme.tokens.colors.transparent
                         border.width: listing.activeFocus && listing.currentIndex === index ? 2 : 0; border.color: theme.tokens.colors.focus
                         Label { anchors.fill: parent; anchors.leftMargin: 8; verticalAlignment: Text.AlignVCenter; text: (entryInfo.directory ? "▸ " : "") + entryInfo.name; textFormat: Text.PlainText; elide: Text.ElideMiddle; color: theme.tokens.colors.text; Accessible.ignored: true }
-                        MouseArea { anchors.fill: parent; onClicked: mouse => { listing.forceActiveFocus(); chooser.pick(row.index, mouse.modifiers); }; onDoubleClicked: chooser.activate(row.index, false) }
+                        MouseArea {
+                            anchors.fill: parent
+                            onClicked: mouse => { nameJump.clear(); listing.forceActiveFocus(); chooser.pick(row.index, mouse.modifiers); }
+                            onDoubleClicked: chooser.activate(row.index, false)
+                        }
                         Accessible.role: Accessible.ListItem
                         Accessible.name: entryInfo.name
                         Accessible.description: entryInfo.directory ? "Folder" : ""
@@ -253,6 +266,7 @@ ApplicationWindow {
                             selectionEvents.queue(row, entryInfo.selected)
                         Accessible.onPressAction: {
                             if (listing.interactionAllowed && !chooser.busy && !browser.busy) {
+                                nameJump.clear()
                                 chooser.pick(row.index, 0);
                                 listing.forceActiveFocus();
                             }

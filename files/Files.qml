@@ -83,7 +83,7 @@ ApplicationWindow {
             const options = index === -1 ? {} : browser.menuActions(index)
             if (index !== -1 && options.transfer === undefined) return
             defaultOpen.cancelActivation()
-            listing.clearNamePrefix()
+            nameJump.clear()
             root.focusFiles()
             row = index
             actions = options
@@ -2149,35 +2149,12 @@ ApplicationWindow {
                                 positionViewAtIndex(index, ListView.Contain)
                         })
                     }
-                    property string namePrefix: ""
-                    readonly property int nameJumpGeneration: browser.generation
-                    readonly property bool canJumpToName: root.active && activeFocus && !root.chromeBlocked
-                        && !previewDialog.visible && !browser.busy
-                    onCanJumpToNameChanged: if (!canJumpToName) clearNamePrefix()
-                    onNameJumpGenerationChanged: clearNamePrefix()
-                    Timer {
-                        id: nameJumpTimeout
-                        interval: 1000
-                        onTriggered: listing.namePrefix = ""
-                    }
-                    function clearNamePrefix() {
-                        namePrefix = ""
-                        nameJumpTimeout.stop()
-                    }
-                    function jumpToName(event) {
-                        if (!canJumpToName || !event.text.trim()
-                                || (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)))
-                            return false
-                        if (event.isAutoRepeat) return true
-                        const next = namePrefix + event.text
-                        if (browser.pickNamePrefix(next, namePrefix !== ""))
-                            namePrefix = next
-                        else if (namePrefix.toLowerCase() === event.text.toLowerCase()
-                                && browser.pickNamePrefix(event.text, false))
-                            namePrefix = event.text
-                        if (namePrefix)
-                            nameJumpTimeout.restart()
-                        return true
+                    FileNameJump {
+                        id: nameJump
+                        available: root.active && listing.activeFocus && !root.chromeBlocked
+                            && !previewDialog.visible && !browser.busy
+                        modelGeneration: browser.generation
+                        pick: (prefix, includeCurrent) => browser.pickNamePrefix(prefix, includeCurrent)
                     }
                     Accessible.role: Accessible.List
                     Accessible.name: "Files in this folder"
@@ -2254,8 +2231,8 @@ ApplicationWindow {
                             fileMenu.openAt(listing.indexAt(contentPoint.x, contentPoint.y), point.position)
                         }
                     }
-                    Keys.onDownPressed: event => { clearNamePrefix(); browser.stepModified(1, event.modifiers); event.accepted = true; }
-                    Keys.onUpPressed: event => { clearNamePrefix(); browser.stepModified(-1, event.modifiers); event.accepted = true; }
+                    Keys.onDownPressed: event => { nameJump.clear(); browser.stepModified(1, event.modifiers); event.accepted = true; }
+                    Keys.onUpPressed: event => { nameJump.clear(); browser.stepModified(-1, event.modifiers); event.accepted = true; }
                     Keys.onPressed: event => {
                         if (event.key === Qt.Key_Menu || (event.key === Qt.Key_F10 && event.modifiers === Qt.ShiftModifier)) {
                             if (!event.isAutoRepeat) {
@@ -2293,9 +2270,9 @@ ApplicationWindow {
                             event.accepted = true
                         }
                         else if (event.key === Qt.Key_Escape) { browser.clearSelection(); event.accepted = true; }
-                        else if (jumpToName(event)) { event.accepted = true; return; }
+                        else if (nameJump.handleKey(event)) { event.accepted = true; return; }
                         else event.accepted = false;
-                        clearNamePrefix()
+                        nameJump.clear()
                     }
                     property var keyboardOpen: null
                     onActiveFocusChanged: {
@@ -2341,7 +2318,7 @@ ApplicationWindow {
                         Component.onCompleted: selectionEventsReady = true
                         onClicked: selectRow()
                         function selectRow() {
-                            listing.clearNamePrefix()
+                            nameJump.clear()
                             browser.select(index)
                             listing.forceActiveFocus()
                         }
@@ -2356,7 +2333,7 @@ ApplicationWindow {
                             property int pressGeneration
                             property int pressModifiers
                             onPressed: mouse => {
-                                listing.clearNamePrefix()
+                                nameJump.clear()
                                 pressPoint = Qt.point(mouse.x, mouse.y)
                                 pressGeneration = browser.generation
                                 pressModifiers = mouse.modifiers
