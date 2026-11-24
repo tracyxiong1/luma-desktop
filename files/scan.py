@@ -3,6 +3,7 @@ import datetime
 import ctypes
 import errno
 import json
+import locale
 import os
 from pathlib import Path
 import re
@@ -10,9 +11,11 @@ import select
 import stat
 import sys
 import time
+import unicodedata
 
 POLL_INTERVAL = 2.0
 MOUNT_ESCAPE = re.compile(rb'\\([0-7]{3})')
+NAME_NUMBERS = re.compile(r'(\d+)')
 
 
 def display(value):
@@ -127,6 +130,16 @@ def mount_change_affects_folder(previous, current, paths):
     return False
 
 
+def name_order(row):
+    parts = NAME_NUMBERS.split(unicodedata.normalize('NFC', row['name'].casefold()))
+    # The split leaves text at even positions and decimal numbers at odd ones.
+    # Compare all significant runs before resolving differences in zero padding.
+    natural = tuple(int(part) if index % 2 else locale.strxfrm(part)
+                    for index, part in enumerate(parts))
+    padding = tuple(len(part) for part in parts[1::2])
+    return natural, padding, os.fsencode(row['_name'])
+
+
 def scan(request):
     path = request['path']
     entries = []
@@ -174,8 +187,8 @@ def scan(request):
             entries.append(row)
     key = request['sort']
     def order(row):
-        value = row['name'].casefold() if key == 'name' else row[key]
-        return value, row['name'].casefold(), row['_name']
+        name = name_order(row)
+        return name if key == 'name' else (row[key], name)
     # Keep folders first for both ascending and descending order.
     entries = sorted([r for r in entries if r['directory']], key=order, reverse=request['descending']) + sorted(
         [r for r in entries if not r['directory']], key=order, reverse=request['descending'])
@@ -254,6 +267,11 @@ def main():
             emit(dict(event='drop_probe', read_only=read_only,
                       directory_identity=dict(dev=folder.st_dev, ino=folder.st_ino)))
             return 0
+        try:
+            locale.setlocale(locale.LC_COLLATE, '')
+        except locale.Error:
+            # Keep the process default when the requested locale is unavailable.
+            pass
         watched, watch_error = watch(path)
         entries, read_only = checked_scan(request, folder)
         breadcrumbs = []
