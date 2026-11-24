@@ -1,12 +1,12 @@
 """Share local files and their locations through the clipboard."""
 from dataclasses import dataclass
-import os
 from pathlib import Path
 
 from PySide6.QtCore import QMimeData, QObject, Property, Signal
 from PySide6.QtGui import QGuiApplication
 
 from desktop_catalog import parse_local_uri_list
+from file_locations import location_text
 
 
 URI_LIST = 'text/uri-list'
@@ -69,17 +69,7 @@ class FileClipboard(QObject):
     def publish_locations(self, paths, urls):
         if len(paths) > MAX_FILES:
             raise ValueError(f'Select at most {MAX_FILES} items per batch.')
-        if urls:
-            lines = [Path(path).as_uri() for path in paths]
-        else:
-            error = 'Copy the URL for paths with line breaks or non-UTF-8 bytes.'
-            try:
-                lines = [os.fsencode(path).decode('utf-8') for path in paths]
-            except UnicodeDecodeError as cause:
-                raise ValueError(error) from cause
-            if any('\n' in line or '\r' in line for line in lines):
-                raise ValueError(error)
-        text = '\n'.join(lines)
+        text = location_text(paths, urls)
         if len(text.encode('utf-8')) > MAX_BYTES:
             raise ValueError('The list of copied locations is too large.')
         self.clipboard.setText(text)

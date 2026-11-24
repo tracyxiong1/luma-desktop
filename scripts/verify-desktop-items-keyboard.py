@@ -227,7 +227,8 @@ def main():
     files += [Path(__file__), ROOT/'tests/clients/atspi_probe.py']
     files += [ROOT/'scripts'/name for name in ('verify-desktop-items.py', 'verify-shell-accessibility.py',
               'verify-document-recovery.py', 'verify-wallpaper.py', 'validation_orca.py', 'desktop_items_scan.py',
-              'desktop_preferences.py', 'application_content.py', 'content_open_worker.py', 'filename_jump.py')]
+              'desktop_preferences.py', 'application_content.py', 'content_open_worker.py', 'filename_jump.py',
+              'file_locations.py')]
     if args.dual_output:
         files += [ROOT/'scripts/verify-dual-output.py', ROOT/'scripts/capture.py']
     sources.update({str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in files})
@@ -615,6 +616,76 @@ def main():
                     resize(1280, 800, 1)
                     wait(lambda: grid(desk)['count'] == 2, 'filename fixtures are removed before the final open')
                     desk.send('key', 'Home', 'Tab')
+
+                    ordinary = directory/'Copied 中文 <test>.txt'
+                    newline = directory/'Line\nbreak.txt'
+                    raw = Path(os.fsdecode(os.fsencode(directory) + b'/Raw-\xff.txt'))
+                    for entry in (ordinary, newline, raw):
+                        entry.touch()
+                    wait(lambda: grid(desk)['count'] == 5, 'the desktop renders the three clipboard fixtures')
+
+                    def pick_by_name(name, prefix):
+                        desk.send('key', 'Super_L+F3')
+                        wait(lambda: pane(desk)['active'] and grid(desk)['native_focused'], 'desktop clipboard shortcuts have grid focus')
+                        desk.send('key', 'Home', 'type', '--clearmodifiers', '--', prefix)
+                        wait(lambda: focused(desk, name), 'the requested clipboard fixture has keyboard focus')
+
+                    def paste(expected):
+                        desk.send('key', 'Escape')
+                        wait(lambda: note()['active'] and not pane(desk)['active'], 'the original Notes receives clipboard input')
+                        desk.send('key', 'ctrl+a', 'key', 'BackSpace', 'key', 'ctrl+v')
+                        wait(lambda: helpers.read(run/'qt-ime.json').get('text') == expected, 'Notes contains the exact copied location', 5)
+
+                    def clipboard_generation():
+                        return control.request('metrics')['clipboard_generation']
+
+                    def copy(shortcut, notice, *, changed=True):
+                        before = clipboard_generation()
+                        desk.send('key', shortcut)
+                        actor.node(notice, 'label')
+                        if changed:
+                            wait(lambda: clipboard_generation() != before, 'the compositor receives the new clipboard offer')
+                        else:
+                            assert clipboard_generation() == before
+
+                    # RFB sends the logical keysym; XTEST drives the physical key under Shift.
+                    shifted_c = 'C' if client else 'c'
+                    copy_path = 'ctrl+shift+' + shifted_c
+                    pick_by_name(ordinary.name, 'copied')
+                    copy(copy_path, 'Copied path.')
+                    paste(str(ordinary))
+                    pick_by_name(ordinary.name, 'copied')
+                    copy('ctrl+alt+c', 'Copied URL.')
+                    paste(ordinary.as_uri())
+                    record('desktop keyboard shortcuts paste the exact Unicode path and escaped file URL into Notes')
+
+                    special = ((newline, 'Line\\nbreak.txt', 'line'), (raw, 'Raw-�.txt', 'raw'))
+                    for _, name, prefix in special:
+                        pick_by_name(name, prefix)
+                        copy(copy_path, 'Copy the URL for paths with line breaks or non-UTF-8 bytes.', changed=False)
+                        paste(ordinary.as_uri())
+                    for entry, name, prefix in special:
+                        pick_by_name(name, prefix)
+                        copy('ctrl+alt+c', 'Copied URL.')
+                        paste(entry.as_uri())
+                    record('file URLs preserve newlines and non-UTF-8 bytes while an unrepresentable path keeps the prior clipboard')
+
+                    pick_by_name(ordinary.name, 'copied')
+                    desk.send('keydown', 'Control_L', 'keydown', 'Shift_L', 'keydown', shifted_c,
+                              'keyup', 'Shift_L', 'keyup', 'Control_L')
+                    try:
+                        desk.send('key', 'Home')
+                        wait(lambda: focused(desk, folder.name), 'selection changes while C is held')
+                    finally:
+                        desk.send('keyup', shifted_c)
+                    paste(raw.as_uri())
+                    for entry in (ordinary, newline, raw):
+                        entry.unlink()
+                    wait(lambda: grid(desk)['count'] == 2, 'clipboard fixtures are removed')
+                    record('a held clipboard shortcut cannot copy from a changed desktop selection after release')
+
+                    enter(folder.name)
+                    desk.send('key', 'Tab')
                     enter(document.name)
                     desk.send('key', 'space')
                     desktop_items.chooser(desk, document, documents.DESKTOP)

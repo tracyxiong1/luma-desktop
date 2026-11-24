@@ -6,9 +6,11 @@ from pathlib import Path
 import sys
 
 from PySide6.QtCore import QCoreApplication, QObject, Property, QProcess, QRect, QStandardPaths, QTimer, Signal, Slot
-from PySide6.QtGui import QRegion, QWindow
+from PySide6.QtGui import QGuiApplication, QRegion, QWindow
 
+from desktop_catalog import normalize_uri
 from desktop_preferences import DesktopVisibilityPreference
+from file_locations import location_text
 from filename_jump import find_name_prefix
 
 
@@ -142,6 +144,21 @@ class DesktopItems(QObject):
     def openAccessible(self, uri, window):
         if self.desktop.panelRootFocused(window):
             self.choose(uri)
+
+    @Slot(str, QObject, bool, str, result=str)
+    def copyLocation(self, uri, window, urls, receipt):
+        if (not self.preference.shown or uri not in self.items or not receipt
+                or receipt != self.desktop.captureInput() or not self.desktop.panelRootFocused(window)):
+            return ''
+        try:
+            _, path = normalize_uri(uri)
+            if path is None:
+                return ''
+            text = location_text([path], urls)
+        except ValueError as error:
+            return str(error)
+        QGuiApplication.clipboard().setText(text)
+        return 'Copied URL.' if urls else 'Copied path.'
 
     def choose(self, uri):
         item = self.items.get(uri)

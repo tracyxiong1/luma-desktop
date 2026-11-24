@@ -12,20 +12,27 @@ Window {
     width: Math.max(1, bridge.outputWidth)
     height: Math.max(1, bridge.outputHeight)
     color: "transparent"
-    visible: bridge.ready && (items.count > 0 || status.visible)
+    visible: bridge.ready && (items.count > 0 || desktopItems.message.length > 0)
     property string selected: ""
     property string selectedIdentity: ""
     property bool selectedIdentityUnique: false
     property int selectedIndex: 0
     property int activationKey: 0
+    property string activationOperation: ""
     property string activationItem: ""
     property string activationRevision: ""
     property string namePrefix: ""
+    property string copyNotice: ""
 
     Timer {
         id: nameTimeout
         interval: 1000
         onTriggered: root.namePrefix = ""
+    }
+    Timer {
+        id: copyTimeout
+        interval: 3000
+        onTriggered: root.copyNotice = ""
     }
 
     Component.onCompleted: bridge.bindPanelRoot(root)
@@ -33,6 +40,12 @@ Window {
     function clearNamePrefix() {
         namePrefix = ""
         nameTimeout.stop()
+    }
+    function showCopyNotice(message) {
+        if (!message.length) return
+        copyNotice = message
+        status.Accessible.announce(message, Accessible.Polite)
+        copyTimeout.restart()
     }
     function jumpToName(event) {
         if (!event.text.trim()) return false
@@ -130,7 +143,10 @@ Window {
         if (visible) Qt.callLater(record)
         else bridge.recordDesktopItemsUi({rows: [], count: 0})
     }
-    onActiveChanged: if (!active) clearNamePrefix()
+    onActiveChanged: if (!active) {
+        clearNamePrefix()
+        copyNotice = ""
+    }
     onSelectedChanged: Qt.callLater(record)
     Connections {
         target: bridge
@@ -204,23 +220,37 @@ Window {
             Keys.onTabPressed: event => root.navigate(event)
             Keys.onBacktabPressed: event => root.navigate(event)
             Keys.onPressed: event => {
-                if (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter && event.key !== Qt.Key_Space) return
+                let operation = ""
+                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space)
+                    operation = "open"
+                else if (event.key === Qt.Key_C && event.modifiers === (Qt.ControlModifier | Qt.ShiftModifier))
+                    operation = "path"
+                else if (event.key === Qt.Key_C && event.modifiers === (Qt.ControlModifier | Qt.AltModifier))
+                    operation = "url"
+                if (!operation) return
                 root.clearNamePrefix()
                 event.accepted = true
                 if (!event.isAutoRepeat && root.bridge.panelRootFocused(root) && root.bridge.captureInput()) {
                     root.activationKey = event.key
+                    root.activationOperation = operation
                     root.activationItem = modelData.uri
                     root.activationRevision = desktopItems.revision
                 }
             }
             Keys.onReleased: event => {
-                if (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter && event.key !== Qt.Key_Space) return
+                if (event.key !== root.activationKey && event.key !== Qt.Key_Return
+                        && event.key !== Qt.Key_Enter && event.key !== Qt.Key_Space) return
                 event.accepted = true
                 if (event.isAutoRepeat || root.activationKey !== event.key) return
                 root.activationKey = 0
                 if (root.activationItem === modelData.uri && root.activationRevision === desktopItems.revision
                         && root.bridge.panelRootFocused(root)) {
-                    desktopItems.open(modelData.uri, root.bridge.captureInput())
+                    const receipt = root.bridge.captureInput()
+                    if (root.activationOperation === "open")
+                        desktopItems.open(modelData.uri, receipt)
+                    else
+                        root.showCopyNotice(desktopItems.copyLocation(modelData.uri, root,
+                                            root.activationOperation === "url", receipt))
                 }
             }
             onTextChanged: Qt.callLater(root.record)
@@ -262,7 +292,8 @@ Window {
         anchors.right: items.right
         width: Math.min(300, root.width - 24)
         visible: text.length > 0
-        text: desktopItems.message
+        text: root.copyNotice || desktopItems.message
+        Accessible.name: text
         textFormat: Text.PlainText
         wrapMode: Text.WordWrap
         padding: 6
