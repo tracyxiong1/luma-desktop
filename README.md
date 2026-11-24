@@ -540,6 +540,8 @@ X11后台晚出窗的画面与输入可附加 `--first-map-admission` 验证；�
 
 选中桌面图标后，按 **Ctrl+Shift+C** 复制路径，或按 **Ctrl+Alt+C** 复制文件 URL。文件名含换行或非 UTF-8 字节时，用 URL 保留原始文件名。[复制位置验证](docs/verification/2026-11-19-m2-desktop-items-keyboard.md#复制图标的路径与文件-url)
 
+右键点击可见的桌面图标，可直接选择 **Copy Path** 或 **Copy File URL**。键盘导航时也可以按菜单键打开，用方向键选择并按 Enter 确认。[图标菜单验证](docs/verification/2026-11-19-m2-desktop-items-keyboard.md#桌面图标的操作菜单)
+
 目录实时刷新时，焦点可跟随改名后的图标。选中项移走后，焦点停在附近的图标。输出尺寸变化时，当前键盘项保持可见。[桌面图标验证](docs/verification/2026-11-19-m2-desktop-items-keyboard.md#刷新时保留图标焦点)
 
 双屏会话中，Super+F3 在主屏打开图标导航，副屏保留窗口画面并接受点击。[双屏图标焦点验证](docs/verification/2026-11-19-m2-desktop-items-keyboard.md#双屏保留副屏窗口)
