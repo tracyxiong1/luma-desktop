@@ -1620,9 +1620,13 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     ev('key', 'Escape')
                     wait(lambda: not files()['ui']['previewVisible'] and files()['ui']['listingFocused'],
                          'closing the replacement preview restores list focus')
+                    selection = files()
+                    assert selection['rows'][selection['selected']]['name'] == '01-text.txt'
                     record('Escape restores the original text focus and switching files discards search state without editing the source')
-
-                choose('01-text.txt',False);ev('key','space');value=preview_ready('01-text.txt','text')
+                else:
+                    choose('01-text.txt', False)
+                ev('key', 'space')
+                value = preview_ready('01-text.txt', 'text')
                 wait(lambda:files()['ui'].get('previewTextPrefix')==preview_expected and files()['ui'].get('previewReadOnly')and files()['ui'].get('previewTextFormat')==0,'actual plaintext read-only control')
                 if args.preview_keyboard:
                     text = actor.node('File preview text', 'text', focused=True)
