@@ -76,6 +76,40 @@ def main():
             assert read('19-still.gif')['animated'] is False
             check('animated GIF and WebP decode timed frames and loop counts separately from the still preview and full-size copy')
 
+            for image_format in ('gif', 'webp'):
+                name = f'transparent.{image_format}'
+                if image_format == 'gif':
+                    palette = [0, 0, 0, 255, 0, 0, 0, 0, 255] + [0]*759
+                    layers = [Image.new('P', (24, 16), 0) for _ in range(2)]
+                    for layer in layers:
+                        layer.putpalette(palette)
+                    layers[0].paste(1, (0, 0, 12, 16))
+                    layers[1].paste(2, (12, 0, 24, 16))
+                    encoding = dict(transparency=0, disposal=2, optimize=False)
+                else:
+                    layers = [Image.new('RGBA', (24, 16)) for _ in range(2)]
+                    for layer in layers:
+                        layer.paste((125, 125, 125, 127), (0, 0, 24, 4))
+                        layer.paste((125, 125, 125, 127), (0, 12, 24, 16))
+                    layers[0].paste((255, 0, 0, 255), (0, 4, 12, 12))
+                    layers[1].paste((0, 0, 255, 255), (12, 4, 24, 12))
+                    encoding = dict(lossless=True, background=(0, 0, 0, 0))
+                layers[0].save(folder/name, save_all=True, append_images=layers[1:], duration=120, **encoding)
+                playback = read(name, animation=True, target_identity=identity(folder/name))
+                first, second = [Image.open(io.BytesIO(base64.b64decode(frame['png']))).convert('RGBA')
+                                 for frame in playback['frames']]
+                assert first.getpixel((2, 8)) == (255, 0, 0, 255) and first.getpixel((18, 8))[3] == 0
+                assert second.getpixel((2, 8))[3] == 0 and second.getpixel((18, 8)) == (0, 0, 255, 255)
+            roi = folder/'webp-region-disposal.webp'
+            left, right = [Image.new('RGBA', (24, 16)) for _ in range(2)]
+            left.paste((255, 0, 0, 255), (0, 0, 12, 16))
+            right.paste((0, 0, 255, 255), (12, 0, 24, 16))
+            left.save(roi, save_all=True, append_images=[right], duration=120, lossless=True)
+            playback = read(roi.name, animation=True, target_identity=identity(roi))
+            last = Image.open(io.BytesIO(base64.b64decode(playback['frames'][1]['png']))).convert('RGB')
+            assert last.getpixel((2, 8)) == (0, 0, 0) and last.getpixel((18, 8)) == (0, 0, 255)
+            check('transparent GIF disposal and full or partial WebP frame compositing clear the previous frame pixels')
+
             red, blue = Image.new('RGB', (10, 10), 'red'), Image.new('RGB', (10, 10), 'blue')
             red.save(folder/'too-many.gif', save_all=True, append_images=[blue, red] * 60, duration=100)
             poster = read('too-many.gif')

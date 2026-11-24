@@ -3,6 +3,7 @@ import base64
 import codecs
 import ctypes
 from contextlib import closing
+import io
 import json
 import math
 import os
@@ -43,15 +44,11 @@ def preload_qt():
     preload_python_gui()
 
 
-def encode_png(image):
+def png_result(image,*,clipboard=False,**metadata):
     from PySide6.QtCore import QBuffer,QByteArray,QIODevice
     encoded=QByteArray();out=QBuffer(encoded);out.open(QIODevice.WriteOnly)
     if not image.save(out,'PNG'):raise ValueError('The preview image could not be encoded.')
-    return bytes(encoded)
-
-
-def png_result(image,*,clipboard=False,**metadata):
-    data = encode_png(image)
+    data=bytes(encoded)
     if clipboard and len(data)>CLIPBOARD_PNG_BYTES:
         raise ValueError('The full-size PNG exceeds the 4 MiB clipboard limit.')
     if len(data)>20*1024*1024:raise ValueError('The preview image exceeds its output limit.')
@@ -66,27 +63,41 @@ def raster(data,width,height,format_name,*,clipboard=False):
 
 
 def animation(data, width, height, format_name):
-    from raster_image import raster_reader, read_raster_frame
+    from PIL import Image
 
-    width, height = min(width, MAX_ANIMATION_EDGE), min(height, MAX_ANIMATION_EDGE)
-    reader, buffer, _ = raster_reader(data, width, height, format_name)
-    if not reader.supportsAnimation():
-        raise ValueError('This image does not contain a supported animation.')
+    size = (min(width, MAX_ANIMATION_EDGE), min(height, MAX_ANIMATION_EDGE))
     frames = []
     total = 0
-    while reader.canRead():
-        if len(frames) == MAX_ANIMATION_FRAMES:
-            raise ValueError('This animation exceeds the 120 frame preview limit.')
-        image = read_raster_frame(reader, width, height)
-        delay = max(MIN_FRAME_DELAY, min(MAX_FRAME_DELAY, reader.nextImageDelay()))
-        png = encode_png(image)
-        total += len(png)
-        if total > MAX_ANIMATION_PNG_BYTES:
-            raise ValueError('This animation exceeds the 12 MiB playback limit.')
-        frames.append(dict(delay=delay, png=base64.b64encode(png).decode()))
+    with Image.open(io.BytesIO(data), formats=[format_name.upper()]) as source:
+        if min(source.size) <= 0 or source.width * source.height > 64 * 1024 * 1024:
+            raise ValueError('This animation exceeds the 64 megapixel limit.')
+        loops = source.info.get('loop')
+        for index in range(MAX_ANIMATION_FRAMES + 1):
+            try:
+                source.seek(index)
+            except EOFError:
+                break
+            if index == MAX_ANIMATION_FRAMES:
+                raise ValueError('This animation exceeds the 120 frame preview limit.')
+            # Decode the full canvas with frame disposal before applying viewport scaling.
+            image = source.convert('RGBA')
+            delay = max(MIN_FRAME_DELAY, min(MAX_FRAME_DELAY, source.info.get('duration', 100)))
+            image.thumbnail(size, Image.Resampling.BILINEAR)
+            encoded = io.BytesIO()
+            image.save(encoded, format='PNG')
+            total += encoded.tell()
+            if total > MAX_ANIMATION_PNG_BYTES:
+                raise ValueError('This animation exceeds the 12 MiB playback limit.')
+            frames.append(dict(delay=delay, png=base64.b64encode(encoded.getvalue()).decode()))
     if len(frames) < 2:
         raise ValueError('This image does not contain a supported animation.')
-    return dict(status='ready', frames=frames, repeats=reader.loopCount())
+    repeats = 0
+    if loops == 0:
+        repeats = -1
+    elif loops is not None:
+        # GIF counts repeats after the initial play, WebP counts all plays.
+        repeats = loops - int(format_name == 'webp')
+    return dict(status='ready', frames=frames, repeats=repeats)
 
 
 class PdfPasswordRequired(Exception):

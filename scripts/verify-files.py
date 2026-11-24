@@ -2176,8 +2176,11 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     wait(lambda: files()['preview']['animation_playing'], 'finished WebP can be replayed')
                     replay = preview_pixel(.25, .55, red, 'preview-animation-webp-replay.png')
                     click('previewNext')
-                    still = preview_ready('19-still.gif', 'image')
-                    assert not still['preview']['animation_playing'] and not still['ui']['previewAnimation']
+                    preview_ready('19-still.gif', 'image')
+                    wait(lambda: (still := files())['preview']['name'] == '19-still.gif'
+                         and still['preview'].get('animated') is False and still['ui']['previewImageStatus'] == 1
+                         and not still['preview']['animation_playing'] and not still['ui']['previewAnimation'],
+                         'single-frame GIF has no playback control after the displayed image is ready')
                     record('one-pass WebP stops on its last frame, replays from the first, and single-frame GIF hides Play',
                            pixels=[webp_blue, replay])
                 assert all(digest(preview_folder/name)==before for name,before in preview_hashes.items())
