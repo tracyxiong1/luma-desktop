@@ -181,33 +181,53 @@ def main():
         if args.large_directory:
             (fixture/'Many').mkdir()
             for index in range(args.directory_size):(fixture/'Many'/f'item-{index:04d}.txt').write_text(str(index))
+        reader_gates = {}
+        if args.held_read or args.favorites:
+            gate = run/'reader-gate'
+            gate.mkdir()
         if args.held_read:
             (fixture/'Held').mkdir()
             (fixture/'Held/original.txt').write_text('original reader')
-            gate=run/'reader-gate';gate.mkdir()
-            module=gate/'sitecustomize.py'
-            module.write_text('''import json,os,sys,time
+            reader_gates[str(fixture/'Held')] = str(gate)
+            (gate/'arm').touch()
+        if args.favorites:
+            favorite_gate = run/'favorite-reader-gate'
+            favorite_gate.mkdir()
+            reader_gates[str(fixture)] = str(favorite_gate)
+        if reader_gates:
+            module = gate/'sitecustomize.py'
+            module.write_text('''import json, os, sys, time
 from pathlib import Path
 if sys.argv[0].endswith('/files/scan.py'):
-    _original=os.scandir
-    _gate=Path(GATE)
+    _original = os.scandir
+    _gates = GATES
+
     def _scan(path):
-        if str(path)==TARGET:
-            try:fd=os.open(_gate/'claimed',os.O_CREAT|os.O_EXCL|os.O_WRONLY,0o600)
-            except FileExistsError:pass
+        if name := _gates.get(str(path)):
+            gate = Path(name)
+            if not (gate/'arm').exists():
+                return _original(path)
+            try:
+                fd = os.open(gate/'claimed', os.O_CREAT | os.O_EXCL | os.O_WRONLY, 0o600)
+            except FileExistsError:
+                pass
             else:
                 os.close(fd)
-                ticks=Path('/proc/self/stat').read_text().rsplit(') ',1)[1].split()[19]
-                (_gate/'held.json').write_text(json.dumps(dict(pid=os.getpid(),start_ticks=ticks,path=str(path))))
-                deadline=time.monotonic()+30
-                while not (_gate/'release').exists()and time.monotonic()<deadline:time.sleep(.01)
+                ticks = Path('/proc/self/stat').read_text().rsplit(') ', 1)[1].split()[19]
+                signal = gate/'holding.json'
+                signal.write_text(json.dumps(dict(pid=os.getpid(), start_ticks=ticks, path=str(path))))
+                signal.replace(gate/'held.json')
+                deadline = time.monotonic() + 30
+                while not (gate/'release').exists() and time.monotonic() < deadline:
+                    time.sleep(.01)
         return _original(path)
-    os.scandir=_scan
-'''.replace('GATE',repr(str(gate))).replace('TARGET',repr(str(fixture/'Held'))))
+
+    os.scandir = _scan
+'''.replace('GATES', repr(reader_gates)))
             result['private_sources']={str(module.relative_to(ROOT)):digest(module)}
         if args.task_recovery or args.batch_tasks:
             assert args.tasks, '--task-recovery requires --tasks'
-            if not args.held_read:
+            if not reader_gates:
                 gate=run/'task-gate';gate.mkdir();module=gate/'sitecustomize.py';module.write_text('')
             task_gate=run/'task-gate-control';task_gate.mkdir()
             module.write_text(module.read_text()+"""
@@ -262,7 +282,7 @@ if sys.argv[0].endswith('/files/task_worker.py'):
             if args.preview_animation:
                 animated(preview_folder)
             preview_hashes={p.name:digest(p)for p in preview_folder.iterdir()if p.is_file()}
-            if not args.held_read and not args.task_recovery and not args.batch_tasks:
+            if not reader_gates and not args.task_recovery and not args.batch_tasks:
                 gate=run/'preview-gate';gate.mkdir();module=gate/'sitecustomize.py';module.write_text('')
             preview_gate=run/'preview-gate-control';preview_gate.mkdir()
             module.write_text(module.read_text()+"""
@@ -326,7 +346,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 wait(lambda:control.request('metrics')['native_host_keys']['focused'],'actual host focus')
             argv=read_entry('org.luma.Files.desktop',run/'data/applications/org.luma.Files.desktop',os.environ).argv(os.environ)
             argv.insert(1,'LUMA_FILES_STATE_LOG='+str(run/'files-state.json'))
-            if args.held_read or args.task_recovery or args.batch_tasks or args.preview:argv.insert(1,'PYTHONPATH='+str(gate))
+            if reader_gates or args.task_recovery or args.batch_tasks or args.preview:argv.insert(1,'PYTHONPATH='+str(gate))
             argv.extend(['--directory',str(fixture)])
             install_fixture_entry(run/'data','org.luma.Files.desktop','Files',argv,visible=True,app_ids=['org.luma.Files'])
             def open_files():
@@ -662,12 +682,39 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 assert loaded(alpha)['error']
                 click_box(favorite_row(alpha)['remove'])
                 wait(lambda: favorite_paths(files()) == [str(empty), str(readonly)], 'a missing favorite is removable')
+                wait(lambda: not files()['ui']['favoriteToggle']['enabled'], 'a missing folder cannot be added again before it is read')
                 ev('key', 'alt+Left')
                 assert not loaded(fixture)['error']
                 renamed.rename(alpha)
+                wait(lambda: not files()['busy'] and any(row['name'] == alpha.name for row in files()['rows']),
+                     'the restored folder is visible following its watcher refresh')
                 record('an unavailable favorite reports the folder error, is removable and preserves navigation history')
 
                 settled_paths = [str(empty), str(readonly)]
+                ev('key', 'ctrl+t')
+                wait(lambda: files()['active'] == 1, 'the real second tab is active')
+                loaded(fixture)
+                choose('Empty')
+                loaded(empty)
+                ev('key', 'ctrl+shift+Tab')
+                wait(lambda: files()['active'] == 0, 'the real first tab is active again')
+                loaded(fixture)
+                old_star = files()['ui']['favoriteToggle']
+                ev('mousemove', *box_point(old_star), 'mousedown', 1)
+                try:
+                    wait(lambda: files()['ui'].get('favoriteTogglePressed'), 'the first tab has a pressed star')
+                    ev('key', 'ctrl+Tab')
+                    wait(lambda: files()['active'] == 1, 'the second tab becomes active before button release')
+                    loaded(empty)
+                    assert files()['current_favorite'] and files()['ui']['favoriteToggle']['enabled']
+                finally:
+                    ev('mouseup', 1)
+                wait(lambda: not files()['ui']['favoriteTogglePressed'], 'the actual button release settles in the second tab')
+                assert read('state/luma/files-favorites.json')['paths'] == settled_paths, 'an old press changed the new tab folder'
+                ev('key', 'ctrl+w')
+                loaded(fixture)
+                record('a star press from a prior tab cannot remove the newly visible folder from favorites')
+
                 last = run/'中文收藏'
                 last.mkdir()
                 full_paths = [*settled_paths, *(str(run/f'Saved folder {i:02d}') for i in range(29)), str(last)]
@@ -679,9 +726,35 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     wait(lambda: files()['ui']['scale'] == 1.5 and not window()['layout_pending'], 'the sidebar fits the narrow output')
                 places_height = files()['ui']['places']['height']
                 assert places_height >= 28, 'standard locations remain usable with a full favorites list'
-                click('favoriteToggle')
-                wait(lambda: '32 favorite folders' in files()['favorite_warning'], 'the button reports a full favorites list')
+                star = files()['ui']['favoriteToggle']
+                assert star['enabled']
+                try:
+                    ev('mousemove', *box_point(star), 'mousedown', 1)
+                    try:
+                        wait(lambda: files()['ui'].get('favoriteTogglePressed'), 'the star receives the actual press')
+                        (favorite_gate/'arm').touch()
+                        (fixture/'favorite-rescan.txt').touch()
+                        held = wait(lambda: read('favorite-reader-gate/held.json'), 'watcher starts an actually held reread')
+
+                        def during_reread():
+                            observed = files()
+                            return observed if (observed['busy'] and observed['worker_pid'] == held['pid']
+                                                and observed['ui'].get('busy')) else None
+                        observed = wait(during_reread, 'Files publishes the held reader and shows Loading')
+                        assert _transport.identity(held['pid'])['start_ticks'] == held['start_ticks']
+                        view = observed['ui']
+                        result['favorite_rescan'] = dict(reader=held, generation=observed['generation'],
+                            pressed=view['favoriteTogglePressed'], enabled=view['favoriteToggle']['enabled'])
+                    finally:
+                        ev('mouseup', 1)
+                    wait(lambda: during_reread() and '32 favorite folders' in files()['favorite_warning'],
+                         'the original release produces a full-list warning before the reread completes', 3)
+                    assert result['favorite_rescan']['pressed'] and result['favorite_rescan']['enabled']
+                finally:
+                    (favorite_gate/'release').touch()
+                loaded(fixture)
                 assert read('state/luma/files-favorites.json')['paths'] == full_paths
+                record('a watcher reread during a held star press preserves the original click and its full-list feedback')
                 ev('key', 'Tab')
                 wait(lambda: files()['ui']['focusItem'] == 'open-favorite-0', 'Tab reaches the first favorite')
                 ev('key', 'End')

@@ -237,8 +237,10 @@ class Browser(QAbstractListModel):
 
     @Property(bool, notify=changed)
     def canToggleFavorite(self):
+        # A refresh retains the last successful directory identity until it finishes.
+        # Navigation clears it before reading a folder for the first time.
         return (self._favorites is not None and not self._closing and
-                (self.currentFavorite or (not self.current.loading and self.current.directory_identity is not None)))
+                (self.currentFavorite or self.current.directory_identity is not None))
 
     @Property(str, notify=changed)
     def favoriteWarning(self):

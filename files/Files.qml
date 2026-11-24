@@ -1049,6 +1049,7 @@ ApplicationWindow {
                         }
                         ToolButton {
                             id: favoriteToggle
+                            property bool folderChangedDuringPress: false
                             objectName: "current-folder-favorite"
                             text: browser.currentFavorite ? "★" : "☆"
                             enabled: browser.canToggleFavorite
@@ -1061,7 +1062,20 @@ ApplicationWindow {
                                 else
                                     event.accepted = false
                             }
-                            onClicked: browser.setCurrentFavorite(!browser.currentFavorite)
+                            Connections {
+                                target: browser
+                                function onPathChanged() {
+                                    if (favoriteToggle.pressed)
+                                        favoriteToggle.folderChangedDuringPress = true
+                                }
+                            }
+                            onPressed: folderChangedDuringPress = false
+                            onCanceled: folderChangedDuringPress = false
+                            onClicked: {
+                                if (!folderChangedDuringPress)
+                                    browser.setCurrentFavorite(!browser.currentFavorite)
+                                folderChangedDuringPress = false
+                            }
                         }
                     }
                     ListView {
@@ -1812,7 +1826,8 @@ ApplicationWindow {
             generation: browser.generation, path: browser.path, busy: browser.busy,
             up: box(up), refresh: box(refresh), newTab: box(newTab), closeTab: box(closeTab), hidden: box(hidden),
             breadcrumbsMoving: breadcrumbs.moving || breadcrumbs.flicking, sortPopupVisible: sort.popup.visible, sort: box(sort), descending: box(descending), listing: box(listing), places: box(places),
-            favoriteToggle: box(favoriteToggle), favoriteRows: favoriteRows, favoriteList: box(favoriteList),
+            favoriteToggle: box(favoriteToggle), favoriteTogglePressed: favoriteToggle.pressed,
+            favoriteRows: favoriteRows, favoriteList: box(favoriteList),
             tabs: box(tabs), tabTargets: tabTargets, listingFocused: listing.activeFocus,
             fileDragActive: listing.Drag.active, fileDropActive: fileDrop.showingTarget,
             fileDropMode: fileDrop.showingTarget ? fileDrop.mode : "", contentY: listing.contentY,
