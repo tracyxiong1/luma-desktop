@@ -320,8 +320,8 @@ def attach_segments(samples, qt_marks, bounds):
 HOST_MARKER_SOURCE = ROOT / 'tests/clients/x11_frame_marker.c'
 
 
-def build_host_marker(run):
-    sysroot = ROOT / '.local/remote-exporter/sysroot/usr'
+def build_host_marker(run, exporter):
+    sysroot = Path(exporter['build_manifest']).parent / 'sysroot/usr'
     executable = run / 'x11-frame-marker'
     subprocess.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-I' + str(sysroot / 'include'),
                     str(HOST_MARKER_SOURCE), '-L' + str(sysroot / 'lib/x86_64-linux-gnu'),
@@ -415,7 +415,7 @@ def main():
         wait(ready, 'latency session', 40)
         session = json.loads((run / 'session.json').read_text())
         if args.host_timing:
-            host_marker = build_host_marker(run)
+            host_marker = build_host_marker(run, session['remote_exporter'])
             result['host_probe_sha256'] = hashlib.sha256(host_marker.read_bytes()).hexdigest()
         result.update(compositor_build=session['compositor_build'], qt_build=session['qt_build'],
                       remote_exporter=session['remote_exporter'], load_average_before=list(os.getloadavg()))
