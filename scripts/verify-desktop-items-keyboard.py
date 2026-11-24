@@ -65,6 +65,79 @@ def focus_open(desk, actor, label='Open'):
         raise AssertionError(f'The actual {label} button could not be reached by Tab')
 
 
+def reveal_entry_state(desk):
+    shell = desktop_items.shell(desk)
+    return dict(content=shell.get('content_open'), actions=shell.get('launch_actions'),
+                chooser=desktop_items.presented_chooser(desk), files=desk.window('org.luma.Files'))
+
+
+def exercise_reveal_entry(desk, actor, folder, document, record, result):
+    def menu(path):
+        desk.send('key', 'Super_L+F3')
+        wait(lambda: pane(desk)['panel'] == 'desktop_items' and grid(desk)['native_focused'],
+             'desktop icons receive keyboard focus')
+        desk.send('key', 'Home')
+        if path == document:
+            desk.send('key', 'Tab')
+        wait(lambda: focused(desk, path.name), 'the original desktop item has focus')
+        desk.send('key', 'shift+F10')
+        actor.node('Open…', 'menu item', focused=True)
+        desk.send('key', 'Up')
+        actor.node('Cut Item', 'menu item', focused=True)
+        desk.send('key', 'Up')
+        actor.node('Show in Files…', 'menu item', focused=True)
+        desk.send('key', 'Return')
+        desktop_items.chooser(desk, path, desktop_items.FOLDER_HANDLER)
+
+    def ready():
+        state = reveal_entry_state(desk)
+        content, chooser = state['content'], state['chooser']
+        ui = content.get('ui', {}) if content else {}
+        return (chooser and chooser['active'] and content['request'] == ui.get('request')
+                and ui.get('open', {}).get('focused') and state)
+
+    try:
+        menu(document)
+        first = wait(ready, 'Show in Files receives focus automatically on the original confirmation', 4)
+        actor.node('Show in Files', 'push button', focused=True)
+        assert first['files'] is None
+        record('opening the menu confirmation focuses its action without reusing the menu Return')
+        desk.send('key', 'Escape')
+        wait(lambda: not desktop_items.presented_chooser(desk) and focused(desk, document.name),
+             'Escape returns to the original desktop item without launching Files')
+        assert desk.window('org.luma.Files') is None
+        record('Escape cancels the initial confirmation and restores the exact original icon')
+        desk.send('key', 'Escape')
+        wait(lambda: not pane(desk)['active'], 'keyboard navigation returns to the original app')
+
+        for path in (document, folder):
+            menu(path)
+            before = wait(ready, 'the current confirmation has actual window and button focus', 4)
+            actor.node('Show in Files', 'push button', focused=True)
+            assert before['files'] is None
+            desk.send('keydown', 'Return')
+            try:
+                wait(lambda: reveal_entry_state(desk)['actions']['presses'] == 1,
+                     'the real Return press captures its launch intent')
+                assert desk.window('org.luma.Files') is None
+            finally:
+                desk.send('keyup', 'Return')
+            wait(lambda: (w := desk.window('org.luma.Files')) and w['active'],
+                 'the fresh confirmed action activates Files')
+            def selected():
+                state = helpers.read(desk.run/'files-state.json')
+                rows = state.get('selected_rows', [])
+                return (state.get('path') == str(path.parent) and not state.get('busy', True)
+                        and len(rows) == 1 and state['rows'][rows[0]]['name'] == path.name and state)
+            wait(selected, 'Files selects the original item in its containing directory')
+            record('one new Enter confirms Show in Files and selects the original item', path=path.name)
+            desk.send('key', 'ctrl+q')
+            wait(lambda: not desk.window('org.luma.Files'), 'the original Files window closes')
+    except BaseException:
+        result['reveal_entry_failure'] = reveal_entry_state(desk)
+        raise
+
+
 def exercise_dual(desk, actor, base, profile, folder, document, record):
     dual = load('dual_desktop_output_validation', 'verify-dual-output.py')
     close_marker = base/'close-output-probe'
@@ -219,10 +292,13 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--dual-output', action='store_true')
+    parser.add_argument('--reveal-entry-only', action='store_true')
     parser.add_argument('--orca-runtime', type=Path)
     args = parser.parse_args()
     if (args.remote_input or args.dual_output) and args.orca_runtime:
         parser.error('the Orca exercise uses a native single-output session')
+    if args.reveal_entry_only and (args.dual_output or args.orca_runtime):
+        parser.error('--reveal-entry-only uses a single output and the AT-SPI probe')
 
     base = ROOT/'.local/verification'/f'desktop-items-keyboard-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, profile = base/'home', base/'profile'
@@ -245,6 +321,8 @@ def main():
               'files/Files.qml', 'files/scan.py', 'files/tab_session.py')]
     sources.update({str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in files})
     result = dict(passed=False, remote=args.remote_input, dual_output=args.dual_output, checks=[], source_sha256=sources)
+    if args.reveal_entry_only:
+        result['reveal_entry_only'] = True
 
     def record(name, **values):
         result['checks'].append(dict(name=name, passed=True, **values))
@@ -267,6 +345,12 @@ def main():
                     desk = helpers.Desktop(run, session, control, client)
                     desktop_items.toggled(desk, True)
                     wait(lambda: desktop_items.panel(desk, 'desktop_items'), 'real nonempty desktop items')
+                    if args.reveal_entry_only:
+                        actor = accessibility.Accessibility(session, run)
+                        wait(lambda: actor.request('locate'), 'actual Shell accessibility bus')
+                        exercise_reveal_entry(desk, actor, folder, document, record, result)
+                        result['passed'] = True
+                        return
                     if args.dual_output:
                         actor = accessibility.Accessibility(session, run)
                         wait(lambda: actor.request('locate'), 'actual Shell accessibility bus')
@@ -885,9 +969,13 @@ def main():
                         desk.send('key', 'Return')
 
                     def revealed(path, *, readable=True, scroll=False):
-                        window = wait(lambda: w if (w := desk.window('org.luma.Files')) and w['active']
-                                      and not desktop_items.presented_chooser(desk) else None,
-                                      'the real Files window receives focus from the reveal confirmation')
+                        try:
+                            window = wait(lambda: w if (w := desk.window('org.luma.Files')) and w['active']
+                                          and not desktop_items.presented_chooser(desk) else None,
+                                          'the real Files window receives focus from the reveal confirmation')
+                        except AssertionError:
+                            result['reveal_entry_failure'] = reveal_entry_state(desk)
+                            raise
 
                         def selection():
                             state = helpers.read(run/'files-state.json')

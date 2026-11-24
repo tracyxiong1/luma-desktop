@@ -558,6 +558,8 @@ X11后台晚出窗的画面与输入可附加 `--first-map-admission` 验证；�
 
 右键点击可见的桌面图标，可以选择 **Open…**、**Copy Path** 或 **Copy File URL**。选择 **Show in Files…** 并确认后，Files 会打开桌面目录并选中原文件或文件夹。只要能读取桌面目录并识别条目，也可以定位不可读的项目。键盘导航时按 **Shift+F10** 或菜单键打开所选图标的菜单，用方向键选择并按 Enter 确认。[图标菜单验证](docs/verification/2026-11-19-m2-desktop-items-keyboard.md#桌面图标的操作菜单)
 
+**Show in Files…** 的确认窗就绪后会聚焦确认按钮。再按一次 Enter 即可定位项目，按 Escape 返回原图标。
+
 目录实时刷新时，焦点可跟随改名后的图标。选中项移走后，焦点停在附近的图标。输出尺寸变化时，当前键盘项保持可见。[桌面图标验证](docs/verification/2026-11-19-m2-desktop-items-keyboard.md#刷新时保留图标焦点)
 
 双屏会话中，Super+F3 在主屏打开图标导航，副屏保留窗口画面并接受点击。[双屏图标焦点验证](docs/verification/2026-11-19-m2-desktop-items-keyboard.md#双屏保留副屏窗口)

@@ -16,8 +16,20 @@ Window {
     width: 600
     height: 500
     color: theme.tokens.colors.panel
+    property bool initialRevealFocusPending: false
+    function focusInitialReveal() {
+        if (!visible || !active || !initialRevealFocusPending || !openButton.enabled) return
+        initialRevealFocusPending = false
+        if (applications.activeFocus) openButton.forceActiveFocus(Qt.OtherFocusReason)
+    }
     Component.onCompleted: controller.bindWindow(root)
-    onVisibleChanged: if (visible && controller.searchResult) applications.forceActiveFocus()
+    onVisibleChanged: {
+        initialRevealFocusPending = visible && controller.revealingItem
+        if (visible && (controller.searchResult || initialRevealFocusPending))
+            applications.forceActiveFocus(Qt.OtherFocusReason)
+        focusInitialReveal()
+    }
+    onActiveChanged: focusInitialReveal()
     onClosing: function(event) { event.accepted = false; controller.cancel(); }
     Shortcut { sequence: "Escape"; onActivated: controller.cancel() }
     Timer {
@@ -145,7 +157,10 @@ Window {
                 onPressed: if (!activeFocus || !activationHandle.length) begin()
                 onReleased: finish()
                 onCanceled: cancel()
-                onEnabledChanged: if (!enabled) cancel()
+                onEnabledChanged: {
+                    if (!enabled) cancel()
+                    else root.focusInitialReveal()
+                }
                 onLaunchFingerprintChanged: cancel()
                 onActiveFocusChanged: if (!activeFocus) cancel()
                 Keys.onPressed: function(event) {
