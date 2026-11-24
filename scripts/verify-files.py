@@ -39,6 +39,7 @@ def main():
     parser.add_argument('--directory-size', type=int, default=2500, help='number of entries for --large-directory')
     parser.add_argument('--sort-trials', type=int, default=1, help='sort reversals to measure with --large-directory')
     parser.add_argument('--scan-stability', action='store_true', help='verify file row identity across real directory scans')
+    parser.add_argument('--history-selection', action='store_true', help='verify selection and focus across directory history')
     parser.add_argument('--filename-jump', action='store_true', help='verify keyboard filename prefix navigation')
     parser.add_argument('--favorites', action='store_true', help='verify the sidebar and profile-persisted folder favorites')
     parser.add_argument('--new-folder', action='store_true', help='create and undo folders through the Files dialog and queue')
@@ -920,6 +921,88 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
             (fixture/'created-live.txt').rename(fixture/'renamed-live.txt')
             wait(lambda:any(r['name']=='renamed-live.txt'for r in files()['rows'])and not any(r['name']=='created-live.txt'for r in files()['rows']),'actual rename refresh')
             record('real filesystem create and rename refresh the same window without UI mutation hooks')
+            if args.history_selection:
+                history = fixture/'Navigation history'
+                first, second, branch = (history/name for name in ('First', 'Second', 'Branch'))
+                for path in (first, second, branch):
+                    path.mkdir(parents=True)
+                names = [f'entry-{i:02d}.txt' for i in range(24)]
+                for name in names:
+                    (first/name).write_text('same size')
+                (second/'a.txt').write_text('original')
+                (second/'b.txt').write_text('original')
+                (branch/'branch.txt').write_text('branch')
+
+                def navigate_history(path):
+                    ev('key', 'ctrl+l', 'ctrl+a')
+                    ev('type', '--clearmodifiers', str(path))
+                    ev('key', 'Return')
+                    return loaded(path)
+
+                def history_selection(view):
+                    rows = view['rows']
+                    focus = rows[view['selected']]['name'] if view['selected'] >= 0 else None
+                    return dict(selection=[rows[index]['name'] for index in view['selected_rows']], focus=focus)
+
+                click('descending')
+                wait(lambda: not files()['descending'], 'use stable ascending order for the history fixtures')
+                navigate_history(first)
+                list_focus()
+                ev('key', 'End', 'shift+Up')
+                expected = dict(selection=names[-2:], focus=names[-2])
+                wait(lambda: history_selection(files()) == expected, 'choose two rows at the end of the real list')
+                navigate_history(second)
+                choose('b.txt', False)
+                ev('key', 'alt+Left')
+                returned = loaded(first)
+                result['navigation_history_back'] = history_selection(returned)
+                assert result['navigation_history_back'] == expected, result['navigation_history_back']
+
+                def focus_in_view():
+                    ui = files()['ui']
+                    viewport = ui['listing']
+                    for row in ui['visibleRows']:
+                        if row['name'] == expected['focus']:
+                            box = row['geometry']
+                            return viewport['y'] <= box['y'] and box['y'] + box['height'] <= viewport['y'] + viewport['height']
+                    return False
+
+                wait(focus_in_view, 'Back reveals the previously focused row in the actual scrolling view')
+                record('Back restores the two selected files and reveals the original keyboard focus')
+
+                list_focus()
+                ev('key', 'Escape')
+                empty = dict(selection=[], focus=expected['focus'])
+                wait(lambda: history_selection(files()) == empty, 'clear selection independently of keyboard focus')
+                click('forward')
+                assert history_selection(loaded(second)) == dict(selection=['b.txt'], focus='b.txt')
+                ev('key', 'alt+Left')
+                assert history_selection(loaded(first)) == empty
+                record('Forward restores the other directory and Back remembers an explicitly empty selection')
+
+                replacement = history/'replacement'
+                replacement.write_text('new entry at the same path')
+                assert replacement.stat().st_ino != (second/'b.txt').stat().st_ino
+                replacement.replace(second/'b.txt')
+                ev('key', 'alt+Right')
+                assert history_selection(loaded(second))['selection'] == []
+                record('Forward leaves a same-name replacement unselected')
+
+                navigate_history(first)
+                choose(names[4], False)
+                ev('key', 'alt+Left')
+                loaded(second)
+                ev('key', 'alt+Left')
+                assert history_selection(loaded(first)) == empty
+                navigate_history(branch)
+                assert not files()['ui']['forward']['enabled']
+                choose('branch.txt', False)
+                ev('key', 'alt+Left')
+                assert history_selection(loaded(first)) == empty
+                ev('key', 'alt+Right')
+                assert history_selection(loaded(branch)) == dict(selection=['branch.txt'], focus='branch.txt')
+                record('repeat visits have independent selections and a new branch replaces the old forward history')
+                navigate_history(fixture)
             if args.context_menu or args.copy_location:
                 def selected_names():
                     value = files()

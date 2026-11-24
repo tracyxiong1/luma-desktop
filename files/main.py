@@ -42,6 +42,9 @@ _receipt_module=importlib.util.module_from_spec(_receipt_spec);_receipt_spec.loa
 import shiboken6
 
 
+MAX_HISTORY_SELECTIONS = 16
+
+
 @dataclass
 class FavoriteDrop:
     area: QObject
@@ -72,6 +75,7 @@ class Tab:
     saved_selection: SelectionState | None = None
     selection_pending: bool = False
     selection_dirty: bool = False
+    history_selections: dict[int, SelectionState] = field(default_factory=dict)
 
     @property
     def path(self):
@@ -858,23 +862,38 @@ class Browser(QAbstractListModel):
     def scanOptions(self):
         return {}
 
-    def navigate(self, path, history=True):
+    def navigate(self, path, *, history_position=None):
         if self._closing: return
+        tab = self.current
+        if (self.tasks is not None and tab.directory_identity is not None and not tab.selection_pending):
+            self.capture_selection(tab, force=True)
+            tab.history_selections.pop(tab.position, None)
+            tab.history_selections[tab.position] = tab.saved_selection
+            if len(tab.history_selections) > MAX_HISTORY_SELECTIONS:
+                del tab.history_selections[next(iter(tab.history_selections))]
+
         self.cancel()
         self._favorite_error = ''
-        if history:
-            self.current.history = self.current.history[:self.current.position+1]+[path]
-            self.current.history = self.current.history[-MAX_HISTORY_ENTRIES:]
-            self.current.position = len(self.current.history)-1
+        if history_position is None:
+            history = tab.history[:tab.position+1] + [path]
+            discarded = max(0, len(history) - MAX_HISTORY_ENTRIES)
+            tab.history_selections = {index - discarded: selection for index, selection in tab.history_selections.items()
+                                      if discarded <= index <= tab.position}
+            tab.history = history[discarded:]
+            tab.position = len(tab.history)-1
+        else:
+            tab.position = history_position
+        selection = tab.history_selections.get(tab.position)
         self.beginResetModel()
-        self.current.rows, self.current.selected, self.current.error = [], None, ''
-        self.current.selected_row, self.current.read_only = -1, False
-        self.current.directory_identity = None
-        self.current.breadcrumb_targets = None
-        self.current.selection.clear();self.current.anchor=None
-        self.current.saved_selection, self.current.selection_pending = None, False
-        self.current.selection_dirty = False
-        self.current.loading = True
+        tab.rows, tab.selected, tab.error = [], None, ''
+        tab.selected_row, tab.read_only = -1, False
+        tab.directory_identity = None
+        tab.breadcrumb_targets = None
+        tab.selection.clear()
+        tab.anchor = None
+        tab.saved_selection, tab.selection_pending = selection, selection is not None
+        tab.selection_dirty = False
+        tab.loading = True
         self.endResetModel()
         self.publish(path=True, tabs=True)
         self.refresh()
@@ -896,14 +915,14 @@ class Browser(QAbstractListModel):
     @Slot()
     def back(self):
         if not self._closing and self.canBack:
-            self.current.position -= 1
-            self.navigate(self.current.path, history=False)
+            position = self.current.position - 1
+            self.navigate(self.current.history[position], history_position=position)
 
     @Slot()
     def forward(self):
         if not self._closing and self.canForward:
-            self.current.position += 1
-            self.navigate(self.current.path, history=False)
+            position = self.current.position + 1
+            self.navigate(self.current.history[position], history_position=position)
 
     @Slot()
     def up(self): self.go(str(Path(self.current.path).parent))
