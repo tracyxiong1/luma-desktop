@@ -43,6 +43,12 @@ ApplicationWindow {
     onVisibleChanged: if (visible) fitToOutput()
     function focusFiles() { listing.forceActiveFocus(Qt.OtherFocusReason); }
     function locate() { address.forceActiveFocus(); address.selectAll(); }
+    function focusAfterFavoriteRemoval() {
+        if (favoriteToggle.enabled)
+            favoriteToggle.forceActiveFocus(Qt.OtherFocusReason);
+        else
+            focusFiles();
+    }
     component FileDropArea: DropArea {
         id: area
         property string destinationKind: "row"
@@ -137,6 +143,11 @@ ApplicationWindow {
     Shortcut { sequence: "Ctrl+R"; onActivated: browser.refresh() }
     Shortcut { sequence: "F5"; onActivated: browser.refresh() }
     Shortcut { sequence: "Ctrl+H"; onActivated: browser.setHidden(!browser.showHidden) }
+    Shortcut {
+        sequence: "Ctrl+D"
+        enabled: browser.canToggleFavorite && listing.activeFocus && !root.chromeBlocked
+        onActivated: browser.setCurrentFavorite(!browser.currentFavorite)
+    }
     Shortcut { sequence: "Ctrl+O"; enabled: browser.selectedCount > 0; onActivated: fileOpener.showSelected() }
     Shortcut { sequence: "Space"; enabled: listing.activeFocus && browser.selectedCount > 0 && !filePreview.opened; onActivated: filePreview.showSelected() }
     Dialog {
@@ -1020,6 +1031,7 @@ ApplicationWindow {
             Layout.fillHeight: true
             spacing: 0
             Rectangle {
+                id: sidebar
                 Layout.preferredWidth: root.width < 700 ? 130 : 170
                 Layout.fillHeight: true
                 color: theme.tokens.colors.sidebar
@@ -1027,13 +1039,137 @@ ApplicationWindow {
                     anchors.fill: parent
                     anchors.margins: 8
                     spacing: 4
-                    Label { text: "Locations"; color: theme.tokens.colors.muted; padding: 8 }
+                    RowLayout {
+                        Layout.fillWidth: true
+                        Label {
+                            Layout.fillWidth: true
+                            text: favoriteList.count ? "Favorites" : "Locations"
+                            color: theme.tokens.colors.muted
+                            padding: 8
+                        }
+                        ToolButton {
+                            id: favoriteToggle
+                            objectName: "current-folder-favorite"
+                            text: browser.currentFavorite ? "★" : "☆"
+                            enabled: browser.canToggleFavorite
+                            Accessible.name: browser.currentFavorite ? "Remove current folder from favorites" : "Add current folder to favorites"
+                            ToolTip.visible: hovered
+                            ToolTip.text: Accessible.name
+                            Keys.onTabPressed: event => {
+                                if (favoriteList.count)
+                                    favoriteList.focusRow(0)
+                                else
+                                    event.accepted = false
+                            }
+                            onClicked: browser.setCurrentFavorite(!browser.currentFavorite)
+                        }
+                    }
+                    ListView {
+                        id: favoriteList
+                        objectName: "favorite-folders"
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: Math.min(contentHeight, Math.max(44, sidebar.height / 3))
+                        visible: count > 0
+                        clip: true
+                        model: browser.favorites
+                        keyNavigationEnabled: false
+                        Accessible.name: "Favorite folders"
+                        function focusRow(index) {
+                            if (index < 0 || index >= count)
+                                return
+                            currentIndex = index
+                            positionViewAtIndex(index, ListView.Contain)
+                            forceLayout()
+                            if (currentItem)
+                                currentItem.openButton.forceActiveFocus(Qt.OtherFocusReason)
+                        }
+                        Keys.onUpPressed: focusRow(currentIndex - 1)
+                        Keys.onDownPressed: focusRow(currentIndex + 1)
+                        Keys.onPressed: event => {
+                            if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
+                                focusRow(event.key === Qt.Key_Home ? 0 : count - 1)
+                                event.accepted = true
+                            }
+                        }
+                        delegate: RowLayout {
+                            id: favoriteRow
+                            objectName: "favorite-row-" + index
+                            required property int index
+                            required property var modelData
+                            readonly property alias openButton: openFavorite
+                            readonly property alias removeButton: removeFavorite
+                            width: ListView.view.width
+                            spacing: 0
+
+                            ItemDelegate {
+                                id: openFavorite
+                                objectName: "open-favorite-" + favoriteRow.index
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                text: favoriteRow.modelData.label
+                                Accessible.name: "Open favorite " + text
+                                Accessible.description: favoriteRow.modelData.path
+                                highlighted: browser.path === favoriteRow.modelData.path
+                                contentItem: Label {
+                                    text: openFavorite.text
+                                    textFormat: Text.PlainText
+                                    color: theme.tokens.colors.text
+                                    elide: Text.ElideRight
+                                }
+                                background: Rectangle {
+                                    color: openFavorite.highlighted ? theme.tokens.colors.selection
+                                        : (openFavorite.hovered ? theme.tokens.colors.panel : theme.tokens.colors.transparent)
+                                    border.width: openFavorite.visualFocus ? 2 : 0
+                                    border.color: theme.tokens.colors.focus
+                                }
+                                onActiveFocusChanged: if (activeFocus) {
+                                    favoriteList.currentIndex = favoriteRow.index
+                                    favoriteList.positionViewAtIndex(favoriteRow.index, ListView.Contain)
+                                }
+                                Keys.onReturnPressed: clicked()
+                                onClicked: {
+                                    browser.openFavorite(favoriteRow.modelData.key)
+                                    Qt.callLater(root.focusFiles)
+                                }
+                            }
+                            ToolButton {
+                                id: removeFavorite
+                                text: "×"
+                                Accessible.name: "Remove favorite " + favoriteRow.modelData.label
+                                Accessible.description: favoriteRow.modelData.path
+                                ToolTip.visible: hovered
+                                ToolTip.text: Accessible.name
+                                onActiveFocusChanged: if (activeFocus) {
+                                    favoriteList.currentIndex = favoriteRow.index
+                                    favoriteList.positionViewAtIndex(favoriteRow.index, ListView.Contain)
+                                }
+                                Keys.onReturnPressed: clicked()
+                                onClicked: {
+                                    Qt.callLater(root.focusAfterFavoriteRemoval)
+                                    browser.removeFavorite(favoriteRow.modelData.key)
+                                }
+                            }
+                        }
+                    }
+                    Label {
+                        visible: favoriteList.count > 0 && !root.compactHeight
+                        text: "Locations"
+                        color: theme.tokens.colors.muted
+                        padding: 8
+                    }
+                    Rectangle {
+                        visible: favoriteList.count > 0 && root.compactHeight
+                        Layout.fillWidth: true
+                        Layout.preferredHeight: 1
+                        color: theme.tokens.colors.border
+                    }
                     ListView {
                         id: places
                         Layout.fillWidth: true
                         Layout.fillHeight: true
                         clip: true
                         model: browser.places
+                        Accessible.name: "Locations"
                         delegate: ItemDelegate {
                             id: placeRow
                             objectName: "place-row-" + index
@@ -1185,7 +1321,7 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     Layout.margins: 12
                     visible: text.length > 0
-                    text: [browser.tabSessionError, browser.error].filter(message => message.length > 0).join("\n")
+                    text: [browser.tabSessionError, browser.favoriteWarning, browser.error].filter(message => message.length > 0).join("\n")
                     textFormat: Text.PlainText
                     color: theme.tokens.colors.errorStrong
                     wrapMode: Text.Wrap
@@ -1628,6 +1764,11 @@ ApplicationWindow {
                 if (item.objectName && item.objectName.indexOf("file-row-") === 0)
                     rows.push({index: item.index, name: item.nameLabel.text, textFormat: item.nameLabel.textFormat, geometry: box(item), dropTarget: item.dropTarget});
             }
+            let favoriteRows = [];
+            for (let item of favoriteList.contentItem.children) {
+                if (item.objectName && item.objectName.indexOf("favorite-row-") === 0)
+                    favoriteRows.push({path: item.modelData.path, open: box(item.openButton), remove: box(item.removeButton)});
+            }
             for (let item of places.contentItem.children) {
                 if (item.objectName && item.objectName.indexOf("place-row-") === 0)
                     locations.push({index: item.index, path: item.modelData.path, mode: item.dropMode, geometry: box(item)});
@@ -1671,6 +1812,7 @@ ApplicationWindow {
             generation: browser.generation, path: browser.path, busy: browser.busy,
             up: box(up), refresh: box(refresh), newTab: box(newTab), closeTab: box(closeTab), hidden: box(hidden),
             breadcrumbsMoving: breadcrumbs.moving || breadcrumbs.flicking, sortPopupVisible: sort.popup.visible, sort: box(sort), descending: box(descending), listing: box(listing), places: box(places),
+            favoriteToggle: box(favoriteToggle), favoriteRows: favoriteRows, favoriteList: box(favoriteList),
             tabs: box(tabs), tabTargets: tabTargets, listingFocused: listing.activeFocus,
             fileDragActive: listing.Drag.active, fileDropActive: fileDrop.showingTarget,
             fileDropMode: fileDrop.showingTarget ? fileDrop.mode : "", contentY: listing.contentY,

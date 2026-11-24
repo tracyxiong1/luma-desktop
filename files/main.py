@@ -28,6 +28,7 @@ from tab_session import (
 )
 from tasks import FileTasks
 from file_clipboard import FileClipboard
+from favorites import Favorites
 from preview import Preview
 from open_content import OpenContent
 from window_placement_client import WindowPlacement
@@ -72,11 +73,13 @@ class Browser(QAbstractListModel):
     pathChanged = Signal()
     tabsChanged = Signal()
     placesChanged = Signal()
+    favoritesChanged = Signal()
     tabDropProbeFinished = Signal(int)
     closeReady = Signal()
     EntryRole = int(Qt.UserRole) + 1
 
-    def __init__(self, initial, *, tools=True, tab_session=None, window_slot=1, file_clipboard=None, reveal=None):
+    def __init__(self, initial, *, tools=True, tab_session=None, window_slot=1, file_clipboard=None, reveal=None,
+                 favorites=None):
         super().__init__()
         self.initial = os.path.abspath(os.path.expanduser(initial))
         self.window_slot = window_slot
@@ -110,6 +113,10 @@ class Browser(QAbstractListModel):
         self._tab_probe = None
         self._readers, self._closing = set(), False
         self._places, self.ui, self.events = [], {}, []
+        self._favorites = favorites
+        self._favorite_error = ''
+        if favorites is not None:
+            favorites.changed.connect(self.update_favorites)
         self._refresh = QTimer(self)
         self._refresh.setSingleShot(True)
         self._refresh.setInterval(150)
@@ -216,6 +223,56 @@ class Browser(QAbstractListModel):
 
     def place_by_index(self, index):
         return self._places[index] if 0 <= index < len(self._places) else None
+
+    @Property('QVariantList', notify=favoritesChanged)
+    def favorites(self):
+        if self._favorites is None:
+            return []
+        return [dict(key=os.fsencode(path).hex(), path=display(path), label=display(Path(path).name or '/'))
+                for path in self._favorites.paths]
+
+    @Property(bool, notify=changed)
+    def currentFavorite(self):
+        return self._favorites is not None and self.current.path in self._favorites.paths
+
+    @Property(bool, notify=changed)
+    def canToggleFavorite(self):
+        return (self._favorites is not None and not self._closing and
+                (self.currentFavorite or (not self.current.loading and self.current.directory_identity is not None)))
+
+    @Property(str, notify=changed)
+    def favoriteWarning(self):
+        return self._favorite_error or (self._favorites.warning if self._favorites is not None else '')
+
+    @Slot()
+    def update_favorites(self):
+        self.favoritesChanged.emit()
+        self.publish()
+
+    def favorite_path(self, key):
+        return next((path for path in self._favorites.paths if os.fsencode(path).hex() == key), None)
+
+    def change_favorite(self, path, present):
+        self._favorite_error = self._favorites.set_favorite(path, present)
+        self.publish()
+
+    @Slot(bool)
+    def setCurrentFavorite(self, present):
+        if self.canToggleFavorite:
+            self.change_favorite(self.current.path, present)
+
+    @Slot(str)
+    def removeFavorite(self, key):
+        if self._favorites is not None and not self._closing and (path := self.favorite_path(key)) is not None:
+            self.change_favorite(path, False)
+
+    @Slot(str)
+    def openFavorite(self, key):
+        if self._favorites is not None and not self._closing and (path := self.favorite_path(key)) is not None:
+            if path == self.current.path:
+                self.refresh()
+            else:
+                self.navigate(path)
 
     def breadcrumb_target(self, tab, depth):
         if tab.breadcrumb_targets is None:
@@ -597,6 +654,7 @@ class Browser(QAbstractListModel):
     def navigate(self, path, history=True):
         if self._closing: return
         self.cancel()
+        self._favorite_error = ''
         if history:
             self.current.history = self.current.history[:self.current.position+1]+[path]
             self.current.history = self.current.history[-MAX_HISTORY_ENTRIES:]
@@ -851,7 +909,8 @@ class Browser(QAbstractListModel):
         temporary = path.with_suffix('.tmp')
         temporary.write_text(json.dumps(dict(window_slot=self.window_slot, path=self.path, tabs=self.tabs, active=self._active, busy=self.busy,
             hidden=self.showHidden, sort=self.sortIndex, descending=self.descending, error=self.error,
-            tab_session_error=self.tabSessionError,
+            tab_session_error=self.tabSessionError, favorite_warning=self.favoriteWarning,
+            favorites=self.favorites, current_favorite=self.currentFavorite,
             read_only=self.current.read_only, watching=self.current.watching, selected=self.selectedRow, selected_rows=self.selectedRows, rows=[self.visible_row(r) for r in self.current.rows],
             places=self.places, worker_pid=self._process.processId() if self._process else None,
             generation=self._generation, events=self.events[-32:], task=self.tasks._task, task_history=self.tasks.history, batches=self.tasks.batches, task_message=self.tasks.message, task_busy=self.tasks.busy, task_worker_pid=self.tasks.process.processId() if self.tasks.process else None, preview=self.preview.snapshot(), open_message=self.opener.message, ui=self.ui), ensure_ascii=True))
@@ -865,6 +924,8 @@ class FilesWindows(QObject):
         self.outputs = outputs
         self.session = session
         self.clipboard = FileClipboard(self)
+        state = Path(os.environ.get('XDG_STATE_HOME') or Path.home()/'.local/state')
+        self.favorites = Favorites(state/'luma/files-favorites.json', self)
         self.placement = None
         if session is not None:
             try:
@@ -881,7 +942,7 @@ class FilesWindows(QObject):
 
     def open(self, initial, slot, *, starting=False, reveal=None):
         browser = Browser(initial, tab_session=self.session, window_slot=slot, file_clipboard=self.clipboard,
-                          reveal=reveal)
+                          reveal=reveal, favorites=self.favorites)
         engine = QQmlApplicationEngine()
         engine.addImageProvider('preview', browser.preview.provider)
         context = engine.rootContext()

@@ -39,6 +39,7 @@ def main():
     parser.add_argument('--sort-trials', type=int, default=1, help='sort reversals to measure with --large-directory')
     parser.add_argument('--scan-stability', action='store_true', help='verify file row identity across real directory scans')
     parser.add_argument('--filename-jump', action='store_true', help='verify keyboard filename prefix navigation')
+    parser.add_argument('--favorites', action='store_true', help='verify the sidebar and profile-persisted folder favorites')
     parser.add_argument('--breadcrumb-focus', action='store_true', help='verify keyboard focus reveals clipped path buttons')
     parser.add_argument('--breadcrumb-wheel', action='store_true', help='verify a wheel can reach clipped path buttons')
     parser.add_argument('--recovery', action='store_true')
@@ -115,7 +116,7 @@ def main():
         *[ROOT/'scripts'/name for name in ('appearance.py', 'appearance_preferences.py', 'typography.py', 'font_profile.py', 'qt_runtime.py',
           'run-session.py', 'application_model.py', 'application_service.py', 'application_content.py',
           'application_exec_gate.py', 'application_journal.py', 'desktop_catalog.py',
-          'validation_remote.py', 'validation_dock.py', 'validation_shell_supervision.py', 'preview_runtime.py',
+          'validation_remote.py', 'validation_dock.py', 'validation_shell_supervision.py', 'profile_record.py', 'preview_runtime.py',
           'preview_fixtures.py', 'pdf_search_extract.py', 'raster_image.py', 'control_client.py', 'output_observer.py', 'capture.py')]]
     sources.extend((ROOT/'dependencies/preview/source.json', ROOT/'tests/clients/atspi_probe.py'))
     if args.preview_password:
@@ -127,7 +128,7 @@ def main():
     sources = [product_root/p.relative_to(ROOT) for p in sources]
     digest = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
     result = dict(scope='real Files browsing via original Launcher/worker with private fixture filesystem',
-        remote=args.remote_input, gpu_validation=False, checks=[], sources={str(p.relative_to(product_root)):digest(p)for p in sources},
+        remote=args.remote_input, favorites=args.favorites, gpu_validation=False, checks=[], sources={str(p.relative_to(product_root)):digest(p)for p in sources},
         held_read=args.held_read,large_directory=args.large_directory,recovery=args.recovery,contrast=args.contrast,accent=args.accent,close_error=args.close_error,
         references=_transport.reference_processes())
     if bundle:
@@ -328,22 +329,27 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
             if args.held_read or args.task_recovery or args.batch_tasks or args.preview:argv.insert(1,'PYTHONPATH='+str(gate))
             argv.extend(['--directory',str(fixture)])
             install_fixture_entry(run/'data','org.luma.Files.desktop','Files',argv,visible=True,app_ids=['org.luma.Files'])
-            wait(lambda:read('shell-state.json').get('application_service_ready')and read('shell-state.json').get('switcher_ui',{}).get('buttons',{}).get('launcher'),'actual Launcher controls')
-            root=wait(lambda:next((w for w in state()['windows']if w['role']=='shell'and w['mapped']and w['buffer']),None),'actual Dock surface')
-            button=read('shell-state.json')['switcher_ui']['buttons']['launcher']
-            ev('mousemove',round(root['x']+button['x']+button['width']/2),round(root['y']+button['y']+button['height']/2),'click',1)
-            wait(lambda:(value:=read('shell-state.json')).get('catalog_popup_visible')
-                and value.get('switcher_ui',{}).get('catalog_popup_native_focused'),'real Launcher receives native focus')
-            ev('type','--clearmodifiers','Files')
-            def catalog_result():
-                shell=read('shell-state.json')
-                if shell.get('catalog_query')!='Files': return None
-                rows=shell.get('filtered_catalog',[])
-                return rows if any(r['desktop_id']=='org.luma.Files.desktop'for r in rows)else None
-            entries=wait(catalog_result,'Files is a real catalog result')
-            index=next(i for i,row in enumerate(entries)if row['desktop_id']=='org.luma.Files.desktop')
-            for _ in range(index+1):ev('key','Down')
-            ev('key','Return')
+            def open_files():
+                wait(lambda:read('shell-state.json').get('application_service_ready')and read('shell-state.json').get('switcher_ui',{}).get('buttons',{}).get('launcher'),'actual Launcher controls')
+                root=wait(lambda:next((w for w in state()['windows']if w['role']=='shell'and w['mapped']and w['buffer']),None),'actual Dock surface')
+                scale = state()['outputs'][0]['scale']
+                button=read('shell-state.json')['switcher_ui']['buttons']['launcher']
+                ev('mousemove',round((root['x']+button['x']+button['width']/2)*scale),
+                   round((root['y']+button['y']+button['height']/2)*scale),'click',1)
+                wait(lambda:(value:=read('shell-state.json')).get('catalog_popup_visible')
+                    and value.get('switcher_ui',{}).get('catalog_popup_native_focused'),'real Launcher receives native focus')
+                ev('key','ctrl+a')
+                ev('type','--clearmodifiers','Files')
+                def catalog_result():
+                    shell=read('shell-state.json')
+                    if shell.get('catalog_query')!='Files': return None
+                    rows=shell.get('filtered_catalog',[])
+                    return rows if any(r['desktop_id']=='org.luma.Files.desktop'for r in rows)else None
+                entries=wait(catalog_result,'Files is a real catalog result')
+                index=next(i for i,row in enumerate(entries)if row['desktop_id']=='org.luma.Files.desktop')
+                for _ in range(index+1):ev('key','Down')
+                ev('key','Return')
+            open_files()
             def window():return next((w for w in state()['windows']if w['app_id']=='org.luma.Files'and w['mapped']and w['buffer']),None)
             original=wait(window,'real Files window')
             app_pid=original['pid'];result['original_window']=original
@@ -590,6 +596,117 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
             (fixture/'created-live.txt').rename(fixture/'renamed-live.txt')
             wait(lambda:any(r['name']=='renamed-live.txt'for r in files()['rows'])and not any(r['name']=='created-live.txt'for r in files()['rows']),'actual rename refresh')
             record('real filesystem create and rename refresh the same window without UI mutation hooks')
+            if args.favorites:
+                alpha, empty = fixture/'Alpha', fixture/'Empty'
+                saved = run/'state/luma/files-favorites.json'
+                def favorite_paths(value):
+                    return [row['path'] for row in value.get('favorites', [])]
+                def favorite_row(path):
+                    return wait(lambda: next((row for row in files()['ui'].get('favoriteRows', [])
+                                               if row['path'] == str(path)), None), f'visible favorite {path.name}')
+
+                choose('Alpha')
+                loaded(alpha)
+                list_focus()
+                ev('key', 'ctrl+d')
+                wait(lambda: files().get('current_favorite'), 'keyboard adds the loaded folder')
+                assert read('state/luma/files-favorites.json') == dict(version=1, paths=[str(alpha)])
+                assert saved.stat().st_mode & 0o777 == 0o600
+                ev('key', 'alt+Up')
+                loaded(fixture)
+                click_box(favorite_row(alpha)['open'])
+                loaded(alpha)
+                ev('key', 'alt+Left')
+                loaded(fixture)
+                record('the real keyboard adds a private favorite and sidebar navigation participates in Back')
+
+                ev('key', 'ctrl+n')
+                def second_window():
+                    return next((item for item in state()['windows'] if item['id'] != original['id']
+                                 and item['app_id'] == 'org.luma.Files' and item['mapped'] and item['buffer']), None)
+                second = wait(second_window, 'independent Files window for the same profile')
+                wait(lambda: read('files-state-2.json').get('ui', {}).get('nativeFocused'), 'focus reaches the second window')
+                assert favorite_paths(read('files-state-2.json')) == [str(alpha)]
+                ev('key', 'ctrl+l')
+                ev('type', '--clearmodifiers', str(empty))
+                ev('key', 'Return')
+                def second_toggle():
+                    value = read('files-state-2.json')
+                    box = value.get('ui', {}).get('favoriteToggle', {})
+                    return box if value.get('path') == str(empty) and not value.get('busy') and box.get('enabled') else None
+                box = wait(second_toggle, 'second window has a loaded folder and an enabled star')
+                scale = state()['outputs'][0]['scale']
+                ev('mousemove', round((second['x'] - second['geometry_offset']['x'] + box['x'] + box['width']/2)*scale),
+                    round((second['y'] - second['geometry_offset']['y'] + box['y'] + box['height']/2)*scale), 'click', 1)
+                wait(lambda: favorite_paths(files()) == [str(alpha), str(empty)], 'the first window receives the second pin')
+                ev('key', 'ctrl+w')
+                wait(lambda: second_window() is None, 'only the second Files window closed')
+                wait(lambda: files()['ui'].get('nativeFocused'), 'the first Files window receives focus')
+                record('the real toolbar star adds a folder in a second window and the first stays synchronized')
+
+                from profile_record import write_private_json
+                readonly = fixture/'Readonly'
+                write_private_json(saved, dict(version=1, paths=[str(alpha), str(empty), str(readonly)]))
+                wait(lambda: favorite_paths(files()) == [str(alpha), str(empty), str(readonly)], 'the running UI reads a replaced profile record')
+                saved_before = saved.read_bytes()
+                with saved.with_suffix('.lock').open('rb+') as lock:
+                    fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                    click_box(favorite_row(alpha)['remove'])
+                    wait(lambda: 'being updated' in files()['favorite_warning'], 'a concurrent update produces an explicit retry message')
+                    assert saved.read_bytes() == saved_before
+                record('atomic profile replacements refresh the live sidebar and a held writer lock leaves the record intact')
+
+                renamed = fixture/'Renamed Alpha'
+                alpha.rename(renamed)
+                click_box(favorite_row(alpha)['open'])
+                assert loaded(alpha)['error']
+                click_box(favorite_row(alpha)['remove'])
+                wait(lambda: favorite_paths(files()) == [str(empty), str(readonly)], 'a missing favorite is removable')
+                ev('key', 'alt+Left')
+                assert not loaded(fixture)['error']
+                renamed.rename(alpha)
+                record('an unavailable favorite reports the folder error, is removable and preserves navigation history')
+
+                settled_paths = [str(empty), str(readonly)]
+                last = run/'中文收藏'
+                last.mkdir()
+                full_paths = [*settled_paths, *(str(run/f'Saved folder {i:02d}') for i in range(29)), str(last)]
+                write_private_json(saved, dict(version=1, paths=full_paths))
+                wait(lambda: favorite_paths(files()) == full_paths, 'the full list is reloaded')
+                output = state()['outputs'][0]
+                if remote:
+                    remote.configure_output(640, 480, 1.5)
+                    wait(lambda: files()['ui']['scale'] == 1.5 and not window()['layout_pending'], 'the sidebar fits the narrow output')
+                places_height = files()['ui']['places']['height']
+                assert places_height >= 28, 'standard locations remain usable with a full favorites list'
+                click('favoriteToggle')
+                wait(lambda: '32 favorite folders' in files()['favorite_warning'], 'the button reports a full favorites list')
+                assert read('state/luma/files-favorites.json')['paths'] == full_paths
+                ev('key', 'Tab')
+                wait(lambda: files()['ui']['focusItem'] == 'open-favorite-0', 'Tab reaches the first favorite')
+                ev('key', 'End')
+                wait(lambda: files()['ui']['focusItem'] == 'open-favorite-31', 'End focuses the last favorite')
+                last_geometry = favorite_row(last)['open']
+                view = files()['ui']['favoriteList']
+                assert view['y'] <= last_geometry['y'] and last_geometry['y']+last_geometry['height'] <= view['y']+view['height']+.5
+                ev('key', 'Home')
+                wait(lambda: files()['ui']['focusItem'] == 'open-favorite-0', 'Home scrolls back to the first favorite')
+                ev('key', 'End')
+                wait(lambda: files()['ui']['focusItem'] == 'open-favorite-31', 'End can revisit the last favorite')
+                ev('key', 'Return')
+                assert not loaded(last)['error']
+                ev('key', 'ctrl+d')
+                wait(lambda: favorite_paths(files()) == full_paths[:-1], 'the same shortcut unpins the current folder')
+                if remote:
+                    remote.configure_output(output['width'], output['height'], output['scale'])
+                    wait(lambda: files()['ui']['scale'] == output['scale'] and not window()['layout_pending'], 'the original output is restored')
+                write_private_json(saved, dict(version=1, paths=settled_paths))
+                wait(lambda: favorite_paths(files()) == settled_paths, 'restore the two earlier favorites')
+                ev('key', 'alt+Left')
+                loaded(fixture)
+                result['favorites_keyboard'] = dict(last_row=last_geometry, viewport=view, full_count=len(full_paths),
+                                                    places_height=places_height, scale=1.5 if remote else output['scale'])
+                record('a full list reports its limit, and Tab, Home, End and Return reach a favorite outside the viewport')
             if args.filename_jump:
                 directory = run/'filename-jump'
                 directory.mkdir()
@@ -2599,6 +2716,22 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
             logs=(run/'applications'/launch['instance']/'output.log').read_text()
             assert 'Traceback (most recent call last)'not in logs and 'Destroyed while process'not in logs and "of null"not in logs,logs[-4000:]
             record('client close retires active readers and original application worker records exit zero')
+            if args.favorites:
+                (run/'files-state.json').unlink()
+                open_files()
+                reopened = wait(window, 'Launcher starts a fresh Files worker')
+                assert reopened['pid'] != app_pid and reopened['id'] != original['id']
+                result.setdefault('retired_files_pids', []).append(reopened['pid'])
+                assert favorite_paths(loaded(fixture)) == settled_paths
+                click_box(favorite_row(empty)['open'])
+                assert not loaded(empty)['error']
+                click('windowClose')
+                wait(lambda: window() is None, 'the relaunched Files window closes')
+                wait(lambda: any(entry.get('pid') == reopened['pid'] and entry.get('exit_code') == 0
+                                 for entry in read('application-service-state.json')['launches']),
+                     'the fresh Files worker exits normally')
+                result['reopened_pid'] = reopened['pid']
+                record('a new Files process loads the same profile favorites and opens a saved directory')
             result['passed']=True
     except BaseException:
         result['error']=traceback.format_exc();print(result['error'],flush=True)
