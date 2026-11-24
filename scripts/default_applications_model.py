@@ -16,6 +16,7 @@ MIME=re.compile(r'[A-Za-z0-9][A-Za-z0-9!#$&^_.+-]*/[A-Za-z0-9][A-Za-z0-9!#$&^_.+
 MAX_TYPES=16384
 WEB_LINKS = 'web-links'
 WEB_SCHEMES = ('http', 'https')
+MAILTO = 'x-scheme-handler/mailto'
 
 
 def valid_type(value):return isinstance(value,str)and len(value)<=256 and MIME.fullmatch(value)is not None
@@ -56,12 +57,16 @@ def catalog(environment):
     gio=MimeDatabase();entries,errors=scan_catalog(environment,for_handlers=True)
     associations=Associations(entries,environment,gio.is_a)
     types=gio.types()
+    types.add(MAILTO)
     types.update(t for entry in entries.values()for t in entry.mime_types if valid_type(t))
     for _,_,parser in associations.nodes:
         for section in parser.sections():types.update(t for t in parser[section]if valid_type(t))
     if len(types)>MAX_TYPES:raise EntryError('The application catalog contains too many file types')
-    rows=[dict(mime_type=t,label=gio.label(t))for t in sorted(types)]
-    rows.insert(0, dict(mime_type=WEB_LINKS, label='Web links (HTTP and HTTPS)', grouped=True))
+    rows = [
+        dict(mime_type=WEB_LINKS, label='Web links (HTTP and HTTPS)', grouped=True),
+        dict(mime_type=MAILTO, label='Email links (mailto)', grouped=True),
+    ]
+    rows.extend(dict(mime_type=t, label=gio.label(t)) for t in sorted(types - {MAILTO}))
     return dict(status='ready',types=rows,catalog_errors=errors,association_errors=associations.errors,runtime=gio.runtime())
 
 
@@ -70,6 +75,8 @@ def describe(mime,environment):
     before,error=preference_snapshot(environment)
     if mime == WEB_LINKS:
         results = [resolve(dict(uri=f'{scheme}://example.invalid/'), environment) for scheme in WEB_SCHEMES]
+    elif mime == MAILTO:
+        results = [resolve(dict(uri='mailto:recipient@example.invalid'), environment)]
     else:
         results = [resolve(dict(mime_type=mime), environment)]
     result = results[0]

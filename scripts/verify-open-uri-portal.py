@@ -28,6 +28,7 @@ APP_C = 'org.luma.PortalUriC'
 PROBE = ROOT/'tests/clients/portal_uri_probe.py'
 INTERFACE = 'org.freedesktop.portal.OpenURI'
 CHOOSER = 'org.luma.OpenLink'
+MAILTO = 'x-scheme-handler/mailto'
 
 
 def install(profile, base, web_default=False):
@@ -38,9 +39,10 @@ def install(profile, base, web_default=False):
     http = 'x-scheme-handler/http'
     schemes = (http, https) if web_default else (https,)
     for app_id in members:
+        supported = (*schemes, MAILTO) if web_default and app_id != APP_B else schemes
         entry = install_fixture_entry(data, app_id+'.desktop', 'URI Handler '+app_id[-1],
             [ROOT/'.local/venv/bin/python', PROBE, app_id, base/'opened.jsonl'],
-            visible=True, app_ids=(app_id,), mime_types=schemes)
+            visible=True, app_ids=(app_id,), mime_types=supported)
         lines = entry.read_text().splitlines()
         entry.write_text('\n'.join(line+' %U' if line.startswith('Exec=') else line for line in lines)+'\n')
     broken = base/'broken-handler'
@@ -57,8 +59,11 @@ def install(profile, base, web_default=False):
         defaults[http] = APP_B+'.desktop;'
         defaults['text/plain'] = 'org.luma.Notes.desktop;'
         added[http] = common
+        defaults[MAILTO] = APP_A+'.desktop;'
+        added[MAILTO] = f'{APP_A}.desktop;{APP_C}.desktop;'
         for app_id, registered, field in (
             ('HttpsOnly', (https,), ' %U'), ('FilesOnly', schemes, ' %F'),
+            ('MailFilesOnly', (MAILTO,), ' %F'),
         ):
             name = 'org.luma.'+app_id+'.desktop'
             entry = install_fixture_entry(data, name, app_id, ['/bin/true'], mime_types=registered)
@@ -83,12 +88,17 @@ class WebDefaultControls:
         desk.control_click('display-settings.json', self.app_id, 'applications')
         wait(lambda: (value := self.model()).get('mime_type') == 'text/plain' and not value['busy'],
              'Settings initial type')
+        self.select_type('web-links', 'Web links')
+
+    def select_type(self, mime_type, query):
+        self.mime_type = mime_type
         self.click('search')
-        desk.send('type', '--clearmodifiers', '--', 'Web links')
-        wait(lambda: [row['mime_type'] for row in self.model().get('filtered_types', [])] == ['web-links'],
-             'the Web links type is discoverable from Settings search')
-        desk.send('key', 'Down')
-        wait(self.ready, 'the web link defaults are described')
+        self.desk.send('key', 'ctrl+a')
+        self.desk.send('type', '--clearmodifiers', '--', query)
+        wait(lambda: [row['mime_type'] for row in self.model().get('filtered_types', [])] == [mime_type],
+             f'{mime_type} is discoverable from Settings search')
+        self.desk.send('key', 'Down')
+        return wait(self.ready, f'the default applications for {mime_type} are described')
 
     def state(self):
         return HELPERS['read'](self.desk.run/'display-settings.json')
@@ -110,7 +120,7 @@ class WebDefaultControls:
 
     def ready(self):
         value = self.model()
-        return value if value.get('mime_type') == 'web-links' and not value['busy'] and value['handlers'] else None
+        return value if value.get('mime_type') == self.mime_type and not value['busy'] and value['handlers'] else None
 
     def reload(self):
         generation = self.model()['generation']
@@ -120,19 +130,19 @@ class WebDefaultControls:
 
     def choose(self, desktop_id):
         self.click('application')
-        wait(lambda: self.state()['ui']['defaults']['application_popup'], 'original browser selection popup')
+        wait(lambda: self.state()['ui']['defaults']['application_popup'], 'original application selection popup')
         self.desk.send('key', 'Home')
         index = [row['desktop_id'] for row in self.model()['handlers']].index(desktop_id)
         for _ in range(index):
             self.desk.send('key', 'Down')
         self.desk.send('key', 'Return')
         wait(lambda: self.model()['chosen'] == desktop_id and not self.state()['ui']['defaults']['application_popup'],
-             'actual application selection for both schemes')
+             'actual application selection for the type')
 
     def save(self, desktop_id):
         self.click('save')
         wait(lambda: not self.model()['busy'] and self.model()['default'] == desktop_id,
-             'the shared default is confirmed after both changes')
+             'the chosen default is confirmed')
 
 
 def save_web_default(desk, base, opened, record):
@@ -170,6 +180,36 @@ def save_web_default(desk, base, opened, record):
             assert group[key].split(';', 1)[0] == desktop_id
     assert settings.reload()['default'] == desktop_id
     record('one confirmed Settings action saves both associations and reloads them without starting a handler')
+    return settings
+
+
+def save_email_default(settings, base, opened, record):
+    config = base/'profile/config/mimeapps.list'
+    original = config.read_bytes()
+    opened_before = opened()
+    chosen = settings.select_type(MAILTO, 'mailto')
+    handlers = {row['desktop_id'] for row in chosen['handlers']}
+    assert {APP_A+'.desktop', APP_C+'.desktop'} <= handlers, handlers
+    assert not handlers.intersection({APP_B+'.desktop', 'org.luma.MailFilesOnly.desktop'}), handlers
+    assert chosen['filtered_types'][0]['label'] == 'Email links (mailto)'
+    assert chosen['default'] == APP_A+'.desktop'
+    assert config.read_bytes() == original and opened() == opened_before
+    record('the Email links preference offers apps that can receive mailto URIs and excludes file-only handlers')
+
+    desktop_id = APP_C+'.desktop'
+    settings.choose(desktop_id)
+    settings.save(desktop_id)
+    assert settings.reload()['default'] == desktop_id
+    assert opened() == opened_before
+    before, after = ConfigParser(interpolation=None), ConfigParser(interpolation=None)
+    before.read_string(original.decode())
+    after.read_string(config.read_text())
+    for group in ('Default Applications', 'Added Associations'):
+        expected = {key: value for key, value in before[group].items() if key != MAILTO}
+        assert {key: value for key, value in after[group].items() if key != MAILTO} == expected
+        assert after[group][MAILTO].split(';')[0] == desktop_id
+    assert b'# independent edit\n' in config.read_bytes()
+    record('saving the email default preserves the browser defaults and the existing file associations without starting an app')
 
 
 async def exercise(desk, base, record, sandbox, web_default):
@@ -306,15 +346,22 @@ async def exercise(desk, base, record, sandbox, web_default):
             uri = 'http://example.invalid/before-save%20link'
             assert await response(await open_uri(uri)) == [0, {}]
             recipient(APP_B, uri)
-            save_web_default(desk, base, opened, record)
+            original_mail = 'mailto:before+draft@example.invalid?subject=Original%20draft'
+            assert await response(await open_uri(original_mail)) == [0, {}]
+            recipient(APP_A, original_mail)
+            settings = save_web_default(desk, base, opened, record)
+            save_email_default(settings, base, opened, record)
             for scheme in ('http', 'https'):
                 uri = f'{scheme}://example.invalid/after-save%20link?flag=%26#fragment'
                 assert await response(await open_uri(uri)) == [0, {}]
                 recipient(APP_C, uri)
+            mail = 'mailto:local+draft@example.invalid?subject=New%20draft&body=Line%201%0ALine%202'
+            assert await response(await open_uri(mail)) == [0, {}]
+            recipient(APP_C, mail)
             current, = await caller.call('org.freedesktop.DBus', '/org/freedesktop/DBus', 'org.freedesktop.DBus',
                                          'GetNameOwner', 's', [frontend])
-            assert current == original and len(opened()) == 6 and not desk.window(CHOOSER)
-            record('the original OpenURI frontend sends exact HTTP and HTTPS links to the new shared default')
+            assert current == original and len(opened()) == 8 and not desk.window(CHOOSER)
+            record('the same OpenURI frontend delivers exact HTTP, HTTPS and mailto URIs to the saved defaults')
     finally:
         bus.disconnect()
 
