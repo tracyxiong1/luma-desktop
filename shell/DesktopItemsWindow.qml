@@ -37,6 +37,13 @@ Window {
         }
         bridge.recordDesktopItemsUi({rows: rows, count: items.count, selected: root.selected, native_focused: focused})
     }
+    function gridResized() {
+        if (bridge.panelRootFocused(root) && items.currentIndex >= 0 && items.currentIndex < items.count) {
+            items.forceLayout()
+            items.positionViewAtIndex(items.currentIndex, GridView.Contain)
+        }
+        record()
+    }
     function rememberItem(row, index) {
         activationKey = 0
         selected = row.uri
@@ -122,8 +129,8 @@ Window {
         model: desktopItems.rows
         Keys.onPressed: event => root.navigate(event)
         onXChanged: Qt.callLater(root.record)
-        onWidthChanged: Qt.callLater(root.record)
-        onHeightChanged: Qt.callLater(root.record)
+        onWidthChanged: Qt.callLater(root.gridResized)
+        onHeightChanged: Qt.callLater(root.gridResized)
         onContentYChanged: Qt.callLater(root.record)
         delegate: AbstractButton {
             id: item

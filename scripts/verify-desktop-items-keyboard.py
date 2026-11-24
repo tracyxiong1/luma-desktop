@@ -228,6 +228,68 @@ def main():
                     wait(lambda: note()['active'], 'Show Desktop restores the original application')
                     record('leaving the item grid preserves an explicitly shown desktop')
 
+                    def resize(width, height, scale):
+                        if client:
+                            client.configure_output(width, height, scale)
+                        else:
+                            desk.send('windowsize', '--sync', session['host_window'], width, height)
+
+                        def committed():
+                            output = desk.state()['outputs'][0]
+                            surface = desktop_items.panel(desk, 'desktop_items')
+                            return (output['width'], output['height'], output['scale']) == (width, height, scale) and (
+                                surface and surface['id'] == items_id and not surface['layout_pending']
+                                and (surface['width'], surface['height']) == (width, height))
+
+                        wait(committed, 'the desktop grid surface has the new output size')
+
+                    enter(document.name)
+                    resize(1280, 800, 1)
+                    names = [f'Work File {i:02d}.txt' for i in range(11)]
+                    for name in names:
+                        (directory/name).write_text(name, encoding='utf-8')
+                    wait(lambda: grid(desk)['count'] == len(names) + 2, 'all extra desktop items are present')
+                    desk.send('key', 'End')
+                    wait(lambda: focused(desk, names[-1]), 'End selects the last desktop item')
+                    generation = pane(desk)['generation']
+                    scale = 1.5 if client else 1
+                    resize(640, 480, scale)
+                    wait(lambda: focused(desk, names[-1]), 'focused desktop item remains fully inside the smaller grid')
+                    assert pane(desk)['generation'] == generation
+                    actor.node(names[-1], 'push button', focused=True)
+                    current = desktop_items.row(desk, names[-1])
+                    assert 0 <= current['x'] and current['x'] + current['width'] <= 640
+                    surface = desktop_items.panel(desk, 'desktop_items')
+                    offset = surface['geometry_offset']
+                    desk.send('mousemove', round((surface['x'] - offset['x'] + current['x'] + current['width']/2)*scale),
+                              round((surface['y'] - offset['y'] + current['y'] + current['height']/2)*scale))
+                    wait(lambda: control.request('metrics')['pointer_window'] == items_id,
+                         'the revealed row is inside the desktop pointer region')
+                    desk.send('mousemove', 10, 10)
+                    wait(lambda: control.request('metrics')['pointer_window'] != items_id,
+                         'the empty area stays outside the desktop pointer region')
+                    desk.send('key', 'Up')
+                    wait(lambda: focused(desk, names[-4]), 'Up uses the three columns of the resized grid')
+                    desk.send('key', 'Left')
+                    wait(lambda: focused(desk, names[-3]), 'Left moves across the resized right-to-left row')
+                    resize(1280, 800, 1)
+
+                    def restored_row():
+                        row = desktop_items.row(desk, names[-3])
+                        return row if row and row['focused'] and row['x'] >= 640 else None
+
+                    restored = wait(restored_row, 'growing the grid keeps the same item visible at its new position')
+                    assert pane(desk)['generation'] == generation
+                    record('shrinking and growing the output keep keyboard focus visible and navigation follows the new columns',
+                           grid_generation=generation, narrow_scale=scale, narrow_selected_row=current,
+                           restored_selected_row=restored)
+                    desk.send('key', 'Home', 'Tab')
+                    wait(lambda: focused(desk, document.name), 'the original document is selected after resizing')
+                    for name in names:
+                        (directory/name).unlink()
+                    wait(lambda: grid(desk)['count'] == 2 and focused(desk, document.name),
+                         'removing the resize fixtures retains the original document focus')
+
                     enter(document.name)
                     desk.send('key', 'space')
                     desktop_items.chooser(desk, document, documents.DESKTOP)
