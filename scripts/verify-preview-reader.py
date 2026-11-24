@@ -90,6 +90,22 @@ def main():
             check('all eight JPEG orientations report upright dimensions and fit the display bounds')
             check('full-resolution JPEG PNG copies mirror and rotate the same four source regions')
 
+            first_page = Image.new('RGB', (96, 64), (30, 60, 90))
+            second_page = Image.new('RGB', (96, 64), (240, 200, 160))
+            for codec in ('raw', 'tiff_lzw'):
+                name = f'scan-{codec}.tiff'
+                first_page.save(folder/name, compression=codec, save_all=True, append_images=[second_page])
+                value = read(name)
+                assert value['status'] == 'ready' and value['format'] == 'tiff' and not value['animated'], value.get('message')
+                with Image.open(io.BytesIO(base64.b64decode(value['image']))) as frame:
+                    assert frame.size == first_page.size and frame.convert('RGB').getpixel((48, 32)) == (30, 60, 90)
+            check('ordinary uncompressed and LZW multipage TIFFs return the first raster without terminating the worker')
+
+            (folder/'truncated.tiff').write_bytes((folder/'scan-raw.tiff').read_bytes()[:256])
+            damaged_tiff = read('truncated.tiff')
+            assert damaged_tiff['status'] == 'error' and 'image' not in damaged_tiff, damaged_tiff
+            check('a TIFF with incomplete pixel data returns a bounded worker error')
+
             for name, repeats in (('17-animation.gif', -1), ('18-animation.webp', 0)):
                 poster = read(name)
                 assert poster['status'] == 'ready' and poster['animated'] and 'frames' not in poster

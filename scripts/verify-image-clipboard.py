@@ -39,6 +39,7 @@ def images(folder):
     Image.new('RGB', (4600, 4600), (30, 50, 70)).save(folder/'03-cancel.png')
     (folder/'04-vector.svg').write_bytes(VECTOR_SVG)
     oriented_jpeg(folder/'05-camera.jpg', 6)
+    Image.new('RGB', (960, 640), (30, 60, 90)).save(folder/'06-scan.tiff', compression='tiff_lzw')
     rgba = original.tobytes()
     return dict(size=original.size, rgba_sha256=hashlib.sha256(rgba).hexdigest(),
                 sample=list(original.getpixel((0, 0))))
@@ -93,23 +94,26 @@ def exercise(desk, folder, original, record):
         return samples if all(max(abs(a - b) for a, b in zip(pixel, color)) <= 4
                               for pixel, color in zip(samples, expected)) else None
 
-    def paste_gtk(window, kind, count, *, vector=False, portrait=False):
+    def paste_image(window, kind, count):
         activate(window)
         desk.send('key', 'ctrl+v')
         wait(lambda: helpers.read(run/f'{kind}-state.json').get('image_pastes') == count,
              'real GTK receives and decodes a clipboard image: '+kind)
         with Image.open(run/f'{kind}-state.png') as image:
-            rgba = image.convert('RGBA')
-            if vector:
-                assert rgba.size == (240, 160)
-                assert rgba.getpixel((60, 80)) == (255, 0, 0, 255)
-                assert rgba.getpixel((180, 80)) == (0, 0, 255, 255)
-                assert rgba.getpixel((230, 10))[3] == 0
-            elif portrait:
-                assert rgba.size == (800, 1200) and portrait_pixels(rgba, 0, 0, *rgba.size)
-            else:
-                assert rgba.size == tuple(original['size'])
-                assert hashlib.sha256(rgba.tobytes()).hexdigest() == original['rgba_sha256']
+            return image.convert('RGBA')
+
+    def paste_gtk(window, kind, count, *, vector=False, portrait=False):
+        rgba = paste_image(window, kind, count)
+        if vector:
+            assert rgba.size == (240, 160)
+            assert rgba.getpixel((60, 80)) == (255, 0, 0, 255)
+            assert rgba.getpixel((180, 80)) == (0, 0, 255, 255)
+            assert rgba.getpixel((230, 10))[3] == 0
+        elif portrait:
+            assert rgba.size == (800, 1200) and portrait_pixels(rgba, 0, 0, *rgba.size)
+        else:
+            assert rgba.size == tuple(original['size'])
+            assert hashlib.sha256(rgba.tobytes()).hexdigest() == original['rgba_sha256']
 
     paste_gtk(gtk, 'gtk', 1)
     record('native GTK paste decodes all full-resolution RGBA pixels exactly')
@@ -238,6 +242,23 @@ def exercise(desk, folder, original, record):
     paste_gtk(legacy, 'x11', 3, portrait=True)
     assert hashlib.sha256(camera.read_bytes()).hexdigest() == camera_hash
     record('native and XWayland GTK paste the upright full-size JPEG PNG and preserve the source bytes')
+
+    activate(files)
+    desk.click(desk.window(application.FILES), state()['ui']['previewNext'])
+    scan = preview_ready('06-scan.tiff')
+    assert scan['preview']['format'] == 'tiff' and (scan['preview']['width'], scan['preview']['height']) == (960, 640)
+    before = generation()
+    desk.click(desk.window(application.FILES), scan['ui']['previewCopyImage'])
+    wait(lambda: state()['preview']['copy_message'] == 'Image copied.' and generation() > before,
+         'the Files UI copies a TIFF after the preview reader exits')
+    for consumer, kind, count in ((gtk, 'gtk', 8), (legacy, 'x11', 4)):
+        rgba = paste_image(consumer, kind, count)
+        assert rgba.size == (960, 640) and rgba.getpixel((480, 320)) == (30, 60, 90, 255)
+    activate(files)
+    desk.click(desk.window(application.FILES), state()['ui']['previewPrevious'])
+    preview_ready('05-camera.jpg')
+    assert desk.window(application.FILES)['pid'] == files['pid']
+    record('Files previews LZW TIFF and GTK receives the full PNG, then the same Files window returns to JPEG')
 
 
 def main():
