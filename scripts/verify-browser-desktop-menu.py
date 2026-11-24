@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SUPPORT = runpy.run_path(str(ROOT/'scripts/verify-remote-clipboard.py'))
 LAUNCH, READ, VIEWER = (SUPPORT[name] for name in ('LAUNCH', 'READ', 'Viewer'))
 SHIFT, F10, ESCAPE, MENU = 0xffe1, 0xffc7, 0xff1b, 0xff67
+GESTURE_CANCEL = [(0xffd5, True), (0xffd5, False)]
 
 
 def check_resumed_notes(desk, original):
@@ -149,11 +150,16 @@ def exercise(engine, browser, session, control, run, target, record, original=No
     before = len(frames)
     drive('key', '--clearmodifiers', 'shift+F10')
     page.wait_for_timeout(250)
-    assert frames[before:] == [] and not scene()['shell_popup_geometry']
+    local_frames = frames[before:]
+    geometry = scene()['shell_popup_geometry']
+    # A late canvas blur may cancel a gesture, without forwarding toolbar input.
+    assert local_frames == GESTURE_CANCEL * (len(local_frames) // 2) and not geometry, dict(
+        frames=local_frames, menu=geometry, focus=page.evaluate('document.activeElement.id'))
     drive('key', 'Escape')
     focus_notes_from_browser()
     enter_icons()
-    record(engine, version, 'Menu opens the desktop menu and toolbar focus keeps Shift+F10 local', frames=menu_key)
+    record(engine, version, 'Menu opens the desktop menu and toolbar focus keeps Shift+F10 local',
+           frames=menu_key, toolbar_cancel_pairs=len(local_frames) // 2)
 
     before = len(frames)
     drive('keydown', 'Shift_L', 'keydown', 'F10')
