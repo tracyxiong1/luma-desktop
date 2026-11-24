@@ -62,25 +62,36 @@ impl DockReturn {
     }
 }
 
+struct DockSurface {
+    window: Window,
+    surface: WlSurface,
+}
+
 struct DockFocus {
     kind: ShellEntryTarget,
     origin: InputOrigin,
-    shell: Window,
-    surface: WlSurface,
+    root: Option<DockSurface>,
     target: DockReturn,
     order: u64,
     popups: Vec<WlSurface>,
-    desktop_dialog: Option<(Window, WlSurface)>,
+    desktop_dialog: Option<DockSurface>,
 }
 
 impl DockFocus {
+    fn root_has_focus(&self, focus: Option<&KeyboardFocus>) -> bool {
+        self.root
+            .as_ref()
+            .zip(focus)
+            .is_some_and(|(root, focus)| &root.surface == focus.surface())
+    }
+
     fn contains(&self, focus: &KeyboardFocus) -> bool {
-        focus.surface() == &self.surface
-            || self.popups.contains(focus.surface())
+        self.root_has_focus(Some(focus))
+            || (self.root.is_some() && self.popups.contains(focus.surface()))
             || self
                 .desktop_dialog
                 .as_ref()
-                .is_some_and(|(_, surface)| surface == focus.surface())
+                .is_some_and(|dialog| &dialog.surface == focus.surface())
     }
 }
 
@@ -119,13 +130,21 @@ impl Luma {
     fn dock_context_valid(&self, saved: &DockFocus) -> bool {
         self.capture_shell_input_origin() == Some(saved.origin)
             && self.focus_choice_order() == saved.order
-            && saved.surface.alive()
-            && saved.kind.matches(self, &saved.shell)
-            && self.mapped_windows.contains(&saved.shell)
-            && saved
-                .shell
+            && self.dock_anchor_valid(saved)
+    }
+
+    fn dock_anchor_valid(&self, saved: &DockFocus) -> bool {
+        let anchor = match (&saved.root, &saved.desktop_dialog) {
+            (Some(root), _) if saved.kind.matches(self, &root.window) => root,
+            (None, Some(dialog)) if self.is_desktop_content_dialog(&dialog.window) => dialog,
+            _ => return false,
+        };
+        anchor.surface.alive()
+            && self.mapped_windows.contains(&anchor.window)
+            && anchor
+                .window
                 .wl_surface()
-                .is_some_and(|s| *s == saved.surface)
+                .is_some_and(|s| *s == anchor.surface)
     }
 
     pub(crate) fn dock_keyboard_active(&self) -> bool {
@@ -151,15 +170,15 @@ impl Luma {
             saved.kind == ShellEntryTarget::DesktopItems
                 && saved.desktop_dialog.is_none()
                 && self.dock_context_valid(saved)
-                && focused
-                    .as_ref()
-                    .is_some_and(|focus| focus.surface() == &saved.surface)
+                && saved.root_has_focus(focused.as_ref())
         });
         if !valid {
             return false;
         }
-        self.dock_keyboard.current.as_mut().unwrap().desktop_dialog =
-            Some((window.clone(), surface.clone()));
+        self.dock_keyboard.current.as_mut().unwrap().desktop_dialog = Some(DockSurface {
+            window: window.clone(),
+            surface: surface.clone(),
+        });
         keyboard.set_focus(
             self,
             Some(KeyboardFocus::Wayland(surface)),
@@ -169,16 +188,22 @@ impl Luma {
     }
 
     pub(crate) fn return_from_desktop_items_dialog(&mut self, window: &Window) -> bool {
-        let Some(saved) = self.dock_keyboard.current.as_ref().filter(|saved| {
-            self.dock_context_valid(saved)
-                && saved
-                    .desktop_dialog
-                    .as_ref()
-                    .is_some_and(|(dialog, _)| dialog == window)
-        }) else {
+        let Some(root) = self
+            .dock_keyboard
+            .current
+            .as_ref()
+            .filter(|saved| {
+                self.dock_context_valid(saved)
+                    && saved
+                        .desktop_dialog
+                        .as_ref()
+                        .is_some_and(|dialog| &dialog.window == window)
+            })
+            .and_then(|saved| saved.root.as_ref())
+        else {
             return false;
         };
-        let surface = saved.surface.clone();
+        let surface = root.surface.clone();
         self.dock_keyboard.current.as_mut().unwrap().desktop_dialog = None;
         self.seat.get_keyboard().unwrap().set_focus(
             self,
@@ -198,7 +223,7 @@ impl Luma {
             "active": saved.is_some(),
             "panel": saved.map(|s| s.kind.name()),
             "generation": self.dock_keyboard.generation.to_string(),
-            "shell_window": saved.and_then(|s| self.window_ids.get(&s.shell)),
+            "shell_window": saved.and_then(|s| s.root.as_ref()).and_then(|r| self.window_ids.get(&r.window)),
             "return_window": saved.and_then(|s| s.target.original()).and_then(|w| self.window_ids.get(w)),
         })
     }
@@ -212,14 +237,32 @@ impl Luma {
     }
 
     pub(crate) fn invalidate_dock_return(&mut self, window: &Window) {
-        match self.dock_keyboard.current.as_mut() {
-            Some(saved) if &saved.shell == window => self.cancel_dock_keyboard(),
-            Some(saved) if saved.target.original() == Some(window) => {
-                // The borrowed Shell seat is still live. Resolve the next
-                // eligible app only when the user leaves that seat.
-                saved.target = DockReturn::Fallback;
+        let Some(saved) = self.dock_keyboard.current.as_ref() else {
+            return;
+        };
+        let dialog = saved.desktop_dialog.as_ref().map(|dialog| &dialog.window);
+        if saved
+            .root
+            .as_ref()
+            .is_some_and(|root| &root.window == window)
+        {
+            if dialog.is_some()
+                && self.active_window.as_ref() == dialog
+                && self.dock_context_valid(saved)
+            {
+                // Only the current chooser can outlive its grid. A later
+                // remap must acquire a fresh keyboard context.
+                let saved = self.dock_keyboard.current.as_mut().unwrap();
+                saved.root = None;
+                saved.popups.clear();
+            } else {
+                self.cancel_dock_keyboard();
             }
-            _ => {}
+        } else if saved.root.is_none() && dialog == Some(window) {
+            self.cancel_dock_keyboard();
+        } else if saved.target.original() == Some(window) {
+            // Resolve the next eligible app when the user leaves the Shell.
+            self.dock_keyboard.current.as_mut().unwrap().target = DockReturn::Fallback;
         }
     }
 
@@ -228,7 +271,10 @@ impl Luma {
     pub(crate) fn remember_dock_popup(&mut self, shell: &Window, popup: &WlSurface) -> bool {
         let focused = self.seat.get_keyboard().and_then(|k| k.current_focus());
         let belongs = self.dock_keyboard.current.as_ref().is_some_and(|saved| {
-            &saved.shell == shell
+            saved
+                .root
+                .as_ref()
+                .is_some_and(|root| &root.window == shell)
                 && self.dock_context_valid(saved)
                 && focused.as_ref().is_some_and(|f| saved.contains(f))
         });
@@ -272,8 +318,7 @@ impl Luma {
             .as_ref()
             .filter(|saved| {
                 self.shell_identity.current() == Some(saved.origin.shell)
-                    && saved.surface.alive()
-                    && saved.kind.matches(self, &saved.shell)
+                    && self.dock_anchor_valid(saved)
             })
             .and_then(|saved| self.resolve_dock_return(&saved.target))
     }
@@ -288,8 +333,8 @@ impl Luma {
             .map(|saved| self.resolve_dock_return(&saved.target))
     }
 
-    /// Preserve the exact return intent before withdrawal invalidates the
-    /// focused desktop grid. An explicitly shown desktop may have no app.
+    /// Save the app return before retiring the active grid or a chooser
+    /// whose grid has already been withdrawn.
     pub(crate) fn desktop_items_return_on_withdrawal(
         &self,
         window: &Window,
@@ -299,9 +344,13 @@ impl Luma {
             .as_ref()
             .filter(|saved| {
                 saved.kind == ShellEntryTarget::DesktopItems
-                    && &saved.shell == window
                     && self.active_window.as_ref() == Some(window)
                     && self.dock_context_valid(saved)
+                    && saved
+                        .root
+                        .as_ref()
+                        .or(saved.desktop_dialog.as_ref())
+                        .is_some_and(|anchor| &anchor.window == window)
             })
             .map(|saved| self.resolve_dock_return(&saved.target))
     }
@@ -336,9 +385,7 @@ impl Luma {
         let keyboard = self.seat.get_keyboard().unwrap();
         let focused = keyboard.current_focus();
         if self.dock_keyboard.current.as_ref().is_some_and(|s| {
-            s.kind == kind
-                && self.dock_context_valid(s)
-                && focused.as_ref().is_some_and(|f| f.surface() == &s.surface)
+            s.kind == kind && self.dock_context_valid(s) && s.root_has_focus(focused.as_ref())
         }) {
             // Already there: keep the user's local navigation and generation.
             let mut saved = self.dock_keyboard.current.take().unwrap();
@@ -390,8 +437,10 @@ impl Luma {
         self.dock_keyboard.current = Some(DockFocus {
             kind,
             origin: event.origin.unwrap(),
-            shell: shell.clone(),
-            surface: surface.clone(),
+            root: Some(DockSurface {
+                window: shell,
+                surface: surface.clone(),
+            }),
             target,
             order: self.focus_choice_order(),
             popups: Vec::new(),
@@ -418,11 +467,12 @@ impl Luma {
                 .fresh_key_press(event, self.capture_shell_input_origin())
             && self.dock_keyboard.current.as_ref().is_some_and(|saved| {
                 self.dock_context_valid(saved)
-                    && self
-                        .seat
-                        .get_keyboard()
-                        .and_then(|k| k.current_focus())
-                        .is_some_and(|f| f.surface() == &saved.surface)
+                    && saved.root_has_focus(
+                        self.seat
+                            .get_keyboard()
+                            .and_then(|k| k.current_focus())
+                            .as_ref(),
+                    )
             })
     }
 

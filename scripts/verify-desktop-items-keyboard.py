@@ -412,6 +412,40 @@ def main():
                     wait(lambda: helpers.read(run/'qt-ime.json').get('text') == 'original text', 'editor content is reset')
                     record('withdrawing the last desktop item returns original focus and isolates an outstanding key')
 
+                    enter(document.name)
+                    original = pane(desk)
+                    desk.send('key', 'Return')
+                    dialog, _ = desktop_items.chooser(desk, document, documents.DESKTOP)
+                    move_entries(away=True)
+                    wait(lambda: not desktop_items.panel(desk, 'desktop_items'), 'the grid withdraws while its chooser is open')
+                    withdrawn = pane(desk)
+                    assert any(w['id'] == dialog['id'] and w['active'] for w in desk.state()['windows'])
+                    move_entries(away=False)
+                    wait(lambda: desktop_items.row(desk, document.name), 'the grid remaps while the original chooser is still open')
+                    assert desktop_items.presented_chooser(desk)['id'] == dialog['id']
+                    desk.send('keydown', 'Return')
+                    try:
+                        wait(lambda: seat()['forwarded'] == 1, 'Return is held in the original chooser')
+                        desk.send('key', 'Escape')
+                        wait(lambda: not desktop_items.presented_chooser(desk) and note()['active'] and note()['fullscreen'],
+                             'Escape from the detached chooser restores the original fullscreen editor')
+                        after = wait(lambda: (keys if (keys := seat())['physical'] == 1 else None),
+                                     'only the physically held Return remains after Escape is released')
+                        result['chooser_after_grid_withdrawal'] = dict(context=withdrawn, generation=original['generation'], seat=after)
+                    finally:
+                        desk.send('keyup', 'Return')
+                    assert withdrawn['active'] and withdrawn['generation'] == original['generation'], withdrawn
+                    assert withdrawn['return_window'] == note_id and withdrawn['shell_window'] is None
+                    assert after == dict(physical=1, consumed=1, pressed=0, forwarded=0), after
+                    wait(lambda: not any(seat().values()), 'the released chooser key leaves the seat idle')
+                    assert not pane(desk)['active'] and not grid(desk)['native_focused']
+                    assert desk.window(documents.APP) is None
+                    desk.send('key', 'q')
+                    wait(lambda: helpers.read(run/'qt-ime.json').get('text') == 'original textq', 'fresh app input follows chooser cancellation')
+                    desk.send('key', 'BackSpace')
+                    wait(lambda: helpers.read(run/'qt-ime.json').get('text') == 'original text', 'editor content is reset again')
+                    record('the original chooser stays usable when its grid remaps and returns input directly to Notes')
+
                     activate_window_menu(control, run, note_id, desk.send, operation='unfullscreen')
                     wait(lambda: not note()['fullscreen'] and not note()['layout_pending'], 'Notes restores before item open')
                     enter(document.name)
@@ -451,9 +485,21 @@ def main():
                     enter(document.name)
                     desk.send('key', 'Escape')
                     wait(lambda: not pane(desk)['active'], 'a new desktop focus session ends normally')
+                    enter(document.name)
+                    desk.send('key', 'Return')
+                    desktop_items.chooser(desk, document, documents.DESKTOP)
+                    move_entries(away=True)
+                    wait(lambda: not desktop_items.panel(desk, 'desktop_items'), 'the explicit desktop grid withdraws beneath the chooser')
+                    assert pane(desk)['active'] and pane(desk)['return_window'] is None
+                    desk.send('key', 'Escape')
+                    wait(lambda: not desktop_items.presented_chooser(desk) and not pane(desk)['active'],
+                         'cancelling the chooser on the empty desktop ends navigation')
+                    assert desktop_items.workspace.model(desk)['desktop_shown'] and not note()['visible']
+                    move_entries(away=False)
+                    wait(lambda: desktop_items.row(desk, document.name), 'desktop entries return without taking focus')
                     desktop_items.wallpaper.key(desk, 'd')
                     wait(lambda: note()['active'], 'Show Desktop restores the original application')
-                    record('Escape and an empty grid both preserve an explicitly shown desktop')
+                    record('Escape, an empty grid and its chooser all preserve an explicitly shown desktop')
 
                     def resize(width, height, scale):
                         if client:
