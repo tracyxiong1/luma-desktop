@@ -1,5 +1,6 @@
-"""Generate disposable real text/raster/PDF sources for preview verification."""
+"""Generate disposable text, raster, SVG and PDF preview sources."""
 import codecs
+import gzip
 import json
 import os
 from pathlib import Path
@@ -20,6 +21,14 @@ def png(width=240,height=160):
     return b'\x89PNG\r\n\x1a\n'+chunk(b'IHDR',struct.pack('>IIBBBBB',width,height,8,2,0,0,0))+chunk(b'IDAT',zlib.compress(pixels))+chunk(b'IEND',b'')
 
 
+VECTOR_SVG = b'''<svg xmlns="http://www.w3.org/2000/svg" width="240" height="160">
+  <defs><rect id="tile" width="120" height="120"/></defs>
+  <use href="#tile" y="40" fill="#ff0000"/>
+  <rect x="120" y="40" width="120" height="120" fill="#0000ff"/>
+  <text x="8" y="25" font-size="18">SVG preview</text>
+</svg>'''
+
+
 def create(directory, *, third_page=False, search_text=False, protected=False):
     directory=Path(directory);directory.mkdir(parents=True,exist_ok=True)
     content='<b>Literal preview</b>\n中文与 emoji 🐱 · e\u0301\nمرحبا — Hello\n'
@@ -29,7 +38,8 @@ def create(directory, *, third_page=False, search_text=False, protected=False):
     (directory/'05-large.txt').write_bytes(('bounded text 中文\n'*50000).encode())
     (directory/'06-utf16.txt').write_bytes(codecs.BOM_UTF16_LE+'UTF16 中文\n'.encode('utf-16-le'))
     (directory/'07-broken.pdf').write_bytes(b'%PDF-1.7\nnot a PDF\n')
-    (directory/'08-unsupported.svg').write_text('<svg xmlns="http://www.w3.org/2000/svg" width="4" height="4"><rect width="4" height="4" fill="red"/></svg>')
+    (directory/'08-vector.svg').write_bytes(VECTOR_SVG)
+    (directory/'08-vector.svgz').write_bytes(gzip.compress(VECTOR_SVG, mtime=0))
     (directory/'09-link.txt').symlink_to('01-text.txt')
     (directory/'10-fifo').unlink(missing_ok=True);os.mkfifo(directory/'10-fifo')
     request=str(directory/'03-pages.pdf')

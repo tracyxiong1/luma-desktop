@@ -22,7 +22,7 @@ Notes、Files、System Settings 和文件选择器使用共享标题栏。拖动
 
 窗口拖动和缩放会显示对应指针。Wayland 应用还可设置忙碌指针、自定义位图或隐藏指针。原生隔离会话和认证 RFB 已通过实际指针验证。[指针验证](docs/verification/2026-11-20-m2-pointer.md)
 
-Files 已接入独立文本、栅格图片和 PDF 快速预览：在列表选中文件后按 Space，使用翻页、缩放和 Retry；运行时准备与当前边界见 [Files](files/README.md#快速预览) 和 [PDF 依赖](dependencies/preview/README.md)。该能力仍在分项验证中。
+在 Files 列表中选中文件后按 Space，可快速预览文本、栅格图片、自包含的 SVG 或 SVGZ，以及 PDF。图片预览可缩放和复制为 PNG，PDF 可翻页。运行时准备与格式限制见 [Files](files/README.md#快速预览) 和 [PDF 依赖](dependencies/preview/README.md)。
 
 PDF 快速预览支持 Ctrl+F 文内查找。输入词句后按 Enter，预览会跳到命中页、滚动到匹配文字并高亮。读屏可播报当前命中序号、总数和无匹配结果，输入焦点留在搜索框。[PDF 文内查找验证](docs/verification/2026-11-24-m3-preview-find.md)
 

@@ -1,4 +1,4 @@
-"""Read-only text, raster image and PDF preview in a disposable bounded process."""
+"""Read-only text, image and PDF preview in a disposable bounded process."""
 import base64
 import codecs
 import ctypes
@@ -10,6 +10,7 @@ from pathlib import Path
 import resource
 import stat
 import sys
+from preview_svg import MAX_SVG_BYTES, SVG_FORMATS
 
 ROOT=Path(__file__).resolve().parents[1]
 MAX_FILE=64*1024*1024
@@ -30,13 +31,10 @@ FORMATS={'png','jpeg','jpg','webp','gif','bmp','tiff','tif','ico','pbm','pgm','p
 def identity(s):return dict(dev=s.st_dev,ino=s.st_ino,mode=s.st_mode,size=s.st_size,mtime=s.st_mtime_ns,ctime=s.st_ctime_ns)
 
 
-def qt():
+def preload_qt():
     sys.path.insert(0,str(ROOT/'scripts'))
     from qt_runtime import preload_python_gui
     preload_python_gui()
-    from PySide6.QtCore import QCoreApplication
-    global APP
-    APP=QCoreApplication.instance()or QCoreApplication([])
 
 
 def png_result(image,*,clipboard=False,**metadata):
@@ -198,16 +196,27 @@ def preview(request):
                 raise ValueError('The selected item is no longer a PDF preview.')
             image_format = ''
             if not searching:
-                qt()
-                from PySide6.QtCore import QBuffer,QByteArray,QIODevice
+                preload_qt()
+                from PySide6.QtCore import QBuffer, QByteArray, QCoreApplication, QIODevice
                 from PySide6.QtGui import QImageReader
-                probe=QBuffer();probe.setData(QByteArray(head));probe.open(QIODevice.ReadOnly)
-                image_format=bytes(QImageReader.imageFormat(probe)).decode()
-            if clipboard and (is_pdf or image_format not in FORMATS):
-                raise ValueError('The selected file is not a supported raster image.')
+                extension = os.path.splitext(os.fsdecode(path))[1].lower().removeprefix('.')
+                if head.startswith(b'\x1f\x8b'):
+                    # Bound decompression explicitly instead of probing through Qt's SVGZ decoder.
+                    if extension in SVG_FORMATS:
+                        image_format = 'svgz'
+                else:
+                    probe=QBuffer();probe.setData(QByteArray(head));probe.open(QIODevice.ReadOnly)
+                    image_format=bytes(QImageReader.imageFormat(probe)).decode()
+                    if not image_format and extension in SVG_FORMATS:
+                        image_format = 'svg'
+            vector = image_format in SVG_FORMATS
+            if clipboard and (is_pdf or (image_format not in FORMATS and not vector)):
+                raise ValueError('The selected file is not a supported image.')
             if is_pdf or image_format:
+                if vector and target['size'] > MAX_SVG_BYTES:
+                    raise ValueError('This SVG exceeds the 8 MiB file limit.')
                 if target['size']>MAX_FILE:raise ValueError('This file exceeds the 64 MiB image/PDF preview limit.')
-                if image_format and image_format not in FORMATS:
+                if image_format and image_format not in FORMATS and not vector:
                     result=dict(status='unsupported',kind='image',message='Preview is not available for this image format.')
                 else:
                     data=bytearray(head)
@@ -217,9 +226,18 @@ def preview(request):
                         data.extend(chunk)
                     if searching:
                         result = find_pdf(bytes(data), request['query'], password)
+                    elif vector:
+                        from PySide6.QtGui import QGuiApplication
+                        from preview_svg import decode_svg
+                        application = QGuiApplication(['luma-preview', '-platform', 'offscreen'])
+                        image, size = decode_svg(bytes(data), width, height, image_format, original_size=clipboard)
+                        result = png_result(image, clipboard=clipboard, kind='image', width=size.width(),
+                                            height=size.height(), format=image_format)
                     elif is_pdf:
+                        application = QCoreApplication([])
                         result = pdf(bytes(data), width, height, int(request.get('page', 0)), password)
                     else:
+                        application = QCoreApplication([])
                         result = raster(bytes(data), width, height, image_format, clipboard=clipboard)
             else:result=text(head,target['size'])
         except PdfPasswordRequired:

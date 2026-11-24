@@ -1939,10 +1939,25 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 click('previewNext');value=preview_ready('05-large.txt','text');assert value['preview']['truncated']and value['preview']['text_length']<=100000 and value['preview']['bytes_read']<=256*1024+4
                 click('previewNext');value=preview_ready('06-utf16.txt','text');assert value['ui']['previewTextPrefix']=='UTF16 中文\n'
                 click('previewNext');preview_ready('07-broken.pdf',status='error')
-                click('previewNext');preview_ready('08-unsupported.svg',status='unsupported')
+                vector_pixels = {}
+                for name in ('08-vector.svg', '08-vector.svgz'):
+                    click('previewNext')
+                    preview_ready(name, 'image')
+                    wait(lambda: files()['ui']['previewImageStatus'] == 1, 'actual vector preview is Ready')
+                    vector_pixels[name] = [
+                        preview_pixel(.25, .55, (255, 0, 0), f'preview-{name}.png'),
+                        preview_pixel(.75, .55, (0, 0, 255), f'preview-{name}.png'),
+                    ]
+                result['preview_vector_pixels'] = vector_pixels
+                initial_width = files()['preview']['render_width']
+                click('previewZoomIn')
+                wait(lambda: files()['ui']['previewZoom'] > 1 and files()['ui']['previewImageStatus'] == 1
+                     and not files()['preview']['busy'] and files()['preview']['render_width'] > initial_width,
+                     'compressed SVG rerenders at a higher resolution when zoomed')
+                record('SVG and SVGZ show the actual vector colors in Files; zoom requests a larger render')
                 click('previewNext');preview_ready('09-link.txt','text')
                 click('previewNext');preview_ready('10-fifo',status='unsupported')
-                record('real binary/SVG/FIFO and malformed PDF show recoverable states; text limits, UTF16 and symlink reads retain source data')
+                record('real binary/FIFO and malformed PDF show recoverable states; text limits, UTF16 and symlink reads retain source data')
                 def held_preview(stage='after_actual_read'):
                     def held():
                         value=read('preview-gate-control/held.json');current=files().get('preview',{})

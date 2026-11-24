@@ -14,6 +14,7 @@ import time
 from PIL import Image
 
 from control_client import ControlClient
+from preview_fixtures import VECTOR_SVG
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
@@ -35,6 +36,7 @@ def images(folder):
     large = Image.frombytes('RGBA', (1280, 1024), rng.randbytes(1280 * 1024 * 4))
     large.save(folder/'02-over-limit.png')
     Image.new('RGB', (4600, 4600), (30, 50, 70)).save(folder/'03-cancel.png')
+    (folder/'04-vector.svg').write_bytes(VECTOR_SVG)
     rgba = original.tobytes()
     return dict(size=original.size, rgba_sha256=hashlib.sha256(rgba).hexdigest(),
                 sample=list(original.getpixel((0, 0))))
@@ -82,14 +84,21 @@ def exercise(desk, folder, original, record):
     legacy = wait(lambda: named('Luma X11 Probe'), 'XWayland GTK window')
     assert files['backend'] == gtk['backend'] == 'wayland' and legacy['backend'] == 'x11'
 
-    def paste_gtk(window, kind, count):
+    def paste_gtk(window, kind, count, *, vector=False):
         activate(window)
         desk.send('key', 'ctrl+v')
         wait(lambda: helpers.read(run/f'{kind}-state.json').get('image_pastes') == count,
              'real GTK receives and decodes a clipboard image: '+kind)
         with Image.open(run/f'{kind}-state.png') as image:
-            assert image.size == tuple(original['size'])
-            assert hashlib.sha256(image.convert('RGBA').tobytes()).hexdigest() == original['rgba_sha256']
+            rgba = image.convert('RGBA')
+            if vector:
+                assert rgba.size == (240, 160)
+                assert rgba.getpixel((60, 80)) == (255, 0, 0, 255)
+                assert rgba.getpixel((180, 80)) == (0, 0, 255, 255)
+                assert rgba.getpixel((230, 10))[3] == 0
+            else:
+                assert rgba.size == tuple(original['size'])
+                assert hashlib.sha256(rgba.tobytes()).hexdigest() == original['rgba_sha256']
 
     paste_gtk(gtk, 'gtk', 1)
     record('native GTK paste decodes all full-resolution RGBA pixels exactly')
@@ -170,6 +179,17 @@ def exercise(desk, folder, original, record):
     paste_gtk(gtk, 'gtk', 5)
     record('losing focus cancels a stopped copy worker, preserves the original offer, and still lets GTK paste')
 
+    activate(files)
+    desk.click(desk.window(application.FILES), state()['ui']['previewNext'])
+    value = preview_ready('04-vector.svg')
+    before = generation()
+    desk.click(desk.window(application.FILES), value['ui']['previewCopyImage'])
+    wait(lambda: state()['preview']['copy_message'] == 'Image copied.' and generation() > before,
+         'Copy Image publishes the SVG as PNG')
+    paste_gtk(gtk, 'gtk', 6, vector=True)
+    paste_gtk(legacy, 'x11', 2, vector=True)
+    record('native and XWayland GTK paste the actual SVG copy as a 240×160 PNG with correct colors and transparency')
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -181,8 +201,8 @@ def main():
     home.mkdir(parents=True, mode=0o700)
     folder = home/'Pictures'
     original = images(folder)
-    paths = ('files/preview.py', 'files/preview_worker.py', 'files/file_clipboard.py',
-             'scripts/raster_image.py', 'scripts/validation_dock.py',
+    paths = ('files/preview.py', 'files/preview_worker.py', 'files/preview_svg.py',
+             'files/file_clipboard.py', 'scripts/raster_image.py', 'scripts/preview_fixtures.py', 'scripts/validation_dock.py',
              'tests/clients/gtk_probe.py', 'tests/clients/chromium.html',
              str(Path(__file__).relative_to(ROOT)))
     sources = application.sources() | {path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths}

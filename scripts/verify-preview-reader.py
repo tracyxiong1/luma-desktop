@@ -1,8 +1,9 @@
 #!/usr/bin/env python3
-"""Actual bounded preview worker with private text/raster/PDF sources."""
+"""Actual bounded preview worker with private text, raster, SVG and PDF sources."""
 import base64
 from contextlib import closing
 import ctypes
+import gzip
 import hashlib
 import io
 import json
@@ -19,7 +20,7 @@ import zlib
 
 from PIL import Image
 from pdf_search_extract import load_pdfium
-from preview_fixtures import create, PROTECTED_FIXTURE, PROTECTED_PASSWORD
+from preview_fixtures import create, png, VECTOR_SVG, PROTECTED_FIXTURE, PROTECTED_PASSWORD
 ROOT=Path(__file__).resolve().parents[1];WORKER=ROOT/'files/preview_worker.py'
 
 
@@ -29,7 +30,7 @@ def identity(path):
 
 def main():
     run=ROOT/'.local/verification'/f'preview-reader-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}';run.mkdir(parents=True)
-    paths=[WORKER,ROOT/'scripts/preview_runtime.py',ROOT/'dependencies/preview/source.json',Path(__file__),ROOT/'scripts/preview_fixtures.py',ROOT/'scripts/raster_image.py',ROOT/'scripts/pdf_search_extract.py',PROTECTED_FIXTURE]
+    paths=[WORKER,WORKER.with_name('preview_svg.py'),ROOT/'scripts/preview_runtime.py',ROOT/'dependencies/preview/source.json',Path(__file__),ROOT/'scripts/preview_fixtures.py',ROOT/'scripts/raster_image.py',ROOT/'scripts/pdf_search_extract.py',PROTECTED_FIXTURE]
     result=dict(scope=__doc__,checks=[],sources={str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest()for p in paths})
     children=[]
     libc=ctypes.CDLL(None,use_errno=True);assert libc.prctl(36,1,0,0,0)==0
@@ -54,6 +55,65 @@ def main():
             value=read('02-image.png');image=Image.open(io.BytesIO(base64.b64decode(value['image']))).convert('RGB')
             assert value['format']=='png'and image.size==(240,160)and image.getpixel((60,80))==(255,0,0)and image.getpixel((180,80))==(0,0,255)
             check('actual PNG is decoded outside GUI and returned pixels match both source color regions')
+
+            vector_pixels = []
+            for name, image_format in (('08-vector.svg', 'svg'), ('08-vector.svgz', 'svgz')):
+                rendered = read(name, width=480, height=320)
+                assert rendered['status'] == 'ready', rendered.get('message')
+                assert (rendered['format'], rendered['width'], rendered['height']) == (image_format, 240, 160)
+                canvas = Image.open(io.BytesIO(base64.b64decode(rendered['image']))).convert('RGBA')
+                assert canvas.size == (480, 320)
+                assert canvas.getpixel((120, 160)) == (255, 0, 0, 255)
+                assert canvas.getpixel((360, 160)) == (0, 0, 255, 255)
+                assert canvas.getpixel((460, 20))[3] == 0
+                assert canvas.crop((0, 0, 250, 60)).getchannel('A').getextrema() == (0, 255)
+                vector_pixels.append(canvas.tobytes())
+                copied = read(name, width=480, height=320, clipboard=True)
+                assert copied['status'] == 'ready', copied.get('message')
+                canvas = Image.open(io.BytesIO(base64.b64decode(copied['image']))).convert('RGBA')
+                assert canvas.size == (240, 160)
+                assert canvas.getpixel((60, 80)) == (255, 0, 0, 255)
+                assert canvas.getpixel((180, 80)) == (0, 0, 255, 255)
+                assert canvas.getpixel((230, 10))[3] == 0
+            assert vector_pixels[0] == vector_pixels[1]
+            check('SVG and SVGZ paint identical scaled vector shapes, glyphs and alpha; copy renders natural-size PNG')
+
+            def svg_image(reference, attribute='href'):
+                return (f'<svg xmlns="http://www.w3.org/2000/svg" xmlns:xlink="http://www.w3.org/1999/xlink" '
+                        f'width="240" height="160"><image width="240" height="160" '
+                        f'{attribute}="{reference}"/></svg>').encode()
+
+            (folder/'embedded.svg').write_bytes(svg_image('data:image/png;base64,' + base64.b64encode(png()).decode()))
+            embedded = read('embedded.svg', width=240, height=160)
+            assert embedded['status'] == 'ready', embedded.get('message')
+            canvas = Image.open(io.BytesIO(base64.b64decode(embedded['image']))).convert('RGBA')
+            assert canvas.getpixel((60, 80)) == (255, 0, 0, 255)
+            assert canvas.getpixel((180, 80)) == (0, 0, 255, 255)
+            check('valid embedded raster data paints inside the SVG document')
+
+            (folder/'linked.svg').write_bytes(svg_image((folder/'02-image.png').as_uri(), 'xlink:href'))
+            (folder/'stylesheet.svg').write_bytes(b'<?xml-stylesheet type="text/css" href="fixture.css"?>' + VECTOR_SVG)
+            (folder/'doctype.svg').write_bytes(b'<!DOCTYPE svg [<!ENTITY label "Test">]>' + VECTOR_SVG)
+            (folder/'mislabeled.svg').write_bytes(svg_image('data:image/png;base64,' + base64.b64encode(VECTOR_SVG).decode()))
+            for name, message in (('linked.svg', 'embedded'), ('stylesheet.svg', 'processing instructions'),
+                                  ('doctype.svg', 'document types'), ('mislabeled.svg', 'raster format')):
+                rejected = read(name)
+                assert rejected['status'] == 'error' and message in rejected['message'] and 'image' not in rejected, rejected
+            check('SVG rejects external image and stylesheet references, document types and mislabeled embedded contents')
+
+            oversized_svg = folder/'oversized.svg'
+            oversized_svg.write_bytes(VECTOR_SVG)
+            with oversized_svg.open('r+b') as output:
+                output.truncate(8 * 1024**2 + 1)
+            (folder/'oversized.svgz').write_bytes(gzip.compress(VECTOR_SVG + b' '*(8 * 1024**2), mtime=0))
+            (folder/'oversized-canvas.svg').write_bytes(VECTOR_SVG.replace(b'width="240" height="160"', b'width="10000" height="10000"'))
+            (folder/'malformed.svg').write_bytes(VECTOR_SVG[:-1])
+            for name, message in (('oversized.svg', '8 MiB file'), ('oversized.svgz', '8 MiB document'),
+                                  ('oversized-canvas.svg', '64 megapixel'), ('malformed.svg', 'malformed')):
+                rejected = read(name)
+                assert rejected['status'] == 'error' and message in rejected['message'] and 'image' not in rejected, rejected
+            check('SVG checks input, inflated document and canvas limits and reports malformed XML')
+
             pages=[]
             for page in (0,1):
                 value=read('03-pages.pdf',page=page);assert value['status']=='ready'and value['pages']==2 and value['page']==page
@@ -120,9 +180,8 @@ def main():
             assert (folder/'15-protected.pdf').read_bytes() == PROTECTED_FIXTURE.read_bytes()
             check('a password bound to one protected PDF cannot be replayed by a worker against a distinct file identity')
             value=read('04-binary.bin');assert value['status']=='unsupported'
-            value=read('08-unsupported.svg');assert value['status']=='unsupported'
             value=read('10-fifo');assert value['status']=='unsupported'
-            check('binary, SVG and actual FIFO are rejected without blocking on the FIFO')
+            check('binary and actual FIFO are rejected without blocking on the FIFO')
             value=read('05-large.txt');assert value['status']=='ready'and value['truncated'] and len(value['text'])<=100000 and value['bytes_read']<=256*1024+4
             value=read('06-utf16.txt');assert value['text']=='UTF16 中文\n'and value['encoding']=='utf-16-le'
             check('large text is bounded and marked truncated; actual BOM UTF16 text is decoded')
