@@ -14,6 +14,7 @@ Files 是独立的 Qt Quick 应用。从本项目会话的 Launcher 搜索 **Fil
 - Alt+Left/Right/Up 为后退、前进和父目录；Ctrl+L 聚焦地址，Ctrl+R 或 F5 刷新。
 - 后退和前进恢复该次访问的选区与键盘焦点。每个已打开的标签在内存中保留最近 16 个位置的选区。文件身份变化后需重新选择，焦点在视口外时列表会自动滚动。[导航选区验证](../docs/verification/2026-11-16-m2-files-browser.md#前进和后退恢复选区)
 - **New Window** 或 Ctrl+N 从当前目录打开独立窗口。Ctrl+T 新建标签，Ctrl+Tab / Ctrl+Shift+Tab 切换，Ctrl+W 关闭当前标签。最后一个标签关闭所属窗口。Ctrl+Q 关闭所有 Files 窗口，活动文件任务仍需确认。
+- 文件夹行菜单中的 **Open in New Tab** 会在新标签打开该文件夹，原标签保留目录和该行选区。文件夹链接也支持此操作。标签达到上限时，可继续用 **Open Folder** 在当前标签打开。[新标签验证](../docs/verification/2026-11-24-m2-files-tabs.md#从文件夹菜单打开新标签)
 - 按 Ctrl+Shift+T 或点击标签栏的 **Reopen Closed Tab** 按钮，按关闭顺序从最近一项开始恢复。恢复标签回到原来的排列位置，并带回导航历史、排序、隐藏项和仍能确认身份的选区。每个窗口保留最近 16 个关闭记录，窗口关闭时清除。
 - 按 Tab 进入标签栏后，用左右方向键或 Home／End 移动焦点，按 Enter 或 Space 打开。焦点移到视口外时标签栏会自动滚动，也能用鼠标滚轮浏览。Orca 会读出同名标签所在的父目录，按 Space 后播报选中。完整路径可从标签说明读取。[标签栏验证](../docs/verification/2026-11-24-m2-files-tabs.md)
 - 焦点在标签栏时，Ctrl+T 会聚焦新标签，Ctrl+W 会聚焦关闭后选中的相邻标签。
