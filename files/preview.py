@@ -4,11 +4,10 @@ import hashlib
 import json
 import os
 from pathlib import Path
-import re
 import struct
 import sys
 
-from PySide6.QtCore import QObject,Property,QProcess,Qt,QTimer,Signal,Slot
+from PySide6.QtCore import QObject,Property,QProcess,QRegularExpression,Qt,QTimer,Signal,Slot
 from PySide6.QtGui import QImage
 from PySide6.QtQuick import QQuickImageProvider
 from preview_worker import (CLIPBOARD_PNG_BYTES, MAX_ANIMATION_EDGE, MAX_ANIMATION_FRAMES,
@@ -260,18 +259,15 @@ class Preview(QObject):
         self.clearFind()
         self._find_query = query
         self._find_limited = self._result.get('truncated', False)
-        offset = 0
-        end = 0
-        for match in re.finditer(re.escape(query), content, re.IGNORECASE):
+        expression = QRegularExpression(QRegularExpression.escape(query), QRegularExpression.CaseInsensitiveOption)
+        matches = expression.globalMatch(content)
+        while matches.hasNext():
             if len(self._find_matches) == MAX_MATCHES:
                 self._find_limited = True
                 break
-            # TextEdit positions count UTF-16 code units. Search the displayed
-            # document and advance across each gap once, including emoji.
-            start = end + len(content[offset:match.start()].encode('utf-16-le')) // 2
-            end = start + len(match[0].encode('utf-16-le')) // 2
-            offset = match.end()
-            self._find_matches.append(dict(start=start, end=end))
+            # Qt match offsets and TextEdit positions both use UTF-16.
+            match = matches.next()
+            self._find_matches.append(dict(start=match.capturedStart(), end=match.capturedEnd()))
         if self._find_matches:
             self.select_match(0)
         else:
