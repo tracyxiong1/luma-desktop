@@ -1903,6 +1903,20 @@ ApplicationWindow {
                     activeFocusOnTab: true
                     model: browser
                     currentIndex: browser.selectedRow
+                    property real previousViewportHeight: 0
+                    onHeightChanged: {
+                        const before = previousViewportHeight
+                        previousViewportHeight = height
+                        if (!currentItem || moving || height >= before) return
+                        const offset = contentY
+                        const bottom = currentItem.y + currentItem.height
+                        if (currentItem.y < offset || bottom > offset + before || bottom <= offset + height) return
+                        const index = currentIndex
+                        Qt.callLater(function() {
+                            if (currentIndex === index && contentY === offset && !moving)
+                                positionViewAtIndex(index, ListView.Contain)
+                        })
+                    }
                     property string namePrefix: ""
                     readonly property int nameJumpGeneration: browser.generation
                     readonly property bool canJumpToName: root.active && activeFocus && !root.chromeBlocked

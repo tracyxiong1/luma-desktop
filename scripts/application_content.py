@@ -129,6 +129,10 @@ class ContentIntent:
             if path is None:continue
             if current_identity(os.lstat(path))!=source.own or current_identity(os.stat(path))!=source.target:
                 raise ContentValidationError('document_changed', 'The selected application content changed before execution')
+            # Desktop reveal opens the parent and selects this directory entry.
+            # The entry itself is only inspected for identity.
+            if self.desktop_reveal and source is self.reveal:
+                continue
             required = os.R_OK | (os.X_OK if stat.S_ISDIR(source.target[2]) else 0)
             if not os.access(path, required, effective_ids=True):
                 raise ContentValidationError('document_unreadable', 'The selected application content is no longer readable')

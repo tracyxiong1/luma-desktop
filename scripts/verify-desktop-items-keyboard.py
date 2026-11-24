@@ -704,8 +704,12 @@ def main():
 
                     def open_pointer_menu(name=ordinary.name):
                         desk.send('mousemove', *icon_point(name), 'click', 3)
-                        return wait(lambda: control.request('metrics')['shell_popup_geometry'],
-                                    'a right click opens the native icon menu', 5)
+
+                        def menu_geometry():
+                            geometry = control.request('metrics')['shell_popup_geometry']
+                            return geometry if geometry and geometry['width'] > 1 and geometry['height'] > 1 else None
+
+                        return wait(menu_geometry, 'a right click lays out the native icon menu', 5)
 
                     def menu_action_point(geometry, index):
                         return (round(geometry['x'] + geometry['width']/2),
@@ -880,7 +884,7 @@ def main():
                         focus_open(desk, actor, 'Show in Files')
                         desk.send('key', 'Return')
 
-                    def revealed(path):
+                    def revealed(path, *, readable=True, scroll=False):
                         window = wait(lambda: w if (w := desk.window('org.luma.Files')) and w['active']
                                       and not desktop_items.presented_chooser(desk) else None,
                                       'the real Files window receives focus from the reveal confirmation')
@@ -889,15 +893,61 @@ def main():
                             state = helpers.read(run/'files-state.json')
                             if state.get('path') != str(path.parent) or state.get('busy') or state.get('error'):
                                 return None
-                            visible = {row['index'] for row in state.get('ui', {}).get('visibleRows', [])}
                             selected = state['selected_rows']
-                            if len(selected) == 1 and selected[0] in visible and state['rows'][selected[0]]['name'] == path.name:
+                            if len(selected) != 1 or state['rows'][selected[0]]['name'] != path.name:
+                                return None
+                            ui = state.get('ui', {})
+                            viewport = ui.get('listing', {})
+                            row = next((row['geometry'] for row in ui.get('visibleRows', [])
+                                        if row['index'] == selected[0] and row['name'] == path.name), None)
+                            if row and viewport and viewport['y'] <= row['y'] and (
+                                    row['y'] + row['height'] <= viewport['y'] + viewport['height']):
                                 return state
 
-                        state = wait(selection, 'the exact original item is the visible Files selection')
+                        try:
+                            state = wait(selection, 'the exact original item is the visible Files selection')
+                        except AssertionError:
+                            state = helpers.read(run/'files-state.json')
+                            ui = state.get('ui', {})
+                            result['files_reveal_failure'] = dict(expected=path.name, path=state.get('path'),
+                                error=state.get('error'), busy=state.get('busy'), selected=state.get('selected_rows'),
+                                selected_names=[state['rows'][i]['name'] for i in state.get('selected_rows', [])],
+                                viewport=ui.get('listing'), scroll=ui.get('contentY'), visible=ui.get('visibleRows'))
+                            raise
+                        resized = {}
+                        if scroll:
+                            before_height = state['ui']['listing']['height']
+                            assert state['ui']['contentY'] > before_height
+                            frame = state['ui']['resizeFrame']
+                            bottom = next(handle for handle in frame['handles'] if handle['name'] == 'bottom')
+                            offset = window['geometry_offset']
+                            x = round(window['x'] - offset['x'] + frame['origin']['x'] + bottom['x'] + bottom['w']/2)
+                            y = round(window['y'] - offset['y'] + frame['origin']['y'] + bottom['y'] + bottom['h']/2)
+                            desk.send('mousemove', x, y, 'mousedown', 1)
+                            try:
+                                wait(lambda: helpers.read(run/'files-state.json')['ui']['resizeFrame']['lastRequest']
+                                     == {'edges': bottom['edges'], 'sent': True}, 'the actual Files resize starts')
+                                desk.send('mousemove', x, y - 64)
+                                wait(lambda: helpers.read(run/'files-state.json')['ui']['listing']['height'] < before_height - 32,
+                                     'the real resize shrinks the Files viewport')
+                            finally:
+                                desk.send('mouseup', 1)
+                            state = wait(selection, 'the same Files selection stays fully visible after shrinking')
+                            resized = dict(viewport_before=before_height, viewport_after=state['ui']['listing']['height'])
+                        detail = state['rows'][state['selected_rows'][0]]
+                        assert detail['readable'] == readable
                         desk.click(window, state['ui']['chrome']['close'])
                         wait(lambda: not desk.window('org.luma.Files'), 'the revealed Files window closes')
-                        return dict(folder=state['path'], selected=path.name, window=window['id'])
+                        return dict(folder=state['path'], selected=path.name, window=window['id'],
+                                    readable=detail['readable'], directory=detail['directory'],
+                                    link=detail['link'], scroll_y=state['ui']['contentY'], **resized)
+
+                    def choose_reveal_with_keys():
+                        desk.send('key', 'shift+F10')
+                        actor.node('Open…', 'menu item', focused=True)
+                        desk.send('key', 'Up')
+                        actor.node('Show in Files…', 'menu item', focused=True)
+                        desk.send('key', 'Return')
 
                     geometry = open_pointer_menu(ordinary.name)
                     actor.node('Show in Files…', 'menu item')
@@ -907,11 +957,7 @@ def main():
                            **revealed(ordinary))
 
                     pick_by_name(folder.name, 'album')
-                    desk.send('key', 'shift+F10')
-                    actor.node('Open…', 'menu item', focused=True)
-                    desk.send('key', 'Up')
-                    actor.node('Show in Files…', 'menu item', focused=True)
-                    desk.send('key', 'Return')
+                    choose_reveal_with_keys()
                     confirm_reveal(folder)
                     record('Shift+F10 Show in Files selects the folder row without entering that folder', **revealed(folder))
 
@@ -932,6 +978,63 @@ def main():
                     finally:
                         parked.replace(ordinary)
                     record('replacing a file after selecting Show in Files cannot select or launch the replacement')
+
+                    locked = directory/'Zulu 只供定位.txt'
+                    restricted = home/'restricted directory'
+                    alias = directory/'Restricted directory link'
+                    fillers = [directory/f'Entry {n:02}.txt' for n in range(40)]
+                    for filler in fillers:
+                        filler.touch()
+                    locked.write_text('the selected file cannot be read', encoding='utf-8')
+                    locked.chmod(0)
+                    restricted.mkdir(mode=0)
+                    alias.symlink_to(restricted, target_is_directory=True)
+                    assert not os.access(locked, os.R_OK) and not os.access(restricted, os.R_OK | os.X_OK)
+                    try:
+                        wait(lambda: grid(desk)['count'] == 47, 'desktop publishes the large directory and restricted rows')
+                        pick_by_name(locked.name, 'zulu')
+                        choose_reveal_with_keys()
+                        try:
+                            confirm_reveal(locked)
+                        except AssertionError:
+                            result['restricted_reveal_error'] = desktop_items.shell(desk)['content_open']['message']
+                            raise
+                        record('Show in Files scrolls to an unreadable file and selects only its visible row',
+                               **revealed(locked, readable=False, scroll=True))
+
+                        pick_by_name(alias.name, 'restricted')
+                        choose_reveal_with_keys()
+                        confirm_reveal(alias)
+                        alias_result = revealed(alias, readable=False)
+                        assert alias_result['link'] and alias_result['directory']
+                        record('Show in Files selects the link in Desktop with a non-traversable directory target',
+                               **alias_result)
+
+                        pick_by_name(locked.name, 'zulu')
+                        desk.send('key', 'Menu')
+                        actor.node('Open…', 'menu item', focused=True)
+                        desk.send('key', 'Return')
+
+                        def open_was_denied():
+                            content = desktop_items.shell(desk)['content_open']
+                            ui = content['ui']
+                            return (bool(content['request']) and ui.get('request') == content['request']
+                                    and 'Permission denied' in content['message'] and not ui['open']['enabled'])
+
+                        wait(open_was_denied, 'opening the unreadable file disables this confirmation')
+                        assert desk.window(documents.APP) is None and desk.window('org.luma.Files') is None
+                        desk.send('key', 'Escape')
+                        wait(lambda: not desktop_items.presented_chooser(desk) and focused(desk, locked.name),
+                             'cancelling the failed Open hands back to the original icon')
+                        record('ordinary Open still refuses the unreadable file and restores the selected desktop icon')
+                    finally:
+                        alias.unlink()
+                        restricted.chmod(0o700)
+                        restricted.rmdir()
+                        locked.unlink()
+                        for filler in fillers:
+                            filler.unlink()
+                    wait(lambda: grid(desk)['count'] == 5, 'only the original desktop fixtures remain')
 
                     desk.send('key', 'Super_L+F3', 'key', 'Home')
                     wait(lambda: pane(desk)['active'] and focused(desk, folder.name), 'the folder has keyboard focus')
