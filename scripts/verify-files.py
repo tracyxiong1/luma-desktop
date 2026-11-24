@@ -132,6 +132,9 @@ def main():
     from qt_runtime import BUILD_INPUTS
     sources=list(dict.fromkeys([*sources,*(ROOT/name for name in BUILD_INPUTS),*sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]))
     sources = [product_root/p.relative_to(ROOT) for p in sources]
+    filename_jump = product_root/'scripts/filename_jump.py'
+    if filename_jump.is_file():
+        sources.append(filename_jump)
     digest = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
     result = dict(scope='real Files browsing via original Launcher/worker with private fixture filesystem',
         remote=args.remote_input, favorites=args.favorites, new_folder=args.new_folder, context_menu=args.context_menu,

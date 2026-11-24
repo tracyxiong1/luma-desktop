@@ -227,7 +227,7 @@ def main():
     files += [Path(__file__), ROOT/'tests/clients/atspi_probe.py']
     files += [ROOT/'scripts'/name for name in ('verify-desktop-items.py', 'verify-shell-accessibility.py',
               'verify-document-recovery.py', 'verify-wallpaper.py', 'validation_orca.py', 'desktop_items_scan.py',
-              'desktop_preferences.py', 'application_content.py', 'content_open_worker.py')]
+              'desktop_preferences.py', 'application_content.py', 'content_open_worker.py', 'filename_jump.py')]
     if args.dual_output:
         files += [ROOT/'scripts/verify-dual-output.py', ROOT/'scripts/capture.py']
     sources.update({str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in files})
@@ -565,6 +565,56 @@ def main():
                     wait(lambda: grid(desk)['count'] == 2 and focused(desk, document.name),
                          'removing the resize fixtures retains the original document focus')
 
+                    names = ['Amber.txt', 'apricot.txt', 'Azalea.txt', 'Straße.txt', 'Zebra-final.txt']
+                    names += [f'Middle-{i:02d}.txt' for i in range(20)]
+                    for name in names:
+                        (directory/name).write_text(name, encoding='utf-8')
+                    resize(640, 480, scale)
+                    wait(lambda: grid(desk)['count'] == len(names) + 2, 'the narrow grid contains the filename fixtures')
+
+                    desk.send('key', 'Home', 'ctrl+a')
+                    wait(lambda: focused(desk, folder.name), 'the modified letter leaves the first icon focused')
+                    desk.send('key', 'a')
+                    wait(lambda: focused(desk, 'Amber.txt'), 'the first letter selects the first matching filename', 5)
+                    desk.send('key', 'p')
+                    wait(lambda: focused(desk, 'apricot.txt'), 'successive text narrows the filename prefix', 5)
+                    actor.node('apricot.txt', 'push button', focused=True)
+                    desk.send('key', 'Home', 'a', 'a')
+                    wait(lambda: focused(desk, 'apricot.txt'), 'repeating a single letter advances to the next match')
+                    desk.send('key', 'a')
+                    wait(lambda: focused(desk, 'Azalea.txt'), 'the next matching icon is selected')
+                    desk.send('key', 'a')
+                    wait(lambda: focused(desk, folder.name), 'repeating a single letter wraps to the matching folder')
+                    desk.send('key', 'a')
+                    wait(lambda: focused(desk, 'Amber.txt'), 'cycling advances through folders and files')
+                    time.sleep(1.15)
+                    desk.send('type', '--clearmodifiers', '--', 'STRASSE')
+                    wait(lambda: focused(desk, 'Straße.txt'), 'the expired prefix is replaced and Unicode case folding matches')
+                    actor.node('Straße.txt', 'push button', focused=True)
+                    record('desktop typing narrows, cycles and expires a case-insensitive filename prefix', narrow_scale=scale)
+
+                    desk.send('key', 'Home')
+                    wait(lambda: focused(desk, folder.name), 'Home returns to the first icon before jumping out of view')
+                    assert desktop_items.row(desk, 'Zebra-final.txt') is None
+                    desk.send('keydown', 'Return')
+                    try:
+                        desk.send('key', 'z')
+                        wait(lambda: focused(desk, 'Zebra-final.txt'), 'typing reveals the last icon while Enter is held', 5)
+                    finally:
+                        desk.send('keyup', 'Return')
+                    actor.node('Zebra-final.txt', 'push button', focused=True)
+                    assert not desktop_items.presented_chooser(desk)
+                    desk.send('key', 'Return')
+                    desktop_items.chooser(desk, directory/'Zebra-final.txt', documents.DESKTOP)
+                    desk.send('key', 'Escape')
+                    wait(lambda: not desktop_items.presented_chooser(desk) and focused(desk, 'Zebra-final.txt'),
+                         'closing the chooser returns to the item found by typing')
+                    record('typing scrolls to an offscreen icon and its exact path opens only on a fresh Enter')
+                    for name in names:
+                        (directory/name).unlink()
+                    resize(1280, 800, 1)
+                    wait(lambda: grid(desk)['count'] == 2, 'filename fixtures are removed before the final open')
+                    desk.send('key', 'Home', 'Tab')
                     enter(document.name)
                     desk.send('key', 'space')
                     desktop_items.chooser(desk, document, documents.DESKTOP)

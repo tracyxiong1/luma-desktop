@@ -9,6 +9,7 @@ from PySide6.QtCore import QCoreApplication, QObject, Property, QProcess, QRect,
 from PySide6.QtGui import QRegion, QWindow
 
 from desktop_preferences import DesktopVisibilityPreference
+from filename_jump import find_name_prefix
 
 
 class DesktopItems(QObject):
@@ -52,6 +53,10 @@ class DesktopItems(QObject):
     @Property(str, notify=changed)
     def revision(self):
         return str(self.generation)
+
+    @Slot(str, int, bool, result=int)
+    def findNamePrefix(self, prefix, current, include_current):
+        return find_name_prefix(tuple(self.items.values()), prefix, current, include_current)
 
     def preference_changed(self):
         if self.preference.shown and Path(self.path).is_absolute() and Path(self.path) != Path.home():

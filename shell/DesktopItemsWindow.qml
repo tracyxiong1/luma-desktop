@@ -20,8 +20,36 @@ Window {
     property int activationKey: 0
     property string activationItem: ""
     property string activationRevision: ""
+    property string namePrefix: ""
+
+    Timer {
+        id: nameTimeout
+        interval: 1000
+        onTriggered: root.namePrefix = ""
+    }
 
     Component.onCompleted: bridge.bindPanelRoot(root)
+
+    function clearNamePrefix() {
+        namePrefix = ""
+        nameTimeout.stop()
+    }
+    function jumpToName(event) {
+        if (!event.text.trim()) return false
+        if (event.isAutoRepeat) return true
+        let prefix = namePrefix + event.text
+        let match = desktopItems.findNamePrefix(prefix, items.currentIndex, namePrefix !== "")
+        if (match < 0 && namePrefix.toLowerCase() === event.text.toLowerCase()) {
+            prefix = event.text
+            match = desktopItems.findNamePrefix(prefix, items.currentIndex, false)
+        }
+        if (match >= 0) {
+            namePrefix = prefix
+            selectIndex(match)
+        }
+        if (namePrefix) nameTimeout.restart()
+        return true
+    }
 
     function record() {
         desktopItems.setInputRegion(root, items.x, items.y, items.width, items.height)
@@ -90,8 +118,11 @@ Window {
             const step = event.key === Qt.Key_Backtab || (event.modifiers & Qt.ShiftModifier) ? -1 : 1
             next = (index + step + items.count) % items.count
             break
-        default: return
+        default:
+            event.accepted = jumpToName(event)
+            return
         }
+        clearNamePrefix()
         event.accepted = true
         selectIndex(next)
     }
@@ -99,16 +130,23 @@ Window {
         if (visible) Qt.callLater(record)
         else bridge.recordDesktopItemsUi({rows: [], count: 0})
     }
+    onActiveChanged: if (!active) clearNamePrefix()
     onSelectedChanged: Qt.callLater(record)
     Connections {
         target: bridge
         function onPanelRootEntered(window) {
-            if (window === root) root.focusSelected()
+            if (window === root) {
+                root.clearNamePrefix()
+                root.focusSelected()
+            }
         }
     }
     Connections {
         target: desktopItems
-        function onChanged() { Qt.callLater(root.focusSelected) }
+        function onChanged() {
+            root.clearNamePrefix()
+            Qt.callLater(root.focusSelected)
+        }
     }
     GridView {
         id: items
@@ -149,7 +187,10 @@ Window {
             Accessible.onPressAction: desktopItems.openAccessible(modelData.uri, root)
             ToolTip.visible: hovered && label.truncated
             ToolTip.text: text
-            onClicked: root.rememberItem(modelData, index)
+            onClicked: {
+                root.clearNamePrefix()
+                root.rememberItem(modelData, index)
+            }
             onDoubleClicked: doubleActivation = true
             onReleased: {
                 if (doubleActivation) desktopItems.open(modelData.uri, root.bridge.captureInput())
@@ -164,6 +205,7 @@ Window {
             Keys.onBacktabPressed: event => root.navigate(event)
             Keys.onPressed: event => {
                 if (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter && event.key !== Qt.Key_Space) return
+                root.clearNamePrefix()
                 event.accepted = true
                 if (!event.isAutoRepeat && root.bridge.panelRootFocused(root) && root.bridge.captureInput()) {
                     root.activationKey = event.key

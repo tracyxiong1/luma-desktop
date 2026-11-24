@@ -4,12 +4,10 @@ from bisect import bisect_left, insort
 from collections import Counter, defaultdict
 from dataclasses import dataclass, field
 from difflib import SequenceMatcher
-from itertools import chain
 import json
 import os
 from pathlib import Path
 import sys
-from unicodedata import normalize
 
 ROOT = Path(__file__).resolve().parents[1]
 sys.path.insert(0, str(ROOT / 'scripts'))
@@ -21,6 +19,7 @@ from PySide6.QtGui import QAccessible, QAccessibleEvent, QGuiApplication, QKeySe
 from PySide6.QtQml import QQmlApplicationEngine
 from application_content import FIELDS
 from appearance import Appearance
+from filename_jump import find_name_prefix
 from output_observer import OutputObserver
 from scan import display
 from tab_session import (
@@ -916,18 +915,15 @@ class Browser(QAbstractListModel):
 
     @Slot(str, bool, result=bool)
     def pickNamePrefix(self, prefix, include_current):
-        if self.busy or not 0 < len(prefix) <= 64 or not prefix.isprintable():
+        if self.busy:
             return False
         tab = self.current
-        start = max(0, tab.selected_row + (0 if include_current else 1))
-        needle = normalize('NFC', prefix.casefold())
-        for index in chain(range(start, len(tab.rows)), range(min(start, len(tab.rows)))):
-            row = tab.rows[index]
-            if normalize('NFC', row['name'].casefold()).startswith(needle):
-                if index != tab.selected_row or tab.selection != {row['_name']}:
-                    self.select(index)
-                return True
-        return False
+        index = find_name_prefix(tab.rows, prefix, tab.selected_row, include_current)
+        if index < 0:
+            return False
+        if index != tab.selected_row or tab.selection != {tab.rows[index]['_name']}:
+            self.select(index)
+        return True
 
     @Slot(int,int)
     def pick(self,index,modifiers):
