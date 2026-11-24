@@ -67,6 +67,7 @@ Popup {
         return {entry: popupBox(clipboardButton), open: clipboardOpen,
             loaded: clipboardPage.history.loaded, available: clipboardPage.history.available,
             enabled: clipboardPage.history.enabled, count: clipboardPage.history.count,
+            activation_pending: clipboardPage.activationPending,
             matches: clipboardPage.list.count, enable: popupBox(clipboardPage.enableBox),
             clear: popupBox(clipboardPage.clearButton), search: popupBox(clipboardPage.searchField),
             first: popupBox(clipboardPage.list.itemAtIndex(0)), back: popupBox(clipboardPage.backButton)}
@@ -315,6 +316,7 @@ Popup {
         width: parent.width
         visible: controls.clipboardOpen
         controller: controls.clipboard
+        onDiagnosticsChanged: Qt.callLater(controls.clipboardDiagnosticsChanged)
         onBack: {
             controls.closeClipboard()
             clipboardButton.forceActiveFocus(Qt.TabFocusReason)

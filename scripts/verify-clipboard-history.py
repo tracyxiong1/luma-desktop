@@ -10,9 +10,11 @@ import tempfile
 
 from capture import capture
 from control_client import ControlClient
+from releasectl import Releases
 from selection_fixture import SelectionFixture, build_client
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
+from validation_orca import OrcaSpeech
 from validation_remote import RemoteInput
 from x11_selection_client import X11Selection
 
@@ -45,6 +47,7 @@ class HistoryUI:
             trace.write(json.dumps({'click':name, 'box':box, 'view':self.view()})+'\n')
         self.desktop.send('mousemove', round((box['x']+box['width']/2)*scale),
                           round((box['y']+box['height']/2)*scale), 'click', 1)
+        return box
 
     def open(self):
         desk = self.desktop
@@ -56,8 +59,13 @@ class HistoryUI:
             desk.click(root, dict(control, y=0, height=root['height']))
             wait(lambda: self.center().get('native_focused') and self.center().get('opening'),
                  'real Control Center popup opens')
-        if not self.view().get('open'):
-            self.click('entry')
+        for _ in range(3):
+            if self.view().get('open'):
+                break
+            box = self.click('entry')
+            # Optional service rows can reflow the panel before the entry is pressed.
+            wait(lambda: self.view().get('open') or self.view().get('entry') != box,
+                 'clipboard history opens or the panel reports a new entry position')
         def ready():
             view = self.view()
             if not view.get('open') or not view.get('loaded'):
@@ -76,7 +84,7 @@ class HistoryUI:
                     'clipboard history UI '+str(fields))
 
 
-def exercise(desk, base, commands, selection_binary, record):
+def exercise(desk, base, commands, selection_binary, record, *, keyboard=False, orca_runtime=None, speech=None):
     ui = HistoryUI(desk)
     control = desk.control
     run = desk.run
@@ -108,6 +116,104 @@ def exercise(desk, base, commands, selection_binary, record):
         focus_notes()
         desk.send('key', 'ctrl+a', 'key', 'ctrl+v')
         wait(lambda: input_text() == expected, 'real Notes consumes clipboard')
+
+    if keyboard:
+        Access = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+        a11y = Access(desk.session, run)
+        orca = OrcaSpeech(orca_runtime, desk.session, run) if orca_runtime else None
+        try:
+            wait(lambda: a11y.request('locate'), 'native Shell on AT-SPI')
+            if orca:
+                speech['startup'] = orca.start()
+            ui.open()
+            ui.click('enable')
+            ui.expect(enabled=True)
+            ui.close()
+            copy_text(ALPHA)
+            for index in range(7):
+                copy_text(f'Clipboard sample {index}')
+            ui.open()
+            ui.expect(count=8, matches=8)
+            ui.click('search')
+            a11y.node('Search copied text', focused=True)
+            desk.send('key', 'Tab')
+            a11y.node('Clipboard sample 6', focused=True)
+            desk.send('key', 'Shift+Tab')
+            a11y.node('Search copied text', focused=True)
+            checkpoint = orca.checkpoint() if orca else None
+            desk.send('key', 'Down')
+            a11y.node('Clipboard sample 6', focused=True)
+            if orca:
+                speech['first_result'] = orca.hear(checkpoint, 'Clipboard sample 6')
+                checkpoint = orca.checkpoint()
+            desk.send('key', 'Down')
+            a11y.node('Clipboard sample 5', focused=True)
+            if orca:
+                speech['next_result'] = orca.hear(checkpoint, 'Clipboard sample 5')
+                record('Orca synthesizes the names of consecutive rows after keyboard navigation')
+            desk.send('key', 'Home', 'Up')
+            a11y.node('Search copied text', focused=True)
+            record('Tab and arrow navigation move real accessible focus between search and individual results')
+
+            desk.send('key', 'Down', 'End')
+            a11y.node(ALPHA, focused=True)
+            desk.send('key', 'Return')
+            wait(lambda: not ui.center().get('visible'), 'keyboard copy closes the popup')
+            paste_text(ALPHA)
+            record('End scrolls to an older focused item and Return restores its original text')
+
+            ui.open()
+            ui.click('search')
+            desk.send('key', 'Down')
+            a11y.node('Clipboard sample 6', focused=True)
+            before = generation()
+            desk.send('keydown', 'Return')
+            try:
+                ui.expect(activation_pending=True)
+                desk.send('key', 'Down')
+                a11y.node('Clipboard sample 5', focused=True)
+                ui.expect(activation_pending=False)
+            finally:
+                desk.send('keyup', 'Return')
+            assert ui.center().get('visible') and generation() == before
+            record('moving between rows while Return is held cancels the original row activation')
+
+            ui.click('search')
+            desk.send('type', '--clearmodifiers', '--', 'sample 2')
+            ui.expect(matches=1)
+            desk.send('key', 'Return')
+            wait(lambda: not ui.center().get('visible'), 'search-entry keyboard copy closes the popup')
+            paste_text('Clipboard sample 2')
+            record('Return in the search field restores the first matching result')
+
+            ui.open()
+            ui.click('search')
+            desk.send('type', '--clearmodifiers', '--', 'Alpha')
+            ui.expect(matches=1)
+            before = generation()
+            desk.send('keydown', 'Return')
+            try:
+                ui.expect(activation_pending=True)
+                assert generation() == before
+                desk.send('key', 'ctrl+a')
+                desk.send('type', '--clearmodifiers', '--', 'sample 3')
+                ui.expect(matches=1, activation_pending=False)
+            finally:
+                desk.send('keyup', 'Return')
+            assert ui.center().get('visible') and generation() == before
+            record('changing the search while Return is held cancels the old copy')
+
+            a11y.press('Clipboard sample 3')
+            wait(lambda: not ui.center().get('visible'), 'native AT-SPI copy closes the popup')
+            paste_text('Clipboard sample 3')
+            record('native AT-SPI Press restores the specifically selected search result')
+        finally:
+            try:
+                if orca:
+                    assert orca.close()
+            finally:
+                a11y.close()
+        return
 
     rejected = control.request('clipboard_history', operation='list')
     assert rejected['status'] == 'rejected' and rejected['reason'] == 'shell_registration_required'
@@ -248,8 +354,17 @@ def exercise(desk, base, commands, selection_binary, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--keyboard', action='store_true', help='verify native keyboard and AT-SPI history actions')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--orca-runtime', type=Path, help='verify Orca speech from native keyboard navigation')
     args = parser.parse_args()
-    base = Path(tempfile.mkdtemp(prefix='clipboard-history-', dir=ROOT/'.local/verification'))
+    if args.keyboard and args.remote_input:
+        parser.error('Clipboard History is only available to native sessions')
+    if args.orca_runtime and not args.keyboard:
+        parser.error('--orca-runtime requires --keyboard')
+    mode = 'clipboard-history-keys' if args.keyboard else 'clipboard-history'
+    base = Path(tempfile.mkdtemp(prefix=mode+'-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     home, run, commands = base/'home', base/'live', base/'commands'
     home.mkdir(0o700)
@@ -259,9 +374,20 @@ def main():
                ROOT/'tests/clients/selection_protocol.c', ROOT/'scripts/selection_fixture.py',
                ROOT/'crates/luma-compositor/Cargo.toml']
     sources.extend(sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs')))
-    result = dict(passed=False, remote_input=args.remote_input, gpu_validation=False, checks=[],
+    product, bundle, options = ROOT, {}, {}
+    if args.installed_bundle:
+        directory, name = args.installed_bundle
+        releases = Releases(Path(directory))
+        product, bundle = releases.validate(name)
+        options = dict(session_root=product, launcher=[
+            '/usr/bin/python3', str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
+            'launch', '--bundle', name, '--',
+        ])
+    result = dict(passed=False, remote_input=args.remote_input, gpu_validation=False, checks=[], keyboard=args.keyboard,
                   source_sha256={str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
                                  for path in sources})
+    if args.orca_runtime:
+        result['speech'] = {}
     reference = (Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock'))
     before = [path_identity(path) for path in reference]
 
@@ -270,25 +396,37 @@ def main():
         print(name, flush=True)
 
     try:
-        extra, client = [], None
-        if not args.remote_input:
+        extra = [] if bundle else ['--profile', args.profile]
+        client = None
+        if not args.remote_input and not args.keyboard:
             binary, _ = LOCK['build_fixture'](base)
             locker = base/'locker'
             locker.write_text('#!/bin/sh\nexec '+shlex.join([str(binary), str(commands)])+'\n')
             locker.chmod(0o700)
-            extra = ['--with-x11', '--session-locker', str(locker)]
+            extra += ['--with-x11', '--session-locker', str(locker)]
             client = build_client(base/'selection')
-        with HELPERS['launch'](run, home, None, remote=args.remote_input, extra_args=extra) as (_, session):
+        env = {'QT_LINUX_ACCESSIBILITY_ALWAYS_ON':'1'} if args.keyboard else None
+        with HELPERS['launch'](run, home, None, remote=args.remote_input, extra_args=extra,
+                               extra_env=env, **options) as (_, session):
             result['compositor_sha256'] = session['compositor_build']['sha256']
+            if bundle:
+                release_check = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
+                release_check['verify_compositor'](session, product, bundle)
+                release_check['verify_qt'](session['shell_pid'], product, 'shell/main.py')
+                record('the real compositor and Shell run from the sealed installation')
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
                     exercise(HELPERS['Desktop'](run, session, control, remote),
-                             base, commands, client, record)
+                             base, commands, client, record, keyboard=args.keyboard,
+                             orca_runtime=args.orca_runtime, speech=result.get('speech'))
                 finally:
                     if remote:
                         remote.close(control)
         assert before == [path_identity(path) for path in reference]
+        if bundle:
+            assert releases.validate(name) == (product, bundle)
+            result['bundle'] = dict(commit=bundle['commit'], payload_sha256=bundle['payload']['sha256'])
         result['passed'] = True
     except Exception as error:
         result['error'] = str(error)

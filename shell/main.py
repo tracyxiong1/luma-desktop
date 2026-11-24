@@ -160,6 +160,13 @@ class NotificationHistoryModel(WindowModel):
         return {self.WindowRole: b"notificationInfo"}
 
 
+class ClipboardHistoryModel(WindowModel):
+    sort_by_identity = False
+
+    def roleNames(self):
+        return {self.WindowRole: b"entryInfo"}
+
+
 class AudioDeviceModel(WindowModel):
     def roleNames(self):
         return {self.WindowRole: b"audioDevice"}
@@ -577,7 +584,7 @@ class Desktop(QObject):
         self.sequence = 0
         self.pending = {}
         self.buffer = bytearray()
-        self._clipboard_history = ClipboardHistory(self)
+        self._clipboard_history = ClipboardHistory(self, ClipboardHistoryModel(self))
         self._switcher_ui = {}
         self._dock_keyboard_focus = dict(key='', entry_generation='0', navigation=0)
         self._thumbnail_request = None

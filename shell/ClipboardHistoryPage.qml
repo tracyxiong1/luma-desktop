@@ -7,17 +7,50 @@ ColumnLayout {
     required property var controller
     signal back()
     readonly property var history: controller.view
+    readonly property bool activationPending: pressedEntry.length > 0
+    signal diagnosticsChanged()
     property alias searchField: search
     property alias enableBox: enable
     property alias clearButton: clear
     property alias backButton: back
     readonly property alias list: results
+    property string pressedEntry: ""
+    property int pressedKey: 0
     spacing: theme.tokens.space.sm
 
-    function copyCurrent() {
-        const entry = history.rows[Math.max(0, results.currentIndex)]
-        if (entry) controller.copy(entry.id)
+    function focusRow(index) {
+        if (index < 0 || index >= results.count) return
+        results.currentIndex = index
+        results.positionViewAtIndex(index, ListView.Contain)
+        results.forceLayout()
+        results.currentItem?.forceActiveFocus(Qt.TabFocusReason)
     }
+
+    function cancelCopy() {
+        pressedEntry = ""
+        pressedKey = 0
+    }
+
+    function copyKeyPress(event, entry) {
+        if (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter) return
+        if (event.modifiers & ~Qt.KeypadModifier) return
+        event.accepted = true
+        if (event.isAutoRepeat) return
+        pressedEntry = entry
+        pressedKey = entry ? event.key : 0
+    }
+
+    function copyKeyRelease(event, entry) {
+        if (event.key !== pressedKey) return
+        event.accepted = true
+        if (event.isAutoRepeat) return
+        const original = pressedEntry
+        cancelCopy()
+        if (visible && original && entry === original) controller.copy(original)
+    }
+
+    onVisibleChanged: if (!visible) cancelCopy()
+    onActivationPendingChanged: diagnosticsChanged()
 
     RowLayout {
         Layout.fillWidth: true
@@ -79,11 +112,19 @@ ColumnLayout {
         maximumLength: 256
         selectByMouse: true
         onTextChanged: {
-            results.currentIndex = 0
+            page.cancelCopy()
             page.controller.search(text)
         }
-        Keys.onDownPressed: if (results.count) results.forceActiveFocus(Qt.TabFocusReason)
-        onAccepted: page.copyCurrent()
+        onActiveFocusChanged: if (!activeFocus) page.cancelCopy()
+        Keys.onPressed: event => {
+            if (event.key === Qt.Key_Down && event.modifiers === Qt.NoModifier && results.count) {
+                event.accepted = true
+                page.focusRow(0)
+            } else {
+                page.copyKeyPress(event, page.history.rows[0]?.id ?? "")
+            }
+        }
+        Keys.onReleased: event => page.copyKeyRelease(event, page.history.rows[0]?.id ?? "")
     }
     Label {
         visible: search.visible && !results.count
@@ -96,32 +137,60 @@ ColumnLayout {
         Layout.preferredHeight: visible ? Math.min(count * 34, 170) : 0
         visible: search.visible && count > 0
         clip: true
-        model: page.history.rows
-        reuseItems: true
+        model: page.controller.entries
+        Accessible.role: Accessible.List
+        Accessible.name: qsTr("Copied text")
         activeFocusOnTab: visible
-        keyNavigationEnabled: true
+        keyNavigationEnabled: false
         ScrollBar.vertical: ScrollBar {}
-        Keys.onReturnPressed: page.copyCurrent()
+        onActiveFocusChanged: {
+            if (activeFocus && !currentItem?.activeFocus)
+                page.focusRow(Math.max(0, currentIndex))
+        }
 
         delegate: ItemDelegate {
             id: entry
-            required property var modelData
+            required property var entryInfo
             required property int index
+            readonly property string entryId: entryInfo.id
             property string pressedEntry: ""
             width: results.width - 12
             height: 34
-            highlighted: results.activeFocus && results.currentIndex === index
-            text: modelData.preview
+            focus: ListView.isCurrentItem
+            activeFocusOnTab: false
+            highlighted: activeFocus
+            text: entryInfo.preview
             Accessible.name: text
             Accessible.description: qsTr("Copy to clipboard")
-            onPressed: pressedEntry = modelData.id
+            onActiveFocusChanged: if (!activeFocus) page.cancelCopy()
+            Keys.onPressed: event => {
+                if (event.modifiers === Qt.NoModifier) {
+                    switch (event.key) {
+                    case Qt.Key_Up:
+                        if (index === 0) search.forceActiveFocus(Qt.TabFocusReason)
+                        else page.focusRow(index - 1)
+                        event.accepted = true
+                        return
+                    case Qt.Key_Down: page.focusRow(index + 1); event.accepted = true; return
+                    case Qt.Key_Home: page.focusRow(0); event.accepted = true; return
+                    case Qt.Key_End: page.focusRow(results.count - 1); event.accepted = true; return
+                    }
+                }
+                page.copyKeyPress(event, entryId)
+            }
+            Keys.onReleased: event => page.copyKeyRelease(event, entryId)
+            onPressed: {
+                results.currentIndex = index
+                forceActiveFocus(Qt.MouseFocusReason)
+                pressedEntry = entryId
+            }
             onCanceled: pressedEntry = ""
             onClicked: {
                 const original = pressedEntry
                 pressedEntry = ""
-                if (original === modelData.id) page.controller.copy(original)
+                if (page.visible && original === entryId) page.controller.copy(original)
             }
-            Accessible.onPressAction: page.controller.copy(modelData.id)
+            Accessible.onPressAction: if (page.visible) page.controller.copy(entryId)
             contentItem: Label {
                 text: entry.text
                 textFormat: Text.PlainText

@@ -8,9 +8,10 @@ class ClipboardHistory(QObject):
     changed = Signal()
     copied = Signal()
 
-    def __init__(self, bridge):
+    def __init__(self, bridge, entries):
         super().__init__(bridge)
         self.bridge = bridge
+        self._entries = entries
         self._watching = False
         self._query = ''
         self._history = _EMPTY
@@ -26,6 +27,16 @@ class ClipboardHistory(QObject):
     def view(self):
         return dict(self._history, loaded=self._loaded, failed=self._failed)
 
+    @Property(QObject, constant=True)
+    def entries(self):
+        return self._entries
+
+    def publish(self, value, loaded, failed):
+        if (value, loaded, failed) != (self._history, self._loaded, self._failed):
+            self._history, self._loaded, self._failed = value, loaded, failed
+            self._entries.update(value['rows'])
+            self.changed.emit()
+
     @Slot(bool)
     def watch(self, active):
         if self._watching == active:
@@ -40,10 +51,8 @@ class ClipboardHistory(QObject):
             self.reset()
 
     def reset(self):
-        self._history = _EMPTY
-        self._loaded = self._failed = False
         self._requests.clear()
-        self.changed.emit()
+        self.publish(_EMPTY, False, False)
 
     def transport_changed(self):
         if self._watching and not self.bridge.ready and (self._loaded or self._requests):
@@ -54,9 +63,7 @@ class ClipboardHistory(QObject):
         if not self._watching or query == self._query:
             return
         self._query = query
-        if self._history['rows']:
-            self._history = dict(self._history, rows=[])
-            self.changed.emit()
+        self.publish(dict(self._history, rows=[]), self._loaded, self._failed)
         self.refresh()
 
     def refresh(self):
@@ -78,7 +85,9 @@ class ClipboardHistory(QObject):
 
     @Slot(str)
     def copy(self, entry):
-        self.send('copy', entry=entry)
+        if any(row['id'] == entry for row in self._history['rows']) and not any(
+                operation == 'copy' for operation, _query in self._requests.values()):
+            self.send('copy', entry=entry)
 
     def reply(self, message):
         request = message['id']
@@ -88,15 +97,12 @@ class ClipboardHistory(QObject):
         self._last_reply = request
         operation, query = original
         if message.get('status') != 'accepted':
-            self._failed = True
-            self.changed.emit()
+            self.publish(self._history, self._loaded, True)
         elif operation == 'copy':
             self.copied.emit()
         elif query == self._query:
             value = message['history']
             failed = self._failed if operation == 'list' else False
-            if (value, True, failed) != (self._history, self._loaded, self._failed):
-                self._history, self._loaded, self._failed = value, True, failed
-                self.changed.emit()
+            self.publish(value, True, failed)
         else:
             self.refresh()
