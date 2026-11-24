@@ -213,7 +213,18 @@ raise SystemExit(w.main())
             assert all(r[3]=='queued'for r in rows(batch_id))and not list(dest.iterdir())
             events=command('run_batch',target_id=batch_id)
             assert batch(events,batch_id)['counts']=={'completed':3}and all((dest/p.name).read_bytes()==p.read_bytes()for p in originals)
-            first=rows(batch_id)[0][0];events=command('undo',target_id=first)
+            first=rows(batch_id)[0][0]
+            if worker == WORKER:
+                stamp=next(event['journal_ns'] for event in events if event['event']=='history')
+                stale_undo=command('undo_latest',target_id=first)
+                assert any('Task history changed' in event.get('message','') for event in stale_undo)
+                snapshots=[event['journal_ns'] for event in stale_undo if event['event'] in ('history','batches')]
+                assert len(snapshots)==2 and snapshots[0]==snapshots[1]>stamp
+                snapshot=next(event for event in stale_undo if event['event']=='history')
+                assert snapshot['tasks'][0]['id']!=first
+                assert all((dest/p.name).read_bytes()==p.read_bytes() for p in originals)
+                check('a separate worker rejects stale toolbar Undo and returns a newer paired history and queue')
+            events=command('undo',target_id=first)
             assert not(dest/originals[0].name).exists()and originals[0].exists()
             check('three original items are durably admitted, executed in order and retain independent undo receipts')
             events=command('run_batch',target_id=batch_id)

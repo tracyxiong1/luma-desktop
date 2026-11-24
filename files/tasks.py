@@ -10,7 +10,7 @@ from PySide6.QtGui import QGuiApplication
 from file_clipboard import MAX_FILES
 from file_clipboard_formats import bind_desktop_copy
 from scan import display
-from task_worker import valid_entry_name
+from task_worker import latest_undo, valid_entry_name
 
 
 BATCH_REVIEW_MESSAGE = 'Some batch items need review. Open Queue for individual results.'
@@ -23,6 +23,7 @@ def operation_name(operation):
 class FileTasks(QObject):
     changed=Signal()
     settled=Signal()
+    journalUpdated = Signal(object)
 
     def __init__(self,browser,clipboard):
         super().__init__(browser)
@@ -33,6 +34,8 @@ class FileTasks(QObject):
         self._task={};self._history=[];self._draft={};self._message='';self.closing=False
         self._recovery={};self._request_operation='';self._request_target=''
         self._feedback_batch_id = ''
+        self._journal_ns = 0
+        self._deferred_journal = None
         self._sidecars={};self._pending=[];self._accepted=set();self._cancel_after_accept=set();self._batches=[];self._running_batch=None;self._batch_details={}
         QTimer.singleShot(0,lambda:self.launch(dict(operation='history')))
 
@@ -127,7 +130,7 @@ class FileTasks(QObject):
     def conflictName(self):return display(self._task.get('conflict',{}).get('name',''))
 
     @Property(bool,notify=changed)
-    def canUndo(self):return not self.busy and any(t.get('undo_available') and t['state']=='completed' for t in self._history)
+    def canUndo(self):return not self.busy and latest_undo(self._history) is not None
 
     @Property('QVariantList',notify=changed)
     def history(self):
@@ -503,7 +506,9 @@ class FileTasks(QObject):
             read();self._sidecars.pop(process,None)
             if code:self._message='The queue worker stopped. Check Queue before retrying.'
             if callback:callback(events)
-            process.deleteLater();self.changed.emit();self.settled.emit();self._pump()
+            process.deleteLater()
+            self.flush_journal()
+            self.changed.emit();self.settled.emit();self._pump()
         def failed(error):
             if error==QProcess.FailedToStart:done(1,None)
         process.readyReadStandardOutput.connect(read);process.finished.connect(done);process.errorOccurred.connect(failed)
@@ -532,6 +537,28 @@ class FileTasks(QObject):
                 if self.closing:self.cancelBatch(value['id'])
                 elif value['id']not in self._pending:self._pending.append(value['id'])
 
+    def apply_journal(self, journal):
+        stamp, history, batches = journal
+        if stamp > self._journal_ns:
+            self._journal_ns = stamp
+            self.handle_event(history)
+            self.handle_event(batches)
+
+    def receive_journal(self, journal):
+        if self.closing or journal[0] <= self._journal_ns:
+            return
+        if self._deferred_journal is None or journal[0] > self._deferred_journal[0]:
+            self._deferred_journal = journal
+        if not self.busy:
+            self.flush_journal()
+            self.changed.emit()
+
+    def flush_journal(self):
+        # Do not replace this window's in-flight queue state with a peer's snapshot.
+        if not self.busy and self._deferred_journal is not None:
+            journal, self._deferred_journal = self._deferred_journal, None
+            self.apply_journal(journal)
+
     @Slot(str)
     def reviewRecovery(self,task_id):
         if not self.busy and not self.closing:
@@ -553,8 +580,8 @@ class FileTasks(QObject):
 
     @Slot()
     def undoLatest(self):
-        for task in self._history:
-            if task.get('undo_available') and task['state']=='completed':self.undo(task['id']);return
+        if not self.busy and not self.closing and (task_id := latest_undo(self._history)):
+            self.launch(dict(operation='undo_latest', target_id=task_id))
 
     @Slot(str)
     def undo(self,task_id):
@@ -603,6 +630,7 @@ class FileTasks(QObject):
             self._task=dict(operation=operation,state='preparing')
         request=dict(dict(id=str(uuid.uuid4()),parent_pid=os.getpid()),**request)
         buffer=bytearray();errors=bytearray();received=False
+        journal_events = {}
         def read():
             nonlocal received
             buffer.extend(bytes(process.readAllStandardOutput()))
@@ -612,7 +640,10 @@ class FileTasks(QObject):
                 except ValueError:
                     self._message='The file worker returned an invalid reply.';continue
                 received=True
-                self.handle_event(event)
+                if event.get('journal_ns') and event['event'] in ('history', 'batches'):
+                    journal_events[event['event']] = event
+                else:
+                    self.handle_event(event)
             if len(buffer)>8*1024*1024:
                 self._message='The file worker reply exceeded its limit.';self.cancel();buffer.clear()
             self.changed.emit()
@@ -629,6 +660,17 @@ class FileTasks(QObject):
                 self._message='The file worker stopped. Check task history before trying again.'
             if errors:self._message='The file worker reported an error. Check task history.'
             process.deleteLater()
+            history = journal_events.get('history')
+            batches = journal_events.get('batches')
+            if not code and history and batches and history['journal_ns'] == batches['journal_ns']:
+                journal = (history['journal_ns'], history, batches)
+                self.apply_journal(journal)
+                self.journalUpdated.emit(journal)
+            elif history and history['journal_ns'] > self._journal_ns:
+                # Recovery can still use receipts if reading the batch database failed.
+                self._journal_ns = history['journal_ns']
+                self.handle_event(history)
+            self.flush_journal()
             if not self.closing:self.browser.refresh()
             self.changed.emit();self.settled.emit()
             if not self.closing:
@@ -641,7 +683,9 @@ class FileTasks(QObject):
                 if request['operation']=='run_batch':
                     if request['target_id'] in self._pending:self._pending.remove(request['target_id'])
                     self._running_batch=None
-                process.deleteLater();self.changed.emit();self.settled.emit()
+                process.deleteLater()
+                self.flush_journal()
+                self.changed.emit();self.settled.emit()
                 if not self.closing:QTimer.singleShot(0,self._pump)
         process.readyReadStandardOutput.connect(read)
         process.readyReadStandardError.connect(stderr)

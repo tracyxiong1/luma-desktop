@@ -1135,6 +1135,11 @@ class FilesWindows(QObject):
         self.quit_shortcut.setAutoRepeat(False)
         self.quit_shortcut.activated.connect(self.quit)
 
+    def share_task_journal(self, source, journal):
+        for slot, (browser, _) in tuple(self.opened.items()):
+            if slot != source:
+                browser.tasks.receive_journal(journal)
+
     def open(self, initial, slot, *, starting=False, reveal=None):
         browser = Browser(initial, tab_session=self.session, window_slot=slot, file_clipboard=self.clipboard,
                           reveal=reveal, favorites=self.favorites)
@@ -1158,6 +1163,7 @@ class FilesWindows(QObject):
         browser.window.installEventFilter(browser)
         browser.renderScaleChanged.emit()
         self.opened[slot] = (browser, engine)
+        browser.tasks.journalUpdated.connect(lambda journal: self.share_task_journal(slot, journal))
         if self.session is not None:
             identity = self.session.identity(slot, legacy_primary=starting and slot == 1)
             if not self.placement or not self.placement.tag(browser.window, slot, identity):

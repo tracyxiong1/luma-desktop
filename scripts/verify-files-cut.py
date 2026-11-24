@@ -138,15 +138,25 @@ def exercise(base, home, desk, fixture, record):
         box = wait(available, 'actual available '+name)
         desk.click(files.by_id(desk.control, window['id']), box)
 
+    def move_counts(slot, counts):
+        return any(row['id'] == moved['id'] and row['counts'] == counts for row in state(slot)['batches'])
+
+    wait(lambda: move_counts(1, {'completed': 2}) and state(1)['ui']['undoTask']['enabled'],
+         'the already open source window learns the completed move without reloading History')
+    files.activate(desk, first)
+    click_action(1, first, 'undoTask')
+    wait(lambda: len(list(source.iterdir())) == 1 and state(1)['task'].get('state') == 'undone'
+         and not state(1)['task_busy'] and move_counts(2, {'completed': 1, 'undone': 1}),
+         'undo in the other window restores one original and updates the destination window')
+    files.activate(desk, second)
     click_action(2, second, 'undoTask')
-    wait(lambda: len(list(source.iterdir())) == 1 and state(2)['task'].get('state') == 'undone'
-         and not state(2)['task_busy'], 'one queued move has been undone')
-    click_action(2, second, 'undoTask')
-    wait(lambda: len(list(source.iterdir())) == 2 and not state(2)['task_busy'], 'both moves have been undone')
+    wait(lambda: len(list(source.iterdir())) == 2 and not state(2)['task_busy']
+         and move_counts(1, {'undone': 2}) and not state(1)['ui']['undoTask']['enabled'],
+         'the other window learns that both originals have been restored')
     assert not any((target/path.name).exists() for path in initial)
     for path, (data, inode) in originals.items():
         assert (path.read_bytes(), path.stat().st_ino) == (data, inode)
-    record('existing Undo restores each moved original with its original inode')
+    record('open Files windows share completed moves and Undo receipts without reopening History')
 
     files.activate(desk, first)
     navigate(stale, 1)

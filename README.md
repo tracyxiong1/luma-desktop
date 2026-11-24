@@ -546,6 +546,8 @@ X11后台晚出窗的画面与输入可附加 `--first-map-admission` 验证；�
 
 复制或剪切后，可在 Files 中右键单个可写文件夹并选择 **Paste Into Folder**，直接粘贴到该目录。操作后仍停在原来的列表，移动可用 **Undo** 撤销。
 
+当同一 Files 应用打开多个窗口时，已完成的文件任务和撤销结果会同步到其他窗口的 **History** 和 **Queue**。任一窗口的 **Undo** 都可撤销当前最新的可撤销任务。若确认时已有更新的结果，Files 会先刷新记录。
+
 右键点击可见的桌面图标，可以选择 **Open…**、**Copy Path** 或 **Copy File URL**。选择 **Show in Files…** 并确认后，Files 会打开桌面目录并选中原文件或文件夹。只要能读取桌面目录并识别条目，也可以定位不可读的项目。键盘导航时按 **Shift+F10** 或菜单键打开所选图标的菜单，用方向键选择并按 Enter 确认。[图标菜单验证](docs/verification/2026-11-19-m2-desktop-items-keyboard.md#桌面图标的操作菜单)
 
 目录实时刷新时，焦点可跟随改名后的图标。选中项移走后，焦点停在附近的图标。输出尺寸变化时，当前键盘项保持可见。[桌面图标验证](docs/verification/2026-11-19-m2-desktop-items-keyboard.md#刷新时保留图标焦点)

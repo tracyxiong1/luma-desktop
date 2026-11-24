@@ -680,6 +680,11 @@ def history(directory):
     return rows
 
 
+def latest_undo(tasks):
+    return next((task['id'] for task in tasks
+                 if task['state'] == 'completed' and task.get('undo_available')), None)
+
+
 def undo(request, channel, directory):
     task_id=request['target_id']
     if str(uuid.UUID(task_id))!=task_id:raise ValueError('Invalid task ID')
@@ -755,7 +760,10 @@ def main():
             from recovery import inspect, apply
             if request['operation']=='inspect_recovery':channel.emit(event='recovery_plan',plan=inspect(request,channel,directory))
             else:apply(request,channel,directory)
-        elif request['operation']=='undo':undo(request,channel,directory)
+        elif request['operation'] in ('undo', 'undo_latest'):
+            if request['operation'] == 'undo_latest' and latest_undo(history(directory)) != request['target_id']:
+                raise ValueError('Task history changed. Review the latest result before undoing.')
+            undo(request, channel, directory)
         elif request['operation'] in ('run_batch','resume_batch','undo_batch'):
             import file_queue
             if request['operation']=='run_batch':file_queue.run(request,channel,directory)
@@ -769,9 +777,11 @@ def main():
         channel.emit(event='error',message=task_error_message(error))
     finally:
         if locked:
-            channel.emit(event='history',tasks=history(directory))
             import file_queue
-            channel.emit(event='batches',batches=file_queue.history(directory,idle=True))
+            # Assign the same ordering point to both views while the mutation lock is held.
+            journal_ns = time.monotonic_ns()
+            channel.emit(event='history', tasks=history(directory), journal_ns=journal_ns)
+            channel.emit(event='batches', batches=file_queue.history(directory, idle=True), journal_ns=journal_ns)
         lock.close()
     return 0
 
