@@ -44,6 +44,9 @@ def images(folder):
     pages = [Image.new('RGB', size, color) for size, color in TIFF_PAGES]
     pages[0].save(folder/'06-scan.tiff', compression='tiff_lzw', save_all=True, append_images=pages[1:])
     oriented_raster(folder/'07-camera.webp', 6)
+    target = folder.parent/'linked-target.png'
+    Image.new('RGB', (160, 120), (230, 35, 20)).save(target)
+    (folder/'08-linked.png').symlink_to(target)
     rgba = original.tobytes()
     return dict(size=original.size, rgba_sha256=hashlib.sha256(rgba).hexdigest(),
                 sample=list(original.getpixel((0, 0))))
@@ -417,6 +420,44 @@ def exercise(desk, folder, original, record):
             EXIF_RGBA[index] for index in (2, 0, 3, 1)]
     assert hashlib.sha256(path.read_bytes()).hexdigest() == original_hash
     record('native and XWayland GTK paste the upright full-size WebP pixels with the original alpha intact')
+
+    def preview_center():
+        frame, left, top, width, height = preview_frame(state()['ui'])
+        return frame.getpixel((round(left + width / 2), round(top + height / 2)))[:3]
+
+    activate(files)
+    desk.click(desk.window(application.FILES), state()['ui']['previewNext'])
+    linked = preview_ready('08-linked.png')
+    wait(lambda: preview_center() == (230, 35, 20), 'the original linked image is painted')
+    target = (folder/'08-linked.png').resolve(strict=True)
+    replacement = target.with_name('replacement.png')
+    Image.new('RGB', (160, 120), (20, 160, 85)).save(replacement)
+    original_inode = target.stat().st_ino
+    replacement.replace(target)
+    assert target.stat().st_ino != original_inode and preview_center() == (230, 35, 20)
+    before = generation()
+    desk.click(desk.window(application.FILES), linked['ui']['previewCopyImage'])
+    message = wait(lambda: copy_message if (copy_message := state()['preview']['copy_message'])
+                   not in ('', 'Copying image…') else None, 'copying the changed target settles')
+    assert 'image changed' in message.lower(), f'Copy Image returned {message!r} for a changed preview target'
+    assert generation() == before and preview_center() == (230, 35, 20)
+    rgba = paste_image(gtk, 'gtk', 10)
+    assert rgba.size == (800, 1200) and rgba.getpixel((200, 300)) == EXIF_RGBA[2]
+    record('copying a replaced symlink target preserves the paint and the previous real clipboard offer', message=message)
+
+    activate(files)
+    desk.send('key', 'Escape')
+    wait(lambda: not state()['ui']['previewVisible'] and state()['ui']['listingFocused'], 'close the old linked preview')
+    desk.send('key', 'space')
+    reopened = preview_ready('08-linked.png')
+    wait(lambda: preview_center() == (20, 160, 85), 'reopening paints the replacement image')
+    before = generation()
+    desk.click(desk.window(application.FILES), reopened['ui']['previewCopyImage'])
+    wait(lambda: state()['preview']['copy_message'] == copied_text and generation() > before,
+         'the refreshed linked preview publishes the visible image')
+    rgba = paste_image(gtk, 'gtk', 11)
+    assert rgba.size == (160, 120) and rgba.getpixel((80, 60)) == (20, 160, 85, 255)
+    record('reopening the link previews and copies the replacement pixels at full size')
 
 
 def main():

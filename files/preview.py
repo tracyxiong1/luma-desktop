@@ -91,7 +91,8 @@ class Preview(QObject):
 
     @Property(bool,notify=changed)
     def canCopyImage(self):
-        return self.clipboard is not None and self._opened and not self._copying and self.kind=='image' and self.status=='ready'
+        return (self.clipboard is not None and self._opened and not self._copying
+                and self.kind == 'image' and self.status == 'ready' and bool(self._result.get('target_identity')))
     @Property(str,notify=changed)
     def text(self):return self._result.get('text','')
     @Property(str,notify=imageChanged)
@@ -528,6 +529,7 @@ class Preview(QObject):
         self.cancel();self._generation+=1;generation=self._generation
         signature=self.signature(row)
         tiff_target = self._target_identity if signature == self._signature and self._kind_hint == 'image' else None
+        copy_target = self._result['target_identity'] if copy_image else None
         view_key = (signature, self._page)
         if view_key != self._view_key:
             self._view_key = view_key
@@ -559,6 +561,8 @@ class Preview(QObject):
                     raise ValueError(error)
                 if copy_image:
                     if value.get('status')!='ready':raise ValueError(value.get('message','Image copy failed.'))
+                    if value.get('target_identity') != copy_target:
+                        raise ValueError('The image changed. Reopen its preview and try again.')
                     selected=self.selected()
                     if self.browser.busy or selected is None or self.signature(selected)!=signature:
                         raise ValueError('The selected image changed. Try again.')
@@ -594,8 +598,8 @@ class Preview(QObject):
                 self._resize.start()
 
         operation = dict(width=self._width, height=self._height, page=self._page, clipboard=copy_image)
-        if tiff_target is not None:
-            operation['target_identity'] = tiff_target
+        if target := copy_target or tiff_target:
+            operation['target_identity'] = target
         if self._pdf_password is not None:
             operation.update(password=self._pdf_password, target_identity=self._target_identity)
         self.launch_worker(process, row, operation, complete)
