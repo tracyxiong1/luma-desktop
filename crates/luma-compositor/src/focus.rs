@@ -578,6 +578,7 @@ impl Luma {
         self.invalidate_popup_return(window);
         let was_active = self.active_window.as_ref() == Some(window);
         let parent = self.window_parents.remove(window);
+        let group_return = self.retire_group_modal_return(window);
         self.space.unmap_elem(window);
         self.mapped_windows.remove(window);
         self.minimized_windows.remove(window);
@@ -623,7 +624,7 @@ impl Luma {
         }
         self.cancel_window_interactions(window);
         if was_active && !self.return_from_desktop_items_dialog(window) {
-            self.focus_next_window(parent);
+            self.focus_next_window(parent.or(group_return));
         }
         self.complete_pending_activation();
         self.enforce_modal_focus();

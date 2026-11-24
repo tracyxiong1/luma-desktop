@@ -979,7 +979,7 @@ impl Luma {
         if self.space.element_location(window).is_none() || !self.window_has_buffer(window) {
             return ActionState::Failed;
         }
-        let window = self.modal_target(window);
+        let window = self.modal_activation_target(window);
         let window = &window;
         if let Some(grab) = self.popup_grab.as_mut() {
             grab.ungrab(smithay::desktop::PopupUngrabStrategy::All);

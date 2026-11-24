@@ -507,11 +507,11 @@ impl XwmHandler for Luma {
             tracing::warn!(%error, "X11 modal state update failed");
             return;
         }
-        self.enforce_modal_focus();
+        self.x11_modal_changed();
     }
 
     fn window_group_retired(&mut self, _: XwmId) {
-        self.enforce_modal_focus();
+        self.x11_modal_changed();
     }
 
     fn property_notify(
@@ -525,9 +525,9 @@ impl XwmHandler for Luma {
             if property == WmWindowProperty::TransientFor {
                 self.refresh_window_parent(&window);
                 self.sync_minimized_parent(&window);
-                self.enforce_modal_focus();
+                self.x11_modal_changed();
             } else if property == WmWindowProperty::Hints {
-                self.enforce_modal_focus();
+                self.x11_modal_changed();
             } else if property == WmWindowProperty::NormalHints {
                 self.refresh_x11_tile_hints(&window);
             }

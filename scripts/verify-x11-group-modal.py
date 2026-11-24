@@ -6,6 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 import runpy
+import sys
 import tempfile
 
 from control_client import ControlClient
@@ -119,6 +120,18 @@ def exercise(desk, client, record):
     key_arrives(unrelated, 'b')
     record('blocked members cannot take keyboard focus and another group receives real input')
 
+    activate(first, dialog)
+    client.unmap(dialog)
+    wait(lambda: not any(w.get('x11_id') == dialog for w in desk.state()['windows']),
+         'the dialog withdraws after redirecting focus from the intended group member')
+    active = [w['title'] for w in desk.state()['windows'] if w['active']]
+    assert active == ['First group member'], active
+    key_arrives(first, 'p')
+    record('closing a parentless group dialog returns to the selected member even when another group was on top')
+    client.set_initial_modal(dialog)
+    client.map(dialog)
+    wait(lambda: (w := window(dialog)) and w['active'], 'the group dialog remaps and receives focus again')
+
     other = ModalWindows(desk.session['xwayland_display'], desk.session['xwayland_authority'])
     try:
         separate = mapped('Separate X11 connection', other.input_only(), connection=other)
@@ -172,10 +185,20 @@ def exercise(desk, client, record):
     wait(lambda: window(dialog)['active'], 're-enabled modal acquires the already active group')
     record('removing the modal state releases all members and re-adding it restores blocking')
 
+    activate(unrelated, unrelated)
+    activate(first, dialog)
+    activate(second, dialog)
+    client.set_group(second, other_leader)
+    blocked_as((first, dialog), (second, None))
     client.unmap(dialog)
     wait(lambda: not any(w.get('x11_id') == dialog for w in desk.state()['windows']),
          'the original dialog withdraws')
     blocked_as((first, None), (second, None))
+    active = [w['title'] for w in desk.state()['windows'] if w['active']]
+    assert active == ['Second window group'], active
+    key_arrives(unrelated, 'l')
+    record('moving the last selected member out of the group discards the old return target')
+    client.set_group(second, leader)
     activate(first, first)
     key_arrives(first, 'k')
     client.set_initial_modal(dialog)
@@ -194,17 +217,38 @@ def exercise(desk, client, record):
     client.set_group(first, other_leader)
     client.set_group(dialog, other_leader)
     blocked_as((first, dialog), (second, None), (unrelated, dialog))
+    activate(second, second)
+    activate(first, dialog)
+    activate(unrelated, dialog)
     client.destroy(dialog)
     blocked_as((first, None), (unrelated, None))
-    activate(unrelated, unrelated)
+    active = [w['title'] for w in desk.state()['windows'] if w['active']]
+    assert active == ['Second window group'], active
     key_arrives(unrelated, 'h')
-    record('a new group is active only until its modal dialog is destroyed')
+    record('destroying a group dialog restores the last selected member over an unrelated top window')
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'VERSION'))
     args = parser.parse_args()
+    product_root = ROOT
+    launch_options = {'extra_args': ('--with-x11', '--profile', args.profile)}
+    bundle = None
+    if args.installed_bundle:
+        from releasectl import Releases
+
+        store, version = args.installed_bundle
+        releases = Releases(Path(store))
+        product_root, bundle = releases.validate(version)
+        launch_options = {
+            'launcher': [sys.executable, str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
+                         'launch', '--bundle', version, '--'],
+            'extra_args': ('--with-x11',),
+        }
+        release_checks = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
     base = Path(tempfile.mkdtemp(prefix='x11-group-modal-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     home, run = base/'home', base/'live'
@@ -215,18 +259,23 @@ def main():
                'tests/clients/x11_startup_probe.py', 'dependencies/smithay/source.json',
                'dependencies/smithay/0030-x11-window-group-modality.patch',
                'crates/luma-compositor/src/modal.rs', 'crates/luma-compositor/src/xwayland.rs',
-               'crates/luma-compositor/src/window_owners.rs']
+               'crates/luma-compositor/src/window_owners.rs', 'crates/luma-compositor/src/control.rs',
+               'crates/luma-compositor/src/focus.rs', 'crates/luma-compositor/src/state.rs']
     result = dict(passed=False, remote=args.remote_input, checks=[], source_sha256={
-        path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in sources})
+        path: hashlib.sha256((product_root/path).read_bytes()).hexdigest() for path in sources})
+    if bundle:
+        result['installed_bundle'] = dict(name=version, commit=bundle['commit'], profile=bundle['profile'])
+        result['verifier_sha256'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 
     def record(name):
         result['checks'].append(name)
         print(name, flush=True)
 
     try:
-        with SESSION['launch'](run, home, base/'profile', remote=args.remote_input,
-                               extra_args=('--with-x11',)) as (process, session):
+        with SESSION['launch'](run, home, base/'profile', remote=args.remote_input, **launch_options) as (process, session):
             result['compositor_sha256'] = session['compositor_build']['sha256']
+            if bundle:
+                release_checks['verify_compositor'](session, product_root, bundle)
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 client = ModalWindows(session['xwayland_display'], session['xwayland_authority'])
@@ -238,6 +287,10 @@ def main():
                         remote.close(control)
         assert process.returncode == 0 and [path_identity(path) for path in refs] == before
         record('isolated desktop exits with the reference display intact')
+        if bundle:
+            assert releases.validate(version) == (product_root, bundle)
+            result['installed_bundle']['sealed_after_run'] = True
+            record('the actual compositor came from the sealed archive and the installation passed revalidation')
         result['passed'] = True
     except Exception as error:
         result['error'] = str(error)

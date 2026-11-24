@@ -52,11 +52,14 @@ impl Luma {
 
     /// Select the topmost group modal, then follow explicit modal children.
     pub fn modal_target(&self, window: &Window) -> Window {
-        let mut target = self
+        self.modal_route(window).0
+    }
+
+    fn modal_route(&self, window: &Window) -> (Window, Option<(&Window, u32)>) {
+        let group_modal = self
             .x11_group_modal(window)
-            .filter(|dialog| !self.is_window_descendant(window, dialog))
-            .unwrap_or(window)
-            .clone();
+            .filter(|(dialog, _)| !self.is_window_descendant(window, dialog));
+        let mut target = group_modal.map_or(window, |(dialog, _)| dialog).clone();
         let mut visited = vec![target.clone()];
         loop {
             let child = self.space.elements().rfind(|child| {
@@ -72,26 +75,65 @@ impl Luma {
             target = child.clone();
             visited.push(target.clone());
         }
+        (target, group_modal)
+    }
+
+    pub(crate) fn modal_activation_target(&mut self, window: &Window) -> Window {
+        let (target, group_modal) = self.modal_route(window);
+        if let Some((dialog, group)) = group_modal {
+            self.x11_group_modal_returns
+                .insert(dialog.clone(), (window.clone(), group));
+        }
         target
     }
 
-    fn x11_group_modal(&self, window: &Window) -> Option<&Window> {
+    pub(crate) fn retire_group_modal_return(&mut self, window: &Window) -> Option<Window> {
+        let previous = self.x11_group_modal_returns.remove(window);
+        self.x11_group_modal_returns
+            .retain(|_, (member, _)| member != window);
+        // The dialog's X11 resource may already be retired. Check the live
+        // member against the group recorded when the input was redirected.
+        previous
+            .filter(|(member, group)| self.verified_x11_window_group(member) == Some(*group))
+            .map(|(member, _)| member)
+    }
+
+    pub(crate) fn x11_modal_changed(&mut self) {
+        let mut returns = std::mem::take(&mut self.x11_group_modal_returns);
+        returns.retain(|dialog, (member, group)| {
+            self.is_x11_group_modal(dialog)
+                && self.verified_x11_window_group(dialog) == Some(*group)
+                && self.verified_x11_window_group(member) == Some(*group)
+                && !self.is_window_descendant(member, dialog)
+        });
+        self.x11_group_modal_returns = returns;
+        self.enforce_modal_focus();
+    }
+
+    fn is_x11_group_modal(&self, window: &Window) -> bool {
+        self.xwm
+            .as_ref()
+            .zip(window.x11_surface())
+            .is_some_and(|(xwm, surface)| xwm.is_group_modal(surface))
+    }
+
+    fn x11_group_modal(&self, window: &Window) -> Option<(&Window, u32)> {
         let group = self.verified_x11_window_group(window)?;
         if !self.window_on_desktop_scene(window) {
             return None;
         }
-        let xwm = self.xwm.as_ref()?;
-        self.space.elements().rfind(|dialog| {
-            dialog
-                .x11_surface()
-                .is_some_and(|surface| xwm.is_group_modal(surface))
-                && self.verified_x11_window_group(dialog) == Some(group)
-                && self.trusted_transient_relation(dialog, window)
-                && self.mapped_windows.contains(*dialog)
-                && self.window_workspace_admitted(dialog)
-                && self.window_on_desktop_scene(dialog)
-                && self.window_has_buffer(dialog)
-        })
+        self.space
+            .elements()
+            .rfind(|dialog| {
+                self.is_x11_group_modal(dialog)
+                    && self.verified_x11_window_group(dialog) == Some(group)
+                    && self.trusted_transient_relation(dialog, window)
+                    && self.mapped_windows.contains(*dialog)
+                    && self.window_workspace_admitted(dialog)
+                    && self.window_on_desktop_scene(dialog)
+                    && self.window_has_buffer(dialog)
+            })
+            .map(|dialog| (dialog, group))
     }
 
     pub fn refresh_window_parent(&mut self, window: &Window) -> Option<Window> {
@@ -179,7 +221,7 @@ impl Luma {
         if let Some(active) = self.active_window.clone() {
             let target = self.modal_target(&active);
             if target != active {
-                self.activate(&target);
+                self.activate(&active);
             }
         }
         self.refresh_modal_pointer();
