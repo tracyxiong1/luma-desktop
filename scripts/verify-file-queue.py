@@ -470,9 +470,43 @@ raise SystemExit(w.main())
             waiter[0].stdin.write(b'{"command":"cancel"}\n');waiter[0].stdin.flush();finish(waiter)
             assert rows(queued)[0][3]=='cancelled'and not(dest/'queued-only').exists()
             check('a real runner waiting for the global mutation lock cancels without starting its queued child')
-            active[0].stdin.write(b'{"command":"choice","choice":"cancel"}\n');active[0].stdin.flush();events=finish(active)
+            if worker == WORKER:
+                active[0].send_signal(signal.SIGSTOP)
+                requested = batch(command('cancel_batch', target_id=batch_id), batch_id)
+                assert requested['state'] == 'running' and requested['cancel_requested']
+                visible = batch(command('queue_history'), batch_id)
+                assert visible['cancel_requested'] and visible['counts'] == {'completed': 1, 'running': 1, 'queued': 1}
+                assert (dest/'before-cancel').read_text() == 'original 0' and not (dest/'after-cancel').exists()
+                active[0].send_signal(signal.SIGCONT)
+            else:
+                active[0].stdin.write(b'{"command":"choice","choice":"cancel"}\n')
+                active[0].stdin.flush()
+            events=finish(active)
             assert batch(events,batch_id)['counts']=={'completed':1,'cancelled':2}and conflict.read_text()=='old destination'and not(dest/'after-cancel').exists()
-            check('cancel at a later conflict preserves completed output and cancels current plus unstarted items')
+            if worker == WORKER:
+                assert not batch(events,batch_id)['cancel_requested']
+                check('independent Queue and Cancel workers see a held conflict and only unfinished work is cancelled')
+
+                crash_id = enqueue([item(originals[0], conflict), item(originals[2], dest/'after-stopped-cancel')])
+                interrupted = start(dict(operation='run_batch', target_id=crash_id))
+                while True:
+                    event = message(interrupted)
+                    assert event is not None, 'expected the conflict before requesting interruption'
+                    if event.get('task', {}).get('state') == 'waiting_conflict':
+                        break
+                interrupted[0].send_signal(signal.SIGSTOP)
+                assert batch(command('cancel_batch', target_id=crash_id), crash_id)['cancel_requested']
+                interrupted[0].kill()
+                assert interrupted[0].wait(timeout=5) == -signal.SIGKILL
+                restarted = batch(command('queue_history'), crash_id)
+                assert restarted['state'] == 'needs_attention' and not restarted['cancel_requested']
+                assert restarted['counts'] == {'needs_attention': 1, 'cancelled': 1}
+                refused = command('resume_batch', target_id=crash_id)
+                assert any('no unstarted items' in event.get('message', '') for event in refused)
+                assert conflict.read_text() == 'old destination' and not (dest/'after-stopped-cancel').exists()
+                check('a cancellation survives the runner exit and Queue recovers the interrupted item without replaying the rest')
+            else:
+                check('cancel at a later conflict preserves completed output and cancels current plus unstarted items')
             many=[]
             for i in range(512):
                 p=base/f'queued-{i:04d}';p.write_text(str(i));many.append(item(p,dest/p.name))
@@ -517,6 +551,20 @@ raise SystemExit(w.main())
                         break
                     time.sleep(.01)
                 return job
+
+            if worker == WORKER:
+                finished_path = dest/'commit-before-cancel'
+                pending_path = dest/'cancel-before-next-claim'
+                committing_id = enqueue([item(originals[0], finished_path), item(originals[1], pending_path)])
+                stopped = stop_after_rename('run_batch', committing_id)
+                inode = finished_path.stat().st_ino
+                assert batch(command('cancel_batch', target_id=committing_id), committing_id)['cancel_requested']
+                stopped[0].send_signal(signal.SIGCONT)
+                cancelled = batch(finish(stopped), committing_id)
+                assert cancelled['counts'] == {'completed': 1, 'cancelled': 1}
+                assert finished_path.stat().st_ino == inode and finished_path.read_bytes() == originals[0].read_bytes()
+                assert not pending_path.exists()
+                check('cancellation after publication preserves the committed inode and retires the next queued item')
 
             job=stop_after_rename('run_batch',batch_id)
             job[0].kill();assert job[0].wait(timeout=5)==-signal.SIGKILL

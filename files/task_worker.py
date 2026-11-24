@@ -143,7 +143,12 @@ def save(path, value):
 
 
 class Channel:
-    def __init__(self): self.buffer=bytearray();self.cancelled=False;self.choices=[];self.pending=[]
+    def __init__(self):
+        self.buffer = bytearray()
+        self.cancelled = False
+        self.cancel_check = None
+        self.choices = []
+        self.pending = []
     def emit(self, **values):
         try:print(json.dumps(values,ensure_ascii=True),flush=True)
         except BrokenPipeError:self.cancelled=True
@@ -164,6 +169,8 @@ class Channel:
         for message in messages:
             if message.get('command')=='cancel':self.cancelled=True
             elif message.get('command')=='choice':self.choices.append(message['choice'])
+        if not self.cancelled and self.cancel_check is not None:
+            self.cancelled = self.cancel_check()
         if self.cancelled:raise Cancelled()
     def choice(self):
         while not self.choices:
@@ -722,6 +729,17 @@ def undo(request, channel, directory):
         raise
 
 
+def queue_snapshot(directory):
+    import file_queue
+
+    with (directory/'.lock').open('a') as lock:
+        try:
+            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        except BlockingIOError:
+            return file_queue.history(directory)
+        return file_queue.history(directory, idle=True)
+
+
 def main():
     channel=Channel();request=None
     while request is None:
@@ -733,7 +751,10 @@ def main():
     libc=ctypes.CDLL(None,use_errno=True)
     if libc.prctl(1,signal.SIGTERM,0,0,0):raise OSError('Could not supervise the file worker parent')
     if os.getppid()!=request['parent_pid']:raise Cancelled()
-    if request['operation'] in ('enqueue_batch','retry_batch_item','cancel_batch','queue_history','batch_details'):
+    if request['operation'] == 'queue_history':
+        channel.emit(event='batches', batches=queue_snapshot(directory))
+        return 0
+    if request['operation'] in ('enqueue_batch','retry_batch_item','cancel_batch','batch_details'):
         import file_queue
         try:
             if request['operation']=='enqueue_batch':file_queue.enqueue(request,channel,directory)

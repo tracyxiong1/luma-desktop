@@ -1202,7 +1202,13 @@ ApplicationWindow {
                 Label { Layout.fillWidth: true; text: (modelData.retry_of ? "Retry · " : "") + modelData.operation_name + " · " + modelData.state.replace(/_/g, " ") + " · " + modelData.finished + " / " + modelData.total + " processed"; textFormat: Text.PlainText }
                 RowLayout {
                     Button { objectName: "details-batch-" + modelData.id; text: "Details"; onClicked: fileTasks.reviewBatch(modelData.id) }
-                    Button { objectName: "cancel-batch-" + modelData.id; text: "Cancel batch"; visible: modelData.state === "queued" || modelData.state === "running"; onClicked: fileTasks.cancelBatch(modelData.id) }
+                    Button {
+                        objectName: "cancel-batch-" + modelData.id
+                        text: modelData.cancel_requested ? "Cancelling…" : "Cancel batch"
+                        visible: modelData.state === "queued" || modelData.state === "running"
+                        enabled: !modelData.cancel_requested
+                        onClicked: fileTasks.cancelBatch(modelData.id)
+                    }
                     Button { objectName: "resume-batch-" + modelData.id; text: "Resume unstarted"; visible: modelData.can_resume; enabled: !fileTasks.busy; onClicked: fileTasks.resumeBatch(modelData.id) }
                     Button { objectName: "undo-batch-" + modelData.id; text: "Undo completed"; visible: modelData.can_undo_completed && fileTasks.undoingBatch !== modelData.id; enabled: !fileTasks.busy; onClicked: fileTasks.undoBatch(modelData.id) }
                     Button { text: "Stop undo"; visible: fileTasks.undoingBatch === modelData.id; onClicked: fileTasks.cancel() }

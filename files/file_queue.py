@@ -33,7 +33,11 @@ def connect(directory):
     db.row_factory=sqlite3.Row
     db.execute('PRAGMA foreign_keys=ON');db.execute('PRAGMA synchronous=FULL')
     with transaction(db):
-        db.execute('CREATE TABLE IF NOT EXISTS batches(id TEXT PRIMARY KEY, created INTEGER NOT NULL, operation TEXT NOT NULL, state TEXT NOT NULL, message TEXT NOT NULL DEFAULT "")')
+        db.execute('CREATE TABLE IF NOT EXISTS batches(id TEXT PRIMARY KEY, created INTEGER NOT NULL, '
+                   'operation TEXT NOT NULL, state TEXT NOT NULL, message TEXT NOT NULL DEFAULT "", '
+                   'cancel_requested INTEGER NOT NULL DEFAULT 0)')
+        if not any(column['name'] == 'cancel_requested' for column in db.execute('PRAGMA table_info(batches)')):
+            db.execute('ALTER TABLE batches ADD COLUMN cancel_requested INTEGER NOT NULL DEFAULT 0')
         db.execute('CREATE TABLE IF NOT EXISTS items(id TEXT PRIMARY KEY, batch TEXT NOT NULL REFERENCES batches(id), position INTEGER NOT NULL, request TEXT NOT NULL, state TEXT NOT NULL, UNIQUE(batch,position))')
         db.execute('CREATE INDEX IF NOT EXISTS items_batch ON items(batch,position)')
         db.execute('CREATE TABLE IF NOT EXISTS retries(item TEXT PRIMARY KEY REFERENCES items(id), batch TEXT NOT NULL UNIQUE REFERENCES batches(id))')
@@ -49,6 +53,7 @@ def summary(db,batch_id):
     row=db.execute('SELECT * FROM batches WHERE id=?',(batch_id,)).fetchone()
     if row is None:raise ValueError('This batch does not exist')
     value=dict(row)
+    value['cancel_requested'] = bool(value['cancel_requested'])
     counts=dict(db.execute('SELECT state,count(*) FROM items WHERE batch=? GROUP BY state',(batch_id,)))
     value.update(total=sum(counts.values()),counts=counts,remaining=counts.get('queued',0),
                  finished=sum(n for state,n in counts.items()if state not in ('queued','running')))
@@ -82,6 +87,14 @@ def finished_run_state(batch):
     return 'partial' if counts.get('completed') else 'failed'
 
 
+def finish_cancellation(db, batch_id):
+    db.execute('UPDATE items SET state="cancelled" WHERE batch=? AND state="queued"', (batch_id,))
+    db.execute('UPDATE items SET state="needs_attention" WHERE batch=? AND state="running"', (batch_id,))
+    batch = summary(db, batch_id)
+    state = 'needs_attention' if batch['counts'].get('needs_attention') else finished_run_state(batch)
+    db.execute('UPDATE batches SET state=?,cancel_requested=0 WHERE id=?', (state, batch_id))
+
+
 def reconcile_item(db, directory, item):
     receipt = item_receipt(directory, item['id'])
     state = receipt.get('state')
@@ -101,9 +114,12 @@ def history(directory,idle=False):
                     for item in db.execute('SELECT id,state FROM items WHERE batch=? AND state IN ("running","needs_attention","completed")',(row['id'],)).fetchall():
                         reconcile_item(db, directory, item)
                     row.update(summary(db,row['id']))
-                    # The global mutation lock is held. Receipts may have settled
-                    # every item before a previous worker lost its final DB write.
-                    if row['state']=='running' and row['counts'].keys()<={'completed','failed','skipped','cancelled'}:
+                    if row['cancel_requested']:
+                        # The runner retired before handling the durable cancellation.
+                        finish_cancellation(db, row['id'])
+                        row.update(summary(db, row['id']))
+                    # Receipts may have settled every item before the final DB write.
+                    elif row['state']=='running' and row['counts'].keys()<={'completed','failed','skipped','cancelled'}:
                         row['state']=finished_run_state(row)
                         db.execute('UPDATE batches SET state=? WHERE id=?',(row['state'],row['id']))
                 if row['state'] in ('running','needs_attention','partial','completed'):
@@ -210,9 +226,10 @@ def cancel(request,channel,directory):
         with transaction(db):
             value=summary(db,batch_id)
             if value['state'] not in ('queued','running','needs_attention','partial'):return
-            if value['state']=='running':raise ValueError('Cancel this batch through its active Files window')
-            db.execute('UPDATE items SET state="cancelled" WHERE batch=? AND state="queued"',(batch_id,))
-            db.execute('UPDATE batches SET state="cancelled" WHERE id=?',(batch_id,))
+            if value['state'] == 'running':
+                db.execute('UPDATE batches SET cancel_requested=1 WHERE id=?', (batch_id,))
+            else:
+                finish_cancellation(db, batch_id)
         channel.emit(event='batch',batch=summary(db,batch_id))
 
 
@@ -264,7 +281,8 @@ def resume(request,channel,directory):
     with connect(directory) as db:
         with transaction(db):
             value=summary(db,batch_id)
-            if value['state'] not in ('queued','running','needs_attention','partial') or not value['remaining']:
+            if (value['cancel_requested'] or value['state'] not in ('queued','running','needs_attention','partial')
+                    or not value['remaining']):
                 raise ValueError('This batch has no unstarted items to resume')
             for row in db.execute('SELECT id FROM items WHERE batch=? AND state="running"',(batch_id,)).fetchall():
                 path=directory/(row['id']+'.json');state='needs_attention'
@@ -282,14 +300,36 @@ def run(request,channel,directory):
     with connect(directory) as db:
         with transaction(db):
             value=summary(db,batch_id)
+            if value['state'] == 'cancelled':
+                return
             if value['state']!='queued':raise ValueError('This batch is already started; review its history before resuming')
             db.execute('UPDATE batches SET state="running" WHERE id=?',(batch_id,))
+
+        def cancel_requested():
+            return bool(db.execute('SELECT cancel_requested FROM batches WHERE id=?', (batch_id,)).fetchone()[0])
+
+        next_check = 0.0
+
+        def poll_cancellation():
+            nonlocal next_check
+            now = time.monotonic()
+            if now < next_check:
+                return False
+            next_check = now + .1
+            return cancel_requested()
+
+        channel.cancel_check = poll_cancellation
         try:
             while True:
                 channel.poll()
                 with transaction(db):
+                    if cancel_requested():
+                        raise w.Cancelled()
                     row=db.execute('SELECT * FROM items WHERE batch=? AND state="queued" ORDER BY position LIMIT 1',(batch_id,)).fetchone()
-                    if row is None:break
+                    if row is None:
+                        state = finished_run_state(summary(db, batch_id))
+                        db.execute('UPDATE batches SET state=? WHERE id=?', (state, batch_id))
+                        return
                     db.execute('UPDATE items SET state="running" WHERE id=?',(row['id'],))
                 channel.emit(event='batch',batch=summary(db,batch_id))
                 child=json.loads(row['request'])
@@ -305,15 +345,18 @@ def run(request,channel,directory):
                 with transaction(db):db.execute('UPDATE items SET state=? WHERE id=?',(state,row['id']))
                 channel.emit(event='batch',batch=summary(db,batch_id))
                 if state=='needs_attention':
-                    with transaction(db):db.execute('UPDATE batches SET state="needs_attention" WHERE id=?',(batch_id,))
+                    with transaction(db):
+                        if cancel_requested() or channel.cancelled:
+                            finish_cancellation(db, batch_id)
+                        else:
+                            db.execute('UPDATE batches SET state="needs_attention" WHERE id=?', (batch_id,))
                     return
-            state=finished_run_state(summary(db,batch_id))
-            with transaction(db):db.execute('UPDATE batches SET state=? WHERE id=?',(state,batch_id))
         except w.Cancelled:
             with transaction(db):
-                db.execute('UPDATE items SET state="cancelled" WHERE batch=? AND state="queued"',(batch_id,))
-                db.execute('UPDATE batches SET state="cancelled" WHERE id=?',(batch_id,))
-        finally:channel.emit(event='batch',batch=summary(db,batch_id))
+                finish_cancellation(db, batch_id)
+        finally:
+            channel.cancel_check = None
+            channel.emit(event='batch',batch=summary(db,batch_id))
 
 
 def undo_batch(request, channel, directory):

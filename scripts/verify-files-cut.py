@@ -220,11 +220,31 @@ def exercise(base, home, desk, fixture, record):
     previous = batches(2)
     click_action(2, second, 'pasteFiles')
     wait(lambda: state(2)['ui']['conflictVisible'], 'pasted move uses existing conflict dialog')
-    click_action(2, second, 'cancelConflict')
-    batch(2, previous, 'move', 'cancelled')
+    running = batch(2, previous, 'move', 'running')
+    original_inode = existing.stat().st_ino
+    files.activate(desk, first)
+    click_action(1, first, 'queueButton')
+
+    def cancel_button():
+        ui = state(1)['ui']
+        if ui['queueVisible']:
+            return next((item['geometry'] for item in ui['batchButtons']
+                         if item['name'] == 'cancel-batch-'+running['id']), None)
+
+    action = wait(cancel_button, 'the other window opens Queue and shows Cancel for the exact running batch')
+    assert state(2)['ui']['conflictVisible']
+    desk.click(files.by_id(desk.control, first['id']), action)
+    cancelled = batch(2, previous, 'move', 'cancelled')
+    assert cancelled['id'] == running['id'] and cancelled['counts'] == {'cancelled': 1}
+    wait(lambda: not state(2)['ui']['conflictVisible']
+         and any(row['id'] == running['id'] and row['state'] == 'cancelled' for row in state(1)['batches'])
+         and not cancel_button(), 'the original conflict closes and the open Queue shows the cancelled result')
     assert existing.read_bytes() == b'original at source'
+    assert existing.stat().st_ino == original_inode
     assert (target/existing.name).read_bytes() == b'unchanged at destination'
-    record('Cut and Paste buttons preserve source and destination when a move conflict is cancelled')
+    desk.send('key', 'Escape')
+    wait(lambda: not state(1)['ui']['queueVisible'], 'close the original Queue')
+    record('a second Files window cancels the held move conflict through Queue and both original files remain')
 
     files.activate(desk, first)
     navigate(pending, 1)

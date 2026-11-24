@@ -485,8 +485,8 @@ class FileTasks(QObject):
 
     @Slot()
     def reloadQueue(self):
-        if not self.busy and not self.closing:self.launch(dict(operation='history'))
-        else:self.sidecar(dict(operation='queue_history'))
+        if not self.closing:
+            self.sidecar(dict(operation='queue_history'))
 
     def sidecar(self,request,callback=None):
         process=QProcess(self);self._sidecars[process]=request['operation'];buffer=bytearray();events=[]
