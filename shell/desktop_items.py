@@ -5,11 +5,12 @@ import os
 from pathlib import Path
 import sys
 
-from PySide6.QtCore import QCoreApplication, QObject, Property, QProcess, QRect, QStandardPaths, Qt, QTimer, SIGNAL, Signal, Slot
+from PySide6.QtCore import QCoreApplication, QMimeData, QObject, Property, QProcess, QRect, QStandardPaths, Qt, QTimer, SIGNAL, Signal, Slot
 from PySide6.QtGui import QGuiApplication, QRegion, QWindow
 
 from desktop_catalog import normalize_uri
 from desktop_preferences import DesktopVisibilityPreference
+from file_clipboard_formats import set_desktop_copy
 from file_locations import location_text
 from filename_jump import find_name_prefix
 
@@ -161,30 +162,36 @@ class DesktopItems(QObject):
                                      lambda: QTimer.singleShot(0, self, open_selection),
                                      Qt.SingleShotConnection))
 
-    @Slot(str, QObject, bool, str, result=str)
-    def copyLocation(self, uri, window, urls, receipt):
+    @Slot(str, QObject, str, str, result=str)
+    def copyItem(self, uri, window, kind, receipt):
         if not receipt or receipt != self.desktop.captureInput() or not self.desktop.panelRootFocused(window):
             return ''
-        return self.copy_location(uri, urls)
+        return self.copy_value(uri, kind)
 
-    @Slot(str, QObject, QObject, bool, str, result=str)
-    def copyMenuLocation(self, uri, popup, item, urls, receipt):
+    @Slot(str, QObject, QObject, str, str, result=str)
+    def copyMenuItem(self, uri, popup, item, kind, receipt):
         if not self.desktop.menu_input_current(popup, item, receipt):
             return ''
-        return self.copy_location(uri, urls)
+        return self.copy_value(uri, kind)
 
-    def copy_location(self, uri, urls):
-        if not self.preference.shown or uri not in self.items:
+    def copy_value(self, uri, kind):
+        entry = self.items.get(uri)
+        if not self.preference.shown or entry is None or kind not in ('file', 'path', 'url'):
             return ''
         try:
             _, path = normalize_uri(uri)
             if path is None:
                 return ''
-            text = location_text([path], urls)
+            clipboard = QGuiApplication.clipboard()
+            if kind == 'file':
+                offer = QMimeData()
+                set_desktop_copy(offer, path, entry['identity'])
+                clipboard.setMimeData(offer)
+                return 'Copied 1 item.'
+            clipboard.setText(location_text([path], kind == 'url'))
         except ValueError as error:
             return str(error)
-        QGuiApplication.clipboard().setText(text)
-        return 'Copied URL.' if urls else 'Copied path.'
+        return 'Copied URL.' if kind == 'url' else 'Copied path.'
 
     def choose(self, uri, *, reveal=False):
         item = self.items.get(uri)

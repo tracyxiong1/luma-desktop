@@ -278,6 +278,8 @@ Window {
                 let operation = ""
                 if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space)
                     operation = "open"
+                else if (event.key === Qt.Key_C && event.modifiers === Qt.ControlModifier)
+                    operation = "file"
                 else if (event.key === Qt.Key_C && event.modifiers === (Qt.ControlModifier | Qt.ShiftModifier))
                     operation = "path"
                 else if (event.key === Qt.Key_C && event.modifiers === (Qt.ControlModifier | Qt.AltModifier))
@@ -304,8 +306,7 @@ Window {
                     if (root.activationOperation === "open")
                         desktopItems.open(modelData.uri, receipt)
                     else
-                        root.showCopyNotice(desktopItems.copyLocation(modelData.uri, root,
-                                            root.activationOperation === "url", receipt))
+                        root.showCopyNotice(desktopItems.copyItem(modelData.uri, root, root.activationOperation, receipt))
                 }
             }
             onTextChanged: Qt.callLater(root.record)
@@ -355,8 +356,8 @@ Window {
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         x: parentPosition.x
         y: parentPosition.y
-        function copyLocation(action, urls) {
-            const message = desktopItems.copyMenuLocation(uri, itemMenu, action, urls, root.bridge.captureInput())
+        function copy(action, kind) {
+            const message = desktopItems.copyMenuItem(uri, itemMenu, action, kind, root.bridge.captureInput())
             if (!message.length) return
             root.showCopyNotice(message)
             close()
@@ -383,19 +384,26 @@ Window {
                 text: "Copy Path"
                 KeyNavigation.up: openAction
                 KeyNavigation.down: urlAction
-                onInvoked: itemMenu.copyLocation(pathAction, false)
+                onInvoked: itemMenu.copy(pathAction, "path")
             }
             ItemMenuAction {
                 id: urlAction
                 text: "Copy File URL"
                 KeyNavigation.up: pathAction
+                KeyNavigation.down: copyAction
+                onInvoked: itemMenu.copy(urlAction, "url")
+            }
+            ItemMenuAction {
+                id: copyAction
+                text: "Copy Item"
+                KeyNavigation.up: urlAction
                 KeyNavigation.down: revealAction
-                onInvoked: itemMenu.copyLocation(urlAction, true)
+                onInvoked: itemMenu.copy(copyAction, "file")
             }
             ItemMenuAction {
                 id: revealAction
                 text: "Show in Files…"
-                KeyNavigation.up: urlAction
+                KeyNavigation.up: copyAction
                 KeyNavigation.down: openAction
                 onInvoked: itemMenu.openLocation(revealAction, true)
             }

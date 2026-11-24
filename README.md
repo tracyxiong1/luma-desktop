@@ -538,7 +538,7 @@ X11后台晚出窗的画面与输入可附加 `--first-map-admission` 验证；�
 
 图标获得键盘焦点后，可直接输入名称开头来定位文件或文件夹。命中的图标会滚动到可见区域，无需区分大小写。停约一秒后，可以输入新的前缀。[按名称定位验证](docs/verification/2026-11-19-m2-desktop-items-keyboard.md#用文字定位桌面图标)
 
-选中桌面图标后，按 **Ctrl+Shift+C** 复制路径，或按 **Ctrl+Alt+C** 复制文件 URL。文件名含换行或非 UTF-8 字节时，用 URL 保留原始文件名。[复制位置验证](docs/verification/2026-11-19-m2-desktop-items-keyboard.md#复制图标的路径与文件-url)
+在桌面图标导航中选中项目并按 **Ctrl+C**，或从右键菜单选择 **Copy Item**。在 Files 的目标目录按 **Ctrl+V**，即可复制文件、文件夹或符号链接。按 **Ctrl+Shift+C** 复制路径文本，或按 **Ctrl+Alt+C** 复制文件 URL。文件名含换行或非 UTF-8 字节时，用 URL 保留原始文件名。[桌面复制验证](docs/verification/2026-11-19-m2-desktop-items-keyboard.md#复制桌面项目到-files)
 
 右键点击可见的桌面图标，可以选择 **Open…**、**Copy Path** 或 **Copy File URL**。选择 **Show in Files…** 并确认后，Files 会打开桌面目录并选中原文件或文件夹。只要能读取桌面目录并识别条目，也可以定位不可读的项目。键盘导航时按 **Shift+F10** 或菜单键打开所选图标的菜单，用方向键选择并按 Enter 确认。[图标菜单验证](docs/verification/2026-11-19-m2-desktop-items-keyboard.md#桌面图标的操作菜单)
 

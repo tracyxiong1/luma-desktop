@@ -713,7 +713,7 @@ def main():
 
                     def menu_action_point(geometry, index):
                         return (round(geometry['x'] + geometry['width']/2),
-                                round(geometry['y'] + geometry['height']*(index + .5)/4))
+                                round(geometry['y'] + geometry['height']*(index + .5)/5))
 
                     def click_menu_action(geometry, index, button='click'):
                         desk.send('mousemove', *menu_action_point(geometry, index), button, 1)
@@ -951,7 +951,7 @@ def main():
 
                     geometry = open_pointer_menu(ordinary.name)
                     actor.node('Show in Files…', 'menu item')
-                    click_menu_action(geometry, 3)
+                    click_menu_action(geometry, 4)
                     confirm_reveal(ordinary)
                     record('pointer Show in Files opens the desktop folder with the exact Unicode file selected',
                            **revealed(ordinary))
@@ -962,7 +962,7 @@ def main():
                     record('Shift+F10 Show in Files selects the folder row without entering that folder', **revealed(folder))
 
                     geometry = open_pointer_menu(ordinary.name)
-                    click_menu_action(geometry, 3)
+                    click_menu_action(geometry, 4)
                     desktop_items.chooser(desk, ordinary, desktop_items.FOLDER_HANDLER)
                     focus_open(desk, actor, 'Show in Files')
                     parked = home/'original reveal file'

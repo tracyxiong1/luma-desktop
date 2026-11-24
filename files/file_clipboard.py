@@ -1,18 +1,13 @@
 """Share local files and their locations through the clipboard."""
 from dataclasses import dataclass
-from pathlib import Path
 
 from PySide6.QtCore import QMimeData, QObject, Property, Signal
 from PySide6.QtGui import QGuiApplication
 
 from desktop_catalog import parse_local_uri_list
+from file_clipboard_formats import (DESKTOP_COPY, GNOME_FILES, MAX_BYTES, MAX_FILES, URI_LIST,
+                                    bind_desktop_copy, set_file_formats, uri_payload)
 from file_locations import location_text
-
-
-URI_LIST = 'text/uri-list'
-GNOME_FILES = 'x-special/gnome-copied-files'
-MAX_FILES = 4096
-MAX_BYTES = 4 * 1024 * 1024
 
 
 @dataclass(frozen=True)
@@ -28,12 +23,7 @@ class FileDrag:
 class FileOffer(QMimeData):
     def __init__(self, payload, items, operation):
         super().__init__()
-        action = b'cut' if operation == 'move' else b'copy'
-        gnome_payload = b'\n'.join([action, *payload.splitlines()])
-        if len(gnome_payload) > MAX_BYTES:
-            raise ValueError('The list of file paths is too large.')
-        self.setData(URI_LIST, payload)
-        self.setData(GNOME_FILES, gnome_payload)
+        set_file_formats(self, payload, operation)
         self.items = items
         self.operation = operation
         self.move_pending = False
@@ -56,15 +46,8 @@ class FileClipboard(QObject):
             return False
         return bool(offer and (offer.hasFormat(URI_LIST) or offer.hasFormat(GNOME_FILES)))
 
-    @staticmethod
-    def offer_payload(items):
-        payload = ''.join(Path(item['source']).as_uri() + '\r\n' for item in items).encode('ascii')
-        if len(payload) > MAX_BYTES:
-            raise ValueError('The list of copied file paths is too large.')
-        return payload
-
     def publish_files(self, items, operation):
-        self.clipboard.setMimeData(FileOffer(self.offer_payload(items), items, operation))
+        self.clipboard.setMimeData(FileOffer(uri_payload(items), items, operation))
 
     def publish_locations(self, paths, urls):
         if len(paths) > MAX_FILES:
@@ -80,7 +63,7 @@ class FileClipboard(QObject):
         if not (self.clipboard.ownsClipboard() and isinstance(offer, FileOffer)):
             # Claim the external cut while the invoking window still has focus.
             # The queue can consume it without clearing a later owner's offer.
-            offer = FileOffer(self.offer_payload(items), items, 'move')
+            offer = FileOffer(uri_payload(items), items, 'move')
             offer.move_pending = True
             self.clipboard.setMimeData(offer)
         else:
@@ -100,7 +83,7 @@ class FileClipboard(QObject):
     def begin_drag(self, owner, origin, directory_identity, items, operation):
         if self.drag_offer is not None:
             return ''
-        payload = self.offer_payload(items)
+        payload = uri_payload(items)
         self.drag_offer = FileDrag(owner, origin, directory_identity, payload, items, operation)
         return payload.decode('ascii')
 
@@ -135,10 +118,14 @@ class FileClipboard(QObject):
             action, _, uris = payload.partition(b'\n')
             if action not in (b'cut', b'copy'):
                 raise ValueError('The clipboard file action is invalid.')
-            return ('move' if action == b'cut' else 'copy'), self.parse_items(uris, 'clipboard'), offer
-        if offer.hasFormat(URI_LIST):
-            return 'copy', self.parse_items(bytes(offer.data(URI_LIST)), 'clipboard'), offer
-        raise ValueError('The clipboard does not contain files.')
+            operation, items = ('move' if action == b'cut' else 'copy'), self.parse_items(uris, 'clipboard')
+        elif offer.hasFormat(URI_LIST):
+            operation, items = 'copy', self.parse_items(bytes(offer.data(URI_LIST)), 'clipboard')
+        else:
+            raise ValueError('The clipboard does not contain files.')
+        if offer.hasFormat(DESKTOP_COPY):
+            items = bind_desktop_copy(bytes(offer.data(DESKTOP_COPY)), operation, items)
+        return operation, items, offer
 
     @staticmethod
     def parse_items(payload, source):
