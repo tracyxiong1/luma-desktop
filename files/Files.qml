@@ -155,9 +155,21 @@ ApplicationWindow {
         modal: false
         focus: true
         title: "Quick Preview"
+        closePolicy: Popup.CloseOnPressOutside
         standardButtons: Dialog.Close
         onRejected: filePreview.close()
         onClosed: { if (filePreview.opened) filePreview.close(); Qt.callLater(root.focusFiles); }
+        // Resolve Escape before Qt's asynchronous accessibility key delivery can
+        // move it past a pointer press that changes the file and clears Find.
+        Shortcut {
+            sequence: "Escape"
+            enabled: previewDialog.opened && previewDialog.activeFocus
+            autoRepeat: false
+            onActivated: {
+                if (previewDialog.findOpen) previewDialog.closeFind()
+                else filePreview.close()
+            }
+        }
         onOpened: {
             zoom = 1
             previewPane.forceActiveFocus()
@@ -206,10 +218,6 @@ ApplicationWindow {
             focus: true
             spacing: 6
             Keys.onSpacePressed: filePreview.close()
-            Keys.onEscapePressed: {
-                if (previewDialog.findOpen) previewDialog.closeFind()
-                else filePreview.close()
-            }
             Keys.onPressed: event => {
                 const modifiers = event.modifiers & ~Qt.KeypadModifier
                 if (filePreview.kind === "pdf" && filePreview.pages && !filePreview.passwordRequired
@@ -332,7 +340,6 @@ ApplicationWindow {
                             selectByMouse: true
                             onTextEdited: filePreview.clearFind()
                             onAccepted: filePreview.findText(text)
-                            Keys.onEscapePressed: previewDialog.closeFind()
                         }
                         Label {
                             id: findStatus
@@ -454,7 +461,6 @@ ApplicationWindow {
                             readOnly: filePreview.busy || browser.busy
                             onVisibleChanged: if (!visible) clear()
                             onAccepted: passwordPrompt.submit()
-                            Keys.onEscapePressed: filePreview.close()
                         }
                         Item {
                             anchors.fill: parent

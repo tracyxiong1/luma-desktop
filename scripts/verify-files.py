@@ -1879,16 +1879,22 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                         result['pdf_find_highlight'] = wait(yellow_match, 'real yellow highlight at the scrolled PDF occurrence')
                         record('the rendered highlight follows real PDF text geometry after zoom and scrolls the selected match into view')
 
-                        ev('key', 'Escape')
-                        actor.node('03-pages.pdf, page 3 of 3', 'graphic', focused=True)
-                        assert not files()['ui']['previewFindOpen'] and not files()['preview']['pdf_find']['count']
+                        ev('keydown', 'Escape')
+                        try:
+                            actor.node('03-pages.pdf, page 3 of 3', 'graphic', focused=True)
+                            ev('sleep', .8)
+                            dismissed = files()
+                            assert dismissed['ui']['previewOpened'] and not dismissed['ui']['previewFindOpen']
+                            assert not dismissed['preview']['pdf_find']['count']
+                        finally:
+                            ev('keyup', 'Escape')
                         click('previewFind')
                         empty_speech = speech_checkpoint()
                         find_text('not present in this PDF')
                         wait(lambda: files()['ui']['previewFindStatus'] == 'No matches.', 'search shows a no-match result')
                         hear_find(empty_speech, 'No matches.')
                         assert files()['preview']['page'] == 3
-                        record('Escape dismisses only Find, clears highlights and restores graphic focus; a missing phrase leaves the page unchanged')
+                        record('holding Escape dismisses only Find, clears highlights and restores graphic focus; a missing phrase leaves the page unchanged')
                         if find_speech:
                             record('Orca speaks the search result, next match and no-match status while the original search field keeps focus',
                                    standard_announcement=args.standard_find_announcements)
@@ -2030,11 +2036,14 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     found_label = actor.node('1 of 3 matches', 'label')
                     record('zoom and in-document Find reuse the password for the current PDF', result=found_label['name'])
 
-                    click('previewNext')
+                    next_point = box_point(files()['ui']['previewNext'])
+                    assert actor.find('PDF search text', 'text', focused=True)
+                    ev('key', 'Escape', 'mousemove', *next_point, 'click', 1)
                     locked('16-another.pdf')
-                    click('previewClose')
+                    record('Escape followed immediately by Next closes only Find and opens the next protected preview')
+                    ev('key', 'Escape')
                     wait(lambda: not (ui := files()['ui']).get('previewVisible') and ui['listingFocused'],
-                         'close the second protected preview and return focus to the list')
+                         'a fresh Escape closes the second preview and returns focus to the list')
                     choose('15-protected.pdf', False)
                     ev('key', 'space')
                     locked('15-protected.pdf')
