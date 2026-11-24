@@ -25,7 +25,7 @@ helpers = application.helpers
 
 def exercise(desk, source, external, record, xwayland=False, xwayland_source=False, x11_incremental=None,
              folder_row=False, move=False, tab_drop=False, restored_tabs=False, probe_gate=None,
-             location_drop=False, breadcrumb_drop=False):
+             location_drop=False, breadcrumb_drop=False, favorite_drop=False):
     run, control = desk.run, desk.control
 
     def files(slot=1):
@@ -36,6 +36,14 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
 
     def window(window_id):
         return next(w for w in desk.state()['windows'] if w['id'] == window_id)
+
+    if favorite_drop:
+        from profile_record import write_private_json
+
+        favorites_record = run.parent/'profile/state/luma/files-favorites.json'
+        favorites_record.parent.mkdir(mode=0o700, exist_ok=True)
+        pinned = [str(source.parent/name) for name in ('Saved target', 'Saved shortcut')]
+        write_private_json(favorites_record, dict(version=1, paths=pinned))
 
     if restored_tabs:
         files_id = wait(lambda: desk.window(application.FILES), 'the profile reopens Files')['id']
@@ -217,9 +225,10 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
         record('retargeting the parent link while dragging preserves the original source and both targets')
         return
 
-    if location_drop:
-        downloads = source.parent/'Downloads'
-        documents = source.parent/'Documents'
+    if location_drop or favorite_drop:
+        downloads = source.parent/('Saved target' if favorite_drop else 'Downloads')
+        documents = source.parent/('Saved shortcut' if favorite_drop else 'Documents')
+        section = 'Favorites' if favorite_drop else 'Locations'
         linked = documents.resolve()
         activate(files_id)
         application.navigate(desk, source)
@@ -229,10 +238,14 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
         inode = second.stat().st_ino
 
         def location(path):
-            return next((row for row in files()['ui']['visiblePlaces'] if row['path'] == str(path)), None)
+            ui = files()['ui']
+            if favorite_drop:
+                return next((dict(row, geometry=row['open']) for row in ui.get('favoriteRows', [])
+                             if row['path'] == str(path)), None)
+            return next((row for row in ui['visiblePlaces'] if row['path'] == str(path)), None)
 
         def location_point(path):
-            row = wait(lambda: location(path), 'the actual Locations row is visible')
+            row = wait(lambda: location(path), 'the actual ' + section + ' row is visible')
             return point(files_id, row['geometry'], .4)
 
         def settled():
@@ -240,8 +253,8 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
             return (not state['task_busy'] and not state['busy'] and state['generation'] == state['ui']['generation']
                     and not state['ui'].get('fileDragActive', False))
 
-        def local_drag(path, target, mode='copy'):
-            wait(settled, 'source and Locations geometry are current')
+        def local_drag(path, target, mode='copy', wait_for_highlight=True):
+            wait(settled, 'source and ' + section + ' geometry are current')
             name = os.fsencode(path.name).decode('utf-8', 'replace')
             row = wait(lambda: next((r for r in files()['ui']['visibleRows'] if r['name'] == name), None),
                        'the actual source row is visible')
@@ -251,8 +264,9 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
             if mode == 'move':
                 desk.send('keydown', 'Shift_L')
             drag(origin, location_point(target), None)
-            wait(lambda: (item := location(target)) and item.get('mode') == mode,
-                 'the Locations row highlights the ' + mode + ' action')
+            if wait_for_highlight:
+                wait(lambda: (item := location(target)) and item.get('mode') == mode,
+                     'the ' + section + ' row highlights the ' + mode + ' action')
 
         def release(moving=False):
             desk.send('mouseup', 1)
@@ -265,7 +279,8 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
 
         def drop_anchors():
             ui = files()['ui']
-            targets = (ui['listing'], ui['visiblePlaces'][0]['geometry'], ui['crumbs'][-1]['geometry'])
+            location_box = location(downloads)['geometry'] if favorite_drop else ui['visiblePlaces'][0]['geometry']
+            targets = (ui['listing'], location_box, ui['crumbs'][-1]['geometry'])
             return [(box['x'], box['y']) for box in targets]
 
         def breadcrumb_revealed():
@@ -283,7 +298,39 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
              'the actual Files clipboard command shows feedback')
         assert drop_anchors() == before, (before, drop_anchors())
         clipboard = control.request('metrics')['clipboard_generation']
-        record('file task feedback appears without moving the list, Locations, or path bar')
+        record(f'file task feedback appears without moving the list, {section}, or path bar')
+
+        if favorite_drop:
+            assert not any(item['path'] in pinned for item in files()['places'])
+            original_batches = {batch['id'] for batch in files()['batches']}
+            for step in ('early-release', 'timed-out'):
+                (probe_gate/'arm').write_text(step)
+                local_drag(first, downloads, wait_for_highlight=False)
+                held = wait(lambda: helpers.read(probe_gate/(step+'.json')), 'the actual favorite reader is held')
+                assert not location(downloads).get('mode')
+
+                def held_reader_retired():
+                    try:
+                        current = Path(f"/proc/{held['pid']}/stat").read_text().rsplit(') ', 1)[1].split()[19]
+                    except FileNotFoundError:
+                        return True
+                    return current != held['start_ticks']
+
+                if step == 'timed-out':
+                    wait(lambda: any(event['event'] == 'favorite_drop_checked' and not event['writable']
+                                     for event in files()['events']), 'a held favorite reader times out')
+                    assert not location(downloads).get('mode')
+                else:
+                    assert not held_reader_retired()
+                release()
+                (probe_gate/'arm').unlink()
+                wait(held_reader_retired, 'the held favorite reader retires')
+                assert first.exists() and not list(downloads.iterdir())
+                assert {batch['id'] for batch in files()['batches']} == original_batches
+                if step == 'early-release':
+                    record('release before the favorite check completes cancels its worker without creating a file task')
+                else:
+                    record('a slow favorite check times out while dragging and leaves the source and destination unchanged')
 
         local_drag(first, downloads)
         release()
@@ -291,9 +338,12 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
         assert drop_anchors() == before, (before, drop_anchors())
         assert (downloads/first.name).read_bytes() == first.read_bytes()
         application.expect_tabs(run, [source], 0)
-        record('a Files drag copies to Downloads in Locations and stays in the source folder')
+        record(f'a Files drag copies to a folder in {section} and stays in the source folder')
 
         local_drag(second, downloads, 'move')
+        if favorite_drop and not desk.remote:
+            capture(desk.session['display'], desk.session['xauthority'], run.parent/'favorite-drop.png',
+                    desk.session['host_window'])
         release(moving=True)
         wait(lambda: settled() and not second.exists() and (downloads/second.name).exists(),
              'Shift moves into Downloads')
@@ -303,7 +353,7 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
              'Undo restores the moved source')
         assert drop_anchors() == before, (before, drop_anchors())
         assert second.stat().st_ino == inode
-        record('Shift moves through Locations and Undo restores the original inode')
+        record(f'Shift moves through {section} and Undo restores the original inode')
 
         def incoming(target, check=None):
             started = gtk_state()['file_drags_started']
@@ -320,7 +370,7 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
              'the external URI list reaches the linked location')
         assert all((linked/path.name).read_bytes() == path.read_bytes() for path in external.iterdir())
         assert control.request('metrics')['clipboard_generation'] == clipboard
-        record('GTK copies all offered pathname bytes to a linked Documents location')
+        record(f'GTK copies all offered pathname bytes to a linked folder in {section}')
 
         activate(files_id)
         occupied = linked/second.name
@@ -338,20 +388,24 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
              and any(batch['id'] not in batches and batch['counts'].get('failed') == 1 for batch in files()['batches']),
              'the worker refuses the changed link after the conflict choice')
         assert second.exists() and not list(replacement.iterdir()) and occupied.read_bytes() == b'existing destination'
-        record('retargeting a Locations link during a conflict preserves the source and existing file')
+        record(f'retargeting a {section} link during a conflict preserves the source and existing file')
 
         replacement.chmod(0o555)
-        desk.send('key', 'ctrl+r')
-        wait(lambda: settled() and any(row['path'] == str(documents) and row['read_only']
-                                       for row in files()['places']), 'the location is read-only')
+        if not favorite_drop:
+            desk.send('key', 'ctrl+r')
+            wait(lambda: settled() and any(row['path'] == str(documents) and row['read_only']
+                                           for row in files()['places']), 'the location is read-only')
         batches = {batch['id'] for batch in files()['batches']}
         finished = gtk_state()['file_drags_finished']
         incoming(documents)
+        if favorite_drop:
+            wait(lambda: any(event['event'] == 'favorite_drop_checked' and event['index'] == 1 and not event['writable']
+                             for event in files()['events']), 'the favorite reader identifies the read-only target')
         assert not location(documents).get('mode')
         release()
         wait(lambda: gtk_state()['file_drags_finished'] > finished, 'the refused external drag ends')
         assert not list(replacement.iterdir()) and {batch['id'] for batch in files()['batches']} == batches
-        record('a read-only Locations row cannot receive a file or create a queue entry')
+        record(f'a read-only {section} row cannot receive a file or create a queue entry')
 
         activate(files_id)
         local_drag(second, downloads, 'move')
@@ -361,12 +415,24 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
             desk.send('key', 'Escape')
             release(moving=True)
         wait(lambda: not location(downloads).get('mode') and not control.request('metrics')['pointer_grabbed'],
-             'cancellation clears the Locations destination and pointer grab')
+             'cancellation clears the ' + section + ' destination and pointer grab')
         assert second.exists() and not (downloads/second.name).exists()
         assert {batch['id'] for batch in files()['batches']} == batches
         if desk.remote:
             desk.remote = RemoteInput(desk.session, run, control)
-        record('cancelling a held Locations move leaves the source and queue unchanged')
+        record(f'cancelling a held {section} move leaves the source and queue unchanged')
+
+        if favorite_drop:
+            activate(files_id)
+            local_drag(second, downloads, 'move')
+            write_private_json(favorites_record, dict(version=1, paths=pinned[1:]))
+            wait(lambda: location(downloads) is None, 'the highlighted favorite is removed from the live sidebar')
+            release(moving=True)
+            assert second.exists() and not (downloads/second.name).exists()
+            assert {batch['id'] for batch in files()['batches']} == batches
+            write_private_json(favorites_record, dict(version=1, paths=pinned))
+            wait(lambda: location(downloads), 'the original favorite is visible again')
+            record('removing the highlighted favorite retires its drop even when another favorite takes its row')
 
         activate(files_id)
         local_drag(second, downloads, 'move')
@@ -377,7 +443,14 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
         wait(lambda: settled() and 'drop destination folder changed' in files()['task_message'].lower(),
              'the replaced Downloads directory is refused')
         assert second.exists() and not list(downloads.iterdir()) and not (displaced/second.name).exists()
-        record('a replaced Downloads pathname cannot receive or remove the original source')
+        record(f'a replaced {section} pathname cannot receive or remove the original source')
+        if favorite_drop:
+            local_drag(second, downloads, 'move')
+            release(moving=True)
+            wait(lambda: settled() and not second.exists() and (downloads/second.name).exists(),
+                 'a new gesture uses the replacement directory after checking its identity')
+            assert (downloads/second.name).stat().st_ino == inode and not (displaced/second.name).exists()
+            record('a new gesture rechecks the favorite and can move into the replacement directory')
         return
 
     if tab_drop:
@@ -1148,10 +1221,12 @@ def exercise(desk, source, external, record, xwayland=False, xwayland_source=Fal
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--folder-row', action='store_true', help='exercise incoming copies onto actual Files directory rows')
     parser.add_argument('--move', action='store_true', help='exercise Files Shift drags and verify move ownership')
     parser.add_argument('--tab-drop', action='store_true', help='copy and move into an inactive Files tab')
     parser.add_argument('--location-drop', action='store_true', help='drop into the Files Locations sidebar')
+    parser.add_argument('--favorite-drop', action='store_true', help='drop into a saved Files folder')
     parser.add_argument('--breadcrumb-drop', action='store_true', help='drop onto the Files path bar')
     parser.add_argument('--restored-tab-drop', action='store_true', help='exercise directory tabs restored from a profile')
     parser.add_argument('--hold-tab-probe', action='store_true', help='hold the actual restored-tab metadata reader')
@@ -1178,6 +1253,9 @@ def main():
     if args.breadcrumb_drop and (args.location_drop or tab_drop or args.folder_row or args.move
                                  or args.xwayland or args.xwayland_incremental):
         parser.error('--breadcrumb-drop runs separately, with an optional --xwayland-source')
+    if args.favorite_drop and (args.location_drop or args.breadcrumb_drop or tab_drop or args.folder_row
+                               or args.move or args.xwayland or args.xwayland_incremental):
+        parser.error('--favorite-drop runs separately, with an optional --xwayland-source')
     xwayland_source = args.xwayland_source or args.xwayland_incremental
     xwayland = args.xwayland or xwayland_source
     session_root = ROOT
@@ -1193,6 +1271,8 @@ def main():
         spec = importlib.util.spec_from_file_location('release_validation', ROOT/'scripts/verify-release-bundle.py')
         release_validation = importlib.util.module_from_spec(spec)
         spec.loader.exec_module(release_validation)
+    else:
+        flags += ['--profile', args.profile]
     base = ROOT/'.local/verification'/f'file-drag-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
@@ -1209,6 +1289,10 @@ def main():
         (home/'Downloads').mkdir()
         (home/'Linked documents').mkdir()
         (home/'Documents').symlink_to(home/'Linked documents')
+    if args.favorite_drop:
+        (home/'Saved target').mkdir()
+        (home/'Saved data').mkdir()
+        (home/'Saved shortcut').symlink_to(home/'Saved data')
     for folder, names in ((source, ['a #%.txt', os.fsdecode(b'b-\xff')]),
                           (external, ['外部.txt', os.fsdecode(b'drag-\xff')])):
         for name in names:
@@ -1234,7 +1318,7 @@ def main():
     file_drag_env = ({'LUMA_GTK_FILE_DRAG_PATH': str(x11_incremental)} if x11_incremental
                      else {'LUMA_GTK_FILE_DRAG': payload})
     probe_gate = None
-    if args.hold_tab_probe:
+    if args.hold_tab_probe or args.favorite_drop:
         probe_gate = base/'tab-probe-gate'
         probe_gate.mkdir()
         hook = probe_gate/'sitecustomize.py'
@@ -1245,7 +1329,7 @@ import sys
 import time
 
 if sys.argv[0].endswith('/files/scan.py'):
-    original = os.stat
+    original = getattr(os, ATTRIBUTE)
     root = Path(GATE)
     entered = False
 
@@ -1255,19 +1339,23 @@ if sys.argv[0].endswith('/files/scan.py'):
             entered = True
             step = (root/'arm').read_text()
             ticks = Path('/proc/self/stat').read_text().rsplit(') ', 1)[1].split()[19]
-            (root/(step+'.json')).write_text(json.dumps(dict(pid=os.getpid(), start_ticks=ticks)))
+            receipt = root/(step+'.tmp')
+            receipt.write_text(json.dumps(dict(pid=os.getpid(), start_ticks=ticks)))
+            receipt.replace(root/(step+'.json'))
             deadline = time.monotonic() + 20
             while not (root/('release-'+step)).is_file() and time.monotonic() < deadline:
                 time.sleep(.01)
         return original(path, *args, **kwargs)
 
-    os.stat = stat
-'''.replace('GATE', repr(str(probe_gate))).replace('TARGET', repr(str(home/'Destination'))))
+    setattr(os, ATTRIBUTE, stat)
+'''.replace('GATE', repr(str(probe_gate)))
+   .replace('TARGET', repr(str(home/('Saved target' if args.favorite_drop else 'Destination'))))
+   .replace('ATTRIBUTE', repr('lstat' if args.favorite_drop else 'stat')))
         file_drag_env['PYTHONPATH'] = str(probe_gate)
     if bundle:
         file_drag_env.update(LUMA_ENV_ROOT='',
                              LUMA_QT_RUNTIME_PREFIX=str(session_root/'.local/qt-wayland'))
-    extras = ('files/file_clipboard.py','files/tasks.py','files/file_queue.py','files/task_worker.py','files/scan.py','scripts/validation_dock.py',
+    extras = ('files/favorites.py','files/file_clipboard.py','files/tasks.py','files/file_queue.py','files/task_worker.py','files/scan.py','scripts/validation_dock.py',
               'tests/clients/gtk_probe.py','dependencies/smithay/source.json',
               'dependencies/smithay/0014-client-dnd-cancellation.patch',
               'dependencies/smithay/0015-xwayland-file-drag-export.patch',
@@ -1280,6 +1368,7 @@ if sys.argv[0].endswith('/files/scan.py'):
     result = dict(passed=False,checks=[],source_sha256=hashes,xwayland=xwayland,
                   xwayland_source=xwayland_source, incremental=args.xwayland_incremental,
                   folder_row=args.folder_row, location_drop=args.location_drop, breadcrumb_drop=args.breadcrumb_drop,
+                  favorite_drop=args.favorite_drop,
                   move=args.move, tab_drop=tab_drop, restored_tabs=args.restored_tab_drop,
                   input_mode='authenticated RFB' if args.remote_input else 'native XTEST')
     if bundle:
@@ -1305,7 +1394,7 @@ if sys.argv[0].endswith('/files/scan.py'):
                 try:
                     exercise(desk, source, external, record, xwayland, xwayland_source, x11_incremental,
                              args.folder_row, args.move, tab_drop, args.restored_tab_drop, probe_gate,
-                             args.location_drop, args.breadcrumb_drop)
+                             args.location_drop, args.breadcrumb_drop, args.favorite_drop)
                     if bundle:
                         files_window = next(iter(application.windows(control, application.FILES)))
                         release_validation.verify_qt(files_window['pid'], session_root, 'files/main.py')

@@ -192,6 +192,9 @@ def main():
     watched = None
     try:
         path = request['path']
+        if request.get('favorite_drop_probe'):
+            emit(directory_target(path))
+            return 0
         folder = os.stat(path)
         if request.get('drop_probe'):
             if not stat.S_ISDIR(folder.st_mode):

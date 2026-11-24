@@ -40,6 +40,14 @@ import shiboken6
 
 
 @dataclass
+class FavoriteDrop:
+    area: QObject
+    index: int
+    path: str
+    target: dict | None = None
+
+
+@dataclass
 class Tab:
     identity: int
     history: list
@@ -75,6 +83,7 @@ class Browser(QAbstractListModel):
     placesChanged = Signal()
     favoritesChanged = Signal()
     tabDropProbeFinished = Signal(int)
+    favoriteDropProbeFinished = Signal(QObject, int)
     closeReady = Signal()
     EntryRole = int(Qt.UserRole) + 1
 
@@ -111,6 +120,7 @@ class Browser(QAbstractListModel):
         self._next_id, self._generation = len(self._tabs) + 1, 0
         self._process = None
         self._tab_probe = None
+        self._favorite_probe = self._favorite_reader = None
         self._readers, self._closing = set(), False
         self._places, self.ui, self.events = [], {}, []
         self._favorites = favorites
@@ -248,6 +258,7 @@ class Browser(QAbstractListModel):
 
     @Slot()
     def update_favorites(self):
+        self.cancel_favorite_probe()
         self.favoritesChanged.emit()
         self.publish()
 
@@ -308,6 +319,7 @@ class Browser(QAbstractListModel):
     def publish(self, path=False, tabs=False):
         self.events = self.events[-32:]
         if path:
+            self.cancel_favorite_probe()
             self.save_tab_state()
             self.pathChanged.emit()
         if tabs: self.tabsChanged.emit()
@@ -465,6 +477,102 @@ class Browser(QAbstractListModel):
             self.changed.emit()
             QTimer.singleShot(0, self.closeReady.emit)
 
+    def start_drop_reader(self, process, path, operation, pending, completed):
+        self._readers.add(process)
+        request = {'path': path, 'parent_pid': os.getpid(), operation: True}
+
+        def started():
+            if not pending():
+                process.kill()
+                return
+            process.write(json.dumps(request).encode() + b'\n')
+            process.closeWriteChannel()
+
+        def finished(code):
+            reply = None
+            if code == 0:
+                try:
+                    reply = json.loads(bytes(process.readAllStandardOutput()))
+                except ValueError:
+                    pass
+            try:
+                completed(reply)
+            finally:
+                self.retire_reader(process)
+
+        def error(kind):
+            if kind == QProcess.FailedToStart:
+                finished(-1)
+
+        process.started.connect(started)
+        process.finished.connect(finished)
+        process.errorOccurred.connect(error)
+        process.start(sys.executable, [str(Path(__file__).with_name('scan.py'))])
+
+    def favorite_at_index(self, index):
+        if self._favorites is not None and 0 <= index < len(self._favorites.paths):
+            return self._favorites.paths[index]
+        return None
+
+    def favorite_drop_target(self, area, index):
+        probe = self._favorite_probe
+        if (probe is not None and probe.area is area and probe.index == index
+                and probe.path == self.favorite_at_index(index)):
+            return probe.target
+        return None
+
+    def cancel_favorite_probe(self):
+        self._favorite_probe = None
+        if self._favorite_reader is not None:
+            self._favorite_reader.kill()
+
+    @Slot(QObject)
+    def cancelDropFavoriteProbe(self, area):
+        if self._favorite_probe is not None and self._favorite_probe.area is area:
+            self.cancel_favorite_probe()
+
+    @Slot(QObject, int, result=bool)
+    def probeDropFavorite(self, area, index):
+        path = self.favorite_at_index(index)
+        if self._closing or path is None:
+            return False
+        self.cancel_favorite_probe()
+        self._favorite_probe = FavoriteDrop(area, index, path)
+        self.start_favorite_reader()
+        return True
+
+    def start_favorite_reader(self):
+        probe = self._favorite_probe
+        # A slow mount can delay process termination. Keep at most one worker
+        # and start the latest requested target after it retires.
+        if self._closing or self._favorite_reader is not None or probe is None:
+            return
+        if not shiboken6.isValid(probe.area):
+            self._favorite_probe = None
+            return
+        process = self._favorite_reader = QProcess(self)
+        timeout = QTimer(process, singleShot=True, interval=3000)
+        timeout.timeout.connect(process.kill)
+
+        def completed(reply):
+            timeout.stop()
+            self._favorite_reader = None
+            if probe is not self._favorite_probe:
+                self.start_favorite_reader()
+                return
+            if self._closing or not shiboken6.isValid(probe.area):
+                self._favorite_probe = None
+                return
+            if isinstance(reply, dict) and reply.get('_directory_identity'):
+                probe.target = dict(reply, path=probe.path)
+            self.events.append(dict(event='favorite_drop_checked', index=probe.index, writable=probe.target is not None))
+            self.publish()
+            self.favoriteDropProbeFinished.emit(probe.area, probe.index)
+
+        timeout.start()
+        self.start_drop_reader(process, probe.path, 'favorite_drop_probe',
+                               lambda: self._favorite_probe is probe, completed)
+
     def cancel_tab_probe(self):
         probe, self._tab_probe = self._tab_probe, None
         if probe is not None:
@@ -489,43 +597,20 @@ class Browser(QAbstractListModel):
         path = tab.path
         probe = (tab, process, area)
         self._tab_probe = probe
-        self._readers.add(process)
-        request = dict(path=path, parent_pid=os.getpid(), drop_probe=True)
-
-        def started():
-            if self._tab_probe is not probe:
-                process.kill()
-                return
-            process.write(json.dumps(request).encode() + b'\n')
-            process.closeWriteChannel()
-
-        def finished(code):
+        def completed(reply):
             if self._tab_probe is probe:
                 self._tab_probe = None
                 if (not self._closing and self.tab_by_id(identity) is tab and tab is not self.current
                         and tab.path == path and tab.directory_identity is None):
-                    if code == 0:
-                        try:
-                            reply = json.loads(bytes(process.readAllStandardOutput()))
-                            if reply['event'] == 'drop_probe':
-                                tab.directory_identity = reply['directory_identity']
-                                tab.read_only = reply['read_only']
-                        except (ValueError, KeyError, TypeError):
-                            pass
+                    if isinstance(reply, dict) and reply.get('event') == 'drop_probe':
+                        if 'directory_identity' in reply and 'read_only' in reply:
+                            tab.directory_identity = reply['directory_identity']
+                            tab.read_only = reply['read_only']
                     self.events.append(dict(event='drop_tab_checked', tab=identity,
                                             writable=bool(tab.directory_identity and not tab.read_only)))
                     self.publish()
                     self.tabDropProbeFinished.emit(identity)
-            self.retire_reader(process)
-
-        def error(kind):
-            if kind == QProcess.FailedToStart:
-                finished(-1)
-
-        process.started.connect(started)
-        process.finished.connect(finished)
-        process.errorOccurred.connect(error)
-        process.start(sys.executable, [str(Path(__file__).with_name('scan.py'))])
+        self.start_drop_reader(process, path, 'drop_probe', lambda: self._tab_probe is probe, completed)
         return True
 
     @Slot()
@@ -886,6 +971,7 @@ class Browser(QAbstractListModel):
         if self.tasks is not None:self.tasks.shutdown()
         if self.opener is not None:self.opener.cancel()
         self.cancel()
+        self.cancel_favorite_probe()
         for process in tuple(self._readers):
             if shiboken6.isValid(process): process.kill()
         if self.closingReady:

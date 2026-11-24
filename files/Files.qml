@@ -57,11 +57,12 @@ ApplicationWindow {
         property int generation: -1
         property string mode: ""
         property bool probeAttempted: false
-        property bool checkingTab: false
+        property bool checkingTarget: false
         property var probeSource: null
         property var rowAt: function(event) { return -1; }
         readonly property bool showingTarget: containsDrag && mode.length > 0
-            && (destinationKind === "place" || destinationKind === "breadcrumb" || generation === browser.generation)
+            && (destinationKind === "place" || destinationKind === "breadcrumb"
+                || destinationKind === "favorite" || generation === browser.generation)
         function indexAt(event) {
             return destinationKind === "row" ? rowAt(event) : destinationIndex
         }
@@ -76,8 +77,9 @@ ApplicationWindow {
             mode = ""
         }
         function resetDrag() {
-            if (checkingTab) browser.cancelDropTabProbe(area)
-            checkingTab = false
+            if (checkingTarget && destinationKind === "tab") browser.cancelDropTabProbe(area)
+            if (destinationKind === "favorite") browser.cancelDropFavoriteProbe(area)
+            checkingTarget = false
             probeAttempted = false
             probeSource = null
             clearTarget()
@@ -96,28 +98,39 @@ ApplicationWindow {
                 drag.accept(Qt.CopyAction)
             } else {
                 clearTarget()
-                if (supported && destinationKind === "tab" && !probeAttempted) {
+                if (supported && !probeAttempted && (destinationKind === "tab" || destinationKind === "favorite")) {
                     probeAttempted = true
                     probeSource = drag.source || null
-                    checkingTab = true
-                    if (!browser.probeDropTab(area, destinationIndex)) checkingTab = false
+                    checkingTarget = true
+                    const started = destinationKind === "tab" ? browser.probeDropTab(area, index)
+                                                             : browser.probeDropFavorite(area, index)
+                    if (!started) checkingTarget = false
                 }
                 // Keep receiving events during a probe or across an invalid row.
-                if (supported && (entering || checkingTab)) drag.accept(Qt.CopyAction)
+                if (supported && (entering || checkingTarget)) drag.accept(Qt.CopyAction)
                 else drag.accepted = false
             }
         }
+        function finishProbe(kind, index) {
+            if (!checkingTarget || kind !== destinationKind || index !== destinationIndex) return
+            checkingTarget = false
+            if (containsDrag && !root.chromeBlocked && !previewDialog.visible) {
+                const action = fileTasks.hoverFileDrop(area, kind, index, probeSource)
+                if (action.length) showTarget(-1, action)
+            }
+            probeSource = null
+        }
         Connections {
             target: browser
-            enabled: area.checkingTab
+            enabled: area.checkingTarget || (area.destinationKind === "favorite" && area.containsDrag)
             function onTabDropProbeFinished(identity) {
-                if (identity !== area.destinationIndex) return
-                area.checkingTab = false
-                if (area.containsDrag && !root.chromeBlocked && !previewDialog.visible) {
-                    const action = fileTasks.hoverFileDrop(area, "tab", area.destinationIndex, area.probeSource)
-                    if (action.length) area.showTarget(-1, action)
-                }
-                area.probeSource = null
+                area.finishProbe("tab", identity)
+            }
+            function onFavoriteDropProbeFinished(targetArea, index) {
+                if (targetArea === area) area.finishProbe("favorite", index)
+            }
+            function onPathChanged() {
+                if (area.destinationKind === "favorite") area.resetDrag()
             }
         }
         onEntered: drag => updateTarget(drag, true)
@@ -1112,11 +1125,13 @@ ApplicationWindow {
                             required property var modelData
                             readonly property alias openButton: openFavorite
                             readonly property alias removeButton: removeFavorite
+                            readonly property string dropMode: openFavorite.dropMode
                             width: ListView.view.width
                             spacing: 0
 
                             ItemDelegate {
                                 id: openFavorite
+                                readonly property string dropMode: favoriteDrop.showingTarget ? favoriteDrop.mode : ""
                                 objectName: "open-favorite-" + favoriteRow.index
                                 Layout.fillWidth: true
                                 Layout.minimumWidth: 0
@@ -1129,11 +1144,12 @@ ApplicationWindow {
                                     textFormat: Text.PlainText
                                     color: theme.tokens.colors.text
                                     elide: Text.ElideRight
+                                    rightPadding: moveBadge.visible ? moveBadge.implicitWidth + 4 : 0
                                 }
                                 background: Rectangle {
                                     color: openFavorite.highlighted ? theme.tokens.colors.selection
                                         : (openFavorite.hovered ? theme.tokens.colors.panel : theme.tokens.colors.transparent)
-                                    border.width: openFavorite.visualFocus ? 2 : 0
+                                    border.width: openFavorite.visualFocus || openFavorite.dropMode.length > 0 ? 2 : 0
                                     border.color: theme.tokens.colors.focus
                                 }
                                 onActiveFocusChanged: if (activeFocus) {
@@ -1144,6 +1160,23 @@ ApplicationWindow {
                                 onClicked: {
                                     browser.openFavorite(favoriteRow.modelData.key)
                                     Qt.callLater(root.focusFiles)
+                                }
+                                Label {
+                                    id: moveBadge
+                                    anchors.right: parent.right
+                                    anchors.verticalCenter: parent.verticalCenter
+                                    anchors.rightMargin: 4
+                                    visible: openFavorite.dropMode === "move"
+                                    text: "Move"
+                                    font.pixelSize: theme.tokens.font.caption
+                                    color: theme.tokens.colors.text
+                                    background: Rectangle { color: theme.tokens.colors.surface }
+                                }
+                                FileDropArea {
+                                    id: favoriteDrop
+                                    anchors.fill: parent
+                                    destinationKind: "favorite"
+                                    destinationIndex: favoriteRow.index
                                 }
                             }
                             ToolButton {
@@ -1781,7 +1814,8 @@ ApplicationWindow {
             let favoriteRows = [];
             for (let item of favoriteList.contentItem.children) {
                 if (item.objectName && item.objectName.indexOf("favorite-row-") === 0)
-                    favoriteRows.push({path: item.modelData.path, open: box(item.openButton), remove: box(item.removeButton)});
+                    favoriteRows.push({path: item.modelData.path, open: box(item.openButton),
+                                       remove: box(item.removeButton), mode: item.dropMode});
             }
             for (let item of places.contentItem.children) {
                 if (item.objectName && item.objectName.indexOf("place-row-") === 0)

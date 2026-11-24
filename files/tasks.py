@@ -218,13 +218,17 @@ class FileTasks(QObject):
     def tab_for_drop(self, kind, index):
         return self.browser.tab_by_id(index) if kind == 'tab' else self.browser.current
 
-    def drop_target(self, tab, kind, index):
+    def drop_target(self, area, tab, kind, index):
         if self.closing or not self.clipboard or tab is None:
             return None
         source = self.clipboard.drag_offer
-        if kind in ('place', 'breadcrumb'):
-            directory = (self.browser.place_by_index(index) if kind == 'place'
-                         else self.browser.breadcrumb_target(tab, index))
+        if kind in ('place', 'breadcrumb', 'favorite'):
+            if kind == 'favorite':
+                directory = self.browser.favorite_drop_target(area, index)
+            elif kind == 'place':
+                directory = self.browser.place_by_index(index)
+            else:
+                directory = self.browser.breadcrumb_target(tab, index)
             if not directory or not (identity := directory.get('_directory_identity')):
                 return None
             if source and (any(item['source'] == directory['path'] for item in source.items)
@@ -266,7 +270,7 @@ class FileTasks(QObject):
     @Slot(QObject, str, int, QObject, result=str)
     def hoverFileDrop(self, area, kind, index, origin):
         tab = self.tab_for_drop(kind, index)
-        target = self.drop_target(tab, kind, index)
+        target = self.drop_target(area, tab, kind, index)
         self.clearFileDrop(area)
         if target is None:
             return ''
@@ -292,7 +296,7 @@ class FileTasks(QObject):
         current = self.tab_for_drop(kind, index)
         payload = bytes(payload)
         try:
-            if tab is not current or self.drop_target(current, kind, index) != target:
+            if tab is not current or self.drop_target(area, current, kind, index) != target:
                 raise ValueError('The drop destination changed.')
             if self.clipboard.drag_offer is not source:
                 raise ValueError('The file drag changed.')
