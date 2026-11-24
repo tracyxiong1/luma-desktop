@@ -17,7 +17,7 @@ from urllib.parse import parse_qs, urlsplit
 from capture import capture
 from control_client import ControlClient
 from session_profile import SessionProfile
-from validation import path_identity, wait
+from validation import path_identity, pin_paths, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
 
@@ -46,7 +46,15 @@ def pidfd(stack, pid):
     return descriptor
 
 
-def protected_recovery(base, binary, remote_input, record, options, built):
+def private_display(session):
+    backend = HELPERS['read'](Path(session['run_directory'])/'backend-display.json')
+    assert session['display'] == f":{backend['display']}"
+    stat = Path(f"/proc/{backend['server_pid']}/stat").read_text().rsplit(') ', 1)[1].split()
+    assert int(stat[1]) == session['session_pid']
+    return backend
+
+
+def protected_recovery(base, binary, remote_input, fault, record, options, built):
     run, home, profile, commands = (base/name for name in ('run', 'home', 'profile', 'commands'))
     home.mkdir(parents=True, mode=0o700)
     commands.mkdir(mode=0o700)
@@ -66,6 +74,10 @@ def protected_recovery(base, binary, remote_input, record, options, built):
         old_core = pidfd(pids, first['compositor_pid'])
         old_shell = pidfd(pids, first['shell_pid'])
         old_xwayland = pidfd(pids, first['xwayland_pid'])
+        backend = private_display(first)
+        old_display = pidfd(pids, backend['server_pid'])
+        old_paths = pids.enter_context(pin_paths(map(Path, backend['files'])))
+        assert {str(path): identity for path, identity in old_paths.items()} == backend['files']
         with ControlClient(first['runtime']) as control:
             first_epoch = control.epoch
             old_remote = RemoteInput(first, first_dir, control) if remote_input else None
@@ -91,7 +103,7 @@ def protected_recovery(base, binary, remote_input, record, options, built):
             old_locker = int((commands/'pid').read_text())
             locker_descriptor = pidfd(pids, old_locker)
             (commands/'locked').unlink()
-            signal.pidfd_send_signal(old_core, signal.SIGKILL)
+            signal.pidfd_send_signal(old_display if fault == 'display_backend' else old_core, signal.SIGKILL)
 
         second = ready(process, run, 2)
         built(second, options)
@@ -99,10 +111,17 @@ def protected_recovery(base, binary, remote_input, record, options, built):
         assert second['session_pid'] == first['session_pid'] and second['session_start_ticks'] == first['session_start_ticks']
         assert second['runtime'] != first['runtime'] and second_dir != first_dir
         assert not Path(first['runtime']).exists()
-        assert HELPERS['read'](first_dir/'session.json')['session_status'] == 'failed'
-        assert HELPERS['read'](first_dir/'session.json')['session_failure']['component'] == 'compositor'
-        for descriptor in (old_core, old_shell, old_xwayland, locker_descriptor):
-            wait(lambda: select.select([descriptor], [], [], 0)[0], 'old Core, Shell, XWayland and locker retired')
+        failed = HELPERS['read'](first_dir/'session.json')
+        assert failed['session_status'] == 'failed' and failed['session_failure']['component'] == fault
+        assert failed['session_failure']['exit_code'] == -signal.SIGKILL
+        for descriptor in (old_core, old_shell, old_xwayland, old_display, locker_descriptor):
+            wait(lambda: select.select([descriptor], [], [], 0)[0], 'old Core, Shell, displays and locker retired')
+        assert all(path_identity(path) != identity for path, identity in old_paths.items())
+        assert private_display(second)['server_pid'] != backend['server_pid']
+        if fault == 'display_backend':
+            cleanup = HELPERS['read'](first_dir/'backend-display-cleanup.json')
+            assert cleanup['server_exit'] == -signal.SIGKILL and not cleanup['preserved']
+            assert set(cleanup['removed'] + cleanup['already_gone']) == set(backend['files'])
         assert second['xwayland_pid'] != first['xwayland_pid']
         assert second['xwayland_authority'] != first['xwayland_authority']
         try:
@@ -112,7 +131,7 @@ def protected_recovery(base, binary, remote_input, record, options, built):
         else:
             lease.close()
             raise AssertionError('running recovery supervisor released its profile lease')
-        record('real Core failure retires the old processes and advances the same profile owner to a fresh generation')
+        record(f'{fault} failure retires the old processes and advances the same profile owner to a fresh generation')
 
         if old_remote:
             wait(lambda: not old_remote.socket.thread.is_alive(), 'the old authenticated websocket closes')
@@ -175,40 +194,44 @@ def circuit(base, record, options, built):
     with HELPERS['launch'](run, home, profile, demo=False, extra_args=('--recover-core',),
                            **options) as (process, first):
         current = first
-        for generation, fault in ((1, signal.SIGSTOP), (2, signal.SIGKILL), (3, signal.SIGKILL)):
+        for generation in range(1, 4):
             built(current, options)
             with ControlClient(current['runtime']) as control:
                 assert control.request('metrics')['session_lock'] == 'unlocked'
             with ExitStack() as stack:
-                signal.pidfd_send_signal(pidfd(stack, current['compositor_pid']), fault)
+                target = current['compositor_pid'] if generation == 1 else private_display(current)['server_pid']
+                fault = signal.SIGSTOP if generation == 1 else signal.SIGKILL
+                signal.pidfd_send_signal(pidfd(stack, target), fault)
             if generation < 3:
                 current = ready(process, run, generation+1)
         assert process.wait(timeout=18) != 0
         terminal = HELPERS['read'](run/'session.json')
         assert terminal['session_status'] == 'failed' and terminal['core_recovery']['generation'] == 3
         assert HELPERS['read'](run/'generation-001/session.json')['session_failure']['reason'] == 'health_timeout'
+        for generation in (2, 3):
+            failed = HELPERS['read'](run/f'generation-{generation:03d}'/'session.json')
+            assert failed['session_failure']['component'] == 'display_backend'
         assert not (run/'generation-004').exists() and not Path(current['runtime']).exists()
-        record('the existing watchdog recovers a stalled Core and the restart limit retires a crash loop')
+        record('the stalled Core and repeated display failures share a bounded restart budget')
 
 
 def terminal_cases(base, record, options, built):
     home = base/'home'
     home.mkdir(parents=True, mode=0o700)
-    for fault in ('display', 'stop'):
+    for fault in ('session_bus', 'stop'):
         run, profile = base/fault, base/(fault+'-profile')
         with HELPERS['launch'](run, home, profile, demo=False, extra_args=('--recover-core',),
                                **options) as (process, session), ExitStack() as stack:
             built(session, options)
-            pid = (int(Path('/tmp/.X'+session['display'][1:]+'-lock').read_text())
-                   if fault == 'display' else session['compositor_pid'])
+            pid = session['dbus_pid'] if fault == 'session_bus' else private_display(session)['server_pid']
             signal.pidfd_send_signal(pidfd(stack, pid), signal.SIGKILL)
-            if fault == 'display':
+            if fault == 'session_bus':
                 assert process.wait(timeout=18) != 0
                 final = HELPERS['read'](run/'session.json')
                 assert final['session_status'] == 'failed'
-                assert final['session_failure']['component'] == 'display_backend'
+                assert final['session_failure']['component'] == 'session_bus'
                 assert final['core_recovery']['generation'] == 1
-                record('display backend loss remains terminal with automatic Core recovery enabled')
+                record('session bus loss remains terminal with automatic Core recovery enabled')
             else:
                 wait(lambda: HELPERS['read'](run/'session.json').get('session_status') == 'recovering',
                      'owner publishes the recovery transition')
@@ -221,9 +244,10 @@ def terminal_cases(base, record, options, built):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
-    options = dict(session_root=ROOT)
+    options = dict(session_root=ROOT, launcher=[str(ROOT/'scripts/run-session.sh'), '--profile', args.profile])
     product, bundle = ROOT, None
     if args.installed_bundle:
         from releasectl import Releases
@@ -258,8 +282,10 @@ def main():
         assert invalid.returncode == 2 and '--recover-core requires --session-profile' in invalid.stderr
         record('automatic recovery requires a private profile')
         binary, _ = LOCK['build_fixture'](base)
-        protected_recovery(base/'native', binary, False, record, options, built)
-        protected_recovery(base/'rfb', binary, True, record, options, built)
+        protected_recovery(base/'native', binary, False, 'compositor', record, options, built)
+        protected_recovery(base/'rfb', binary, True, 'compositor', record, options, built)
+        protected_recovery(base/'display-native', binary, False, 'display_backend', record, options, built)
+        protected_recovery(base/'display-rfb', binary, True, 'display_backend', record, options, built)
         circuit(base/'circuit', record, options, built)
         terminal_cases(base/'terminal', record, options, built)
         assert len(set(result['core_builds'])) == 1 and reference == EXIT['reference_display']()

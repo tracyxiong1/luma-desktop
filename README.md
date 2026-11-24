@@ -612,7 +612,7 @@ Shell 就绪后，Qt 主事件循环持续应答监管探测。探测等待超�
 
 XWayland 退出后，合成器会在原显示号启动新的 X11 服务。原有 Wayland 窗口可继续操作，已断开的 X11 应用可以重新打开。若 20 秒内三次自动重试后服务再次退出，`sessionctl status` 将 XWayland 标记为 `restart_limited`。可用 `sessionctl.py <会话目录> restart-xwayland` 手动恢复。[XWayland 恢复验证](docs/verification/2026-11-23-m1-xwayland-restart.md)
 
-合成器或私有显示后端退出时，监管器关闭远程入口并回收会话。收尾后仍可用 `sessionctl.py <会话目录> status` 查看 `session_failure` 或正常停止状态。需要重新使用桌面时，运行原启动命令创建新会话。[会话退出验证](docs/verification/2026-11-19-m0-core-session-exit.md)
+默认启动配置下，合成器或私有显示后端退出时，监管器关闭远程入口并回收会话。收尾后仍可用 `sessionctl.py <会话目录> status` 查看 `session_failure` 或正常停止状态。需要重新使用桌面时，运行原启动命令创建新会话。[会话退出验证](docs/verification/2026-11-19-m0-core-session-exit.md)
 
 合成器主事件循环超过 5 秒未应答监管探测时，会话也会按故障流程收尾，并在终态记录 `health_timeout`。[合成器卡死验证](docs/verification/2026-11-19-m0-core-health-timeout.md)
 
@@ -624,7 +624,7 @@ scripts/run-session.sh --session-profile "$PWD/.local/profiles/desktop"
 
 首次使用空目录。以后用同一路径重开即可。实测包含合成器意外退出后恢复 Dark、读取原 Files 任务及撤销。[持久会话配置](docs/verification/2026-11-19-m3-session-profile.md)
 
-需要自动重开合成器故障后的持久会话时，可再添加 `--recover-core`。监督进程沿用原配置、启动选项和会话目录，启动新一代合成器与应用环境。已启用锁屏时，新会话从保护状态开始。远程用户用根目录更新后的 `remote-url` 重新连接。[合成器自动恢复](docs/verification/2026-11-23-m1-core-recovery.md)
+在持久会话中添加 `--recover-core` 后，合成器故障或正在运行的私有 Xvfb 退出时，监督进程会沿用原配置、启动选项和会话目录，重建显示服务、合成器和应用环境。已启用锁屏时，新会话从保护状态开始。远程用户用根目录更新后的 `remote-url` 重新连接。[会话自动恢复](docs/verification/2026-11-23-m1-core-recovery.md)
 
 同时启用 `--with-logind-sleep-lock` 时，新会话先呈现黑色保护帧，等 logind 确认系统已唤醒后才显示锁屏认证。如果 logind 暂时无法识别新会话，黑屏持续到绑定恢复。仍可通过 `sessionctl.py <会话目录> stop` 停止会话。[Core 恢复期间的挂起保护](docs/verification/2026-11-23-m3-logind-core-recovery.md)
 

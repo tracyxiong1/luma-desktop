@@ -252,7 +252,7 @@ def session_options():
     parser.add_argument("--profile", choices=("debug", "release"), default="debug")
     parser.add_argument("--session-profile", type=Path, help="reuse a private desktop settings, data and state directory")
     parser.add_argument("--recover-core", action="store_true",
-                        help="restart a failed compositor session with the same private profile")
+                        help="restart after a compositor or private display failure with the same profile")
     locking = parser.add_mutually_exclusive_group()
     locking.add_argument("--with-lock-screen", action="store_true",
                          help="enable Super+L using the built-in PAM lock screen")

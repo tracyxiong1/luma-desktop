@@ -7,6 +7,7 @@ import time
 
 RESTART_LIMIT = 2
 RESTART_WINDOW_NS = 60 * 1_000_000_000
+RECOVERABLE_COMPONENTS = ('compositor', 'display_backend')
 
 
 class CoreRecovery:
@@ -26,7 +27,7 @@ class CoreRecovery:
         self.stopping = True
 
     def can_restart(self, failure):
-        return (not self.stopping and failure is not None and failure.get('component') == 'compositor'
+        return (not self.stopping and failure is not None and failure.get('component') in RECOVERABLE_COMPONENTS
                 and not failure.get('cleanup_incomplete')
                 and sum(failure['detected_ns'] - time_ns < RESTART_WINDOW_NS for time_ns in self.failures)
                 < RESTART_LIMIT)
@@ -39,7 +40,8 @@ class CoreRecovery:
         failure = manifest.get('session_failure')
         if mirror['session_status'] in ('stopping', 'failed') and self.can_restart(failure):
             mirror.update(session_status='recovering', remote=None)
-        elif self.stopping and mirror['session_status'] == 'failed' and failure and failure['component'] == 'compositor':
+        elif (self.stopping and mirror['session_status'] == 'failed' and failure
+              and failure['component'] in RECOVERABLE_COMPONENTS):
             mirror.update(session_status='stopped', remote=None)
         url = self.root/'remote-url'
         link = self.directory/'remote-url'
