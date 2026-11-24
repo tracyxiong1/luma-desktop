@@ -1171,64 +1171,143 @@ ApplicationWindow {
                 anchors.fill: parent
                 anchors.leftMargin: 8
                 anchors.rightMargin: 8
-                ListView {
+                Flickable {
                     id: tabs
                     Layout.fillWidth: true
                     Layout.fillHeight: true
-                    orientation: ListView.Horizontal
+                    contentWidth: tabRow.implicitWidth
+                    contentHeight: height
+                    flickableDirection: Flickable.HorizontalFlick
+                    boundsBehavior: Flickable.StopAtBounds
                     clip: true
-                    spacing: 4
-                    model: browser.tabs
-                    currentIndex: browser.activeTab
-                    delegate: Button {
-                        id: tabButton
-                        required property int index
-                        required property var modelData
-                        objectName: "file-tab-" + index
-                        readonly property string dropMode: tabDrop.showingTarget ? tabDrop.mode : ""
-                        width: Math.min(220, Math.max(100, implicitWidth))
-                        height: root.compactHeight ? 28 : 36
-                        text: modelData.title
-                        checked: browser.activeTab === index
-                        checkable: true
-                        Accessible.name: "Tab " + modelData.title
-                        onClicked: browser.switchTab(index)
-                        contentItem: Label {
-                            text: tabButton.text
-                            textFormat: Text.PlainText
-                            color: theme.tokens.colors.text
-                            horizontalAlignment: Text.AlignHCenter
-                            elide: Text.ElideMiddle
+                    Accessible.role: Accessible.PageTabList
+                    Accessible.name: "Folder tabs"
+                    readonly property int selectedIndex: browser.activeTab
+                    readonly property Item focusedTab: root.activeFocusItem && root.activeFocusItem.parent === tabRow
+                        ? root.activeFocusItem : null
+                    readonly property int keyboardIndex: focusedTab ? focusedTab.index : selectedIndex
+                    readonly property real endX: Math.max(0, contentWidth - width)
+
+                    function reveal(button) {
+                        if (!button) return
+                        cancelFlick()
+                        const nextX = button.x < contentX ? button.x : Math.max(contentX, button.x + button.width - width)
+                        contentX = Math.max(0, Math.min(nextX, endX))
+                    }
+                    function revealCurrent() {
+                        reveal(focusedTab || tabButtons.itemAt(selectedIndex))
+                    }
+                    function focusTab(index) {
+                        const button = tabButtons.itemAt(index)
+                        if (button) button.forceActiveFocus(Qt.TabFocusReason)
+                    }
+                    function selectionChanged() {
+                        if (focusedTab) focusTab(selectedIndex)
+                        revealCurrent()
+                    }
+                    onSelectedIndexChanged: Qt.callLater(selectionChanged)
+                    onContentWidthChanged: Qt.callLater(revealCurrent)
+                    onWidthChanged: Qt.callLater(revealCurrent)
+
+                    WheelHandler {
+                        target: null
+                        acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
+                        onWheel: event => {
+                            if (!tabs.endX || event.pixelDelta.x || event.angleDelta.x) {
+                                event.accepted = false
+                                return
+                            }
+                            const delta = event.pixelDelta.y
+                                || event.angleDelta.y / 120 * Qt.styleHints.wheelScrollLines * tabs.height
+                            if (delta) {
+                                tabs.cancelFlick()
+                                tabs.contentX = Math.max(0, Math.min(tabs.contentX - delta, tabs.endX))
+                            } else {
+                                event.accepted = false
+                            }
                         }
-                        Label {
-                            anchors.right: parent.right
-                            anchors.bottom: parent.bottom
-                            anchors.margins: 3
-                            visible: tabButton.dropMode === "move"
-                            text: "Move"
-                            font.pixelSize: theme.tokens.font.caption
-                            color: theme.tokens.colors.text
-                            background: Rectangle { color: theme.tokens.colors.surface }
-                        }
-                        Rectangle {
-                            anchors.fill: parent
-                            visible: tabButton.dropMode.length > 0
-                            color: "transparent"
-                            border.color: theme.tokens.colors.focus
-                            border.width: 2
-                            radius: 3
-                        }
-                        FileDropArea {
-                            id: tabDrop
-                            anchors.fill: parent
-                            destinationKind: "tab"
-                            destinationIndex: tabButton.modelData.id
-                        }
-                        ToolTip {
-                            id: tabTip
-                            visible: tabButton.hovered
-                            text: modelData.path
-                            contentItem: Label { text: tabTip.text; textFormat: Text.PlainText; color: theme.tokens.colors.text }
+                    }
+                    Row {
+                        id: tabRow
+                        spacing: 4
+                        Repeater {
+                            id: tabButtons
+                            model: browser.tabs
+                            Button {
+                                id: tabButton
+                                required property int index
+                                required property var modelData
+                                objectName: "file-tab-" + index
+                                readonly property string dropMode: tabDrop.showingTarget ? tabDrop.mode : ""
+                                width: Math.min(tabs.width, 220, Math.max(100, implicitWidth))
+                                height: root.compactHeight ? 28 : 36
+                                text: modelData.title
+                                checked: tabs.selectedIndex === index
+                                checkable: true
+                                autoExclusive: true
+                                focusPolicy: tabs.keyboardIndex === index ? Qt.StrongFocus : Qt.ClickFocus
+                                Accessible.role: Accessible.PageTab
+                                Accessible.name: modelData.title
+                                Accessible.description: modelData.path
+                                Accessible.focusable: true
+                                Accessible.selectable: true
+                                Accessible.selected: tabs.selectedIndex === index
+                                Accessible.onPressAction: activate()
+                                onClicked: activate()
+                                onActiveFocusChanged: if (activeFocus) tabs.reveal(tabButton)
+                                Keys.onLeftPressed: tabs.focusTab(index - 1)
+                                Keys.onRightPressed: tabs.focusTab(index + 1)
+                                Keys.onPressed: event => {
+                                    if (event.key !== Qt.Key_Home && event.key !== Qt.Key_End) return
+                                    event.accepted = true
+                                    tabs.focusTab(event.key === Qt.Key_Home ? 0 : tabButtons.count - 1)
+                                }
+                                Keys.onReturnPressed: activate()
+                                Keys.onEnterPressed: activate()
+
+                                function activate() {
+                                    if (!root.active || root.chromeBlocked || previewDialog.visible) return
+                                    forceActiveFocus()
+                                    browser.switchTab(index)
+                                }
+                                contentItem: Label {
+                                    text: tabButton.text
+                                    textFormat: Text.PlainText
+                                    color: theme.tokens.colors.text
+                                    horizontalAlignment: Text.AlignHCenter
+                                    elide: Text.ElideMiddle
+                                }
+                                Label {
+                                    anchors.right: parent.right
+                                    anchors.bottom: parent.bottom
+                                    anchors.margins: 3
+                                    visible: tabButton.dropMode === "move"
+                                    text: "Move"
+                                    font.pixelSize: theme.tokens.font.caption
+                                    color: theme.tokens.colors.text
+                                    background: Rectangle { color: theme.tokens.colors.surface }
+                                }
+                                Rectangle {
+                                    anchors.fill: parent
+                                    visible: tabButton.dropMode.length > 0
+                                    color: "transparent"
+                                    border.color: theme.tokens.colors.focus
+                                    border.width: 2
+                                    radius: 3
+                                }
+                                FileDropArea {
+                                    id: tabDrop
+                                    anchors.fill: parent
+                                    destinationKind: "tab"
+                                    destinationIndex: tabButton.modelData.id
+                                }
+                                ToolTip {
+                                    id: tabTip
+                                    visible: tabButton.hovered
+                                    text: modelData.path
+                                    contentItem: Label { text: tabTip.text; textFormat: Text.PlainText; color: theme.tokens.colors.text }
+                                }
+                            }
                         }
                     }
                 }
@@ -2043,9 +2122,9 @@ ApplicationWindow {
             let locations = [];
             let crumbs = [];
             let tabTargets = [];
-            for (let item of tabs.contentItem.children) {
-                if (item.objectName && item.objectName.indexOf("file-tab-") === 0)
-                    tabTargets.push({index: item.index, mode: item.dropMode, geometry: box(item)});
+            for (let index = 0; index < tabButtons.count; ++index) {
+                const item = tabButtons.itemAt(index);
+                if (item) tabTargets.push({index: index, mode: item.dropMode, geometry: box(item)});
             }
             for (let item of listing.contentItem.children) {
                 if (item.objectName && item.objectName.indexOf("file-row-") === 0)

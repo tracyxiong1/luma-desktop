@@ -46,6 +46,7 @@ def main():
     parser.add_argument('--copy-location', action='store_true', help='paste Files path and URL text into the real Notes editor')
     parser.add_argument('--breadcrumb-focus', action='store_true', help='verify keyboard focus reveals clipped path buttons')
     parser.add_argument('--breadcrumb-wheel', action='store_true', help='verify a wheel can reach clipped path buttons')
+    parser.add_argument('--tab-accessibility', action='store_true', help='verify keyboard and AT-SPI across sixteen Files tabs')
     parser.add_argument('--recovery', action='store_true')
     parser.add_argument('--contrast', action='store_true', help='exercise high contrast during Files recovery')
     parser.add_argument('--accent', action='store_true', help='exercise the chosen accent on a real Files row')
@@ -155,7 +156,7 @@ def main():
         flags=['--with-remote']if args.remote_input else['--max-output-size','3200x2400']
         environment = (dict(os.environ, QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1')
                        if args.orca_runtime or args.scan_stability or args.batch_status or args.breadcrumb_focus
-                       or args.preview_keyboard or args.new_folder or args.context_menu else None)
+                       or args.preview_keyboard or args.new_folder or args.context_menu or args.tab_accessibility else None)
         process=subprocess.Popen([*launch,'--with-demo',*flags,'--output-dir',str(run)], env=environment,
             stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
         def ready():
@@ -612,6 +613,104 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
             ev('key','ctrl+w');wait(lambda:len(files()['tabs'])==1 and not files()['busy'],'close active tab leaves original window')
             assert window()['id']==original['id']and files()['hidden']
             record('actual New/Switch/Close tab shortcuts retain independent paths and hidden-file preferences')
+            if args.tab_accessibility:
+                output = state()['outputs'][0]
+                if remote:
+                    remote.configure_output(640, 480, 1.5)
+                    wait(lambda: files()['ui']['scale'] == 1.5 and window()['width'] <= 640
+                         and not window()['layout_pending'], 'the tab strip fits the narrow output')
+                duplicate = 'Repeated folder name with a long title'
+                folders = [fixture/f'Tab parent {i:02}'/(duplicate if i in (0, 15) else f'Folder {i:02}')
+                           for i in range(16)]
+
+                def locate_tab_folder(path):
+                    ev('key', 'ctrl+l')
+                    ev('type', '--clearmodifiers', str(path))
+                    ev('key', 'Return')
+                    return loaded(path)
+
+                for index, folder in enumerate(folders):
+                    folder.mkdir(parents=True)
+                    (folder/f'Page-{index:02}.txt').write_text('tab fixture')
+                    if index:
+                        ev('key', 'ctrl+t')
+                        wait(lambda: len(files()['tabs']) == index + 1 and files()['active'] == index,
+                             f'new real tab {index + 1}')
+                    locate_tab_folder(folder)
+
+                def tab_in_view(index, *, focused=False):
+                    ui = files()['ui']
+                    viewport = ui['tabs']
+                    box = next((tab['geometry'] for tab in ui['tabTargets'] if tab['index'] == index), None)
+                    return box if (box and (not focused or box['focused']) and box['x'] >= viewport['x'] - 0.5
+                                   and box['x'] + box['width'] <= viewport['x'] + viewport['width'] + 0.5) else None
+
+                accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+                actor = accessibility(session, run)
+                wait(lambda: actor.request('retarget', pid=app_pid), 'Files AT-SPI application for tabs')
+                snapshot = actor.snapshot()
+                tab_list = next((node for node in snapshot if node.get('role') == 'page tab list'), None)
+                tab_nodes = [node for node in snapshot if node.get('role') == 'page tab']
+                result['tab_accessibility'] = dict(output=state()['outputs'][0], viewport=files()['ui']['tabs'],
+                    nodes=tab_nodes, legacy_buttons=[node for node in snapshot if node.get('name', '').startswith('Tab ')])
+                assert tab_list and tab_list['name'] == 'Folder tabs' and len(tab_nodes) == 16, result['tab_accessibility']
+                assert [node['name'] for node in tab_nodes] == [path.name for path in folders]
+                assert [node['description'] for node in tab_nodes] == list(map(str, folders))
+                assert all(node['parent'] == [tab_list['service'], tab_list['path']] for node in tab_nodes)
+                assert [node['description'] for node in tab_nodes if 'selected' in node['states']] == [str(folders[-1])]
+                record('all sixteen tabs expose page-tab roles, full folder paths and one selected tab')
+
+                assert tab_in_view(15) and not tab_in_view(0)
+                refresh_node = actor.node('Refresh folder')
+                assert actor.request('focus', path=refresh_node['path'])
+                ev('key', 'Tab')
+                wait(lambda: tab_in_view(15, focused=True), 'Tab enters the strip at the selected tab')
+                for key, index in (('Left', 14), ('Home', 0), ('Right', 1), ('End', 15), ('Home', 0)):
+                    ev('key', key)
+                    wait(lambda: tab_in_view(index, focused=True), f'{key} reveals the whole focused tab')
+                    node = next(node for node in actor.snapshot() if node['path'] == tab_nodes[index]['path'])
+                    assert 'focused' in node['states'] and files()['active'] == 15, node
+                ev('key', 'Tab')
+                actor.node('New tab', focused=True)
+                ev('key', 'shift+Tab')
+                wait(lambda: tab_in_view(15, focused=True), 'Shift+Tab returns to the selected tab')
+                ev('key', 'Home')
+                ev('key', 'Return')
+                assert [row['name'] for row in loaded(folders[0])['rows']] == ['Page-00.txt']
+                assert files()['active'] == 0
+                record('Tab and arrow/Home/End input reveal focused tabs, and Return opens the focused directory')
+
+                assert not tab_in_view(15)
+                assert actor.request('press', path=tab_nodes[15]['path'])
+                assert [row['name'] for row in loaded(folders[15])['rows']] == ['Page-15.txt']
+                wait(lambda: tab_in_view(15), 'AT-SPI activation scrolls the selected tab into view')
+                selected = [node['path'] for node in actor.snapshot()
+                            if node.get('role') == 'page tab' and 'selected' in node['states']]
+                assert selected == [tab_nodes[15]['path']]
+                ev('key', 'ctrl+Tab')
+                loaded(folders[0])
+                wait(lambda: tab_in_view(0), 'Ctrl+Tab shows the newly selected tab after wrapping')
+                record('AT-SPI activates a clipped tab and Ctrl+Tab wraps to the first full tab')
+
+                ev('mousemove', *box_point(files()['ui']['tabs']), 'click', 5)
+                wait(lambda: not tab_in_view(0), 'the vertical wheel scrolls the tabs horizontally')
+                assert files()['active'] == 0
+                next_tab = wait(lambda: tab_in_view(2), 'wheel exposes the third tab')
+                click_box(next_tab)
+                assert [row['name'] for row in loaded(folders[2])['rows']] == ['Page-02.txt']
+                ev('key', 'Right', 'space')
+                assert [row['name'] for row in loaded(folders[3])['rows']] == ['Page-03.txt']
+                record('the pointer wheel, click and Space reach and activate tabs without moving the file selection')
+                actor.close()
+                actor = None
+                for count in range(15, 0, -1):
+                    ev('key', 'ctrl+w')
+                    wait(lambda: len(files()['tabs']) == count and not files()['busy'], 'close an overflow tab')
+                locate_tab_folder(fixture)
+                if remote:
+                    remote.configure_output(output['width'], output['height'], output['scale'])
+                    wait(lambda: files()['ui']['scale'] == output['scale'] and not window()['layout_pending'],
+                         'the Files window returns to the original output')
             click('sort');ev('key','Down');ev('key','Return')
             wait(lambda:files()['sort']==1 and not files()['busy'],'actual size sorting')
             regular=[r for r in files()['rows']if not r['directory']];assert[r['size']for r in regular]==sorted(r['size']for r in regular)
