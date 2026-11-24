@@ -1,0 +1,58 @@
+diff --git a/src/xwayland/xwm/mod.rs b/src/xwayland/xwm/mod.rs
+--- a/src/xwayland/xwm/mod.rs
++++ b/src/xwayland/xwm/mod.rs
+@@ -535,6 +535,7 @@
+     native_owner: Option<X11Window>,
+     mime_types: Vec<String>,
+     source_mime_atoms: Vec<(String, Atom)>,
++    source_generation: u64,
+     targets_window: Option<X11Window>,
+     timestamp: u32,
+ 
+@@ -548,6 +549,7 @@
+     reply_timer: Option<RegistrationToken>,
+     window: X11Window,
+     target: Atom,
++    source_generation: u64,
+     text: bool,
+     notified: bool,
+ 
+@@ -898,6 +900,7 @@
+             native_owner: None,
+             mime_types: Vec::new(),
+             source_mime_atoms: Vec::new(),
++            source_generation: 0,
+             targets_window: None,
+             timestamp: x11rb::CURRENT_TIME,
+             incoming: Vec::new(),
+@@ -1722,6 +1725,7 @@
+             reply_timer: None,
+             window: incoming_window,
+             target: atom,
++            source_generation: selection.source_generation,
+             text: standard_text_target.is_some(),
+             notified: false,
+             incr: false,
+@@ -2339,6 +2343,7 @@
+                 // A queued echo for a retired owner cannot reopen an offer.
+                 return Ok(());
+             }
++            selection.source_generation += 1;
+             selection.source_mime_atoms.clear();
+             if let Some(window) = selection.targets_window.take() {
+                 conn.destroy_window(window)?;
+@@ -2397,6 +2402,14 @@
+             // Validate transfer replies before TARGETS/property dispatch, so
+             // malformed replies cannot bypass the one-shot target contract.
+             if let Some(pos) = selection.incoming.iter().position(|t| t.window == n.requestor) {
++                // ConvertSelection is routed by the server to its current owner. If
++                // ownership changed before the first reply, its data is no longer
++                // attributable to the offered source. Established INCR streams use
++                // the original requestor property and can finish independently.
++                if selection.incoming[pos].source_generation != selection.source_generation {
++                    selection.incoming.remove(pos).destroy(loop_handle);
++                    return Ok(());
++                }
+                 if selection.incoming[pos].notified
+                     || n.target != selection.incoming[pos].target
+                     || ![x11rb::NONE, xwm.atoms._WL_SELECTION].contains(&n.property)

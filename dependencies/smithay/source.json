@@ -175,6 +175,10 @@
     {
       "path": "dependencies/smithay/0043-expire-stalled-wayland-selection-sources.patch",
       "sha256": "1e7ca2d1e199f363c5a16c2c3ea44dcc7f7b94ea2b0791ba2077f769666156a6"
+    },
+    {
+      "path": "dependencies/smithay/0044-bind-x11-selection-reads-to-source-generation.patch",
+      "sha256": "92d648902be4e50442acc3acabcace045f864bda2717e4ee79a52c68a5ae2361"
     }
   ]
 }

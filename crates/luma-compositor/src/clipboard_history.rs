@@ -31,7 +31,7 @@ const FORMATTING_TYPES: [&str; 2] = ["text/html", "text/markdown"];
 
 #[derive(Clone, Debug)]
 pub enum SelectionOwner {
-    Xwayland(XwmId),
+    Xwayland { xwm: XwmId, generation: u64 },
     History(u64),
     Remote(u64),
 }
@@ -554,11 +554,11 @@ impl Luma {
         write: OwnedFd,
     ) -> Result<(), &'static str> {
         let owner = data_device::current_data_device_selection_userdata(&self.seat);
-        if let Some(SelectionOwner::Xwayland(id)) = owner.as_deref() {
+        if let Some(SelectionOwner::Xwayland { xwm, .. }) = owner.as_deref() {
             let xwm = self
                 .xwm
                 .as_mut()
-                .filter(|xwm| xwm.id() == *id)
+                .filter(|state| state.id() == *xwm)
                 .ok_or("clipboard_unavailable")?;
             xwm.send_selection(
                 SelectionTarget::Clipboard,

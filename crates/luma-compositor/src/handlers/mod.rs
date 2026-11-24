@@ -113,8 +113,15 @@ impl SelectionHandler for Luma {
             return;
         }
         match owner {
-            SelectionOwner::Xwayland(owner) => {
-                if let Some(xwm) = self.xwm.as_mut().filter(|xwm| xwm.id() == *owner) {
+            SelectionOwner::Xwayland { xwm, generation } => {
+                let current = match target {
+                    SelectionTarget::Clipboard => self.clipboard_generation,
+                    SelectionTarget::Primary => self.primary_generation,
+                };
+                if *generation != current {
+                    return;
+                }
+                if let Some(xwm) = self.xwm.as_mut().filter(|state| state.id() == *xwm) {
                     if let Err(error) =
                         xwm.send_selection(target, mime_type, fd, self.loop_handle.clone())
                     {

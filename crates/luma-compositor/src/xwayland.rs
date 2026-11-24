@@ -385,7 +385,7 @@ impl XwmHandler for Luma {
                 data_device::current_data_device_selection_userdata(&self.seat).and_then(|owner| {
                     match &*owner {
                         SelectionOwner::History(id) => Some(*id),
-                        SelectionOwner::Xwayland(_) | SelectionOwner::Remote(_) => None,
+                        SelectionOwner::Xwayland { .. } | SelectionOwner::Remote(_) => None,
                     }
                 });
             if let Some(id) = history {
@@ -418,7 +418,10 @@ impl XwmHandler for Luma {
                         &self.display_handle,
                         &self.seat,
                         mime_types,
-                        SelectionOwner::Xwayland(xwm),
+                        SelectionOwner::Xwayland {
+                            xwm,
+                            generation: self.clipboard_generation,
+                        },
                     );
                 }
                 SelectionTarget::Primary => {
@@ -427,7 +430,10 @@ impl XwmHandler for Luma {
                         &self.display_handle,
                         &self.seat,
                         mime_types,
-                        SelectionOwner::Xwayland(xwm),
+                        SelectionOwner::Xwayland {
+                            xwm,
+                            generation: self.primary_generation,
+                        },
                     );
                 }
             }
@@ -437,7 +443,7 @@ impl XwmHandler for Luma {
         match target {
             SelectionTarget::Clipboard => {
                 if data_device::current_data_device_selection_userdata(&self.seat).is_some_and(
-                    |owner| matches!(&*owner, SelectionOwner::Xwayland(id) if *id == xwm),
+                    |owner| matches!(&*owner, SelectionOwner::Xwayland { xwm: id, .. } if *id == xwm),
                 ) {
                     self.clipboard_generation += 1;
                     self.observe_remote_clipboard_selection(None);
@@ -446,7 +452,7 @@ impl XwmHandler for Luma {
             }
             SelectionTarget::Primary => {
                 if primary_selection::current_primary_selection_userdata(&self.seat).is_some_and(
-                    |owner| matches!(&*owner, SelectionOwner::Xwayland(id) if *id == xwm),
+                    |owner| matches!(&*owner, SelectionOwner::Xwayland { xwm: id, .. } if *id == xwm),
                 ) {
                     primary_selection::clear_primary_selection(&self.display_handle, &self.seat);
                     self.primary_generation += 1;

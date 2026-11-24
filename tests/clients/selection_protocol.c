@@ -21,6 +21,7 @@
 #define IO_BUDGET (256 * 1024)
 struct offer {
     struct wl_data_offer *object;
+    struct zwp_primary_selection_offer_v1 *primary_object;
     char **mimes;
     size_t count;
     struct offer *next;
@@ -59,12 +60,12 @@ static struct wl_data_device_manager *manager;
 static struct wl_data_device *device;
 static struct zwp_primary_selection_device_manager_v1 *primary_manager;
 static struct zwp_primary_selection_device_v1 *primary_device;
-static struct zwp_primary_selection_offer_v1 *primary_selection;
 static struct wl_surface *surface;
 static struct xdg_surface *xdg;
 static struct xdg_toplevel *top;
 static struct wl_buffer *buffer;
 static struct offer *offers, *selection, *held_selection;
+static struct offer *primary_selection, *held_primary_selection;
 static struct source *sources, *current_source;
 static struct send_job sends[MAX_SENDS];
 static char held_send_mime[256];
@@ -86,6 +87,12 @@ static void json_string(FILE *out, const char *text) {
     }
     fputc('"', out);
 }
+static void json_mimes(FILE *out, const struct offer *offer) {
+    if (offer) for (size_t i = 0; i < offer->count; i++) {
+        if (i) fputc(',', out);
+        json_string(out, offer->mimes[i]);
+    }
+}
 static void save(void) {
     char temporary[4096];
     if (snprintf(temporary, sizeof temporary, "%s.tmp", log_path) >= (int)sizeof temporary) abort();
@@ -100,10 +107,9 @@ static void save(void) {
             "\"keyboard_focus\":%s,\"input_serial\":%u,\"offer_generation\":%u,\"mimes\":[",
             seq, sync_seq, ready ? "true" : "false", active ? "true" : "false",
             keyboard_focus ? "true" : "false", input_serial, offer_generation);
-    if (selection) for (size_t i = 0; i < selection->count; i++) {
-        if (i) fputc(',', out);
-        json_string(out, selection->mimes[i]);
-    }
+    json_mimes(out, selection);
+    fputs("],\"primary_mimes\":[", out);
+    json_mimes(out, primary_selection);
     fprintf(out, "],\"receive\":{\"pipe_capacity\":%d,\"bytes\":%" PRIu64 ",\"eof\":%s,\"reading\":%s,\"active\":%s,\"error\":",
             receive_capacity, receive_bytes, receive_eof ? "true" : "false", reading ? "true" : "false", receiving ? "true" : "false");
     json_string(out, receive_error);
@@ -247,44 +253,57 @@ static void primary_cancelled(void *data, struct zwp_primary_selection_source_v1
 static const struct zwp_primary_selection_source_v1_listener primary_source_listener = {
     .send=primary_send, .cancelled=primary_cancelled
 };
-static void primary_offer_mime(void *data, struct zwp_primary_selection_offer_v1 *offer, const char *mime) {
-    (void)data; (void)offer; (void)mime;
+static struct offer *allocate_offer(void) {
+    struct offer *offer = calloc(1, sizeof *offer); if (!offer) abort();
+    offer->next = offers; offers = offer;
+    return offer;
 }
-static const struct zwp_primary_selection_offer_v1_listener primary_offer_listener = {.offer=primary_offer_mime};
-static void primary_data_offer(void *data, struct zwp_primary_selection_device_v1 *dev,
-                               struct zwp_primary_selection_offer_v1 *offer) {
-    (void)data; (void)dev;
-    zwp_primary_selection_offer_v1_add_listener(offer, &primary_offer_listener, NULL);
-}
-static void primary_changed(void *data, struct zwp_primary_selection_device_v1 *dev,
-                            struct zwp_primary_selection_offer_v1 *offer) {
-    (void)data; (void)dev;
-    if (primary_selection && primary_selection != offer) zwp_primary_selection_offer_v1_destroy(primary_selection);
-    primary_selection = offer;
-}
-static const struct zwp_primary_selection_device_v1_listener primary_device_listener = {
-    .data_offer=primary_data_offer, .selection=primary_changed
-};
-static void offer_mime(void *data, struct wl_data_offer *object, const char *mime) {
-    (void)object; struct offer *offer = data;
+static void remember_mime(struct offer *offer, const char *mime) {
     if (offer->count >= 1024) { snprintf(command_error, sizeof command_error, "offer exceeds fixture capacity"); return; }
     char **values = realloc(offer->mimes, (offer->count + 1) * sizeof *values);
     if (!values) abort();
     offer->mimes = values; offer->mimes[offer->count++] = strdup(mime);
     if (!offer->mimes[offer->count - 1]) abort();
 }
+static void destroy_offer(struct offer *offer);
+static void primary_offer_mime(void *data, struct zwp_primary_selection_offer_v1 *offer, const char *mime) {
+    (void)offer; remember_mime(data, mime);
+}
+static const struct zwp_primary_selection_offer_v1_listener primary_offer_listener = {.offer=primary_offer_mime};
+static void primary_data_offer(void *data, struct zwp_primary_selection_device_v1 *dev,
+                               struct zwp_primary_selection_offer_v1 *offer) {
+    (void)data; (void)dev;
+    struct offer *value = allocate_offer();
+    value->primary_object = offer;
+    zwp_primary_selection_offer_v1_add_listener(offer, &primary_offer_listener, value);
+}
+static void primary_changed(void *data, struct zwp_primary_selection_device_v1 *dev,
+                            struct zwp_primary_selection_offer_v1 *offer) {
+    (void)data; (void)dev;
+    struct offer *next = offer ? zwp_primary_selection_offer_v1_get_user_data(offer) : NULL;
+    if (primary_selection && primary_selection != next && primary_selection != held_primary_selection)
+        destroy_offer(primary_selection);
+    primary_selection = next; save();
+}
+static const struct zwp_primary_selection_device_v1_listener primary_device_listener = {
+    .data_offer=primary_data_offer, .selection=primary_changed
+};
+static void offer_mime(void *data, struct wl_data_offer *object, const char *mime) {
+    (void)object; remember_mime(data, mime);
+}
 static const struct wl_data_offer_listener offer_listener = {.offer=offer_mime};
 static void device_offer(void *data, struct wl_data_device *object, struct wl_data_offer *value) {
     (void)data; (void)object;
-    struct offer *offer = calloc(1, sizeof *offer); if (!offer) abort();
-    offer->object = value; offer->next = offers; offers = offer;
+    struct offer *offer = allocate_offer();
+    offer->object = value;
     wl_data_offer_add_listener(value, &offer_listener, offer);
 }
 static void destroy_offer(struct offer *offer) {
     struct offer **entry = &offers;
     while (*entry && *entry != offer) entry = &(*entry)->next;
     if (*entry) *entry = offer->next;
-    wl_data_offer_destroy(offer->object);
+    if (offer->primary_object) zwp_primary_selection_offer_v1_destroy(offer->primary_object);
+    else wl_data_offer_destroy(offer->object);
     for (size_t i = 0; i < offer->count; i++) free(offer->mimes[i]);
     free(offer->mimes); free(offer);
 }
@@ -401,11 +420,14 @@ static bool has_mime(const struct offer *offer, const char *mime) {
     if (offer) for (size_t i = 0; i < offer->count; i++) if (!strcmp(mime, offer->mimes[i])) return true;
     return false;
 }
-static void set_primary_source(struct source *source) {
+static void watch_primary(void) {
     if (!primary_device) {
         primary_device = zwp_primary_selection_device_manager_v1_get_device(primary_manager, seat);
         zwp_primary_selection_device_v1_add_listener(primary_device, &primary_device_listener, NULL);
     }
+}
+static void set_primary_source(struct source *source) {
+    watch_primary();
     source->primary_object = zwp_primary_selection_device_manager_v1_create_source(primary_manager);
     zwp_primary_selection_source_v1_add_listener(source->primary_object, &primary_source_listener, source);
     zwp_primary_selection_source_v1_offer(source->primary_object, source->formats[0].mime);
@@ -440,15 +462,25 @@ static void command(char *line) {
         strcpy(held_send_mime, words[1]);
     } else if (!strcmp(words[0], "resume-send") && count == 1) {
         held_send_mime[0] = 0;
-    } else if (!strcmp(words[0], "hold-offer") && count == 1) {
-        if (!selection) snprintf(command_error, sizeof command_error, "no current offer");
+    } else if (!strcmp(words[0], "watch-primary") && count == 1) {
+        if (primary_manager) watch_primary();
+        else snprintf(command_error, sizeof command_error, "primary selection unavailable");
+    } else if ((!strcmp(words[0], "hold-offer") || !strcmp(words[0], "hold-primary")) && count == 1) {
+        bool primary = !strcmp(words[0], "hold-primary");
+        struct offer *current = primary ? primary_selection : selection;
+        struct offer **held = primary ? &held_primary_selection : &held_selection;
+        if (!current) snprintf(command_error, sizeof command_error, "no current offer");
         else {
-            if (held_selection && held_selection != selection) destroy_offer(held_selection);
-            held_selection = selection;
+            if (*held && *held != current) destroy_offer(*held);
+            *held = current;
         }
-    } else if ((!strcmp(words[0], "receive") || !strcmp(words[0], "receive-held")) &&
+    } else if ((!strcmp(words[0], "receive") || !strcmp(words[0], "receive-held") ||
+                !strcmp(words[0], "receive-primary") || !strcmp(words[0], "receive-primary-held")) &&
                (count == 4 || (count == 5 && !strcmp(words[4], "page")))) {
-        struct offer *offer = strcmp(words[0], "receive") ? held_selection : selection;
+        struct offer *offer = selection;
+        if (!strcmp(words[0], "receive-held")) offer = held_selection;
+        if (!strcmp(words[0], "receive-primary")) offer = primary_selection;
+        if (!strcmp(words[0], "receive-primary-held")) offer = held_primary_selection;
         if (receiving) snprintf(command_error, sizeof command_error, "receive already active; cancel first");
         else if (!has_mime(offer, words[1])) snprintf(command_error, sizeof command_error, "MIME absent from current offer");
         else if (strcmp(words[3], "0") && strcmp(words[3], "1")) snprintf(command_error, sizeof command_error, "paused must be 0 or 1");
@@ -463,7 +495,9 @@ static void command(char *line) {
             } else {
                 receive_fd = fds[0]; receive_capacity = fcntl(receive_fd, F_GETPIPE_SZ); receiving = true; reading = !strcmp(words[3], "0");
                 receive_bytes = 0; receive_eof = false; receive_error[0] = 0;
-                wl_data_offer_receive(offer->object, words[1], fds[1]); close(fds[1]);
+                if (offer->primary_object) zwp_primary_selection_offer_v1_receive(offer->primary_object, words[1], fds[1]);
+                else wl_data_offer_receive(offer->object, words[1], fds[1]);
+                close(fds[1]);
             }
         }
     } else if (!strcmp(words[0], "read") && count == 1) {
@@ -574,14 +608,13 @@ finish:
     receive_close();
     for (int i = 0; i < MAX_SENDS; i++) if (sends[i].active) send_close(&sends[i], false);
     while (offers) destroy_offer(offers);
-    selection = NULL;
+    selection = primary_selection = NULL;
     while (sources) {
         struct source *value = sources;
         if (value->object) wl_data_source_destroy(value->object);
         if (value->primary_object) zwp_primary_selection_source_v1_destroy(value->primary_object);
         value->cancelled = true; source_release(value);
     }
-    if (primary_selection) zwp_primary_selection_offer_v1_destroy(primary_selection);
     if (primary_device) zwp_primary_selection_device_v1_destroy(primary_device);
     if (primary_manager) zwp_primary_selection_device_manager_v1_destroy(primary_manager);
     ready = false; save();
