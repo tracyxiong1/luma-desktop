@@ -40,10 +40,9 @@ pub(crate) const RETIRED_MUTATIONS: &[&str] = &[
 
 const MAX_MESSAGE: usize = 8192;
 const MAX_QUEUE: usize = 65536;
-// Reserve room for the snapshot envelope and one bounded command reply.
-// This bounds additional preview state, not the pre-existing window model or
-// a slow subscriber that accumulates multiple snapshots without reading.
-const SWITCHER_MODEL_BUDGET: usize = MAX_QUEUE - MAX_MESSAGE - 1024;
+// Reserve room in the frame for the snapshot envelope. Replies are separate
+// frames, so their maximum size need not reduce the window preview budget.
+const SWITCHER_MODEL_BUDGET: usize = MAX_QUEUE - 1024;
 const MAX_PEERS: usize = 16;
 
 struct Peer {
@@ -53,7 +52,7 @@ struct Peer {
     input: Vec<u8>,
     output: Vec<u8>,
     authenticated: bool,
-    subscribed: bool,
+    subscribed_revision: Option<u64>,
     shell: bool,
     input_method: bool,
     closed: bool,
@@ -61,9 +60,25 @@ struct Peer {
 }
 
 impl Peer {
+    fn wants_snapshot(&self, revision: u64) -> bool {
+        !self.closed
+            && self.output.is_empty()
+            && self
+                .subscribed_revision
+                .is_some_and(|queued| queued != revision)
+    }
+
     fn queue(&mut self, message: &Value) {
         let bytes = serde_json::to_vec(message).expect("JSON value is serializable");
-        if self.output.len() + bytes.len() + 1 > MAX_QUEUE {
+        let Some(room_before_frame) = MAX_QUEUE.checked_sub(bytes.len() + 1) else {
+            self.closed = true;
+            return;
+        };
+        if self.output.len() > room_before_frame && !self.closed {
+            // Flush earlier frames in order before enforcing the byte limit.
+            self.flush();
+        }
+        if self.closed || self.output.len() > room_before_frame {
             self.closed = true;
             return;
         }
@@ -112,6 +127,74 @@ impl Peer {
     }
 }
 
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    fn local_peer() -> (Peer, UnixStream) {
+        let (stream, reader) = UnixStream::pair().unwrap();
+        stream.set_nonblocking(true).unwrap();
+        reader
+            .set_read_timeout(Some(Duration::from_secs(2)))
+            .unwrap();
+        (
+            Peer {
+                id: 1,
+                stream,
+                pid: 1,
+                input: Vec::new(),
+                output: Vec::new(),
+                authenticated: true,
+                subscribed_revision: Some(1),
+                shell: false,
+                input_method: false,
+                closed: false,
+                connected: Instant::now(),
+            },
+            reader,
+        )
+    }
+
+    #[test]
+    fn flushes_existing_frames_in_wire_order_before_the_queue_overflows() {
+        let (mut peer, mut reader) = local_peer();
+        let frames = [json!("x".repeat(40000)), json!("y".repeat(40000))];
+        for frame in &frames {
+            peer.queue(frame);
+        }
+        assert!(!peer.closed);
+        peer.flush();
+        let expected = frames
+            .iter()
+            .map(|frame| format!("{frame}\n"))
+            .collect::<String>();
+        let mut received = vec![0; expected.len()];
+        reader.read_exact(&mut received).unwrap();
+        assert_eq!(received, expected.as_bytes());
+    }
+
+    #[test]
+    fn enforces_the_frame_limit_including_the_delimiter() {
+        let (mut peer, _reader) = local_peer();
+        peer.queue(&json!("x".repeat(MAX_QUEUE - 3)));
+        assert!(!peer.closed);
+        assert_eq!(peer.output.len(), MAX_QUEUE);
+        peer.queue(&json!("x".repeat(MAX_QUEUE - 2)));
+        assert!(peer.closed);
+    }
+
+    #[test]
+    fn subscription_waits_for_queued_bytes_before_taking_the_latest_revision() {
+        let (mut peer, _reader) = local_peer();
+        peer.queue(&json!({"event":"reply"}));
+        assert!(!peer.wants_snapshot(2));
+        peer.flush();
+        assert!(peer.wants_snapshot(3));
+        peer.subscribed_revision = Some(3);
+        assert!(!peer.wants_snapshot(3));
+    }
+}
+
 pub struct Control {
     listener: UnixListener,
     token: String,
@@ -157,18 +240,24 @@ impl Control {
 
     fn refresh(&mut self, state: &mut Luma) -> bool {
         let model = state.control_model();
-        if model != self.model {
+        let changed = model != self.model;
+        if changed {
             self.model = model;
             self.revision += 1;
-            let snapshot = Self::snapshot(&self.epoch, self.revision, &self.model);
-            for peer in &mut self.peers {
-                if peer.subscribed {
-                    peer.queue(&snapshot);
-                }
-            }
-            return true;
         }
-        false
+        let mut snapshot = None;
+        for peer in &mut self.peers {
+            // A full subscription snapshot supersedes earlier revisions that
+            // have not been queued. Leave queued replies and partial frames in
+            // order, then send the newest revision once their bytes drain.
+            if peer.wants_snapshot(self.revision) {
+                peer.queue(snapshot.get_or_insert_with(|| {
+                    Self::snapshot(&self.epoch, self.revision, &self.model)
+                }));
+                peer.subscribed_revision = Some(self.revision);
+            }
+        }
+        changed
     }
 
     pub fn pump(&mut self, state: &mut Luma) {
@@ -199,7 +288,7 @@ impl Control {
                         input: Vec::new(),
                         output: Vec::new(),
                         authenticated: false,
-                        subscribed: false,
+                        subscribed_revision: None,
                         shell: false,
                         input_method: false,
                         closed: false,
@@ -296,7 +385,9 @@ impl Control {
                             reply["remote_input"] = state.remote_input.snapshot();
                         }
                         "subscribe" | "snapshot" => {
-                            peer.subscribed |= command == "subscribe";
+                            if command == "subscribe" || peer.subscribed_revision.is_some() {
+                                peer.subscribed_revision = Some(self.revision);
+                            }
                             reply["status"] = json!("accepted");
                             peer.queue(snapshot.get_or_insert_with(|| {
                                 Self::snapshot(&self.epoch, self.revision, &self.model)
