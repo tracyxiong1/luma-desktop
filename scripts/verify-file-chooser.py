@@ -100,6 +100,8 @@ def main():
                     value=ui().get('ui',{})
                     if name.startswith('choice:'):
                         box=value.get('choiceControls',{}).get(name[7:])
+                    elif name.startswith('row:'):
+                        box=next((row['geometry'] for row in value.get('rows',[]) if row['name']==name[4:]), None)
                     elif name=='windowClose':
                         box=value.get('chrome',{}).get('close')
                     else:
@@ -144,10 +146,12 @@ def main():
                 wait(lambda:not window(),'original chooser window removed')
                 wait(lambda:not any(v['handle']==current['handle']for v in read(desktop/'portal-state.json').get('requests',[])),'backend request retired')
                 return value['results']
-            def choose(name,modifiers=0):
+            def choose(name,modifiers=0,*,focus_listing=True):
                 value=ui();index=next(i for i,row in enumerate(value['rows'])if row['name']==name)
                 # The list's genuine Home/Down path also reaches virtualized rows.
-                click('listing');ev('key','Home')
+                if focus_listing:
+                    click('listing')
+                ev('key','Home')
                 for _ in range(index):ev('key','Down')
                 wait(lambda:ui()['selected']==index,'actual chooser row '+name)
 
@@ -815,14 +819,16 @@ asyncio.run(probe())
             uis[current['pid']]=_transport.identity(current['pid'])
             wait(lambda:window()and window()['visible']and ui().get('ui',{}).get('visible'),'ordinary Qt request opens actual chooser',20)
             result['qt_client_initial_folder'] = ui()['path']
-            if ui()['path'] == str(folder):
-                settled(folder)
-                click('address')
-                wait(lambda: (view := ui()['ui'])['addressFocused'] and view['active'],
-                     'the hinted Qt file chooser receives explicit input focus')
-            else:
-                navigate(folder)
-            choose('02-other.txt');click('accept')
+            assert result['qt_client_initial_folder'] == str(folder)
+            opened = settled(folder)
+            click('address')
+            wait(lambda: (view := ui()['ui'])['addressFocused'] and view['active'],
+                 'the hinted Qt file chooser receives explicit input focus')
+            click('row:'+opened['rows'][0]['name'])
+            wait(lambda: (view := ui()['ui'])['listingFocused'] and view['active'],
+                 'a real file row receives focus in the hinted Qt dialog')
+            choose('02-other.txt', focus_listing=False)
+            click('accept')
             qt_result=wait(lambda:read(qt_state)if read(qt_state).get('result')is not None else None,'QFileDialog returns actual selected path',20)
             assert qt_result['result']==[str(folder/'02-other.txt')],qt_result
             result['qt_client']=qt_result;qt_click('close');assert qt_client.wait(timeout=5)==0
