@@ -349,32 +349,48 @@ Window {
         closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
         x: parentPosition.x
         y: parentPosition.y
+        function copyLocation(action, urls) {
+            const message = desktopItems.copyMenuLocation(uri, itemMenu, action, urls, root.bridge.captureInput())
+            if (!message.length) return
+            root.showCopyNotice(message)
+            close()
+        }
         Component.onCompleted: root.bridge.registerPopup(itemMenu)
-        onOpened: pathAction.forceActiveFocus(Qt.PopupFocusReason)
+        onOpened: openAction.forceActiveFocus(Qt.PopupFocusReason)
         background: Rectangle {
             color: theme.tokens.colors.panel
             radius: theme.tokens.radius.medium
         }
         contentItem: Column {
-            LocationAction {
+            ItemMenuAction {
+                id: openAction
+                text: "Open…"
+                KeyNavigation.up: urlAction
+                KeyNavigation.down: pathAction
+                onInvoked: {
+                    if (desktopItems.openMenuItem(itemMenu.uri, itemMenu, openAction, root.bridge.captureInput()))
+                        itemMenu.close()
+                }
+            }
+            ItemMenuAction {
                 id: pathAction
                 text: "Copy Path"
-                urls: false
-                KeyNavigation.up: urlAction
+                KeyNavigation.up: openAction
                 KeyNavigation.down: urlAction
+                onInvoked: itemMenu.copyLocation(pathAction, false)
             }
-            LocationAction {
+            ItemMenuAction {
                 id: urlAction
                 text: "Copy File URL"
-                urls: true
                 KeyNavigation.up: pathAction
-                KeyNavigation.down: pathAction
+                KeyNavigation.down: openAction
+                onInvoked: itemMenu.copyLocation(urlAction, true)
             }
         }
     }
-    component LocationAction: Button {
+    component ItemMenuAction: Button {
         id: action
-        required property bool urls
+        signal invoked()
         property int enterKey: 0
         width: itemMenu.availableWidth
         height: 36
@@ -382,11 +398,7 @@ Window {
         focusPolicy: Qt.StrongFocus
         Accessible.role: Accessible.MenuItem
         function activate() {
-            if (itemMenu.revision !== desktopItems.revision) return
-            const message = desktopItems.copyMenuLocation(itemMenu.uri, itemMenu, action, urls, root.bridge.captureInput())
-            if (!message.length) return
-            root.showCopyNotice(message)
-            itemMenu.close()
+            if (itemMenu.revision === desktopItems.revision) invoked()
         }
         onClicked: activate()
         onActiveFocusChanged: if (!activeFocus) enterKey = 0

@@ -46,6 +46,8 @@ def pane(desk):
 
 
 def focus_open(desk):
+    wait(lambda: (window := desktop_items.presented_chooser(desk)) and window['active'],
+         'the confirmation window has native keyboard focus')
     for _ in range(8):
         if desktop_items.shell(desk)['content_open']['ui']['open'].get('focused'):
             return
@@ -621,6 +623,7 @@ def main():
                     raw = Path(os.fsdecode(os.fsencode(directory) + b'/Raw-\xff.txt'))
                     for entry in (ordinary, newline, raw):
                         entry.touch()
+                    ordinary.write_text('opened from the desktop menu', encoding='utf-8')
                     wait(lambda: grid(desk)['count'] == 5, 'the desktop renders the three clipboard fixtures')
 
                     def pick_by_name(name, prefix):
@@ -680,22 +683,22 @@ def main():
                     paste(raw.as_uri())
                     record('a held clipboard shortcut cannot copy from a changed desktop selection after release')
 
-                    def icon_point():
+                    def icon_point(name=ordinary.name):
                         surface = desktop_items.panel(desk, 'desktop_items')
-                        row = wait(lambda: desktop_items.row(desk, ordinary.name), 'the menu fixture is visible')
+                        row = wait(lambda: desktop_items.row(desk, name), 'the menu fixture is visible')
                         assert surface
                         offset = surface['geometry_offset']
                         return (round(surface['x'] - offset['x'] + row['x'] + row['width']/2),
                                 round(surface['y'] - offset['y'] + row['y'] + row['height']/2))
 
-                    def open_pointer_menu():
-                        desk.send('mousemove', *icon_point(), 'click', 3)
+                    def open_pointer_menu(name=ordinary.name):
+                        desk.send('mousemove', *icon_point(name), 'click', 3)
                         return wait(lambda: control.request('metrics')['shell_popup_geometry'],
                                     'a right click opens the native icon menu', 5)
 
-                    def click_menu_path(geometry, button='click'):
+                    def click_menu_action(geometry, index, button='click'):
                         desk.send('mousemove', round(geometry['x'] + geometry['width']/2),
-                                  round(geometry['y'] + geometry['height']/4), button, 1)
+                                  round(geometry['y'] + geometry['height']*(index + .5)/3), button, 1)
 
                     def paste_from_menu(expected):
                         wait(lambda: not control.request('metrics')['shell_popup_geometry'], 'the icon menu closed')
@@ -704,10 +707,43 @@ def main():
                         wait(lambda: helpers.read(run/'qt-ime.json').get('text') == expected,
                              'menu clipboard text pastes into the original Notes')
 
+                    geometry = open_pointer_menu()
+                    actor.node('Open…', 'menu item')
+                    click_menu_action(geometry, 0)
+                    chooser, _ = desktop_items.chooser(desk, ordinary, documents.DESKTOP)
+                    wait(lambda: not control.request('metrics')['shell_popup_geometry']
+                         and any(w['id'] == chooser['id'] and w['active'] for w in desk.state()['windows']),
+                         'the pointer menu hands focus to the exact file confirmation')
+                    assert desk.window(documents.APP) is None
+                    desk.send('key', 'Escape')
+                    wait(lambda: not desktop_items.presented_chooser(desk) and note()['active'],
+                         'cancelling the pointer confirmation returns to the original Notes')
+                    record('right-click Open reaches the same confirmation and Cancel returns to the original app')
+
+                    pick_by_name(ordinary.name, 'copied')
+                    context = pane(desk)
+                    desk.send('key', 'Menu')
+                    actor.node('Open…', 'menu item', focused=True)
+                    desk.send('key', 'Return')
+                    chooser, _ = desktop_items.chooser(desk, ordinary, documents.DESKTOP)
+                    wait(lambda: not control.request('metrics')['shell_popup_geometry']
+                         and any(w['id'] == chooser['id'] and w['active'] for w in desk.state()['windows']),
+                         'the keyboard menu hands focus to the exact confirmation')
+                    assert pane(desk)['generation'] == context['generation'] and pane(desk)['return_window'] == note_id
+                    desk.send('key', 'Escape')
+                    wait(lambda: not desktop_items.presented_chooser(desk) and focused(desk, ordinary.name),
+                         'cancelling the keyboard confirmation returns to the same desktop icon')
+                    actor.node(ordinary.name, 'push button', focused=True)
+                    assert pane(desk)['generation'] == context['generation'] and desk.window(documents.APP) is None
+                    desk.send('key', 'Escape')
+                    wait(lambda: note()['active'] and not pane(desk)['active'], 'second Escape restores the keyboard origin')
+                    record('keyboard Open preserves the selected icon and the original two-stage focus return',
+                           generation=context['generation'], return_window=note_id)
+
                     before = clipboard_generation()
                     geometry = open_pointer_menu()
                     actor.node('Copy Path', 'menu item')
-                    click_menu_path(geometry)
+                    click_menu_action(geometry, 1)
                     wait(lambda: clipboard_generation() != before, 'pointer menu publishes a new clipboard offer')
                     paste_from_menu(str(ordinary))
                     record('right-click opens the native menu on the visible icon and copies its exact path')
@@ -716,6 +752,8 @@ def main():
                     before = clipboard_generation()
                     desk.send('key', 'Menu')
                     wait(lambda: control.request('metrics')['shell_popup_geometry'], 'the Menu key opens the same icon menu')
+                    actor.node('Open…', 'menu item', focused=True)
+                    desk.send('key', 'Down')
                     actor.node('Copy Path', 'menu item', focused=True)
                     desk.send('key', 'Down')
                     actor.node('Copy File URL', 'menu item', focused=True)
@@ -728,7 +766,7 @@ def main():
                     before = clipboard_generation()
                     geometry = open_pointer_menu()
                     actor.node('Copy Path', 'menu item')
-                    click_menu_path(geometry, 'mousedown')
+                    click_menu_action(geometry, 1, 'mousedown')
                     parked = home/ordinary.name
                     try:
                         ordinary.rename(parked)
@@ -758,7 +796,7 @@ def main():
                         lambda: image if (image := frame('before-menu-overlap.png')).getpixel((x - 100, y + 35))
                         == overlap.COLOR else None, 'the relocated red client is painted before opening the menu')
                     geometry = open_pointer_menu()
-                    point = (geometry['x'] + 32, round(geometry['y'] + geometry['height']/4))
+                    point = (geometry['x'] + 32, round(geometry['y'] + geometry['height']/2))
                     assert original_frame.getpixel(point) == overlap.COLOR, (point, geometry)
                     pixel = wait(lambda: color if (color := frame('menu-overlap.png').getpixel(point)) != overlap.COLOR else None,
                                  'the visible menu is painted above the red client')
@@ -771,6 +809,37 @@ def main():
                     paste_from_menu(str(ordinary))
                     record('a native menu paints and receives clicks above another application while its icon stays visible',
                            point=point, app_pixel=overlap.COLOR, menu_pixel=pixel)
+
+                    desk.send('key', 'Super_L+F3', 'key', 'Home')
+                    wait(lambda: pane(desk)['active'] and focused(desk, folder.name), 'the folder has keyboard focus')
+                    desk.send('key', 'Menu')
+                    actor.node('Open…', 'menu item', focused=True)
+                    desk.send('key', 'Return')
+                    desktop_items.chooser(desk, folder, desktop_items.FOLDER_HANDLER)
+                    assert desk.window('org.luma.Files') is None
+                    focus_open(desk)
+                    desk.send('key', 'Return')
+                    files_window = wait(lambda: desk.window('org.luma.Files'), 'confirming the folder opens real Files')
+                    wait(lambda: helpers.read(run/'files-state.json').get('path') == str(folder),
+                         'Files opens the exact desktop folder chosen from the menu')
+                    assert files_window['app_id'] == 'org.luma.Files'
+                    record('confirming Open on a desktop folder starts Files at the original path')
+
+                    pick_by_name(ordinary.name, 'copied')
+                    desk.send('key', 'Menu')
+                    actor.node('Open…', 'menu item', focused=True)
+                    desk.send('key', 'Return')
+                    desktop_items.chooser(desk, ordinary, documents.DESKTOP)
+                    focus_open(desk)
+                    desk.send('key', 'Return')
+                    reader = wait(lambda: w if (w := desk.window(documents.APP)) and w['active']
+                                  and not desktop_items.presented_chooser(desk) else None,
+                                  'the original file becomes the active managed reader')
+                    assert reader['title'] == ordinary.read_text()
+                    desk.send('key', 'ctrl+q')
+                    wait(lambda: not any(w['id'] == reader['id'] for w in desk.state()['windows']),
+                         'the menu-launched reader exits before the existing Space open regression')
+                    record('confirming Open on a desktop file loads its exact content in the selected handler')
 
                     for entry in (ordinary, newline, raw):
                         entry.unlink()

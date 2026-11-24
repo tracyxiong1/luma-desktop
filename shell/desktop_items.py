@@ -5,7 +5,7 @@ import os
 from pathlib import Path
 import sys
 
-from PySide6.QtCore import QCoreApplication, QObject, Property, QProcess, QRect, QStandardPaths, QTimer, Signal, Slot
+from PySide6.QtCore import QCoreApplication, QObject, Property, QProcess, QRect, QStandardPaths, Qt, QTimer, SIGNAL, Signal, Slot
 from PySide6.QtGui import QGuiApplication, QRegion, QWindow
 
 from desktop_catalog import normalize_uri
@@ -145,6 +145,22 @@ class DesktopItems(QObject):
         if self.desktop.panelRootFocused(window):
             self.choose(uri)
 
+    @Slot(str, QObject, QObject, str, result=bool)
+    def openMenuItem(self, uri, popup, item, receipt):
+        if (not self.preference.shown or uri not in self.items
+                or not self.desktop.menu_input_current(popup, item, receipt)):
+            return False
+        generation = self.generation
+
+        def open_selection():
+            if self.desktop.ready and self.generation == generation:
+                self.choose(uri)
+
+        # Let the desktop popup finish closing before the confirmation maps.
+        return bool(QObject.connect(popup, SIGNAL('closed()'), self,
+                                     lambda: QTimer.singleShot(0, self, open_selection),
+                                     Qt.SingleShotConnection))
+
     @Slot(str, QObject, bool, str, result=str)
     def copyLocation(self, uri, window, urls, receipt):
         if not receipt or receipt != self.desktop.captureInput() or not self.desktop.panelRootFocused(window):
@@ -173,9 +189,9 @@ class DesktopItems(QObject):
     def choose(self, uri):
         item = self.items.get(uri)
         if not self.preference.shown or not item:
-            return
+            return False
         source = {key: item[key] for key in ('uri', 'identity', 'target_identity')}
-        self.desktop.contentOpen.open_local_item(source, origin='desktop')
+        return self.desktop.contentOpen.open_local_item(source, origin='desktop')
 
     @Slot(QObject, int, int, int, int)
     def setInputRegion(self, window, x, y, width, height):
