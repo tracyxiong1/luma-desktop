@@ -828,6 +828,23 @@ class Browser(QAbstractListModel):
     @Slot(int)
     def select(self,index):self.pick(index,0)
 
+    @Slot(int, result='QVariantMap')
+    def menuActions(self, index):
+        tab = self.current
+        if self._closing or tab.loading or not 0 <= index < len(tab.rows):
+            return {}
+        row = tab.rows[index]
+        if row['_name'] not in tab.selection:
+            self.select(index)
+        items = [entry for entry in tab.rows if entry['_name'] in tab.selection]
+        single = len(items) == 1
+        available = all(entry.get('_identity') for entry in items)
+        return dict(folder=single and row['directory'], readable=row['readable'],
+                    preview=single and not row['directory'] and row['readable'],
+                    openWith=available and len(items) <= 64
+                    and all(not entry['directory'] and entry['readable'] for entry in items),
+                    transfer=available, rename=single and available)
+
     @Slot(str, bool, result=bool)
     def pickNamePrefix(self, prefix, include_current):
         if self.busy or not 0 < len(prefix) <= 64 or not prefix.isprintable():

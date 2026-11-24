@@ -16,7 +16,7 @@ ApplicationWindow {
     color: "transparent"
     readonly property bool compactHeight: height < 400
     readonly property string browsingStatus: browser.busy ? "Loading…" : browser.status
-    readonly property bool chromeBlocked: operationDialog.visible || conflictDialog.visible || closeTask.visible || historyDialog.visible || recoveryDialog.visible || queueDialog.visible || batchDetailsDialog.visible
+    readonly property bool chromeBlocked: operationDialog.visible || conflictDialog.visible || closeTask.visible || historyDialog.visible || recoveryDialog.visible || queueDialog.visible || batchDetailsDialog.visible || fileMenu.visible
     background: Luma.WindowBackdrop { targetWindow: root; appearance: theme }
     header: Luma.WindowTitleBar { id: chrome; targetWindow: root; appearance: theme; modalBlocked: root.chromeBlocked }
     function fitToOutput() {
@@ -36,6 +36,7 @@ ApplicationWindow {
     Connections { target: browser; function onCloseReady() { root.close(); } }
     onActiveChanged: {
         if (!active) {
+            fileMenu.close()
             filePreview.cancelCopy()
             filePreview.pauseAnimation()
         }
@@ -48,6 +49,129 @@ ApplicationWindow {
             favoriteToggle.forceActiveFocus(Qt.OtherFocusReason);
         else
             focusFiles();
+    }
+    component ContextAction: MenuItem {
+        required property bool included
+        visible: included
+        height: included ? implicitHeight : 0
+    }
+    Menu {
+        id: fileMenu
+        popupType: Popup.Item
+        property int row: -1
+        property int directoryGeneration: -1
+        property var originalSelection: []
+        property var actions: ({})
+        readonly property bool backgroundMenu: row === -1
+
+        function openAt(index, point) {
+            if (!root.active || root.chromeBlocked || previewDialog.visible || browser.busy || listing.Drag.active)
+                return
+            const options = index === -1 ? {} : browser.menuActions(index)
+            if (index !== -1 && options.transfer === undefined) return
+            listing.clearNamePrefix()
+            root.focusFiles()
+            row = index
+            actions = options
+            originalSelection = index < 0 ? [] : browser.selectedRows
+            directoryGeneration = browser.generation
+            popup(listing, point)
+        }
+
+        function current() {
+            if (!root.active || browser.busy || directoryGeneration !== browser.generation) return false
+            if (backgroundMenu) return true
+            const selected = browser.selectedRows
+            return selected.length === originalSelection.length
+                && selected.every((index, position) => index === originalSelection[position])
+        }
+
+        Connections {
+            target: browser
+            enabled: fileMenu.visible
+            function onChanged() { if (!fileMenu.current()) fileMenu.close() }
+            function onPathChanged() { fileMenu.close() }
+        }
+        onOpened: {
+            for (let i = 0; i < count; ++i) {
+                const item = itemAt(i)
+                if (!item.text || !item.visible || !item.enabled) continue
+                currentIndex = i
+                break
+            }
+        }
+        onClosed: Qt.callLater(() => {
+            if (visible) return
+            directoryGeneration = -1
+            originalSelection = []
+            actions = ({})
+            if (root.active && !root.chromeBlocked && !previewDialog.visible)
+                root.focusFiles()
+        })
+
+        ContextAction {
+            text: "Open Folder"
+            included: fileMenu.actions.folder === true && !fileMenu.backgroundMenu
+            enabled: fileMenu.actions.readable === true
+            onTriggered: if (fileMenu.current()) fileOpener.activateFolder(fileMenu.row)
+        }
+        ContextAction {
+            text: "Quick Preview"
+            included: fileMenu.actions.preview === true && !fileMenu.backgroundMenu
+            onTriggered: if (fileMenu.current()) filePreview.showSelected()
+        }
+        ContextAction {
+            text: "Open With…"
+            included: fileMenu.actions.openWith === true && !fileMenu.backgroundMenu
+            onTriggered: if (fileMenu.current()) fileOpener.showSelected()
+        }
+        MenuSeparator {
+            readonly property bool included: !fileMenu.backgroundMenu && (fileMenu.actions.folder === true
+                                             || fileMenu.actions.preview === true || fileMenu.actions.openWith === true)
+            visible: included
+            height: included ? implicitHeight : 0
+        }
+        ContextAction {
+            text: "Copy"
+            included: !fileMenu.backgroundMenu
+            enabled: fileMenu.actions.transfer === true
+            onTriggered: if (fileMenu.current()) fileTasks.copyFiles()
+        }
+        ContextAction {
+            text: "Cut"
+            included: !fileMenu.backgroundMenu
+            enabled: fileMenu.actions.transfer === true && browser.canCreateFolder
+            onTriggered: if (fileMenu.current()) fileTasks.cutFiles()
+        }
+        ContextAction {
+            text: "Rename…"
+            included: !fileMenu.backgroundMenu
+            enabled: fileMenu.actions.rename === true && browser.canCreateFolder
+            onTriggered: if (fileMenu.current()) root.taskDialog("rename")
+        }
+        ContextAction {
+            text: "Move to Trash…"
+            included: !fileMenu.backgroundMenu
+            enabled: fileMenu.actions.transfer === true && browser.canCreateFolder
+            onTriggered: if (fileMenu.current()) root.taskDialog("trash")
+        }
+        ContextAction {
+            text: "New Folder…"
+            included: fileMenu.backgroundMenu
+            enabled: browser.canCreateFolder
+            onTriggered: if (fileMenu.current()) root.taskDialog("mkdir")
+        }
+        ContextAction {
+            text: "Paste"
+            included: fileMenu.backgroundMenu
+            enabled: fileClipboard.available && browser.canCreateFolder
+            onTriggered: if (fileMenu.current()) fileTasks.pasteFiles()
+        }
+        ContextAction {
+            text: "Refresh"
+            included: fileMenu.backgroundMenu
+            onTriggered: if (fileMenu.current()) browser.refresh()
+        }
     }
     component FileDropArea: DropArea {
         id: area
@@ -1499,10 +1623,31 @@ ApplicationWindow {
                         }
                     }
                     ScrollBar.vertical: ScrollBar {}
+                    TapHandler {
+                        parent: listing
+                        acceptedButtons: Qt.RightButton
+                        property int pressGeneration: -1
+                        onPressedChanged: if (pressed) pressGeneration = browser.generation
+                        onTapped: point => {
+                            if (pressGeneration !== browser.generation) return
+                            const contentPoint = listing.mapToItem(listing.contentItem, point.position)
+                            fileMenu.openAt(listing.indexAt(contentPoint.x, contentPoint.y), point.position)
+                        }
+                    }
                     Keys.onDownPressed: event => { clearNamePrefix(); browser.stepModified(1, event.modifiers); event.accepted = true; }
                     Keys.onUpPressed: event => { clearNamePrefix(); browser.stepModified(-1, event.modifiers); event.accepted = true; }
                     Keys.onPressed: event => {
-                        if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                        if (event.key === Qt.Key_Menu || (event.key === Qt.Key_F10 && event.modifiers === Qt.ShiftModifier)) {
+                            if (!event.isAutoRepeat) {
+                                const index = browser.selectedRow
+                                const view = index < 0 ? null : listing.itemAtIndex(index)
+                                const point = view ? view.mapToItem(listing, Math.min(28, view.width / 2), view.height / 2)
+                                                   : Qt.point(16, 16)
+                                fileMenu.openAt(index, Qt.point(point.x, Math.max(0, Math.min(point.y, listing.height))))
+                            }
+                            event.accepted = true
+                        }
+                        else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                             event.accepted = true
                             if (!event.isAutoRepeat) {
                                 const row = browser.selectedRow
@@ -1850,6 +1995,14 @@ ApplicationWindow {
                 if (item.objectName && item.objectName.indexOf("place-row-") === 0)
                     locations.push({index: item.index, path: item.modelData.path, mode: item.dropMode, geometry: box(item)});
             }
+            let contextEntries = [];
+            if (fileMenu.visible) {
+                for (let i = 0; i < fileMenu.count; ++i) {
+                    const item = fileMenu.itemAt(i)
+                    if (item.visible && item.text)
+                        contextEntries.push({text: item.text, geometry: box(item)})
+                }
+            }
             for (let item of trail.children) {
                 if (item.objectName && item.objectName.indexOf("crumb-") === 0)
                     crumbs.push({depth: item.modelData.depth, label: item.modelData.label, mode: item.dropMode, geometry: box(item)});
@@ -1887,6 +2040,8 @@ ApplicationWindow {
             }
             browser.recordUi({chrome:chrome.diagnostics(),resizeFrame:chrome.resizeFrame.diagnostics(),address: box(address), addressText: address.text, back: box(back), forward: box(forward),
             generation: browser.generation, path: browser.path, busy: browser.busy,
+            contextVisible: fileMenu.visible, contextRow: fileMenu.row, contextEntries: contextEntries,
+            contextGeometry: fileMenu.visible ? box(fileMenu.background) : ({}),
             up: box(up), refresh: box(refresh), newTab: box(newTab), closeTab: box(closeTab), hidden: box(hidden),
             breadcrumbsMoving: breadcrumbs.moving || breadcrumbs.flicking, sortPopupVisible: sort.popup.visible, sort: box(sort), descending: box(descending), listing: box(listing), places: box(places),
             favoriteToggle: box(favoriteToggle), favoriteTogglePressed: favoriteToggle.pressed,

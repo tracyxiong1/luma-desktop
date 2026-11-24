@@ -25,7 +25,19 @@ ROOT=Path(__file__).resolve().parents[1]
 
 
 def main():
-    parser=argparse.ArgumentParser();parser.add_argument('--remote-input',action='store_true');parser.add_argument('--default-applications',action='store_true');parser.add_argument('--direct-default',action='store_true');parser.add_argument('--double-click-default',action='store_true');parser.add_argument('--replay-default',action='store_true');parser.add_argument('--cancel-prepared-default',action='store_true');parser.add_argument('--settings-defaults',action='store_true');args=parser.parse_args()
+    parser = argparse.ArgumentParser()
+    parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--context-menu', action='store_true', help='invoke Open With from the real file row menu')
+    parser.add_argument('--default-applications', action='store_true')
+    parser.add_argument('--direct-default', action='store_true')
+    parser.add_argument('--double-click-default', action='store_true')
+    parser.add_argument('--replay-default', action='store_true')
+    parser.add_argument('--cancel-prepared-default', action='store_true')
+    parser.add_argument('--settings-defaults', action='store_true')
+    args = parser.parse_args()
+    if args.context_menu and args.direct_default:
+        parser.error('--context-menu exercises the explicit application chooser')
     if args.settings_defaults and not args.direct_default:parser.error('--settings-defaults requires --direct-default')
     if args.cancel_prepared_default and not(args.direct_default and args.replay_default):parser.error('--cancel-prepared-default requires --direct-default --replay-default')
     run=ROOT/'.local/verification'/f'open-with-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}';run.mkdir(parents=True)
@@ -63,6 +75,8 @@ raise SystemExit(app.exec())
         dest=snapshots/source_path.relative_to(ROOT);dest.parent.mkdir(parents=True,exist_ok=True);dest.write_bytes(source_path.read_bytes())
     try:
         flags=['--with-remote']if args.remote_input else[]
+        flags += ['--profile', args.profile]
+        result['context_menu']=args.context_menu
         launch_env=dict(os.environ,HOME=str(home))
         if args.cancel_prepared_default:
             hook=run/'cancel-prepared';hook.mkdir();module=hook/'sitecustomize.py'
@@ -150,7 +164,7 @@ builtins.__import__=importing
         f=wait(lambda:files()if files().get('rows')and not files().get('busy')and files().get('ui',{}).get('listing')else None,'Files listing',20)
         w=wait(lambda:next((w for w in state()['windows']if w['app_id']=='org.luma.Files'and w['visible']),None),'Files visible')
         listing=f['ui']['listing'];ev('mousemove',round(w['x']+listing['x']+100),round(w['y']+listing['y']+24))
-        if not(args.direct_default and args.double_click_default):ev('click',1)
+        if not args.context_menu and not(args.direct_default and args.double_click_default):ev('click',1)
         def chooser():
             value=read(desktop/'shell-state.json').get('content_open',{});own(value.get('worker_pid'));own(value.get('defaults',{}).get('worker_pid'));return value
         def dialog():return next((w for w in state()['windows']if w.get('shell_panel')=='content_dialog'and w['visible']),None)
@@ -160,12 +174,26 @@ builtins.__import__=importing
                 else:ev('click','--repeat',2,'--delay',90,1)
             else:ev('key','Return')
         else:
-            ev('key','ctrl+o')
+            if args.context_menu:
+                ev('click',3)
+                def open_with_menu():
+                    ui = files().get('ui', {})
+                    if not ui.get('contextVisible'):
+                        return None
+                    return next((item['geometry'] for item in ui['contextEntries']
+                                 if item['text'] == 'Open With…' and item['geometry']['enabled']), None)
+                box = wait(open_with_menu, 'Open With in the actual row menu')
+                offset = w['geometry_offset']
+                ev('mousemove', round(w['x'] - offset['x'] + box['x'] + box['width']/2),
+                   round(w['y'] - offset['y'] + box['y'] + box['height']/2), 'click', 1)
+            else:
+                ev('key','ctrl+o')
             c=wait(lambda:chooser()if chooser().get('ui',{}).get('open',{}).get('enabled')and chooser().get('ui',{}).get('request')==chooser().get('request')and not chooser().get('busy')and dialog()else None,'actual content confirmation ready',20)
             assert str(source.as_uri())in c['files'] or str(source)in c['files']
             assert c['handlers'][c['selected']]['desktop_id']=='org.luma.OpenProbe.desktop'
             before=read(desktop/'application-service-state.json');assert not any(v['desktop_id']=='org.luma.OpenProbe.desktop'for v in before['launches'])
-            check('real Files Ctrl+O resolves the fixed selected file and shows a NoDisplay handler without executing it',chooser=c)
+            action = 'context Open With' if args.context_menu else 'Ctrl+O'
+            check(f'real Files {action} resolves the fixed selected file and shows a NoDisplay handler without executing it',chooser=c)
             d=dialog();b=c['ui']['open'];ev('mousemove',round(d['x']+b['x']+b['width']/2),round(d['y']+b['y']+b['height']/2),'click',1)
         def launch():return next((r for r in read(desktop/'application-service-state.json').get('launches',[])if r['desktop_id']=='org.luma.OpenProbe.desktop'and r.get('pid')),None)
         if args.cancel_prepared_default:

@@ -41,6 +41,7 @@ def main():
     parser.add_argument('--filename-jump', action='store_true', help='verify keyboard filename prefix navigation')
     parser.add_argument('--favorites', action='store_true', help='verify the sidebar and profile-persisted folder favorites')
     parser.add_argument('--new-folder', action='store_true', help='create and undo folders through the Files dialog and queue')
+    parser.add_argument('--context-menu', action='store_true', help='exercise row and background menus with real input')
     parser.add_argument('--breadcrumb-focus', action='store_true', help='verify keyboard focus reveals clipped path buttons')
     parser.add_argument('--breadcrumb-wheel', action='store_true', help='verify a wheel can reach clipped path buttons')
     parser.add_argument('--recovery', action='store_true')
@@ -129,7 +130,8 @@ def main():
     sources = [product_root/p.relative_to(ROOT) for p in sources]
     digest = lambda p: hashlib.sha256(p.read_bytes()).hexdigest()
     result = dict(scope='real Files browsing via original Launcher/worker with private fixture filesystem',
-        remote=args.remote_input, favorites=args.favorites, new_folder=args.new_folder, gpu_validation=False,
+        remote=args.remote_input, favorites=args.favorites, new_folder=args.new_folder, context_menu=args.context_menu,
+        gpu_validation=False,
         checks=[], sources={str(p.relative_to(product_root)):digest(p)for p in sources},
         held_read=args.held_read,large_directory=args.large_directory,recovery=args.recovery,contrast=args.contrast,accent=args.accent,close_error=args.close_error,
         references=_transport.reference_processes())
@@ -150,7 +152,7 @@ def main():
         flags=['--with-remote']if args.remote_input else['--max-output-size','3200x2400']
         environment = (dict(os.environ, QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1')
                        if args.orca_runtime or args.scan_stability or args.batch_status or args.breadcrumb_focus
-                       or args.preview_keyboard or args.new_folder else None)
+                       or args.preview_keyboard or args.new_folder or args.context_menu else None)
         process=subprocess.Popen([*launch,'--with-demo',*flags,'--output-dir',str(run)], env=environment,
             stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
         def ready():
@@ -618,6 +620,194 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
             (fixture/'created-live.txt').rename(fixture/'renamed-live.txt')
             wait(lambda:any(r['name']=='renamed-live.txt'for r in files()['rows'])and not any(r['name']=='created-live.txt'for r in files()['rows']),'actual rename refresh')
             record('real filesystem create and rename refresh the same window without UI mutation hooks')
+            if args.context_menu:
+                source = fixture/'Context menu'
+                target = source/'Destination'
+                target.mkdir(parents=True)
+                contents = {'a.txt': b'first selected file', 'b.txt': b'second selected file',
+                            'c.txt': b'actual context preview'}
+                for name, data in contents.items():
+                    (source/name).write_bytes(data)
+                ev('key', 'ctrl+l')
+                ev('type', '--clearmodifiers', str(source))
+                ev('key', 'Return')
+                loaded(source)
+
+                def selected_names():
+                    value = files()
+                    return {value['rows'][i]['name'] for i in value['selected_rows']}
+
+                def file_row(name):
+                    def in_view():
+                        ui = files()['ui']
+                        viewport = ui['listing']
+                        for row in ui['visibleRows']:
+                            if row['name'] != name:
+                                continue
+                            box = row['geometry']
+                            top = max(box['y'], viewport['y'])
+                            bottom = min(box['y'] + box['height'], viewport['y'] + viewport['height'])
+                            if bottom - top > 6:
+                                return dict(row, geometry=dict(box, y=top, height=bottom - top))
+                    return wait(in_view, 'the named row is visible: '+name)
+
+                def show_row_menu(name):
+                    row = file_row(name)
+                    ev('mousemove', *box_point(row['geometry']), 'click', 3)
+                    wait(lambda: (ui := files()['ui'])['contextVisible'] and ui['contextRow'] == row['index'],
+                         'the right click opens the intended row menu')
+
+                def show_background_menu():
+                    ui = files()['ui']
+                    box = ui['listing']
+                    blank = dict(box, y=box['y'] + box['height'] - 12, height=8)
+                    ev('mousemove', *box_point(blank), 'click', 3)
+                    wait(lambda: (snapshot := files()['ui'])['contextVisible'] and snapshot['contextRow'] == -1,
+                         'the right click opens the empty-space menu')
+
+                def menu_item(text):
+                    return wait(lambda: next((item['geometry'] for item in files()['ui'].get('contextEntries', [])
+                                              if item['text'] == text), None), 'the actual menu item '+text)
+
+                def choose_menu_item(text):
+                    item = menu_item(text)
+                    assert item['enabled']
+                    click_box(item)
+
+                def compact_menu_items():
+                    ui = files()['ui']
+                    outer = ui['contextGeometry']
+                    items = [item['geometry'] for item in ui['contextEntries']]
+                    assert items and outer['height'] > 0
+                    assert 0 <= items[0]['y'] - outer['y'] <= 8
+                    assert 0 <= outer['y'] + outer['height'] - items[-1]['y'] - items[-1]['height'] <= 8
+
+                # Start with two selected files using a real modifier click.
+                click_box(file_row('a.txt')['geometry'])
+                ev('keydown', 'Control_L')
+                try:
+                    click_box(file_row('b.txt')['geometry'])
+                finally:
+                    ev('keyup', 'Control_L')
+                wait(lambda: selected_names() == {'a.txt', 'b.txt'}, 'two actual file rows are selected')
+                show_row_menu('b.txt')
+                assert selected_names() == {'a.txt', 'b.txt'}
+                assert not menu_item('Rename…')['enabled']
+                assert menu_item('Open With…')['enabled']
+                compact_menu_items()
+                capture(session['display'], session['xauthority'], run/'context-menu.png', session['host_window'])
+                choose_menu_item('Copy')
+                wait(lambda: files()['task_message'] == 'Copied 2 items.' and not files()['ui']['contextVisible'],
+                     'the row menu copies exactly the original selection')
+                record('right-clicking a selected row keeps both files and Copy uses the full selection')
+
+                show_row_menu('c.txt')
+                assert selected_names() == {'c.txt'}
+                ev('key', 'Escape')
+                wait(lambda: not files()['ui']['contextVisible'] and files()['ui']['listingFocused'],
+                     'Escape closes the menu and restores list focus')
+                assert selected_names() == {'c.txt'}
+                ev('key', 'shift+F10')
+                wait(lambda: files()['ui']['contextVisible'] and menu_item('Quick Preview')['focused'],
+                     'Shift+F10 opens at the focused row and focuses the first action')
+                accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+                actor = accessibility(session, run)
+                wait(lambda: actor.request('retarget', pid=app_pid), 'Files AT-SPI application for the context menu')
+                actor.node('Quick Preview', 'menu item', focused=True)
+                ev('key', 'Return')
+                wait(lambda: files()['ui']['previewOpened'] and files()['preview'].get('name') == 'c.txt'
+                     and files()['ui']['previewTextPrefix'] == 'actual context preview', 'the actual context preview opens')
+                ev('key', 'Escape')
+                wait(lambda: files()['ui']['listingFocused'] and not files()['ui']['previewVisible'],
+                     'closing the context preview returns to the list')
+                actor.close()
+                actor = None
+                record('an unselected row becomes the sole selection, and the keyboard menu previews that exact file')
+
+                show_row_menu('Destination')
+                choose_menu_item('Open Folder')
+                assert loaded(target)['rows'] == []
+                show_background_menu()
+                assert all(item['text'] in ('New Folder…', 'Paste', 'Refresh') for item in files()['ui']['contextEntries'])
+                compact_menu_items()
+                choose_menu_item('Paste')
+                wait(lambda: not files()['task_busy'] and all((target/name).is_file() for name in ('a.txt', 'b.txt')),
+                     'the background menu pastes both original files')
+                assert {p.name: p.read_bytes() for p in target.iterdir()} == {name: contents[name] for name in ('a.txt', 'b.txt')}
+                record('Open Folder enters the original row and the empty-space menu pastes the two copied files')
+
+                show_row_menu('b.txt')
+                opening = files()['ui']['operationOpening']
+                before = files()['generation']
+                (target/'external-change.txt').touch()
+                wait(lambda: files()['generation'] > before and not files()['ui']['contextVisible'],
+                     'a real filesystem refresh dismisses the stale menu')
+                assert files()['ui']['operationOpening'] == opening
+                assert (target/'b.txt').read_bytes() == contents['b.txt']
+                loaded(target)
+                record('a live directory change dismisses the original menu before its actions can run')
+
+                show_row_menu('a.txt')
+                choose_menu_item('Rename…')
+                wait(lambda: (ui := files()['ui'])['operationVisible'] and ui['operationKind'] == 'rename'
+                     and ui['destinationText'] == 'a.txt' and ui['destination']['focused'], 'the original row opens Rename')
+                ev('key', 'ctrl+a')
+                ev('type', '--clearmodifiers', 'renamed.txt')
+                ev('key', 'Return')
+                wait(lambda: not files()['task_busy'] and (target/'renamed.txt').exists(), 'the queued rename completes')
+                assert not (target/'a.txt').exists() and (target/'renamed.txt').read_bytes() == contents['a.txt']
+                show_row_menu('renamed.txt')
+                choose_menu_item('Move to Trash…')
+                wait(lambda: (ui := files()['ui'])['operationVisible'] and ui['operationKind'] == 'trash',
+                     'the row offers the existing Trash confirmation')
+                ev('key', 'Escape')
+                wait(lambda: not files()['ui']['operationVisible'], 'the Trash confirmation can be discarded')
+                assert (target/'renamed.txt').read_bytes() == contents['a.txt']
+                record('Rename uses the normal queue and cancelling the context Trash confirmation leaves the item')
+
+                show_background_menu()
+                choose_menu_item('New Folder…')
+                wait(lambda: (ui := files()['ui'])['operationVisible'] and ui['operationKind'] == 'mkdir'
+                     and ui['destination']['focused'], 'empty-space action opens New Folder')
+                ev('key', 'Return')
+                wait(lambda: not files()['task_busy'] and (target/'New Folder').is_dir(), 'the background action creates the folder')
+                record('the empty-space menu invokes the original New Folder dialog and task')
+                ev('key', 'alt+Left')
+                loaded(source)
+                show_row_menu('c.txt')
+                choose_menu_item('Cut')
+                wait(lambda: files()['task_message'] == 'Cut 1 item.', 'Cut uses the context row')
+                show_row_menu('Destination')
+                choose_menu_item('Open Folder')
+                loaded(target)
+                show_background_menu()
+                choose_menu_item('Paste')
+                wait(lambda: not files()['task_busy'] and (target/'c.txt').exists() and not (source/'c.txt').exists(),
+                     'the same paste action completes the original cut')
+                assert (target/'c.txt').read_bytes() == contents['c.txt']
+                record('context Cut and Paste move the original file through the file queue')
+                if remote:
+                    output = state()['outputs'][0]
+                    remote.configure_output(640, 480, 1.5)
+                    wait(lambda: files()['ui']['scale'] == 1.5 and not window()['layout_pending'],
+                         'the context menu is exercised in the compact session')
+                    choose('c.txt', False)
+                    show_row_menu('c.txt')
+                    bounds = [item['geometry'] for item in files()['ui']['contextEntries']]
+                    assert all(0 <= box['x'] and box['x'] + box['width'] <= window()['width'] + 1
+                               and 0 <= box['y'] and box['y'] + box['height'] <= window()['height'] + 1
+                               for box in bounds), bounds
+                    ev('key', 'Escape')
+                    wait(lambda: not files()['ui']['contextVisible'] and files()['ui']['listingFocused'],
+                         'the compact menu closes to its original file list')
+                    remote.configure_output(output['width'], output['height'], output['scale'])
+                    wait(lambda: files()['ui']['scale'] == output['scale'] and not window()['layout_pending'],
+                         'the original output is restored')
+                    record('the real context menu fits the compact client at 1.5x')
+                ev('key', 'ctrl+l')
+                ev('type', '--clearmodifiers', str(fixture))
+                ev('key', 'Return')
+                loaded(fixture)
             if args.new_folder:
                 create_shortcut = 'ctrl+shift+N' if remote else 'ctrl+shift+n'
                 read_only = fixture/'Readonly'
