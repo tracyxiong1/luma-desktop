@@ -12,7 +12,7 @@ Files 是独立的 Qt Quick 应用。从本项目会话的 Launcher 搜索 **Fil
 - 文件列表获得焦点时，Ctrl+Shift+C 复制路径，Ctrl+Alt+C 复制文件 URL。空选区时复制当前文件夹的位置。[键盘复制验证](../docs/verification/2026-11-16-m2-files-browser.md#用键盘复制路径和文件-url)
 - 在侧栏点星形按钮，或在文件列表获得焦点时按 Ctrl+D，可添加或移除当前文件夹收藏。收藏区可用方向键、Home、End 和 Enter 打开，按 × 移除。暂时不可访问的目录也保留收藏，打开时会显示读取错误。
 - 文件列表有焦点时，可直接输入名称开头并跳到匹配项，可见名称匹配忽略大小写。连续键入匹配完整前缀，重复首字母且完整前缀无命中时循环。一秒未输入后开始新的定位。按 Enter 打开选中项，地址栏和预览保留各自的文字和快捷键操作。
-- 文件列表有焦点时，Page Up／Page Down 按当前可见行数翻页，Home／End 跳到首末行。按住 Shift 连选，按住 Ctrl 仅移动焦点。Ctrl+单击增减项目，Ctrl+A 全选，Escape 清除选择。[分页与选区验证](../docs/verification/2026-11-16-m2-files-browser.md#文件列表翻页和选区)
+- 文件列表有焦点时，Page Up／Page Down 按当前可见行数翻页，Home／End 跳到首末行。按住 Shift 连选，按住 Ctrl 移动焦点时保留选区。Ctrl+Space 增减焦点所在行，Ctrl+单击增减点击的项目，Ctrl+A 全选，Escape 清除选择。[分页与选区验证](../docs/verification/2026-11-16-m2-files-browser.md#文件列表翻页和选区)
 - 每个标签保留自己的选择。目录刷新时保留名称和文件身份均匹配的项目，原文件就地修改后仍可保持选中，同名替换的项目需重新选择。
 - Alt+Left/Right/Up 为后退、前进和父目录；Ctrl+L 聚焦地址，Ctrl+R 或 F5 刷新。
 - 后退和前进恢复该次访问的选区与键盘焦点。每个已打开的标签在内存中保留最近 16 个位置的选区。文件身份变化后需重新选择，焦点在视口外时列表会自动滚动。[导航选区验证](../docs/verification/2026-11-16-m2-files-browser.md#前进和后退恢复选区)
