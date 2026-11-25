@@ -43,8 +43,8 @@ PROMPT = 'org.luma.ScreencastConsent'
 MONITOR_COLORS = (((41, 95, 157), (185, 126, 48)), ((172, 44, 113), (55, 147, 105)))
 WINDOW_TARGET = 'org.luma.CastTarget'
 WINDOW_COVER = 'org.luma.CastCover'
-WINDOW_TARGET_TITLE = 'Sharing target'
-WINDOW_COVER_TITLE = 'Covering window'
+WINDOW_TARGET_TITLE = 'Quarterly planning and budget review archive meeting — approved'
+WINDOW_COVER_TITLE = 'Quarterly planning and budget review archive meeting — draft'
 WINDOW_START_COLOR = '#a62359'
 WINDOW_UPDATED_COLOR = '#2bb865'
 WINDOW_COVER_COLOR = '#294dcc'
@@ -499,8 +499,20 @@ async def exercise_displays(desk, base, work, runtime, result, record):
         assert not pipe.exists() and not indicator()
         return share, handle
 
-    async def approve(index):
+    async def approve(index, *, compact=False):
         share, handle = await begin()
+        if compact:
+            window = prompt()
+            area = desk.state()['outputs'][0]['work_area']
+            evidence = result['compact_prompt'] = {
+                'work_area': area,
+                'window': {key: window[key] for key in ('x', 'y', 'width', 'height', 'buffer')},
+            }
+            assert area['width'] == 320 and window['width'] <= area['width'] - 32, evidence
+            assert area['x'] <= window['x'] <= area['x'] + area['width'] - window['width'], evidence
+            assert area['y'] <= window['y'] <= area['y'] + area['height'] - window['height'], evidence
+            assert window['buffer']['width'] == window['width'], evidence
+            image('compact-display-picker.png')
         choose_share_source(desk, index)
         desk.send('key', 'Tab', 'space')
         code, details = await client.response(handle)
@@ -522,10 +534,12 @@ async def exercise_displays(desk, base, work, runtime, result, record):
         await client.remote(share, allowed=False)
 
     def layout_change(width, height):
-        if desk.remote:
+        if desk.remote and width >= 1280:
             assert desk.remote.configure_output(width, height, 1)['status'] == 'accepted'
         else:
-            desk.send('windowsize', '--sync', session['host_window'], width, height)
+            # The isolated host can go below the viewer's minimum canvas width.
+            subprocess.run(['xdotool', 'windowsize', '--sync', str(session['host_window']), str(width), str(height)],
+                           env=desk.env, check=True, timeout=5)
         wait(lambda: (canvas := desk.state()['output_canvas'])['physical_width'] == width
              and canvas['physical_height'] == height
              and canvas['configuration_id'] == canvas['presented_configuration_id'],
@@ -610,6 +624,13 @@ async def exercise_displays(desk, base, work, runtime, result, record):
         await client.remote(share, allowed=False)
         assert not pipe.exists() and not indicator() and not prompt()
         record('resizing during consent retires the old chooser without opening any stream')
+
+        layout_change(640, 480)
+        share, _ = await approve(1, compact=True)
+        with os.fdopen(await client.remote(share, allowed=True), 'rb') as granted:
+            await client.call(FRONTEND, share, SESSION, 'Close')
+            await revoked(share, granted.fileno(), expect_closed=False)
+        record('a 320-pixel primary displays full-size consent controls and approves the selected secondary')
     finally:
         bus.disconnect()
         await bus.wait_for_disconnect()

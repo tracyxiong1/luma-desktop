@@ -12,13 +12,16 @@ ApplicationWindow {
     property int selectedSource: sourceChoices.length === 1 ? 0 : -1
     readonly property bool sharingWindow: casting && selectedSource >= 0
                                          && sourceChoices[selectedSource].kind === "window"
+    readonly property int dialogWidth: Screen.width > 0 ? Math.max(240, Math.min(442, Screen.width - 32)) : 442
+    readonly property int dialogHeight: Math.max(choosingSource ? 253 : 205,
+                                                  titleBar.implicitHeight + body.implicitHeight + 2 * body.anchors.margins)
     visible: true
-    width: 442
-    height: choosingSource ? 253 : 205
-    minimumWidth: width
-    minimumHeight: height
-    maximumWidth: width
-    maximumHeight: height
+    width: dialogWidth
+    height: dialogHeight
+    minimumWidth: dialogWidth
+    minimumHeight: dialogHeight
+    maximumWidth: dialogWidth
+    maximumHeight: dialogHeight
     title: forTextRecognition ? qsTr("Screen Text Request")
          : captureMode === "screen-share" ? qsTr("Screen Sharing Request")
          : captureMode === "color" ? qsTr("Color Request") : qsTr("Screenshot Request")
@@ -26,6 +29,7 @@ ApplicationWindow {
     font: theme.uiFont
     background: Luma.WindowBackdrop { targetWindow: root; appearance: theme }
     header: Luma.WindowTitleBar {
+        id: titleBar
         targetWindow: root
         appearance: theme
         canMinimize: false
@@ -36,6 +40,7 @@ ApplicationWindow {
     Shortcut { sequence: "Escape"; onActivated: review.finish(false, 0) }
 
     ColumnLayout {
+        id: body
         anchors.fill: parent
         anchors.margins: 20
         spacing: 8
@@ -51,6 +56,7 @@ ApplicationWindow {
                  : qsTr("Share a screenshot of the desktop?")
             font.pixelSize: 17
             font.weight: Font.DemiBold
+            wrapMode: Text.Wrap
             color: theme.tokens.colors.text
         }
         Label {
@@ -60,7 +66,7 @@ ApplicationWindow {
                  : captureMode === "color" ? qsTr("Choose one pixel from a snapshot of the current desktop.")
                  : captureMode === "region" ? qsTr("Only the area you select will be sent to the requesting application.")
                  : qsTr("One image of all displays will be sent to the requesting application.")
-            wrapMode: Text.WordWrap
+            wrapMode: Text.Wrap
             color: theme.tokens.colors.muted
         }
         Label {
@@ -89,7 +95,7 @@ ApplicationWindow {
             contentItem: Label {
                 text: root.selectedSource < 0 ? qsTr("Select a source") : sourceChoice.textAt(root.selectedSource)
                 textFormat: Text.PlainText
-                elide: Text.ElideRight
+                wrapMode: Text.Wrap
                 verticalAlignment: Text.AlignVCenter
                 leftPadding: 6
                 rightPadding: 18
@@ -104,7 +110,7 @@ ApplicationWindow {
                 contentItem: Label {
                     text: sourceRow.text
                     textFormat: Text.PlainText
-                    elide: Text.ElideRight
+                    wrapMode: Text.Wrap
                     verticalAlignment: Text.AlignVCenter
                 }
             }
