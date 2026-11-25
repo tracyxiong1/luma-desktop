@@ -29,6 +29,14 @@ ApplicationWindow {
     title: "Luma"
     color: theme.tokens.colors.transparent
     readonly property int dockHorizontalSpacing: width < 400 ? theme.tokens.space.md : theme.tokens.space.section
+    readonly property int dockWorkspaceMenuHeight: Math.min(480,
+        Math.max(1, desktop.dockGeometry.y - topPanel.height - theme.tokens.space.md))
+    function dockWorkspaceMenuPosition(left, top, popupWidth) {
+        const dock = desktop.dockGeometry
+        const margin = theme.tokens.space.xl
+        const x = Math.max(margin, Math.min(left, desktop.outputWidth - popupWidth - margin))
+        return Qt.point(x - dock.x, top - dock.y)
+    }
     readonly property var switcherState: desktop.switcher
     readonly property int selectedIndex: {
         for (let i = 0; i < switcherState.entries.length; ++i) {
@@ -1084,7 +1092,11 @@ ApplicationWindow {
                         bridge: desktop
                         onDiagnosticsChanged: Qt.callLater(shellWindow.recordSwitcherUi)
                         parent: workspaceButton
-                        x: 0; y: -height - 8
+                        explicitPosition: true
+                        parentPosition: shellWindow.dockWorkspaceMenuPosition(
+                            desktop.dockGeometry.x + workspaceButton.mapToItem(shellWindow.contentItem, 0, 0).x,
+                            desktop.dockGeometry.y - shellWindow.dockWorkspaceMenuHeight - theme.tokens.space.md, width)
+                        height: shellWindow.dockWorkspaceMenuHeight
                     }
                 }
                 DockButton {
@@ -1107,8 +1119,8 @@ ApplicationWindow {
                         bridge: desktop
                         parent: topMenusButton
                         explicitPosition: true
-                        parentPosition: Qt.point(16 - desktop.dockGeometry.x, 28 - desktop.dockGeometry.y)
-                        height: Math.min(480, desktop.outputHeight - 48)
+                        parentPosition: shellWindow.dockWorkspaceMenuPosition(theme.tokens.space.section, topPanel.height, width)
+                        height: shellWindow.dockWorkspaceMenuHeight
                         onDiagnosticsChanged: Qt.callLater(shellWindow.recordSwitcherUi)
                     }
                 }

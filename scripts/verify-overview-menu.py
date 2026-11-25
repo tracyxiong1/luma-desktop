@@ -6,8 +6,10 @@ import json
 import os
 from pathlib import Path
 import runpy
+import subprocess
 import time
 
+from capture import capture
 from control_client import ControlClient
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
@@ -154,20 +156,154 @@ def exercise(desk, a11y, record):
            surviving_overview=view)
 
 
+def exercise_compact_menus(desk, record, result):
+    def shell():
+        return helpers.read(desk.run/'shell-state.json')
+
+    def surface(role):
+        return next((row for row in desk.state()['windows'] if row.get('shell_panel') == role
+                     and row['visible'] and row['buffer']), None)
+
+    def popup():
+        geometry = desk.control.request('metrics').get('shell_popup_geometry')
+        return geometry if geometry and geometry['width'] > 0 and geometry['height'] > 0 else None
+
+    def bar_menu():
+        return shell()['top_panel']['menu']
+
+    def open_bar():
+        desk.send('key', 'Super_L+F2')
+        wait(lambda: shell().get('top_panel', {}).get('desktop_focused'), 'the real bar receives keyboard focus')
+        desk.send('key', 'Down')
+        wait(lambda: bar_menu()['native_focused'] and bar_menu()['visible'], 'Desktops opens from the top bar')
+
+    dock_entries = (('desktops', 'workspace_menu'), ('top-menus', 'top_menu'))
+
+    def open_dock(button, view):
+        dock = wait(lambda: surface('dock'), 'the real Dock is visible')
+        rect = wait(lambda: next((row['geometry'] for row in shell().get('switcher_ui', {}).get('dock_controls', [])
+                                 if row['key'] == button), None), 'the actual Dock opener is present')
+        desk.click(dock, rect)
+        wait(lambda: shell()['switcher_ui'][view]['native_focused'], 'the selected Dock popup receives focus')
+        return dock
+
+    def close_menu():
+        desk.send('key', 'Escape')
+        wait(lambda: not popup(), 'the actual popup withdraws')
+        if desk.state()['dock_keyboard']['active']:
+            desk.send('key', 'Escape')
+            wait(lambda: not desk.state()['dock_keyboard']['active'], 'the borrowed keyboard focus returns')
+
+    def focus_action(name):
+        for _ in range(30):
+            state = bar_menu()
+            if state['focused_action'] == name:
+                action = next((row for row in state['actions'] if row['name'] == name
+                               and row['visible'] and row['enabled']), None)
+                if action:
+                    rect = action['geometry']
+                    extent = popup()
+                    assert extent and extent['y'] <= rect['y'] <= extent['y']+extent['height']-rect['height']
+                    return rect
+            desk.send('key', 'Tab')
+            time.sleep(.08)
+        raise AssertionError(f'Could not reveal {name} in the compact menu')
+
+    def resize(width, height):
+        subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), str(width), str(height)],
+                       env=desk.env, check=True, timeout=5)
+        wait(lambda: len(desk.state()['outputs']) == 2 and shell().get('top_panel', {}).get('width') == width//2,
+             'the private dual-output host presents the requested primary width')
+
+    resize(640, 480)
+    dock = wait(lambda: surface('dock'), 'the real Dock is visible')
+
+    boxes = result['compact_popup_bounds'] = {}
+    open_bar()
+    boxes['bar'] = wait(popup, 'the actual top bar popup geometry')
+    close_menu()
+    for button, view in dock_entries:
+        open_dock(button, view)
+        boxes[button] = wait(popup, 'the actual Dock popup geometry')
+        close_menu()
+    assert all(0 <= box['x'] < box['x']+box['width'] <= 320
+               and 28 <= box['y'] < box['y']+box['height'] <= dock['y'] for box in boxes.values()), (boxes, dock['y'])
+    record('all three actual menu entrances keep their popups on the primary above the Dock', bounds=boxes, dock=dock['y'])
+
+    first, _ = launch_probe(desk, 'wayland')
+    activate_window_menu(desk.control, desk.run, first['id'], desk.send)
+    open_bar()
+    opening = bar_menu()['opening']
+    desk.send('key', 'Right')
+    wait(lambda: bar_menu()['page'] == 'window' and bar_menu()['focused_action'] == 'Activate Window',
+         'Window page receives its original first action')
+    assert bar_menu()['window'] == str(first['id']) and bar_menu()['opening'] == opening
+    focus_action('Tile Bottom Right')
+    desk.send('key', 'space')
+    tiled = wait(lambda: next((row for row in desk.state()['windows'] if row['id'] == first['id']
+                              and row['tile'] == 'bottom_right' and not row['layout_pending']), None),
+                 'the lower action tiles the original window')
+    wait(lambda: not bar_menu()['visible'], 'successful tile closes its original menu')
+    record('keyboard scroll reaches the bottom-right tile action on the original Window page',
+           window=tiled['id'], tile=tiled['tile'])
+
+    def count():
+        return len(desk.state()['workspaces']['entries'])
+
+    previous = count()
+    open_bar()
+    focus_action('New Desktop')
+    desk.send('key', 'space')
+    wait(lambda: count() == previous+1 and not bar_menu()['visible'], 'the bar creates the requested desktop')
+    for button, view in dock_entries:
+        previous = count()
+        dock = open_dock(button, view)
+        action = wait(lambda: next((row['geometry'] for row in shell()['switcher_ui'][view]['actions']
+                                    if row['name'] == 'New Desktop' and row['visible'] and row['enabled']), None),
+                      'the real creation button is visible in the Dock popup')
+        desk.click(dock, action)
+        wait(lambda: count() == previous+1 and not shell()['switcher_ui'][view]['visible'],
+             'the actual Dock popup creates its workspace and closes')
+    record('the bar and both Dock menu entrances each execute the real New Desktop action')
+    open_bar()
+    bottom = focus_action('Close current Desktop')
+    if not desk.remote:
+        shot = desk.run/'compact-workspace-menu.png'
+        capture(desk.session['display'], desk.session['xauthority'], shot, desk.session['host_window'])
+        result['compact_screenshot'] = str(shot.relative_to(ROOT))
+    previous = count()
+    desk.click(surface('menu_bar'), bottom)
+    wait(lambda: count() == previous-1 and not bar_menu()['visible'], 'the visible bottom action closes the current desktop')
+    record('the final desktop command scrolls clear of the Dock and accepts a real click')
+
+    resize(1280, 800)
+    wide = {}
+    for button, view in dock_entries:
+        dock = open_dock(button, view)
+        box = wait(popup, 'the restored wide Dock popup is presented')
+        assert box['width'] == 360 and 0 <= box['x'] <= 640-box['width'], box
+        assert 28 <= box['y'] < box['y']+box['height'] <= dock['y'], box
+        wide[button] = box
+        close_menu()
+    record('both Dock popups regain the standard width after the output grows', bounds=wide)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--compact-menus', action='store_true', help='exercise menu geometry and actions on a compact dual output')
     args = parser.parse_args()
     base = ROOT/'.local/verification'/f'overview-menu-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
     sources = [Path(__file__), *[ROOT/'shell'/name for name in ('WorkspaceMenu.qml', 'TopPanel.qml',
-               'Shell.qml', 'main.py', 'workspace_actions.py')], ROOT/'tests/clients/atspi_probe.py',
+               'Shell.qml', 'WindowMenuContent.qml', 'main.py', 'workspace_actions.py')], ROOT/'tests/clients/atspi_probe.py',
                ROOT/'tests/clients/dock_thumbnail_probe.py', *[ROOT/'scripts'/name for name in
                ('verify-overview-accessibility.py', 'verify-window-overview.py', 'verify-session-profile.py',
-                'verify-shell-accessibility.py', 'validation_dock.py', 'validation_remote.py')],
+                'verify-shell-accessibility.py', 'validation_dock.py', 'validation_remote.py', 'capture.py')],
                *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
-    result = dict(passed=False, checks=[], remote=args.remote_input, source_sha256={
+    result = dict(passed=False, checks=[], remote=args.remote_input, compact_menus=args.compact_menus, source_sha256={
         str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in sources})
 
     def record(name, **details):
@@ -177,8 +313,11 @@ def main():
     references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     original = [path_identity(path) for path in references]
     try:
+        flags = ('--profile', args.profile)
+        if args.compact_menus:
+            flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
         with helpers.launch(run, home, base/'profile', remote=args.remote_input, demo=False,
-                            extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (process, session):
+                            extra_args=flags, extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (process, session):
             result['running_core_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
@@ -187,7 +326,10 @@ def main():
                 try:
                     if a11y:
                         wait(lambda: a11y.request('locate'), 'actual Shell AT-SPI registration')
-                    exercise(desk, a11y, record)
+                    if args.compact_menus:
+                        exercise_compact_menus(desk, record, result)
+                    else:
+                        exercise(desk, a11y, record)
                 finally:
                     if a11y:
                         a11y.close()

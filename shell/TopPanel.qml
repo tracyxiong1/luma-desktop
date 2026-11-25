@@ -201,8 +201,8 @@ Window {
                 explicitPosition: true
                 parentPosition: Qt.point(Math.max(0, Math.min(panel.width - width,
                     windowButton.x + windowButton.parent.x + windowButton.width - width)), panel.height)
-                width: Math.min(360, Math.max(1, panel.width - 2 * theme.tokens.space.xl))
-                height: Math.min(480, panel.bridge.outputHeight - 48)
+                height: Math.max(1, Math.min(480, panel.bridge.outputHeight - 48,
+                    panel.popupBottom(parentPosition.x, width) - parentPosition.y - theme.tokens.space.sm))
                 onDiagnosticsChanged: Qt.callLater(panel.record)
             }
         }

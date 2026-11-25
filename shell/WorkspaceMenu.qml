@@ -108,7 +108,7 @@ Popup {
         })
     }
     onAlternatePageChanged: { preparePageFocus(); diagnosticsChanged() }
-    width: 360
+    width: Math.min(360, Math.max(1, bridge.outputWidth - 2 * theme.tokens.space.xl))
     height: Math.min(480, bridge.outputHeight - 128)
     padding: theme.tokens.space.xl
     focus: true
