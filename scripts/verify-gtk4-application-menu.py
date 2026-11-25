@@ -364,6 +364,79 @@ bus.call_sync(sys.argv[1], sys.argv[2], 'org.gtk.Actions', sys.argv[3],
     wait(popup_removed, 'closing the menu removes its popup from the application tree')
     record('Enter invokes the last enabled command in the original GTK application')
 
+    def shared_rows():
+        return {row['label']: row for row in menu()['entries']
+                if row['label'] in ('Application tools', 'Window tools', 'Restricted tools')}
+
+    def open_shared(label, command):
+        open_root()
+        desk.send('key', label[0].lower())
+        turn_page('Right', 1, label)
+        return a11y.node(command, 'menu item', focused=True)
+
+    set_visibility(False)
+    wait(lambda: set(shared_rows()) == {'Application tools', 'Restricted tools'},
+         'an unavailable action-disabled submenu is hidden')
+    locked = shared_rows()['Restricted tools']
+    assert locked['enabled'] is False and locked['children'][0]['enabled'] is False, locked
+    open_root()
+    desk.send('key', 'End', 'r')
+    wait(lambda: a11y.find('Application tools, submenu', 'menu item', focused=True),
+         'keyboard navigation skips the disabled submenu')
+    unavailable = a11y.node('Restricted tools, submenu', 'menu item')
+    assert 'sensitive' not in unavailable['states'], unavailable
+    desk.send('key', 'Escape')
+    wait(lambda: not menu().get('opened'), 'close the root before restoring access')
+    record('GTK hides action-disabled submenus and exposes registered action-missing submenus as unavailable',
+           atspi=unavailable)
+
+    set_visibility(True)
+    wait(lambda: len(shared_rows()) == 3 and shared_rows()['Restricted tools']['enabled'],
+         'the three aliases are available again')
+    aliases = shared_rows()
+    assert all(len(row['children']) == 1 and row['children'][0]['enabled'] for row in aliases.values()), aliases
+    assert aliases['Application tools']['children'][0]['action'] != aliases['Window tools']['children'][0]['action'], aliases
+    for scope in ('Application', 'Window'):
+        open_shared(scope+' tools', 'Original shared command')
+        desk.send('key', 'Return')
+        wait(lambda: title() == f'GTK 4 {scope.lower()} shared' and not menu().get('opened'),
+             'the shared model invokes the action in the selected namespace')
+    record('both aliases of the same menu model invoke their respective action namespaces', aliases=aliases)
+
+    open_shared('Window tools', 'Original shared command')
+    desk.send('keydown', 'Return')
+    try:
+        set_visibility(False)
+        wait(lambda: 'Window tools' not in shared_rows() and not menu().get('opened'),
+             'hiding a parent retires its open submenu')
+    finally:
+        desk.send('keyup', 'Return')
+    assert title() == 'GTK 4 window shared'
+    set_visibility(True)
+    wait(lambda: len(shared_rows()) == 3, 'both conditional links return when access is enabled')
+    record('hiding an open GTK submenu cancels the pending activation of its child')
+
+    open_shared('Application tools', 'Original shared command')
+    desk.send('keydown', 'Return')
+    try:
+        fixture_call('Activate', "('replace-shared-menu', @av [], @a{sv} {})")
+
+        def replaced():
+            aliases = shared_rows()
+            return len(aliases) == 3 and all([child['label'] for child in row['children']] == ['New shared command']
+                                             for row in aliases.values())
+
+        wait(lambda: not menu().get('opened') and replaced(), 'changing the shared model refreshes both links')
+    finally:
+        desk.send('keyup', 'Return')
+    assert title() == 'GTK 4 window shared'
+    for scope in ('Window', 'Application'):
+        open_shared(scope+' tools', 'New shared command')
+        desk.send('key', 'Return')
+        wait(lambda: title() == f'GTK 4 {scope.lower()} shared-replacement',
+             'both aliases dispatch the replacement command only after a fresh confirmation')
+    record('editing a shared model refreshes both links and retires the original held command')
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

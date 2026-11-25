@@ -71,7 +71,7 @@ class Menu:
         self.structure += 1
         self.schedule()
 
-    def walk(self, model, path, seen, actions, namespace=''):
+    def walk(self, model, path, seen, actions, namespace='', parent_enabled=True):
         rows = []
         if len(path) >= MAX_DEPTH or model in seen or len(seen) >= MAX_MODELS:
             return rows
@@ -84,34 +84,38 @@ class Menu:
             label = re.sub(r'_(.)', r'\1', attribute(model, index, 'label')).strip()[:160]
             item_path = (*path, index)
             section = model.get_item_link(index, 'section')
-            link = section if section is not None else model.get_item_link(index, 'submenu')
-            if link is not None:
+            submenu = model.get_item_link(index, 'submenu') if section is None else None
+            if section is not None or submenu is not None:
                 local_namespace = attribute(model, index, 'action-namespace')
                 child_namespace = '.'.join(filter(None, (namespace, local_namespace)))
-                children = self.walk(link, item_path, seen, actions, child_namespace)
+            if section is not None:
+                children = self.walk(section, item_path, seen, actions, child_namespace, parent_enabled)
                 if children:
-                    if section is not None:
-                        if label:
-                            rows.append(dict(kind='heading', label=label))
-                        rows.extend(children)
-                    else:
-                        rows.append(dict(kind='submenu', label=label or 'Submenu', children=children))
+                    if label:
+                        rows.append(dict(kind='heading', label=label))
+                    rows.extend(children)
                 continue
             action = attribute(model, index, 'action')
-            if not action or not label:
+            if submenu is None and (not action or not label):
                 continue
             qualified = f'{namespace}.{action}' if namespace else action
             scope, _, name = qualified.partition('.')
             group = self.groups.get(scope)
-            if group is None or not name:
-                continue
             target = model.get_item_attribute_value(index, 'target', None)
-            info = group.query_action(name)
-            valid = self.matches_target(info, target)
-            enabled = valid and info.enabled
+            info = group.query_action(name) if group is not None and name else None
+            valid = info is not None and self.matches_target(info, target)
+            sensitive = valid and info.enabled
             hidden_when = attribute(model, index, 'hidden-when')
             if (hidden_when == 'action-missing' and not valid
-                    or hidden_when == 'action-disabled' and not enabled):
+                    or hidden_when == 'action-disabled' and not sensitive):
+                continue
+            enabled = parent_enabled and (not action or sensitive)
+            if submenu is not None:
+                children = self.walk(submenu, item_path, seen, actions, child_namespace, enabled)
+                if children:
+                    rows.append(dict(kind='submenu', label=label or 'Submenu', enabled=enabled, children=children))
+                continue
+            if info is None:
                 continue
             row = dict(kind='action', label=label, enabled=enabled, action=len(actions))
             if shortcut := shortcut_label(attribute(model, index, 'accel')):
@@ -122,7 +126,7 @@ class Menu:
                 elif info.state.get_type_string() == 'b':
                     row.update(indicator='check', checked=info.state.get_boolean())
             rows.append(row)
-            actions.append((item_path, group, name, target))
+            actions.append((item_path, group, name, target, enabled))
         return rows
 
     @staticmethod
@@ -156,9 +160,9 @@ class Menu:
         index = request['index']
         if (not self.update and request['revision'] == str(self.revision)
                 and type(index) is int and 0 <= index < len(self.actions)):
-            _, group, name, target = self.actions[index]
+            _, group, name, target, enabled = self.actions[index]
             info = group.query_action(name)
-            if info.enabled and self.matches_target(info, target):
+            if enabled and info.enabled and self.matches_target(info, target):
                 group.activate_action(name, target)
         return GLib.SOURCE_CONTINUE
 
