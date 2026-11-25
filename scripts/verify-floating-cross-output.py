@@ -373,6 +373,14 @@ def exercise_transfer_position(desk, result, left, right, windows, state_of, cap
         area = target['work_area']
         assert (w['x']-area['x'], w['y']-area['y']) == offset, (label, w['x'], w['y'], offset)
 
+    def minimize(original):
+        activate_window_menu(desk.control, desk.run, original['id'], desk.send, operation='minimize')
+        wait(lambda: any(w['id'] == original['id'] and w['minimized'] and not w['visible']
+                         for w in desk.state()['windows']), 'the original window is minimized')
+
+    def restore(original):
+        activate_window_menu(desk.control, desk.run, original['id'], desk.send)
+
     for label, original in windows:
         offset = (330, left['work_area']['height'] - original['height'] - 4)
         assert title_drag(original, left, offset) == offset
@@ -390,6 +398,24 @@ def exercise_transfer_position(desk, result, left, right, windows, state_of, cap
         restored = capture(f'{label}_restored_after_canvas_growth', original, wide, size)
         assert (restored['x'], restored['y']-wide['work_area']['y']) == offset, (label, restored, offset)
         result['checks'].append(label+'_restores_the_original_position_and_size_after_canvas_growth')
+
+        minimize(original)
+        narrow, _ = output(520, 1280)
+        restore(original)
+        fitted = capture(f'{label}_unminimized_on_smaller_primary', original, narrow, fitted_size)
+        assert (fitted['x'], fitted['y']) == (narrow['work_area']['width']-size[0], narrow['work_area']['y'])
+        wide, _ = output(800)
+        restored = capture(f'{label}_unminimized_then_grown', original, wide, size)
+        assert (restored['x'], restored['y']-wide['work_area']['y']) == offset
+        result['checks'].append(label+'_recovers_original_geometry_after_restoring_while_narrow')
+
+        minimize(original)
+        output(520, 1280)
+        wide, _ = output(800)
+        restore(original)
+        restored = capture(f'{label}_unminimized_after_canvas_roundtrip', original, wide, size)
+        assert (restored['x'], restored['y']-wide['work_area']['y']) == offset
+        result['checks'].append(label+'_preserves_geometry_when_the_whole_resize_happens_while_minimized')
 
         narrow, _ = output(520, 1280)
         capture(f'{label}_fitted_before_manual_move', original, narrow, fitted_size)
@@ -412,6 +438,20 @@ def exercise_transfer_position(desk, result, left, right, windows, state_of, cap
         result.setdefault('manual_offsets', {})[label] = list(changed)
         transfer(original, left, f'{label}_new_position_retained', changed)
         result['checks'].append(label+'_preserves_the_new_offset_chosen_by_the_user')
+
+        transfer(original, right, f'{label}_before_minimizing_on_secondary', changed)
+        minimize(original)
+        _, small_right = output(520, 1280)
+        restore(original)
+        small_area = small_right['work_area']
+        fitted_size = (min(size[0], small_area['width']), min(size[1], small_area['height']))
+        fitted = capture(f'{label}_unminimized_on_smaller_secondary', original, small_right, fitted_size)
+        assert (fitted['x'], fitted['y']) == (small_area['x'], small_area['height']-size[1])
+        _, wide_right = output(800)
+        restored = capture(f'{label}_unminimized_secondary_then_grown', original, wide_right, size)
+        area = wide_right['work_area']
+        assert (restored['x']-area['x'], restored['y']-area['y']) == changed
+        result['checks'].append(label+'_keeps_its_secondary_position_across_minimize_restore_and_resize')
 
 
 def exercise_oversized_rotation(desk, remote, result, output, state_of):

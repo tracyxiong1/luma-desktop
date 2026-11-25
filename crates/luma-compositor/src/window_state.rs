@@ -139,8 +139,19 @@ impl Luma {
         let root = self.window_group_root(window);
         let was_minimized = self.minimized_windows.contains_key(&root);
         for window in self.window_group(window) {
-            if let Some(location) = self.minimized_windows.remove(&window) {
-                let location = self.clamp_window_location(&window, location);
+            if let Some(location) = self.minimized_windows.get(&window).copied() {
+                let area = self
+                    .window_work_area(&window)
+                    .filter(|_| self.can_restore_floating_position(&window));
+                let location = match area {
+                    Some(area) => self.restore_floating_position(
+                        &window,
+                        Rectangle::new(location, window.geometry().size),
+                        area,
+                    ),
+                    None => self.clamp_window_location(&window, location),
+                };
+                self.minimized_windows.remove(&window);
                 if let Some(x11) = window.x11_surface() {
                     if let Err(error) = self.xwm.as_mut().unwrap().set_minimized(x11, false) {
                         tracing::warn!(%error, "X11 restore failed");

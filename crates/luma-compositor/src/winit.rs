@@ -483,11 +483,23 @@ impl Luma {
                     .map(|p| (w.clone(), p, use_right))
             })
             .collect::<Vec<_>>();
-        // Resolve retained rectangles against the old outputs before changing the modes.
-        let retained_sides: HashMap<_, _> = self
+        let minimized: Vec<_> = self
             .minimized_windows
             .iter()
-            .chain(self.unmapped_windows.iter())
+            .filter_map(|(window, position)| {
+                let output = self.window_output(window);
+                let use_right = if output == Some(left) && left_changed {
+                    false
+                } else {
+                    track_output(output)?
+                };
+                Some((window.clone(), *position, use_right))
+            })
+            .collect();
+        // Resolve retained rectangles against the old outputs before changing the modes.
+        let retained_sides: HashMap<_, _> = self
+            .unmapped_windows
+            .iter()
             .chain(self.restoring_windows.iter())
             .filter_map(|(window, position)| {
                 let output = self.output_for_window_rect(
@@ -536,30 +548,36 @@ impl Luma {
             }
             rect.loc
         };
-        for (window, position, use_right) in relocate {
-            if held_window.as_ref() == Some(&window) {
-                continue;
-            }
+        let adjust_window = |state: &mut Self, window: &Window, position, use_right| {
             let mut rect = Rectangle::new(position, window.geometry().size);
-            let location = if self.can_restore_floating_position(&window) {
+            if state.can_restore_floating_position(window) {
                 let output = if use_right { right } else { left };
                 if use_right {
                     rect.loc.x += shift;
                 }
-                self.restore_floating_position(
-                    &window,
+                state.restore_floating_position(
+                    window,
                     rect,
-                    self.output_work_area(output).unwrap(),
+                    state.output_work_area(output).unwrap(),
                 )
             } else {
                 adjust(rect, use_right)
-            };
+            }
+        };
+        for (window, position, use_right) in relocate {
+            if held_window.as_ref() == Some(&window) {
+                continue;
+            }
+            let location = adjust_window(self, &window, position, use_right);
             self.relocate_window(&window, location);
         }
+        for (window, position, use_right) in minimized {
+            let location = adjust_window(self, &window, position, use_right);
+            self.minimized_windows.insert(window, location);
+        }
         for (window, position) in self
-            .minimized_windows
+            .unmapped_windows
             .iter_mut()
-            .chain(self.unmapped_windows.iter_mut())
             .chain(self.restoring_windows.iter_mut())
         {
             if let Some(&use_right) = self
