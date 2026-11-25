@@ -107,7 +107,7 @@ impl WindowOwners {
             p.fail("window_retired", Instant::now());
         }
     }
-    fn same_client(&self, a: &Window, b: &Window, xwayland: u64) -> bool {
+    pub(crate) fn same_client(&self, a: &Window, b: &Window, xwayland: u64) -> bool {
         self.bindings
             .get(a)
             .zip(self.bindings.get(b))

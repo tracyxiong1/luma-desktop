@@ -14,6 +14,7 @@ import tempfile
 import traceback
 
 from application_model import install_fixture_entry
+from capture import capture
 from control_client import ControlClient
 from validation import wait
 from validation_dock import activate_window_menu
@@ -186,25 +187,55 @@ def exercise(desk, remote, home, xterm, result):
 
     activate_window_menu(desk.control, desk.run, gtk['id'], desk.send)
     geometry = SESSION['read'](desk.run/'x11-geometry.json')
+    fit = narrow['width'] / w['width']
+    output_scale = desk.state()['outputs'][0]['scale']
+
+    def display_point(x, y):
+        return tuple(round((w[axis] + (point-w[axis])*fit)*output_scale)
+                     for axis, point in (('x', x), ('y', y)))
+
     for name in ('entry', 'combo'):
         x, y, _, h = geometry[name]
-        desk.click(w, dict(x=x+18, y=y, width=0, height=h))
+        point = (w['x']-w['geometry_offset']['x']+x+18, w['y']-w['geometry_offset']['y']+y+h/2)
+        desk.send('mousemove', *display_point(*point), 'click', 1)
         if name == 'entry':
             desk.send('type', '--clearmodifiers', '--', 'Width limited')
             wait(lambda: SESSION['read'](desk.run/'x11-state.json')['text'] == 'Width limited',
                  'the original GTK entry accepts input at the fitted height')
         else:
-            wait(lambda: any(row['backend'] == 'x11' and row['role'] == 'popup'
-                             and row['mapped'] and row['visible'] for row in desk.state()['windows']),
-                 'the GTK combo opens a real X11 popup')
-            desk.send('key', 'Down', 'key', 'Return')
+            popup = wait(lambda: next((row for row in desk.state()['windows']
+                                       if row['backend'] == 'x11' and row['role'] == 'popup'
+                                       and row['parent'] == gtk['id'] and row['mapped'] and row['visible']), None),
+                         'the GTK combo opens a real popup associated with its original X11 window')
+            popup_point = display_point(popup['x']+popup['width']/3, popup['y']+popup['height']/2)
+            desk.send('mousemove', *popup_point)
+            wait(lambda: desk.control.request('metrics')['pointer_window'] == popup['id'],
+                 'the projected popup receives the actual pointer')
+            screenshot = desk.run/'fitted-x11-popup.png'
+            capture(desk.session['display'], desk.session['xauthority'], screenshot, desk.session['host_window'])
+            result['fitted_popup'] = dict(screenshot=str(screenshot.relative_to(ROOT)), pointer=list(popup_point),
+                                          geometry={k: popup[k] for k in ('x', 'y', 'width', 'height', 'parent')})
+            desk.send('click', 1)
             wait(lambda: SESSION['read'](desk.run/'x11-state.json')['selection'] == 'Second',
-                 'the original GTK combo accepts pointer and keyboard selection')
+                 'the original GTK combo accepts actual pointer selection in the projected popup')
     result['checks'].append('the_height_fitted_gtk_keeps_its_entry_and_menu_available')
     state = SESSION['read'](desk.run/'x11-state.json')
     result['width_limited_input'] = {name: state[name] for name in ('text', 'selection')}
+
+    title_point = display_point(w['x']+150, w['y']+24)
+    desk.send('mousemove', *title_point, 'mousedown', 1)
+    try:
+        for dy in (12, 20, 24):
+            desk.send('sleep', .08, 'mousemove', title_point[0], title_point[1]+round(dy*output_scale))
+        moved = wait(lambda: current if (current := window(GTK)) and current['y'] == w['y']+24
+                     and current['x'] == w['x'] else None, 'the scaled X11 title bar moves by the displayed distance')
+    finally:
+        desk.send('mouseup', 1)
+    assert moved['id'] == w['id']
     assert output(1280, 900) == wide
-    snapshot('expanded_after_width_minimum', GTK, gtk, (896, 672), wide)
+    expanded = snapshot('expanded_after_width_minimum', GTK, gtk, (896, 672), wide)
+    assert expanded['y'] == moved['y']
+    result['checks'].append('the fitted X11 window keeps its new position and original size after a real title drag')
 
     set_hints(minimum=[180, 603], base=[0, 0], increments=[16, 8])
     assert output(640, 480) == narrow
@@ -306,12 +337,13 @@ def main():
     args = parser.parse_args()
     report = Path(tempfile.mkdtemp(prefix='x11-floating-reflow-', dir=ROOT/'.local/verification'))
     print(report, flush=True)
-    paths = ('scripts/verify-x11-floating-reflow.py', 'scripts/verify-x11-window-tiling.py',
+    paths = ('scripts/verify-x11-floating-reflow.py', 'scripts/verify-x11-window-tiling.py', 'scripts/capture.py',
              'scripts/x11-modal-state.py', 'tests/clients/gtk_probe.py',
              'crates/luma-compositor/src/window_layout.rs', 'crates/luma-compositor/src/window_state.rs',
              'crates/luma-compositor/src/window_placement.rs',
              'crates/luma-compositor/src/grabs/move_grab.rs',
-             'crates/luma-compositor/src/x11_layout.rs', 'crates/luma-compositor/src/xwayland.rs')
+             'crates/luma-compositor/src/x11_layout.rs', 'crates/luma-compositor/src/xwayland.rs',
+             'crates/luma-compositor/src/window_owners.rs')
     result = dict(passed=False, remote=args.remote_input, checks=[], sources={
         path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths})
     flags = ('--profile', 'release', '--with-x11')

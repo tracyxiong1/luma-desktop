@@ -43,8 +43,13 @@ impl WindowFit {
         if geometry.size.w <= bounds.size.w && geometry.size.h <= bounds.size.h {
             return None;
         }
-        let fitted = fit_wayland_size(window, geometry.size, bounds.size)?;
-        if fitted.w <= bounds.size.w && fitted.h <= bounds.size.h {
+        let needs_fit = if let Some(x11) = window.x11_surface() {
+            crate::x11_layout::x11_size_refusal(x11, bounds.size) == Some("minimum_size")
+        } else {
+            let fitted = fit_wayland_size(window, geometry.size, bounds.size)?;
+            fitted.w > bounds.size.w || fitted.h > bounds.size.h
+        };
+        if !needs_fit {
             return None;
         }
         Self::new(geometry, bounds, false)
@@ -66,16 +71,7 @@ impl WindowFit {
             let origin = if centered {
                 output.loc + (slack / 2.0).to_point()
             } else {
-                Point::from((
-                    window
-                        .loc
-                        .x
-                        .clamp(output.loc.x, output.loc.x + slack.w.max(0.0)),
-                    window
-                        .loc
-                        .y
-                        .clamp(output.loc.y, output.loc.y + slack.h.max(0.0)),
-                ))
+                Self::clamp_origin(window.loc, output.loc, slack)
             };
             Self {
                 scale,
@@ -91,6 +87,33 @@ impl WindowFit {
 
     pub(crate) fn unproject(self, point: Point<f64, Logical>) -> Point<f64, Logical> {
         (point - self.translation).downscale(self.scale)
+    }
+
+    fn clamp_origin(
+        point: Point<f64, Logical>,
+        origin: Point<f64, Logical>,
+        slack: Size<f64, Logical>,
+    ) -> Point<f64, Logical> {
+        Point::from((
+            point.x.clamp(origin.x, origin.x + slack.w.max(0.0)),
+            point.y.clamp(origin.y, origin.y + slack.h.max(0.0)),
+        ))
+    }
+
+    fn fit_popup(mut self, geometry: Rectangle<i32, Logical>) -> Self {
+        let origin = self.project(geometry.loc.to_f64());
+        let bounds = self.bounds.to_f64();
+        let slack = bounds.size - geometry.size.to_f64().upscale(self.scale);
+        self.translation += Self::clamp_origin(origin, bounds.loc, slack) - origin;
+        self
+    }
+
+    fn projected_rect(self, rect: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+        Rectangle::from_extremities(
+            self.project(rect.loc.to_f64()).to_i32_floor(),
+            self.project((rect.loc + rect.size.to_point()).to_f64())
+                .to_i32_ceil(),
+        )
     }
 }
 
@@ -367,11 +390,40 @@ impl Luma {
         true
     }
 
-    /// Present an oversized native window within the area reserved by its
+    fn x11_popup_presentation_parent(&self, window: &Window) -> Option<&Window> {
+        let popup = window.x11_surface()?;
+        if !popup.is_override_redirect() || popup.window_type() == Some(WmWindowType::Dnd) {
+            return None;
+        }
+        let parent = self.window_parents.get(window)?;
+        let surface = parent.x11_surface()?;
+        // A shared Wayland connection does not establish X11 client identity.
+        // Require the live, verified transient and the same X11 resource owner.
+        (crate::x11_layout::x11_can_fit(surface)
+            && popup.is_transient_for() == Some(surface.window_id())
+            && self
+                .window_owners
+                .same_client(window, parent, self.xwayland_generation)
+            && self.mapped_windows.contains(parent)
+            && self.window_workspace_admitted(parent)
+            && self.window_on_desktop_scene(parent))
+        .then_some(parent)
+    }
+
+    /// Present an oversized window within the area reserved by its
     /// committed layout. Keep client coordinates and saved geometry separate.
     pub(crate) fn presentation_fit(&self, window: &Window) -> Option<WindowFit> {
-        window.toplevel()?;
         let geometry = self.space.element_geometry(window)?;
+        if let Some(parent) = self.x11_popup_presentation_parent(window) {
+            return Some(self.presentation_fit(parent)?.fit_popup(geometry));
+        }
+        if let Some(x11) = window.x11_surface() {
+            if !crate::x11_layout::x11_can_fit(x11) || self.window_is_constrained(window) {
+                return None;
+            }
+            return WindowFit::floating(window, geometry, self.window_work_area(window)?);
+        }
+        window.toplevel()?;
         if self.window_is_fullscreen(window) {
             WindowFit::new(geometry, self.window_output_rect(window)?, true)
         } else if self.window_is_maximized(window) {
@@ -1067,6 +1119,7 @@ impl Luma {
                 && self.mapped_windows.contains(window)
                 && self.window_has_buffer(window);
         }
+        let fit = self.presentation_fit(window);
         self.window_workspace_admitted(window)
             && self.window_on_desktop_scene(window)
             && (!self.is_wallpaper(window) || self.wallpaper_output(window) == Some(output))
@@ -1075,9 +1128,10 @@ impl Luma {
             && self
                 .fullscreen_ancestor(window)
                 .is_none_or(|full| self.window_output(full) == Some(output))
-            && self
-                .presentation_fit(window)
-                .is_none_or(|_| self.window_output(window) == Some(output))
+            && fit.is_none_or(|_| {
+                let owner = self.x11_popup_presentation_parent(window).unwrap_or(window);
+                self.window_output(owner) == Some(output)
+            })
             && (!self.desktop_items_revealed_on(output)
                 || (self.is_shell(window)
                     && (!self.is_content_dialog(window) || self.is_desktop_content_dialog(window))))
@@ -1089,7 +1143,9 @@ impl Luma {
                     .space
                     .element_bbox(window)
                     .zip(self.space.output_geometry(output))
-                    .is_some_and(|(window, area)| window.overlaps(area)))
+                    .is_some_and(|(geometry, area)| {
+                        fit.map_or(geometry, |fit| fit.projected_rect(geometry)).overlaps(area)
+                    }))
             && fullscreen.is_none_or(|full| {
                 self.is_window_descendant(window, full)
                     || self.is_content_dialog(window)

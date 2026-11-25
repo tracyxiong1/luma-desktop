@@ -731,10 +731,13 @@ impl XwmHandler for Luma {
         if self.window_is_constrained(&window) && tile_drag.is_none() {
             return;
         }
+        let presentation_anchor = self
+            .presentation_fit(&window)
+            .map(|fit| fit.unproject(start_data.location) - initial_window_rect.loc.to_f64());
         let grab = MoveSurfaceGrab {
             start_data,
             initial_window_rect,
-            presentation_anchor: None,
+            presentation_anchor,
             initial_work_area: self.window_work_area(&window),
             deferred_output_fits: Default::default(),
             window: Some(window),
@@ -771,7 +774,8 @@ impl XwmHandler for Luma {
             self.space.element_location(&window).unwrap(),
             window.geometry().size,
         );
-        let grab = ResizeSurfaceGrab::start(start_data, window, edges, rect, 1.0);
+        let scale = self.presentation_fit(&window).map_or(1.0, |fit| fit.scale);
+        let grab = ResizeSurfaceGrab::start(start_data, window, edges, rect, scale);
         self.seat.get_pointer().unwrap().set_grab(
             self,
             grab,
