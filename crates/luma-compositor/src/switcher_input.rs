@@ -224,8 +224,8 @@ impl Luma {
             return true;
         } else if logo(event.code) {
             if let Some(scene) = self.overview.scene.as_mut() {
-                scene.sharing_shortcut_prefix = scene
-                    .sharing_shortcut_prefix
+                scene.shortcut_prefix = scene
+                    .shortcut_prefix
                     .filter(|prefix| prefix.code != event.code);
             }
             self.switcher.sharing_shortcut_prefix = self
@@ -274,18 +274,38 @@ impl Luma {
         if let Some(scene) = self.overview.scene.as_mut() {
             if pressed {
                 if logo(event.code) && self.system_keys.physical.iter().all(|key| logo(*key)) {
-                    scene.sharing_shortcut_prefix = Some(event);
+                    scene.shortcut_prefix = Some(event);
                 }
-                let prefix = scene.sharing_shortcut_prefix;
+                let prefix = scene.shortcut_prefix;
                 if stop_sharing && self.stop_sharing_in_preview(event, prefix) {
                     return true;
                 }
-                if matches!(event.code.raw(), 36 | 104)
-                    || (logo_down && reverse && matches!(event.code.raw(), 113 | 114))
-                {
-                    self.note_input_focus_choice(event.gesture);
+                let workspace_arrow = logo_down && matches!(event.code.raw(), 113 | 114);
+                if workspace_arrow && !reverse {
+                    let origin = self.capture_shell_input_origin();
+                    // A claimed Super can still be held from opening the overview.
+                    let owns_logo = self.system_keys.gesture
+                        || prefix.is_some_and(|prefix| {
+                            self.system_keys.physical.contains(&prefix.code)
+                                && self.shell_input.fresh_key_press(prefix, origin)
+                        });
+                    if owns_logo
+                        && self
+                            .system_keys
+                            .physical
+                            .iter()
+                            .all(|key| logo(*key) || *key == event.code)
+                        && self.switcher_pointer_ready()
+                        && self.shell_input.fresh_key_press(event, origin)
+                    {
+                        self.select_overview_neighbor(event);
+                    }
+                } else {
+                    if matches!(event.code.raw(), 36 | 104) || workspace_arrow {
+                        self.note_input_focus_choice(event.gesture);
+                    }
+                    self.overview_key(event.code.raw(), logo_down, reverse);
                 }
-                self.overview_key(event.code.raw(), logo_down, reverse);
                 self.system_keys.consumed.insert(event.code);
                 if self.overview.scene.is_none() {
                     self.refresh_modal_pointer();

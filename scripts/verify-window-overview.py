@@ -280,15 +280,20 @@ def exercise(desk, backend, record):
         record('an authenticated RFB disconnect dismisses overview and clears a held card gesture',
                terminal_count=retired['terminal_count'])
 
+    single = open_overview('workspace')
+    desk.send('key', 'Super_L+Right')
+    wait(lambda: desk.control.request('metrics')['system_keys']['physical_keys'] == 0, 'single-workspace chord releases')
+    assert overview() == single and active() == second
+    desk.send('key', 'Escape')
+    wait(lambda: overview() is None, 'single-workspace overview closes')
+
     create_workspace(desk)
     empty = open_overview('workspace')
     assert not empty['slots'] and empty['selected_slot'] is None
     assert [row['workspace'] for row in empty['workspace_targets']] == [1, 2]
-    desk.send('key', 'Escape')
-    wait(lambda: overview() is None, 'empty workspace overview can be dismissed')
     desk.send('key', 'Super_L+Left')
-    wait(lambda: desk.state()['workspaces']['active'] == '1', 'real shortcut returns to Desktop 1')
-    wait(lambda: active() == second, 'returning to Desktop 1 restores the surviving window')
+    wait(lambda: overview() is None and desk.state()['workspaces']['active'] == '1' and active() == second,
+         'the keyboard switches from empty overview to the surviving window on Desktop 1')
 
     def workspace():
         return desk.state()['workspaces']['active']
@@ -313,10 +318,33 @@ def exercise(desk, backend, record):
         wait(lambda: overview() is None and workspace() == str(destination),
              'the actual workspace tile selects its desktop')
 
+    app_overview = open_overview('application')
+    desk.send('key', 'Super_L+Control_L+Right')
+    wait(lambda: desk.control.request('metrics')['system_keys']['physical_keys'] == 0, 'modified chord releases')
+    assert overview() == app_overview and workspace() == '1' and active() == second
+    desk.send('key', 'Super_L+Right')
+    wait(lambda: overview() is None and workspace() == '2' and active() is None,
+         'application overview can switch to the empty neighbor')
+    desk.send('keydown', 'Super_L', 'key', 'F9')
+    try:
+        wait(lambda: (view := overview()) and not view['slots'], 'open the empty overview while holding Super')
+        desk.send('key', 'Right')
+        wait(lambda: overview() is None and workspace() == '1' and active() == second,
+             'the original Super press can wrap to Desktop 1 from overview')
+    finally:
+        desk.send('keyup', 'Super_L')
+    wait(lambda: (metrics := desk.control.request('metrics'))['keyboard_pressed_count'] ==
+         metrics['system_keys']['physical_keys'] == metrics['system_keys']['consumed_keys'] == 0,
+         'switching workspaces drains the same physical chord')
     assert window(second)['workspace'] == '1'
+    record('Super+arrow switches workspaces from either overview scope, wraps and restores destination focus')
+
     model = open_overview('workspace')
     preview = start_drag(model, second, 2)
     assert workspace() == '1' and window(second)['workspace'] == '1'
+    desk.send('key', 'Super_L+Right')
+    wait(lambda: desk.control.request('metrics')['system_keys']['physical_keys'] == 0, 'drag-time chord releases')
+    assert (view := overview()) and view['drag'] == preview and workspace() == '1'
     paint = pixel_check('dragged-window', [('ghost', preview, 1)])
     box = target(model, 2)
     tx, ty = point(box)
@@ -331,7 +359,7 @@ def exercise(desk, backend, record):
     wait(lambda: overview() is None, 'Escape cancels the lifted card')
     release()
     assert workspace() == '1' and window(second)['workspace'] == '1'
-    record('the lifted card and labeled drop target render while held, and Escape cancels the move',
+    record('the lifted card retains its drop target through a workspace shortcut, and Escape cancels the move',
            pixels=paint, indicator=indicator)
 
     model = open_overview('workspace')
@@ -688,14 +716,19 @@ def exercise_dual(desk, backend, record):
         record('unplug and replug retain the original window, rebuild the output scene and revoke the old release',
                pixels=frames)
 
+    desktop_one_focus = active()
     desk.send('mousemove', *point(target(view, right)), 'click', 1)
     wait(lambda: overview() is None and workspace() == '2' and active() == first,
          'the secondary workspace strip switches and focuses the moved original window')
     final = open_scope('workspace')
     assert slot(final, first)['output'] == left, final
-    desk.send('key', 'Escape')
-    wait(lambda: overview() is None, 'the destination overview closes')
     record('clicking the secondary strip switches workspaces while the moved window keeps its own display')
+    desk.send('key', 'Super_L+Left')
+    wait(lambda: overview() is None and workspace() == '1' and active() == desktop_one_focus,
+         'the keyboard switches back and restores the original focus in the mixed-scale session')
+    assert window(first)['workspace'] == '2' and window(second)['workspace'] == '1'
+    assert [output['name'] for output in outputs()] == [left, right]
+    record('the workspace chord closes both overview boards without moving windows or reconfiguring outputs')
 
 
 def main():

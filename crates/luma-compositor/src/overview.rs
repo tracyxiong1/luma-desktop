@@ -212,7 +212,7 @@ pub(crate) struct Scene {
     pub boards: Vec<Board>,
     pub slots: Vec<Option<Card>>,
     pub selected: usize,
-    pub(super) sharing_shortcut_prefix: Option<KeyEvent>,
+    pub(super) shortcut_prefix: Option<KeyEvent>,
     workspace_ids: Vec<u64>,
     scope: Scope,
     press: Option<Press>,
@@ -535,7 +535,7 @@ impl Luma {
                 })
                 .collect(),
             selected,
-            sharing_shortcut_prefix: None,
+            shortcut_prefix: None,
             workspace_ids,
             scope,
             press: None,
@@ -738,6 +738,20 @@ impl Luma {
             self.workspace_input_boundary();
             self.refresh_overview();
             self.restore_workspace_focus();
+        }
+    }
+
+    pub(crate) fn select_overview_neighbor(&mut self, event: KeyEvent) {
+        let destination = self.workspaces.neighbor(event.code.raw() == 113);
+        if destination != self.workspaces.active
+            && self
+                .overview
+                .scene
+                .as_ref()
+                .is_some_and(|scene| scene.press.is_none())
+        {
+            self.note_input_focus_choice(event.gesture);
+            self.select_workspace(destination);
         }
     }
 
