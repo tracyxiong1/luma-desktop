@@ -514,9 +514,19 @@ impl Luma {
             .iter()
             .filter_map(|(window, layout)| {
                 let rect = layout.floating?;
+                // A constrained window's saved rectangle describes where it
+                // should return. Only its live geometry needs to fit the mode.
+                let saved = layout.before_output_fit.is_none()
+                    && layout.drag_restore.is_none()
+                    && self.supports_floating_fit(window);
+                let output = if saved {
+                    self.window_output(window)
+                } else {
+                    self.output_for_window_rect(window, rect)
+                };
                 Some((
                     *self.window_ids.get(window)?,
-                    track_output(self.output_for_window_rect(window, rect))?,
+                    (track_output(output)?, saved),
                 ))
             })
             .collect();
@@ -589,13 +599,19 @@ impl Luma {
             }
         }
         for (window, layout) in &mut self.window_layouts {
-            if let (Some(rect), Some(&use_right)) = (
+            if let (Some(rect), Some(&(use_right, saved))) = (
                 layout.floating.as_mut(),
                 self.window_ids
                     .get(window)
                     .and_then(|id| floating_sides.get(id)),
             ) {
-                rect.loc = adjust(*rect, use_right);
+                if saved {
+                    if use_right {
+                        rect.loc.x += shift;
+                    }
+                } else {
+                    rect.loc = adjust(*rect, use_right);
+                }
             }
         }
     }

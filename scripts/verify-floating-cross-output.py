@@ -517,6 +517,29 @@ def exercise_transfer_position(desk, result, left, right, windows, state_of, cap
         assert (restored['x']-area['x'], restored['y']-area['y']) == changed
         result['checks'].append(label+'_keeps_its_secondary_position_across_minimize_restore_and_resize')
 
+        for restore_narrow in (False, True):
+            scenario = 'narrow_fullscreen_exit' if restore_narrow else 'fullscreen_resize_roundtrip'
+            name = f'{label}_{scenario}'
+            activate_window_menu(desk.control, desk.run, original['id'], desk.send, operation='fullscreen')
+            full = capture(name+'_fullscreen', original, wide_right, (wide_right['width'], wide_right['height']))
+            assert full['fullscreen']
+            _, small_right = output(520, 1280)
+            full = capture(name+'_small_fullscreen', original, small_right, (small_right['width'], small_right['height']))
+            assert full['fullscreen']
+            if not restore_narrow:
+                _, wide_right = output(800)
+                full = capture(name+'_wide_fullscreen', original, wide_right, (wide_right['width'], wide_right['height']))
+                assert full['fullscreen']
+            activate_window_menu(desk.control, desk.run, original['id'], desk.send, operation='unfullscreen')
+            if restore_narrow:
+                narrow_window = capture(name+'_fitted', original, small_right, fitted_size)
+                assert not narrow_window['fullscreen']
+                _, wide_right = output(800)
+            restored = capture(name+'_restored', original, wide_right, size)
+            area = wide_right['work_area']
+            assert not restored['fullscreen'] and (restored['x']-area['x'], restored['y']-area['y']) == changed
+            result['checks'].append(name)
+
         minimize(original)
         primary, = hotplug(False)
         restore_after_hotplug(original)
@@ -554,6 +577,23 @@ def exercise_transfer_position(desk, result, left, right, windows, state_of, cap
         assert (restored['x'], restored['y']-primary['work_area']['y']) == preferred
         result['checks'].append(label+'_preserves_its_primary_offset_through_hotplug_while_visible')
         left, right = hotplug(True)
+
+        assert title_drag(original, left, offset) == offset
+        activate_window_menu(desk.control, desk.run, original['id'], desk.send, operation='maximize')
+        full_area = left['work_area']
+        filled = capture(f'{label}_primary_filled', original, left, (full_area['width'], full_area['height']))
+        assert filled['maximized']
+        narrow, _ = output(520, 1280)
+        small_area = narrow['work_area']
+        filled = capture(f'{label}_primary_small_fill', original, narrow, (small_area['width'], small_area['height']))
+        assert filled['maximized']
+        activate_window_menu(desk.control, desk.run, original['id'], desk.send, operation='unmaximize')
+        fitted = capture(f'{label}_primary_narrow_fill_exit', original, narrow, (size[0], small_area['height']))
+        assert not fitted['maximized']
+        left, right = output(800)
+        restored = capture(f'{label}_primary_fill_restore', original, left, size)
+        assert (restored['x'], restored['y']-left['work_area']['y']) == offset
+        result['checks'].append(label+'_keeps_its_primary_position_after_narrow_fill_exit')
 
 
 def exercise_oversized_rotation(desk, remote, result, output, state_of):

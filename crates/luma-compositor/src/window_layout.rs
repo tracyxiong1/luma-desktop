@@ -510,7 +510,7 @@ impl Luma {
         .then_some(parent)
     }
 
-    fn supports_floating_fit(&self, window: &Window) -> bool {
+    pub(crate) fn supports_floating_fit(&self, window: &Window) -> bool {
         if let Some(x11) = window.x11_surface() {
             return crate::x11_layout::x11_can_fit(x11);
         }
