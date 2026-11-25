@@ -7,7 +7,7 @@ ApplicationWindow {
     id: window
     palette: Luma.ControlPalette { appearance: theme }
     title: "System Settings"
-    visible: true
+    visible: false
     width: 740
     height: 600
     minimumWidth: 580

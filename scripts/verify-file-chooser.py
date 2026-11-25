@@ -81,7 +81,7 @@ def main():
     portal_files = sorted(path for path in (ROOT/'portal').iterdir() if path.is_file())
     sources=[Path(__file__),ROOT/'tests/clients/portal_qt.py',*sorted((ROOT/'files').glob('*.*')),*portal_files,*sorted((ROOT/'dependencies/portal').glob('*')),
         ROOT/'ui/tokens.json', ROOT/'scripts/appearance.py', *sorted((ROOT/'ui/Luma').glob('*')),
-        *[ROOT/'scripts'/name for name in ('appearance_preferences.py','portal_settings.py','portal_backend.py','portal_ui.py','portal_runtime.py','portal_frontend.py','portal_probe.py','portal_documents.py','portal_sandbox.py','document_portal_probe.py','document_portal_control.py','document_portal_validation.py','display_lease.py','run-session.py','run-session.sh','qt_runtime.py','content_handlers.py','mime_associations.py','desktop_catalog.py','validation_remote.py','verify-remote-input-integration.py','validation.py','control_client.py','capture.py')]]
+        *[ROOT/'scripts'/name for name in ('appearance_preferences.py','portal_settings.py','portal_backend.py','portal_ui.py','portal_runtime.py','portal_frontend.py','portal_probe.py','portal_documents.py','portal_sandbox.py','document_portal_probe.py','document_portal_control.py','document_portal_validation.py','display_lease.py','run-session.py','run-session.sh','qt_runtime.py','content_handlers.py','mime_associations.py','desktop_catalog.py','validation_remote.py','verify-remote-input-integration.py','validation.py','control_client.py','capture.py','output_observer.py')]]
     if args.accessibility:
         sources.extend((ROOT/'scripts/verify-shell-accessibility.py', ROOT/'tests/clients/atspi_probe.py'))
     sources.extend(ROOT/name for name in ('scripts/window_placement_client.py', 'scripts/build_native_helpers.py',

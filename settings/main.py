@@ -14,6 +14,7 @@ preload_python_gui()
 
 from appearance import Appearance
 from default_applications import DefaultApplications
+from output_observer import show_window_with_work_area
 from session_recovery import SessionRecovery
 from wallpaper import Wallpapers
 from power_status import PowerStatus
@@ -484,6 +485,8 @@ def main():
     engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name('Displays.qml'))))
     if not engine.rootObjects():
         return 1
+    show_window_with_work_area(engine.rootObjects()[0], displays.changed,
+                               lambda: displays.output.get('work_area', {}))
     try:
         return app.exec()
     finally:

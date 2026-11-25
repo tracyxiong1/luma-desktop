@@ -9,6 +9,31 @@ from PySide6.QtNetwork import QLocalSocket
 from control_frames import ControlFrames
 
 
+def show_window_with_work_area(window, changed, work_area, *, on_show=None):
+    """Fit the first buffer to the work area, with a bounded compact fallback."""
+    timeout = QTimer(window)
+    timeout.setSingleShot(True)
+
+    def show(fallback=False):
+        area = work_area()
+        if not area and not fallback:
+            return
+        timeout.stop()
+        changed.disconnect(show)
+        window.resize(
+            min(window.width(), max(window.minimumWidth(), area.get('width', 0))),
+            min(window.height(), max(window.minimumHeight(), area.get('height', 0))),
+        )
+        window.show()
+        if on_show is not None:
+            on_show(window)
+
+    changed.connect(show)
+    timeout.timeout.connect(lambda: show(fallback=True))
+    timeout.start(500)
+    show()
+
+
 class OutputObserver(QObject):
     changed = Signal()
     workAreasChanged = Signal()

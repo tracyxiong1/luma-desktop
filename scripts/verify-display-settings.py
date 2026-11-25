@@ -24,6 +24,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--default-output-limit', action='store_true')
     parser.add_argument('--background-updates', action='store_true')
     args = parser.parse_args()
@@ -36,7 +37,7 @@ def main():
         *sorted((ROOT/'ui/Luma').glob('*')),
         *sorted((ROOT/'shell').glob('*.py')), ROOT/'shell/Shell.qml', ROOT/'shell/Probe.qml', ROOT/'shell/TopPanel.qml',
         *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs')),
-        *[ROOT/'scripts'/name for name in ['run-session.py','run-session.sh','application_service.py',
+        *[ROOT/'scripts'/name for name in ['run-session.py','run-session.sh','application_service.py','output_observer.py',
         'application_model.py','desktop_catalog.py','control_client.py','validation.py','validation_dock.py',
         'validation_remote.py','verify-remote-input-integration.py','qt_runtime.py','capture.py']]]
     digest = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
@@ -46,7 +47,7 @@ def main():
     process = session = remote = app_pid = noise = None
     try:
         flags = ['--with-remote'] if args.remote_input else ([] if args.default_output_limit else ['--max-output-size','3200x2400'])
-        process = subprocess.Popen([str(ROOT/'scripts/run-session.sh'),'--with-demo',*flags,'--output-dir',str(run)],
+        process = subprocess.Popen([str(ROOT/'scripts/run-session.sh'),'--profile',args.profile,'--with-demo',*flags,'--output-dir',str(run)],
             stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
         def ready():
             if process.poll() is not None: raise RuntimeError(process.communicate())
