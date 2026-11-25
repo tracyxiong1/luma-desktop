@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise independent Files windows and reopen their tabs after Core loss."""
+import argparse
 import hashlib
 import importlib.util
 import json
@@ -7,6 +8,7 @@ import os
 from pathlib import Path
 import time
 
+from application_content import FIELDS, current_identity
 from control_client import ControlClient
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
@@ -22,7 +24,9 @@ FILES, FILES_ID = application.FILES, application.FILES_ID
 
 
 def sources():
-    return application.sources() | {str(Path(__file__).relative_to(ROOT)): hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}
+    paths = (Path(__file__), ROOT/'scripts/output_observer.py')
+    return application.sources() | {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
+                                    for path in paths}
 
 
 def windows(control):
@@ -60,6 +64,9 @@ def saved_slot(desk, path, slot, predicate):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    flags = ('--profile', parser.parse_args().profile)
     base = ROOT/'.local/verification'/f'files-window-recovery-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, profile = base/'home', base/'profile'
     home.mkdir(parents=True, mode=0o700)
@@ -82,7 +89,7 @@ def main():
 
     try:
         run = base/'original'
-        with helpers.launch(run, home, profile, demo=False) as (process, session):
+        with helpers.launch(run, home, profile, demo=False, extra_args=flags) as (process, session):
             result['core_builds'].append(session['compositor_build']['sha256'])
             with ControlClient(session['runtime']) as control:
                 desk = helpers.Desktop(run, session, control)
@@ -169,7 +176,7 @@ def main():
         assert helpers.read(record_path) == original_tabs
 
         run = base/'plain'
-        with helpers.launch(run, home, profile, demo=False) as (_, session):
+        with helpers.launch(run, home, profile, demo=False, extra_args=flags) as (_, session):
             result['core_builds'].append(session['compositor_build']['sha256'])
             with ControlClient(session['runtime']) as control:
                 wait(lambda: application.restore_state(run).get('saved') == [FILES_ID], 'Files recovery intent loads')
@@ -178,7 +185,8 @@ def main():
         record('ordinary session opening preserves the multi-window record until a user opens Files')
 
         run = base/'remote'
-        with helpers.launch(run, home, profile, demo=False, remote=True, restore_apps=True) as (process, session):
+        with helpers.launch(run, home, profile, demo=False, remote=True, restore_apps=True,
+                            extra_args=flags) as (process, session):
             result['core_builds'].append(session['compositor_build']['sha256'])
             with ControlClient(session['runtime']) as control:
                 assert first_epoch != control.epoch
@@ -210,13 +218,23 @@ def main():
                     desk.send('key', 'ctrl+Tab')
                     state = application.expect_tabs(run, [third, extra], 1, slot=3)
                     assert [r['name'] for r in state['rows']] == ['Extra.txt']
+                    row = wait(lambda: next((row['geometry'] for row in application.files_state(run, 3)
+                                             .get('ui', {}).get('visibleRows', []) if row['name'] == 'Extra.txt'), None),
+                               'the real Extra.txt row is reachable in the restored Files window')
+                    desk.click(by_id(control, last['id']), row)
+                    wait(lambda: application.files_state(run, 3)['selected_rows'] == [0], 'Extra.txt is selected')
                     desk.send('key', 'alt+Left')
                     assert [r['name'] for r in application.expect_tabs(run, [third, third], 1, slot=3)['rows']] == ['Gamma.txt']
                     desk.send('key', 'alt+Right')
-                    application.expect_tabs(run, [third, extra], 1, slot=3)
+                    state = application.expect_tabs(run, [third, extra], 1, slot=3)
+                    assert state['selected_rows'] == [0] and state['selected'] == 0
                     application.expect_tabs(run, [home, first], 1)
                     third_tabs['active'] = 1
-                    assert helpers.read(record_path) == application.tab_record(primary_tabs, third_tabs)
+                    entry = dict(name='Extra.txt', identity=dict(zip(FIELDS, current_identity((extra/'Extra.txt').stat()))))
+                    third_tabs['tabs'][1]['view'] = dict(hidden=False, sort=0, descending=False,
+                                                         selection=dict(items=[entry], focus=entry, anchor=entry))
+                    wait(lambda: helpers.read(record_path) == application.tab_record(primary_tabs, third_tabs),
+                         'the restored selection and both tab histories are saved')
                     record('remote tab switching and history traversal leave the other window and tab histories intact')
 
                     reused = new_window(desk)
@@ -239,7 +257,7 @@ def main():
                 application.stop_core(process, session)
 
         run = base/'survivor'
-        with helpers.launch(run, home, profile, demo=False, restore_apps=True) as (_, session):
+        with helpers.launch(run, home, profile, demo=False, restore_apps=True, extra_args=flags) as (_, session):
             result['core_builds'].append(session['compositor_build']['sha256'])
             with ControlClient(session['runtime']) as control:
                 desk = helpers.Desktop(run, session, control)

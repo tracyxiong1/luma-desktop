@@ -23,7 +23,7 @@ from PySide6.QtQml import QQmlApplicationEngine
 from application_content import FIELDS
 from appearance import Appearance
 from filename_jump import find_name_prefix
-from output_observer import OutputObserver
+from output_observer import OutputObserver, show_window_with_work_area
 from scan import display
 from tab_session import (
     MAX_HISTORY_ENTRIES, MAX_SELECTION_ITEMS, MAX_TABS, MAX_WINDOWS, SelectionState, TabSession, TabState,
@@ -1335,7 +1335,12 @@ class FilesWindows(QObject):
             if not self.placement or not self.placement.tag(browser.window, slot, identity):
                 browser.placement_warning = 'Files window positions could not be restored.'
         self.folder_drop.register(browser)
-        browser.window.show()
+
+        def work_area():
+            screen = browser.window.screen()
+            return self.outputs.workAreas.get(screen.name(), self.outputs.workArea) if screen else self.outputs.workArea
+
+        show_window_with_work_area(browser.window, self.outputs.workAreasChanged, work_area)
         browser.save_tab_state()
         browser.changed.emit()
         return True
