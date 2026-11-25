@@ -6,6 +6,9 @@ ColumnLayout {
     id: root
     required property var entries
     required property var settingsWindow
+    property bool sectionsAvailable: false
+    readonly property alias sectionsButton: sections
+    signal sectionsRequested()
     signal openResult(var entry)
 
     readonly property string query: field.text.trim().toLowerCase()
@@ -17,7 +20,7 @@ ColumnLayout {
         const terms = query.split(/\s+/)
         const ranked = []
         entries.forEach((entry, index) => {
-            if (!entry.navigation.visible || entry.available === false) return
+            if (entry.available === false) return
             const label = entry.title.toLowerCase()
             const corpus = label + " " + entry.navigation.text.toLowerCase() + " " + entry.keywords
             if (!terms.every(term => corpus.includes(term))) return
@@ -89,33 +92,43 @@ ColumnLayout {
             speechStatus.announce(message)
         }
     }
-    TextField {
-        id: field
+    RowLayout {
         Layout.fillWidth: true
         Layout.leftMargin: theme.tokens.space.page
         Layout.rightMargin: theme.tokens.space.page
         Layout.topMargin: theme.tokens.space.sm
         Layout.bottomMargin: theme.tokens.space.sm
-        placeholderText: "Find a setting"
-        Accessible.name: "Find a setting"
-        selectByMouse: true
-        onAccepted: if (!inputMethodComposing) root.choose(root.matches[list.currentIndex])
-        Keys.onDownPressed: event => {
-            event.accepted = !inputMethodComposing && list.count > 0
-            if (event.accepted) root.navigate(1)
+        ToolButton {
+            id: sections
+            visible: root.sectionsAvailable
+            text: qsTr("Sections")
+            Accessible.name: qsTr("Settings sections")
+            onClicked: root.sectionsRequested()
         }
-        Keys.onUpPressed: event => {
-            event.accepted = !inputMethodComposing && list.count > 0
-            if (event.accepted) root.navigate(-1)
-        }
-        Keys.onEscapePressed: event => {
-            event.accepted = root.searching && !inputMethodComposing
-            if (event.accepted) root.cancelSearch()
-        }
-        AccessibleSearchStatus {
-            id: speechStatus
-            anchors.fill: parent
-            active: root.feedbackActive
+        TextField {
+            id: field
+            Layout.fillWidth: true
+            placeholderText: "Find a setting"
+            Accessible.name: "Find a setting"
+            selectByMouse: true
+            onAccepted: if (!inputMethodComposing) root.choose(root.matches[list.currentIndex])
+            Keys.onDownPressed: event => {
+                event.accepted = !inputMethodComposing && list.count > 0
+                if (event.accepted) root.navigate(1)
+            }
+            Keys.onUpPressed: event => {
+                event.accepted = !inputMethodComposing && list.count > 0
+                if (event.accepted) root.navigate(-1)
+            }
+            Keys.onEscapePressed: event => {
+                event.accepted = root.searching && !inputMethodComposing
+                if (event.accepted) root.cancelSearch()
+            }
+            AccessibleSearchStatus {
+                id: speechStatus
+                anchors.fill: parent
+                active: root.feedbackActive
+            }
         }
     }
     Label {

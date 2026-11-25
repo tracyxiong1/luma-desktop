@@ -10,20 +10,24 @@ ApplicationWindow {
     visible: false
     width: 740
     height: 600
-    minimumWidth: 580
+    minimumWidth: 320
     minimumHeight: 300
     color: "transparent"
     background: Luma.WindowBackdrop { targetWindow: window; appearance: theme }
     property string section: "displays"
+    readonly property bool compactWidth: width < 580
     readonly property string sidebarSection: finder.searching ? "" : section
     readonly property bool linkTypeAvailable: !preferences.saving && !preferences.closing
     property bool allowClose: false
     onClosing: close => { if (!allowClose && !preferences.requestClose()) close.accepted = false }
     Connections { target: preferences; function onCloseReady() { window.allowClose = true; window.close() } }
-    Shortcut { sequence: "Ctrl+F"; onActivated: finder.focusSearch() }
+    Shortcut { sequence: "Ctrl+F"; enabled: !sectionsDrawer.visible; onActivated: finder.focusSearch() }
+    onCompactWidthChanged: if (!compactWidth) sectionsDrawer.close()
+    onActiveChanged: if (!active) sectionsDrawer.close()
     function openSection(name) {
         finder.clearSearch()
         section = name
+        sectionsDrawer.close()
         if (name === "applications") preferences.activate()
     }
     function openSearchResult(entry) {
@@ -32,7 +36,8 @@ ApplicationWindow {
         Qt.callLater(function() {
             if (section !== entry.section || finder.searching) return
             const destination = entry.destination
-            const control = destination && destination.visible && destination.enabled ? destination : entry.navigation
+            const control = destination && destination.visible && destination.enabled ? destination
+                : (compactWidth ? finder.sectionsButton : entry.navigation)
             control.forceActiveFocus(Qt.TabFocusReason)
             if (control === destination) revealControl(control)
             record()
@@ -132,9 +137,13 @@ ApplicationWindow {
     onHeightChanged: Qt.callLater(revealFocusedControl)
     function record() {
         const outputLines = []
+        const outputBoxes = []
         for (let i = 0; i < outputSummary.count; ++i) {
             const label = outputSummary.itemAt(i)
-            if (label && label.visible) outputLines.push(label.text)
+            if (label && label.visible) {
+                outputLines.push(label.text)
+                outputBoxes.push(box(label))
+            }
         }
         displays.recordUi({width: box(desktopWidth), height: box(desktopHeight),
             scale: box(scaleChoice), apply: box(applyButton), reset: box(resetButton),
@@ -164,23 +173,58 @@ ApplicationWindow {
             widgets_navigation: box(widgetsNavigation), widgets: widgetsPage.diagnostics(),
             usage_navigation: box(usageNavigation), usage: usagePage.diagnostics(),
             finder: finder.diagnostics(),
-            display_output_lines: outputLines,
+            compact_width: compactWidth, sections_open: sectionsDrawer.opened, sections_visible: sectionsDrawer.visible,
+            sections_button: compactWidth ? box(finder.sectionsButton) : ({}),
+            displays_navigation: box(displayNavigation), sections_viewport: box(sidebar),
+            display_output_lines: outputLines, display_output_boxes: outputBoxes,
+            display_status: {text: displayStatus.text, geometry: box(displayStatus)},
             focus_item: window.activeFocusItem ? window.activeFocusItem.toString() : ""})
     }
     onFrameSwapped: { defaultApplicationsPage.finishResultReveal(); record() }
-    header: Luma.WindowTitleBar { id: chrome; targetWindow: window; appearance: theme }
+    header: Luma.WindowTitleBar { id: chrome; targetWindow: window; appearance: theme; modalBlocked: sectionsDrawer.visible }
+    Drawer {
+        id: sectionsDrawer
+        popupType: Popup.Item
+        width: Math.min(232, window.width - 24)
+        height: window.height
+        interactive: false
+        focus: true
+        closePolicy: Popup.CloseOnPressOutside
+        onOpened: {
+            const current = finder.entries.find(entry => entry.section === window.section)
+            if (current) current.navigation.forceActiveFocus(Qt.TabFocusReason)
+            Qt.callLater(window.record)
+        }
+        onClosed: Qt.callLater(function() {
+            if (window.compactWidth && window.active && !sectionsDrawer.visible)
+                finder.sectionsButton.forceActiveFocus(Qt.TabFocusReason)
+            window.record()
+        })
+    }
     GridLayout {
         anchors.fill: parent
         columns: 2
         columnSpacing: theme.tokens.space.none
         rowSpacing: theme.tokens.space.none
-        Rectangle {
+        Item {
+            id: sidebarSlot
+            visible: !window.compactWidth
             Layout.row: 0
             Layout.column: 0
             Layout.rowSpan: 2
             Layout.fillHeight: true
             Layout.preferredWidth: 160
+        }
+        Rectangle {
+            parent: window.compactWidth ? sectionsDrawer.contentItem : sidebarSlot
+            anchors.fill: parent
             color: theme.tokens.colors.sidebar
+            Keys.onPressed: event => {
+                if (event.key === Qt.Key_Escape && sectionsDrawer.visible) {
+                    sectionsDrawer.close()
+                    event.accepted = true
+                }
+            }
             Flickable {
                 id: sidebar
                 anchors.fill: parent
@@ -307,6 +351,8 @@ ApplicationWindow {
         SettingsFinder {
             id: finder
             settingsWindow: window
+            sectionsAvailable: window.compactWidth
+            onSectionsRequested: sectionsDrawer.open()
             Layout.row: 0
             Layout.column: 1
             Layout.rowSpan: searching ? 2 : 1
@@ -321,6 +367,9 @@ ApplicationWindow {
                 {title: "Secondary display", section: "displays", navigation: displayNavigation, destination: secondaryToggle,
                     available: window.displayState.virtual_secondary_available,
                     keywords: "monitor output connect disconnect 副屏 双屏"},
+                {title: "Secondary display scale", section: "displays", navigation: displayNavigation, destination: virtualScaleChoice,
+                    available: window.displayState.virtual_scale_supported,
+                    keywords: "monitor output dpi hidpi magnification 副屏 缩放 比例"},
                 {title: "Secondary display rotation", section: "displays", navigation: displayNavigation, destination: rotationChoice,
                     available: window.displayState.virtual_scale_supported,
                     keywords: "monitor output rotate orientation 副屏 旋转"},
@@ -374,8 +423,10 @@ ApplicationWindow {
                 {title: "Battery", section: "battery", navigation: batteryNavigation,
                     keywords: "power electricity charge charging charger ac ups time remaining 电池 电源 电量 充电 续航"},
                 {title: "Desktop Widgets", section: "widgets", navigation: widgetsNavigation,
+                    available: widgetSettings.available,
                     keywords: "extension import permissions cards 扩展 小组件"},
                 {title: "Usage Time", section: "usage", navigation: usageNavigation,
+                    available: usageTime.available,
                     keywords: "screen time foreground app history statistics 使用时间 屏幕时间"}
             ]
         }
@@ -716,7 +767,7 @@ ApplicationWindow {
                     visible: !window.displayState.multiple_outputs
                     Layout.fillWidth: true
                     Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
-                    implicitHeight: 148
+                    implicitHeight: window.compactWidth ? 82 : 148
                     radius: theme.tokens.radius.large
                     color: theme.tokens.colors.surface
                     border.color: theme.tokens.colors.border
@@ -724,6 +775,7 @@ ApplicationWindow {
                         anchors.centerIn: parent
                         spacing: theme.tokens.space.md
                         Rectangle {
+                            visible: !window.compactWidth
                             width: 114; height: 72; radius: theme.tokens.radius.small
                             color: theme.tokens.colors.illustration; border { width: 4; color: theme.tokens.colors.illustrationEdge }
                             anchors.horizontalCenter: parent.horizontalCenter
@@ -829,10 +881,11 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     Layout.leftMargin: theme.tokens.space.page
                     Layout.rightMargin: theme.tokens.space.page
-                    Label { text: qsTr("Secondary display scale") }
+                    Label { text: qsTr("Secondary display scale"); Layout.fillWidth: window.compactWidth; wrapMode: Text.WordWrap }
                     ComboBox {
                         id: virtualScaleChoice
-                        Layout.fillWidth: true
+                        Layout.fillWidth: !window.compactWidth
+                        Layout.preferredWidth: window.compactWidth ? 96 : implicitWidth
                         model: window.displayState.supported_scales.map(value => Math.round(value * 100) + "%")
                         currentIndex: window.displayState.supported_scales.indexOf(window.displayState.draft.scale)
                         enabled: window.displayState.can_edit_virtual_scale
@@ -846,10 +899,11 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     Layout.leftMargin: theme.tokens.space.page
                     Layout.rightMargin: theme.tokens.space.page
-                    Label { text: qsTr("Secondary display rotation") }
+                    Label { text: qsTr("Secondary display rotation"); Layout.fillWidth: window.compactWidth; wrapMode: Text.WordWrap }
                     ComboBox {
                         id: rotationChoice
-                        Layout.fillWidth: true
+                        Layout.fillWidth: !window.compactWidth
+                        Layout.preferredWidth: window.compactWidth ? 96 : implicitWidth
                         model: window.displayState.supported_rotations.map(value => value + "°")
                         currentIndex: window.displayState.supported_rotations.indexOf(window.displayState.draft.rotation)
                         enabled: window.displayState.can_edit_virtual_scale
@@ -868,6 +922,7 @@ ApplicationWindow {
                     text: "Larger scale makes text and controls easier to read. Changes apply to this desktop session."
                 }
                 Label {
+                    id: displayStatus
                     Layout.fillWidth: true
                     Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
                     wrapMode: Text.WordWrap

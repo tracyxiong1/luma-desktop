@@ -5,10 +5,12 @@ import hashlib
 import json
 from pathlib import Path
 import runpy
+import subprocess
 import tempfile
 import traceback
 
 from application_model import install_fixture_entry
+from capture import capture
 from control_client import ControlClient
 from desktop_catalog import read_entry
 from validation import wait
@@ -91,12 +93,14 @@ def exercise(desk, remote, result, record):
              'the application worker sees Settings exit normally')
 
     hold.touch()
-    fallback = shown('fallback', 580, 300)
+    fallback = shown('fallback', 320, 300)
     wait(lambda: hold.with_suffix('.observed').exists() and view().get('model', {}).get('ready') is False,
          'Settings still has no work-area connection')
     record('Settings has a usable compact first frame with its work-area connection withheld')
     hold.unlink()
     wait(lambda: view().get('model', {}).get('ready'), 'the original Settings socket connects')
+    desk.control_click('display-settings.json', APP_ID, 'sections_button')
+    wait(lambda: view()['ui']['sections_open'], 'the compact Settings sections drawer opens')
     desk.control_click('display-settings.json', APP_ID, 'appearance')
     wait(lambda: view()['ui']['section'] == 'appearance', 'Appearance opens in the same compact Settings window')
     assert desk.window(APP_ID)['id'] == fallback['id']
@@ -109,18 +113,158 @@ def exercise(desk, remote, result, record):
     record('the normal Settings launch presents the actual work-area dimensions and closes normally')
 
 
+def exercise_compact(desk, result, record):
+    def resize(width, height):
+        subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']),
+                        str(width * 2), str(height)], env=desk.env, check=True, timeout=5)
+        return wait(lambda: outputs[0] if len(outputs := desk.state()['outputs']) == 2
+                    and (outputs[0]['width'], outputs[0]['height']) == (width, height) else None,
+                    'the isolated host presents the requested primary size')
+
+    def view():
+        return SESSION['read'](desk.run/'display-settings.json')
+
+    def ui():
+        return view()['ui']
+
+    def inside(box, bounds):
+        return all(bounds[axis] <= box[axis] < box[axis]+box[extent] <= bounds[axis]+bounds[extent]
+                   for axis, extent in (('x', 'width'), ('y', 'height')))
+
+    def click(name):
+        desk.control_click('display-settings.json', APP_ID, name)
+
+    def open_sections():
+        wait(lambda: not ui()['sections_visible'] and desk.window(APP_ID)['active'],
+             'Settings is active and the previous drawer is fully closed')
+        click('sections_button')
+        return wait(lambda: state if (state := ui())['sections_open'] else None, 'the actual sections drawer opens')
+
+    def find(phrase, title, target):
+        desk.send('key', 'ctrl+f')
+        wait(lambda: ui()['finder']['field']['focused'], 'the real search field gets focus on the compact page')
+        desk.send('type', '--clearmodifiers', '--', phrase)
+        wait(lambda: ui()['finder']['names'] and ui()['finder']['names'][0] == title,
+             'Settings search ranks the expected target first')
+        desk.send('key', 'Return')
+        return wait(lambda: state if (state := ui())[target]['focused'] and not state['finder']['visible']
+                    and inside(state[target], state['viewport']) else None, 'the original target is focused and scrolled into view')
+
+    geometry = ('x', 'y', 'width', 'height')
+    resize(640, 800)
+    original = desk.open_app('System Settings', APP_ID)
+    wait(lambda: view().get('model', {}).get('ready') and desk.window(APP_ID)['active'], 'Settings loads and has focus')
+    original = desk.window(APP_ID)
+    area = result['work_area'] = resize(320, 480)['work_area']
+
+    def fits():
+        window = desk.window(APP_ID)
+        if window:
+            result['last_geometry'] = {name: window[name] for name in (*geometry, 'id', 'pid', 'buffer')}
+            if not window['layout_pending'] and all(window[key] == area[key] for key in geometry):
+                return window
+
+    window = wait(fits, 'the original Settings window fits the 320-pixel primary', 5)
+    assert window['id'] == original['id'] and window['pid'] == original['pid']
+    result['compact'] = result['last_geometry'].copy()
+    record('the same Settings window fits inside the 320-pixel work area')
+    client = dict(x=0, y=0, width=window['width'], height=window['height'])
+    shown = wait(lambda: state if (state := ui())['compact_width'] and state['viewport']['width'] == window['width']
+                 and len(state['display_output_lines']) == 2 and '320 × 480' in state['display_output_lines'][0]
+                 else None, 'display summaries and compact layout commit')
+    assert inside(shown['viewport'], client) and inside(shown['sections_button'], client)
+    assert inside(shown['finder']['field'], client) and all(inside(box, shown['viewport']) for box in shown['display_output_boxes'])
+    assert '256 × 384 · 125%' in shown['display_output_lines'][1]
+    result['compact_controls'] = {key: shown[key] for key in ('viewport', 'sections_button', 'display_output_boxes', 'display_output_lines')}
+    if not desk.remote:
+        shot = desk.run/'compact-display-settings.png'
+        capture(desk.session['display'], desk.session['xauthority'], shot, desk.session['host_window'])
+        result['screenshot'] = str(shot.relative_to(ROOT))
+    record('both live mode summaries and the search field fit the full-width Displays page')
+
+    opened = open_sections()
+    assert inside(opened['appearance'], opened['sections_viewport'])
+    wait(lambda: ui()['displays_navigation']['focused'], 'the active category receives drawer focus')
+    click('appearance')
+    wait(lambda: ui()['section'] == 'appearance' and not ui()['sections_visible'] and ui()['sections_button']['focused'],
+         'opening Appearance dismisses the drawer and restores focus')
+    find('dark appearance', 'Dark appearance', 'dark')
+    assert ui()['scheme'] == 'light'
+    record('the compact drawer opens Appearance and search focuses Dark with no preference change')
+
+    open_sections()
+    desk.send('key', 'Escape')
+    wait(lambda: not ui()['sections_visible'] and ui()['sections_button']['focused'], 'Escape closes the drawer and restores focus')
+    open_sections()
+    click('displays_navigation')
+    wait(lambda: ui()['section'] == 'displays' and not ui()['sections_visible'] and ui()['sections_button']['focused'],
+         'the original Displays page reopens through the same drawer')
+    record('Escape and category selection both return focus to Sections')
+
+    if desk.remote:
+        shown = ui()
+        model = view()['model']
+        status = shown['display_status']
+        assert model['remote'] and not any(model[key] for key in ('can_edit', 'can_edit_virtual_scale', 'can_apply'))
+        assert 'display options in your browser' in status['text'] and inside(status['geometry'], shown['viewport'])
+        result['remote_status'] = status
+        record('remote mode displays the real read-only notice within the compact viewport')
+    else:
+        def select_scale():
+            shown = find('secondary display scale', 'Secondary display scale', 'virtual_scale')
+            click('virtual_scale')
+            wait(lambda: ui()['virtual_scale_popup'], 'the actual secondary scale list opens')
+            desk.send('key', 'Home', 'Return')
+            wait(lambda: view()['model']['dirty'] and ui()['reset']['enabled'] and ui()['apply']['enabled'],
+                 'selecting the scale edits the draft and enables Reset and Apply')
+            return shown['virtual_scale']
+
+        initial = desk.state()['outputs'][1]['scale']
+        result['virtual_scale_control'] = select_scale()
+        assert desk.state()['outputs'][1]['scale'] == initial
+        for name, expected in (('reset', initial), ('apply', 1.0)):
+            for _ in range(6):
+                if ui()[name]['focused']:
+                    break
+                previous = ui()['focus_item']
+                desk.send('key', 'Tab')
+                wait(lambda: ui()['focus_item'] != previous, 'Tab moves to the next control')
+            focused = wait(lambda: shown if (shown := ui())[name]['focused']
+                           and inside(shown[name], shown['viewport']) else None, f'{name} is focused in the viewport')
+            result[name] = focused[name]
+            desk.send('key', 'space')
+            wait(lambda: not view()['model']['dirty'] and not view()['model']['busy']
+                 and desk.state()['outputs'][1]['scale'] == expected, 'the real command finishes at the expected scale')
+            if name == 'reset':
+                select_scale()
+        assert desk.state()['outputs'][0]['work_area'] == area
+        record('the compact layout exposes Reset and Apply and changes only the secondary scale')
+
+    open_sections()
+    resize(640, 800)
+    expanded = wait(lambda: w if (w := desk.window(APP_ID)) and not w['layout_pending']
+                    and (w['width'], w['height']) == (original['width'], original['height'])
+                    and not ui()['compact_width'] and not ui()['sections_visible'] else None,
+                    'expansion restores the original Settings size and side navigation')
+    assert expanded['id'] == original['id'] and expanded['pid'] == original['pid'] and ui()['section'] == 'displays'
+    assert inside(ui()['appearance'], ui()['sections_viewport'])
+    result['expanded'] = {key: expanded[key] for key in (*geometry, 'id', 'pid', 'buffer')}
+    record('the original wide layout returns with the same Settings process and selected page')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--compact-primary', action='store_true')
     args = parser.parse_args()
     report = Path(tempfile.mkdtemp(prefix='settings-initial-layout-', dir=ROOT/'.local/verification'))
     print(report, flush=True)
     run = report/'live'
     home = report/'home'
     home.mkdir()
-    paths = ('settings/main.py', 'settings/Displays.qml', 'scripts/output_observer.py',
+    paths = ('settings/main.py', 'settings/Displays.qml', 'settings/SettingsFinder.qml', 'scripts/output_observer.py', 'scripts/capture.py',
              'scripts/verify-settings-initial-layout.py')
-    result = dict(passed=False, remote=args.remote_input, checks=[],
+    result = dict(passed=False, remote=args.remote_input, compact_primary=args.compact_primary, checks=[],
                   sources={path:hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths})
 
     def record(name):
@@ -129,12 +273,18 @@ def main():
 
     try:
         flags = ('--profile','release') if args.remote_input else ('--profile','release','--max-output-size','3200x2400')
+        if args.compact_primary:
+            flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
         with SESSION['launch'](run, home, None, remote=args.remote_input, demo=False, extra_args=flags) as (process, session):
             result['core'] = session['compositor_build']
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
-                    exercise(SESSION['Desktop'](run, session, control, remote), remote, result, record)
+                    desk = SESSION['Desktop'](run, session, control, remote)
+                    if args.compact_primary:
+                        exercise_compact(desk, result, record)
+                    else:
+                        exercise(desk, remote, result, record)
                 finally:
                     if remote:
                         remote.close(control)
