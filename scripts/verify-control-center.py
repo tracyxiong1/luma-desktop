@@ -305,6 +305,28 @@ def exercise(desk, a11y, audio, record, configured):
     click('Show output devices')
     default_device('luma_a', 'Luma_Speakers')
     output = state()['outputs'][0]
+    popup = wait(lambda: box if (box := desk.control.request('metrics')['shell_popup_geometry'])
+                 and box['width'] > 0 and box['height'] > 0 else None, 'the resized Controls popup is mapped')
+
+    def status_sections_visible():
+        for name in ('Power', 'Network', 'Bluetooth'):
+            node = a11y.find(name, 'heading')
+            if not node:
+                return False
+            _, y, _, height = node['rect']
+            if not popup['y'] <= y <= popup['y'] + popup['height'] - height:
+                return False
+        return True
+
+    if not status_sections_visible():
+        scale = output['scale']
+        send('mousemove', round((popup['x']+18)*scale), round((popup['y']+24)*scale))
+        for _ in range(4):
+            send('click', 5)
+            time.sleep(.12)
+            if status_sections_visible():
+                break
+    wait(status_sections_visible, 'the status section headings are visible together inside Controls')
     frame = capture(desk.session['display'], desk.session['xauthority'], run/'controls-resized.png',
                     desk.session['host_window'])
     assert frame.size == (output['width'] * output['scale'], output['height'] * output['scale'])
@@ -441,11 +463,103 @@ def exercise_settings(desk, a11y, audio, record, configured):
     record('the service recovers inside the original Settings window after the stale controls disappear')
 
 
+def exercise_compact_panel(desk, a11y, audio, record, result):
+    def center():
+        return helpers.read(desk.run/'shell-state.json').get('top_panel', {}).get('control_center', {})
+
+    def popup():
+        box = desk.control.request('metrics').get('shell_popup_geometry')
+        return box if box and box['width'] > 0 and box['height'] > 0 else None
+
+    def focused(name, role='push button', direction='Tab'):
+        for _ in range(32):
+            node = a11y.find(name, role, focused=True)
+            if node:
+                return node
+            desk.send('key', direction)
+            time.sleep(.08)
+        raise AssertionError(f'The compact panel did not focus {name}')
+
+    def visible(name, role='push button'):
+        node = a11y.node(name, role, focused=True)
+        x, y, width, height = node['rect']
+        box = popup()
+        assert box and box['x'] <= x <= box['x']+box['width']-width, (name, box, node['rect'])
+        assert box['y'] <= y <= box['y']+box['height']-height, (name, box, node['rect'])
+        return node
+
+    subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), '640', '480'],
+                   env=desk.env, check=True, timeout=5)
+    wait(lambda: (outputs := desk.state()['outputs']) and len(outputs) == 2
+         and outputs[0]['width'] == 320 and outputs[0]['height'] == 480,
+         'the private host has presented the compact primary output')
+    note = wait(lambda: desk.window('org.luma.Probe'), 'the original Notes window')
+    activate_window_menu(desk.control, desk.run, note['id'], desk.send)
+    desk.send('key', 'Super_L+F2')
+    a11y.node('Desktops menu', 'push button', focused=True)
+    desk.send('key', 'Right', 'Right')
+    a11y.node('Control Center', 'push button', focused=True)
+    desk.send('key', 'Down')
+    wait(lambda: center().get('native_focused'), 'the actual control center is focused')
+    focused('Show output devices')
+    desk.send('key', 'space')
+    a11y.node('Hide output devices', 'push button')
+    a11y.node('Luma_Display_4', 'radio button')
+    box = wait(popup, 'the expanded popup geometry is available')
+    result['expanded_popup'] = box
+    assert 0 <= box['x'] <= 320-box['width'] and 28 <= box['y'] <= 480-box['height'], box
+    dock = next(window for window in desk.state()['windows'] if window.get('shell_panel') == 'dock' and window['visible'])
+    assert box['x'] < dock['x'] + dock['width'] and box['x'] + box['width'] > dock['x']
+    assert box['y'] + box['height'] <= dock['y'], (box, dock)
+    record('six expanded outputs fit between the top bar and the visible Dock', viewport=box, dock_top=dock['y'])
+
+    def clipboard_y():
+        return center()['clipboard']['entry']['y']
+
+    start = clipboard_y()
+    desk.send('mousemove', box['x']+box['width']//2, box['y']+36, 'click', 5)
+    wait(lambda: clipboard_y() < start, 'the wheel scrolls the outer popup below the audio heading')
+    desk.send('click', 4)
+    wait(lambda: clipboard_y() == start, 'reverse wheel restores the original scroll position')
+    a11y.node('Hide output devices', 'push button', focused=True)
+    record('the pointer wheel scrolls the outer popup without moving keyboard focus')
+
+    focused('Luma_Display_4', 'radio button')
+    visible('Luma_Display_4', 'radio button')
+    desk.send('key', 'space')
+    wait(lambda: audio.default() == 'luma_extra4', 'selecting the visible row changes the private default output')
+    record('keyboard scrolling reveals the nested last device and selects its real PulseAudio sink')
+
+    focused('Clipboard History')
+    x, y, width, height = visible('Clipboard History')['rect']
+    if not desk.remote:
+        screenshot = desk.run/'compact-controls.png'
+        capture(desk.session['display'], desk.session['xauthority'], screenshot, desk.session['host_window'])
+        result['compact_screenshot'] = str(screenshot.relative_to(ROOT))
+    desk.send('mousemove', round(x+width/2), round(y+height/2), 'click', 1)
+    visible('Back to Control Center')
+    desk.send('key', 'space')
+    visible('Clipboard History')
+    record('the bottom action responds to a real click and returning from its subpage restores focus')
+
+    focused('Decrease volume', direction='shift+Tab')
+    visible('Decrease volume')
+    desk.send('key', 'Escape')
+    wait(lambda: not center().get('visible'), 'the actual scrolled popup closes')
+    desk.send('key', 'Escape')
+    wait(lambda: (current := desk.window('org.luma.Probe')) and current['id'] == note['id'] and current['active'],
+         'the same Notes window receives focus again')
+    record('reverse keyboard navigation reveals the top action and Escape restores the original editor')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--pulse-root', type=Path, required=True)
     parser.add_argument('--remote-input', action='store_true')
-    parser.add_argument('--settings', action='store_true', help='exercise System Settings Sound')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--settings', action='store_true', help='exercise System Settings Sound')
+    modes.add_argument('--compact-panel', action='store_true', help='exercise an expanded popup on a compact dual output')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     args = parser.parse_args()
     feature = 'settings-sound' if args.settings else 'control-center'
     base = ROOT/'.local/verification'/f'{feature}-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
@@ -459,7 +573,7 @@ def main():
              ROOT/'tests/clients/atspi_probe.py', *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
     if args.settings:
         paths += [ROOT/'settings'/name for name in ('main.py', 'Displays.qml', 'Sound.qml', 'SettingsFinder.qml')]
-    result = dict(passed=False, remote=args.remote_input, checks=[], source_sha256={
+    result = dict(passed=False, remote=args.remote_input, compact_panel=args.compact_panel, checks=[], source_sha256={
         str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths})
 
     def record(name, **details):
@@ -473,9 +587,17 @@ def main():
             audio = PulseFixture(args.pulse_root, Path(temporary), base/'pulse.log')
             audio.start()
             try:
-                for configured in (True, False):
+                if args.compact_panel:
+                    for index in range(1, 5):
+                        audio.call('load-module', 'module-null-sink', f'sink_name=luma_extra{index}',
+                                   f'sink_properties=device.description=Luma_Display_{index}')
+                for configured in ((True,) if args.compact_panel else (True, False)):
                     run = base/('session' if configured else 'unconfigured')
-                    extra = ('--audio-socket', str(audio.socket)) if configured else ()
+                    extra = ('--profile', args.profile)
+                    if configured:
+                        extra += ('--audio-socket', str(audio.socket))
+                    if args.compact_panel:
+                        extra += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
                     with helpers.launch(run, home, base/'profile', remote=args.remote_input,
                                         extra_args=extra, extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1',
                                             'PULSE_SERVER': audio.server}) as (proc, session):
@@ -485,8 +607,12 @@ def main():
                             a11y = Accessibility(session, run)
                             try:
                                 wait(lambda: a11y.request('locate'), 'real AT-SPI registration')
-                                scenario = exercise_settings if args.settings else exercise
-                                scenario(helpers.Desktop(run, session, control, remote), a11y, audio, record, configured)
+                                desk = helpers.Desktop(run, session, control, remote)
+                                if args.compact_panel:
+                                    exercise_compact_panel(desk, a11y, audio, record, result)
+                                else:
+                                    scenario = exercise_settings if args.settings else exercise
+                                    scenario(desk, a11y, audio, record, configured)
                             finally:
                                 a11y.close()
                                 if remote:

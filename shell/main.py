@@ -724,8 +724,9 @@ class Desktop(QObject):
     @Property('QVariantMap', notify=changed)
     def dockGeometry(self):
         windows = self.last_snapshot['state']['windows'] if self.last_snapshot else []
-        return next((dict(x=w['x'], y=w['y']) for w in windows
-                     if w.get('shell_panel') == 'dock' and w['mapped']), dict(x=0, y=0))
+        return next(({key: w[key] for key in ('x', 'y', 'width', 'visible')} for w in windows
+                     if w.get('shell_panel') == 'dock' and w['mapped']),
+                    dict(x=0, y=0, width=0, visible=False))
 
     def root_window_destroyed(self, identity):
         if identity != self._root_identity:

@@ -37,12 +37,28 @@ Popup {
     readonly property var pairing: bluetooth.pairing
     readonly property var management: bluetooth.management
     readonly property var nativeMenuWindow: contentItem.Window.window
+    readonly property Item activePage: clipboardOpen ? clipboardPage
+        : managedOpen ? managedPage
+        : pairedOpen ? pairedPage
+        : pairingOpen ? pairingPage
+        : discoveryOpen ? discoveryPage
+        : joinOpen ? joinPage
+        : savedNetworksOpen ? savedNetworksPage
+        : networksOpen ? networksPage
+        : bluetoothOpen ? bluetoothPage : controlPage
     property string lockRequest: ""
     property bool lockRejected: false
     popupType: Popup.Window
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     focus: true
     width: Math.min(360, bridge.outputWidth - 24)
+    height: {
+        const dock = bridge.dockGeometry
+        const overlapsDock = dock.visible && parentPosition.x < dock.x + dock.width
+            && parentPosition.x + width > dock.x
+        const bottom = overlapsDock ? Math.min(bridge.outputHeight, dock.y) : bridge.outputHeight
+        return Math.min(implicitHeight, Math.max(1, bottom - parentPosition.y - theme.tokens.space.sm))
+    }
     padding: theme.tokens.space.lg
     Component.onCompleted: bridge.registerPopup(controls)
 
@@ -54,6 +70,20 @@ Popup {
     }
     function openAccessible() {
         if (bridge.beginPopupAccessible(controls)) open()
+    }
+    function revealFocusedControl() {
+        if (!opened || !bridge.windowMenuFocused(controls) || !viewport.interactive) return
+        const item = nativeMenuWindow?.activeFocusItem
+        let ancestor = item
+        while (ancestor && ancestor !== activePage) ancestor = ancestor.parent
+        if (!ancestor) return
+        const top = item.mapToItem(viewport.contentItem, 0, 0).y
+        const current = viewport.contentY
+        const position = top < current ? top : Math.max(current, top + item.height - viewport.height)
+        if (position !== current) {
+            viewport.cancelFlick()
+            viewport.contentY = Math.max(0, Math.min(position, viewport.contentHeight - viewport.height))
+        }
     }
     function popupBox(item) {
         if (!opened || !item || !item.visible) return null
@@ -101,7 +131,12 @@ Popup {
         network.networks.watchSaved(false)
         savedNetworksOpen = false
     }
+    onActivePageChanged: {
+        if (viewport) viewport.contentY = 0
+        Qt.callLater(revealFocusedControl)
+    }
     onOpened: {
+        viewport.contentY = 0
         contentItem.forceActiveFocus()
         audio.watch(true)
         bluetooth.watch(true)
@@ -132,6 +167,7 @@ Popup {
     }
     Connections {
         target: controls.nativeMenuWindow
+        function onActiveFocusItemChanged() { Qt.callLater(controls.revealFocusedControl) }
         function onFrameSwapped() {
             if (controls.opened && controls.clipboardOpen) Qt.callLater(controls.clipboardDiagnosticsChanged)
         }
@@ -294,30 +330,26 @@ Popup {
     }
 
     background: PopupBackdrop { appearance: theme }
-    contentItem: Item {
-        implicitWidth: controls.clipboardOpen ? clipboardPage.implicitWidth
-            : controls.managedOpen ? managedPage.implicitWidth
-            : controls.pairedOpen ? pairedPage.implicitWidth
-            : controls.pairingOpen ? pairingPage.implicitWidth
-            : controls.discoveryOpen ? discoveryPage.implicitWidth
-            : controls.joinOpen ? joinPage.implicitWidth
-            : controls.savedNetworksOpen ? savedNetworksPage.implicitWidth
-            : controls.networksOpen ? networksPage.implicitWidth
-            : controls.bluetoothOpen ? bluetoothPage.implicitWidth : controlPage.implicitWidth
-        implicitHeight: controls.clipboardOpen ? clipboardPage.implicitHeight
-            : controls.managedOpen ? managedPage.implicitHeight
-            : controls.pairedOpen ? pairedPage.implicitHeight
-            : controls.pairingOpen ? pairingPage.implicitHeight
-            : controls.discoveryOpen ? discoveryPage.implicitHeight
-            : controls.joinOpen ? joinPage.implicitHeight
-            : controls.savedNetworksOpen ? savedNetworksPage.implicitHeight
-            : controls.networksOpen ? networksPage.implicitHeight
-            : controls.bluetoothOpen ? bluetoothPage.implicitHeight : controlPage.implicitHeight
+    contentItem: Flickable {
+        id: viewport
+        implicitWidth: controls.activePage?.implicitWidth ?? 0
+        implicitHeight: controls.activePage?.implicitHeight ?? 0
+        contentWidth: width
+        contentHeight: implicitHeight
+        clip: true
+        interactive: contentHeight > height
+        acceptedButtons: Qt.NoButton
+        flickableDirection: Flickable.VerticalFlick
+        boundsBehavior: Flickable.StopAtBounds
+        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+        onHeightChanged: Qt.callLater(controls.revealFocusedControl)
+        onContentHeightChanged: Qt.callLater(controls.revealFocusedControl)
+        onContentYChanged: if (controls.opened) Qt.callLater(controls.clipboardDiagnosticsChanged)
     }
     ClipboardHistoryPage {
         id: clipboardPage
-        parent: controls.contentItem
-        width: parent.width
+        parent: viewport.contentItem
+        width: viewport.width
         visible: controls.clipboardOpen
         controller: controls.clipboard
         listHeightLimit: Math.min(170, Math.max(34, controls.bridge.outputHeight - 244))
@@ -329,8 +361,8 @@ Popup {
     }
     ColumnLayout {
         id: networksPage
-        parent: controls.contentItem
-        width: parent.width
+        parent: viewport.contentItem
+        width: viewport.width
         visible: controls.networksOpen && !controls.joinOpen
         spacing: theme.tokens.space.sm
         property string selectedPath: ""
@@ -543,8 +575,8 @@ Popup {
     }
     ColumnLayout {
         id: savedNetworksPage
-        parent: controls.contentItem
-        width: parent.width
+        parent: viewport.contentItem
+        width: viewport.width
         visible: controls.savedNetworksOpen
         spacing: theme.tokens.space.sm
         property string token: ""
@@ -760,8 +792,8 @@ Popup {
     }
     ColumnLayout {
         id: joinPage
-        parent: controls.contentItem
-        width: parent.width
+        parent: viewport.contentItem
+        width: viewport.width
         visible: controls.joinOpen
         spacing: theme.tokens.space.sm
         property string path: ""
@@ -1039,8 +1071,8 @@ Popup {
     }
     ColumnLayout {
         id: bluetoothPage
-        parent: controls.contentItem
-        width: parent.width
+        parent: viewport.contentItem
+        width: viewport.width
         visible: controls.bluetoothOpen && !controls.discoveryOpen && !controls.pairedOpen
         spacing: theme.tokens.space.sm
         RowLayout {
@@ -1155,8 +1187,8 @@ Popup {
     }
     ColumnLayout {
         id: pairedPage
-        parent: controls.contentItem
-        width: parent.width
+        parent: viewport.contentItem
+        width: viewport.width
         visible: controls.pairedOpen && !controls.managedOpen
         spacing: theme.tokens.space.sm
         RowLayout {
@@ -1227,8 +1259,8 @@ Popup {
     }
     ColumnLayout {
         id: managedPage
-        parent: controls.contentItem
-        width: parent.width
+        parent: viewport.contentItem
+        width: viewport.width
         visible: controls.managedOpen
         spacing: theme.tokens.space.sm
         property string forgetToken: ""
@@ -1369,8 +1401,8 @@ Popup {
     }
     ColumnLayout {
         id: discoveryPage
-        parent: controls.contentItem
-        width: parent.width
+        parent: viewport.contentItem
+        width: viewport.width
         visible: controls.discoveryOpen && !controls.pairingOpen
         spacing: theme.tokens.space.sm
         RowLayout {
@@ -1492,8 +1524,8 @@ Popup {
     }
     ColumnLayout {
         id: pairingPage
-        parent: controls.contentItem
-        width: parent.width
+        parent: viewport.contentItem
+        width: viewport.width
         visible: controls.pairingOpen
         spacing: theme.tokens.space.sm
         readonly property bool entryRequired: controls.pairing.kind === "pin" || controls.pairing.kind === "passkey"
@@ -1643,8 +1675,8 @@ Popup {
     }
     ColumnLayout {
         id: controlPage
-        parent: controls.contentItem
-        width: parent.width
+        parent: viewport.contentItem
+        width: viewport.width
         visible: !controls.clipboardOpen && !controls.bluetoothOpen && !controls.networksOpen
             && !controls.savedNetworksOpen
         spacing: theme.tokens.space.sm
