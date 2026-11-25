@@ -540,6 +540,33 @@ try:
             wait(lambda: client_state().get('text') == '', 'clear fixture input')
             record('narrow preview fits the minimum desktop and accepts input at scaled coordinates', view=narrow)
 
+            result['stage'] = 'compact-toolbar'
+            page.set_viewport_size({'width': 320, 'height': 240})
+            short = follow_layout()
+            assert short['area'][1] >= 80, short
+            page.wait_for_function("""() => {
+              const area = document.querySelector('#desktop').getBoundingClientRect();
+              const frame = document.querySelector('canvas')?.getBoundingClientRect();
+              return frame && frame.height > 0 && frame.width <= area.width && frame.height <= area.height;
+            }""")
+            page.locator('#fit').focus()
+            for _ in range(page.locator('header .actions :enabled').count()):
+                page.keyboard.press('Tab')
+                if page.evaluate('document.activeElement?.id') == 'disconnect':
+                    break
+            toolbar = page.locator('header .actions').evaluate("""element => {
+              const disconnect = document.querySelector('#disconnect').getBoundingClientRect();
+              const controls = element.getBoundingClientRect();
+              return { focused: document.activeElement?.id, scroll: element.scrollLeft,
+                       visible: disconnect.left >= controls.left && disconnect.right <= controls.right,
+                       document_size: [document.body.scrollWidth, document.body.scrollHeight] };
+            }""")
+            assert toolbar['focused'] == 'disconnect' and toolbar['scroll'] > 0 and toolbar['visible'], toolbar
+            assert toolbar['document_size'] == [320, 240], toolbar
+            assert follow_layout()['area'] == short['area']
+            record('compact preview fits the desktop and scrolls to keyboard-focused toolbar actions',
+                   view=follow_layout(), toolbar=toolbar)
+
             result['stage'] = 'resize-preserves-viewer-toolbar-focus'
             fit = page.locator('#fit')
             fit.focus()
