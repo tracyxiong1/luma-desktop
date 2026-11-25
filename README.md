@@ -554,7 +554,7 @@ X11后台晚出窗的画面与输入可附加 `--first-map-admission` 验证；�
 
 在同一页面打开 **Show Desktop Items**，桌面会显示当前配置的 Desktop 目录中的文件和文件夹。双击项目并确认 **Open** 可用应用打开文件，或在 Files 打开文件夹。该开关随会话配置保存。[桌面项目验证](docs/verification/2026-11-19-m2-desktop-items.md)
 
-启用桌面项目后，按 **Super+F3** 可显示并聚焦图标。方向键或 Tab 切换项目，Enter 或 Space 打开确认窗。按 Escape 从确认窗回到原图标，再按一次回到原窗口。进入前已显示桌面时，退出图标导航后保持显示桌面。[键盘与读屏验证](docs/verification/2026-11-19-m2-desktop-items-keyboard.md)
+启用桌面项目后，按 **Super+F3** 可显示并聚焦图标。方向键或 Tab 切换项目，Page Up 和 Page Down 按可见行数翻页，Enter 或 Space 打开确认窗。按 Escape 从确认窗回到原图标，再按一次回到原窗口。进入前已显示桌面时，退出图标导航后保持显示桌面。[键盘与读屏验证](docs/verification/2026-11-19-m2-desktop-items-keyboard.md)
 
 图标获得键盘焦点后，可直接输入名称开头来定位文件或文件夹。命中的图标会滚动到可见区域，无需区分大小写。停约一秒后，可以输入新的前缀。[按名称定位验证](docs/verification/2026-11-19-m2-desktop-items-keyboard.md#用文字定位桌面图标)
 

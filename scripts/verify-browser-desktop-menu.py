@@ -113,6 +113,17 @@ def exercise(engine, browser, session, control, run, target, record, original=No
     focus_notes_from_browser()
     enter_icons()
 
+    key('Home', 0xff50)
+    wait(lambda: icon_focused('01 Other file.txt'), 'the first icon is ready for paging')
+    down = key('Page_Down', 0xff56)
+    wait(lambda: icon_focused('01 Row 20.txt'), 'the browser Page Down reaches the next set of desktop rows')
+    up = key('Page_Up', 0xff55)
+    wait(lambda: icon_focused('01 Other file.txt'), 'the browser Page Up returns to the first icon')
+    key('End', 0xff57)
+    wait(lambda: icon_focused(target.name), 'the original file is ready for the menu checks')
+    record(engine, version, 'Page Down and Page Up move desktop focus through the authenticated viewport',
+           page_down=down, page_up=up)
+
     accepted = scene()['shell_input']['popup_authority']['accepted']
     keyboard = pane()['generation']
     shortcut = key('shift+F10', SHIFT, F10)
@@ -187,6 +198,8 @@ def main():
         desktop = home/'Desktop'
         desktop.mkdir(mode=0o700, parents=True)
         (desktop/'01 Other file.txt').touch()
+        for index in range(24):
+            (desktop/f'01 Row {index:02d}.txt').touch()
         target = desktop/'02 Browser 中文.txt'
         target.touch()
         lease = SessionProfile(profile)
@@ -240,7 +253,7 @@ def main():
             finally:
                 browser.close()
         assert process.returncode == 0
-        assert len(result['checks']) == 8 and len({item['window'] for item in result['checks'] if 'window' in item}) == 1
+        assert len(result['checks']) == 10 and len({item['window'] for item in result['checks'] if 'window' in item}) == 1
         result['passed'] = True
     except Exception:
         result['error'] = traceback.format_exc()

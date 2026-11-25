@@ -704,6 +704,46 @@ def main():
                     resize(640, 480, scale)
                     wait(lambda: grid(desk)['count'] == len(names) + 2, 'the narrow grid contains the filename fixtures')
 
+                    desk.send('key', 'Home', 'Tab')
+                    wait(lambda: focused(desk, 'Amber.txt'), 'paging starts from the second column')
+                    first_column_x = desktop_items.row(desk, 'Amber.txt')['x']
+                    assert desktop_items.row(desk, 'Middle-06.txt') is None
+                    desk.send('key', 'Page_Down')
+                    wait(lambda: focused(desk, 'Middle-06.txt'),
+                         'Page Down advances one three-row page in the narrow grid', 5)
+                    assert desktop_items.row(desk, 'Middle-06.txt')['x'] == first_column_x
+                    actor.node('Middle-06.txt', 'push button', focused=True)
+                    desk.send('key', 'Page_Up')
+                    wait(lambda: focused(desk, 'Amber.txt'), 'Page Up restores the original column and icon')
+                    desk.send('key', 'Page_Up')
+                    wait(lambda: focused(desk, folder.name), 'Page Up at the first page selects the first icon')
+                    record('paging moves by visible rows, preserves the column and clamps at the first icon')
+
+                    desk.send('keydown', 'Return')
+                    try:
+                        desk.send('key', 'Page_Down')
+                        wait(lambda: focused(desk, 'Middle-05.txt'), 'paging moves focus away from the held Enter')
+                    finally:
+                        desk.send('keyup', 'Return')
+                    assert not desktop_items.presented_chooser(desk)
+                    desk.send('key', 'Return')
+                    desktop_items.chooser(desk, directory/'Middle-05.txt', documents.DESKTOP)
+                    desk.send('key', 'Escape')
+                    wait(lambda: not desktop_items.presented_chooser(desk) and focused(desk, 'Middle-05.txt'),
+                         'only a fresh Enter opens the item reached by paging')
+                    record('paging cancels a held activation and a fresh Enter opens the new icon')
+
+                    desk.send('key', 'Home')
+                    wait(lambda: focused(desk, folder.name), 'the first icon starts the tall grid comparison')
+                    resize(1280, 800, 1)
+                    desk.send('key', 'Page_Down')
+                    wait(lambda: focused(desk, 'Middle-17.txt'), 'the taller grid advances by seven rows')
+                    desk.send('key', 'Page_Down')
+                    wait(lambda: focused(desk, 'Zebra-final.txt'), 'paging clamps at the last icon of a partial page')
+                    actor.node('Zebra-final.txt', 'push button', focused=True)
+                    record('paging uses the resized viewport and clamps at its final partial page')
+                    resize(640, 480, scale)
+
                     desk.send('key', 'Home', 'ctrl+a')
                     wait(lambda: focused(desk, folder.name), 'the modified letter leaves the first icon focused')
                     desk.send('key', 'a')

@@ -149,6 +149,13 @@ Window {
         case Qt.Key_Right: if (column > 0) next--; break
         case Qt.Key_Up: next -= items.columns; break
         case Qt.Key_Down: next += items.columns; break
+        case Qt.Key_PageUp:
+        case Qt.Key_PageDown:
+            const rowsPerPage = Math.max(1, Math.floor(items.height / items.cellHeight))
+            const distance = rowsPerPage * items.columns
+            next = Math.max(0, Math.min(items.count - 1,
+                index + (event.key === Qt.Key_PageUp ? -distance : distance)))
+            break
         case Qt.Key_Home: next = 0; break
         case Qt.Key_End: next = items.count - 1; break
         case Qt.Key_Tab:
