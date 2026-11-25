@@ -987,6 +987,27 @@ disconnect.addEventListener('click', () => {
   reconnect.disabled = false;
   void retireLease(lease);
 });
+const fullscreenButton = document.querySelector('#preview-fullscreen');
+const fullscreenStatus = document.querySelector('#fullscreen-status');
+if (document.fullscreenEnabled) {
+  fullscreenButton.parentElement.hidden = false;
+  document.addEventListener('fullscreenchange', () => {
+    fullscreenButton.textContent = document.fullscreenElement ? '退出全屏' : '全屏预览';
+    fullscreenStatus.textContent = '';
+  });
+  fullscreenButton.addEventListener('click', async () => {
+    fullscreenStatus.textContent = '';
+    try {
+      if (document.fullscreenElement) {
+        await document.exitFullscreen();
+      } else {
+        await document.documentElement.requestFullscreen();
+      }
+    } catch {
+      fullscreenStatus.textContent = '浏览器无法切换全屏，请重试。';
+    }
+  });
+}
 fit.addEventListener('change', () => { if (rfb) rfb.scaleViewport = fit.checked; });
 resizeDesktop.addEventListener('change', () => scheduleOutput(true));
 bandwidthSaving.addEventListener('change', () => {
