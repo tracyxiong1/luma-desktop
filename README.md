@@ -523,6 +523,7 @@ X11 恢复等待实际 buffer，支持 GTK 自身 deiconify；隐藏期间退出
 原生 Wayland 与受管 X11 窗口支持填满和全屏。Notes 的 **Fill** 填满 Dock 上方工作区，**Back** 恢复原矩形；
 **Full / F11** 进入全屏，**Exit / F11** 返回进入前的状态。Qt Widgets/GTK 的对应请求也已验证。
 全屏只呈现该窗口及其子窗口，透明区域以黑色填充；退出、最小化和输出缩小时保留可恢复的矩形。
+原生 Wayland 应用的最小尺寸超过可用区域时，填满或全屏会按比例缩小画面，并换算鼠标与触摸坐标。填满时保留菜单栏和 Dock。[窄屏填满实测](docs/verification/2026-11-06-m0-remote-display.md#填满窗口适配窄工作区)
 X11 还支持独立方向的最大化和初始布局提示，详见 [原生验证](docs/verification/2026-11-06-m1-window-layout.md)
 与 [X11 验证](docs/verification/2026-11-06-m1-window-layout-x11.md)。真实多屏和完整状态矩阵尚未验收。
 
