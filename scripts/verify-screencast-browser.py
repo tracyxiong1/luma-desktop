@@ -222,6 +222,7 @@ def main():
     base = Path(tempfile.mkdtemp(prefix='screencast-chrome-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     result = dict(passed=False, checks=[], window=options.window,
+                  consent_sha256=digest(product_root/'portal/ScreenshotConsent.qml'),
                   version=subprocess.check_output([chrome, '--version'], text=True).strip(),
                   remote_input=options.remote_input, page_sha256=digest(HTML))
     if installed:

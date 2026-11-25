@@ -50,6 +50,18 @@ WINDOW_UPDATED_COLOR = '#2bb865'
 WINDOW_COVER_COLOR = '#294dcc'
 
 
+def choose_share_source(desk, index):
+    desk.send('key', 'Shift_L+Tab', 'space', 'Home', *(['Down'] * index), 'Return', 'Tab')
+
+
+async def confirm_requires_choice(desk, client, handle, pipe):
+    window = desk.window(PROMPT)
+    desk.click(window, dict(x=window['width']-42, y=window['height']-40, width=4, height=4))
+    await asyncio.sleep(.3)
+    assert desk.window(PROMPT) and handle not in client.replies and not pipe.exists(), (
+        'an unselected chooser submitted a source', client.replies.get(handle))
+
+
 class Client(SCREENSHOT['PortalClient']):
     def __init__(self, bus):
         super().__init__(bus)
@@ -489,8 +501,7 @@ async def exercise_displays(desk, base, work, runtime, result, record):
 
     async def approve(index):
         share, handle = await begin()
-        if index == 1:
-            desk.send('key', 'Shift_L+Tab', 'Down', 'Tab')
+        choose_share_source(desk, index)
         desk.send('key', 'Tab', 'space')
         code, details = await client.response(handle)
         assert code == 0, (code, details)
@@ -526,6 +537,8 @@ async def exercise_displays(desk, base, work, runtime, result, record):
         assert len(outputs) == 2 and [row['scale'] for row in outputs] == [1, 1.5], outputs
         _, handle = await begin()
         image('display-picker.png')
+        await confirm_requires_choice(desk, client, handle, pipe)
+        record('the two-display chooser requires an explicit source before approval')
         desk.send('key', 'Escape')
         assert await client.response(handle) == [1, {}]
         assert not pipe.exists() and not indicator()
@@ -648,14 +661,10 @@ async def exercise_window(desk, base, work, runtime, result, record):
         assert not pipe.exists() and not indicator()
         return share, handle
 
-    def choose_next():
-        desk.send('key', 'Shift_L+Tab', 'Down', 'Tab')
-
-    async def approve(types, *, next_choice=False):
+    async def approve(types, index):
         target = desk.window(WINDOW_TARGET)
         share, handle = await begin(types)
-        if next_choice:
-            choose_next()
+        choose_share_source(desk, index)
         desk.send('key', 'Tab', 'space')
         code, details = await client.response(handle)
         assert code == 0, (code, details)
@@ -687,7 +696,7 @@ async def exercise_window(desk, base, work, runtime, result, record):
         wait(lambda: (cover := desk.window(WINDOW_COVER)) and cover['maximized'] and not cover['layout_pending'],
              'the independent covering window is maximized')
 
-        share, node, target = await approve(2, next_choice=True)
+        share, node, target = await approve(2, 1)
         width, height = target['width'], target['height']
         point = target['x'] + width//2, target['y'] + height//2
         covering = tuple(bytes.fromhex(WINDOW_COVER_COLOR[1:]))
@@ -733,7 +742,9 @@ async def exercise_window(desk, base, work, runtime, result, record):
         replacement = desk.open_app(WINDOW_TARGET_TITLE, WINDOW_TARGET)
         assert replacement['id'] != target['id']
         share, handle = await begin(3)
-        choose_next()
+        await confirm_requires_choice(desk, client, handle, pipe)
+        record('a combined display and window chooser requires a selection before approval')
+        choose_share_source(desk, 1)
         image('combined-window-picker.png')
         close.touch()
         wait(lambda: not desk.window(WINDOW_TARGET), 'the selected window is gone before approval')
@@ -745,7 +756,7 @@ async def exercise_window(desk, base, work, runtime, result, record):
 
         close.unlink()
         desk.open_app(WINDOW_TARGET_TITLE, WINDOW_TARGET)
-        share, _, target = await approve(3, next_choice=True)
+        share, _, target = await approve(3, 1)
         with os.fdopen(await client.remote(share, allowed=True), 'rb') as granted:
             (work/(WINDOW_TARGET+'.maximize')).touch()
             wait(lambda: (window := desk.window(WINDOW_TARGET)) and window['maximized'] and not window['layout_pending'],
@@ -787,7 +798,7 @@ def main():
     result = dict(passed=False, checks=[], remote_input=options.remote_input, dual_output=options.dual_output,
                   window=options.window, frontend_owner_fault=options.frontend_owner_fault,
                   compositor_sha256=digest(compositor),
-                  runtime=runtime.name)
+                  runtime=runtime.name, consent_sha256=digest(product_root/'portal/ScreenshotConsent.qml'))
     if installed:
         result['installed_bundle'] = installed
     helpers, lock = SCREENSHOT['HELPERS'], SCREENSHOT['LOCK']

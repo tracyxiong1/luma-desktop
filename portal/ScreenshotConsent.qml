@@ -9,8 +9,9 @@ ApplicationWindow {
     readonly property int displayCount: sourceChoices.filter(source => source.kind === "display").length
     readonly property bool choosingSource: casting && sourceChoices.length > 0
                                           && (sourceChoices.length > 1 || displayCount === 0)
-    readonly property bool sharingWindow: casting && sourceChoice.currentIndex >= 0
-                                         && (sourceChoices[sourceChoice.currentIndex] || {}).kind === "window"
+    property int selectedSource: sourceChoices.length === 1 ? 0 : -1
+    readonly property bool sharingWindow: casting && selectedSource >= 0
+                                         && sourceChoices[selectedSource].kind === "window"
     visible: true
     width: 442
     height: choosingSource ? 253 : 205
@@ -76,6 +77,8 @@ ApplicationWindow {
             visible: root.choosingSource
             enabled: visible
             Accessible.name: qsTr("Source to share")
+            Component.onCompleted: currentIndex = root.selectedSource
+            onActivated: index => root.selectedSource = index
             model: sourceChoices.map(function(source, index) {
                 if (source.kind === "window")
                     return qsTr("Window · %1 · %2").arg(source.title).arg(source.application)
@@ -84,7 +87,7 @@ ApplicationWindow {
                 return title.arg(source.width).arg(source.height)
             })
             contentItem: Label {
-                text: sourceChoice.displayText
+                text: root.selectedSource < 0 ? qsTr("Select a source") : sourceChoice.textAt(root.selectedSource)
                 textFormat: Text.PlainText
                 elide: Text.ElideRight
                 verticalAlignment: Text.AlignVCenter
@@ -112,12 +115,14 @@ ApplicationWindow {
             spacing: 8
             ConsentButton { id: cancelButton; label: qsTr("Cancel"); onActivated: review.finish(false, 0) }
             ConsentButton {
-                label: root.casting ? (root.sharingWindow ? qsTr("Share Window") : qsTr("Share Display"))
+                label: root.casting ? (root.selectedSource < 0 ? qsTr("Share")
+                    : root.sharingWindow ? qsTr("Share Window") : qsTr("Share Display"))
                      : captureMode === "color" ? qsTr("Choose Color")
                      : captureMode === "region" ? qsTr("Select Region") : qsTr("Allow Once")
                 primary: true
-                enabled: !root.casting || sourceChoice.currentIndex >= 0
-                onActivated: review.finish(true, root.casting ? sourceChoice.currentIndex : 0)
+                enabled: !root.casting || root.selectedSource >= 0
+                opacity: enabled ? 1 : 0.5
+                onActivated: review.finish(true, root.casting ? root.selectedSource : 0)
             }
         }
     }
