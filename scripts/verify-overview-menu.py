@@ -190,21 +190,34 @@ def exercise_compact_menus(desk, record, result):
     def close_menu():
         desk.send('key', 'Escape')
         wait(lambda: not popup(), 'the actual popup withdraws')
-        if desk.state()['dock_keyboard']['active']:
+        borrowed = desk.state()['dock_keyboard']
+        if borrowed['active']:
+            def returned_to_root():
+                ui = shell()
+                focused = (ui['top_panel']['native_focused'] if borrowed['panel'] == 'menu_bar'
+                           else ui['switcher_ui']['root_focused'])
+                return focused and desk.control.request('metrics')['keyboard_pressed_count'] == 0
+
+            wait(returned_to_root, 'the first Escape releases the key and returns focus to its borrowed root')
             desk.send('key', 'Escape')
             wait(lambda: not desk.state()['dock_keyboard']['active'], 'the borrowed keyboard focus returns')
 
     def focus_action(name):
-        for _ in range(30):
+        def visible_action():
             state = bar_menu()
-            if state['focused_action'] == name:
-                action = next((row for row in state['actions'] if row['name'] == name
-                               and row['visible'] and row['enabled']), None)
-                if action:
-                    rect = action['geometry']
-                    extent = popup()
-                    assert extent and extent['y'] <= rect['y'] <= extent['y']+extent['height']-rect['height']
+            if state['focused_action'] != name:
+                return None
+            action = next((row for row in state['actions'] if row['name'] == name
+                           and row['visible'] and row['enabled']), None)
+            extent = popup()
+            if action and extent:
+                rect = action['geometry']
+                if extent['y'] <= rect['y'] <= extent['y']+extent['height']-rect['height']:
                     return rect
+
+        for _ in range(30):
+            if bar_menu()['focused_action'] == name:
+                return wait(visible_action, f'{name} is inside the actual popup after layout')
             desk.send('key', 'Tab')
             time.sleep(.08)
         raise AssertionError(f'Could not reveal {name} in the compact menu')
