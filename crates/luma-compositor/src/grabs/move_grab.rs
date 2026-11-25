@@ -2,6 +2,8 @@
 use crate::{
     pointer_focus::PointerFocus,
     tiling::{fit_wayland_size, TileDrag},
+    window_layout::WindowFit,
+    window_state::fit_window_origin,
     Luma,
 };
 use smithay::{
@@ -21,6 +23,7 @@ pub struct MoveSurfaceGrab {
     /// None drains a cancelled press sequence until all buttons are released.
     pub window: Option<Window>,
     pub initial_window_rect: Rectangle<i32, Logical>,
+    pub presentation_anchor: Option<Point<f64, Logical>>,
     pub initial_work_area: Option<Rectangle<i32, Logical>>,
     pub deferred_output_fits: RefCell<HashSet<(i32, i32)>>,
     pub tile_drag: Option<TileDrag>,
@@ -94,8 +97,25 @@ impl PointerGrab<Luma> for MoveSurfaceGrab {
             data.update_tile_preview(window, event.location);
             return;
         }
-        let new_location = (self.initial_window_rect.loc.to_f64() + delta).to_i32_round();
-        data.move_x11_floating_window(window, Rectangle::new(new_location, window.geometry().size));
+        let size = window.geometry().size;
+        let fitted_target = self.presentation_anchor.and_then(|anchor| {
+            data.output_at(event.location)
+                .and_then(|output| data.output_work_area(output))
+                .map(|area| (anchor, area))
+        });
+        let new_location = match fitted_target {
+            Some((anchor, area)) => {
+                // Use the pointer's display during a fitted title drag. Raw
+                // oversized geometry can cross the seam before the pointer.
+                let rect = Rectangle::new(area.loc, size);
+                let scale = WindowFit::floating(window, rect, area).map_or(1.0, |fit| fit.scale);
+                let location = (event.location - anchor.upscale(scale)).to_i32_round();
+                let presented_size = size.to_f64().upscale(scale).to_i32_ceil();
+                fit_window_origin(Rectangle::new(location, presented_size), area)
+            }
+            None => (self.initial_window_rect.loc.to_f64() + delta).to_i32_round(),
+        };
+        data.move_x11_floating_window(window, Rectangle::new(new_location, size));
         data.map_window_with_scale(window, new_location);
         data.update_tile_preview(window, event.location);
     }

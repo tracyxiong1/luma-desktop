@@ -35,7 +35,26 @@ pub(crate) struct WindowFit {
 }
 
 impl WindowFit {
-    fn new(window: Rectangle<i32, Logical>, bounds: Rectangle<i32, Logical>) -> Option<Self> {
+    pub(crate) fn floating(
+        window: &Window,
+        geometry: Rectangle<i32, Logical>,
+        bounds: Rectangle<i32, Logical>,
+    ) -> Option<Self> {
+        if geometry.size.w <= bounds.size.w && geometry.size.h <= bounds.size.h {
+            return None;
+        }
+        let fitted = fit_wayland_size(window, geometry.size, bounds.size)?;
+        if fitted.w <= bounds.size.w && fitted.h <= bounds.size.h {
+            return None;
+        }
+        Self::new(geometry, bounds, false)
+    }
+
+    fn new(
+        window: Rectangle<i32, Logical>,
+        bounds: Rectangle<i32, Logical>,
+        centered: bool,
+    ) -> Option<Self> {
         if window.size.is_empty() || bounds.size.is_empty() {
             return None;
         }
@@ -43,11 +62,25 @@ impl WindowFit {
         let output = bounds.to_f64();
         let scale = (output.size.w / window.size.w).min(output.size.h / window.size.h);
         (scale < 1.0).then(|| {
-            let center = |rect: Rectangle<f64, Logical>| rect.loc + (rect.size / 2.0).to_point();
+            let slack = output.size - window.size.upscale(scale);
+            let origin = if centered {
+                output.loc + (slack / 2.0).to_point()
+            } else {
+                Point::from((
+                    window
+                        .loc
+                        .x
+                        .clamp(output.loc.x, output.loc.x + slack.w.max(0.0)),
+                    window
+                        .loc
+                        .y
+                        .clamp(output.loc.y, output.loc.y + slack.h.max(0.0)),
+                ))
+            };
             Self {
                 scale,
                 bounds,
-                translation: center(output) - center(window).upscale(scale),
+                translation: origin - window.loc.upscale(scale),
             }
         })
     }
@@ -338,14 +371,21 @@ impl Luma {
     /// committed layout. Keep client coordinates and saved geometry separate.
     pub(crate) fn presentation_fit(&self, window: &Window) -> Option<WindowFit> {
         window.toplevel()?;
-        let bounds = if self.window_is_fullscreen(window) {
-            self.window_output_rect(window)?
+        let geometry = self.space.element_geometry(window)?;
+        if self.window_is_fullscreen(window) {
+            WindowFit::new(geometry, self.window_output_rect(window)?, true)
         } else if self.window_is_maximized(window) {
-            self.window_work_area(window)?
+            WindowFit::new(geometry, self.window_work_area(window)?, true)
         } else {
-            return None;
-        };
-        WindowFit::new(self.space.element_geometry(window)?, bounds)
+            if self.is_shell(window)
+                || self.is_trusted_portal_window(window)
+                || self.window_parents.contains_key(window)
+                || self.window_tile(window).is_some()
+            {
+                return None;
+            }
+            WindowFit::floating(window, geometry, self.window_work_area(window)?)
+        }
     }
 
     /// Resize an ordinary mapped window when its output changes. Remember the

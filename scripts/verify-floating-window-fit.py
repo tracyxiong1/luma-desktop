@@ -300,7 +300,17 @@ report();
     compact_size = (minimum[0], area['height'])
     window = observe('compact', area, compact_size)
     result['checks'].append('Chrome follows both axes as far as its actual minimum allows')
-    desk.send('mousemove', window['x']+100, window['y']+132, 'click', 1,
+
+    ratio = min(area['width']/window['width'], area['height']/window['height'])
+    def floating_point(x, y):
+        return round(window['x']+x*ratio), round(window['y']+y*ratio)
+
+    desk.send('mousemove', *floating_point(window['width']-23, 64), 'click', 1)
+    wait(lambda: desk.window(CHROME)['popup_count'] > 0, 'the fitted floating browser menu opens on the primary')
+    desk.send('key', 'Escape')
+    wait(lambda: desk.window(CHROME)['popup_count'] == 0, 'the floating browser menu closes without changing the window')
+    result['checks'].append('the right edge of the original floating browser is clickable on the narrow primary')
+    desk.send('mousemove', *floating_point(100, 132), 'click', 1,
               'type', '--clearmodifiers', '--', 'narrow')
     narrow_title = wait(lambda: title if (title := desk.window(CHROME)['title']).endswith('pointer narrow - Google Chrome')
                         else None, 'the same Chrome content accepts real pointer and keyboard input')
@@ -312,14 +322,38 @@ report();
 
     secondary = desk.state()['outputs'][1]
     overflow_point = (secondary['x']+60, 220)
-    desk.send('mousemove', *overflow_point, 'click', 1, 'type', '--clearmodifiers', '--', 'overflow')
-    wait(lambda: desk.window(CHROME)['title'].endswith('pointer overflow - Google Chrome'),
-         'the floating Chrome overhang on the secondary receives real pointer and keyboard input')
-    result['checks'].append('the portion of the floating browser on the secondary remains interactive')
-    if not desk.remote:
-        screenshot = desk.run/'compact-chrome.png'
-        capture(desk.session['display'], desk.session['xauthority'], screenshot, desk.session['host_window'])
-        result['compact_screenshot'] = str(screenshot.relative_to(ROOT))
+    desk.send('mousemove', *overflow_point)
+    wait(lambda: desk.control.request('metrics')['pointer_window'] != original['id'],
+         'the adjacent display does not hit the oversized floating browser')
+    result['checks'].append('the floating browser reserves pixels and input only on its assigned display')
+    screenshot = desk.run/'compact-chrome.png'
+    capture(desk.session['display'], desk.session['xauthority'], screenshot, desk.session['host_window'])
+    result['compact_screenshot'] = str(screenshot.relative_to(ROOT))
+
+    title_point = floating_point(313, 16)
+    desk.send('mousemove', *title_point, 'mousedown', 1)
+    try:
+        desk.send('mousemove', title_point[0]+16, title_point[1]+6)
+        wait(lambda: desk.control.request('metrics')['pointer_move_window'] == original['id'],
+             'dragging the fitted native title bar starts a real move')
+        desk.send('mousemove', secondary['x']-7, title_point[1]+24)
+        wait(lambda: (w := desk.window(CHROME)) and w['y'] >= window['y']+20 and w['x'] == window['x'],
+             'the fitted title bar follows vertical motion and stays on the primary before the pointer crosses')
+        desk.send('mousemove', secondary['x']+200, 160)
+    finally:
+        desk.send('mouseup', 1)
+    moved = wait(lambda: w if (w := desk.window(CHROME)) and w['x'] >= secondary['x']
+                 and w['height'] == secondary['work_area']['height'] and not w['layout_pending'] else None,
+                 'the original floating window drops and refits on the secondary')
+    assert (moved['id'], moved['pid']) == (original['id'], original['pid'])
+    desk.send('mousemove', secondary['x']+200, 190)
+    wait(lambda: desk.control.request('metrics')['pointer_window'] == original['id'],
+         'pointer input follows the fitted browser onto its new display')
+    activate_window_menu(desk.control, desk.run, original['id'], desk.send, operation='move_to_other_display')
+    activate_window_menu(desk.control, desk.run, original['id'], desk.send)
+    window = observe('floating_returned_to_primary', area, compact_size)
+    assert window['title'].endswith('pointer narrow - Google Chrome')
+    result['checks'].append('the same fitted floating browser can be dragged across displays and moved back')
 
     if fill_work_area:
         activate_window_menu(desk.control, desk.run, original['id'], desk.send, operation='maximize')
@@ -380,7 +414,7 @@ report();
         desk.send('mousemove', *placed(active, 235, 64), 'click', 1, 'key', 'ctrl+a',
                   'type', '--clearmodifiers', '--', page.as_uri()+'#address')
         desk.send('key', 'Return')
-        wait(lambda: 'edges=1,1 drag=0 fragment=address pointer overflow' in desk.window(CHROME)['title'],
+        wait(lambda: 'edges=1,1 drag=0 fragment=address pointer narrow' in desk.window(CHROME)['title'],
              'the actual fitted Chrome address bar navigates a local fragment')
         result['checks'].append('the real address bar uses corrected pointer coordinates and retains the page contents')
 
@@ -407,7 +441,7 @@ report();
         floating = observe('after_fill', area, compact_size, require_active=False)
         desk.send('mousemove', floating['x']+120, floating['y']+20, 'click', 1)
         restored = observe('after_fill', area, compact_size)
-        assert restored['title'].endswith('fragment=address pointer overflow - Google Chrome')
+        assert restored['title'].endswith('fragment=address pointer narrow - Google Chrome')
         resize(2560, 900)
         observe('expanded_after_fill', wide_area, start)
         result['checks'].append('the original window and page survive leaving the filled layout')
@@ -423,7 +457,7 @@ report();
         moved = maximized(right_area)
         assert all(moved[k] == right_area[k] for k in ('x', 'y', 'width', 'height'))
         assert (moved['id'], moved['pid']) == (original['id'], original['pid'])
-        assert 'fragment=address pointer overflow' in moved['title']
+        assert 'fragment=address pointer narrow' in moved['title']
         result['checks'].append('the original filled Chrome window adopts the 125 percent secondary work area')
         screenshot = desk.run/'chrome-filled-on-secondary.png'
         capture(desk.session['display'], desk.session['xauthority'], screenshot, desk.session['host_window'])
@@ -434,7 +468,7 @@ report();
                       and (w['width'], w['height']) == fitted_size and w['x'] >= right_area['x'] else None,
                       'Chrome restores its preferred floating size within the secondary work area')
         assert (fitted['id'], fitted['pid']) == (original['id'], original['pid'])
-        assert 'fragment=address pointer overflow' in fitted['title']
+        assert 'fragment=address pointer narrow' in fitted['title']
         result['transferred_chrome'] = {
             mode: {key: w[key] for key in ('id', 'pid', 'x', 'y', 'width', 'height', 'title', 'buffer')}
             for mode, w in (('filled', moved), ('floating', fitted))
@@ -442,7 +476,7 @@ report();
         chrome_action('move_to_other_display')
         chrome_action('activate')
         moved_back = observe('transferred_back_to_primary', wide_area, start)
-        assert 'fragment=address pointer overflow' in moved_back['title']
+        assert 'fragment=address pointer narrow' in moved_back['title']
         result['checks'].append('restoring and moving back recovers the original Chrome size and typed text')
         return
 
@@ -527,7 +561,7 @@ report();
 
     resize(2560, 900)
     restored = observe('reexpanded', wide_area, start)
-    assert restored['title'].endswith('pointer overflow - Google Chrome')
+    assert restored['title'].endswith('pointer narrow - Google Chrome')
     result['checks'].append('the original Chrome window and page survive expansion')
 
     desk.send('key', 'ctrl+shift+w')

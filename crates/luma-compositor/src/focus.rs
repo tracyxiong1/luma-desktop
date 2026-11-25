@@ -733,6 +733,7 @@ impl Luma {
                     start_data,
                     window: None,
                     initial_window_rect: Default::default(),
+                    presentation_anchor: None,
                     initial_work_area: None,
                     deferred_output_fits: Default::default(),
                     tile_drag: None,

@@ -63,6 +63,7 @@ pub struct ResizeSurfaceGrab {
     edges: ResizeEdge,
 
     initial_rect: Rectangle<i32, Logical>,
+    presentation_scale: f64,
     last_window_size: Size<i32, Logical>,
 }
 
@@ -87,6 +88,7 @@ impl ResizeSurfaceGrab {
         window: Window,
         edges: ResizeEdge,
         initial_window_rect: Rectangle<i32, Logical>,
+        presentation_scale: f64,
     ) -> Self {
         let initial_rect = initial_window_rect;
 
@@ -104,6 +106,7 @@ impl ResizeSurfaceGrab {
             window,
             edges,
             initial_rect,
+            presentation_scale,
             last_window_size: initial_rect.size,
         }
     }
@@ -123,7 +126,8 @@ impl PointerGrab<Luma> for ResizeSurfaceGrab {
             return;
         }
 
-        let mut delta = event.location - self.start_data.location;
+        let mut delta =
+            (event.location - self.start_data.location).downscale(self.presentation_scale);
 
         let mut new_window_width = self.initial_rect.size.w;
         let mut new_window_height = self.initial_rect.size.h;

@@ -734,6 +734,7 @@ impl XwmHandler for Luma {
         let grab = MoveSurfaceGrab {
             start_data,
             initial_window_rect,
+            presentation_anchor: None,
             initial_work_area: self.window_work_area(&window),
             deferred_output_fits: Default::default(),
             window: Some(window),
@@ -770,7 +771,7 @@ impl XwmHandler for Luma {
             self.space.element_location(&window).unwrap(),
             window.geometry().size,
         );
-        let grab = ResizeSurfaceGrab::start(start_data, window, edges, rect);
+        let grab = ResizeSurfaceGrab::start(start_data, window, edges, rect, 1.0);
         self.seat.get_pointer().unwrap().set_grab(
             self,
             grab,

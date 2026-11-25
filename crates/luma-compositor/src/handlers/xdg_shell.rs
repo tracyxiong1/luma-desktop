@@ -185,9 +185,13 @@ impl XdgShellHandler for Luma {
             // A late commit from the previous resize must not undo this move.
             resize_grab::cancel(wl_surface);
 
+            let presentation_anchor = self
+                .presentation_fit(&window)
+                .map(|fit| fit.unproject(start_data.location) - initial_window_rect.loc.to_f64());
             let grab = MoveSurfaceGrab {
                 start_data,
                 initial_window_rect,
+                presentation_anchor,
                 initial_work_area: self.window_work_area(&window),
                 deferred_output_fits: Default::default(),
                 window: Some(window),
@@ -246,11 +250,13 @@ impl XdgShellHandler for Luma {
             crate::gtk_shell::send_pending_configure(&surface);
 
             let edges = resize_grab::ResizeEdge::from(edges);
+            let scale = self.presentation_fit(&window).map_or(1.0, |fit| fit.scale);
             let grab = ResizeSurfaceGrab::start(
                 start_data,
                 window,
                 edges,
                 Rectangle::new(initial_window_location, initial_window_size),
+                scale,
             );
 
             pointer.set_grab(self, grab, serial, Focus::Clear);
