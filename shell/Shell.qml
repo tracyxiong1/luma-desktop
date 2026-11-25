@@ -1219,6 +1219,8 @@ ApplicationWindow {
                                     const item = windowItems.itemAt(i)
                                     if (item) items.push({window: item.windowTarget,
                                         focused: item.activeFocus, index: i,
+                                        in_view: windowsMenu.itemInView(item, windowFlick)
+                                            && windowsMenu.itemInView(item, windowMenuViewport),
                                         geometry: shellWindow.buttonGeometry(item, true)})
                                 }
                                 const stateControls = []
@@ -1230,6 +1232,7 @@ ApplicationWindow {
                                         const control = windowStateItems.itemAt(i)
                                         if (control) stateControls.push({window: control.windowTarget,
                                             operation: control.operation, focused: control.activeFocus,
+                                            in_view: windowsMenu.itemInView(control, windowMenuViewport),
                                             geometry: shellWindow.buttonGeometry(control, true)})
                                     }
                                     for (let i = 0; i < desktopActionItems.count; ++i) {
@@ -1458,10 +1461,22 @@ ApplicationWindow {
                                 id: windowsMenu
                                 parent: applicationEntry
                                 popupType: Popup.Window
-                                width: 280
+                                width: Math.min(280, Math.max(1, desktop.outputWidth - 2 * theme.tokens.space.xl))
                                 padding: theme.tokens.space.md
-                                x: 0
-                                y: -height - 8
+                                readonly property int heightLimit: Math.min(520, shellWindow.availableDockPopupHeight)
+                                readonly property real contentHeightLimit: Math.max(1,
+                                    heightLimit - topPadding - bottomPadding)
+                                readonly property bool explicitPosition: true
+                                readonly property bool trackNativePointer: true
+                                // Keep the top in place as the list and action page lay out.
+                                readonly property point parentPosition: shellWindow.popupAboveDockButton(
+                                    applicationEntry, width, heightLimit)
+                                readonly property real footerHeight: (dockActionToggle.visible
+                                    ? dockActionToggle.implicitHeight + windowMenuContent.spacing : 0)
+                                    + (windowMenuError.visible ? windowMenuError.implicitHeight + windowMenuContent.spacing : 0)
+                                readonly property real windowBodyHeight: contentHeightLimit - footerHeight
+                                    - windowActionHeading.implicitHeight - windowStateGrid.implicitHeight
+                                    - 2 * windowMenuContent.spacing
                                 focus: true
                                 closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
                                 property string openingKey: ""
@@ -1477,8 +1492,19 @@ ApplicationWindow {
                                 function refreshTileWindow() {
                                     if (visible) tileWindowInfo = desktop.menuWindowInfo(selectedWindowTarget)
                                 }
+                                function itemInView(item, viewport) {
+                                    const top = item.mapToItem(viewport.contentItem, 0, 0).y
+                                    return item.visible && top >= viewport.contentY
+                                        && top + item.height <= viewport.contentY + viewport.height
+                                }
+                                function reveal(item, viewport) {
+                                    const top = item.mapToItem(viewport.contentItem, 0, 0).y
+                                    const bottom = top + item.height
+                                    viewport.contentY = Math.max(0, Math.min(viewport.contentHeight - viewport.height,
+                                        Math.max(bottom - viewport.height, Math.min(top, viewport.contentY))))
+                                }
                                 function refreshThumbnail() {
-                                    if (visible && windowThumbnail.visible && selectedWindowTarget.length)
+                                    if (visible && selectedWindowTarget.length && itemInView(windowThumbnail, windowMenuViewport))
                                         desktop.showDockThumbnail(windowsMenu, windowThumbnail,
                                             applicationTarget, selectedWindowTarget)
                                     else desktop.clearDockThumbnail(windowsMenu)
@@ -1492,6 +1518,19 @@ ApplicationWindow {
                                     function onChanged() {
                                         windowsMenu.refreshTileWindow()
                                         if (windowsMenu.visible) Qt.callLater(windowsMenu.refreshThumbnail)
+                                    }
+                                    function onPopupPointerMoved(popup, x, y, held) {
+                                        if (popup !== windowsMenu || held || windowsMenu.pendingAction.length
+                                                || !windowFlick.visible) return
+                                        const at = windowFlick.mapFromGlobal(x, y)
+                                        if (at.x < 0 || at.y < 0 || at.x >= windowFlick.width || at.y >= windowFlick.height)
+                                            return
+                                        const point = windowFlick.mapToItem(windowList, at.x, at.y)
+                                        const row = windowList.childAt(point.x, point.y)
+                                        if (row && row.windowTarget !== undefined && !row.activeFocus) {
+                                            row.forceActiveFocus(Qt.MouseFocusReason)
+                                            Qt.callLater(shellWindow.recordSwitcherUi)
+                                        }
                                     }
                                 }
                                 function refreshSelectedWindow() {
@@ -1531,6 +1570,7 @@ ApplicationWindow {
                                         const item = windowStateItems.itemAt((index + 2 * count + i * direction) % count)
                                         if (item && item.visible && item.enabled) {
                                             item.forceActiveFocus(Qt.TabFocusReason)
+                                            reveal(item, windowMenuViewport)
                                             break
                                         }
                                     }
@@ -1575,13 +1615,11 @@ ApplicationWindow {
                                     const item = next < count ? desktopActionItems.itemAt(next) : null
                                     if (item) {
                                         item.forceActiveFocus(Qt.TabFocusReason)
-                                        const top = item.y
-                                        const bottom = top + item.height
-                                        if (top < desktopActionFlick.contentY) desktopActionFlick.contentY = top
-                                        else if (bottom > desktopActionFlick.contentY + desktopActionFlick.height)
-                                            desktopActionFlick.contentY = bottom - desktopActionFlick.height
+                                        reveal(item, desktopActionFlick)
+                                        reveal(item, windowMenuViewport)
                                     } else if (dockActionToggle.visible) {
                                         dockActionToggle.forceActiveFocus(Qt.TabFocusReason)
+                                        reveal(dockActionToggle, windowMenuViewport)
                                     }
                                     Qt.callLater(shellWindow.recordSwitcherUi)
                                 }
@@ -1593,6 +1631,7 @@ ApplicationWindow {
                                     cancelPendingLaunch()
                                     actionError = ""
                                     showingDesktopActions = show
+                                    windowMenuViewport.contentY = 0
                                     const original = openingKey
                                     Qt.callLater(function() {
                                         if (!visible || openingKey !== original) return
@@ -1607,6 +1646,7 @@ ApplicationWindow {
                                     cancelPresses()
                                     if (dockActionToggle.visible && (index < 0 || index >= windowItems.count)) {
                                         dockActionToggle.forceActiveFocus(Qt.TabFocusReason)
+                                        reveal(dockActionToggle, windowMenuViewport)
                                         Qt.callLater(shellWindow.recordSwitcherUi)
                                         return
                                     }
@@ -1615,11 +1655,8 @@ ApplicationWindow {
                                     const item = windowItems.itemAt(next)
                                     if (item) {
                                         item.forceActiveFocus(Qt.TabFocusReason)
-                                        const top = item.y
-                                        const bottom = top + item.height
-                                        if (top < windowFlick.contentY) windowFlick.contentY = top
-                                        else if (bottom > windowFlick.contentY + windowFlick.height)
-                                            windowFlick.contentY = bottom - windowFlick.height
+                                        reveal(item, windowFlick)
+                                        reveal(item, windowMenuViewport)
                                     }
                                     Qt.callLater(shellWindow.recordSwitcherUi)
                                 }
@@ -1664,6 +1701,7 @@ ApplicationWindow {
                                 onOpened: {
                                     pendingAction = ""
                                     actionError = ""
+                                    windowMenuViewport.contentY = 0
                                     dockActionRow = String(applicationInfo.id)
                                     dockActionInstance = applicationInfo.instance || ""
                                     dockActionDesktop = applicationInfo.desktop_id || ""
@@ -1718,7 +1756,22 @@ ApplicationWindow {
                                     }
                                 }
                                 background: PopupBackdrop { appearance: theme }
-                                contentItem: ColumnLayout {
+                                contentItem: Flickable {
+                                    id: windowMenuViewport
+                                    implicitHeight: Math.min(contentHeight, windowsMenu.contentHeightLimit)
+                                    contentWidth: width
+                                    contentHeight: windowMenuContent.implicitHeight
+                                    interactive: contentHeight > height
+                                    clip: true
+                                    boundsBehavior: Flickable.StopAtBounds
+                                    onContentYChanged: Qt.callLater(windowsMenu.refreshThumbnail)
+                                    onHeightChanged: Qt.callLater(windowsMenu.refreshThumbnail)
+                                    ScrollBar.vertical: ScrollBar {}
+                                }
+                                ColumnLayout {
+                                    id: windowMenuContent
+                                    parent: windowMenuViewport.contentItem
+                                    width: windowMenuViewport.width
                                     spacing: theme.tokens.space.xs
                                     Accessible.role: Accessible.PopupMenu
                                     Accessible.name: (windowsMenu.showingDesktopActions ? "Actions for " : "Windows for ") + applicationInfo.name
@@ -1727,7 +1780,11 @@ ApplicationWindow {
                                     Rectangle {
                                         id: windowThumbnail
                                         Layout.fillWidth: true
-                                        Layout.preferredHeight: Math.min(116, Math.max(0, desktop.outputHeight - 400))
+                                        Layout.preferredHeight: {
+                                            const listReserve = Math.min(windowItems.count <= 2 ? 40 : 96, windowList.implicitHeight)
+                                            return Math.max(0, Math.min(116, desktop.outputHeight - 400,
+                                                windowsMenu.windowBodyHeight - listReserve - windowMenuContent.spacing))
+                                        }
                                         visible: !windowsMenu.showingDesktopActions
                                             && Layout.preferredHeight >= 50 && windowsMenu.selectedWindowTarget.length > 0
                                         color: theme.tokens.colors.surface
@@ -1747,7 +1804,9 @@ ApplicationWindow {
                                         visible: !windowsMenu.showingDesktopActions
                                         Layout.fillWidth: true
                                         Layout.preferredHeight: Math.min(windowList.implicitHeight,
-                                            Math.max(40, desktop.outputHeight - 300 - (windowThumbnail.visible ? windowThumbnail.height : 0)), 320)
+                                            Math.max(40, windowsMenu.windowBodyHeight
+                                                - (windowThumbnail.visible
+                                                    ? windowThumbnail.Layout.preferredHeight + windowMenuContent.spacing : 0)), 320)
                                         contentWidth: width
                                         contentHeight: windowList.implicitHeight
                                         clip: true
@@ -1769,13 +1828,13 @@ ApplicationWindow {
                                                     width: windowList.width
                                                     text: (windowInfo.minimized ? "↙ " : "") + (windowInfo.title || "Untitled window")
                                                     focusPolicy: Qt.StrongFocus
-                                                    highlighted: activeFocus || hovered || windowList.currentIndex === index
+                                                    hoverEnabled: false
+                                                    highlighted: activeFocus || windowList.currentIndex === index
                                                     Accessible.role: Accessible.MenuItem
                                                     Accessible.name: text
                                                     Accessible.description: windowTarget === windowsMenu.selectedWindowTarget
                                                         ? (windowsMenu.tileWindowInfo.tile_size_summary || "") : ""
                                                     Accessible.selected: windowList.currentIndex === index
-                                                    onHoveredChanged: if (hovered && !windowsMenu.pendingAction.length) windowList.currentIndex = index
                                                     property string activationHandle: ""
                                                     property int activationKey: 0
                                                     function cancelActivation() {
@@ -1855,6 +1914,7 @@ ApplicationWindow {
                                         }
                                     }
                                     Label {
+                                        id: windowActionHeading
                                         Layout.fillWidth: true
                                         visible: !windowsMenu.showingDesktopActions
                                         text: {
@@ -1866,6 +1926,7 @@ ApplicationWindow {
                                         font.pixelSize: theme.tokens.font.caption
                                     }
                                     GridLayout {
+                                        id: windowStateGrid
                                         Layout.fillWidth: true
                                         visible: !windowsMenu.showingDesktopActions
                                         columns: 2
@@ -1974,7 +2035,7 @@ ApplicationWindow {
                                         visible: windowsMenu.showingDesktopActions && desktopActionItems.count > 0
                                         Layout.fillWidth: true
                                         Layout.preferredHeight: Math.min(desktopActionList.implicitHeight,
-                                            Math.max(40, Math.min(320, desktop.outputHeight - 180)))
+                                            Math.max(40, Math.min(320, windowsMenu.contentHeightLimit - windowsMenu.footerHeight)))
                                         contentWidth: width
                                         contentHeight: desktopActionList.implicitHeight
                                         clip: true
@@ -2104,6 +2165,7 @@ ApplicationWindow {
                                         }
                                     }
                                     Label {
+                                        id: windowMenuError
                                         Layout.fillWidth: true
                                         visible: windowsMenu.actionError.length > 0
                                         text: windowsMenu.actionError

@@ -7,6 +7,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import subprocess
 import time
 
 from application_model import install_fixture_entry
@@ -305,24 +306,177 @@ def exercise(base, run, desk, record, backend, dual_output=False):
         record('a second minimization captures the new pixels, and close removes the retained preview', **frame)
 
 
+def exercise_compact(base, desk, record, result):
+    count = 10
+    app_id = 'org.luma.LauncherProbe'
+    desktop_id = app_id+'.desktop'
+    install_fixture_entry(base/'profile/data', desktop_id, 'Window Menu Probe',
+                          [ROOT/'.local/venv/bin/python', ROOT/'tests/clients/launcher_probe.py'],
+                          visible=True, app_ids=[app_id])
+
+    def resize(width, height):
+        subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), str(width), str(height)],
+                       env=desk.env, check=True, timeout=5)
+        def presented():
+            outputs = desk.state()['outputs']
+            tray = dock()
+            if len(outputs) != 2 or (outputs[0]['width'], outputs[0]['height']) != (width//2, height) or not tray:
+                return False
+            area_width = ui()['dock_area']['width']
+            return (tray['buffer']['width'] == min(520, width//2-32)
+                    and (area_width >= 120 if width == 1280 else 0 < area_width < 120))
+        wait(presented, 'the private output and the real Dock hitboxes settle after resizing')
+
+    def ui():
+        return helpers.read(desk.run/'shell-state.json')['switcher_ui']
+
+    def dock():
+        return next((row for row in desk.state()['windows'] if row.get('shell_panel') == 'dock'
+                     and row['visible'] and row['buffer']), None)
+
+    def popup():
+        return desk.control.request('metrics').get('shell_popup_geometry')
+
+    def windows():
+        return [row for row in desk.state()['windows'] if row['pid'] == first['pid'] and row['mapped']]
+
+    def menu():
+        return next((row for row in ui()['window_menus'] if row['application'] == application
+                     and row['visible'] and row['native_focused'] and len(row['items']) == count), None)
+
+    def open_menu():
+        entry = wait(lambda: next((row['geometry'] for row in ui()['dock_buttons'] if row['application'] == application
+                                  and row['window_count'] == count), None), 'the real Dock entry has all ten windows')
+        tray = wait(dock, 'the actual Dock is visible')
+        desk.send('mousemove', round(tray['x']+entry['x']+min(12, entry['width']/4)),
+                  round(tray['y']+entry['y']+entry['height']/2), 'click', 3)
+        return wait(lambda: row if (row := menu()) and row['items'][0]['focused'] else None,
+                    'the native Dock window menu focuses its first actual row')
+
+    def bounds(label, width):
+        def fitted():
+            box, tray = popup(), dock()
+            if box and tray:
+                result['compact_bounds'][label] = dict(popup=box, dock_top=tray['y'])
+                if (0 <= box['x'] < box['x']+box['width'] <= width
+                        and 28 <= box['y'] < box['y']+box['height'] <= tray['y']):
+                    return box
+        return wait(fitted, label, 4)
+
+    resize(1280, 800)
+    first = desk.open_app('Window Menu Probe', app_id, desktop_id=desktop_id)
+    launch = wait(lambda: next((row for row in helpers.read(desk.run/'application-service-state.json')['launches']
+                                if row['desktop_id'] == desktop_id and row['pid'] == first['pid']), None),
+                  'the application service owns the fixture process')
+    command_path = desk.run/'applications'/launch['instance']/'command.json'
+    for index in range(1, count):
+        staged = command_path.with_suffix('.tmp')
+        staged.write_text(json.dumps(dict(sequence=index, command='new_window')))
+        staged.replace(command_path)
+        wait(lambda: len(windows()) == index+1 and any(
+            row['title'] == f'Luma Launcher Probe {index}' and row['buffer'] for row in windows()),
+            'the next real window maps and draws a buffer')
+    application = wait(lambda: next((row['application'] for row in windows() if row['id'] == first['id']
+                                     and row['application']), None), 'the real windows belong to the same application')
+
+    resize(640, 480)
+    open_menu()
+    compact = bounds('compact', 320)
+    tray = dock()
+    record('the native Dock window menu fits above the Dock on the primary', **result['compact_bounds']['compact'])
+
+    second = wait(lambda: row['items'][1] if (row := menu()) and row['items'][1]['in_view'] else None,
+                  'the second row is an actual visible pointer target')
+    rect = second['geometry']
+    x = round(tray['x']+rect['x']+rect['width']/2)
+    y = round(tray['y']+rect['y']+rect['height']/2)
+    desk.send('mousemove', x-8, y, 'mousemove', x, y)
+    wait(lambda: (row := menu()) and row['items'][1]['focused'],
+         'real native motion selects the actual row')
+    desk.send('key', 'Up')
+    wait(lambda: (row := menu()) and row['items'][0]['focused'],
+         'keyboard control returns to the first row with the pointer still in the list')
+    record('real pointer motion and keyboard input each select the intended original row')
+
+    def select_row(index):
+        for step in range(1, index+1):
+            desk.send('key', 'Down')
+            def focused():
+                row = menu()
+                if row:
+                    result['last_selection_observed'] = dict(
+                        expected=step, index=row['current_index'],
+                        focused=[item['index'] for item in row['items'] if item['focused']])
+                    if row['items'][step]['focused']:
+                        return row['items'][step]
+            wait(focused, f'real keyboard focus advances to row {step}')
+        return wait(lambda: item if (item := menu()['items'][index])['in_view'] else None,
+                    'the focused row fits in both viewports')
+
+    last = select_row(count-1)
+    rect = last['geometry']
+    assert compact['y'] <= tray['y']+rect['y'] <= compact['y']+compact['height']-rect['height'], last
+    assert not any(str(row['id']) == last['window'] and row['active'] for row in windows())
+    if not desk.remote:
+        shot = desk.run/'compact-window-menu.png'
+        capture(desk.session['display'], desk.session['xauthority'], shot, desk.session['host_window'])
+        result['compact_screenshot'] = str(shot.relative_to(ROOT))
+    desk.click(tray, rect)
+    wait(lambda: not popup() and any(str(row['id']) == last['window'] and row['active'] for row in windows()),
+         'the final visible row activates its exact window')
+    record('the last scrolled row accepts a real click and activates the original window', window=last['window'])
+
+    current = open_menu()
+    index = next(item['index'] for item in current['items'] if item['window'] == last['window'])
+    select_row(index)
+    desk.send('key', 'Right')
+    wait(lambda: (row := menu()) and any(item['operation'] == 'minimize' and item['focused']
+                                       for item in row['state_controls']), 'Right transfers focus to the window actions')
+    desk.send('key', 'Down')
+    fill = wait(lambda: next((item for item in (menu() or {}).get('state_controls', [])
+                              if item['operation'] == 'maximize' and item['focused'] and item['in_view']), None),
+                'the real Fill button is visible and focused')
+    assert fill['window'] == last['window']
+    desk.click(dock(), fill['geometry'])
+    wait(lambda: not popup() and any(str(row['id']) == last['window'] and row['maximized']
+                                     and not row['layout_pending'] for row in windows()),
+         'the same window fills the compact work area')
+    record('the compact action grid can fill the selected original window', window=last['window'])
+
+    resize(1280, 800)
+    wide = open_menu()
+    assert bounds('expanded', 640)['width'] == 280
+    wait(lambda: str((desk.state().get('dock_thumbnail') or {}).get('window')) == wide['items'][0]['window'],
+         'the original preview returns at the larger size')
+    desk.send('key', 'Escape')
+    wait(lambda: not popup() and any(str(row['id']) == last['window'] and row['active'] for row in windows()),
+         'Escape returns focus to the original window')
+    record('the wide window menu restores the preview and Escape returns focus')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--xwayland', action='store_true')
     parser.add_argument('--dual-output', action='store_true')
     parser.add_argument('--with-material', action='store_true')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--compact-menu', action='store_true', help='exercise a large Wayland window menu on a compact dual output')
     args = parser.parse_args()
+    if args.compact_menu and (args.xwayland or args.dual_output):
+        parser.error('--compact-menu supplies its own Wayland dual-output fixture')
     base = ROOT/'.local/verification'/f'dock-thumbnails-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
-    source_paths = [Path(__file__), ROOT/'tests/clients/dock_thumbnail_probe.py', ROOT/'shell/Shell.qml',
+    source_paths = [Path(__file__), ROOT/'tests/clients/dock_thumbnail_probe.py', ROOT/'tests/clients/launcher_probe.py',
+                    ROOT/'shell/Shell.qml',
                     ROOT/'shell/main.py', ROOT/'shell/popup_authority.py', ROOT/'scripts/validation_dock.py',
                     ROOT/'scripts/capture.py', *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
     result = dict(passed=False, checks=[], source_sha256={str(path.relative_to(ROOT)):
         hashlib.sha256(path.read_bytes()).hexdigest() for path in source_paths},
         input_mode='authenticated RFB' if args.remote_input else 'native XTEST',
         window_backend='x11' if args.xwayland else 'wayland', dual_output=args.dual_output,
-        with_material=args.with_material)
+        with_material=args.with_material, compact_menu=args.compact_menu, compact_bounds={})
 
     def record(name, **details):
         result['checks'].append(dict(name=name, passed=True, **details))
@@ -331,9 +485,11 @@ def main():
     references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in references]
     try:
-        flags = ['--with-x11'] if args.xwayland else []
-        if args.dual_output:
-            flags += ['--with-virtual-dual-output', '--virtual-secondary-scale', '1.5']
+        flags = ['--profile', args.profile]
+        if args.xwayland:
+            flags += ['--with-x11']
+        if args.dual_output or args.compact_menu:
+            flags += ['--with-virtual-dual-output', '--virtual-secondary-scale', '1.25' if args.compact_menu else '1.5']
             if not args.remote_input:
                 flags += ['--max-output-size', '3200x2400']
         if args.with_material:
@@ -364,7 +520,10 @@ def main():
                             return pixel if 140 <= pixel[0] < 207 else None
                         record('saved Dock material is visibly active before opening the menu',
                                pixel=wait(visible_material, 'painted translucent Dock at startup'))
-                    exercise(base, run, desk, record, result['window_backend'], args.dual_output)
+                    if args.compact_menu:
+                        exercise_compact(base, desk, record, result)
+                    else:
+                        exercise(base, run, desk, record, result['window_backend'], args.dual_output)
                 finally:
                     if desk.remote:
                         desk.remote.close(control)

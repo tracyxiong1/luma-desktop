@@ -332,13 +332,20 @@ class PopupAuthority(QObject):
             return False
         for entry in list(self.popups.values()):
             popup = entry.popup
-            if (not shiboken6.isValid(popup) or not popup.property('visible')
-                    or not popup.property('navigationEnabled')):
+            if not shiboken6.isValid(popup) or not popup.property('visible'):
                 continue
-            item = popup.property('parent')
-            root = item.window() if isinstance(item, QQuickItem) and shiboken6.isValid(item) else None
+            navigation = popup.property('navigationEnabled')
+            native_motion = event.type() == QEvent.MouseMove and popup.property('trackNativePointer')
+            if not navigation and not native_motion:
+                continue
             content = popup.property('contentItem')
             native = content.window() if isinstance(content, QQuickItem) and shiboken6.isValid(content) else None
+            # Window menus opt into motion from their bound popup window.
+            root = None
+            if navigation:
+                item = popup.property('parent')
+                if isinstance(item, QQuickItem) and shiboken6.isValid(item):
+                    root = item.window()
             if window != root and window != native:
                 continue
             # The signal is synchronous inside the original ReceiptApplication
