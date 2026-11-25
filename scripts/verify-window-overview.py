@@ -430,6 +430,9 @@ def exercise(desk, backend, record):
 
     activate_window_menu(desk.control, run, second, desk.send, operation='minimize')
     wait(lambda: window(second)['minimized'], 'second window is minimized on Desktop 2')
+    if desk.state()['dock_keyboard']['active']:
+        desk.send('key', 'Escape')
+        wait(lambda: not desk.state()['dock_keyboard']['active'], 'Dock releases keyboard focus after minimizing')
     model = open_overview('workspace')
     assert model['slots'][model['selected_slot']]['window'] == second
     desk.send('key', 'Super_L+shift+Left')
