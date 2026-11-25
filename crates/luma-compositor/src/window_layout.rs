@@ -310,6 +310,7 @@ impl Luma {
             .get(window)
             .and_then(|layout| layout.output.as_ref())
             .filter(|output| self.space.output_geometry(output).is_some())
+            .or_else(|| self.initial_window_placement_output(window))
             .or_else(|| {
                 self.retained_geometry(window)
                     .and_then(|rect| self.output_for_window_rect(window, rect))

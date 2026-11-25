@@ -239,10 +239,113 @@ def exercise(desk, remote, managed, hold, result):
     result['checks'].append('manual_resize_takes_precedence_over_the_pre_fit_size')
 
 
+def rect(window):
+    return [window[key] for key in ('x', 'y', 'width', 'height')]
+
+
+def configure_secondary_canvas(desk, remote, height, width=1920):
+    if remote:
+        reply = remote.configure_output(width, height, 1)
+        assert reply['status'] == 'accepted', reply
+    else:
+        desk.send('windowsize', '--sync', desk.session['host_window'], width, height)
+    return wait(lambda: outputs if len(outputs := desk.state()['outputs']) == 2
+                and outputs[0]['physical_width'] == width//2 and outputs[0]['physical_height'] == height
+                and (not remote or outputs[0]['presented_configuration_id'] == reply['configuration_id'])
+                else None, 'the mixed-scale virtual outputs are presented')
+
+
+def exercise_secondary_reopen(desk, remote, result):
+
+    def close(window, target):
+        button = wait(lambda: NOTES['diagnostic'](desk.run, window)[1].get('chrome', {}).get('chrome', {}).get('close'),
+                      'the actual Notes Close button')
+        scale = target['scale']
+        desk.send('mousemove', target['x'] + round((window['x']-target['x']+button['x']+button['width']/2)*scale),
+                  round((window['y']+button['y']+button['height']/2)*scale), 'click', 1)
+        wait(lambda: not desk.window(APP) and any(row.get('pid') == window['pid'] and row.get('exit_code') == 0
+             for row in NOTES['application'].service(desk.run).get('launches', [])), 'the original Notes exits normally')
+
+    def capture(label, window, *, first=False):
+        def ready():
+            w = desk.window(APP)
+            if not w or (w['id'], w['pid']) != (window['id'], window['pid']) or w['layout_pending']:
+                return None
+            return w if w['id'] in desk.control.request('metrics')['presented_windows'] else None
+        w = wait(ready, label) if not first else window
+        result[label] = {key: w[key] for key in ('id', 'pid', 'x', 'y', 'width', 'height', 'buffer', 'maximized')}
+        return w
+
+    placement = desk.run.parent/'profile/state/window-placements.json'
+    _, right = configure_secondary_canvas(desk, remote, 800)
+    original = desk.open_app('Luma Notes', APP, desktop_id=DESKTOP)
+    activate_window_menu(desk.control, desk.run, original['id'], desk.send, operation='move_to_other_display')
+    wait(lambda: (w := desk.window(APP)) and w['x'] >= right['x'] and not w['layout_pending'], 'Notes moves to secondary')
+    moved = capture('secondary_saved', original)
+    saved = rect(moved)
+
+    def checkpoint(layout):
+        return wait(lambda: value if (value := SESSION.read(placement).get('windows', {}).get('notes'))
+                    and value.get('layout') == layout and rect(value) == saved else None,
+                    'the profile stores the original secondary rectangle and layout')
+
+    checkpoint(None)
+    close(moved, right)
+    _, small = configure_secondary_canvas(desk, remote, 480)
+    area = small['work_area']
+    width, height = min(saved[2], area['width']), min(saved[3], area['height'])
+    fitted_rect = [min(saved[0], area['x']+area['width']-width), min(saved[1], area['height']-height), width, height]
+    reopened = desk.open_app('Luma Notes', APP, desktop_id=DESKTOP)
+    assert reopened['pid'] != original['pid']
+    first = capture('secondary_first_floating', reopened, first=True)
+    assert rect(first) == fitted_rect, result['secondary_first_floating']
+    assert [first['buffer'][key] for key in ('width', 'height')] == [round(axis*small['scale']) for axis in (width, height)]
+    result['checks'].append('first_floating_buffer_uses_the_saved_display_work_area_and_scale')
+
+    _, right = configure_secondary_canvas(desk, remote, 800)
+    wait(lambda: rect(desk.window(APP)) == saved, 'the saved secondary position and size return')
+    expanded = capture('secondary_expanded', reopened)
+    _, smaller = configure_secondary_canvas(desk, remote, 800, width=1280)
+    area = smaller['work_area']
+    wait(lambda: rect(desk.window(APP)) == [area['x'], saved[1], area['width'], saved[3]],
+         'the restarted session size temporarily narrows the floating window')
+    saved[0] += smaller['x']-right['x']
+    activate_window_menu(desk.control, desk.run, expanded['id'], desk.send, operation='maximize')
+    checkpoint({'base': 'maximized', 'fullscreen': False})
+    filled = capture('secondary_filled_before_close', expanded)
+    assert filled['maximized'] and rect(filled) == rect(area)
+    result['secondary_saved_fill'] = saved
+
+
+def exercise_secondary_recovery(desk, remote, result):
+    _, right = wait(lambda: outputs if len(outputs := desk.state()['outputs']) == 2 else None,
+                    'the restored session has both outputs')
+    area = right['work_area']
+    first_fill = wait(lambda: desk.window(APP), 'session recovery presents the original saved Notes layout')
+    result['secondary_first_filled'] = first_fill
+    assert first_fill['pid'] != result['secondary_filled_before_close']['pid']
+    assert first_fill['maximized'] and rect(first_fill) == rect(area), first_fill
+    assert [first_fill['buffer'][key] for key in ('width', 'height')] == [right['physical_width'], right['physical_height']]
+    result['checks'].append('first_filled_buffer_uses_the_saved_display_work_area_and_scale')
+    saved = result['secondary_saved_fill']
+    activate_window_menu(desk.control, desk.run, first_fill['id'], desk.send, operation='unmaximize')
+    wait(lambda: (w := desk.window(APP)) and not w['maximized']
+         and rect(w) == [area['x'], saved[1], area['width'], saved[3]],
+         'exiting fill restores the fitted floating window on the saved display')
+    _, expanded = configure_secondary_canvas(desk, remote, 800)
+    expected = [saved[0]+expanded['x']-right['x'], *saved[1:]]
+    restored = wait(lambda: w if (w := desk.window(APP)) and rect(w) == expected
+                    and not w['layout_pending'] else None, 'the same application recovers its complete secondary rectangle')
+    assert (restored['id'], restored['pid']) == (first_fill['id'], first_fill['pid'])
+    result['secondary_expanded_after_fill'] = restored
+    result['checks'].append('leaving_fill_on_the_smaller_display_preserves_the_saved_rectangle')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--managed', action='store_true')
+    parser.add_argument('--secondary-reopen', action='store_true', help='restore managed Notes on a mixed-scale secondary output')
     args = parser.parse_args()
     report = Path(tempfile.mkdtemp(prefix='notes-output-layout-', dir=ROOT/'.local/verification'))
     print(report, flush=True)
@@ -255,22 +358,44 @@ def main():
              'crates/luma-compositor/src/focus.rs',
              'crates/luma-compositor/src/window_placement.rs', 'crates/luma-compositor/src/grabs/move_grab.rs',
              'scripts/verify-notes-output-layout.py')
-    result = dict(passed=False, remote=args.remote_input, managed=args.managed, checks=[],
+    result = dict(passed=False, remote=args.remote_input, managed=args.managed or args.secondary_reopen,
+                  secondary_reopen=args.secondary_reopen, checks=[],
                   sources={path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths})
     flags = ('--profile', 'release') if args.remote_input else ('--profile', 'release', '--max-output-size', '3200x2400')
+    if args.secondary_reopen:
+        flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
     try:
-        with SESSION.launch(run, home, profile if args.managed else None, remote=args.remote_input, demo=False,
+        with SESSION.launch(run, home, profile if result['managed'] else None, remote=args.remote_input, demo=False,
                             extra_args=flags, extra_env={'LUMA_VERIFY_NOTE_DIGEST': '1',
                                                          'PYTHONPATH': pythonpath}) as (process, session):
             result['core'] = session['compositor_build']
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
-                    exercise(SESSION.Desktop(run, session, control, remote), remote, args.managed, hold, result)
+                    desk = SESSION.Desktop(run, session, control, remote)
+                    if args.secondary_reopen:
+                        exercise_secondary_reopen(desk, remote, result)
+                    else:
+                        exercise(desk, remote, args.managed, hold, result)
                 finally:
                     if remote:
                         remote.close(control)
-        assert process.returncode == 0
+            if args.secondary_reopen:
+                NOTES['application'].stop_core(process, session)
+        if args.secondary_reopen:
+            restored = report/'restored'
+            with SESSION.launch(restored, home, profile, remote=args.remote_input, demo=False,
+                                restore_apps=True, extra_args=flags) as (_, session):
+                assert session['compositor_build'] == result['core']
+                with ControlClient(session['runtime']) as control:
+                    remote = RemoteInput(session, restored, control) if args.remote_input else None
+                    try:
+                        exercise_secondary_recovery(SESSION.Desktop(restored, session, control, remote), remote, result)
+                    finally:
+                        if remote:
+                            remote.close(control)
+        else:
+            assert process.returncode == 0
         result['passed'] = True
     except Exception:
         result['error'] = traceback.format_exc()

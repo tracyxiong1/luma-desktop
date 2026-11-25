@@ -3,11 +3,12 @@ use serde::{Deserialize, Serialize};
 use serde_json::{json, Value};
 use smithay::{
     desktop::Window,
+    output::Output,
     utils::{Logical, Point, Rectangle, Size},
     wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
 };
 use std::{
-    collections::BTreeMap,
+    collections::{BTreeMap, HashMap},
     fs, io,
     path::{Path, PathBuf},
 };
@@ -522,7 +523,7 @@ pub(crate) struct WindowPlacements {
     document: Document,
     writer: Option<Writer<Document>>,
     owners: BTreeMap<Key, Window>,
-    first_map: BTreeMap<Key, Placement>,
+    first_map: HashMap<Window, Placement>,
     revision: u64,
 }
 
@@ -570,8 +571,8 @@ impl WindowPlacements {
             .find_map(|(key, owner)| (owner == window).then_some(*key));
         if let Some(key) = slot {
             self.owners.remove(&key);
-            self.first_map.remove(&key);
         }
+        self.first_map.remove(window);
     }
 
     pub(crate) fn model(&self) -> Value {
@@ -754,8 +755,16 @@ impl Luma {
         else {
             return;
         };
-        self.window_placements.first_map.insert(key, placement);
-        let Some(area) = self.work_area() else { return };
+        self.window_placements
+            .first_map
+            .insert(window.clone(), placement);
+        let Some(output) = self.window_output(window).cloned() else {
+            return;
+        };
+        let Some(area) = self.output_work_area(&output) else {
+            return;
+        };
+        self.update_window_scale(window);
         let floating = placement.floating_rect();
         let saved = placement.layout;
         if self.restores_window_layout(window)
@@ -767,23 +776,22 @@ impl Luma {
                 _ => None,
             };
             let target = if saved.fullscreen {
-                self.output_rect()
+                self.space.output_geometry(&output)
             } else {
                 Some(tile.map_or(area, |tile| tile.rect(area)))
             };
             if target.is_some_and(|target| size_refusal(window, target.size).is_none()) {
-                self.window_layouts.insert(
-                    window.clone(),
-                    WindowLayout::restored(
-                        floating,
-                        (
-                            saved.base == BaseLayout::Maximized,
-                            saved.base == BaseLayout::Maximized,
-                        ),
-                        saved.fullscreen,
-                        tile,
+                let mut layout = WindowLayout::restored(
+                    floating,
+                    (
+                        saved.base == BaseLayout::Maximized,
+                        saved.base == BaseLayout::Maximized,
                     ),
+                    saved.fullscreen,
+                    tile,
                 );
+                layout.output = Some(output);
+                self.window_layouts.insert(window.clone(), layout);
                 self.configure_window_layout(window);
                 return;
             }
@@ -820,19 +828,19 @@ impl Luma {
         &mut self,
         window: &Window,
     ) -> Option<(Option<Point<i32, Logical>>, bool)> {
+        let area = self
+            .initial_window_placement_output(window)
+            .and_then(|output| self.output_work_area(output));
+        let placement = self.window_placements.first_map.remove(window)?;
         let (key, _) = self.placement_key(window)?;
         if self.window_placements.owners.get(&key) != Some(window) {
             return None;
         }
-        let placement = self.window_placements.first_map.remove(&key)?;
         if let Some(id) = self.window_ids.get(window) {
             self.workspaces.assign(*id, placement.workspace);
         }
         let location = (!self.window_is_constrained(window)).then(|| {
             let rect = Rectangle::new((placement.x, placement.y).into(), window.geometry().size);
-            let area = self
-                .output_for_window_rect(window, rect)
-                .and_then(|output| self.output_work_area(output));
             match area {
                 Some(area) if self.can_restore_floating_position(window) => {
                     self.restore_floating_position(window, rect, area)
@@ -847,8 +855,15 @@ impl Luma {
     }
 
     pub(crate) fn has_initial_window_placement(&self, window: &Window) -> bool {
-        self.placement_key(window)
-            .is_some_and(|(key, _)| self.window_placements.first_map.contains_key(&key))
+        self.window_placements.first_map.contains_key(window)
+    }
+
+    pub(crate) fn initial_window_placement_output(&self, window: &Window) -> Option<&Output> {
+        let placement = self.window_placements.first_map.get(window)?;
+        if window.toplevel()?.parent().is_some() {
+            return None;
+        }
+        self.output_for_window_rect(window, placement.floating_rect())
     }
 
     pub(crate) fn save_window_placement(&mut self, window: &Window) {
