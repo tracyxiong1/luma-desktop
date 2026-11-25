@@ -18,10 +18,12 @@ import subprocess
 import time
 import traceback
 
-from application_model import SessionApplications, install_fixture_entry, process_start
 from capture import capture
 from control_client import ControlClient
 from validation import wait
+from validation_dock import activate_window_menu
+from validation_launch import launch_fifo_fixture
+from validation_remote import _transport
 from x11_test_client import X11Windows
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -45,6 +47,8 @@ def source_hashes():
              ROOT/'scripts/application_model.py', ROOT/'scripts/application_service.py',
              ROOT/'scripts/application_process.py', ROOT/'scripts/desktop_catalog.py',
              ROOT/'scripts/control_client.py', ROOT/'scripts/validation.py',
+             ROOT/'scripts/validation_dock.py', ROOT/'scripts/validation_launch.py', ROOT/'tests/clients/stdin_fixture.py',
+             ROOT/'scripts/validation_remote.py', ROOT/'scripts/verify-remote-input-integration.py',
              ROOT/'scripts/x11_test_client.py', ROOT/'scripts/capture.py',
              ROOT/'scripts/qt_runtime.py', ROOT/'tests/clients/modal_protocol.c',
              ROOT/'tests/clients/gtk_probe.py', ROOT/'shell/main.py', ROOT/'shell/Shell.qml',
@@ -57,19 +61,22 @@ def source_hashes():
 def build_fixture(build):
     build.mkdir(parents=True, mode=0o700)
     scanner = ROOT/'.local/sysroot/usr/bin/wayland-scanner'
-    protocols = []
-    for name, relative in [('xdg-shell', 'xdg-shell/xdg-shell.xml'),
-                           ('xdg-dialog', 'xdg-dialog/xdg-dialog-v1.xml')]:
-        protocol = ROOT/'.local/qt-sdk/share/qt6/wayland/protocols'/relative
-        protocols.append(protocol)
+    sdk = ROOT/'.local/qt-sdk/share/qt6/wayland/protocols'
+    protocols = {
+        'xdg-shell': sdk/'xdg-shell/xdg-shell.xml',
+        'xdg-dialog': sdk/'xdg-dialog/xdg-dialog-v1.xml',
+        'xdg-foreign': ROOT/'protocols/xdg-foreign-unstable-v2.xml',
+    }
+    for name, protocol in protocols.items():
         for mode, suffix in [('client-header', '-client.h'), ('private-code', '.c')]:
             subprocess.run([str(scanner), mode, str(protocol), str(build/(name+suffix))], check=True)
     binary = build/'modal-protocol'
     subprocess.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
                     '-I'+str(ROOT/'.local/sysroot/usr/include'), '-I'+str(build),
-                    str(ROOT/'tests/clients/modal_protocol.c'), str(build/'xdg-shell.c'),
-                    str(build/'xdg-dialog.c'), '-l:libwayland-client.so.0', '-o', str(binary)], check=True)
-    return binary, {str(path.relative_to(ROOT)): digest(path) for path in protocols}
+                    str(ROOT/'tests/clients/modal_protocol.c'),
+                    *(str(build/(name+'.c')) for name in protocols),
+                    '-l:libwayland-client.so.0', '-o', str(binary)], check=True)
+    return binary, {str(path.relative_to(ROOT)): digest(path) for path in protocols.values()}
 
 
 def path_identity(path):
@@ -95,7 +102,7 @@ def main():
                   limitations=['US layout; native clients only; no browser shortcut delivery claim',
                                'Shift pressed before Super is an ordinary-input compatibility case',
                                'No stalled-IME/client fault injection or complete third-party matrix'])
-    references = {str(pid): process_start(pid) for pid in (4011, 4870)}
+    references = _transport.reference_processes()
     process = fixture = control = host_peer = session = None
     supervisor_fd = None
     display_paths = {}
@@ -139,16 +146,6 @@ def main():
             if (identity := path_identity(path)) is not None:
                 display_paths[path] = identity
         (run/'verification-script.py').write_bytes(Path(__file__).read_bytes())
-        environment = dict(os.environ, XDG_RUNTIME_DIR=session['runtime'],
-                           WAYLAND_DISPLAY=session['wayland_display'],
-                           DBUS_SESSION_BUS_ADDRESS=session['dbus_address'],
-                           LUMA_MODAL_PROTOCOL_LOG=str(run/'protocol.json'), WAYLAND_DEBUG='client')
-        for key in ('DISPLAY', 'LUMA_CONTROL_TOKEN'):
-            environment.pop(key, None)
-        with (run/'protocol.log').open('wb') as log:
-            fixture = subprocess.Popen([str(binary)], env=environment, stdin=subprocess.PIPE,
-                                       stdout=log, stderr=log, start_new_session=True)
-        result['fixture_pid'] = fixture.pid
         control = ControlClient(session['runtime'])
 
         def state():
@@ -158,8 +155,7 @@ def main():
             return control.request('metrics')
 
         def client():
-            if fixture.poll() is not None:
-                raise RuntimeError('Native fixture exited '+str(fixture.returncode))
+            assert fixture.poll() is None, 'Native fixture has exited'
             return read_json(run/'protocol.json')
 
         def command(line):
@@ -169,7 +165,7 @@ def main():
             wait(lambda: client().get('sequence') == sequence, 'native fixture '+line)
 
         def wire():
-            return [[int(key), int(down)] for key, down in WIRE_KEY.findall((run/'protocol.log').read_text())]
+            return [[int(key), int(down)] for key, down in WIRE_KEY.findall(wire_log.read_text())]
 
         def window(identity):
             return next((w for w in state()['windows'] if w['id'] == identity and w['mapped']), None)
@@ -203,7 +199,7 @@ def main():
             return wait(clean, 'seat, IME and system gesture keys cleared', 5)
 
         def activate(identity, raw_index=None):
-            assert control.request('activate', window=identity)['status'] == 'accepted'
+            activate_window_menu(control, run, identity, ev)
             wait(lambda: window(identity) and window(identity)['active'], 'actual active window')
             if raw_index is not None:
                 wait(lambda: client().get('keyboard') == raw_index, 'native keyboard.enter')
@@ -246,17 +242,19 @@ def main():
             assert events, 'No raw wl_keyboard.key events were observed'
             assert Counter(key for key, down_ in events if down_) == Counter(key for key, down_ in events if not down_), events
 
+        fixture = launch_fifo_fixture(control, session, run, ev, desktop_id='org.luma.SwitcherProbe.desktop',
+                                      name='Switcher Probe', argv=[binary], app_ids=['org.luma.ModalProtocol'],
+                                      environment={'LUMA_MODAL_PROTOCOL_LOG': run/'protocol.json',
+                                                   'WAYLAND_DEBUG': 'client'})
+        result['fixture_launch'] = fixture.launch
+        wire_log = run/'applications'/fixture.launch['instance']/'output.log'
         wait(lambda: raw(0), 'native protocol root')
         notes = wait(lambda: next((w for w in state()['windows'] if w['pid'] == session['demo_pid'] and w['mapped']), None), 'Notes')
         gtk = wait(lambda: next((w for w in state()['windows'] if w['pid'] == session['gtk_pid'] and w['mapped']), None), 'GTK')
         ev('windowfocus', '--sync', session['host_window'])
         command('create 1 -1 0')
         wait(lambda: raw(1), 'second native root')
-        install_fixture_entry(run/'data', 'org.luma.SwitcherProbe.desktop', 'Switcher Probe', [binary])
-        model = SessionApplications(data_home=run/'data')
-        model.track(fixture, 'org.luma.SwitcherProbe.desktop', 'switcher-input', 'Switcher Probe', ['org.luma.ModalProtocol'])
-        model.update(control)
-        wait(lambda: raw(0)['application'] == raw(1)['application'], 'session-owned two-root application')
+        fixture.wait_for_claims(control)
         raw_app = raw(0)['application']
         assert len({raw_app, notes['application'], gtk['application']}) == 3
         activate(gtk['id']); activate(notes['id']); activate(raw(0)['id'], 0)
@@ -328,7 +326,7 @@ def main():
         current_check = 'modal and minimized target'
         activate(raw(0)['id'], 0)
         command('create 2 0 1'); wait(lambda: raw(2) and client()['keyboard'] == 2, 'modal descendant')
-        model.update(control)
+        fixture.wait_for_claims(control)
         command('minimize 0')
         wait(lambda: raw(0)['minimized'] and raw(2)['minimized'], 'modal group minimized')
         activate(raw(1)['id'], 1)
@@ -342,7 +340,8 @@ def main():
         record('preview keeps a minimized root group hidden; confirmation restores it and routes focus to its modal child')
 
         current_check = 'selected candidate destroyed during preview'
-        command('create 3 -1 0'); wait(lambda: raw(3), 'temporary candidate'); model.update(control)
+        command('create 3 -1 0'); wait(lambda: raw(3), 'temporary candidate')
+        fixture.wait_for_claims(control)
         doomed = raw(3)['id']
         activate(raw(1)['id'], 1)
         begin('windows')
@@ -502,17 +501,14 @@ def main():
         if control:
             control.close()
         if fixture:
-            if fixture.poll() is None:
-                try:
+            try:
+                if fixture.poll() is None:
                     fixture.stdin.write(b'quit\n'); fixture.stdin.flush(); fixture.wait(timeout=5)
-                except (BrokenPipeError, subprocess.TimeoutExpired):
-                    fixture.terminate()
-                    try:
-                        fixture.wait(timeout=3)
-                    except subprocess.TimeoutExpired:
-                        fixture.kill(); fixture.wait(timeout=3)
-            fixture.stdin.close()
-            result['fixture_exit_code'] = fixture.returncode
+                result['fixture_exit_code'] = fixture.poll()
+            except (BrokenPipeError, AssertionError):
+                fixture.terminate()
+            finally:
+                fixture.close()
         if process:
             if process.poll() is None:
                 if supervisor_fd is not None:
@@ -547,7 +543,9 @@ def main():
                                                          if path_identity(path) == identity])
         else:
             result['cleanup'] = process is None or process.poll() is not None
-        result['reference_processes_unchanged'] = {str(pid): process_start(pid) for pid in (4011, 4870)} == references
+        result['reference_processes_unchanged'] = all(
+            (_transport.identity(int(pid)) or {}).get('start_ticks') == original['start_ticks']
+            for pid, original in references.items())
         result['sources_unchanged'] = source_hashes() == result['source_sha256']
         result['passed'] = (result.get('passed', False) and result['cleanup'] and result['sources_unchanged']
                             and result['reference_processes_unchanged'] and result.get('fixture_exit_code') == 0)

@@ -4,6 +4,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import runpy
 import signal
 import subprocess
 import time
@@ -24,7 +25,6 @@ def sha(path):
 def main():
     run = ROOT/'.local/verification'/f'switcher-shell-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     build = ROOT/'.local'/('build-'+run.name)
-    build.mkdir(parents=True, mode=0o700)
     sources = [Path(__file__), ROOT/'shell/Shell.qml', *sorted((ROOT/'shell').glob('*.py')),
                ROOT/'scripts/appearance.py', ROOT/'ui/tokens.json', *sorted((ROOT/'ui/Luma').glob('*')),
                ROOT/'Cargo.toml', ROOT/'Cargo.lock', ROOT/'protocols/luma-shell-input-v1.xml',
@@ -35,7 +35,7 @@ def main():
                ROOT/'scripts/run-session.py', ROOT/'scripts/application_model.py',
                ROOT/'scripts/application_service.py', ROOT/'scripts/application_process.py',
                ROOT/'scripts/desktop_catalog.py', ROOT/'scripts/control_client.py',
-               ROOT/'scripts/capture.py', ROOT/'scripts/validation.py',
+               ROOT/'scripts/capture.py', ROOT/'scripts/validation.py', ROOT/'scripts/verify-switcher-input.py',
                ROOT/'remote/gateway.py', ROOT/'remote/input_state.py', ROOT/'remote/viewer.js',
                ROOT/'tests/clients/modal_protocol.c', ROOT/'tests/clients/gtk_probe.py',
                ROOT/'scripts/validation_launch.py',ROOT/'tests/clients/stdin_fixture.py',
@@ -46,18 +46,10 @@ def main():
                   source_sha256={str(path.relative_to(ROOT)): sha(path) for path in sources})
     session = process = fixture = None
     try:
-        scanner = ROOT/'.local/sysroot/usr/bin/wayland-scanner'
-        for name, relative in [('xdg-shell', 'xdg-shell/xdg-shell.xml'), ('xdg-dialog', 'xdg-dialog/xdg-dialog-v1.xml')]:
-            protocol = ROOT/'.local/qt-sdk/share/qt6/wayland/protocols'/relative
-            result['source_sha256'][str(protocol.relative_to(ROOT))] = sha(protocol)
-            sources.append(protocol)
-            for mode, suffix in [('client-header', '-client.h'), ('private-code', '.c')]:
-                subprocess.run([str(scanner), mode, str(protocol), str(build/(name+suffix))], check=True)
-        binary = build/'protocol'
-        subprocess.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
-                        '-I'+str(ROOT/'.local/sysroot/usr/include'), '-I'+str(build),
-                        str(ROOT/'tests/clients/modal_protocol.c'), str(build/'xdg-shell.c'),
-                        str(build/'xdg-dialog.c'), '-l:libwayland-client.so.0', '-o', str(binary)], check=True)
+        build_fixture = runpy.run_path(str(ROOT/'scripts/verify-switcher-input.py'))['build_fixture']
+        binary, protocols = build_fixture(build)
+        result['source_sha256'].update(protocols)
+        sources.extend(ROOT/name for name in protocols)
         result['client_sha256'] = sha(binary)
         command = [str(ROOT/'scripts/run-session.sh'), '--with-demo', '--with-gtk', '--with-ime', '--max-output-size', '3200x2400',
                    '--output-dir', str(run)]

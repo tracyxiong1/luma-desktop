@@ -20,10 +20,11 @@ from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import sync_playwright
 
-from application_model import SessionApplications, install_fixture_entry
 from control_client import ControlClient
 from display_lease import DisplayLease, wait_xserver
 from validation import wait
+from validation_launch import launch_fifo_fixture
+from validation_remote import _transport
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -61,6 +62,8 @@ def main():
                ROOT / 'scripts/application_model.py', ROOT / 'scripts/application_service.py',
                ROOT / 'scripts/application_process.py', ROOT / 'scripts/desktop_catalog.py',
                ROOT / 'scripts/display_lease.py', ROOT / 'scripts/validation.py',
+               ROOT / 'scripts/validation_remote.py', ROOT / 'scripts/verify-remote-input-integration.py',
+               ROOT / 'scripts/validation_launch.py', ROOT / 'tests/clients/stdin_fixture.py',
                ROOT / 'scripts/verify-switcher-input.py', ROOT / 'scripts/x11_test_client.py',
                ROOT / 'scripts/capture.py', ROOT / 'tests/clients/modal_protocol.c',
                ROOT / 'scripts/bootstrap-remote-exporter.sh',
@@ -80,10 +83,10 @@ def main():
                               'cross-stream drain', 'browser reserved shortcuts and non-US layouts'],
                   source_sha256={str(p.relative_to(ROOT)): digest(p)
                                  for p in sources},
-                  reference_processes={str(pid): process_start(pid) for pid in (4011, 4870)},
+                  reference_processes=_transport.reference_processes(),
                   remote_directory_before=remote_directory(),
                   git_head=subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip())
-    process = session = browser = browser_lease = control = None
+    process = session = browser = browser_lease = control = fixture = None
     exporter_identity = None
     display_paths = {}
     forced_kills = []
@@ -256,7 +259,20 @@ def main():
                 page.bring_to_front(); focus('Luma Desktop')
                 page.keyboard.up('Meta')
                 target = wait(lambda: window(session['demo_pid']), 'Qt window')
-                assert control.request('activate', window=target['id'])['status'] == 'accepted'
+                if not target['active']:
+                    def dock_button():
+                        view = json.loads((run / 'shell-state.json').read_text()).get('switcher_ui', {})
+                        return next((row['geometry'] for row in view.get('dock_buttons', [])
+                                     if row['application'] == target['application']
+                                     and row['geometry']['visible'] and row['geometry']['enabled']), None)
+
+                    button = wait(dock_button, 'presented Notes Dock button')
+                    desktop = state()
+                    dock = next(window for window in desktop['windows'] if window.get('shell_panel') == 'dock')
+                    scale = desktop['outputs'][0]['scale']
+                    page.mouse.click(*point((dock['x'] + button['x'] + button['width']/2)*scale,
+                                            (dock['y'] + button['y'] + button['height']/2)*scale))
+                    wait(lambda: window(session['demo_pid'])['active'], 'Dock restores Notes focus')
                 page.mouse.click(*point(target['x'] + 100, target['y'] + 180))
                 wait(lambda: qt().get('focused') and window(session['demo_pid'])['active'], 'actual Qt editor focus')
             def preview():
@@ -406,17 +422,29 @@ def main():
             # The existing native protocol fixture creates two independent
             # roots under one app_id. Actual browser events choose the second;
             # its wl_keyboard listener records the resulting native focus.
-            environment = dict(os.environ, XDG_RUNTIME_DIR=session['runtime'],
-                               WAYLAND_DISPLAY=session['wayland_display'],
-                               DBUS_SESSION_BUS_ADDRESS=session['dbus_address'],
-                               LUMA_MODAL_PROTOCOL_LOG=str(run / 'protocol.json'), WAYLAND_DEBUG='client')
-            for name in ('DISPLAY', 'LUMA_CONTROL_TOKEN'):
-                environment.pop(name, None)
-            fixture = child([str(fixture_binary)], 'protocol', environment, stdin=subprocess.PIPE)
+            def launch_input(command, *args):
+                if command == 'mousemove':
+                    assert args[2:] == ('click', 1)
+                    page.mouse.click(*point(*args[:2]))
+                elif command == 'key':
+                    key, = args
+                    page.keyboard.press({'ctrl+a': 'Control+a', 'Return': 'Enter'}[key])
+                elif command == 'type':
+                    flag, value = args
+                    assert flag == '--clearmodifiers'
+                    page.keyboard.type(value)
+                else:
+                    raise AssertionError(f'Unexpected fixture input {command}')
+
+            fixture = launch_fifo_fixture(control, session, run, launch_input,
+                                          desktop_id='org.luma.SwitcherProbe.desktop', name='Switcher Probe',
+                                          argv=[fixture_binary], app_ids=['org.luma.ModalProtocol'],
+                                          environment={'LUMA_MODAL_PROTOCOL_LOG': run/'protocol.json'})
+            result['fixture_launch'] = fixture.launch
             result['running_fixture_sha256'] = digest(Path(f'/proc/{fixture.pid}/exe'))
             assert result['running_fixture_sha256'] == result['fixture_binary_sha256']
             def native():
-                assert fixture.poll() is None, fixture.returncode
+                assert fixture.poll() is None, 'Native fixture has exited'
                 try:
                     return json.loads((run / 'protocol.json').read_text())
                 except FileNotFoundError:
@@ -427,14 +455,13 @@ def main():
             wait(lambda: root(0) and native().get('windows'), 'first native root')
             fixture.stdin.write(b'create 1 -1 0\n'); fixture.stdin.flush()
             wait(lambda: native().get('sequence') == 1 and root(1), 'second native root')
-            install_fixture_entry(run / 'data', 'org.luma.SwitcherProbe.desktop', 'Switcher Probe', [fixture_binary])
-            model = SessionApplications(data_home=run / 'data')
-            model.track(fixture, 'org.luma.SwitcherProbe.desktop', 'switcher-remote',
-                        'Switcher Probe', ['org.luma.ModalProtocol'])
-            model.update(control)
+            fixture.wait_for_claims(control)
             wait(lambda: root(0)['application'] == root(1)['application'], 'session-owned two-root application')
-            model.save(run / 'protocol-application-launch.json')
-            assert control.request('activate', window=root(1)['id'])['status'] == 'accepted'
+            first, second = root(0), root(1)
+            exposed_left = max(second['x'], first['x'] + first['width'])
+            second_right = second['x'] + second['width']
+            assert exposed_left < second_right, 'the second window has an exposed right edge'
+            page.mouse.click(*point((exposed_left + second_right)/2, second['y'] + second['height']/2))
             wait(lambda: root(1)['active'] and native()['keyboard'] == 1, 'actual second native root focus')
             before_native = native()
             start = len(frames)
@@ -459,8 +486,7 @@ def main():
             record('real browser Super+grave selects only same-app roots and late grave keyup stays consumed',
                    preview=grave_preview, before=before_native, after=native(), keys=events, metrics=grave_metrics)
             fixture.stdin.write(b'quit\n'); fixture.stdin.flush()
-            fixture.wait(timeout=5)
-            assert fixture.returncode == 0
+            assert fixture.wait(timeout=5) == 0
             result['lifecycle'] = page.evaluate('inputLifecycle')
             result['errors'] = errors
             assert not errors
@@ -486,6 +512,8 @@ def main():
                 pass
         print(result['traceback'], flush=True)
     finally:
+        if fixture:
+            fixture.close()
         if control:
             control.close()
         for item in reversed(owned):
@@ -516,6 +544,8 @@ def main():
         if session:
             pids = [session[key] for key in ('session_pid', 'compositor_pid', 'shell_pid', 'demo_pid', 'gtk_pid', 'ime_pid')]
             pids += session['remote_pids']
+            if fixture:
+                pids.append(fixture.pid)
             with socket.socket() as probe:
                 probe.settimeout(1)
                 details['port_closed'] = probe.connect_ex(('127.0.0.1', session['remote']['port'])) != 0
@@ -527,8 +557,9 @@ def main():
         result['source_changes'] = [name for name, digest in result['source_sha256'].items()
                                     if hashlib.sha256((ROOT / name).read_bytes()).hexdigest() != digest]
         result['sources_unchanged'] = not result['source_changes']
-        result['reference_processes_unchanged'] = all(process_start(int(pid)) == ticks and ticks is not None
-                                                     for pid, ticks in result['reference_processes'].items())
+        result['reference_processes_unchanged'] = all(
+            (_transport.identity(int(pid)) or {}).get('start_ticks') == original['start_ticks']
+            for pid, original in result['reference_processes'].items())
         result['protocol_sources_unchanged'] = all(digest(ROOT / name) == expected
                                                  for name, expected in result.get('protocol_sha256', {}).items())
         result['core_artifact_unchanged'] = digest(ROOT / 'target/debug/luma-compositor') == result.get('running_binary_sha256')
