@@ -2145,6 +2145,14 @@ ApplicationWindow {
                     activeFocusOnTab: true
                     model: browser
                     currentIndex: browser.selectedRow
+                    readonly property int rowHeight: 48
+                    function navigateRows(distance, modifiers) {
+                        const before = browser.selectedRow
+                        browser.stepModified(distance, modifiers)
+                        // A boundary key still reveals the same row after mouse scrolling.
+                        if (before >= 0 && browser.selectedRow === before)
+                            positionViewAtIndex(before, ListView.Contain)
+                    }
                     property real previousViewportHeight: 0
                     onHeightChanged: {
                         const before = previousViewportHeight
@@ -2241,8 +2249,8 @@ ApplicationWindow {
                             fileMenu.openAt(listing.indexAt(contentPoint.x, contentPoint.y), point.position)
                         }
                     }
-                    Keys.onDownPressed: event => { nameJump.clear(); browser.stepModified(1, event.modifiers); event.accepted = true; }
-                    Keys.onUpPressed: event => { nameJump.clear(); browser.stepModified(-1, event.modifiers); event.accepted = true; }
+                    Keys.onDownPressed: event => { nameJump.clear(); listing.navigateRows(1, event.modifiers); event.accepted = true; }
+                    Keys.onUpPressed: event => { nameJump.clear(); listing.navigateRows(-1, event.modifiers); event.accepted = true; }
                     Keys.onPressed: event => {
                         if (event.key === Qt.Key_Menu || (event.key === Qt.Key_F10 && event.modifiers === Qt.ShiftModifier)) {
                             if (!event.isAutoRepeat) {
@@ -2264,8 +2272,16 @@ ApplicationWindow {
                                 }
                             }
                         }
-                        else if (event.key === Qt.Key_Home) { browser.pick(0,event.modifiers); event.accepted = true; }
-                        else if (event.key === Qt.Key_End) { browser.pick(count - 1,event.modifiers); event.accepted = true; }
+                        else if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
+                            listing.navigateRows(event.key === Qt.Key_Home ? -count : count, event.modifiers)
+                            event.accepted = true
+                        }
+                        else if (event.key === Qt.Key_PageUp || event.key === Qt.Key_PageDown) {
+                            const rowsPerPage = Math.max(1, Math.floor(height / rowHeight))
+                            listing.navigateRows(event.key === Qt.Key_PageUp ? -rowsPerPage : rowsPerPage,
+                                                 event.modifiers)
+                            event.accepted = true
+                        }
                         else if (event.key === Qt.Key_A && (event.modifiers & Qt.ControlModifier)) { browser.selectAll(); event.accepted = true; }
                         else if (event.matches(StandardKey.Copy)) {
                             if (!event.isAutoRepeat) fileTasks.copyFiles()
@@ -2316,7 +2332,7 @@ ApplicationWindow {
                         property bool selectionEventsReady: false
                         readonly property bool dropTarget: fileDrop.showingTarget && fileDrop.folderRow === index
                         width: ListView.view.width
-                        height: 48
+                        height: listing.rowHeight
                         highlighted: entryInfo.selected
                         Accessible.role: Accessible.ListItem
                         Accessible.selectable: true
@@ -2669,7 +2685,7 @@ ApplicationWindow {
             tabMenuViewport: tabMenu.opened ? box(tabMenu.contentItem) : ({}), tabChoices: tabChoices,
             fileDragActive: listing.Drag.active, fileDropActive: fileDrop.showingTarget,
             fileDropMode: fileDrop.showingTarget ? fileDrop.mode : "", contentY: listing.contentY,
-            rowHeight: 48, rootActive: root.active, focusItem: root.activeFocusItem ? root.activeFocusItem.objectName : "",
+            rowHeight: listing.rowHeight, rootActive: root.active, focusItem: root.activeFocusItem ? root.activeFocusItem.objectName : "",
             queueButton: box(queueButton), queueVisible: queueDialog.visible, batchDetailsVisible: batchDetailsDialog.visible, batchDetailsCount: batchDetailsList.count, batchButtons: batchButtons, retryButtons: retryButtons,
             batchDetailsNavigation: batchDetailsDialog.visible && batchDetailsList.count ? {
                 page: batchDetailsDialog.currentPage, pages: batchDetailsDialog.pageCount,

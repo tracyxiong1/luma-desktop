@@ -40,6 +40,7 @@ def main():
     parser.add_argument('--sort-trials', type=int, default=1, help='sort reversals to measure with --large-directory')
     parser.add_argument('--scan-stability', action='store_true', help='verify file row identity across real directory scans')
     parser.add_argument('--history-selection', action='store_true', help='verify selection and focus across directory history')
+    parser.add_argument('--list-navigation', action='store_true', help='verify keyboard paging and file selection')
     parser.add_argument('--parent-selection', action='store_true', help='verify Up reveals the folder just visited')
     parser.add_argument('--address-path', action='store_true', help='verify address drafts and literal paths')
     parser.add_argument('--rename-draft', action='store_true', help='verify the Rename editor and raw filename handling')
@@ -1234,6 +1235,120 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 assert history_selection(loaded(branch)) == dict(selection=['branch.txt'], focus='branch.txt')
                 record('repeat visits have independent selections and a new branch replaces the old forward history')
                 navigate_history(fixture)
+            if args.list_navigation:
+                directory = fixture/'Keyboard paging'
+                directory.mkdir()
+                for index in range(64):
+                    (directory/f'file-{index:02}.txt').touch()
+
+                def navigate_list(path):
+                    ev('key', 'ctrl+l', 'ctrl+a')
+                    ev('type', '--clearmodifiers', '--', str(path))
+                    ev('key', 'Return')
+                    loaded(path)
+                    list_focus()
+
+                def expect_list(index, selected):
+                    def presented():
+                        value = files()
+                        ui = value.get('ui', {})
+                        if (value['selected'] != index or value['selected_rows'] != selected
+                                or not ui.get('listingFocused') or ui.get('selectedRows') != selected):
+                            return None
+                        viewport = ui['listing']
+                        for row in ui['visibleRows']:
+                            bounds = row['geometry']
+                            if (row['index'] == index and viewport['y'] <= bounds['y']
+                                    and bounds['y'] + bounds['height'] <= viewport['y'] + viewport['height'] + .5):
+                                return ui
+                    return wait(presented, f'visible row {index} with selection {selected}', 5)
+
+                navigate_list(directory)
+                ev('key', 'Home')
+                ui = expect_list(0, [0])
+                page = int(ui['listing']['height'] // ui['rowHeight'])
+                assert 3 <= page < 32
+                ev('key', 'Page_Down')
+                expect_list(page, [page])
+                ev('key', 'Page_Up')
+                expect_list(0, [0])
+                record('Page Down and Page Up select and reveal one visible page of files', rows_per_page=page)
+
+                ev('key', 'shift+Page_Down')
+                selected = list(range(page + 1))
+                expect_list(page, selected)
+                ev('key', 'shift+Page_Down')
+                expect_list(page * 2, list(range(page * 2 + 1)))
+                ev('key', 'shift+Page_Up')
+                expect_list(page, selected)
+                record('Shift paging extends and contracts the original range across multiple pages')
+
+                ev('key', 'ctrl+End')
+                expect_list(63, selected)
+                ev('key', 'ctrl+Page_Up')
+                expect_list(63 - page, selected)
+                ev('key', 'ctrl+Page_Down')
+                expect_list(63, selected)
+                ev('key', 'ctrl+Home')
+                expect_list(0, selected)
+                record('Ctrl with Page Up, Page Down, Home and End moves focus without changing selection')
+
+                ev('key', 'shift+End')
+                expect_list(63, list(range(64)))
+                ev('key', 'shift+Home')
+                ui = expect_list(0, [0])
+                row = next(row for row in ui['visibleRows'] if row['index'] == 2)
+                ev('keydown', 'Control_L')
+                try:
+                    click_box(row['geometry'])
+                finally:
+                    ev('keyup', 'Control_L')
+                expect_list(2, [0, 2])
+                ev('key', 'ctrl+shift+Page_Down')
+                expect_list(page + 2, [0, *range(2, page + 3)])
+                record('Shift Home and End keep the range anchor, and Ctrl+Shift paging adds to a disjoint selection')
+
+                for edge, index, wheel_button, page_key in (
+                        ('Home', 0, 5, 'Page_Up'), ('End', 63, 4, 'Page_Down')):
+                    ev('key', edge)
+                    ui = expect_list(index, [index])
+                    ev('mousemove', *box_point(ui['listing']))
+                    for _ in range(6):
+                        ev('click', wheel_button)
+                        time.sleep(.07)
+
+                    def scrolled_away():
+                        value = files()
+                        if abs(value['ui']['contentY'] - ui['contentY']) > ui['rowHeight'] * 2:
+                            return value
+
+                    away = wait(scrolled_away, 'mouse wheel scrolls away from the focused edge')
+                    assert away['selected'] == index and away['selected_rows'] == [index]
+                    ev('key', page_key)
+                    expect_list(index, [index])
+                record('paging at either boundary reveals the focused row after mouse scrolling')
+
+                def list_output(width, height, scale):
+                    if remote:
+                        reply = remote.configure_output(width, height, scale)
+                    else:
+                        reply = control.request('configure_output', width=width, height=height, scale=scale)
+                    assert reply['status'] == 'accepted', reply
+                    wait(lambda: state()['outputs'][0]['configuration_id'] == reply['configuration_id']
+                         and files()['ui']['scale'] == scale and not window()['layout_pending'],
+                         'Files is presented after the output change')
+
+                output = state()['outputs'][0]
+                list_output(640, 480, 1.5)
+                ev('key', 'Home')
+                narrow = expect_list(0, [0])
+                narrow_page = max(1, int(narrow['listing']['height'] // narrow['rowHeight']))
+                assert narrow_page < page, (page, narrow_page)
+                ev('key', 'Page_Down')
+                expect_list(narrow_page, [narrow_page])
+                record('paging uses the shorter list viewport at 640 by 480 and 1.5x', rows_per_page=narrow_page)
+                list_output(output['width'], output['height'], output['scale'])
+                navigate_list(fixture)
             if args.rename_draft:
                 rename_folder = fixture/'Rename draft'
                 rename_folder.mkdir()
