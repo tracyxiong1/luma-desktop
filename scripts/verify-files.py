@@ -70,6 +70,7 @@ def main():
                         help='verify caret events and batch outcomes while typing the destination with real keys')
     parser.add_argument('--retry-file-item', action='store_true', help='retry one failed item through Queue Details')
     parser.add_argument('--undo-file-batch', action='store_true', help='undo completed items through Queue')
+    parser.add_argument('--compact-queue', action='store_true', help='exercise Queue on a 320-pixel primary output')
     parser.add_argument('--preview', action='store_true')
     parser.add_argument('--preview-keyboard', action='store_true', help='verify keyboard and AT-SPI in Quick Preview')
     parser.add_argument('--preview-navigation', action='store_true', help='verify keyboard zoom and panning in Quick Preview')
@@ -101,6 +102,8 @@ def main():
         parser.error('--standard-task-announcements requires --orca-runtime')
     if args.batch_keyboard_caret and not args.batch_status:
         parser.error('--batch-keyboard-caret requires --batch-status')
+    if args.compact_queue and not (args.retry_file_item or args.undo_file_batch):
+        parser.error('--compact-queue requires --retry-file-item or --undo-file-batch')
     args.tasks = args.tasks or args.batch_status
     args.preview_page_jump = args.preview_page_jump or args.preview_find
     args.preview_navigation = args.preview_navigation or args.preview_anchor
@@ -167,6 +170,8 @@ def main():
         print(name, flush=True)
     try:
         flags=['--with-remote']if args.remote_input else['--max-output-size','3200x2400']
+        if args.compact_queue:
+            flags.extend(('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25'))
         environment = (dict(os.environ, QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1')
                        if args.orca_runtime or args.scan_stability or args.batch_status or args.breadcrumb_focus
                        or args.preview_keyboard or args.preview_animation or args.new_folder or args.context_menu
@@ -2649,6 +2654,19 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 actor = None
                 ev('key', 'alt+Left')
                 loaded(fixture)
+            if args.compact_queue:
+                subprocess.run(['xdotool', 'windowsize', '--sync', str(session['host_window']), '640', '480'],
+                               env=dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority']),
+                               check=True, timeout=5)
+                area = wait(lambda: output['work_area'] if (output := state()['outputs'][0])['width'] == 320
+                            and output['height'] == 480 else None, 'the primary output shrinks to 320 by 480')
+                geometry = ('x', 'y', 'width', 'height')
+                compact = wait(lambda: w if (w := window()) and not w['layout_pending']
+                               and all(w[key] == area[key] for key in geometry)
+                               and files()['ui']['compactWidth'] else None, 'the Files window fits the narrow primary')
+                assert compact['id'] == original['id'] and compact['pid'] == app_pid
+                record('the original Files fits the primary before the actual queue operations',
+                       window={key: compact[key] for key in geometry})
             if args.undo_file_batch:
                 source, output = (fixture/name for name in ('Undo input', 'Undo output'))
                 source.mkdir()
@@ -4264,13 +4282,17 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
             result['reader_fault']=dict(original=identity,after_refresh=files())
             record('actual reader SIGKILL preserves original window and cached listing; real Refresh starts a replacement reader')
             if remote:
-                remote.configure_output(640,480,1.5)
-                wait(lambda:state()['outputs'][0]['scale']==1.5 and not window()['layout_pending'],'actual narrow output')
-                wait(lambda:files()['ui']['scale']==1.5,'original client fractional DPR')
-                wait(lambda:window()['width']<=640 and window()['height']<=state()['outputs'][0]['work_area']['height']and not window()['layout_pending'],'Files fits the actual output work area')
+                width, scale = (320, 1) if args.compact_queue else (640, 1.5)
+                if not args.compact_queue:
+                    remote.configure_output(width, 480, scale)
+                wait(lambda: state()['outputs'][0]['scale'] == scale and not window()['layout_pending'],
+                     'actual narrow output')
+                wait(lambda: files()['ui']['scale'] == scale, 'original client matches the output scale')
+                wait(lambda: window()['width'] <= width and window()['height'] <= state()['outputs'][0]['work_area']['height']
+                     and not window()['layout_pending'], 'Files fits the actual output work area')
                 ev('key','ctrl+l');ev('key','ctrl+a');ev('type','--clearmodifiers',str(fixture/'Alpha'));ev('key','Return')
                 loaded(fixture/'Alpha')
-                record('actual 640 by 480 at 1.5 scale keeps native Files and keyboard path navigation inside the work area')
+                record(f'actual {width} by 480 at {scale} scale keeps native Files and keyboard path navigation inside the work area')
             if args.recovery:
                 # Launch real Settings through the current Dock/Launcher.
                 shell_root=next(w for w in state()['windows']if w['role']=='shell'and w['mapped'])

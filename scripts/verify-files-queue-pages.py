@@ -8,10 +8,12 @@ import os
 from pathlib import Path
 import runpy
 import sqlite3
+import subprocess
 import time
 import traceback
 import uuid
 
+from capture import capture
 from control_client import ControlClient
 from session_profile import SessionProfile
 from validation import path_identity, wait
@@ -49,17 +51,48 @@ def fixture(profile, home):
     return batch_id, database
 
 
-def exercise(desk, batch_id, database, record):
+def resize_primary(desk, width, height):
+    subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']),
+                    str(width * 2), str(height)], env=desk.env, check=True, timeout=5)
+    return wait(lambda: outputs[0] if len(outputs := desk.state()['outputs']) == 2
+                and (outputs[0]['width'], outputs[0]['height']) == (width, height) else None,
+                'the private primary output reaches the requested size')
+
+
+def exercise(desk, batch_id, database, record, result, compact):
     run = desk.run
-    desk.open_app('Files', FILES)
-    if desk.remote:
+
+    def inside(box, bounds):
+        return all(bounds[axis] <= box[axis] < box[axis]+box[extent] <= bounds[axis]+bounds[extent]
+                   for axis, extent in (('x', 'width'), ('y', 'height')))
+
+    if compact:
+        resize_primary(desk, 640, 800)
+    original = desk.open_app('Files', FILES)
+    if compact:
+        area = resize_primary(desk, 320, 480)['work_area']
+        window = wait(lambda: w if (w := desk.window(FILES)) and not w['layout_pending']
+                      and (w['x'], w['y'], w['width'], w['height']) ==
+                      (area['x'], area['y'], area['width'], area['height']) else None,
+                      'the original Files fits the 320-pixel work area')
+        assert window['id'] == original['id'] and window['pid'] == original['pid']
+        result['compact_window'] = {key: window[key] for key in ('x', 'y', 'width', 'height', 'buffer')}
+        client = dict(x=0, y=0, width=window['width'], height=window['height'])
+    elif desk.remote:
         desk.remote.configure_output(640, 480, 1.5)
         wait(lambda: STATE(run).get('ui', {}).get('scale') == 1.5
              and not desk.window(FILES)['layout_pending'], 'the Files window fits a compact RFB output')
-    ready = wait(lambda: REOPEN['reporting'](run), 'the actual Files window has loaded')
+    ready = wait(lambda: value if (value := REOPEN['reporting'](run))
+                 and (not compact or value['ui']['compactWidth']) and desk.window(FILES)['active'] else None,
+                 'the actual Files window has reported the current layout and focus')
     desk.click(desk.window(FILES), ready['ui']['queueButton'])
     details = wait(lambda: REOPEN['queue_button'](run, 'details-batch-'+batch_id),
                    'the actual full batch Details button is available')
+    if compact:
+        view = STATE(run)['ui']
+        frame, close = view['queueFrame'], view['queueClose']
+        assert inside(frame, client) and inside(close, frame)
+        result['queue_geometry'] = dict(frame=frame, close=close)
     desk.click(desk.window(FILES), details)
     start = wait(lambda: (value := STATE(run)) and not value['task_busy']
                  and (value['ui']['batchDetailsVisible'] or value['task_message']) and value,
@@ -71,8 +104,12 @@ def exercise(desk, batch_id, database, record):
             value = STATE(run)
             ui = value['ui']
             navigation = ui.get('batchDetailsNavigation', {})
-            return navigation if not value['task_busy'] and navigation.get('page') == number and ui['batchDetailsCount'] == PAGE else None
-        return wait(current, 'the actual page and row count are visible')
+            if (not value['task_busy'] and navigation.get('page') == number
+                    and ui['batchDetailsCount'] == PAGE
+                    and navigation['previous']['enabled'] == (number > 0)
+                    and navigation['next']['enabled'] == (number < ITEMS//PAGE-1)):
+                return navigation
+        return wait(current, f'page {number + 1} is visible and its controls are ready')
 
     def positions(value, start_index):
         assert value['firstPosition'] == start_index and value['lastPosition'] == start_index+PAGE-1
@@ -80,13 +117,45 @@ def exercise(desk, batch_id, database, record):
 
     initial = page(0)
     positions(initial, 0)
-    assert not initial['previous']['enabled'] and initial['next']['enabled']
     record('the real Files dialog opens 4096 long-path items using only its first 64 rows')
+
+    if compact:
+        view = STATE(run)['ui']
+        frame, close = view['batchDetailsFrame'], view['batchDetailsClose']
+        assert inside(frame, client) and inside(close, frame)
+        result['details_geometry'] = dict(frame=frame, close=close)
+        result['compact_pagination'] = initial
+        for name in ('controls', 'first', 'previous', 'label', 'next', 'last'):
+            box = initial[name]
+            assert inside(box, frame), (name, box, frame)
+        record('the Queue and Details frames, Close buttons and all pagination controls fit the compact client')
+        if not desk.remote:
+            shot = run/'compact-queue-pages.png'
+            capture(desk.session['display'], desk.session['xauthority'], shot, desk.session['host_window'])
+            result['screenshot'] = str(shot.relative_to(ROOT))
+        for _ in range(5):
+            if page(0)['next']['focused']:
+                break
+            desk.send('key', 'Tab')
+            time.sleep(0.12)
+        assert page(0)['next']['focused'], 'Tab reaches the enabled Next page control'
+        desk.send('key', 'space')
+        positions(page(1), PAGE)
+        record('Tab and Space advance the real results to page two')
+        accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+        actor = accessibility(desk.session, run)
+        try:
+            wait(lambda: actor.request('retarget', pid=window['pid']), 'the real Files registers with AT-SPI')
+            names = ('First page', 'Previous page', 'Next page', 'Last page')
+            result['atspi_page_buttons'] = [actor.node(name, 'push button')['name'] for name in names]
+        finally:
+            actor.close()
+        record('AT-SPI exposes the four full pagination names when the controls use symbols')
 
     desk.click(desk.window(FILES), initial['last'])
     final = page(ITEMS//PAGE-1)
     positions(final, ITEMS-PAGE)
-    assert not final['next']['enabled'] and not final['last']['enabled']
+    assert not final['last']['enabled']
     record('Last reaches the final original item with stable position and no trailing page')
 
     desk.click(desk.window(FILES), final['previous'])
@@ -96,7 +165,15 @@ def exercise(desk, batch_id, database, record):
     positions(page(ITEMS//PAGE-1), ITEMS-PAGE)
     record('Previous and Next preserve ordering in both directions at the end of the batch')
 
-    desk.send('key', 'Escape')
+    if compact:
+        desk.click(desk.window(FILES), page(ITEMS//PAGE-1)['first'])
+        positions(page(0), 0)
+        record('First returns from the final page to the original first 64 rows')
+
+    if compact:
+        desk.click(desk.window(FILES), STATE(run)['ui']['batchDetailsClose'])
+    else:
+        desk.send('key', 'Escape')
     wait(lambda: not STATE(run)['ui']['batchDetailsVisible'], 'closing Details dismisses its model')
     assert STATE(run)['ui']['queueVisible']
     desk.click(desk.window(FILES), wait(lambda: REOPEN['queue_button'](run, 'details-batch-'+batch_id),
@@ -105,11 +182,26 @@ def exercise(desk, batch_id, database, record):
     with sqlite3.connect(database) as db:
         assert db.execute('SELECT COUNT(*) FROM items WHERE batch=? AND state="cancelled"', (batch_id,)).fetchone()[0] == ITEMS
     record('reopening Details begins at page one and the durable 4096 rows are preserved')
+    if compact:
+        desk.click(desk.window(FILES), page(0)['next'])
+        positions(page(1), PAGE)
+        resize_primary(desk, 640, 800)
+        expanded = wait(lambda: w if (w := desk.window(FILES)) and not w['layout_pending']
+                        and (w['width'], w['height']) == (original['width'], original['height'])
+                        and not STATE(run)['ui']['compactWidth'] else None,
+                        'Files restores its original width while Details is open')
+        assert expanded['id'] == original['id'] and expanded['pid'] == original['pid']
+        wide = page(1)
+        positions(wide, PAGE)
+        assert wide['next']['width'] > result['compact_pagination']['next']['width']
+        result['expanded_pagination'] = wide
+        record('expansion preserves the open Details and restores the full-width actions on page two')
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--compact-primary', action='store_true')
     args = parser.parse_args()
     base = ROOT/'.local/verification'/f'files-queue-pages-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home = base/'home'
@@ -117,8 +209,10 @@ def main():
     refs = (Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock'))
     original_refs = [path_identity(path) for path in refs]
     sources = ('files/file_queue.py', 'files/task_worker.py', 'files/tasks.py', 'files/Files.qml',
-               'scripts/verify-files-queue-pages.py', 'scripts/verify-files-queue-reopen.py')
-    result = dict(passed=False, remote_input=args.remote_input, checks=[], item_count=ITEMS,
+               'scripts/verify-files-queue-pages.py', 'scripts/verify-files-queue-reopen.py',
+               'scripts/verify-shell-accessibility.py', 'tests/clients/atspi_probe.py')
+    result = dict(passed=False, remote_input=args.remote_input, compact_primary=args.compact_primary,
+                  checks=[], item_count=ITEMS,
                   source_sha256={name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in sources})
 
     def record(name):
@@ -144,13 +238,19 @@ def main():
         result['details_reply_bytes'] = reply_sizes
         record('both end pages fit below 256 KiB in the actual worker replies')
         run = base/'session'
+        flags = ('--profile', 'release')
+        extra_env = {}
+        if args.compact_primary:
+            flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
+            extra_env['QT_LINUX_ACCESSIBILITY_ALWAYS_ON'] = '1'
         with HELPERS.launch(run, home, profile.path, demo=False, remote=args.remote_input,
-                            extra_args=('--profile', 'release')) as (_, session):
+                            extra_env=extra_env, extra_args=flags) as (_, session):
             result['core_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
-                    exercise(HELPERS.Desktop(run, session, control, remote), batch_id, database, record)
+                    exercise(HELPERS.Desktop(run, session, control, remote), batch_id, database, record,
+                             result, args.compact_primary)
                 finally:
                     if remote:
                         remote.close(control)
