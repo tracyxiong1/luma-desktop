@@ -165,14 +165,8 @@ impl Luma {
         let eligible = if let Some(top) = window.toplevel() {
             top.parent().is_none() && !crate::grabs::resize_grab::in_progress(top.wl_surface())
         } else {
-            x11.is_some_and(|surface| {
-                !surface.is_override_redirect()
-                    && surface.is_transient_for().is_none()
-                    && surface
-                        .window_type()
-                        .is_none_or(|kind| kind == WmWindowType::Normal)
-                    && !self.x11_geometry_grab_active(window)
-            })
+            x11.is_some_and(crate::x11_layout::x11_can_fit)
+                && !self.x11_geometry_grab_active(window)
         };
         if !eligible
             || self.is_shell(window)

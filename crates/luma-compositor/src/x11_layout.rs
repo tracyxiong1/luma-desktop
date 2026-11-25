@@ -7,11 +7,19 @@ use smithay::{
     reexports::wayland_server::Resource,
     utils::{Logical, Rectangle, Size},
     wayland::seat::WaylandFocus,
-    xwayland::{X11Surface, XWaylandClientData},
+    xwayland::{xwm::WmWindowType, X11Surface, XWaylandClientData},
 };
 
 use crate::tiling::size_refusal;
 use crate::Luma;
+
+pub(crate) fn x11_can_fit(surface: &X11Surface) -> bool {
+    !surface.is_override_redirect()
+        && surface.is_transient_for().is_none()
+        && surface
+            .window_type()
+            .is_none_or(|kind| kind == WmWindowType::Normal)
+}
 
 fn x11_client_scale(surface: &X11Surface) -> f64 {
     surface

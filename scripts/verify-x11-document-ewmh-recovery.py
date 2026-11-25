@@ -64,15 +64,18 @@ class Fixture:
         return wait(confirmed, f'{title} committed {axes=} {fullscreen=}')
 
 
-def session_options(installed):
+def session_options(installed, profile='debug'):
     product, bundle, launcher = ROOT, None, None
+    extra_args = ('--with-x11',)
     if installed:
         store, name = installed
         releases = Releases(Path(store))
         product, bundle = releases.validate(name)
         launcher = ['/usr/bin/python3', str(ROOT/'scripts/releasectl.py'), '--store',
                     str(releases.store), 'launch', '--bundle', name, '--']
-    options = dict(restore_documents=True, demo=False, extra_args=('--with-x11',),
+    else:
+        extra_args += ('--profile', profile)
+    options = dict(restore_documents=True, demo=False, extra_args=extra_args,
                    session_root=product, launcher=launcher)
     return options, bundle
 
@@ -81,8 +84,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--rollback-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug',
+                        help='build profile for a source checkout')
     args = parser.parse_args()
-    options, bundle = session_options(args.installed_bundle)
+    options, bundle = session_options(args.installed_bundle, args.profile)
     base = Path(tempfile.mkdtemp(prefix='x11-document-ewmh-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     home, profile = base/'home', base/'profile'

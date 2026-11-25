@@ -4,6 +4,8 @@ use crate::{
     focus::KeyboardFocus,
     grabs::{resize_grab::ResizeEdge, MoveSurfaceGrab, ResizeSurfaceGrab},
     tiling::TileDrag,
+    window_state::fit_window_origin,
+    x11_layout::{fit_x11_size, x11_can_fit},
     Luma,
 };
 use smithay::{
@@ -17,7 +19,7 @@ use smithay::{
     reexports::wayland_server::protocol::{
         wl_data_device_manager::DndAction, wl_surface::WlSurface,
     },
-    utils::{Logical, Point, Rectangle, Serial, SERIAL_COUNTER},
+    utils::{Logical, Point, Rectangle, Serial, Size, SERIAL_COUNTER},
     wayland::{
         selection::{data_device, primary_selection, SelectionTarget},
         xwayland_shell::{XWaylandShellHandler, XWaylandShellState},
@@ -236,14 +238,20 @@ impl Luma {
             .cloned()
     }
 
-    fn insert_x11(&mut self, x11: X11Surface, location: smithay::utils::Point<i32, Logical>) {
+    fn insert_x11(&mut self, x11: X11Surface, before_output_fit: Option<Size<i32, Logical>>) {
         if self.x11_window(&x11).is_some() {
             return;
         }
+        let geometry = x11.geometry();
         let window = Window::new_x11_window(x11);
+        if let Some(preferred) = before_output_fit {
+            let layout = self.window_layouts.entry(window.clone()).or_default();
+            layout.floating = Some(geometry);
+            layout.before_output_fit = Some(preferred);
+        }
         self.window_ids.insert(window.clone(), self.next_window_id);
         self.next_window_id += 1;
-        self.space.map_element(window.clone(), location, false);
+        self.space.map_element(window.clone(), geometry.loc, false);
         self.handle_first_map(&window);
         self.needs_redraw = true;
     }
@@ -566,16 +574,31 @@ impl XwmHandler for Luma {
     }
 
     fn map_window_request(&mut self, _: XwmId, surface: X11Surface) {
+        let initial_axes = surface.maximized_axes();
+        let initial_fullscreen = surface.is_fullscreen();
+        let requested = surface.geometry().size;
+        let count = self.space.elements().count() as i32;
+        let location = (80 + (count % 4) * 60, 70 + (count % 4) * 50).into();
+        let mut geometry = Rectangle::new(location, requested);
+        if initial_axes == (false, false) && !initial_fullscreen && x11_can_fit(&surface) {
+            if let Some(area) = self.work_area() {
+                let limit = (requested.w.min(area.size.w), requested.h.min(area.size.h)).into();
+                if limit != requested {
+                    geometry.size = fit_x11_size(&surface, limit).unwrap_or(requested);
+                }
+                geometry.loc = fit_window_origin(geometry, area);
+            }
+        }
+        // Send the geometry on the XWM connection before mapping the frame.
+        if let Err(error) = surface.configure(geometry) {
+            tracing::warn!(%error, "X11 initial configuration failed");
+        }
         if let Err(error) = surface.set_mapped(true) {
             tracing::warn!(%error, "X11 map failed");
             return;
         }
-        let count = self.space.elements().count() as i32;
-        let location = (80 + (count % 4) * 60, 70 + (count % 4) * 50).into();
-        let _ = surface.configure(Rectangle::new(location, surface.geometry().size));
-        let initial_axes = surface.maximized_axes();
-        let initial_fullscreen = surface.is_fullscreen();
-        self.insert_x11(surface.clone(), location);
+        let before_output_fit = (surface.geometry().size != requested).then_some(requested);
+        self.insert_x11(surface.clone(), before_output_fit);
         if let Some(window) = self.x11_window(&surface) {
             if initial_axes != (false, false) {
                 self.set_x11_maximized_axes(&window, initial_axes);
@@ -586,8 +609,7 @@ impl XwmHandler for Luma {
         }
     }
     fn mapped_override_redirect_window(&mut self, _: XwmId, surface: X11Surface) {
-        let location = surface.geometry().loc;
-        self.insert_x11(surface, location);
+        self.insert_x11(surface, None);
     }
     fn unmapped_window(&mut self, _: XwmId, surface: X11Surface) {
         if let Some(window) = self.x11_window(&surface) {
@@ -613,13 +635,15 @@ impl XwmHandler for Luma {
         _: Option<Reorder>,
     ) {
         if let Some(window) = self.x11_window(&surface) {
-            if self.window_layouts.get(&window).is_some_and(|layout| {
-                layout.before_output_fit.is_some()
-                    && layout.floating.is_some_and(|rect| {
-                        w.is_some_and(|width| width != rect.size.w as u32)
-                            || h.is_some_and(|height| height != rect.size.h as u32)
-                    })
-            }) {
+            if self.mapped_windows.contains(&window)
+                && self.window_layouts.get(&window).is_some_and(|layout| {
+                    layout.before_output_fit.is_some()
+                        && layout.floating.is_some_and(|rect| {
+                            w.is_some_and(|width| width != rect.size.w as u32)
+                                || h.is_some_and(|height| height != rect.size.h as u32)
+                        })
+                })
+            {
                 self.cancel_output_fit(&window);
             }
             if let Some(layout) = self.window_layouts.get(&window) {
