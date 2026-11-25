@@ -885,7 +885,7 @@ class Browser(QAbstractListModel):
     def navigate(self, path, *, history_position=None, parent_reveal=None):
         if self._closing: return
         tab = self.current
-        if (self.tasks is not None and tab.directory_identity is not None and not tab.selection_pending):
+        if tab.directory_identity is not None and not tab.selection_pending:
             self.capture_selection(tab, force=True)
             tab.history_selections.pop(tab.position, None)
             tab.history_selections[tab.position] = tab.saved_selection

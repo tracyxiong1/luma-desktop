@@ -25,7 +25,8 @@ ApplicationWindow {
     Shortcut { sequence: "Escape"; enabled: !root.modalOpen; onActivated: chooser.cancel() }
     Shortcut { sequence: "Ctrl+L"; enabled: !root.modalOpen; onActivated: { address.forceActiveFocus(); address.selectAll(); } }
     Shortcut { sequence: "Alt+Up"; enabled: !root.modalOpen; onActivated: browser.up() }
-    Shortcut { sequence: "Alt+Left"; enabled: !root.modalOpen; onActivated: browser.back() }
+    Shortcut { sequence: "Alt+Left"; enabled: back.enabled; onActivated: back.click() }
+    Shortcut { sequence: "Alt+Right"; enabled: forward.enabled; onActivated: forward.click() }
     Shortcut { sequence: "Ctrl+H"; enabled: !root.modalOpen; onActivated: browser.setHidden(!browser.showHidden) }
     Shortcut { sequence: "Ctrl+Shift+N"; enabled: chooser.canCreateFolder; onActivated: chooser.prepareFolder() }
     Dialog {
@@ -232,10 +233,21 @@ ApplicationWindow {
         }
         RowLayout {
             Layout.fillWidth: true
-            Button { id: back; text: "‹"; Accessible.name: "Back"; enabled: browser.canBack; onClicked: browser.back() }
-            Button { id: up; text: "↑"; Accessible.name: "Parent folder"; onClicked: browser.up() }
+            ToolButton {
+                id: back
+                text: "‹"; Accessible.name: "Back"
+                enabled: !root.modalOpen && !chooser.busy && browser.canBack
+                onClicked: { browser.back(); listing.forceActiveFocus(); }
+            }
+            ToolButton {
+                id: forward
+                text: "›"; Accessible.name: "Forward"
+                enabled: !root.modalOpen && !chooser.busy && browser.canForward
+                onClicked: { browser.forward(); listing.forceActiveFocus(); }
+            }
+            ToolButton { id: up; text: "↑"; Accessible.name: "Parent folder"; onClicked: browser.up() }
             FolderAddress { id: address; Layout.fillWidth: true; fileBrowser: browser; onSubmitted: listing.forceActiveFocus() }
-            Button { id: refresh; text: "↻"; Accessible.name: "Refresh"; onClicked: browser.refresh() }
+            ToolButton { id: refresh; text: "↻"; Accessible.name: "Refresh"; onClicked: browser.refresh() }
         }
         RowLayout {
             Layout.fillWidth: true; Layout.fillHeight: true
@@ -416,6 +428,7 @@ ApplicationWindow {
             for (let i = 0; i < reviewRepeater.count; ++i) { let item = reviewRepeater.itemAt(i); review.push({text:item.text,textFormat:item.textFormat,geometry:box(item)}); }
             chooser.recordUi({chrome:chrome.diagnostics(),resizeFrame:chrome.resizeFrame.diagnostics(),visible:root.visible,width:root.width,height:root.height,path:browser.path,generation:browser.generation,busy:browser.busy,choiceControls:controls,reviewLabels:review,review:box(reviewScroll),reviewFocused:reviewScope.activeFocus,reviewFocusPending:overwrite.reviewFocusPending,
                 active:root.active,showHidden:browser.showHidden,addressFocused:address.activeFocus,address:box(address),addressText:address.text,filename:box(filename),accept:box(accept),cancel:box(cancel),currentFolder:box(currentFolder),filter:box(filters),listing:box(listing),listingFocused:listing.activeFocus,
+                back:box(back),forward:box(forward),filterPopupOpen:filters.popup.opened,filterHighlighted:filters.highlightedIndex,
                 overwriteVisible:overwrite.visible,overwriteReady:overwrite.opened,overwriteYes:box(overwrite.standardButton(Dialog.Yes)),overwriteNo:box(overwrite.standardButton(Dialog.No)),
                 newFolder:box(newFolderButton),newFolderOpen:newFolder.visible,folderName:box(folderName),createFolder:box(createFolder),rows:rows});
         }

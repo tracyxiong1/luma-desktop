@@ -297,6 +297,86 @@ def main():
             assert not any((nested/name).exists() for name in ('mnemonic-one.txt', 'mnemonic-two.txt'))
             record('SaveFiles mnemonic reaches batch review and returns both destinations after confirmation')
 
+            history = home/'Chooser history'
+            child, branch = history/'Child', history/'New branch'
+            child.mkdir(parents=True);branch.mkdir()
+            first, second = 'item-24.txt', 'item-25.txt'
+            for index in range(28):
+                (history/f'item-{index:02}.txt').touch()
+            for path in (child/'first.txt', child/'selected.txt', branch/'other.txt'):
+                path.touch()
+
+            def history_view(value):
+                index = value['selected']
+                return dict(selection=[row['name'] for row in value['rows'] if row['selected']],
+                            focused=value['rows'][index]['name'] if 0 <= index < len(value['rows']) else None)
+
+            def focus_visible(name):
+                value = ui()['ui']
+                row = next((row['geometry'] for row in value['rows'] if row['name'] == name), None)
+                listing = value['listing']
+                return (row is not None and value['listingFocused'] and row['y'] >= listing['y'] - 1
+                        and row['y']+row['height'] <= listing['y']+listing['height']+1)
+
+            request(multiple=True, current_folder=list(os.fsencode(history) + b'\0'))
+            settled(history)
+            choose(first)
+            ev('key', 'shift+Down')
+            parent_view = dict(selection=[first, second], focused=second)
+            wait(lambda: history_view(ui()) == parent_view, 'two files are actually selected before leaving')
+            navigate(child)
+            choose('selected.txt', focus_listing=False)
+            child_view = dict(selection=['selected.txt'], focused='selected.txt')
+            ev('key', 'alt+Left')
+            result['history_navigation'] = observations = {'back': history_view(settled(history))}
+            assert observations['back'] == parent_view, observations
+            wait(lambda: focus_visible(second), 'returning to history scrolls to show the original focused row')
+            assert ui()['ui']['forward']['enabled']
+            if args.accessibility:
+                wait(lambda: actor.request('retarget', pid=current['pid']), 'history chooser on the private AT-SPI bus')
+                observations['accessible_forward'] = actor.node('Forward', 'push button')['name']
+            ev('key', 'alt+Right')
+            observations['forward_key'] = history_view(settled(child))
+            assert observations['forward_key'] == child_view and not ui()['ui']['forward']['enabled']
+            record('chooser keyboard history restores the selection and focus of each visit, scrolling to the focused row')
+
+            ev('key', 'alt+Left')
+            settled(history)
+            click('forward')
+            assert history_view(settled(child)) == child_view and ui()['ui']['listingFocused']
+            # Keep the original inode alive so the replacement cannot reuse it.
+            (history/second).rename(home/'original-history-item.txt')
+            (history/second).write_text('replacement')
+            ev('key', 'alt+Left')
+            observations['back_after_replacement'] = history_view(settled(history))
+            assert observations['back_after_replacement']['selection'] == [first]
+            record('the Forward button returns focus to the list and history drops a same-name replacement from selection')
+
+            navigate(branch)
+            assert not ui()['ui']['forward']['enabled']
+            ev('key', 'alt+Right', 'Home')
+            wait(lambda: history_view(ui())['focused'] == 'other.txt', 'keyboard input stays on the new history branch')
+            assert ui()['path'] == str(branch)
+            click('accept')
+            observations['response'] = response(0)
+            assert observations['response']['uris'] == [(branch/'other.txt').as_uri()]
+            record('a new directory branch clears forward history and submits only the file in the new directory')
+
+            request('SaveFile', current_folder=list(os.fsencode(history) + b'\0'), current_name=first)
+            navigate(child)
+            ev('key', 'alt+Left')
+            view = settled(history)
+            assert view['file_name'] == first and view['ui']['forward']['enabled']
+            click('accept')
+            wait(lambda: ui()['ui']['overwriteReady'] and not ui()['ui']['forward']['enabled'],
+                 'the active save confirmation disables an available forward destination')
+            ev('key', 'alt+Right')
+            assert ui()['path'] == str(history)
+            click('overwriteYes')
+            observations['save_response'] = response(0)
+            assert observations['save_response']['uris'] == [(history/first).as_uri()] and not (history/first).read_bytes()
+            record('save history retains the suggested name and forward navigation stays suspended during confirmation')
+
             request(parent_window='wayland:unknown-surface-handle', modal=True)
             settled(home)
             chooser_id = window()['id']
@@ -672,9 +752,16 @@ asyncio.run(probe())
             click('choice:flag');click('choice:encoding');ev('key','End');ev('key','Return');wait(lambda:ui()['choices']=={'flag':'false','encoding':'latin1'},'actual chooser extra options changed')
             assert'03-image.png'not in [r['name']for r in value['rows']]
             # Switch the real filter control through MIME and back to glob.
-            click('filter');ev('key','End');ev('key','Return')
+            def pick_filter(key, index):
+                click('filter')
+                wait(lambda: ui()['ui']['filterPopupOpen'], 'the filter popup is open before keyboard input')
+                ev('key', key)
+                wait(lambda: ui()['ui']['filterHighlighted'] == index, 'the requested filter is highlighted')
+                ev('key', 'Return')
+
+            pick_filter('End', 1)
             wait(lambda:ui()['filter_index']==1 and not ui()['browser_busy']and [r['name']for r in ui()['rows']]==['Nested','03-image.png'],'actual MIME image filter')
-            click('filter');ev('key','Home');ev('key','Return')
+            pick_filter('Home', 0)
             wait(lambda:ui()['filter_index']==0 and not ui()['browser_busy']and'02-other.txt'in [r['name']for r in ui()['rows']],'actual glob filter restored')
             record('real filter controls switch between shared MIME filename filtering and glob filtering in the original chooser')
             choose('01 <b>中文.txt')
@@ -844,7 +931,7 @@ asyncio.run(probe())
             wait(lambda: review_name_visible(-1) and review_name_focused(-1), 'End reveals and focuses the final review name')
             capture(session['display'], session['xauthority'], run/'chooser-savefiles-keyboard-end.png', session['host_window'])
             before_shortcuts = ui()['ui']
-            ev('key', 'ctrl+l', 'alt+Up', 'alt+Left', 'ctrl+h')
+            ev('key', 'ctrl+l', 'alt+Up', 'alt+Left', 'alt+Right', 'ctrl+h')
             ev('key', 'Home')
             wait(lambda: review_name_visible(0) and review_name_focused(0), 'Home returns to the first review name')
             after_shortcuts = ui()['ui']
