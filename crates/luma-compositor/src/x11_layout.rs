@@ -1,5 +1,5 @@
 //! X11 layout acknowledgement combines ConfigureNotify with an actual sized buffer.
-use std::cmp::Ordering;
+use std::cmp::{Ordering, Reverse};
 
 use smithay::{
     backend::renderer::utils::with_renderer_surface_state,
@@ -87,8 +87,10 @@ pub fn x11_size_refusal(surface: &X11Surface, size: Size<i32, Logical>) -> Optio
 
 pub(crate) fn fit_x11_size(
     surface: &X11Surface,
-    limit: Size<i32, Logical>,
+    preferred: Size<i32, Logical>,
+    available: Size<i32, Logical>,
 ) -> Option<Size<i32, Logical>> {
+    let limit = preferred.clamp((0, 0), available);
     if x11_size_refusal(surface, limit).is_none() {
         return Some(limit);
     }
@@ -108,13 +110,23 @@ pub(crate) fn fit_x11_size(
                 .then_some((logical, pixels))
         })
     };
-    // Search only representable logical sizes. For each candidate width,
-    // the aspect ratios define an interval in which to pick the tallest legal height.
-    let heights: Vec<_> = axis(limit.h, min_h, max_h, base_h, step_h).collect();
+    let mut widths: Vec<_> = axis(limit.w, min_w, max_w, base_w, step_w).collect();
+    let mut heights: Vec<_> = axis(limit.h, min_h, max_h, base_h, step_h).collect();
+    let extend_width = widths.is_empty();
+    let extend_height = heights.is_empty();
+    // If only one axis cannot fit, allow the smallest legal overflow there.
+    // The other axis still has to fit the work area, and the pair must satisfy
+    // the aspect hints. The search never requests more than the preferred size.
+    match (extend_width, extend_height) {
+        (true, true) => return None,
+        (true, false) => widths.extend(axis(preferred.w, min_w, max_w, base_w, step_w)),
+        (false, true) => heights.extend(axis(preferred.h, min_h, max_h, base_h, step_h)),
+        (false, false) => {}
+    }
     let (aspect_w, aspect_h) = hints.base_size.unwrap_or_default();
     let aspect_w = i64::from(aspect_w.max(0));
     let aspect_h = i64::from(aspect_h.max(0));
-    for (width, pixels) in axis(limit.w, min_w, max_w, base_w, step_w).rev() {
+    let candidate = |(width, pixels): (i32, i64)| {
         let mut min_height = 0;
         let mut max_height = i64::MAX;
         if let Some((lower, upper)) = hints.aspect {
@@ -130,19 +142,32 @@ pub(crate) fn fit_x11_size(
                 min_height = aspect_h + ((numerator + denominator - 1) / denominator).max(1);
             }
             if min_height > 0 && content_w <= 0 {
-                continue;
+                return None;
             }
         }
-        let matching = heights.partition_point(|&(_, pixels)| pixels <= max_height);
-        if let Some(&(height, pixels)) =
-            matching.checked_sub(1).and_then(|index| heights.get(index))
-        {
-            if pixels >= min_height {
-                return Some((width, height).into());
-            }
-        }
-    }
-    None
+        let index = if extend_height {
+            heights.partition_point(|&(_, pixels)| pixels < min_height)
+        } else {
+            heights
+                .partition_point(|&(_, pixels)| pixels <= max_height)
+                .checked_sub(1)?
+        };
+        let &(height, pixels) = heights.get(index)?;
+        (min_height..=max_height)
+            .contains(&pixels)
+            .then_some((width, height))
+    };
+    let size = if extend_height {
+        widths
+            .into_iter()
+            .filter_map(candidate)
+            .min_by_key(|&(width, height)| (height, Reverse(width)))
+    } else if extend_width {
+        widths.into_iter().find_map(candidate)
+    } else {
+        widths.into_iter().rev().find_map(candidate)
+    };
+    size.map(Into::into)
 }
 
 #[derive(Clone, Default)]
@@ -215,18 +240,17 @@ impl Luma {
         if layout.maximized == (false, false)
             && layout.floating.is_some()
             && self.mapped_windows.contains(window)
+            && (rect.size.w > work.size.w || rect.size.h > work.size.h)
         {
-            let limit = (rect.size.w.min(work.size.w), rect.size.h.min(work.size.h)).into();
-            if limit != rect.size {
-                if let Some(surface) = window.x11_surface().filter(|surface| x11_can_fit(surface)) {
-                    let fitted = fit_x11_size(surface, limit);
-                    rect.size = fitted.unwrap_or(rect.size);
-                    rect.loc = layout.drag_restore.map_or_else(
-                        || crate::window_state::fit_window_origin(rect, work),
-                        |drag| drag.location(rect.size),
-                    );
-                    return Some((rect, fitted.is_some()));
-                }
+            if let Some(surface) = window.x11_surface().filter(|surface| x11_can_fit(surface)) {
+                let fitted =
+                    fit_x11_size(surface, rect.size, work.size).filter(|&size| size != rect.size);
+                rect.size = fitted.unwrap_or(rect.size);
+                rect.loc = layout.drag_restore.map_or_else(
+                    || crate::window_state::fit_window_origin(rect, work),
+                    |drag| drag.location(rect.size),
+                );
+                return Some((rect, fitted.is_some()));
             }
         }
         if let Some(drag) = layout.drag_restore {

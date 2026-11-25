@@ -431,8 +431,7 @@ impl Luma {
             layout.preferred_floating_size(preferred_geometry)
         });
         let target = if let Some(surface) = x11 {
-            let limit = preferred.clamp((0, 0), area.size);
-            crate::x11_layout::fit_x11_size(surface, limit).unwrap_or(rect.size)
+            crate::x11_layout::fit_x11_size(surface, preferred, area.size).unwrap_or(rect.size)
         } else if let Some(size) = fit_wayland_size(window, preferred, area.size) {
             size
         } else {

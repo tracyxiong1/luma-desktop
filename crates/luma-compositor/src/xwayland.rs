@@ -606,9 +606,9 @@ impl XwmHandler for Luma {
         let mut geometry = Rectangle::new(location, requested);
         if initial_axes == (false, false) && !initial_fullscreen && x11_can_fit(&surface) {
             if let Some(area) = self.work_area() {
-                let limit = (requested.w.min(area.size.w), requested.h.min(area.size.h)).into();
-                if limit != requested {
-                    geometry.size = fit_x11_size(&surface, limit).unwrap_or(requested);
+                if requested.w > area.size.w || requested.h > area.size.h {
+                    geometry.size =
+                        fit_x11_size(&surface, requested, area.size).unwrap_or(requested);
                 }
                 geometry.loc = fit_window_origin(geometry, area);
             }

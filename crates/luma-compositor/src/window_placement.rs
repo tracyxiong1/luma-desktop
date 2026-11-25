@@ -680,7 +680,7 @@ impl Luma {
             if size_refusal(window, floating.size).is_some() {
                 floating.size = window
                     .x11_surface()
-                    .and_then(|surface| crate::x11_layout::fit_x11_size(surface, bounded))
+                    .and_then(|surface| crate::x11_layout::fit_x11_size(surface, bounded, bounded))
                     .unwrap_or_else(|| window.geometry().size);
             }
         } else if size_refusal(window, bounded).is_some() {

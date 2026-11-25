@@ -53,8 +53,8 @@ def exercise(desk, remote, home, xterm, result):
         assert all(w[key] == original[key] for key in ('id', 'pid', 'x11_id'))
         if (w['width'], w['height']) != size or (w['buffer']['width'], w['buffer']['height']) != size:
             return None
-        if (not area['x'] <= w['x'] <= area['x'] + area['width'] - size[0]
-                or not area['y'] <= w['y'] <= area['y'] + area['height'] - size[1]):
+        if (not area['x'] <= w['x'] <= area['x'] + max(0, area['width'] - size[0])
+                or not area['y'] <= w['y'] <= area['y'] + max(0, area['height'] - size[1])):
             return None
         fields = ('Absolute upper-left X', 'Absolute upper-left Y', 'Width', 'Height')
         info = query('xwininfo', '-id', str(w['x11_id']))
@@ -176,6 +176,44 @@ def exercise(desk, remote, home, xterm, result):
     assert (w['x'], w['y']) == (narrow['x'], narrow['y'])
     result['checks'].append('a_minimum_larger_than_the_output_keeps_the_existing_size')
 
+    assert output(1280, 900) == wide
+    width_hints = dict(minimum=[803, 180], base=[0, 0], increments=[16, 4])
+    set_hints(**width_hints)
+    assert output(640, 480) == narrow
+    w = snapshot('width_minimum', GTK, gtk, (816, 332), narrow)
+    assert (w['x'], w['y']) == (narrow['x'], narrow['y'])
+    result['checks'].append('an_unavoidable_width_still_fits_the_height_and_rounds_the_minimum_to_the_x11_grid')
+
+    activate_window_menu(desk.control, desk.run, gtk['id'], desk.send)
+    geometry = SESSION['read'](desk.run/'x11-geometry.json')
+    for name in ('entry', 'combo'):
+        x, y, _, h = geometry[name]
+        desk.click(w, dict(x=x+18, y=y, width=0, height=h))
+        if name == 'entry':
+            desk.send('type', '--clearmodifiers', '--', 'Width limited')
+            wait(lambda: SESSION['read'](desk.run/'x11-state.json')['text'] == 'Width limited',
+                 'the original GTK entry accepts input at the fitted height')
+        else:
+            wait(lambda: any(row['backend'] == 'x11' and row['role'] == 'popup'
+                             and row['mapped'] and row['visible'] for row in desk.state()['windows']),
+                 'the GTK combo opens a real X11 popup')
+            desk.send('key', 'Down', 'key', 'Return')
+            wait(lambda: SESSION['read'](desk.run/'x11-state.json')['selection'] == 'Second',
+                 'the original GTK combo accepts pointer and keyboard selection')
+    result['checks'].append('the_height_fitted_gtk_keeps_its_entry_and_menu_available')
+    state = SESSION['read'](desk.run/'x11-state.json')
+    result['width_limited_input'] = {name: state[name] for name in ('text', 'selection')}
+    assert output(1280, 900) == wide
+    snapshot('expanded_after_width_minimum', GTK, gtk, (896, 672), wide)
+
+    set_hints(minimum=[180, 603], base=[0, 0], increments=[16, 8])
+    assert output(640, 480) == narrow
+    w = snapshot('height_minimum', GTK, gtk, (640, 608), narrow)
+    assert (w['x'], w['y']) == (narrow['x'], narrow['y'])
+    assert output(1280, 900) == wide
+    snapshot('expanded_after_height_minimum', GTK, gtk, (896, 672), wide)
+    result['checks'].append('an_unavoidable_height_still_fits_the_width_and_the_original_size_returns')
+
     def request_state(original, action, state, *extra):
         query(sys.executable, str(ROOT/'scripts/x11-modal-state.py'), str(original['x11_id']),
               action, '--state', state, *extra)
@@ -248,6 +286,18 @@ def exercise(desk, remote, home, xterm, result):
     w = snapshot('restore_minimum_exceeds_output', GTK, gtk, (896, 672), wide)
     assert (w['x'], w['y']) == (narrow['x'], narrow['y'])
     result['checks'].append('a_minimum_larger_than_the_output_preserves_size_and_reachable_origin_on_restore')
+
+    assert output(1280, 900) == wide
+    request_state(gtk, 'add', 'fullscreen')
+    mode(GTK, 'fullscreen', (1280, 900))
+    assert output(640, 480) == narrow
+    mode(GTK, 'fullscreen', (640, 480))
+    set_hints(**width_hints)
+    request_state(gtk, 'remove', 'fullscreen')
+    snapshot('one_axis_fits_on_restore', GTK, gtk, (816, 332), narrow)
+    assert output(1280, 900) == wide
+    snapshot('expanded_after_one_axis_restore', GTK, gtk, (896, 672), wide)
+    result['checks'].append('leaving_fullscreen_refits_the_axis_that_can_fit_and_keeps_the_original_size')
 
 
 def main():
