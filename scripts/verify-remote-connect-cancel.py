@@ -21,7 +21,7 @@ CLIPBOARD = runpy.run_path(str(ROOT/'scripts/verify-remote-clipboard.py'))
 APP = 'org.luma.Probe'
 
 
-def exercise(desk, browser, proxy, link, result):
+def exercise(desk, browser, proxy, link, result, *, paused_exporter=False):
     page = desk.page
     body = page.locator('body')
     cancel, reconnect = page.locator('#disconnect'), page.locator('#reconnect')
@@ -89,17 +89,36 @@ def exercise(desk, browser, proxy, link, result):
     report('cancel_drain_stops_polling_and_never_claims_a_new_lease')
 
     observed = len(proxy.connections)
-    proxy.delay = 1.2
-    page.keyboard.press('Enter')
-    pending = wait(lambda: next((item for item in proxy.connections[observed:] if item['websocket']), None),
-                   'a real new WebSocket handshake reaches the relay')
-    pending['downstream_limit'] = 0
-    proxy.delay = 0
-    assert pending['sent_down'] == 0
-    owner = wait(lambda: status if (status := desk.owner())['phase'] == 'active' else None,
-                 'the gateway owns the pending handshake lease')
-    expect(body).to_have_attribute('data-state', 'connecting')
-    cancel_with_keyboard('pending_websocket_handshake')
+    if paused_exporter:
+        os.kill(exporter, signal.SIGSTOP)
+    try:
+        proxy.delay = 1.2
+        page.keyboard.press('Enter')
+        pending = wait(lambda: next((item for item in proxy.connections[observed:] if item['websocket']), None),
+                       'a real new WebSocket handshake reaches the relay')
+        pending['downstream_limit'] = 0
+        proxy.delay = 0
+        assert pending['sent_down'] == 0
+        owner = wait(lambda: status if (status := desk.owner())['phase'] == 'active' else None,
+                     'the gateway owns the pending handshake lease')
+        expect(body).to_have_attribute('data-state', 'connecting')
+        cancel_with_keyboard('pending_websocket_handshake')
+        if paused_exporter:
+            quarantined = wait(lambda: state if (state := desk.owner())['phase'] == 'draining' else None,
+                               'the Core quarantines input while the exporter remains paused', 2)
+            assert quarantined['allows_input'] is False
+            # Exceed the previous exporter's first-byte timeout before resuming it.
+            page.wait_for_timeout(3800)
+            current = desk.owner()
+            assert current['phase'] == 'draining' and current['allows_input'] is False, current
+            assert current['terminal_count'] == owner['previous_terminal']
+            assert current['lease_generation'] == owner['lease_generation']
+            assert body.get_attribute('data-state') == 'disconnected'
+            result['cancelled_while_paused'] = {key:current[key] for key in
+                ('phase', 'allows_input', 'terminal_count', 'expected_terminal', 'lease_generation')}
+    finally:
+        if paused_exporter:
+            os.kill(exporter, signal.SIGCONT)
     fenced = wait(lambda: status if (status := desk.owner())['phase'] == 'fenced' else None,
                   'the exporter terminal fences the cancelled handshake lease')
     assert fenced['lease_generation'] == owner['lease_generation']
@@ -124,10 +143,45 @@ def exercise(desk, browser, proxy, link, result):
     assert desk.owner()['lease_generation'] > owner['lease_generation'] and not desk.errors, desk.errors
     report('keyboard_retry_resumes_the_original_window_with_a_new_lease')
 
+    if paused_exporter:
+        result['stage'] = 'automatic_timeout'
+        cancel.click()
+        wait(lambda: desk.owner()['phase'] == 'fenced', 'the working lease is retired before the timeout case')
+        try:
+            os.kill(exporter, signal.SIGSTOP)
+            page.keyboard.press('Enter')
+            active = wait(lambda: value if (value := desk.owner())['phase'] == 'active' else None,
+                          'the browser waits for the paused exporter')
+            expect(body).to_have_attribute('data-state', 'lost', timeout=12000)
+            assert body.get_attribute('data-health-reason') == 'connect_timeout'
+            timed_out = wait(lambda: value if (value := desk.owner())['phase'] == 'draining' else None,
+                             'the timed-out attempt releases its input authority')
+            assert timed_out['terminal_count'] == active['previous_terminal']
+            assert timed_out['lease_generation'] == active['lease_generation'] and not timed_out['allows_input']
+        finally:
+            os.kill(exporter, signal.SIGCONT)
+        fenced = wait(lambda: value if (value := desk.owner())['phase'] == 'fenced' else None,
+                      'the exporter completes the timed-out attempt after resuming')
+        assert fenced['terminal_count'] == active['expected_terminal']
+        expect(reconnect).to_be_focused()
+        page.keyboard.press('Enter')
+        desk.ready()
+        current = desk.window(APP)
+        assert (current['id'], current['pid']) == (original['id'], original['pid'])
+        desk.click_window(APP, 100, 180)
+        page.keyboard.press('End')
+        page.keyboard.type(' again')
+        wait(lambda: note.read_text() == 'before after again', 'original Notes accepts input after browser timeout')
+        assert not desk.errors, desk.errors
+        report('browser_timeout_retires_input_and_reconnect_recovers_after_exporter_resume',
+               lease_generation=active['lease_generation'], terminal_count=fenced['terminal_count'])
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--firefox', action='store_true')
+    parser.add_argument('--paused-exporter', action='store_true',
+                        help='hold the exporter through cancellation before releasing its RFB banner')
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='remote-connect-cancel-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
@@ -146,7 +200,8 @@ def main():
                 browser = BrowserFixture(run, playwright, size=(520, 520), firefox=args.firefox)
                 result['browser'] = browser.browser.version
                 desk = CLIPBOARD['Viewer'](browser.page, run, session, control)
-                exercise(desk, browser, proxy, proxy.url((run/'remote-url').read_text().strip()), result)
+                exercise(desk, browser, proxy, proxy.url((run/'remote-url').read_text().strip()), result,
+                         paused_exporter=args.paused_exporter)
             finally:
                 if browser:
                     browser.close()

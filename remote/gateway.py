@@ -707,6 +707,7 @@ class Handler(ProxyRequestHandler):
         raw_socket = self.request.socket
         owner = self.server.input_owner
         lease = None
+        retirement_started = False
         stats = {'reason': 'client_disconnect'}
         try:
             with self.server.state_lock:
@@ -723,15 +724,22 @@ class Handler(ProxyRequestHandler):
                 # RFB starts with the server version. Closing the Unix stream
                 # before x11vnc sends it can abort protocol detection before
                 # the exporter registers the client that emits our terminal.
-                # Leave the bytes queued for the regular proxy to forward.
-                target.settimeout(3)
-                if target.recv(1, socket.MSG_PEEK):
-                    raw_socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                    stats = proxy(self.request, target, lambda: connection.stop.is_set() or
-                                  self.server.stopping.is_set() or not owner.pump_allowed(lease),
-                                  receipts=connection.receipts)
-                else:
-                    stats = {'reason': 'target_closed'}
+                # A browser timeout or cancellation retires input immediately,
+                # but keeps this one target open until the exporter can finish.
+                while not self.server.stopping.is_set():
+                    if connection.stop.is_set() and not retirement_started:
+                        owner.begin_retire(lease, 'client_disconnect')
+                        retirement_started = True
+                    if not select.select([target], [], [], .1)[0]:
+                        continue
+                    if target.recv(1, socket.MSG_PEEK):
+                        raw_socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                        stats = proxy(self.request, target, lambda: connection.stop.is_set() or
+                                      self.server.stopping.is_set() or not owner.pump_allowed(lease),
+                                      receipts=connection.receipts)
+                    else:
+                        stats = {'reason': 'target_closed'}
+                    break
         except OwnerError as error:
             stats = {'reason': error.reason}
         except OSError:
@@ -744,7 +752,8 @@ class Handler(ProxyRequestHandler):
             try:
                 if lease is not None:
                     try:
-                        owner.begin_retire(lease, stats['reason'])
+                        if not retirement_started:
+                            owner.begin_retire(lease, stats['reason'])
                         stats['retire_acknowledged'] = True
                     except OwnerError as error:
                         # An unavailable controller never certifies a normal drain.
