@@ -31,6 +31,19 @@ def cli(store, *args, failure=''):
     return json.loads(result.stdout)
 
 
+def stage_options(manifest):
+    options = ['--profile', manifest['profile']]
+    if 'remote' in manifest:
+        options.append('--with-remote')
+        if 'video' in manifest['remote']:
+            options.append('--with-remote-video')
+    if 'screencast' in manifest:
+        options.append('--with-screen-cast')
+    if 'gtk3' not in manifest:
+        options.append('--without-gtk3')
+    return options
+
+
 @contextmanager
 def launch(store, run, home, profile, *, with_registrar=False, bundle=None, remote=False,
            with_audio=False, launcher=None):
@@ -136,8 +149,17 @@ def main():
         assert first['active'] == args.before and first['previous'] is None
         cli(store, 'stage', 'invalid-revision', '--revision', 'no-such-luma-release',
             failure='returned non-zero exit status')
-        cli(store, 'stage', args.before, failure='Bundle already exists')
+        original = manifests[args.before]
+        options = stage_options(original)
+        slot = roots[args.before]
+        identity = path_identity(slot)
+        assert cli(store, 'stage', args.before, '--revision', original['commit'], *options) == original
+        assert path_identity(slot) == identity
+        cli(store, 'stage', args.before, '--revision', manifests[args.after]['commit'], *options,
+            failure='Bundle already exists with a different revision or configuration')
         assert not (store/'versions/invalid-revision').exists() and cli(store, 'status') == first
+        assert not list((store/'versions').glob('.build-*'))
+        record('an exact stage retry reuses the sealed bundle and a changed revision requires another name')
         record('a build that fails before publication leaves the active selection intact')
 
         future = roots[args.after]/'shell/TopPanel.qml'
@@ -147,6 +169,9 @@ def main():
             future.write_bytes(pristine + b'\n')
             future.chmod(mode)
             cli(store, 'activate', args.after, failure='Bundle files or manifest changed')
+            next_release = manifests[args.after]
+            cli(store, 'stage', args.after, '--revision', next_release['commit'], *stage_options(next_release),
+                failure='Bundle files or manifest changed')
             assert cli(store, 'status') == first
         finally:
             future.chmod(mode | 0o200)

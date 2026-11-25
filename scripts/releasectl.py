@@ -55,10 +55,13 @@ def sync_directory(path):
         os.close(fd)
 
 
-def archive_revision(revision, destination):
-    commit = subprocess.check_output(
+def resolve_revision(revision):
+    return subprocess.check_output(
         ['git', 'rev-parse', '--verify', '--end-of-options', f'{revision}^{{commit}}'],
         cwd=ROOT, text=True).strip()
+
+
+def archive_revision(commit, destination):
     with subprocess.Popen(['git', 'archive', '--format=tar', commit], cwd=ROOT,
                           stdout=subprocess.PIPE) as git:
         with tarfile.open(fileobj=git.stdout, mode='r|') as archive:
@@ -72,7 +75,6 @@ def archive_revision(revision, destination):
                 (destination/path).chmod(0o755 if member.mode & 0o111 else 0o644)
         if git.wait() != 0:
             raise RuntimeError('Could not archive the selected revision')
-    return commit
 
 
 def bundle_environment():
@@ -340,8 +342,8 @@ class Releases:
         self.system_versions = system_root.expanduser().resolve()/'versions'
 
     @contextmanager
-    def locked(self):
-        fd = os.open(self.store/'.lock', os.O_NOFOLLOW | os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
+    def locked(self, lock_file='.lock'):
+        fd = os.open(self.store/lock_file, os.O_NOFOLLOW | os.O_CREAT | os.O_RDWR | os.O_CLOEXEC, 0o600)
         with os.fdopen(fd, 'wb') as guard:
             fcntl.flock(guard, fcntl.LOCK_EX)
             yield
@@ -363,34 +365,60 @@ class Releases:
         if with_remote_video and not with_remote:
             raise ValueError('--with-remote-video requires --with-remote')
         target = self.versions/name
-        if os.path.lexists(target):
-            raise FileExistsError(f'Bundle already exists: {name}')
-        with tempfile.TemporaryDirectory(prefix='.build-', dir=self.versions) as temporary:
-            candidate = Path(temporary)
-            commit = archive_revision(revision, candidate)
-            prepare_runtime(candidate)
-            gtk3 = None if without_gtk3 else prepare_gtk3(candidate)
-            remote = prepare_remote(candidate) if with_remote else None
-            if with_remote_video:
-                remote['video'] = prepare_video(candidate)
-            screencast = prepare_screencast(candidate) if with_screen_cast else None
-            build(candidate, profile)
-            payload = fingerprint(candidate, seal=True)
-            manifest = dict(schema=BUNDLE_SCHEMA, name=name, commit=commit, profile=profile, payload=payload)
-            if gtk3 is not None:
-                manifest['gtk3'] = gtk3
-            if remote is not None:
-                manifest['remote'] = remote
-            if screencast is not None:
-                manifest['screencast'] = screencast
-            with (candidate/MANIFEST).open('x') as file:
-                json.dump(manifest, file, indent=2)
-                file.write('\n')
-                file.flush()
-                os.fchmod(file.fileno(), 0o444)
-                os.fsync(file.fileno())
-            self.publish(candidate, name)
-        return manifest
+        commit = resolve_revision(revision)
+
+        def reuse():
+            directory, manifest = self.validate(name)
+            with_gtk3 = not without_gtk3 and (directory/'scripts/gtk3_runtime.py').is_file()
+            remote = manifest.get('remote', {})
+            if (manifest['commit'] != commit or manifest['profile'] != profile
+                    or ('remote' in manifest) != with_remote
+                    or not isinstance(remote, dict) or ('video' in remote) != with_remote_video
+                    or ('screencast' in manifest) != with_screen_cast
+                    or ('gtk3' in manifest) != with_gtk3):
+                raise FileExistsError(f'Bundle already exists with a different revision or configuration: {name}')
+            if prefix := os.environ.get(QT_RUNTIME_ENV):
+                requested = Path(prefix).expanduser()/'build.json'
+                bundled = directory/'.local/qt-wayland/build.json'
+                if not requested.is_file() or requested.read_bytes() != bundled.read_bytes():
+                    raise FileExistsError(f'Bundle already exists with a different Qt runtime: {name}')
+            return manifest
+
+        # A concurrent retry shares the sealed result without repeating the build.
+        # Keep activation and launch independent of the build duration.
+        with self.locked('.stage.lock'):
+            if os.path.lexists(target):
+                return reuse()
+            with tempfile.TemporaryDirectory(prefix='.build-', dir=self.versions) as temporary:
+                candidate = Path(temporary)
+                archive_revision(commit, candidate)
+                prepare_runtime(candidate)
+                gtk3 = None if without_gtk3 else prepare_gtk3(candidate)
+                remote = prepare_remote(candidate) if with_remote else None
+                if with_remote_video:
+                    remote['video'] = prepare_video(candidate)
+                screencast = prepare_screencast(candidate) if with_screen_cast else None
+                build(candidate, profile)
+                payload = fingerprint(candidate, seal=True)
+                manifest = dict(schema=BUNDLE_SCHEMA, name=name, commit=commit, profile=profile, payload=payload)
+                if gtk3 is not None:
+                    manifest['gtk3'] = gtk3
+                if remote is not None:
+                    manifest['remote'] = remote
+                if screencast is not None:
+                    manifest['screencast'] = screencast
+                with (candidate/MANIFEST).open('x') as file:
+                    json.dump(manifest, file, indent=2)
+                    file.write('\n')
+                    file.flush()
+                    os.fchmod(file.fileno(), 0o444)
+                    os.fsync(file.fileno())
+                try:
+                    self.publish(candidate, name)
+                except FileExistsError:
+                    # An install can publish while this build is running.
+                    return reuse()
+            return manifest
 
     def publish(self, candidate, name):
         target = self.versions/name
@@ -512,7 +540,7 @@ def main():
     parser.add_argument('--store', type=Path, default=ROOT/'.local/releases')
     parser.add_argument('--system-root', type=Path, default=SYSTEM_ROOT)
     commands = parser.add_subparsers(dest='command', required=True)
-    stage = commands.add_parser('stage', help='build a sealed bundle for the requested Git revision')
+    stage = commands.add_parser('stage', help='build or reuse a sealed bundle for the requested Git revision')
     stage.add_argument('name', type=version_name)
     stage.add_argument('--revision', default='HEAD')
     stage.add_argument('--profile', choices=('release', 'debug'), default='release')
