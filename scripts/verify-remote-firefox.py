@@ -413,15 +413,22 @@ def exercise_firefox(desk, browser, run, browser_home, record):
            clipboard=short_clipboard, files=short_files)
 
     old_lease = desk.leases[-1]
+    page.set_viewport_size({'width':900, 'height':700})
     page.locator('#fit').uncheck()
     assert not page.locator('#resize').is_checked()
+    screen = page.locator('#desktop > div')
+    scroll = screen.evaluate('screen => { screen.scrollTo(192, 140); return [screen.scrollLeft, screen.scrollTop]; }')
+    assert scroll == [192, 140], scroll
     page.reload(wait_until='domcontentloaded')
     desk.ready()
     display_state(desk, 1280, 800, DPR)
     assert not page.locator('#fit').is_checked() and not page.locator('#resize').is_checked()
+    restored_scroll = screen.evaluate('screen => [screen.scrollLeft, screen.scrollTop]')
+    assert restored_scroll == scroll, restored_scroll
     assert desk.leases[-1] != old_lease and desk.window(APP)['id'] == first_window
     assert notes().get('text') == transferred
-    record('Firefox reload keeps its separate display options and reconnects to the same Notes')
+    page.set_viewport_size(viewport)
+    record('Firefox reload keeps separate display options, native scroll and the original Notes', scroll=restored_scroll)
     return first_window
 
 

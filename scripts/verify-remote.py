@@ -517,20 +517,42 @@ try:
             result['stage'] = 'manual-fit-opt-out'
             page.set_viewport_size({'width': 900, 'height': 700})
             wait(fixed_fit, 'fixed desktop fits before switching to native size')
-            page.locator('#fit').uncheck()
+            fit = page.locator('#fit')
+            fit.uncheck()
             native = preview_geometry()
             assert native['fitted'] == [1280, 800] and native['fitted'][0] > native['area'][0], native
+            original_window = next(w['id'] for w in control.state()['state']['windows']
+                                   if w['pid'] == session['demo_pid'])
+
+            screen = page.locator('#desktop > div')
+            def preview_scroll():
+                return screen.evaluate('screen => [screen.scrollLeft, screen.scrollTop]')
+
+            screen.evaluate('screen => screen.scrollTo(224, 160)')
+            panned = preview_scroll()
+            assert panned == [224, 160], panned
+            fit.check()
+            wait(fixed_fit, 'whole desktop fits after viewing a panned native-size frame')
+            assert preview_scroll() == [0, 0]
+            fit.uncheck()
+            returned = result['native_size_scroll'] = dict(panned=panned, toggled=preview_scroll())
+            assert returned['toggled'] == panned, returned
+            assert leases[-1] == default_lease
+
+            page.locator('#reconnect').click()
+            page.locator('body[data-state="connected"]').wait_for(timeout=15000)
+            returned['reconnected'] = preview_scroll()
+            assert returned['reconnected'] == panned and leases[-1] != default_lease, returned
+            reconnected = leases[-1]
+            screen.evaluate('screen => screen.scrollTo(192, 140)')
             page.reload(wait_until='domcontentloaded')
             page.locator('body[data-state="connected"]').wait_for(timeout=15000)
-            assert leases[-1] != default_lease
-            assert not page.locator('#fit').is_checked() and not page.locator('#resize').is_checked()
+            assert leases[-1] != reconnected
+            assert not fit.is_checked() and not page.locator('#resize').is_checked()
             assert preview_geometry()['fitted'] == [1280, 800]
-            page.locator('#fit').check()
-            page.set_viewport_size({'width': 1440, 'height': 1040})
-            wait(fixed_fit, 're-enabled fit is stable in the wide browser view')
+            returned['reloaded'] = preview_scroll()
+            assert returned['reloaded'] == [192, 140], returned
             focus_browser('Luma Desktop')
-            record('manual native-size choice survives reloading the viewer', view=native)
-        assert page.locator('#fit').is_checked()
 
         def window():
             return next((w for w in control.state()['state']['windows'] if w['pid'] == session['demo_pid']), None)
@@ -556,10 +578,24 @@ try:
             wait(lambda: client_state().get('focused') is False and not window()['active'],
                  'Notes loses keyboard focus before the static pixel comparison')
 
-        def editor():
+        def editor(x=100):
             w = window()
             scale = control.state()['state']['outputs'][0]['scale']
-            click((w['x'] + 100) * scale, (w['y'] + 180) * scale)
+            click((w['x'] + x) * scale, (w['y'] + 180) * scale)
+
+        if verify_default_fit:
+            assert window()['id'] == original_window
+            editor(x=220)
+            page.keyboard.type('panned')
+            wait(lambda: client_state().get('text') == 'panned', 'mouse and keys reach Notes in restored native preview')
+            page.keyboard.press('Control+a')
+            page.keyboard.press('Backspace')
+            wait(lambda: client_state().get('text') == '', 'clear restored preview fixture input')
+            record('native-size preview restores its scroll after fit, reconnect and reload', view=native, scroll=returned)
+            fit.check()
+            page.set_viewport_size({'width': 1440, 'height': 1040})
+            wait(fixed_fit, 're-enabled fit is stable in the wide browser view')
+        assert page.locator('#fit').is_checked()
 
         if args.follow_window:
             def follow_layout(follow=True, scale=1):

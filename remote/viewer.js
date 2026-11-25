@@ -218,6 +218,15 @@ class ClearRFB extends RFB {
     }
     this._fixScrollbars();
   }
+  focus() {
+    this._canvas.focus({ preventScroll: true });
+  }
+  get previewScroll() {
+    return [this._screen.scrollLeft, this._screen.scrollTop];
+  }
+  restorePreviewScroll(position) {
+    this._screen.scrollTo(...position);
+  }
   inputConnected() {
     return this.transportConnected && this._rfbConnectionState === 'connected' && !this.viewOnly;
   }
@@ -357,6 +366,7 @@ const resizeDesktop = document.querySelector('#resize');
 const toolbar = document.querySelector('.actions');
 const displayOptionsKey = 'luma.viewer.display';
 let initialDisplayOptionsApplied = false;
+let nativePreviewScroll = [0, 0];
 const bandwidthSaving = document.querySelector('#bandwidth-saving');
 let bandwidthPreference = bandwidthSaving.checked ? true : null;
 const secondaryDisplay = document.querySelector('#secondary-display');
@@ -412,11 +422,21 @@ function restoreDisplayOptions(followWindow) {
   const follow = followWindow === true;
   fit.checked = saved?.fit !== false;
   resizeDesktop.checked = typeof saved?.resize === 'boolean' ? saved.resize : follow;
+  if (Array.isArray(saved?.nativeScroll) && saved.nativeScroll.length === 2 &&
+      saved.nativeScroll.every(value => Number.isFinite(value) && value >= 0)) {
+    nativePreviewScroll = saved.nativeScroll;
+  }
+}
+
+function rememberNativeScroll(client) {
+  if (!client.scaleViewport) nativePreviewScroll = client.previewScroll;
 }
 
 function saveDisplayOptions() {
   try {
-    sessionStorage.setItem(displayOptionsKey, JSON.stringify({ fit: fit.checked, resize: resizeDesktop.checked }));
+    sessionStorage.setItem(displayOptionsKey, JSON.stringify({
+      fit: fit.checked, resize: resizeDesktop.checked, nativeScroll: nativePreviewScroll,
+    }));
   } catch { /* The current page can still use the choices. */ }
 }
 
@@ -444,6 +464,7 @@ function state(name, text, canCancelConnect = false) {
 
 function stopClient(client) {
   if (!client) return;
+  if (client.inputConnected() && client._screen.isConnected) rememberNativeScroll(client);
   client.health?.stop();
   client.transportConnected = false;
   // Stop sends before ungrabbing: noVNC clears its pressed-key state while
@@ -624,6 +645,9 @@ async function connect(waitForRelease = false) {
     client.viewOnly = true;
     client.scaleViewport = fit.checked;
     client.resizeSession = false;
+    client._screen.addEventListener('scroll', () => {
+      if (rfb === client && connected) rememberNativeScroll(client);
+    }, { passive: true });
     client.addEventListener('connect', () => {
       if (rfb !== client) return;
       client.transportConnected = true;
@@ -784,6 +808,7 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
             client.focus();
           }
         }
+        if (!client.scaleViewport) client.restorePreviewScroll(nativePreviewScroll);
         renderScale.textContent = `渲染倍率 ${scale}×`;
         return;
       }
@@ -1093,8 +1118,11 @@ toolbar.addEventListener('focusin', ({ target }) => {
   }
 });
 fit.addEventListener('change', () => {
+  if (rfb?.inputConnected()) rememberNativeScroll(rfb);
   saveDisplayOptions();
-  if (rfb) rfb.scaleViewport = fit.checked;
+  if (!rfb) return;
+  rfb.scaleViewport = fit.checked;
+  if (rfb.inputConnected() && !fit.checked) rfb.restorePreviewScroll(nativePreviewScroll);
 });
 resizeDesktop.addEventListener('change', () => {
   saveDisplayOptions();
@@ -1148,6 +1176,7 @@ window.addEventListener('pagehide', () => {
   clearTimeout(outputTimer);
   release();
   stopClient(rfb);
+  if (initialDisplayOptionsApplied) saveDisplayOptions();
   state('disconnected', '已断开，桌面应用继续运行。');
   reconnect.disabled = false;
   void retireLease(lease);
