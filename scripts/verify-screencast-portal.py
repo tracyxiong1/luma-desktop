@@ -14,6 +14,7 @@ import signal
 import subprocess
 import sys
 import tempfile
+import time
 from uuid import uuid4
 
 from PIL import Image, ImageDraw
@@ -162,6 +163,32 @@ async def exercise(desktop, base, work, runtime, result, record):
         poller = select.poll()
         poller.register(descriptor, select.POLLHUP | select.POLLERR)
         assert any(flags & select.POLLHUP for _, flags in await asyncio.to_thread(poller.poll, 5000))
+
+    async def stop_frontend(frontend, key):
+        evidence = result[key] = dict(pid=frontend, blocked_notice=result['frontend_owner_fault'])
+        notice = base/'withheld-frontend-owner.json'
+        previous = notice.read_bytes() if notice.exists() else None
+        with os.fdopen(os.pidfd_open(frontend), 'rb') as process:
+            assert Path(f'/proc/{frontend}/exe').resolve(strict=True) == verify_frontend().resolve()
+            poller = select.poll()
+            poller.register(process.fileno(), select.POLLIN)
+            started = time.monotonic()
+            signal.pidfd_send_signal(process.fileno(), signal.SIGKILL)
+            assert any(flags & select.POLLIN for _, flags in await asyncio.to_thread(poller.poll, 5000))
+        evidence['process_exited'] = True
+        if result['frontend_owner_fault']:
+            observed = wait(lambda: data if notice.exists() and (data := notice.read_bytes()) != previous else None,
+                            'the original frontend owner notification was delivered to the test hook')
+            evidence['withheld'] = json.loads(observed)
+            assert evidence['withheld']['backend_pid'] == session['portal_backend_pid']
+        return started, evidence
+
+    def replacement_frontend(previous):
+        def recovered():
+            current = json.loads((desktop.run/'session.json').read_text())
+            if current['portal_status'] == 'running' and current['portal_frontend_pid'] != previous:
+                return current['portal_frontend_pid']
+        return wait(recovered, 'a replacement public portal is accepting requests', 15)
 
     async def stop_sharing(share, descriptor, banner):
         desktop.click(banner, dict(x=banner['width']-90, y=4, width=60, height=32))
@@ -324,21 +351,33 @@ async def exercise(desktop, base, work, runtime, result, record):
         descriptor = await client.remote(share, allowed=True)
         frontend = session['portal_frontend_pid']
         try:
-            with os.fdopen(os.pidfd_open(frontend), 'rb') as process:
-                assert Path(f'/proc/{frontend}/exe').resolve(strict=True) == verify_frontend().resolve()
-                signal.pidfd_send_signal(process.fileno(), signal.SIGKILL)
-            await retire_fd(descriptor)
+            wait(visible_indicator, 'a live stream and indicator before the frontend exits')
+            started, evidence = await stop_frontend(frontend, 'frontend_exit')
+            poller = select.poll()
+            poller.register(descriptor, select.POLLHUP | select.POLLERR)
+            events = await asyncio.to_thread(poller.poll, 5000)
+            evidence['media_events'] = [flags for _, flags in events]
+            evidence['elapsed_seconds'] = round(time.monotonic()-started, 3)
+            assert any(flags & select.POLLHUP for _, flags in events), evidence
             retired()
-
-            def recovered():
-                current = json.loads((desktop.run/'session.json').read_text())
-                return current['portal_status'] == 'running' and current['portal_frontend_pid'] != frontend
-
-            wait(recovered, 'a replacement public portal is accepting requests', 15)
+            replacement = replacement_frontend(frontend)
             await client.remote(share, allowed=False)
         finally:
             os.close(descriptor)
         record('frontend loss retires issued descriptors and recovery cannot reopen the old session')
+
+        if result['frontend_owner_fault']:
+            pending = await client.create()
+            assert await client.select(pending) == [0, {}]
+            await client.start(pending)
+            wait(prompt, 'an actual consent window is pending when the replacement frontend exits')
+            assert not pipe.exists() and not indicator()
+            started, evidence = await stop_frontend(replacement, 'pending_frontend_exit')
+            retired()
+            evidence['elapsed_seconds'] = round(time.monotonic()-started, 3)
+            replacement_frontend(replacement)
+            await client.remote(pending, allowed=False)
+            record('frontend exit also retires pending consent with its owner notification withheld')
 
         share, _ = await approved(client)
         descriptor = await client.remote(share, allowed=True)
@@ -355,6 +394,36 @@ async def exercise(desktop, base, work, runtime, result, record):
         for connection in connections:
             connection.disconnect()
             await connection.wait_for_disconnect()
+
+
+def withhold_frontend_owner_notice(base):
+    hook = base/'owner-notice-fixture'
+    hook.mkdir()
+    (hook/'sitecustomize.py').write_text("""
+import builtins
+import json
+import os
+from pathlib import Path
+import sys
+
+if sys.argv[0].endswith('scripts/portal_backend.py'):
+    original_import = builtins.__import__
+
+    def imported(name, *args, **kwargs):
+        module = original_import(name, *args, **kwargs)
+        if name == 'portal_screencast' and hasattr(module, 'ScreenCast'):
+            def withhold(self, sender):
+                destination = Path(OBSERVATION)
+                temporary = destination.with_suffix('.tmp')
+                temporary.write_text(json.dumps(dict(backend_pid=os.getpid(), sender=sender)))
+                temporary.replace(destination)
+            module.ScreenCast.owner_gone = withhold
+            builtins.__import__ = original_import
+        return module
+
+    builtins.__import__ = imported
+""".replace('OBSERVATION', repr(str(base/'withheld-frontend-owner.json'))))
+    return {'PYTHONPATH': os.pathsep.join(filter(None, (str(hook), os.environ.get('PYTHONPATH'))))}
 
 
 async def exercise_displays(desk, base, work, runtime, result, record):
@@ -677,6 +746,8 @@ def main():
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument('--dual-output', action='store_true')
     scope.add_argument('--window', action='store_true')
+    scope.add_argument('--frontend-owner-fault', action='store_true',
+                       help='withhold the D-Bus frontend owner notice from ScreenCast while testing frontend exit')
     options = parser.parse_args()
     runtime = verify()
     parent = ROOT/'.local/verification'
@@ -686,7 +757,8 @@ def main():
     base = Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
     print(base, flush=True)
     result = dict(passed=False, checks=[], remote_input=options.remote_input, dual_output=options.dual_output,
-                  window=options.window, compositor_sha256=digest(ROOT/'target/release/luma-compositor'),
+                  window=options.window, frontend_owner_fault=options.frontend_owner_fault,
+                  compositor_sha256=digest(ROOT/'target/release/luma-compositor'),
                   runtime=runtime.name)
     helpers, lock = SCREENSHOT['HELPERS'], SCREENSHOT['LOCK']
 
@@ -728,7 +800,9 @@ def main():
                     wallpaper.save(path)
                     path.chmod(0o600)
             with helpers['launch'](live, home, profile, remote=options.remote_input,
-                                   demo=not options.window, extra_args=flags) as (_, session):
+                                   demo=not options.window, extra_args=flags,
+                                   extra_env=withhold_frontend_owner_notice(base)
+                                   if options.frontend_owner_fault else None) as (_, session):
                 with ControlClient(session['runtime']) as control:
                     remote = RemoteInput(session, live, control) if options.remote_input else None
                     try:

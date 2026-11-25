@@ -1,6 +1,7 @@
 """ScreenCast sessions served to the supervised XDG Desktop Portal frontend."""
 import asyncio
 from dataclasses import dataclass
+import os
 from pathlib import Path
 import re
 import socket
@@ -61,6 +62,7 @@ class Session:
     request: str | None = None
     task: asyncio.Task | None = None
     closing: bool = False
+    finishing: bool = False
 
 
 class ScreenCast:
@@ -84,7 +86,7 @@ class ScreenCast:
         self.forget(session)
         if not session.closing:
             session.closing = True
-            if session.task is not None:
+            if session.task is not None and not session.finishing:
                 session.task.cancel()
 
     def forget(self, session):
@@ -170,6 +172,8 @@ class ScreenCast:
 
     async def serve_session(self, session, message):
         grant = publisher = daemon = None
+        frontend_fd = None
+        loop = asyncio.get_running_loop()
         started = False
         status = 2
         binary = self.runtime/'bin/publish'
@@ -177,6 +181,18 @@ class ScreenCast:
             pid = await self.backend.caller_pid(session.sender)
             if pid is None:
                 raise OSError('The frontend exited')
+            frontend_fd = os.pidfd_open(pid)
+            if not self.frontend.samefile(f'/proc/{pid}/exe'):
+                raise OSError('The ScreenCast frontend process changed')
+
+            def frontend_exited():
+                loop.remove_reader(frontend_fd)
+                self.retire(session)
+
+            # Keep the process lifetime independent of D-Bus owner delivery.
+            loop.add_reader(frontend_fd, frontend_exited)
+            if await self.backend.caller_pid(session.sender) != pid:
+                raise OSError('The ScreenCast frontend connection ended')
             grant = await self.capture.review(self.backend.environment, session.app, session.source_types)
             if grant is None:
                 status = 1
@@ -216,10 +232,13 @@ class ScreenCast:
         except (OSError, ValueError) as error:
             print(f'ScreenCast session ended: {error}', file=sys.stderr, flush=True)
         finally:
+            session.finishing = True
+            if frontend_fd is not None:
+                loop.remove_reader(frontend_fd)
+                os.close(frontend_fd)
             if grant is not None:
                 grant.close()
-            await stop(publisher)
-            await stop(daemon)
+            await asyncio.gather(stop(publisher), stop(daemon))
             self.forget(session)
             if self.active is session:
                 self.active = None
