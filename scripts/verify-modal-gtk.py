@@ -28,6 +28,8 @@ def main():
     parser.add_argument('--backend', choices=['wayland', 'x11'], default='wayland')
     parser.add_argument('--gtk3', choices=['system', 'luma'])
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug',
+                        help='build profile for a source checkout')
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--check-gtk-parent-unset', action='store_true',
                         help='check explicit parent removal, including the native Wayland protocol request')
@@ -49,6 +51,8 @@ def main():
         result['installed_bundle'] = dict(name=bundle_name, commit=bundle['commit'], profile=bundle['profile'])
     try:
         flags = ['--with-x11'] if args.backend == 'x11' else []
+        if bundle is None:
+            flags += ['--profile', args.profile]
         flags += ['--with-remote'] if args.remote_input else ['--max-output-size', '3200x2400']
         if args.gtk3:
             flags += ['--gtk3', args.gtk3]

@@ -172,9 +172,7 @@ impl Luma {
             return;
         }
         let mut layout = self.window_layouts.get(window).cloned().unwrap_or_default();
-        if layout.before_output_fit.take().is_some() {
-            layout.floating = self.retained_geometry(window);
-        }
+        layout.retain_floating_preference(self.retained_geometry(window));
         layout.maximized = axes;
         layout.drag_restore = None;
         if axes != (false, false) {
@@ -190,21 +188,40 @@ impl Luma {
     }
 
     pub fn x11_layout_geometry(&self, window: &Window) -> Option<Rectangle<i32, Logical>> {
+        self.x11_layout_target(window).map(|(rect, _)| rect)
+    }
+
+    /// Compute the configure target and whether it fitted a saved floating size.
+    fn x11_layout_target(&self, window: &Window) -> Option<(Rectangle<i32, Logical>, bool)> {
         let layout = self.window_layouts.get(window)?;
         if layout.fullscreen {
-            return self.window_output_rect(window);
+            return self.window_output_rect(window).map(|rect| (rect, false));
         }
         let mut rect = layout.floating.or_else(|| self.retained_geometry(window))?;
         let work = self.window_work_area(window)?;
         if layout.before_output_fit.is_some() {
             rect.loc = crate::window_state::fit_window_origin(rect, work);
-            return Some(rect);
+            return Some((rect, false));
         }
         if let Some(drag) = layout.drag_restore {
-            return Some(Rectangle::new(drag.location(rect.size), rect.size));
+            return Some((Rectangle::new(drag.location(rect.size), rect.size), false));
         }
         if let Some(tile) = layout.tile {
-            return Some(tile.rect(work));
+            return Some((tile.rect(work), false));
+        }
+        if layout.maximized == (false, false)
+            && layout.floating.is_some()
+            && self.mapped_windows.contains(window)
+        {
+            let limit = (rect.size.w.min(work.size.w), rect.size.h.min(work.size.h)).into();
+            if limit != rect.size {
+                if let Some(surface) = window.x11_surface().filter(|surface| x11_can_fit(surface)) {
+                    let fitted = fit_x11_size(surface, limit);
+                    rect.size = fitted.unwrap_or(rect.size);
+                    rect.loc = crate::window_state::fit_window_origin(rect, work);
+                    return Some((rect, fitted.is_some()));
+                }
+            }
         }
         let output = self.window_output_rect(window)?;
         if layout.maximized.0 {
@@ -225,7 +242,7 @@ impl Luma {
                 output.loc.y + (output.size.h - rect.size.h).max(0),
             );
         }
-        Some(rect)
+        Some((rect, false))
     }
 
     fn x11_tile_is_invalid(&self, window: &Window) -> bool {
@@ -260,10 +277,11 @@ impl Luma {
         if self.x11_tile_is_invalid(window) {
             self.window_layouts.get_mut(window).unwrap().tile = None;
         }
-        let Some(rect) = self.x11_layout_geometry(window) else {
+        let Some((rect, fitted)) = self.x11_layout_target(window) else {
             return;
         };
         let layout = self.window_layouts.get_mut(window).unwrap();
+        layout.configured_floating_fit = fitted.then_some(rect);
         let x11 = layout.x11.get_or_insert_with(|| X11Layout {
             confirmed: Some(surface.geometry()),
             ..Default::default()
@@ -360,6 +378,7 @@ impl Luma {
             && !layout.fullscreen
             && layout.tile.is_none()
             && !follow_pointer
+            && layout.configured_floating_fit.is_none()
             && layout
                 .before_output_fit
                 .is_none_or(|size| size == rect.size)
@@ -367,6 +386,7 @@ impl Luma {
             self.window_layouts.remove(window);
         } else {
             let current = self.window_layouts.get_mut(window).unwrap();
+            current.commit_floating_fit();
             current.applied_tile = layout
                 .tile
                 .filter(|_| !layout.fullscreen && layout.drag_restore.is_none())

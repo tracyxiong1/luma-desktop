@@ -173,9 +173,14 @@ def check_layout(control, session, run, command, client, ev, record, configure_o
     layout('unmaximize')
     wait(lambda: parent()['layout_pending'] and not parent()['visible'], 'hidden layout request waits for a buffer')
     command('deiconify'); wait(lambda: parent()['active'], 'hidden exit restored')
-    expect([min(x, max(0, 640-width)), min(y, max(0, 480-height)), width, height])
+    wx, wy, ww, wh = work_area()
+    fitted_width, fitted_height = min(width, ww), min(height, wh)
+    expect([max(wx, min(x, wx + ww - fitted_width)), max(wy, min(y, wy + wh - fitted_height)),
+            fitted_width, fitted_height])
     input_text('scaled-floating', 2)
     capture(session['display'], session['xauthority'], run/'x11-layout-restored-2x.png', session['host_window'])
     configure_output(1280, 800, 1)
+    wait(lambda: rect(parent())[2:] == [width, height] and not parent()['layout_pending'],
+         'same X11 window recovers its original floating size')
     command('geometry')
-    record('filled/fullscreen minimize, hidden state exit and output shrink preserve X11 identity, original size and actual 2x-scaled input')
+    record('hidden layout exit fits the 2x work area and retains actual input and the original floating size')

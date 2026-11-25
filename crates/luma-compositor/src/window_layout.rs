@@ -65,6 +65,24 @@ impl WindowLayout {
             .unwrap_or(rect.size)
     }
 
+    pub(crate) fn retain_floating_preference(&mut self, current: Option<Rectangle<i32, Logical>>) {
+        if self.before_output_fit.is_some() {
+            self.floating = current.map(|mut rect| {
+                rect.size = self.preferred_floating_size(rect);
+                rect
+            });
+            self.pending = None;
+            self.before_output_fit = None;
+        }
+    }
+
+    pub(crate) fn commit_floating_fit(&mut self) {
+        if let Some(fit) = self.configured_floating_fit.take() {
+            self.before_output_fit = self.floating.map(|rect| rect.size);
+            self.floating = Some(fit);
+        }
+    }
+
     pub(crate) fn restored(
         floating: Rectangle<i32, Logical>,
         maximized: (bool, bool),
@@ -363,18 +381,13 @@ impl Luma {
         &mut self,
         window: &Window,
         tile: Tile,
-        mut floating: Rectangle<i32, Logical>,
+        floating: Rectangle<i32, Logical>,
         output: Option<Output>,
     ) {
         let output = output.or_else(|| self.window_output(window).cloned());
         let layout = self.window_layouts.entry(window.clone()).or_default();
         layout.output = output;
-        if window.toplevel().is_some() {
-            floating.size = layout.preferred_floating_size(floating);
-        }
-        if layout.before_output_fit.take().is_some() {
-            layout.floating = None;
-        }
+        layout.retain_floating_preference(Some(floating));
         layout.floating.get_or_insert(floating);
         layout.tile = Some(tile);
         layout.drag_restore = None;
@@ -394,16 +407,7 @@ impl Luma {
             return false;
         }
         let mut layout = self.window_layouts.get(window).cloned().unwrap_or_default();
-        if layout.before_output_fit.is_some() {
-            layout.floating = self.retained_geometry(window).map(|mut rect| {
-                if window.toplevel().is_some() {
-                    rect.size = layout.preferred_floating_size(rect);
-                }
-                rect
-            });
-            layout.pending = None;
-            layout.before_output_fit = None;
-        }
+        layout.retain_floating_preference(self.retained_geometry(window));
         layout.drag_restore = None;
         if let Some(tile) = Tile::from_command(command) {
             if !self.can_tile(window)
@@ -671,10 +675,7 @@ impl Luma {
             layout.save_on_commit = false;
         }
         if latest_committed {
-            if let Some(fit) = layout.configured_floating_fit.take() {
-                layout.before_output_fit = layout.floating.map(|rect| rect.size);
-                layout.floating = Some(fit);
-            }
+            layout.commit_floating_fit();
         }
         if latest_committed
             && layout.maximized == (false, false)

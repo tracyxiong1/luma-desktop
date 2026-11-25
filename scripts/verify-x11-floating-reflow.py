@@ -9,6 +9,7 @@ import re
 import runpy
 import shutil
 import subprocess
+import sys
 import tempfile
 import traceback
 
@@ -46,7 +47,8 @@ def exercise(desk, remote, home, xterm, result):
 
     def observed(title, original, size, area):
         w = window(title)
-        if not w or w['layout_pending'] or w['maximized'] or w['fullscreen']:
+        if (not w or w['layout_pending'] or w['maximized_horizontal']
+                or w['maximized_vertical'] or w['fullscreen']):
             return None
         assert all(w[key] == original[key] for key in ('id', 'pid', 'x11_id'))
         if (w['width'], w['height']) != size or (w['buffer']['width'], w['buffer']['height']) != size:
@@ -110,11 +112,14 @@ def exercise(desk, remote, home, xterm, result):
     result['checks'].append('the_original_sizes_return_when_space_is_available')
 
     xid = str(gtk['x11_id'])
+    def set_hints(**limits):
+        subprocess.run(['/usr/bin/python3', '-c', SET_HINTS, xid, json.dumps(limits)],
+                       env=x11, check=True, timeout=5)
+
+    aspect_hints = dict(minimum=[360, 270], base=[0, 0], increments=[16, 12], aspect=[4, 3, 4, 3])
     query('xdotool', 'windowsize', xid, '896', '672')
     snapshot('aspect_wide', GTK, gtk, (896, 672), wide)
-    subprocess.run(['/usr/bin/python3', '-c', SET_HINTS, xid, json.dumps({
-        'minimum': [360, 270], 'base': [0, 0], 'increments': [16, 12], 'aspect': [4, 3, 4, 3],
-    })], env=x11, check=True, timeout=5)
+    set_hints(**aspect_hints)
     activate_window_menu(desk.control, desk.run, terminal['id'], desk.send, operation='minimize')
     wait(lambda: any(w['id'] == terminal['id'] and w['minimized'] for w in desk.state()['windows']),
          'the original xterm is minimized')
@@ -132,14 +137,86 @@ def exercise(desk, remote, home, xterm, result):
     snapshot('manual_expanded', GTK, gtk, (896, 672), wide)
     result['checks'].append('an_explicit_x11_resize_is_preserved_on_output_growth')
 
-    subprocess.run(['/usr/bin/python3', '-c', SET_HINTS, xid, json.dumps({'minimum': [800, 600]})],
-                   env=x11, check=True, timeout=5)
+    set_hints(minimum=[800, 600])
     assert output(640, 480) == narrow
     # The app's minimum is larger than the work area. Verify the actual
     # unscaled buffer and server geometry while the reachable origin is retained.
     w = snapshot('cannot_fit', GTK, gtk, (896, 672), wide)
     assert (w['x'], w['y']) == (narrow['x'], narrow['y'])
     result['checks'].append('a_minimum_larger_than_the_output_keeps_the_existing_size')
+
+    def request_state(original, action, state, *extra):
+        query(sys.executable, str(ROOT/'scripts/x11-modal-state.py'), str(original['x11_id']),
+              action, '--state', state, *extra)
+
+    def mode(title, state, size):
+        def committed():
+            w = window(title)
+            if (w and not w['layout_pending'] and w[state] and (w['width'], w['height']) == size
+                    and (w['buffer']['width'], w['buffer']['height']) == size):
+                return w
+            return None
+        return wait(committed, f'{title} is {state} at {size}')
+
+    set_hints(**aspect_hints)
+    assert output(1280, 900) == wide
+    snapshot('before_layout_restore', GTK, gtk, (896, 672), wide)
+    query('xdotool', 'windowsize', str(terminal['x11_id']), *map(str, initial))
+    snapshot('before_layout_restore', XTERM, terminal, initial, wide)
+    request_state(terminal, 'add', 'horizontal', '--second', 'vertical')
+    mode(XTERM, 'maximized', (wide['width'], wide['height']))
+    activate_window_menu(desk.control, desk.run, gtk['id'], desk.send)
+    request_state(gtk, 'add', 'fullscreen')
+    mode(GTK, 'fullscreen', (1280, 900))
+    assert output(640, 480) == narrow
+    mode(GTK, 'fullscreen', (640, 480))
+    # GTK republishes its own hints as it enters fullscreen.
+    set_hints(**aspect_hints)
+    result['gtk_hints_at_restore'] = query('xprop', '-id', xid, 'WM_NORMAL_HINTS')
+    request_state(gtk, 'remove', 'fullscreen')
+    result['gtk_first_restored'] = wait(
+        lambda: w if (w := window(GTK)) and not w['layout_pending'] and not w['fullscreen'] else None,
+        'GTK exits fullscreen')
+    snapshot('narrow_layout_restore', GTK, gtk, (432, 324), narrow)
+    assert '_NET_WM_STATE_FULLSCREEN' not in query('xprop', '-id', xid, '_NET_WM_STATE')
+    mode(XTERM, 'maximized', (narrow['width'], narrow['height']))
+    request_state(terminal, 'remove', 'horizontal', '--second', 'vertical')
+    snapshot('narrow_layout_restore', XTERM, terminal, tmp_size, narrow)
+    assert '_NET_WM_STATE_MAXIMIZED_' not in query('xprop', '-id', str(terminal['x11_id']), '_NET_WM_STATE')
+    result['checks'].append('ewmh_restore_fits_aspect_and_terminal_grid_to_the_current_work_area')
+
+    activate_window_menu(desk.control, desk.run, terminal['id'], desk.send)
+    desk.send('type', '--clearmodifiers', '--', 'stty size > restore-grid.txt')
+    desk.send('key', 'Return')
+    restored_grid = home/'restore-grid.txt'
+    result['restored_grid'] = wait(lambda: restored_grid.read_text().strip() if restored_grid.is_file() else None,
+                                   'the restored xterm accepts input')
+    assert result['restored_grid'] == result['grid']
+
+    activate_window_menu(desk.control, desk.run, gtk['id'], desk.send)
+    request_state(gtk, 'add', 'fullscreen')
+    mode(GTK, 'fullscreen', (640, 480))
+    set_hints(**aspect_hints)
+    request_state(gtk, 'remove', 'fullscreen')
+    snapshot('second_narrow_layout_restore', GTK, gtk, (432, 324), narrow)
+    request_state(terminal, 'add', 'horizontal', '--second', 'vertical')
+    mode(XTERM, 'maximized', (narrow['width'], narrow['height']))
+    request_state(terminal, 'remove', 'horizontal', '--second', 'vertical')
+    snapshot('second_narrow_layout_restore', XTERM, terminal, tmp_size, narrow)
+    assert output(1280, 900) == wide
+    snapshot('expanded_after_layout_restore', GTK, gtk, (896, 672), wide)
+    snapshot('expanded_after_layout_restore', XTERM, terminal, initial, wide)
+    result['checks'].append('the_same_x11_windows_recover_their_original_size_after_nested_layout_changes')
+
+    request_state(gtk, 'add', 'fullscreen')
+    mode(GTK, 'fullscreen', (1280, 900))
+    assert output(640, 480) == narrow
+    mode(GTK, 'fullscreen', (640, 480))
+    set_hints(minimum=[800, 600])
+    request_state(gtk, 'remove', 'fullscreen')
+    w = snapshot('restore_minimum_exceeds_output', GTK, gtk, (896, 672), wide)
+    assert (w['x'], w['y']) == (narrow['x'], narrow['y'])
+    result['checks'].append('a_minimum_larger_than_the_output_preserves_size_and_reachable_origin_on_restore')
 
 
 def main():
@@ -148,8 +225,10 @@ def main():
     args = parser.parse_args()
     report = Path(tempfile.mkdtemp(prefix='x11-floating-reflow-', dir=ROOT/'.local/verification'))
     print(report, flush=True)
-    paths = ('scripts/verify-x11-floating-reflow.py', 'scripts/verify-x11-window-tiling.py', 'tests/clients/gtk_probe.py',
+    paths = ('scripts/verify-x11-floating-reflow.py', 'scripts/verify-x11-window-tiling.py',
+             'scripts/x11-modal-state.py', 'tests/clients/gtk_probe.py',
              'crates/luma-compositor/src/window_layout.rs', 'crates/luma-compositor/src/window_state.rs',
+             'crates/luma-compositor/src/window_placement.rs',
              'crates/luma-compositor/src/x11_layout.rs', 'crates/luma-compositor/src/xwayland.rs')
     result = dict(passed=False, remote=args.remote_input, checks=[], sources={
         path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths})
