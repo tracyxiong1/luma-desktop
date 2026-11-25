@@ -16,11 +16,13 @@ LAUNCHER_VERSION = '0.1.0'
 HOST_RUNTIME = ('bash', 'coreutils', 'dbus-bin', 'dbus-daemon', 'libegl1', 'libgl1',
                 'libgl1-mesa-dri', 'libxkbcommon0', 'libxres1', 'util-linux',
                 'x11-xkb-utils', 'xauth', 'xdotool', 'xvfb')
-VIDEO_HOST_RUNTIME = ('libbrotli1', 'libc6 (>= 2.34)', 'libdw1', 'libffi8', 'libglib2.0-0 (>= 2.70)',
+MEDIA_HOST_RUNTIME = ('libc6 (>= 2.34)', 'libglib2.0-0 (>= 2.70.0)')
+VIDEO_HOST_RUNTIME = ('libbrotli1', 'libdw1', 'libffi8',
                       'libgnutls30', 'libgssapi-krb5-2', 'libnghttp2-14', 'libnspr4', 'libnss3',
                       'liborc-0.4-0', 'libpsl5', 'libpython3.11', 'libsqlite3-0', 'libssl3',
                       'libunwind8', 'libvpx7', 'libx11-6', 'libxdamage1', 'libxext6', 'libxfixes3',
                       'libxml2', 'zlib1g')
+SCREENCAST_HOST_RUNTIME = ('libsystemd0',)
 LAUNCHER = '''#!/bin/sh
 set -eu
 script=$(readlink -f "$0")
@@ -96,7 +98,11 @@ def bundle_deb(directory, manifest, output, version):
     python = (f'python3 (>= {major}.{minor})', f'python3 (<< {major}.{minor + 1})')
     locker = ('libcairo2', 'libpam0g', 'libwayland-client0') if (
         directory/'.local/session-lock/luma-lock').is_file() else ()
-    video = VIDEO_HOST_RUNTIME if 'video' in manifest.get('remote', {}) else ()
+    with_video = 'video' in manifest.get('remote', {})
+    with_screencast = 'screencast' in manifest
+    media = MEDIA_HOST_RUNTIME if with_video or with_screencast else ()
+    video = VIDEO_HOST_RUNTIME if with_video else ()
+    screencast = SCREENCAST_HOST_RUNTIME if with_screencast else ()
     gtk3 = ('libgtk-3-0',) if 'gtk3' in manifest else ()
 
     def populate(stage):
@@ -111,6 +117,7 @@ def bundle_deb(directory, manifest, output, version):
 
     package = f'luma-desktop-release-{slot}'
     result = build_deb(output, package, version, 'Luma Desktop sealed release bundle',
-                       (f'{LAUNCHER_PACKAGE} (>= {LAUNCHER_VERSION})', *HOST_RUNTIME, *python, *locker, *video, *gtk3),
+                       (f'{LAUNCHER_PACKAGE} (>= {LAUNCHER_VERSION})', *HOST_RUNTIME, *python,
+                        *locker, *media, *video, *screencast, *gtk3),
                        populate)
     return dict(result, bundle=f'system:{slot}')
