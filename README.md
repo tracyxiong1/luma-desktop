@@ -286,6 +286,8 @@ scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-x11
 
 主屏宽度低于 480 逻辑像素时，顶栏收紧间距，优先显示菜单和时钟。通知中心和应用菜单分别显示为 **Alerts** 和 **App**。[紧凑顶栏验证](docs/verification/2026-11-16-m1-top-menu.md#320-像素主屏的紧凑顶栏)
 
+顶栏和 Dock 打开的桌面与窗口菜单会随主屏调整宽度和高度。菜单与 Dock 横向重叠时，底边停在 Dock 上方。按 Tab 可将底部操作滚入视野。[窄屏桌面与窗口菜单验证](docs/verification/2026-11-16-m1-top-menu.md#窄屏桌面与窗口菜单)
+
 点击菜单栏 **Controls** 可查看实际显示尺寸、缩放、UPower 电池状态、NetworkManager 网络状态和 BlueZ 蓝牙连接，用滑块调整音量或切换静音。展开 **Show output devices** 可选择默认音频输出。启动会话时用 `--audio-socket PATH` 选择本地 PulseAudio 兼容服务。[控制中心验证](docs/verification/2026-11-20-m3-control-center.md) · [音频控制验证](docs/verification/2026-11-20-m3-audio-controls.md) · [电源状态验证](docs/verification/2026-11-20-m3-power-status.md) · [网络状态验证](docs/verification/2026-11-20-m3-network-status.md) · [蓝牙状态验证](docs/verification/2026-11-20-m3-bluetooth-status.md)
 
 控制中心内容超出可用高度时，可以用滚轮浏览。按 Tab 会把当前控件滚入视野。当弹窗和 Dock 横向重叠时，弹窗底边停在 Dock 上方。[窄屏控制中心验证](docs/verification/2026-11-20-m3-control-center.md#窄屏滚动与-dock-避让)
