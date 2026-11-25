@@ -315,6 +315,19 @@ impl Luma {
         }) || self.x11_applied_layout(window).1
     }
 
+    pub(crate) fn fullscreen_ancestor<'a>(&'a self, mut window: &'a Window) -> Option<&'a Window> {
+        let mut visited = Vec::new();
+        while !self.window_is_fullscreen(window) {
+            let parent = self.window_parents.get(window)?;
+            if visited.contains(&parent) || parent == window {
+                return None;
+            }
+            visited.push(window);
+            window = parent;
+        }
+        Some(window)
+    }
+
     pub fn window_is_constrained(&self, window: &Window) -> bool {
         self.window_layouts.get(window).is_some_and(|s| {
             s.maximized.0
@@ -771,26 +784,16 @@ impl Luma {
         if self.workspaces.desktop_shown || self.desktop_items_revealed_on(output) {
             return None;
         }
-        let mut top = self.space.elements().rfind(|w| {
+        let top = self.space.elements().rfind(|w| {
             !self.is_shell(w)
                 && self.window_workspace_admitted(w)
                 && self.on_current_workspace(w)
                 && self.grouped_work_contains(w)
-                && self.window_output(w) == Some(output)
+                && self.window_output(self.fullscreen_ancestor(w).unwrap_or(w)) == Some(output)
                 && !w.x11_surface().is_some_and(|x| x.is_override_redirect())
                 && self.mapped_windows.contains(*w)
         })?;
-        let mut visited = Vec::new();
-        loop {
-            if self.window_is_fullscreen(top) {
-                return Some(top.clone());
-            }
-            if visited.contains(&top) {
-                return None;
-            }
-            visited.push(top);
-            top = self.window_parents.get(top)?;
-        }
+        self.fullscreen_ancestor(top).cloned()
     }
 
     pub fn window_is_presented(&self, window: &Window) -> bool {
@@ -851,6 +854,11 @@ impl Luma {
         self.window_workspace_admitted(window)
             && self.window_on_desktop_scene(window)
             && (!self.is_wallpaper(window) || self.wallpaper_output(window) == Some(output))
+            // A client can attach a wider buffer than the fullscreen configure.
+            // Use the assigned output for both scene composition and hit testing.
+            && self
+                .fullscreen_ancestor(window)
+                .is_none_or(|full| self.window_output(full) == Some(output))
             && (!self.desktop_items_revealed_on(output)
                 || (self.is_shell(window)
                     && (!self.is_content_dialog(window) || self.is_desktop_content_dialog(window))))

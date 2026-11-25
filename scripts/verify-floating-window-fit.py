@@ -238,7 +238,10 @@ def exercise_compact_minimum(desk, home, browser, result):
     page = home/'fit-probe.html'
     page.write_text('''<!doctype html>
 <title>Luma Chrome fit</title>
-<style>textarea { position: fixed; inset: 12px; font-size: 20px; }</style>
+<style>
+textarea { position: fixed; inset: 12px; font-size: 20px; }
+@media (min-height: 400px) { textarea { background: rgb(240,168,36); } }
+</style>
 <textarea aria-label="Resize input" placeholder="Resize input"></textarea>
 <script>
 const field = document.querySelector('textarea');
@@ -266,7 +269,8 @@ report();
     wait(lambda: desk.window(CHROME)['title'].startswith('Luma Chrome fit'), 'Chrome paints the local fixture')
     before = observe('wide', wide_area, start)
 
-    area = result['compact_work_area'] = resize(640, 480)['work_area']
+    compact_output = resize(640, 480)
+    area = result['compact_work_area'] = compact_output['work_area']
     compact_size = (minimum[0], area['height'])
     window = observe('compact', area, compact_size)
     result['checks'].append('Chrome follows both axes as far as its actual minimum allows')
@@ -279,6 +283,13 @@ report();
                zip(re.match(viewport, narrow_title).groups(), re.match(viewport, before['title']).groups()))
     result['chrome_viewport_title'] = narrow_title
     result['checks'].append('the resized Chrome page receives real input')
+
+    secondary = desk.state()['outputs'][1]
+    overflow_point = (secondary['x']+60, 220)
+    desk.send('mousemove', *overflow_point, 'click', 1, 'type', '--clearmodifiers', '--', 'overflow')
+    wait(lambda: desk.window(CHROME)['title'].endswith('pointer overflow - Google Chrome'),
+         'the floating Chrome overhang on the secondary receives real pointer and keyboard input')
+    result['checks'].append('the portion of the floating browser on the secondary remains interactive')
     if not desk.remote:
         screenshot = desk.run/'compact-chrome.png'
         capture(desk.session['display'], desk.session['xauthority'], screenshot, desk.session['host_window'])
@@ -286,15 +297,38 @@ report();
 
     desk.send('key', 'F11')
     fullscreen = wait(lambda: window if (window := desk.window(CHROME))['fullscreen']
-                      and not window['layout_pending'] else None, 'Chrome enters fullscreen on the compact output')
+                      and not window['layout_pending'] and window['height'] == compact_output['height']
+                      and window['title'].startswith(f"Luma Chrome fit {window['width']}x{window['height']} ")
+                      else None, 'Chrome presents a matching fullscreen surface and viewport on the compact output')
     result['compact_fullscreen'] = {name: fullscreen[name] for name in ('x', 'y', 'width', 'height')}
+
+    def painted():
+        image = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+        if image.getpixel((160, 220)) == (240, 168, 36):
+            return image
+
+    shot = wait(painted, 'the real fullscreen probe paints the primary')
+    desk.send('mousemove', 160, 220)
+    wait(lambda: desk.control.request('metrics')['pointer_window'] == fullscreen['id'],
+         'the primary still dispatches pointer input to fullscreen Chrome')
+    desk.send('mousemove', *overflow_point, 'sleep', .2)
+    result['fullscreen_scope'] = dict(primary_rgb=shot.getpixel((160, 220)), secondary_rgb=shot.getpixel(overflow_point),
+                                      secondary_point=overflow_point,
+                                      secondary_pointer_window=desk.control.request('metrics')['pointer_window'])
+    screen = desk.run/'compact-chrome-fullscreen.png'
+    shot.save(screen)
+    result['fullscreen_screenshot'] = str(screen.relative_to(ROOT))
+    assert result['fullscreen_scope']['secondary_rgb'] != (240, 168, 36), result['fullscreen_scope']
+    assert result['fullscreen_scope']['secondary_pointer_window'] != fullscreen['id'], result['fullscreen_scope']
+    result['checks'].append('the fullscreen browser paints and receives pointer input only on its assigned output')
+
     desk.send('key', 'F11')
     observe('after_fullscreen', area, compact_size)
     result['checks'].append('exiting fullscreen restores the same fitted floating window')
 
     resize(2560, 900)
     restored = observe('reexpanded', wide_area, start)
-    assert restored['title'].endswith('pointer narrow - Google Chrome')
+    assert restored['title'].endswith('pointer overflow - Google Chrome')
     result['checks'].append('the original Chrome window and page survive expansion')
 
     desk.send('key', 'ctrl+shift+w')
@@ -324,7 +358,8 @@ def main():
              'crates/luma-compositor/src/window_layout.rs', 'crates/luma-compositor/src/window_state.rs',
              'crates/luma-compositor/src/window_placement.rs', 'crates/luma-compositor/src/tiling.rs',
              'crates/luma-compositor/src/startup_fit.rs', 'crates/luma-compositor/src/grabs/move_grab.rs',
-             'crates/luma-compositor/src/grabs/resize_grab.rs', 'scripts/validation_dock.py',
+             'crates/luma-compositor/src/grabs/resize_grab.rs', 'crates/luma-compositor/src/winit/render.rs',
+             'crates/luma-compositor/src/control.rs', 'scripts/validation_dock.py', 'scripts/capture.py',
              'scripts/verify-floating-window-fit.py')
     result = dict(passed=False, remote=args.remote_input, live_output=args.live_output,
                   compact_minimum=args.compact_minimum, checks=[], windows={}, first_mapped={}, after_change={}, observed={},
