@@ -200,6 +200,8 @@ python3 scripts/verify-files.py --preview-animation
 
 文件列表接受方向键、Home、End 和 Page Up／Page Down。翻页步长取决于当前可见行数。多选时按住 Shift 扩展选区，按住 Ctrl 只移动焦点，按 Ctrl+Space 增减焦点所在的一项。打开文件时，焦点在文件行，Enter 提交选区。如果选区为空，窗口会提示先选择一项。焦点在目录行时，Enter 进入目录。多选目录用 **Select folder** 提交所选目录。[键盘多选验证](../docs/verification/2026-11-16-m2-file-chooser.md#键盘增减不相邻的选中项)
 
+Ctrl+Space 改变选中数量时，读屏会播报当前总数。尝试提交空选区时，读屏会读出选择提示，窗口保留焦点供继续选择。[Orca 播报验证](../docs/verification/2026-11-16-m2-file-chooser.md#读屏播报选区数量)
+
 在保存对话框中，用键盘选中文件会把该文件名填入名称框。选中目录时保留草稿名称。[选择器翻页验证](../docs/verification/2026-11-16-m2-file-chooser.md#文件选择器翻页与提交选区)
 
 在多文件打开对话框中，跨过文件夹的范围选区只保留文件。焦点可以移到文件夹，纯文件夹范围保留焦点所在目录，可用 **Open** 进入。[多文件选择验证](../docs/verification/2026-11-16-m2-file-chooser.md#多文件选区与文件夹导航)
