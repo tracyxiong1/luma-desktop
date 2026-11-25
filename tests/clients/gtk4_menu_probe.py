@@ -40,7 +40,7 @@ class MenuProbe(Gtk.Application):
         for index in range(1, 17):
             if index == 2:
                 items.append('Unavailable between commands', 'win.disabled-command')
-            items.append(f'Command {index:02}', f'win.command::{index:02}')
+            items.append(f'Command {index:02}', f'win.command-{index:02}::{index:02}')
         commands.append_section('Commands list', items)
         commands.append('Unavailable last', 'win.disabled-command')
         menu.append_submenu('Commands', commands)
@@ -68,9 +68,16 @@ class MenuProbe(Gtk.Application):
         disabled = Gio.SimpleAction.new('disabled-command', None)
         disabled.set_enabled(False)
         self.window.add_action(disabled)
-        command = Gio.SimpleAction.new('command', GLib.VariantType.new('s'))
-        command.connect('activate', self.run_command)
-        self.window.add_action(command)
+        self.commands = {}
+        for index in range(1, 17):
+            name = f'{index:02}'
+            command = Gio.SimpleAction.new(f'command-{name}', GLib.VariantType.new('s'))
+            command.connect('activate', self.run_command)
+            self.window.add_action(command)
+            self.commands[name] = command
+        updates = Gio.SimpleAction.new('command-enabled', GLib.VariantType.new('(sb)'))
+        updates.connect('activate', self.update_enabled)
+        self.window.add_action(updates)
         self.window.set_child(Gtk.Label(label='GTK 4 application menu'))
         self.update_title()
         self.window.present()
@@ -92,6 +99,12 @@ class MenuProbe(Gtk.Application):
 
     def run_command(self, _action, target):
         self.window.set_title('GTK 4 command ' + target.get_string())
+
+    def update_enabled(self, _action, parameters):
+        name, enabled = parameters.unpack()
+        targets = self.commands.values() if name == 'all' else (self.commands[name],)
+        for command in targets:
+            command.set_enabled(enabled)
 
 
 if __name__ == '__main__':

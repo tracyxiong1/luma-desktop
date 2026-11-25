@@ -65,6 +65,14 @@ Popup {
         const index = selectableRow(start, direction)
         if (index >= 0) focusRow(index)
     }
+    function restoreSelection(opening) {
+        if (!visible || !list.activeFocus || preparing || !bridge.windowMenuFocused(menu)
+                || opening !== bridge.windowMenuOpening(menu)) return
+        const current = list.currentIndex
+        const next = selectableRow(Math.max(0, current), 1)
+        if (next !== current)
+            focusRow(next >= 0 ? next : selectableRow(current - 1, -1))
+    }
     function beginPreparation(index, menuId) {
         const opening = bridge.windowMenuOpening(menu)
         if (!opening.length) return
@@ -131,6 +139,7 @@ Popup {
             if (reply.accepted && reply.menu_id > 0 && !menu.path.some(step => step.menuId === reply.menu_id))
                 menu.originalTopology = menu.source.topology
             if (menu.originalTopology !== menu.source.topology) menu.close()
+            else Qt.callLater(menu.restoreSelection, menu.bridge.windowMenuOpening(menu))
         }
     }
     background: PopupBackdrop { appearance: theme }

@@ -224,6 +224,40 @@ bus.call_sync(sys.argv[1], sys.argv[2], 'org.gtk.Actions', sys.argv[3],
 
     desk.send('key', 'End')
     focused_command('Command 16')
+    original_title = title()
+
+    def set_command_enabled(index, enabled):
+        state = 'true' if enabled else 'false'
+        fixture_call('Activate', f"('command-enabled', [<('{index}', {state})>], @a{{sv}} {{}})")
+
+    desk.send('keydown', 'Return')
+    try:
+        wait(lambda: desk.control.request('metrics')['system_keys']['physical_keys'] == 1,
+             'the real Return key is held on Command 16')
+        set_command_enabled('16', False)
+        wait(lambda: not menu()['entries'][1]['children'][rows['Command 16']]['enabled'],
+             'GTK publishes the change without removing Command 16')
+        focused_command('Command 15')
+    finally:
+        desk.send('keyup', 'Return')
+    wait(lambda: desk.control.request('metrics')['system_keys']['physical_keys'] == 0,
+         'Return releases while the original submenu stays open')
+    assert title() == original_title and menu()['opened'] and menu()['depth'] == 1
+    record('disabling the focused last command moves focus back without dispatching held Return')
+
+    desk.send('key', 'Home')
+    focused_command('Command 01')
+    set_command_enabled('01', False)
+    focused_command('Command 02')
+    record('disabling the focused first command advances to the next enabled command')
+
+    set_command_enabled('all', False)
+    wait(lambda: menu().get('opened') and menu().get('selection') == -1,
+         'an all-disabled page remains open without a selected command')
+    set_command_enabled('16', True)
+    focused_command('Command 16')
+    record('a command becoming available regains focus in the same open menu')
+
     desk.send('key', 'Return')
     wait(lambda: title() == 'GTK 4 command 16' and not menu().get('opened'),
          'Enter dispatches precisely the focused command to the original GTK window')
