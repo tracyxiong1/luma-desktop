@@ -231,6 +231,9 @@ impl Luma {
             rect.loc.x = work.loc.x;
             rect.size.w = work.size.w;
         } else {
+            if layout.maximized.1 {
+                rect.size.w = rect.size.w.min(work.size.w);
+            }
             rect.loc.x = rect.loc.x.clamp(
                 output.loc.x,
                 output.loc.x + (output.size.w - rect.size.w).max(0),
@@ -240,6 +243,9 @@ impl Luma {
             rect.loc.y = work.loc.y;
             rect.size.h = work.size.h;
         } else {
+            if layout.maximized.0 {
+                rect.size.h = rect.size.h.min(work.size.h);
+            }
             rect.loc.y = rect.loc.y.clamp(
                 output.loc.y,
                 output.loc.y + (output.size.h - rect.size.h).max(0),

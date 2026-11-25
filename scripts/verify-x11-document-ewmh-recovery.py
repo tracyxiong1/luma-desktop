@@ -86,6 +86,8 @@ def main():
     parser.add_argument('--rollback-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug',
                         help='build profile for a source checkout')
+    parser.add_argument('--narrow-reopen', action='store_true',
+                        help='restore a large saved document after starting a narrower session')
     args = parser.parse_args()
     options, bundle = session_options(args.installed_bundle, args.profile)
     base = Path(tempfile.mkdtemp(prefix='x11-document-ewmh-', dir=ROOT/'.local/verification'))
@@ -134,6 +136,39 @@ def main():
     def activate(desk, fixture, title, key):
         DOCUMENTS['window_action'](desk, fixture.window(title))
         desk.send('key', key)
+
+    def configure(control, width, height):
+        reply = control.request('configure_output', width=width, height=height, scale=1)
+        assert reply['status'] == 'accepted', reply
+        return wait(lambda: o if (o := control.state()['state']['outputs'][0])['presented_configuration_id']
+                    == reply['configuration_id'] else None, 'the requested work area is presented')['work_area']
+
+    def prepare_narrow_reopen(desk, fixture):
+        large = [780, 510]
+        original = fixture.window(MAX)
+        fixture.x11('xdotool', 'windowsize', str(original['x11_id']), *map(str, large))
+        wait(lambda: PLACEMENT.rect(fixture.window(MAX))[2:] == large, 'GTK accepts the large floating window')
+        activate(desk, fixture, MAX, 'ctrl+m')
+        fixture.applied(MAX, (True, True), rect=work)
+        activate(desk, fixture, MAX, 'ctrl+u')
+        saved = fixture.applied(MAX, (False, False))
+        assert saved[2:] == large
+        checkpoint(fixture, MAX, None, saved)
+
+        horizontal_window = fixture.window(HORIZONTAL)
+        fixture.x11('xdotool', 'windowsize', str(horizontal_window['x11_id']), *map(str, large))
+        wait(lambda: PLACEMENT.rect(fixture.window(HORIZONTAL))[2:] == large,
+             'GTK accepts the larger size before horizontal maximization')
+        horizontal_base = fixture.applied(HORIZONTAL, (False, False))
+        fixture.request_axis(HORIZONTAL, 'add', 'horizontal')
+        fixture.applied(HORIZONTAL, (True, False), rect=[work[0], horizontal_base[1], work[2], large[1]])
+        checkpoint(fixture, HORIZONTAL, {'base':'maximized_horizontal', 'fullscreen':False}, horizontal_base)
+
+        area = configure(desk.control, 800, 480)
+        display_file = profile/'config/display-single.json'
+        wait(lambda: HELPERS.read(display_file).get('mode', {}).get('width') == 800,
+             'the narrow display profile is written')
+        return saved, horizontal_base, area
 
     try:
         run = base/'initial'
@@ -226,7 +261,8 @@ def main():
                     remote.close(control)
                 RECOVERY.stop_core(process, manifest)
 
-        with HELPERS.launch(base/'reopened-floating', home, profile, **options) as (_, manifest):
+        run = base/'reopened-floating'
+        with HELPERS.launch(run, home, profile, **options) as (_, manifest):
             result['core_builds'].append(build(manifest, options, bundle))
             with ControlClient(manifest['runtime']) as control:
                 fixture = Fixture(control, manifest)
@@ -234,6 +270,38 @@ def main():
                     fixture.applied(title, (False, False), rect=floats[title])
                 fixture.applied(STARTUP, (True, True), rect=work)
                 record('a second Core restart preserves the cleared states and the fourth document still maximized')
+                if args.narrow_reopen:
+                    saved, horizontal_base, narrow_area = prepare_narrow_reopen(
+                        HELPERS.Desktop(run, manifest, control), fixture)
+
+        if args.narrow_reopen:
+            with HELPERS.launch(base/'reopened-narrow', home, profile, **options) as (_, manifest):
+                result['core_builds'].append(build(manifest, options, bundle))
+                with ControlClient(manifest['runtime']) as control:
+                    fixture = Fixture(control, manifest)
+                    assert control.state()['state']['outputs'][0]['work_area'] == narrow_area
+                    narrow = wait(lambda: bounds if (w := fixture.window(MAX)) and not w['layout_pending']
+                                  and (bounds := PLACEMENT.rect(w))[2:] == [saved[2], narrow_area['height']] else None,
+                                  'GTK restores its saved size within the narrow work area')
+                    result['narrow_reopen'] = fixture.applied(MAX, (False, False), rect=narrow)
+                    identity = fixture.window(MAX)['id'], fixture.window(MAX)['pid']
+                    horizontal_narrow = fixture.applied(HORIZONTAL, (True, False))
+                    assert horizontal_narrow[2:] == [narrow_area['width'], narrow_area['height']]
+                    configure(control, desktop[2], desktop[3])
+                    result['first_after_reopen_expansion'] = PLACEMENT.rect(fixture.window(MAX))
+                    expanded = fixture.applied(MAX, (False, False), rect=[*narrow[:2], *saved[2:]])
+                    assert narrow[1] == narrow_area['y']
+                    assert (fixture.window(MAX)['id'], fixture.window(MAX)['pid']) == identity
+                    persisted = DOCUMENTS['record_placement'](layouts, keys[MAX].fingerprint)
+                    assert PLACEMENT.rect(persisted) == saved and persisted.get('layout') is None, persisted
+                    record('recovered GTK document expands to its saved size on the same new X11 window',
+                           saved=saved, narrow=narrow, expanded=expanded)
+                    horizontal_expanded = fixture.applied(HORIZONTAL, (True, False))
+                    assert horizontal_expanded[2:] == [work[2], horizontal_base[3]]
+                    fixture.request_axis(HORIZONTAL, 'remove', 'horizontal')
+                    restored = fixture.applied(HORIZONTAL, (False, False), rect=horizontal_base)
+                    record('a recovered horizontal maximization retains the original floating height and size',
+                           narrow=horizontal_narrow, expanded=horizontal_expanded, restored=restored)
         assert len(set(result['core_builds'])) == 1
         result['passed'] = True
     finally:

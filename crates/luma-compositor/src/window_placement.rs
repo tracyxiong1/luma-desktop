@@ -128,11 +128,8 @@ impl Placement {
             && (1..=32768).contains(&self.height)
     }
 
-    fn floating_rect(self, area: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
-        Rectangle::new(
-            (self.x, self.y).into(),
-            (self.width.min(area.size.w), self.height.min(area.size.h)).into(),
-        )
+    fn floating_rect(self) -> Rectangle<i32, Logical> {
+        Rectangle::new((self.x, self.y).into(), (self.width, self.height).into())
     }
 }
 
@@ -672,11 +669,26 @@ impl Luma {
         let Some(area) = self.window_work_area(window) else {
             return;
         };
-        let mut floating = placement.floating_rect(area);
-        if size_refusal(window, floating.size).is_some() {
-            floating.size = window.geometry().size;
-        }
         let saved = placement.layout;
+        let mut floating = placement.floating_rect();
+        let mut bounded = (
+            floating.size.w.min(area.size.w),
+            floating.size.h.min(area.size.h),
+        )
+            .into();
+        if saved.is_floating() {
+            if size_refusal(window, floating.size).is_some() {
+                floating.size = window
+                    .x11_surface()
+                    .and_then(|surface| crate::x11_layout::fit_x11_size(surface, bounded))
+                    .unwrap_or_else(|| window.geometry().size);
+            }
+        } else if size_refusal(window, bounded).is_some() {
+            floating.size = window.geometry().size;
+            bounded = floating.size;
+        } else if size_refusal(window, floating.size).is_some() {
+            floating.size = bounded;
+        }
         let mut tile = match saved.base {
             BaseLayout::Tiled(tile) => Some(tile),
             _ => None,
@@ -685,8 +697,8 @@ impl Luma {
         let base_size = tile.map_or_else(
             || {
                 Size::from((
-                    if axes.0 { area.size.w } else { floating.size.w },
-                    if axes.1 { area.size.h } else { floating.size.h },
+                    if axes.0 { area.size.w } else { bounded.w },
+                    if axes.1 { area.size.h } else { bounded.h },
                 ))
             },
             |tile| tile.rect(area).size,
@@ -744,7 +756,7 @@ impl Luma {
         };
         self.window_placements.first_map.insert(key, placement);
         let Some(area) = self.work_area() else { return };
-        let floating = placement.floating_rect(area);
+        let floating = placement.floating_rect();
         let saved = placement.layout;
         if self.restores_window_layout(window)
             && !saved.is_floating()
@@ -776,13 +788,33 @@ impl Luma {
                 return;
             }
         }
-        let size: Size<i32, Logical> = floating.size;
+        let size = (
+            floating.size.w.min(area.size.w),
+            floating.size.h.min(area.size.h),
+        )
+            .into();
         if !self.window_is_constrained(window) && size_refusal(window, size).is_none() {
-            window.toplevel().unwrap().with_pending_state(|state| {
-                if state.size.is_none() {
-                    state.size = Some(size);
+            let configured = window.toplevel().unwrap().with_pending_state(|state| {
+                if state.size.is_some() {
+                    return false;
                 }
+                state.size = Some(size);
+                true
             });
+            if configured && size != floating.size {
+                self.window_layouts
+                    .entry(window.clone())
+                    .or_insert_with(|| {
+                        let mut layout = WindowLayout::restored(
+                            Rectangle::new(floating.loc, size),
+                            (false, false),
+                            false,
+                            None,
+                        );
+                        layout.before_output_fit = Some(floating.size);
+                        layout
+                    });
+            }
         }
     }
 

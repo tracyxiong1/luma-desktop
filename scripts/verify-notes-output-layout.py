@@ -87,11 +87,13 @@ def exercise(desk, remote, managed, hold, result):
         result['checks'].append(label)
         return state
 
-    def close(window):
+    def close(window, *, discard=False):
         def button():
             _, state = NOTES['diagnostic'](desk.run, window)
             return state.get('chrome', {}).get('chrome', {}).get('close')
         desk.click(window, wait(button, 'Notes title-bar Close'))
+        if discard:
+            NOTES['click_button'](desk, window, 'discardNote')
         wait(lambda: not desk.window(APP), 'real Close withdraws Notes')
         wait(lambda: any(row.get('pid') == window['pid'] and row.get('exit_code') == 0
                          for row in NOTES['application'].service(desk.run).get('launches', [])),
@@ -154,6 +156,21 @@ def exercise(desk, remote, managed, hold, result):
     assert enlarged['x'] == moved['x'] and enlarged['y'] == moved['y']
     assert editor_contains('Before after')
     result['checks'].append('moving_the_fitted_window_keeps_its_original_size_and_new_position')
+    if managed:
+        assert configure(640, 480) == narrow
+        previous = wait(lambda: s if (s := observe(original, 'narrow_before_close')) and fits(s, narrow) else None,
+                        'Notes fits the current output before closing')
+        close(previous, discard=True)
+        original = open_note('reopened_narrow', narrow)
+        assert (original['id'], original['pid']) != (previous['id'], previous['pid'])
+        assert configure(960, 720) == wide
+        observe(original, 'first_after_reopen_expansion')
+        recovered = wait(lambda: s if (s := observe(original, 'reopened_expanded')) and fits(s, wide) else None,
+                         'the reopened Notes window recovers its saved size')
+        assert (recovered['id'], recovered['pid']) == (original['id'], original['pid'])
+        result['checks'].append('reopening_on_a_short_output_keeps_the_saved_size_for_expansion')
+        enter('Before after')
+        wait(lambda: editor_contains('Before after'), 'the reopened Notes window accepts input')
     assert configure(640, 480) == narrow
     resized = wait(lambda: s if (s := observe(original, 'before_manual_resize')) and fits(s, narrow) else None,
                    'Notes fits again before manual resizing')
