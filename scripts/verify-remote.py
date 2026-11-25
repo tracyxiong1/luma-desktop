@@ -520,7 +520,14 @@ try:
             page.set_viewport_size({'width': 900, 'height': 700})
             wait(fixed_fit, 'fixed desktop fits before switching to native size')
             fit = page.locator('#fit')
-            fit.uncheck()
+            focus_browser('Luma Desktop')
+            page.locator('canvas').click(position={'x': 350, 'y': 270})
+            assert page.evaluate("document.hasFocus() && document.activeElement.matches('canvas')")
+            subprocess.run(['xdotool', 'key', 'ctrl+alt+shift+p'], env=browser_env,
+                           check=True, capture_output=True, timeout=5)
+            wait(lambda: page.evaluate('document.activeElement.id') == 'fit', 'native browser shortcut focuses Fit')
+            page.keyboard.press('Space')
+            assert not fit.is_checked()
             native = preview_geometry()
             assert native['fitted'] == [1280, 800] and native['fitted'][0] > native['area'][0], native
             original_window = next(w['id'] for w in control.state()['state']['windows']
@@ -613,6 +620,49 @@ try:
             editor(x=220)
             page.keyboard.type('panned')
             wait(lambda: client_state().get('text') == 'panned', 'mouse and keys reach Notes in restored native preview')
+
+            result['stage'] = 'keyboard-pan-native-preview'
+            start = preview_scroll()
+            active_lease, request_count = leases[-1], len(output_requests)
+            page.keyboard.press('Control+Alt+Shift+P')
+            assert page.evaluate('document.activeElement.id') == 'fit'
+            wait(lambda: not held_input()['keys'], 'preview shortcut releases the remote modifiers')
+            page.keyboard.press('Tab')
+            assert page.evaluate('document.activeElement.id') == 'resize'
+            page.keyboard.press('Tab')
+            result['keyboard_pan_entry'] = page.evaluate('document.activeElement.id')
+            assert result['keyboard_pan_entry'] == 'preview-pan', result['keyboard_pan_entry']
+            input_diagnostics['active'] = True
+            try:
+                page.keyboard.press('Enter')
+                assert screen.evaluate('element => document.activeElement === element')
+                page.keyboard.press('ArrowLeft')
+                wait(lambda: preview_scroll()[0] < start[0], 'Left scrolls the local preview')
+                page.keyboard.press('ArrowUp')
+                wait(lambda: preview_scroll()[1] < start[1], 'Up scrolls the local preview')
+                local_pan = preview_scroll()
+                page.keyboard.down('ArrowDown')
+                page.keyboard.down('Enter')
+                page.keyboard.down('Enter')
+                assert screen.evaluate('element => document.activeElement === element')
+                page.keyboard.up('Enter')
+                assert screen.evaluate('element => document.activeElement === element')
+                page.keyboard.down('ArrowDown')
+                page.keyboard.up('ArrowDown')
+                assert page.locator('canvas').evaluate('element => document.activeElement === element')
+                frames = [frame['hex'] for frame in input_diagnostics['frames'] if frame['hex'].startswith(('04', 'ff'))]
+                cancel = {_transport.key(0xffd5, pressed).hex() for pressed in (True, False)}
+                assert set(frames) <= cancel, frames
+            finally:
+                input_diagnostics['active'] = False
+                input_diagnostics['frames'].clear()
+            assert leases[-1] == active_lease and len(output_requests) == request_count
+            record('keyboard-only native panning consumes local keys and returns to the canvas after release',
+                   initial=start, panned=local_pan)
+
+            page.keyboard.press('ArrowLeft')
+            page.keyboard.press('x')
+            wait(lambda: client_state().get('text') == 'pannexd', 'Left moves the caret in the original Notes')
             page.keyboard.press('Control+a')
             page.keyboard.press('Backspace')
             wait(lambda: client_state().get('text') == '', 'clear restored preview fixture input')
@@ -702,6 +752,33 @@ try:
             page.keyboard.press('Backspace')
             wait(lambda: client_state().get('text') == '', 'clear fixture input')
             record('narrow preview fits the minimum desktop and accepts input at scaled coordinates', view=narrow)
+
+            result['stage'] = 'keyboard-pan-during-output-change'
+            page.locator('#fit').uncheck()
+            page.locator('#resize').focus()
+            page.keyboard.press('Tab')
+            assert page.evaluate('document.activeElement.id') == 'preview-pan'
+            page.keyboard.press('Enter')
+            pan_view = page.get_by_role('region', name='预览视野')
+            assert pan_view.evaluate('element => document.activeElement === element')
+            original_config = control.state()['state']['outputs'][0]['configuration_id']
+            original_window = window()['id']
+            page.set_viewport_size({'width': 520, 'height': 740})
+            changed = follow_layout()
+            assert changed['pixels'][0] == 640 and changed['pixels'][1] > 480, changed
+            assert control.state()['state']['outputs'][0]['configuration_id'] != original_config
+            assert pan_view.evaluate('element => document.activeElement === element')
+            page.keyboard.press('ArrowRight')
+            wait(lambda: pan_view.evaluate('element => element.scrollLeft') > 0,
+                 'the same keyboard panning view scrolls after output reconfiguration')
+            page.keyboard.press('Escape')
+            assert page.locator('canvas').evaluate('element => document.activeElement === element')
+            assert leases[-1] == active_lease and window()['id'] == original_window
+            page.locator('#fit').check()
+            assert page.locator('#preview-pan').is_hidden()
+            page.set_viewport_size({'width': 520, 'height': 520})
+            follow_layout()
+            record('a live output change keeps keyboard panning focused and usable', view=changed)
 
             result['stage'] = 'minimum-output-local-resize'
             original = window()

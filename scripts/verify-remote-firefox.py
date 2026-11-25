@@ -26,7 +26,7 @@ from capture import capture
 from control_client import ControlClient
 from releasectl import Releases
 from validation import wait
-from validation_remote import verify_frame_encoding
+from validation_remote import _transport, verify_frame_encoding
 
 ROOT = Path(__file__).resolve().parents[1]
 CLIPBOARD = runpy.run_path(str(ROOT/'scripts/verify-remote-clipboard.py'))
@@ -449,8 +449,30 @@ def exercise_firefox(desk, browser, run, browser_home, record):
     wait(lambda:current_scroll()==scroll, 'Firefox restores the saved scroll after reloading while clamped')
     assert desk.leases[-1] != old_lease and desk.window(APP)['id'] == first_window
     assert notes().get('text') == transferred
+    page.locator('canvas').focus()
+    page.keyboard.press('Control+Alt+Shift+P')
+    assert page.evaluate('document.activeElement.id') == 'fit'
+    page.keyboard.press('Tab')
+    assert page.evaluate('document.activeElement.id') == 'resize'
+    page.keyboard.press('Tab')
+    assert page.evaluate('document.activeElement.id') == 'preview-pan'
+    frame_index = len(input_frames)
+    page.keyboard.press('Space')
+    assert screen.evaluate('element => document.activeElement === element')
+    page.keyboard.press('ArrowRight')
+    wait(lambda:current_scroll()[0]>scroll[0], 'Right pans the Firefox preview')
+    page.keyboard.press('ArrowDown')
+    wait(lambda:current_scroll()[1]>scroll[1], 'Down pans the Firefox preview')
+    panned = current_scroll()
+    page.keyboard.press('Escape')
+    assert page.locator('canvas').evaluate('element => document.activeElement === element')
+    keys = [frame for frame in input_frames[frame_index:] if frame.startswith(('04', 'ff'))]
+    cancel = {_transport.key(0xffd5, pressed).hex() for pressed in (True, False)}
+    assert set(keys) <= cancel, keys
     page.set_viewport_size(viewport)
     record('Firefox keeps native scroll after resizing and reloading while clamped, with the original Notes', scroll=scroll)
+    record('Firefox pans the native preview with local arrows and returns to the canvas on Escape',
+           initial=scroll,panned=panned)
     return first_window
 
 

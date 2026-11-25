@@ -367,6 +367,7 @@ const microphone = new RemoteMicrophone(document.querySelector('#microphone'), d
 const files = new RemoteFiles();
 const fit = document.querySelector('#fit');
 const resizeDesktop = document.querySelector('#resize');
+const previewPan = document.querySelector('#preview-pan');
 const toolbar = document.querySelector('.actions');
 const displayOptionsKey = 'luma.viewer.display';
 let initialDisplayOptionsApplied = false;
@@ -453,10 +454,16 @@ function saveDisplayOptions() {
   } catch { /* The current page can still use the choices. */ }
 }
 
+function updatePanButton() {
+  previewPan.hidden = fit.checked;
+  previewPan.disabled = !connected;
+}
+
 function state(name, text, canCancelConnect = false) {
   document.body.dataset.state = name;
   status.textContent = text;
   connected = name === 'connected';
+  updatePanButton();
   if (!connected && name !== 'resizing') {
     desktopSize.textContent = '';
     renderScale.textContent = '';
@@ -661,6 +668,41 @@ async function connect(waitForRelease = false) {
     client.viewOnly = true;
     client.scaleViewport = fit.checked;
     client.resizeSession = false;
+    client._canvas.addEventListener('keydown', event => {
+      if (rfb !== client || !client.inputConnected() || event.code !== 'KeyP' ||
+          !event.ctrlKey || !event.altKey || !event.shiftKey || event.metaKey || event.getModifierState('AltGraph')) return;
+      event.preventDefault();
+      event.stopImmediatePropagation();
+      if (!event.repeat) fit.focus();
+    }, true);
+    const scrollView = client._screen;
+    scrollView.classList.add('preview-scroll');
+    scrollView.tabIndex = -1;
+    scrollView.setAttribute('role', 'region');
+    scrollView.setAttribute('aria-label', '预览视野');
+    scrollView.setAttribute('aria-describedby', 'preview-pan-help');
+    const localKeys = new Set();
+    let returnToCanvas = false;
+    const exitsPan = event => event.key === 'Enter' || event.key === 'Escape';
+    scrollView.addEventListener('keydown', event => {
+      if (event.target !== scrollView) return;
+      if (!event.repeat) localKeys.add(event.code || event.key);
+      if (exitsPan(event)) event.preventDefault();
+    });
+    scrollView.addEventListener('keyup', event => {
+      if (event.target !== scrollView) return;
+      const pressedHere = localKeys.delete(event.code || event.key);
+      if (exitsPan(event)) {
+        event.preventDefault();
+        // The Enter that activated the toolbar button started outside this view.
+        returnToCanvas ||= pressedHere;
+      }
+      if (returnToCanvas && localKeys.size === 0 && rfb === client && client.inputConnected()) client.focus();
+    });
+    scrollView.addEventListener('blur', () => {
+      localKeys.clear();
+      returnToCanvas = false;
+    });
     client._screen.addEventListener('scroll', () => {
       if (rfb === client && connected) rememberNativeScroll(client);
     }, { passive: true });
@@ -820,7 +862,8 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
         const priorFocus = client.outputFocus;
         client.outputFocus = null;
         if (document.activeElement === document.body && !document.querySelector('dialog[open]')) {
-          if (priorFocus && priorFocus !== document.body && !desktop.contains(priorFocus)) {
+          const panning = priorFocus === client._screen && !client.scaleViewport;
+          if (priorFocus && priorFocus !== document.body && (panning || !desktop.contains(priorFocus))) {
             priorFocus.focus({ preventScroll: true });
           } else {
             client.focus();
@@ -1142,9 +1185,13 @@ new ResizeObserver(() => revealToolbarFocus(document.activeElement)).observe(too
 fit.addEventListener('change', () => {
   if (rfb?.inputConnected()) rememberNativeScroll(rfb);
   saveDisplayOptions();
+  updatePanButton();
   if (!rfb) return;
   rfb.scaleViewport = fit.checked;
   if (rfb.inputConnected() && !fit.checked) rfb.restorePreviewScroll(nativePreviewScroll);
+});
+previewPan.addEventListener('click', () => {
+  if (rfb?.inputConnected() && !rfb.scaleViewport) rfb._screen.focus({ preventScroll: true });
 });
 resizeDesktop.addEventListener('change', () => {
   saveDisplayOptions();
