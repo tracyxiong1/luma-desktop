@@ -23,7 +23,7 @@ SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 RECT = ('x', 'y', 'width', 'height')
 
 
-def exercise(desk, remote, result, *, oversized_rotation=False, transfer_position=False):
+def exercise(desk, remote, result, *, oversized_rotation=False, transfer_position=False, dock_hotplug=False):
     def output(height, width=1920):
         if remote:
             log = desk.run/'remote-exporter-1.log'
@@ -59,6 +59,11 @@ def exercise(desk, remote, result, *, oversized_rotation=False, transfer_positio
 
     if oversized_rotation:
         exercise_oversized_rotation(desk, remote, result, output, state_of)
+        return
+
+    if dock_hotplug:
+        notes = wait(lambda: window('org.luma.Probe'), 'the real Notes window')
+        exercise_dock_hotplug(desk, result, notes, state_of, hotplug)
         return
 
     def capture(label, original, target, size):
@@ -339,6 +344,45 @@ def exercise(desk, remote, result, *, oversized_rotation=False, transfer_positio
                     and menu()['state_controls'], 'single-display Dock actions')
     assert all(c['operation'] != 'move_to_other_display' or not c['visible'] for c in controls)
     result['checks'].append('the_single_display_menu_offers_no_transfer')
+
+
+def exercise_dock_hotplug(desk, result, notes, state_of, hotplug):
+    def wallpaper(name):
+        return next((w for w in desk.state()['windows'] if w['shell_panel'] == 'wallpaper'
+                     and w['title'] == 'Luma Desktop Background: '+name and w['mapped']), None)
+
+    def input_metrics():
+        return desk.control.request('metrics')['shell_input']
+
+    for index in range(8):
+        connected = index % 2 == 1
+        activate_window_menu(desk.control, desk.run, notes['id'], desk.send, operation='minimize')
+        wait(lambda: any(w['id'] == notes['id'] and w['minimized']
+                         for w in desk.state()['windows']), 'the original Notes is minimized')
+        desk.send('keydown', 'Super_L', 'key', 'F6', 'keyup', 'Super_L')
+        wait(lambda: SESSION['read'](desk.run/'shell-state.json').get('dock_keyboard_focus'),
+             'the Dock receives real keyboard focus')
+
+        issued = input_metrics()['issued']
+        desk.send('key', 'Right')
+
+        def navigation_receipt():
+            last = input_metrics()['last']
+            return last if last and int(last['receipt']) > issued and last['code'] == 106 and last['state'] == 0 else None
+
+        receipt = wait(navigation_receipt, 'the Dock receives an actual Right key release')
+        previous = wallpaper('winit-right')
+        assert bool(previous) != connected
+        hotplug(connected)
+        wait(lambda: bool(wallpaper('winit-right')) == connected, 'the secondary wallpaper follows the connector')
+        after = input_metrics()
+        result.setdefault('dock_hotplug_rounds', []).append(dict(
+            connected=connected, receipt=receipt['receipt'], surviving=(after['last'] or {}).get('receipt')))
+        assert after['last'] == receipt, 'wallpaper withdrawal invalidated the live Dock input'
+        activate_window_menu(desk.control, desk.run, notes['id'], desk.send)
+        wait(lambda: (w := state_of(notes)) and w['active'] and not w['minimized'],
+             'the real Dock menu restores the original Notes on its first attempt')
+        result['checks'].append(f'dock_restores_original_notes_after_hotplug_{index+1}')
 
 
 def exercise_transfer_position(desk, result, left, right, windows, state_of, capture, output, hotplug):
@@ -625,6 +669,7 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--oversized-rotation', action='store_true', help='test a fitted GTK window beside a rotated output')
     modes.add_argument('--transfer-position', action='store_true', help='check position recovery after a temporary cross-display clamp')
+    modes.add_argument('--dock-hotplug', action='store_true', help='check Dock input during secondary wallpaper replacement')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     report = Path(tempfile.mkdtemp(prefix='floating-cross-output-', dir=ROOT/'.local/verification'))
@@ -640,6 +685,7 @@ def main():
              'crates/luma-compositor/src/xwayland.rs',
              'crates/luma-compositor/src/winit/virtual_secondary.rs')
     result = dict(passed=False, remote=args.remote_input, oversized_rotation=args.oversized_rotation,
+                  dock_hotplug=args.dock_hotplug,
                   transfer_position=args.transfer_position, checks=[], sources={
         path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths})
     flags = ('--profile', 'release', '--with-x11', '--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
@@ -667,7 +713,8 @@ def main():
                     remote = RemoteInput(session, run, control) if args.remote_input else None
                     try:
                         exercise(SESSION['Desktop'](run, session, control, remote), remote, result,
-                                 oversized_rotation=args.oversized_rotation, transfer_position=args.transfer_position)
+                                 oversized_rotation=args.oversized_rotation, transfer_position=args.transfer_position,
+                                 dock_hotplug=args.dock_hotplug)
                     finally:
                         if remote:
                             remote.close(control)
