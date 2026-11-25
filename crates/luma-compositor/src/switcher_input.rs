@@ -214,6 +214,11 @@ impl Luma {
         if self.system_keys.consumed.contains(&event.code) {
             if !pressed {
                 self.system_keys.consumed.remove(&event.code);
+                if let Some(scene) = self.overview.scene.as_mut() {
+                    scene.sharing_shortcut_prefix = scene
+                        .sharing_shortcut_prefix
+                        .filter(|prefix| prefix.code != event.code);
+                }
                 if !prefix_down {
                     self.system_keys.gesture = false;
                 }
@@ -239,8 +244,33 @@ impl Luma {
             }
             return true;
         }
-        if self.overview.scene.is_some() {
+        let stop_sharing =
+            event.code.raw() == STOP_SHARING_KEY && self.screencast.active_generation().is_some();
+        if let Some(scene) = self.overview.scene.as_mut() {
             if pressed {
+                if logo(event.code) && self.system_keys.physical.iter().all(|key| logo(*key)) {
+                    scene.sharing_shortcut_prefix = Some(event);
+                }
+                let prefix = scene.sharing_shortcut_prefix;
+                if stop_sharing
+                    && self
+                        .system_keys
+                        .physical
+                        .iter()
+                        .all(|key| logo(*key) || *key == event.code)
+                    && self.switcher_pointer_ready()
+                {
+                    let origin = self.capture_shell_input_origin();
+                    if prefix.is_some_and(|prefix| {
+                        self.system_keys.physical.contains(&prefix.code)
+                            && self.shell_input.fresh_key_press(prefix, origin)
+                    }) && self.shell_input.fresh_key_press(event, origin)
+                    {
+                        self.system_keys.consumed.insert(event.code);
+                        self.retire_screencast();
+                        return true;
+                    }
+                }
                 if matches!(event.code.raw(), 36 | 104)
                     || (logo_down && reverse && matches!(event.code.raw(), 113 | 114))
                 {
@@ -413,8 +443,6 @@ impl Luma {
             self.enter_dock_keyboard(event, kind);
             return true;
         }
-        let stop_sharing =
-            event.code.raw() == STOP_SHARING_KEY && self.screencast.active_generation().is_some();
         if pressed
             && logo_down
             && !self.system_keys.prefix.is_empty()

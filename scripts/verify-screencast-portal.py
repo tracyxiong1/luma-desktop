@@ -400,6 +400,43 @@ async def exercise(desktop, base, work, runtime, result, record):
         wait(lambda: not desktop.state().get('overview'), 'window overview closes')
         record('the sharing indicator remains visible and stops sharing from the window overview')
 
+        for overview_key, scope in (('F9', 'workspace'), ('F10', 'application')):
+            share, _ = await approved(client)
+            with os.fdopen(await client.remote(share, allowed=True), 'rb') as granted:
+                original = desktop.window('org.luma.Probe')
+                generation = desktop.state()['screencast_generation']
+                desktop.send('keydown', 'Super_L', 'key', overview_key)
+                try:
+                    scene = wait(lambda: desktop.state().get('overview'), f'{scope} overview opens for keyboard stop')
+                    desktop.send('key', 'F7')
+                    assert desktop.state()['screencast_generation'] == generation
+                finally:
+                    desktop.send('keyup', 'Super_L')
+                desktop.send('key', 'F7', 'Super_L+Shift_L+F7')
+                desktop.send('keydown', 'F8', 'keydown', 'Super_L', 'keyup', 'F8')
+                try:
+                    desktop.send('key', 'F7')
+                    assert desktop.state()['screencast_generation'] == generation
+                finally:
+                    desktop.send('keyup', 'Super_L')
+                assert desktop.state()['screencast_generation'] == generation and visible_indicator()
+                desktop.send('keydown', 'Super_L', 'keydown', 'F7')
+                try:
+                    await client.wait_closed(share)
+                    await retire_fd(granted.fileno())
+                    retired()
+                finally:
+                    desktop.send('keyup', 'F7', 'keyup', 'Super_L')
+                assert desktop.state()['overview'] == scene
+                wait(lambda: (keys := control.request('metrics')['system_keys'])['physical_keys'] == keys['consumed_keys'] == 0,
+                     'both shortcut releases are drained in the overview')
+                await client.remote(share, allowed=False)
+            desktop.send('key', 'Escape')
+            wait(lambda: not desktop.state().get('overview'), 'overview closes after keyboard stop')
+            current = desktop.window('org.luma.Probe')
+            assert current['id'] == original['id'] and current['active']
+            record(f'Super+F7 stops a display share from {scope} overview without changing the selected window')
+
         share, _ = await approved(client)
         descriptor = await client.remote(share, allowed=True)
         shell = session['shell_pid']
@@ -869,6 +906,19 @@ async def exercise_window(desk, base, work, runtime, result, record):
         desk.send('key', 'Super_L+F7')
         wait(lambda: shortcut.read_text() == '2', 'the command is passed through again after sharing ends')
         record('Super+F7 stops a window share from the original app and passes through when no share is active')
+
+        create_workspace = runpy.run_path(str(ROOT/'scripts/verify-window-overview.py'))['create_workspace']
+        share, _, original = await approve(3, 1)
+        with os.fdopen(await client.remote(share, allowed=True), 'rb') as granted:
+            create_workspace(desk)
+            await revoked(share, granted.fileno())
+        desk.send('key', 'Super_L+Left')
+        wait(lambda: desk.state()['workspaces']['active'] == '1', 'return to the original desktop')
+        wait(lambda: (window := desk.window(WINDOW_TARGET)) and window['id'] == original['id'] and window['active'],
+             'the once-shared window is restored to focus')
+        assert not indicator() and not pipe.exists()
+        await client.remote(share, allowed=False)
+        record('switching away retires the window stream and returning cannot revive the old session')
     finally:
         bus.disconnect()
         await bus.wait_for_disconnect()

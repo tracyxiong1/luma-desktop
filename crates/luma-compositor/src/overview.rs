@@ -10,7 +10,7 @@ use smithay::{
     utils::{Logical, Physical, Point, Rectangle, Size, Transform},
 };
 
-use crate::Luma;
+use crate::{ime_gate::KeyEvent, Luma};
 
 const PRIMARY_BUTTON: u32 = 0x110;
 const DRAG_DISTANCE: f64 = 8.0;
@@ -212,6 +212,7 @@ pub(crate) struct Scene {
     pub boards: Vec<Board>,
     pub slots: Vec<Option<Card>>,
     pub selected: usize,
+    pub(super) sharing_shortcut_prefix: Option<KeyEvent>,
     workspace_ids: Vec<u64>,
     scope: Scope,
     press: Option<Press>,
@@ -525,6 +526,7 @@ impl Luma {
                 })
                 .collect(),
             selected,
+            sharing_shortcut_prefix: None,
             workspace_ids,
             scope,
             press: None,

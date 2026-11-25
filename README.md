@@ -36,7 +36,7 @@ PDF 快速预览支持 Ctrl+F 文内查找。输入词句后按 Enter，预览�
 
 应用传入 `interactive=true` 时，用户可在快照里拖拽框选，也可用键盘移动和调整选区。门户返回所选区域的 PNG。[区域截图验证](docs/verification/2026-11-20-m1-portal-screenshot-region.md)
 
-工作区会话可先运行 `python3 scripts/screencast_runtime.py`，再用 `--with-screen-cast` 启用标准 ScreenCast。授权窗口可选择一个应用窗口或一块显示器。有多项来源时，先在列表里选定一项，再确认共享。共享期间，可在当前应用按 `Super+F7` 停止，也可从桌面顶部的提示或顶栏 **Controls** 选择 **Stop sharing**。锁屏、显示布局变化或应用断开会关闭媒体连接。共享窗口关闭或改变尺寸时也会结束。已实测 Google Chrome 151 的窗口及显示器共享。[ScreenCast 用法与验证](docs/verification/2026-11-25-m1-screencast-portal.md)
+工作区会话可先运行 `python3 scripts/screencast_runtime.py`，再用 `--with-screen-cast` 启用标准 ScreenCast。授权窗口可选择一个应用窗口或一块显示器。有多项来源时，先在列表里选定一项，再确认共享。共享期间，可在当前应用、工作区总览或应用窗口总览中按 `Super+F7` 停止，也可从桌面顶部的提示或顶栏 **Controls** 选择 **Stop sharing**。锁屏、显示布局变化或应用断开会关闭媒体连接。共享窗口关闭、改变尺寸或随工作区切换而隐藏时也会结束。已实测 Google Chrome 151 的窗口及显示器共享。[ScreenCast 用法与验证](docs/verification/2026-11-25-m1-screencast-portal.md)
 
 用 `--with-screen-text` 启动后，可从启动器打开 **Screen Text**，授权并选择单个显示器、全部显示器或自定义区域，在本机识别文字。结果可随时清除，锁屏或 60 秒到期也会清除。此流程只向请求方返回文字，截图留在临时内存。[屏幕文字用法](docs/verification/2026-11-20-m5-screen-text.md) · [显示器选择验证](docs/verification/2026-11-20-m5-screen-text-displays.md)
 
