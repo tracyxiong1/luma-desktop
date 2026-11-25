@@ -28,12 +28,13 @@ Popup {
     }
     readonly property int depth: path.length
     readonly property int rowCount: page.rows.length
+    readonly property int rowHeight: 32
     readonly property int selection: list.currentIndex
     popupType: Popup.Window
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     focus: true
     width: Math.min(350, bridge.outputWidth - 24)
-    height: Math.min(rowCount * 32 + (depth ? 38 : 0) + (showLoading ? 24 : 0) + padding * 2, 330)
+    height: Math.min(rowCount * rowHeight + (depth ? 38 : 0) + (showLoading ? 24 : 0) + padding * 2, 330)
     padding: theme.tokens.space.sm
     Component.onCompleted: bridge.registerPopup(menu)
 
@@ -64,6 +65,15 @@ Popup {
     function moveSelection(start, direction) {
         const index = selectableRow(start, direction)
         if (index >= 0) focusRow(index)
+    }
+    function movePage(direction) {
+        const rowsPerPage = Math.max(1, Math.floor(list.height / rowHeight))
+        const current = list.currentIndex
+        const start = current < 0 ? (direction > 0 ? 0 : rowCount - 1)
+            : Math.max(0, Math.min(rowCount - 1, current + rowsPerPage * direction))
+        let index = selectableRow(start, direction)
+        if (index < 0) index = selectableRow(start, -direction)
+        if (index >= 0 && index !== current) focusRow(index)
     }
     function restoreSelection(opening) {
         if (!visible || !list.activeFocus || preparing || !bridge.windowMenuFocused(menu)
@@ -192,6 +202,8 @@ Popup {
             Keys.onPressed: function(event) {
                 if (event.key === Qt.Key_Home) menu.moveSelection(0, 1)
                 else if (event.key === Qt.Key_End) menu.moveSelection(count - 1, -1)
+                else if (event.key === Qt.Key_PageUp) menu.movePage(-1)
+                else if (event.key === Qt.Key_PageDown) menu.movePage(1)
                 else return
                 event.accepted = true
             }
@@ -204,7 +216,7 @@ Popup {
                 readonly property bool radio: entry.indicator === "radio"
                 readonly property bool hasIndicator: radio || entry.indicator === "check"
                 width: ListView.view.width
-                height: 32
+                height: menu.rowHeight
                 text: entry.label ?? ""
                 enabled: submenu || entry.enabled === true
                 checked: entry.checked === true

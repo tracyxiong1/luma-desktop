@@ -203,7 +203,48 @@ bus.call_sync(sys.argv[1], sys.argv[2], 'org.gtk.Actions', sys.argv[3],
                 return a11y.find(name, 'menu item', focused=True)
         return wait(current, f'{name} has visible keyboard focus, last index {menu().get("selection")}', 5)
 
+    def set_command_enabled(index, enabled):
+        state = 'true' if enabled else 'false'
+        fixture_call('Activate', f"('command-enabled', [<('{index}', {state})>], @a{{sv}} {{}})")
+
+    first = focused_command('Command 01')
+    viewport = a11y.node('Commands', 'list')['rect']
+    page_rows = viewport[3] // first['rect'][3]
+    page_target = rows['Command 01'] + page_rows
+    blocked = commands[page_target]['label']
+    next_command = commands[page_target + 1]['label']
+    assert page_rows > 1 and blocked.startswith('Command ') and commands[page_target + 1]['enabled']
+    blocked_argument = blocked.split()[-1]
+    set_command_enabled(blocked_argument, False)
+    wait(lambda: not menu()['entries'][1]['children'][page_target]['enabled'],
+         'GTK publishes an unavailable action at the Page Down destination')
+    desk.send('key', 'Page_Down')
+    paged = focused_command(next_command)
+    x, y, width, height = paged['rect']
+    assert viewport[0] <= x and viewport[1] <= y
+    assert x+width <= viewport[0]+viewport[2] and y+height <= viewport[1]+viewport[3], (paged, viewport)
+    desk.send('key', 'Page_Up')
     focused_command('Command 01')
+    record('paging advances one viewport and skips unavailable destinations in both directions',
+           rows_per_page=page_rows, unavailable=blocked, focused=next_command, bounds=paged['rect'])
+
+    original_title = title()
+    desk.send('keydown', 'Return')
+    try:
+        wait(lambda: desk.control.request('metrics')['system_keys']['physical_keys'] == 1,
+             'Return is held before paging')
+        desk.send('key', 'Page_Down')
+        focused_command(next_command)
+    finally:
+        desk.send('keyup', 'Return')
+    wait(lambda: desk.control.request('metrics')['system_keys']['physical_keys'] == 0,
+         'Return releases after paging')
+    assert title() == original_title and menu()['opened']
+    record('paging with held Return leaves the original application and popup intact')
+    set_command_enabled(blocked_argument, True)
+    wait(lambda: menu()['entries'][1]['children'][page_target]['enabled'],
+         'the paging fixture restores the original action state')
+
     desk.send('key', 'End')
     last = focused_command('Command 16')
     x, y, width, height = last['rect']
@@ -225,10 +266,6 @@ bus.call_sync(sys.argv[1], sys.argv[2], 'org.gtk.Actions', sys.argv[3],
     desk.send('key', 'End')
     focused_command('Command 16')
     original_title = title()
-
-    def set_command_enabled(index, enabled):
-        state = 'true' if enabled else 'false'
-        fixture_call('Activate', f"('command-enabled', [<('{index}', {state})>], @a{{sv}} {{}})")
 
     desk.send('keydown', 'Return')
     try:
