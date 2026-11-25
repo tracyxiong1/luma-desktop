@@ -20,7 +20,7 @@ state=dict(pid=os.getpid(),pending=False,result=None)
 def choose():
     state['pending']=True
     files,selected=QFileDialog.getOpenFileNames(root,'Qt native portal request',initial,'Text (*.txt)')
-    state.update(pending=False,result=files,filter=selected);label.setText(', '.join(files))
+    state.update(pending=False,result=files,filter=selected);label.setText(', '.join(Path(file).name for file in files))
 button.clicked.connect(choose)
 previous=None
 def record():
@@ -28,7 +28,7 @@ def record():
     def box(widget):
         point=widget.mapTo(root,widget.rect().topLeft());return dict(x=point.x(),y=point.y(),width=widget.width(),height=widget.height())
     margins=root.windowHandle().frameMargins()if root.windowHandle()else None
-    value=dict(state,open=box(button),close=box(close),visible=root.isVisible(),frame=dict(left=margins.left(),top=margins.top())if margins else{})
+    value=dict(state,open=box(button),close=box(close),label=box(label),visible=root.isVisible(),frame=dict(left=margins.left(),top=margins.top())if margins else{})
     if value==previous:return
     temporary=destination.with_suffix('.tmp');temporary.write_text(json.dumps(value,ensure_ascii=True));temporary.replace(destination);previous=value
 timer=QTimer();timer.timeout.connect(record);timer.start(50);root.show();app.exec();record()

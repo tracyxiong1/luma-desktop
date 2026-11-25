@@ -438,7 +438,9 @@ impl Luma {
             }
             return;
         }
-        if self.screenshot.trusted_portal_surface(&surface) {
+        if self.screenshot.trusted_portal_surface(&surface)
+            && !self.screenshot.is_file_chooser(&surface)
+        {
             self.cancel_overview();
             self.assign_window_workspace(window, None);
             self.claim_window_workspace(window);
@@ -581,6 +583,7 @@ impl Luma {
         }
         self.invalidate_popup_return(window);
         let was_active = self.active_window.as_ref() == Some(window);
+        self.screenshot.retire_file_chooser_parent(window);
         let parent = self.window_parents.remove(window);
         let group_return = self.retire_group_modal_return(window);
         self.space.unmap_elem(window);

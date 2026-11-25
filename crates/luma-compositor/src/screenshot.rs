@@ -1,5 +1,6 @@
 //! One-shot framebuffer export for the launcher-owned screenshot portal.
 use std::{
+    collections::HashMap,
     fs::File,
     io::{IoSliceMut, Write},
     mem::MaybeUninit,
@@ -54,6 +55,7 @@ pub(crate) struct Screenshot {
     pending: Option<Request>,
     selected_window: Option<Window>,
     application_choosers: Vec<ClientId>,
+    file_choosers: HashMap<ClientId, Option<Window>>,
     backend_lifetime: Option<RegistrationToken>,
 }
 
@@ -106,7 +108,27 @@ impl Screenshot {
                 .as_ref()
                 .is_some_and(|review| id == review.client)
                 || self.application_choosers.contains(&id)
+                || self.file_choosers.contains_key(&id)
         })
+    }
+
+    pub(crate) fn is_file_chooser(&self, surface: &WlSurface) -> bool {
+        surface
+            .client()
+            .is_some_and(|client| self.file_choosers.contains_key(&client.id()))
+    }
+
+    pub(crate) fn file_chooser_parent(&self, window: &Window) -> Option<&Window> {
+        let client = window.toplevel()?.wl_surface().client()?;
+        self.file_choosers.get(&client.id())?.as_ref()
+    }
+
+    pub(crate) fn retire_file_chooser_parent(&mut self, window: &Window) {
+        for parent in self.file_choosers.values_mut() {
+            if parent.as_ref() == Some(window) {
+                *parent = None;
+            }
+        }
     }
 }
 
@@ -195,7 +217,13 @@ impl Luma {
 
     fn revoke_application_choosers(&mut self) {
         let backend = self.display_handle.backend_handle();
-        for client in self.screenshot.application_choosers.drain(..) {
+        let clients = self.screenshot.application_choosers.drain(..).chain(
+            self.screenshot
+                .file_choosers
+                .drain()
+                .map(|(client, _)| client),
+        );
+        for client in clients {
             backend.kill_client(client, DisconnectReason::ConnectionClosed);
         }
     }
@@ -215,6 +243,51 @@ impl Luma {
             return false;
         };
         self.screenshot.application_choosers.push(client.id());
+        true
+    }
+
+    fn attach_x11_file_chooser(
+        &mut self,
+        socket: OwnedFd,
+        xid: u32,
+        pid: i32,
+        birth: u64,
+        chooser_pid: i32,
+    ) -> bool {
+        let backend = self.display_handle.backend_handle();
+        self.screenshot
+            .file_choosers
+            .retain(|client, _| backend.get_client_data(client.clone()).is_ok());
+        if self.screenshot.file_choosers.len() >= 8 || chooser_pid <= 0 {
+            return false;
+        }
+        let Some(parent) = self
+            .mapped_windows
+            .iter()
+            .find(|window| {
+                window
+                    .x11_surface()
+                    .is_some_and(|x| x.window_id() == xid && !x.is_override_redirect())
+                    && self
+                        .verified_x11_owner_process(window)
+                        .is_some_and(|(_, owner, start)| (owner, start) == (pid, birth))
+            })
+            .cloned()
+        else {
+            return false;
+        };
+        let Ok(client) = self.display_handle.insert_client(
+            UnixStream::from(socket),
+            Arc::new(ClientState {
+                pid: Some(chooser_pid),
+                ..Default::default()
+            }),
+        ) else {
+            return false;
+        };
+        self.screenshot
+            .file_choosers
+            .insert(client.id(), Some(parent));
         true
     }
 
@@ -450,7 +523,7 @@ pub(crate) fn install(
     handle.insert_source(
         Generic::new(socket, Interest::READ, Mode::Level),
         |_, socket, state| {
-            let mut data = [0u8; 17];
+            let mut data = [0u8; 21];
             let mut space = [MaybeUninit::uninit(); rustix::cmsg_space!(ScmRights(2))];
             let mut ancillary = RecvAncillaryBuffer::new(&mut space);
             let message = match recvmsg(
@@ -515,6 +588,15 @@ pub(crate) fn install(
                 }
                 ([b'D'], Some(chooser_socket), None) => {
                     if state.attach_application_chooser(chooser_socket) {
+                        let _ = send(&peer, &[0; 8], SendFlags::DONTWAIT | SendFlags::NOSIGNAL);
+                    }
+                }
+                ([b'F', identity @ ..], Some(chooser_socket), None) if identity.len() == 20 => {
+                    let xid = u32::from_le_bytes(identity[..4].try_into().unwrap());
+                    let pid = i32::from_le_bytes(identity[4..8].try_into().unwrap());
+                    let birth = u64::from_le_bytes(identity[8..16].try_into().unwrap());
+                    let chooser_pid = i32::from_le_bytes(identity[16..20].try_into().unwrap());
+                    if state.attach_x11_file_chooser(chooser_socket, xid, pid, birth, chooser_pid) {
                         let _ = send(&peer, &[0; 8], SendFlags::DONTWAIT | SendFlags::NOSIGNAL);
                     }
                 }

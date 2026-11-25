@@ -1,10 +1,12 @@
 """Session-local FileChooser, Settings and Screenshot backends for the standard portal."""
 import argparse
 import asyncio
+from contextlib import ExitStack
 import ctypes
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import socket
 import sys
@@ -17,6 +19,7 @@ import portal_settings
 import portal_screenshot
 import portal_open_uri
 from qt_runtime import prepare
+from x11_client_identity import X11IdentityError, process_start_ticks
 
 ROOT=Path(__file__).resolve().parents[1]
 INTERFACE='org.freedesktop.impl.portal.FileChooser'
@@ -44,6 +47,7 @@ def request_data(message):
     if not handle.startswith(OBJECT+'/request/'):raise ValueError('Invalid request handle')
     if len(app)>256 or len(parent)>1024 or len(title)>1024:raise ValueError('The request text exceeds its limit')
     request=dict(mode='save-files'if message.member=='SaveFiles'else'save'if message.member=='SaveFile'else'directory'if options.get('directory')else'open',app_id=app,parent_window=parent,title=title)
+    if parent.startswith('x11:'):request['x11_parent']=False
     for key in ('accept_label','modal','multiple','filters','current_filter','choices','current_name'):
         if key in options:request[key]=options[key]
     for key in ('current_folder','current_file'):
@@ -103,6 +107,30 @@ class Backend:
             return False
         reply=await self.bus.call(Message(destination='org.freedesktop.DBus',path='/org/freedesktop/DBus',interface='org.freedesktop.DBus',member='GetNameOwner',signature='s',body=[FRONTEND]))
         return reply.message_type == MessageType.METHOD_RETURN and reply.body == [message.sender]
+
+    async def caller_pid(self, sender):
+        reply = await self.bus.call(Message(destination='org.freedesktop.DBus',
+            path='/org/freedesktop/DBus', interface='org.freedesktop.DBus',
+            member='GetConnectionUnixProcessID', signature='s', body=[sender]))
+        return reply.body[0] if reply.message_type == MessageType.METHOD_RETURN else None
+
+    async def attach_x11_file_chooser(self, handle, parent, peer, chooser_pid):
+        # The authenticated frontend builds this component itself from the bus
+        # sender. The portion after it is an application-supplied request token.
+        caller, _, _ = handle.removeprefix(OBJECT+'/request/').partition('/')
+        xid = re.fullmatch(r'x11:([0-9a-fA-F]{1,8})', parent)
+        if not self.screenshot or not xid or not re.fullmatch(r'[0-9]+_[0-9]+', caller):
+            return False
+        sender = ':' + caller.replace('_', '.')
+        try:
+            pid = await self.caller_pid(sender)
+            start = int(process_start_ticks(pid))
+            if pid != await self.caller_pid(sender):
+                return False
+            await self.screenshot.attach_x11_file_chooser(peer, int(xid[1], 16), pid, start, chooser_pid)
+        except (X11IdentityError, OSError, TimeoutError):
+            return False
+        return True
 
     async def stop_request(self,value):
         value['cancelled']=True;process=value.get('process')
@@ -244,8 +272,18 @@ class Backend:
             try:
                 environment=dict(self.environment)
                 if self.output:environment['LUMA_CHOOSER_STATE_LOG']=str(self.output.parent/(handle.rsplit('/',1)[-1]+'-chooser.json'))
-                process=await asyncio.create_subprocess_exec(str(ROOT/'.local/venv/bin/python'),str(ROOT/'scripts/portal_ui.py'),stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,env=environment)
-                value['process']=process;self.record()
+                with ExitStack() as sockets:
+                    passed = ()
+                    if 'x11_parent' in request:
+                        server, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
+                        sockets.enter_context(server)
+                        sockets.enter_context(child)
+                        environment['LUMA_FILE_CHOOSER_SOCKET'] = str(child.fileno())
+                        passed = (child.fileno(),)
+                    process=await asyncio.create_subprocess_exec(str(ROOT/'.local/venv/bin/python'),str(ROOT/'scripts/portal_ui.py'),stdin=asyncio.subprocess.PIPE,stdout=asyncio.subprocess.PIPE,env=environment,pass_fds=passed)
+                    value['process']=process;self.record()
+                    if passed and not value['cancelled'] and await self.attach_x11_file_chooser(handle, request['parent_window'], server, process.pid):
+                        encoded = json.dumps(dict(request, x11_parent=True), ensure_ascii=True).encode()+b'\n'
                 if value['cancelled']:await self.stop_request(value)
                 else:
                     process.stdin.write(encoded);await process.stdin.drain();process.stdin.close()

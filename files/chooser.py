@@ -285,6 +285,13 @@ def main():
     line=sys.stdin.buffer.readline(65537)
     if len(line)>65536:raise ValueError('The chooser request exceeds 64 KiB')
     request=json.loads(line)
+    if descriptor := os.environ.pop('LUMA_FILE_CHOOSER_SOCKET', None):
+        fd = int(descriptor)
+        if request.get('x11_parent'):
+            os.set_inheritable(fd, False)
+            os.environ['WAYLAND_SOCKET'] = descriptor
+        else:
+            os.close(fd)
     app=QGuiApplication(sys.argv);app.setApplicationName('Luma File Chooser');app.setDesktopFileName('org.luma.FileChooser')
     appearance=Appearance(app);outputs=OutputObserver(app);chooser=Chooser(request)
     engine=QQmlApplicationEngine();engine.rootContext().setContextProperty('theme',appearance)
@@ -295,7 +302,7 @@ def main():
     chooser.browser.window = window
     chooser.finished.connect(app.quit)
     parent = ForeignParent(request.get('parent_window', ''))
-    if parent.handle and request.get('modal', True):
+    if (parent.handle or request.get('x11_parent')) and request.get('modal', True):
         window.setModality(Qt.WindowModality.WindowModal)
     window.show()
     parent.attach(window)

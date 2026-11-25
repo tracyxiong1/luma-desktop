@@ -143,7 +143,9 @@ impl Luma {
     }
 
     pub fn refresh_window_parent(&mut self, window: &Window) -> Option<Window> {
-        let parent = if let Some(top) = window.toplevel() {
+        let parent = if let Some(parent) = self.screenshot.file_chooser_parent(window) {
+            Some(parent.clone())
+        } else if let Some(top) = window.toplevel() {
             top.parent().and_then(|surface| {
                 self.window_ids
                     .keys()

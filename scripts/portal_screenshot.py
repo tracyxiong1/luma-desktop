@@ -111,6 +111,9 @@ class Screenshot:
     async def attach_application_chooser(self, chooser_socket):
         await self.exchange(b'D', chooser_socket.fileno())
 
+    async def attach_x11_file_chooser(self, chooser_socket, xid, pid, start, chooser_pid):
+        await self.exchange(b'F' + struct.pack('<IiQi', xid, pid, start, chooser_pid), chooser_socket.fileno())
+
     async def authorize_selection(self, epoch):
         await self.exchange(b'C' + epoch)
 

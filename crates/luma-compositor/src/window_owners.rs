@@ -201,6 +201,7 @@ impl Luma {
             return false;
         }
         self.launch_same_client(child, parent)
+            || self.screenshot.file_chooser_parent(child) == Some(parent)
             || child
                 .toplevel()
                 .zip(parent.toplevel())

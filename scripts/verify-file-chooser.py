@@ -26,6 +26,7 @@ def main():
     parser.add_argument('--contrast', action='store_true', help='exercise both high contrast palettes in the live chooser')
     parser.add_argument('--accent', action='store_true', help='exercise painted accent selection in the live chooser')
     parser.add_argument('--accessibility', action='store_true', help='exercise keyboard and AT-SPI through an actual portal request')
+    parser.add_argument('--x11-parent', action='store_true', help='use a real Qt client on the session’s private XWayland')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args=parser.parse_args()
@@ -45,12 +46,14 @@ def main():
     if args.accessibility:
         sources.extend((ROOT/'scripts/verify-shell-accessibility.py', ROOT/'tests/clients/atspi_probe.py'))
     sources.extend(ROOT/name for name in ('scripts/window_placement_client.py', 'scripts/build_native_helpers.py',
+        'scripts/portal_screenshot.py', 'scripts/x11_client_identity.py', 'crates/luma-compositor/src/screenshot.rs',
+        'crates/luma-compositor/src/modal.rs',
         'protocols/xdg-foreign-unstable-v2.xml', 'crates/luma-compositor/src/handlers/xdg_shell.rs',
         'crates/luma-compositor/src/state.rs', 'crates/luma-compositor/src/window_owners.rs',
         'crates/luma-compositor/src/focus.rs',
         'dependencies/smithay/source.json', 'dependencies/smithay/0045-track-foreign-toplevel-children.patch'))
     result=dict(scope='actual private standard portal frontend, real Qt Quick chooser input and caller responses; '+('real app-scoped FUSE clients and filtered bus proxies'if args.document_portal else'no sandbox document export acceptance'),remote=args.remote_input,document_portal=args.document_portal,
-        contrast=args.contrast, accent=args.accent, checks=[],sources={str(p.relative_to(ROOT)):sha(p)for p in sources},references=_transport.reference_processes(),gpu_validation=False)
+        contrast=args.contrast, accent=args.accent, x11_parent=args.x11_parent, checks=[],sources={str(p.relative_to(ROOT)):sha(p)for p in sources},references=_transport.reference_processes(),gpu_validation=False)
     clients=[];session=None;launcher=None;remote=None;uis={};readers={};document_suite=None
     actor = None
     display_pins=ExitStack()
@@ -71,6 +74,7 @@ def main():
             result['chooser_qml_sha256'] = sha(ROOT/'files/Chooser.qml')
             command = [str(ROOT/'scripts/run-session.sh'), '--profile', args.profile]
         command += ['--with-portal', '--output-dir', str(desktop)]
+        if args.x11_parent:command.append('--with-x11')
         if args.document_portal:command.append('--with-document-portal')
         if args.remote_input:command.append('--with-remote')
         environment = dict(os.environ, HOME=str(home))
@@ -83,10 +87,20 @@ def main():
         wait(ready,'private portal session',40);session=read(desktop/'session.json');result['core']=session['compositor_build'];result['qt']=session['qt_build']
         result['frontend_sha256'] = sha(Path('/proc', str(session['portal_frontend_pid']), 'exe'))
         display_paths=display_pins.enter_context(pin_paths(x11_display_paths(session['display'])))
+        if args.x11_parent:
+            display_paths.update(display_pins.enter_context(pin_paths(x11_display_paths(session['xwayland_display']))))
+            # Keep the private X server, and replace its built-in sample with
+            # the actual Qt caller later in this run.
+            sample_pid = session['x11_pid']
+            fd = os.pidfd_open(sample_pid)
+            try:signal.pidfd_send_signal(fd, signal.SIGTERM)
+            finally:os.close(fd)
         with ControlClient(session['runtime'])as control:
             if args.remote_input:
                 remote=RemoteInput(session,desktop,control);remote.configure_output(640,480,1.5)
             def state():return control.state()['state']
+            if args.x11_parent:
+                wait(lambda: not any(w['pid'] == sample_pid for w in state()['windows']), 'built-in sample exits')
             def ev(*values):
                 with(run/'input.jsonl').open('a')as stream:stream.write(json.dumps(dict(time_ns=time.monotonic_ns(),arguments=values))+'\n')
                 if remote:remote.input(*values)
@@ -835,6 +849,12 @@ asyncio.run(probe())
             from qt_runtime import prepare
             environment,_=prepare(dict(os.environ,DBUS_SESSION_BUS_ADDRESS=session['dbus_address'],XDG_RUNTIME_DIR=session['runtime'],WAYLAND_DISPLAY=session['wayland_display'],HOME=str(home),XDG_CONFIG_HOME=str(desktop/'config'),XDG_DATA_HOME=str(desktop/'data')),'luma')
             environment['QT_QPA_PLATFORM']='wayland';environment['QT_QPA_PLATFORMTHEME']='xdgdesktopportal'
+            if args.x11_parent:
+                environment.update(QT_QPA_PLATFORM='xcb', DISPLAY=session['xwayland_display'],
+                                   XAUTHORITY=session['xwayland_authority'])
+                environment.pop('WAYLAND_DISPLAY', None)
+                libraries = str(ROOT/'.local/compat/usr/lib/x86_64-linux-gnu')
+                environment['LD_LIBRARY_PATH'] = ':'.join(filter(None, (libraries, environment.get('LD_LIBRARY_PATH'))))
             qt_state=run/'qt-client.json';log=(run/'qt-client.log').open('wb')
             try:qt_client=subprocess.Popen([str(ROOT/'.local/venv/bin/python'),str(ROOT/'tests/clients/portal_qt.py'),str(qt_state),str(folder)],env=environment,stdout=log,stderr=subprocess.STDOUT)
             finally:log.close()
@@ -844,6 +864,17 @@ asyncio.run(probe())
                 w=wait(qt_window,'ordinary Qt client frame');b=wait(lambda:read(qt_state).get(name),'actual Qt widget '+name);scale=state()['outputs'][0]['scale']
                 frame=read(qt_state)['frame']
                 ev('mousemove',round((w['x']-w['geometry_offset']['x']+frame.get('left',0)+b['x']+b['width']/2)*scale),round((w['y']-w['geometry_offset']['y']+frame.get('top',0)+b['y']+b['height']/2)*scale),'click',1)
+            if args.x11_parent:
+                qt_click('label')
+                parent = wait(lambda: (w := qt_window()) and w['backend'] == 'x11' and w['x11_owner'] and w['active'] and w,
+                              'genuine XWayland owner is verified and active')
+                result['x11_parent_identity'] = dict(xid=parent['x11_id'], owner=parent['x11_owner'])
+                request(parent_window=f"x11:{parent['x11_id']:x}")
+                assert window()['parent'] is None and qt_window()['blocked_by'] is None
+                current['close_file'].touch()
+                wait(lambda:read(current['client_state']).get('closed')and not window(),
+                     'the independent request can close on its own')
+                record('a separate portal caller cannot block the owner of a real XWayland window ID')
             def open_qt_chooser():
                 qt_click('open')
                 request = wait(lambda: next((row for row in read(desktop/'portal-state.json').get('requests', [])
@@ -886,7 +917,7 @@ asyncio.run(probe())
                  'Escape returns cancellation to the actual Qt caller')
             wait(qt_focus_restored, 'cancelling restores focus to the original Qt window')
             qt_click('close');assert qt_client.wait(timeout=5)==0
-            record('a second Qt dialog imports the same parent, handles Escape and returns focus')
+            record('a second Qt dialog uses the same parent, handles Escape and returns focus')
             if document_suite:document_suite.fault()
             else:
                 request();navigate(folder);backend_pid=session['portal_backend_pid'];result['backend_before_crash']=read(desktop/'portal-state.json')
