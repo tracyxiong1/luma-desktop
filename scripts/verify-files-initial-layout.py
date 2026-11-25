@@ -5,10 +5,12 @@ import hashlib
 import json
 from pathlib import Path
 import runpy
+import subprocess
 import tempfile
 import traceback
 
 from application_model import install_fixture_entry
+from capture import capture
 from control_client import ControlClient
 from desktop_catalog import read_entry
 from validation import wait
@@ -88,7 +90,7 @@ def exercise(desk, remote, folder, result):
              'the Files worker exits normally')
 
     hold.touch()
-    fallback = shown('compact_without_work_area', 540, 300)
+    fallback = shown('compact_without_work_area', 320, 300)
     assert hold.with_suffix('.observed').exists()
     assert not hold.with_suffix('.ready').exists()
     hold.unlink()
@@ -103,20 +105,159 @@ def exercise(desk, remote, folder, result):
     result['checks'].append('close_in_fitted_window')
 
 
+def exercise_compact_primary(desk, folder, result):
+    def resize(width, height):
+        subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), str(width), str(height)],
+                       env=desk.env, check=True, timeout=5)
+        return wait(lambda: outputs[0] if len(outputs := desk.state()['outputs']) == 2
+                    and (outputs[0]['width'], outputs[0]['height']) == (width//2, height) else None,
+                    'the isolated host presents the requested primary size')
+
+    def files():
+        return APPLICATION['files_state'](desk.run)
+
+    def at(path):
+        state = files()
+        return state if not state.get('busy', True) and state['path'] == str(path) else None
+
+    def window_fits(area):
+        window = desk.window(APP_ID)
+        if not window:
+            return None
+        result['last_geometry'] = {name: window[name] for name in ('x', 'y', 'width', 'height', 'id', 'pid', 'buffer')}
+        if all(area[axis] <= window[axis] and window[axis]+window[extent] <= area[axis]+area[extent]
+               for axis, extent in (('x','width'),('y','height'))):
+            return window
+
+    for index in range(24):
+        (folder/f'file-{index:02}.txt').touch()
+    preview_text = 'Luma Files compact preview'
+    (folder/'file-23.txt').write_text(preview_text+'\n')
+    destination = folder/'zz-inspected'
+    destination.mkdir()
+    resize(1280, 800)
+    original = desk.open_app('Files', APP_ID)
+    wait(lambda: desk.window(APP_ID)['active'], 'the original Files receives actual keyboard focus')
+    APPLICATION['navigate'](desk, folder)
+    wait(lambda: at(folder), 'Files displays the original fixture')
+    original = desk.window(APP_ID)
+    primary = resize(640, 480)
+    area = result['work_area'] = primary['work_area']
+    window = wait(lambda: window_fits(area), 'the original Files window fits the 320-pixel primary area', 5)
+    assert window['id'] == original['id'] and window['pid'] == original['pid']
+    result['compact'] = result['last_geometry'].copy()
+    result['checks'].append('the same Files window fits fully on the 320-pixel primary')
+
+    def ui():
+        return files()['ui']
+
+    def inside(box, parent):
+        return (parent['x'] <= box['x'] < box['x']+box['width'] <= parent['x']+parent['width']
+                and parent['y'] <= box['y'] < box['y']+box['height'] <= parent['y']+parent['height'])
+
+    def compact_ui():
+        view = ui()
+        frame = dict(x=0, y=0, width=window['width'], height=window['height'])
+        keys = ('address', 'listing', 'tabs', 'compactPlacesButton', 'compactActionsButton', 'queueButton')
+        if (view.get('compactWidth') and all(inside(view[key], frame) for key in keys)
+                and view['listing']['width'] >= 288 and view['listing']['height'] >= 2*view['rowHeight']):
+            return view
+
+    view = wait(compact_ui, 'Files controls and at least two complete rows fit inside its compact frame')
+    result['compact_controls'] = {key: view[key] for key in
+                                  ('address', 'listing', 'tabs', 'compactPlacesButton', 'compactActionsButton', 'queueButton')}
+    result['checks'].append('the path, full-width list, tabs and compact controls lie inside the client')
+
+    desk.send('key', 'End')
+    selected = wait(lambda: (row if (row := at(folder)) and row['selected'] == len(row['rows'])-1 else None),
+                    'keyboard moves to the final file row')
+    name = selected['rows'][-1]['name']
+
+    def selected_row():
+        view = ui()
+        return next((item for item in view['visibleRows'] if item['name'] == name
+                     and inside(item['geometry'], view['listing'])), None)
+
+    result['final_row'] = wait(selected_row, 'the final selected file scrolls fully into view')
+    result['checks'].append('the real keyboard selection scrolls the last file into the visible list')
+    if not desk.remote:
+        shot = desk.run/'compact-files.png'
+        capture(desk.session['display'], desk.session['xauthority'], shot, desk.session['host_window'])
+        result['screenshot'] = str(shot.relative_to(ROOT))
+
+    desk.send('key', 'space')
+    wait(lambda: ui().get('previewOpened') and ui().get('previewTextPrefix', '').startswith(preview_text),
+         'Quick Preview shows the original selected file')
+    desk.send('key', 'Escape')
+    wait(lambda: not ui().get('previewVisible') and ui()['listingFocused'], 'closing Quick Preview returns to the selected list')
+    result['checks'].append('Quick Preview reads the original file and returns focus on the compact output')
+
+    desk.click(window, view['compactPlacesButton'])
+    wait(lambda: ui().get('compactPlacesOpen'), 'the real Places drawer opens')
+    home = wait(lambda: next((item for item in ui()['visiblePlaces'] if item['path'] == str(folder.parent)), None),
+                'Home is available in the original side pane')
+    desk.click(window, home['geometry'])
+    wait(lambda: at(folder.parent) and not ui().get('compactPlacesOpen') and ui()['listingFocused'],
+         'choosing Home closes the drawer and restores list focus')
+    APPLICATION['navigate'](desk, destination)
+    wait(lambda: at(destination) and ui()['listingFocused'], 'Ctrl+L and Enter navigate from the compact address')
+    result['checks'].append('Places and the address field navigate the original file window')
+
+    desk.click(window, ui()['compactActionsButton'])
+    entry = wait(lambda: next((row['geometry'] for row in ui().get('compactActions', [])
+                              if row['name'] == 'newFolderTask' and row['geometry']['enabled']), None),
+                 'New Folder is available in the compact actions menu')
+    desk.click(window, entry)
+    wait(lambda: ui()['operationVisible'] and ui()['operationKind'] == 'mkdir' and ui()['destination']['focused'],
+         'the genuine New Folder dialog receives its named input')
+    desk.send('type', '--clearmodifiers', '--', 'Compact folder')
+    desk.send('key', 'Return')
+    created = destination/'Compact folder'
+    wait(lambda: created.is_dir() and not files()['task_busy'], 'the original file worker creates the new directory')
+    result['checks'].append('the compact Actions menu can create a real folder')
+
+    desk.click(window, ui()['queueButton'])
+    wait(lambda: ui()['queueVisible'], 'the actual file queue opens at the compact width')
+    desk.send('key', 'Escape')
+    wait(lambda: not ui()['queueVisible'], 'the queue withdraws from the original window')
+    result['checks'].append('the file task queue remains reachable at the compact width')
+
+    desk.click(window, ui()['compactPlacesButton'])
+    wait(lambda: ui().get('compactPlacesOpen'), 'the Places drawer is open during the next resize')
+    primary = resize(1280, 800)
+    def expanded():
+        restored = window_fits(primary['work_area'])
+        if not restored or (restored['width'], restored['height']) != (original['width'], original['height']):
+            return None
+        view = ui()
+        frame = dict(x=0, y=0, width=restored['width'], height=restored['height'])
+        if not view.get('compactWidth') and not view.get('compactPlacesOpen') and inside(view['places'], frame):
+            return restored
+
+    restored = wait(expanded, 'the same Files window and wide toolbar return after expansion')
+    assert restored['id'] == original['id'] and restored['pid'] == original['pid']
+    assert at(destination)
+    result['expanded'] = result['last_geometry'].copy()
+    result['checks'].append('expansion restores the original size, wide layout and selected folder')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--compact-primary', action='store_true')
     args = parser.parse_args()
     report = Path(tempfile.mkdtemp(prefix='files-initial-layout-', dir=ROOT/'.local/verification'))
     print(report, flush=True)
     run, home = report/'live', report/'home'
     folder = home/'Documents'
     folder.mkdir(parents=True)
-    paths = ('files/main.py', 'files/Files.qml', 'scripts/output_observer.py',
+    paths = ('files/main.py', 'files/Files.qml', 'scripts/output_observer.py', 'scripts/capture.py',
              'scripts/verify-files-initial-layout.py')
-    result = dict(passed=False, remote=args.remote_input, checks=[],
+    result = dict(passed=False, remote=args.remote_input, compact_primary=args.compact_primary, checks=[],
                   sources={path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths})
     flags = ('--profile', 'release')
+    if args.compact_primary:
+        flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
     if not args.remote_input:
         flags += ('--max-output-size', '3200x2400')
     try:
@@ -126,7 +267,11 @@ def main():
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
-                    exercise(SESSION.Desktop(run, session, control, remote), remote, folder, result)
+                    desk = SESSION.Desktop(run, session, control, remote)
+                    if args.compact_primary:
+                        exercise_compact_primary(desk, folder, result)
+                    else:
+                        exercise(desk, remote, folder, result)
                 finally:
                     if remote:
                         remote.close(control)

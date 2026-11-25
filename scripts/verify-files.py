@@ -460,6 +460,24 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
             def click_box(box):
                 ev('mousemove', *box_point(box), 'click', 1)
             def click(name):
+                compact_actions = {'copyTask', 'moveTask', 'renameTask', 'trashTask', 'undoTask', 'taskHistory',
+                                   'newFolderTask', 'copyFiles', 'cutFiles', 'pasteFiles'}
+                if name in compact_actions and files()['ui'].get('compactWidth'):
+                    click('compactActionsButton')
+                    wait(lambda: files()['ui'].get('compactActionsOpen'), 'the actual compact actions menu opens')
+                    for _ in range(len(compact_actions)+3):
+                        ui = files()['ui']
+                        item = next((row for row in ui['compactActions'] if row['name'] == name
+                                     and row['index'] == ui['compactActionsIndex']
+                                     and row['inView'] and row['geometry']['enabled']), None)
+                        if item:
+                            ev('key', 'Return')
+                            return
+                        index = ui['compactActionsIndex']
+                        ev('key', 'Down')
+                        wait(lambda: files()['ui']['compactActionsIndex'] != index,
+                             'actual focus moves through the compact actions')
+                    raise AssertionError('Compact action did not enter the menu viewport: '+name)
                 def enabled_box():
                     ui = files().get('ui', {})
                     box = ui.get('chrome', {}).get('close', {}) if name == 'windowClose' else ui.get(name, {})
@@ -2820,10 +2838,10 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                                 request = {'edges': corner['edges'], 'sent': True}
                                 wait(lambda: files()['ui']['resizeFrame']['lastRequest'] == request,
                                      'actual Files client sends the bottom-right Wayland resize request')
-                                ev('mousemove', x - round((frame['width'] - 540 + 16) * scale),
+                                ev('mousemove', x - round((frame['width'] - 320 + 16) * scale),
                                    y - round((frame['height'] - 300 + 16) * scale))
                                 wait(lambda: (files()['ui']['resizeFrame']['width'],
-                                              files()['ui']['resizeFrame']['height']) == (540, 300),
+                                              files()['ui']['resizeFrame']['height']) == (320, 300),
                                      'actual Files client follows the resize to its minimum')
                             finally:
                                 ev('mouseup', 1)
@@ -2833,8 +2851,8 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                                 value = files()
                                 ui = value['ui']
                                 client = ui['resizeFrame']
-                                if (w['layout_pending'] or (w['width'], w['height']) != (540, 300)
-                                        or (client['width'], client['height']) != (540, 300)
+                                if (w['layout_pending'] or (w['width'], w['height']) != (320, 300)
+                                        or (client['width'], client['height']) != (320, 300)
                                         or value['task']['id'] != active['task']['id']):
                                     return None
                                 return ui
@@ -3008,15 +3026,7 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                     assert json.loads(journal.read_text())['state']=='cancelled'
                     result['retired_files_pids']=[old_pid]
                     record('real active-task close No preserves conflict; Yes cancels and closes through original worker with exit zero')
-                    shell_root=next(w for w in state()['windows']if w['role']=='shell'and w['mapped'])
-                    box=read('shell-state.json')['switcher_ui']['buttons']['launcher'];scale=state()['outputs'][0]['scale']
-                    ev('mousemove',round((shell_root['x']+box['x']+box['width']/2)*scale),round((shell_root['y']+box['y']+box['height']/2)*scale),'click',1)
-                    wait(lambda:read('shell-state.json').get('catalog_popup_visible'),'real Launcher reopens Files')
-                    ev('key','ctrl+a');ev('type','--clearmodifiers','Files')
-                    entries=wait(catalog_result,'original Files entry after relaunch')
-                    index=next(i for i,row in enumerate(entries)if row['desktop_id']=='org.luma.Files.desktop')
-                    for _ in range(index+1):ev('key','Down')
-                    ev('key','Return')
+                    open_files()
                     original=wait(lambda:w if (w:=window()) and w['pid']!=old_pid else None,'new real Files instance')
                     app_pid=original['pid']
                     wait(lambda:0<files().get('generation',0)<=2 and not files().get('task_busy',True) and any(t['id']==active_id and t['state']=='cancelled'for t in files().get('task_history',[])),'new Files loads durable task history')

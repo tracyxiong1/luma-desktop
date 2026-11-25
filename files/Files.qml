@@ -11,15 +11,20 @@ ApplicationWindow {
     visible: false
     width: 940
     height: 620
-    minimumWidth: 540
+    minimumWidth: 320
     minimumHeight: 300
     title: (browser.tabs.length ? browser.tabs[browser.activeTab].title + " — " : "") + "Files"
     color: "transparent"
     readonly property bool compactHeight: height < 400
+    readonly property bool compactWidth: width < 540
     readonly property string browsingStatus: browser.busy ? "Loading…" : browser.status
     readonly property bool chromeBlocked: operationDialog.visible || conflictDialog.visible || closeTask.visible || historyDialog.visible || recoveryDialog.visible || queueDialog.visible || batchDetailsDialog.visible || fileMenu.visible || tabMenu.visible
     background: Luma.WindowBackdrop { targetWindow: root; appearance: theme }
-    header: Luma.WindowTitleBar { id: chrome; targetWindow: root; appearance: theme; modalBlocked: root.chromeBlocked }
+    header: Luma.WindowTitleBar { id: chrome; targetWindow: root; appearance: theme; modalBlocked: root.chromeBlocked || placesDrawer.visible || actionsMenu.visible }
+    onCompactWidthChanged: if (!compactWidth) {
+        placesDrawer.close()
+        actionsMenu.close()
+    }
     function fitToOutput() {
         const current = root.screen ? outputs.workAreas[root.screen.name] : null;
         const area = current || outputs.workArea;
@@ -39,12 +44,18 @@ ApplicationWindow {
         if (!active) {
             fileMenu.close()
             tabMenu.close()
+            actionsMenu.close()
+            placesDrawer.close()
             filePreview.cancelCopy()
             filePreview.pauseAnimation()
         }
     }
     onVisibleChanged: if (visible) fitToOutput()
     function focusFiles() { listing.forceActiveFocus(Qt.OtherFocusReason); }
+    function returnFromPlaces() {
+        if (placesDrawer.visible) placesDrawer.close()
+        else Qt.callLater(root.focusFiles)
+    }
     function locate() { address.forceActiveFocus(); address.selectAll(); }
     function closeCurrentTab() {
         const focusWasInStrip = tabs.focusedTab !== null
@@ -1139,7 +1150,20 @@ ApplicationWindow {
         closePolicy: Popup.NoAutoClose
         title: "Destination already exists"
         contentItem: ColumnLayout {
-            Label { Layout.fillWidth: true; text: fileTasks.conflictName; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
+            ScrollView {
+                id: conflictNameScroll
+                Layout.fillWidth: true
+                Layout.preferredHeight: root.compactWidth ? Math.min(64, conflictName.implicitHeight) : conflictName.implicitHeight
+                contentWidth: width
+                clip: true
+                Label {
+                    id: conflictName
+                    width: conflictNameScroll.width
+                    text: fileTasks.conflictName
+                    textFormat: Text.PlainText
+                    wrapMode: Text.WrapAnywhere
+                }
+            }
             Label {
                 Layout.fillWidth: true
                 text: fileTasks.conflictCanReplace ? "Replace keeps the existing item in Trash for undo."
@@ -1148,10 +1172,22 @@ ApplicationWindow {
             }
             CheckBox {
                 id: applyRemaining
+                Layout.fillWidth: true
                 text: "Apply to remaining conflicts of this kind"
                 visible: fileTasks.conflictCanApplyRemaining
+                contentItem: Label {
+                    text: applyRemaining.text
+                    font: applyRemaining.font
+                    color: applyRemaining.palette.windowText
+                    verticalAlignment: Text.AlignVCenter
+                    readonly property real inset: applyRemaining.indicator ? applyRemaining.indicator.width + applyRemaining.spacing : 0
+                    leftPadding: applyRemaining.mirrored ? 0 : inset
+                    rightPadding: applyRemaining.mirrored ? inset : 0
+                    wrapMode: Text.WordWrap
+                }
             }
-            RowLayout {
+            GridLayout {
+                columns: root.compactWidth ? 2 : 5
                 Button { id: keepBoth; text: "Keep both"; onClicked: fileTasks.choose("keep_both", applyRemaining.checked) }
                 Button {
                     id: replaceTask
@@ -1351,6 +1387,42 @@ ApplicationWindow {
         }
     }
     Connections { target: fileTasks; function onChanged() { if (fileTasks.batchDetails.id) batchDetailsDialog.open(); else batchDetailsDialog.close(); } }
+    Action { id: copyAction; text: "Copy…"; enabled: browser.selectedCount > 0; onTriggered: root.taskDialog("copy") }
+    Action { id: moveAction; text: "Move…"; enabled: copyAction.enabled; onTriggered: root.taskDialog("move") }
+    Action { id: renameAction; text: "Rename…"; enabled: browser.selectedCount === 1; onTriggered: root.taskDialog("rename") }
+    Action { id: trashAction; text: "Trash…"; enabled: copyAction.enabled; onTriggered: root.taskDialog("trash") }
+    Action { id: undoAction; text: "Undo"; enabled: fileTasks.canUndo; onTriggered: fileTasks.undoLatest() }
+    Action { id: historyAction; text: "History"; onTriggered: { fileTasks.reloadHistory(); historyDialog.open(); } }
+    Action { id: newFolderAction; text: "New Folder…"; enabled: browser.canCreateFolder; onTriggered: root.taskDialog("mkdir") }
+    Action { id: openWithAction; text: "Open With…"; enabled: copyAction.enabled; onTriggered: fileOpener.showSelected() }
+    Action { id: copyFilesAction; text: "Copy Files"; enabled: copyAction.enabled; onTriggered: fileTasks.copyFiles() }
+    Action { id: cutFilesAction; text: "Cut Files"; enabled: copyAction.enabled; onTriggered: fileTasks.cutFiles() }
+    Action { id: pasteFilesAction; text: "Paste Files"; enabled: fileClipboard.available && !browser.busy; onTriggered: fileTasks.pasteFiles() }
+    Action { id: newWindowAction; text: "New Window"; onTriggered: fileWindows.newWindow(browser) }
+    component CompactActionItem: MenuItem {
+        hoverEnabled: false
+        Keys.onDownPressed: actionsMenu.focusStep(1)
+        Keys.onUpPressed: actionsMenu.focusStep(-1)
+    }
+    Drawer {
+        id: placesDrawer
+        popupType: Popup.Item
+        width: Math.min(232, root.width - 24)
+        height: root.height
+        interactive: false
+        focus: true
+        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        onOpened: {
+            if (favoriteToggle.enabled) favoriteToggle.forceActiveFocus(Qt.TabFocusReason)
+            else places.forceActiveFocus(Qt.TabFocusReason)
+        }
+        onClosed: if (root.compactWidth && root.active) root.focusFiles()
+        Connections {
+            target: browser
+            enabled: placesDrawer.visible
+            function onPathChanged() { placesDrawer.close() }
+        }
+    }
     ColumnLayout {
         anchors.fill: parent
         spacing: 0
@@ -1775,36 +1847,86 @@ ApplicationWindow {
                         }
                     }
                 }
-                ToolButton { text: "New Window"; onClicked: fileWindows.newWindow(browser) }
+                ToolButton { visible: !root.compactWidth; action: newWindowAction }
             }
         }
         RowLayout {
             Layout.fillWidth: true
             spacing: 2
-            Button { id: copyTask; text: "Copy…"; enabled: browser.selectedCount > 0; onClicked: root.taskDialog("copy") }
-            Button { id: moveTask; text: "Move…"; enabled: copyTask.enabled; onClicked: root.taskDialog("move") }
-            Button { id: renameTask; text: "Rename…"; enabled: browser.selectedCount === 1; onClicked: root.taskDialog("rename") }
-            Button { id: trashTask; text: "Trash…"; enabled: copyTask.enabled; onClicked: root.taskDialog("trash") }
-            Button { id: undoTask; text: "Undo"; enabled: fileTasks.canUndo; onClicked: fileTasks.undoLatest() }
+            ToolButton { id: placesButton; visible: root.compactWidth; text: "Places"; onClicked: placesDrawer.open() }
+            ToolButton {
+                id: actionsButton
+                visible: root.compactWidth
+                text: "Actions ▾"
+                Accessible.name: "File actions"
+                onClicked: actionsMenu.open()
+                Menu {
+                    id: actionsMenu
+                    popupType: Popup.Item
+                    y: actionsButton.height
+                    margins: 8
+                    width: Math.min(256, root.width - 16)
+                    height: Math.min(implicitHeight, root.contentItem.height - 16)
+                    function focusStep(direction) {
+                        for (let step = 1; step <= count; ++step) {
+                            const index = (currentIndex + step * direction + count) % count
+                            const candidate = itemAt(index)
+                            if (!candidate || !candidate.text || !candidate.enabled || !candidate.visible) continue
+                            currentIndex = index
+                            contentItem.positionViewAtIndex(index, ListView.Contain)
+                            candidate.forceActiveFocus(Qt.TabFocusReason)
+                            break
+                        }
+                    }
+                    onOpened: {
+                        currentIndex = -1
+                        focusStep(1)
+                    }
+                    CompactActionItem { objectName: "newFolderTask"; action: newFolderAction }
+                    CompactActionItem { action: openWithAction }
+                    MenuSeparator {}
+                    CompactActionItem { objectName: "copyFiles"; action: copyFilesAction }
+                    CompactActionItem { objectName: "cutFiles"; action: cutFilesAction }
+                    CompactActionItem { objectName: "pasteFiles"; action: pasteFilesAction }
+                    CompactActionItem { objectName: "copyTask"; action: copyAction }
+                    CompactActionItem { objectName: "moveTask"; action: moveAction }
+                    CompactActionItem { objectName: "renameTask"; action: renameAction }
+                    CompactActionItem { objectName: "trashTask"; action: trashAction }
+                    MenuSeparator {}
+                    CompactActionItem { objectName: "undoTask"; action: undoAction }
+                    CompactActionItem { objectName: "taskHistory"; action: historyAction }
+                    CompactActionItem { action: newWindowAction }
+                }
+            }
+            Button { id: copyTask; visible: !root.compactWidth; action: copyAction }
+            Button { id: moveTask; visible: !root.compactWidth; action: moveAction }
+            Button { id: renameTask; visible: !root.compactWidth; action: renameAction }
+            Button { id: trashTask; visible: !root.compactWidth; action: trashAction }
+            Button { id: undoTask; visible: !root.compactWidth; action: undoAction }
             Item { Layout.fillWidth: true }
             ToolButton { id: queueButton; text: "Queue" + (fileTasks.queuedCount ? " (" + fileTasks.queuedCount + ")" : ""); onClicked: { fileTasks.reloadQueue(); queueDialog.open(); } }
-            ToolButton { id: taskHistory; text: "History"; onClicked: { fileTasks.reloadHistory(); historyDialog.open(); } }
+            ToolButton { id: taskHistory; visible: !root.compactWidth; action: historyAction }
         }
         RowLayout {
             Layout.fillWidth: true
-            Button { id: newFolderTask; text: "New Folder…"; enabled: browser.canCreateFolder; onClicked: root.taskDialog("mkdir") }
-            Button { text: "Open With…"; enabled: browser.selectedCount > 0; onClicked: fileOpener.showSelected() }
-            Button { id: copyFiles; text: "Copy Files"; enabled: browser.selectedCount > 0; onClicked: fileTasks.copyFiles() }
-            Button { id: cutFiles; text: "Cut Files"; enabled: browser.selectedCount > 0; onClicked: fileTasks.cutFiles() }
-            Button { id: pasteFiles; text: "Paste Files"; enabled: fileClipboard.available && !browser.busy; onClicked: fileTasks.pasteFiles() }
+            visible: !root.compactWidth
+            Button { id: newFolderTask; action: newFolderAction }
+            Button { action: openWithAction }
+            Button { id: copyFiles; action: copyFilesAction }
+            Button { id: cutFiles; action: cutFilesAction }
+            Button { id: pasteFiles; action: pasteFilesAction }
             Label { Layout.fillWidth: true; text: fileOpener.message; textFormat: Text.PlainText; elide: Text.ElideRight; color: theme.tokens.colors.text }
         }
         RowLayout {
+            id: browserPanes
             Layout.fillWidth: true
             Layout.fillHeight: true
             spacing: 0
             Rectangle {
                 id: sidebar
+                parent: root.compactWidth ? placesDrawer.contentItem : browserPanes
+                anchors.fill: root.compactWidth ? placesDrawer.contentItem : null
+                Accessible.name: "Favorite folders and locations"
                 Layout.preferredWidth: root.width < 700 ? 130 : 170
                 Layout.fillHeight: true
                 color: theme.tokens.colors.sidebar
@@ -1919,7 +2041,7 @@ ApplicationWindow {
                                 Keys.onReturnPressed: clicked()
                                 onClicked: {
                                     browser.openFavorite(favoriteRow.modelData.key)
-                                    Qt.callLater(root.focusFiles)
+                                    root.returnFromPlaces()
                                 }
                                 Label {
                                     id: moveBadge
@@ -1989,7 +2111,7 @@ ApplicationWindow {
                             highlighted: browser.path === modelData.path
                             Accessible.name: modelData.label + (modelData.read_only ? ", read-only location" : "")
                             Keys.onReturnPressed: clicked()
-                            onClicked: { Qt.callLater(root.focusFiles); browser.place(index); }
+                            onClicked: { browser.place(index); root.returnFromPlaces(); }
                             contentItem: Label { text: placeRow.text; textFormat: Text.PlainText; color: theme.tokens.colors.text; elide: Text.ElideRight }
                             background: Rectangle {
                                 color: placeRow.highlighted ? theme.tokens.colors.selection : (placeRow.hovered ? theme.tokens.colors.panel : theme.tokens.colors.transparent)
@@ -2446,7 +2568,7 @@ ApplicationWindow {
                 }
                 Label {
                     Layout.fillWidth: true
-                    visible: !root.compactHeight
+                    visible: !root.compactHeight && !root.compactWidth
                     padding: 8
                     text: root.browsingStatus
                     textFormat: Text.PlainText
@@ -2461,7 +2583,7 @@ ApplicationWindow {
             Layout.fillWidth: true
             Layout.leftMargin: root.compactHeight ? 8 : 0
             Layout.rightMargin: Layout.leftMargin
-            visible: root.compactHeight || hasTaskFeedback
+            visible: root.compactHeight || root.compactWidth || hasTaskFeedback
             columns: 3
             rowSpacing: 0
             columnSpacing: 8
@@ -2472,7 +2594,8 @@ ApplicationWindow {
                 Layout.fillWidth: true
                 topPadding: root.compactHeight ? 4 : 0
                 bottomPadding: topPadding
-                text: fileTasks.busy ? (fileTasks.message || fileTasks.progress) : (fileTasks.taskAnnouncement || root.browsingStatus)
+                text: fileTasks.busy ? (fileTasks.message || fileTasks.progress)
+                    : (fileTasks.taskAnnouncement || (root.compactWidth ? fileOpener.message : "") || root.browsingStatus)
                 activeFocusOnTab: statusFooter.hasTaskFeedback && !fileTasks.busy
                 Accessible.name: text
                 Accessible.focusable: activeFocusOnTab
@@ -2633,6 +2756,18 @@ ApplicationWindow {
                         contextEntries.push({text: item.text, geometry: box(item)})
                 }
             }
+            let compactActions = []
+            if (actionsMenu.opened) {
+                const viewport = box(actionsMenu.contentItem)
+                for (let index = 0; index < actionsMenu.count; ++index) {
+                    const item = actionsMenu.itemAt(index)
+                    if (item.objectName) {
+                        const geometry = box(item)
+                        compactActions.push({name: item.objectName, index: index, geometry: geometry,
+                            inView: geometry.y >= viewport.y && geometry.y + geometry.height <= viewport.y + viewport.height})
+                    }
+                }
+            }
             for (let item of trail.children) {
                 if (item.objectName && item.objectName.indexOf("crumb-") === 0)
                     crumbs.push({depth: item.modelData.depth, label: item.modelData.label, mode: item.dropMode, geometry: box(item)});
@@ -2670,6 +2805,9 @@ ApplicationWindow {
             }
             browser.recordUi({chrome:chrome.diagnostics(),resizeFrame:chrome.resizeFrame.diagnostics(),address: box(address), addressText: address.text, back: box(back), forward: box(forward), up: box(up),
             generation: browser.generation, path: browser.path, busy: browser.busy,
+            compactWidth: root.compactWidth, compactPlacesButton: root.compactWidth ? box(placesButton) : ({}),
+            compactPlacesOpen: placesDrawer.opened, compactActionsButton: root.compactWidth ? box(actionsButton) : ({}),
+            compactActionsOpen: actionsMenu.opened, compactActionsIndex: actionsMenu.currentIndex, compactActions: compactActions,
             contextVisible: fileMenu.visible, contextRow: fileMenu.row, contextEntries: contextEntries,
             contextOpenArmed: defaultOpen.handle.length > 0,
             contextGeometry: fileMenu.visible ? box(fileMenu.background) : ({}),
