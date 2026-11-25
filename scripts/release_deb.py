@@ -18,6 +18,7 @@ LAUNCHER_VERSION = '0.1.0'
 HOST_RUNTIME = ('bash', 'coreutils', 'dbus-bin', 'dbus-daemon', 'libegl1', 'libgl1',
                 'libgl1-mesa-dri', 'libxkbcommon0', 'libxkbcommon-x11-0', 'libxres1', 'util-linux',
                 'x11-xkb-utils', 'xauth', 'xdotool', 'xvfb')
+REMOTE_HOST_RUNTIME = ('liblzo2-2', 'libsasl2-2', 'x11-xserver-utils')
 MEDIA_HOST_RUNTIME = ('libc6 (>= 2.34)', 'libglib2.0-0 (>= 2.70.0)')
 VIDEO_HOST_RUNTIME = ('libbrotli1', 'libdw1', 'libffi8',
                       'libgnutls30', 'libgssapi-krb5-2', 'libnghttp2-14', 'libnspr4', 'libnss3',
@@ -103,6 +104,7 @@ def bundle_deb(directory, manifest, output, version, *, fingerprint):
         directory/'.local/session-lock/luma-lock').is_file() else ()
     with_video = 'video' in manifest.get('remote', {})
     with_screencast = 'screencast' in manifest
+    remote = REMOTE_HOST_RUNTIME if 'remote' in manifest else ()
     media = MEDIA_HOST_RUNTIME if with_video or with_screencast else ()
     video = VIDEO_HOST_RUNTIME if with_video else ()
     screencast = SCREENCAST_HOST_RUNTIME if with_screencast else ()
@@ -143,4 +145,4 @@ def bundle_deb(directory, manifest, output, version, *, fingerprint):
 
     return build_deb(output, version, 'Luma Desktop sealed release bundle',
                      (f'{LAUNCHER_PACKAGE} (>= {LAUNCHER_VERSION})', *HOST_RUNTIME, *python,
-                      *locker, *media, *video, *screencast, *gtk3), populate)
+                      *locker, *remote, *media, *video, *screencast, *gtk3), populate)
