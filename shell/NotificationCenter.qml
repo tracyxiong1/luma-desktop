@@ -9,6 +9,7 @@ Popup {
     required property var controller
     readonly property bool explicitPosition: true
     required property point parentPosition
+    required property int bottomLimit
     readonly property var nativeMenuWindow: centerContent.Window.window
     readonly property int recentCount: history.count
     property bool historyMounted: false
@@ -19,7 +20,7 @@ Popup {
     popupType: Popup.Window
     focus: true
     width: Math.min(420, bridge.outputWidth - 24)
-    height: Math.min(500, bridge.outputHeight - 48)
+    height: Math.max(1, Math.min(500, bridge.outputHeight - 48, bottomLimit - parentPosition.y - theme.tokens.space.sm))
     padding: theme.tokens.space.lg
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     Component.onCompleted: bridge.registerPopup(center)
@@ -133,6 +134,7 @@ Popup {
         property string ticket: ""
         property string key: ""
         property bool inHistory: false
+        property bool wrapLabel: false
         property string opening: ""
         property var pressedIntent: null
         enabled: center.controller.centerAvailable
@@ -167,7 +169,8 @@ Popup {
             text: button.text
             textFormat: Text.PlainText
             color: button.enabled ? theme.tokens.colors.text : theme.tokens.colors.muted
-            elide: Text.ElideRight
+            elide: button.wrapLabel ? Text.ElideNone : Text.ElideRight
+            wrapMode: button.wrapLabel ? Text.Wrap : Text.NoWrap
             horizontalAlignment: Text.AlignHCenter
             verticalAlignment: Text.AlignVCenter
         }
@@ -345,9 +348,12 @@ Popup {
                                     wrapMode: Text.Wrap
                                     color: theme.tokens.colors.text
                                 }
-                                RowLayout {
+                                GridLayout {
                                     Layout.fillWidth: true
                                     visible: noticeActions.count > 0
+                                    columns: center.width < 360 ? 1 : Math.max(1, noticeActions.count)
+                                    rowSpacing: theme.tokens.space.xs
+                                    columnSpacing: theme.tokens.space.xs
                                     Repeater {
                                         id: noticeActions
                                         model: row.notificationInfo.actions
@@ -357,6 +363,7 @@ Popup {
                                             Layout.minimumWidth: 0
                                             Layout.preferredWidth: 100
                                             text: modelData.label || qsTr("Open")
+                                            wrapLabel: true
                                             inHistory: true
                                             operation: "invoke"
                                             ticket: row.notificationInfo.ticket

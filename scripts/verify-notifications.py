@@ -9,6 +9,7 @@ from pathlib import Path
 import runpy
 import signal
 import stat
+import subprocess
 import sys
 import time
 
@@ -39,7 +40,7 @@ def captured_press(a11y, name):
     return node and 'pressed' in node['states']
 
 
-async def exercise(desk, a11y, record, center=False, recovery=None, preference=None, orca=None):
+async def exercise(desk, a11y, record, center=False, compact_center=False, recovery=None, preference=None, orca=None):
     run, state, send = desk.run, desk.state, desk.send
     address = desk.session['dbus_address']
     owner = await MessageBus(bus_address=address).connect()
@@ -120,7 +121,7 @@ async def exercise(desk, a11y, record, center=False, recovery=None, preference=N
                      'test Notes application is mapped')
         activate_window_menu(desk.control, run, notes['id'], send)
         wait(lambda: note() and helpers.read(run/'qt-ime.json').get('focused'), 'Notes owns real keyboard focus')
-        if center or recovery or orca:
+        if center or compact_center or recovery or orca:
             async def close(identity):
                 await call(owner, 'CloseNotification', 'u', [identity])
 
@@ -128,6 +129,8 @@ async def exercise(desk, a11y, record, center=False, recovery=None, preference=N
                 await exercise_orca(desk, a11y, orca, record, notify, close, event, banner, shown, note)
             elif center:
                 await exercise_center(desk, a11y, record, notify, close, event, signals, banner, shown, note)
+            elif compact_center:
+                await exercise_compact_center(desk, a11y, record, notify, event, note)
             else:
                 async def bus_owner():
                     response = await owner.call(Message(destination='org.freedesktop.DBus', path='/org/freedesktop/DBus',
@@ -235,6 +238,103 @@ async def exercise(desk, a11y, record, center=False, recovery=None, preference=N
         owner.disconnect()
         stranger.disconnect()
         await asyncio.gather(owner.wait_for_disconnect(), stranger.wait_for_disconnect())
+
+
+async def exercise_compact_center(desk, a11y, record, notify, event, note):
+    def panel():
+        return helpers.read(desk.run/'shell-state.json').get('top_panel', {})
+
+    def popup():
+        box = desk.control.request('metrics').get('shell_popup_geometry')
+        return box if box and box['width'] > 0 and box['height'] > 0 else None
+
+    def resize(canvas_width, height):
+        subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']),
+                        str(canvas_width), str(height)], env=desk.env, check=True, timeout=5)
+        wait(lambda: panel().get('width') == canvas_width//2 and len(desk.state()['outputs']) == 2,
+             'the primary top bar presents at the requested width')
+
+    def open_keyboard():
+        desk.send('key', 'Super_L+F2')
+        a11y.node('Desktops menu', 'push button', focused=True)
+        desk.send('key', 'Left')
+        a11y.node('Notifications', 'push button', focused=True)
+        desk.send('key', 'Down')
+        a11y.node('Do Not Disturb', 'check box', focused=True)
+
+    def close_keyboard():
+        desk.send('key', 'Escape')
+        wait(lambda: not panel()['notification_center']['visible'] and panel()['native_focused'],
+             'Escape closes the actual center and returns to the borrowed bar')
+        desk.send('key', 'Escape')
+        wait(note, 'the original Notes window recovers focus')
+
+    def focus_action(label):
+        for _ in range(20):
+            if node := a11y.find(label, 'push button', focused=True):
+                box = popup()
+                x, y, w, h = node['rect']
+                assert box and box['x'] <= x <= box['x']+box['width']-w
+                assert box['y'] < y <= box['y']+box['height']-h
+                return node
+            desk.send('key', 'Tab')
+            time.sleep(.09)
+        raise AssertionError(f'Could not focus the full notification action {label}')
+
+    resize(640, 480)
+    open_keyboard()
+    dock = next(row for row in desk.state()['windows'] if row.get('shell_panel') == 'dock' and row['visible'])
+    box = wait(popup, 'the notification center has a real popup geometry')
+    desk.send('key', 'space')
+    wait(lambda: panel().get('notification_center', {}).get('quiet'), 'Quiet holds fixture notices in the center')
+
+    labels = ('Review the original message and its delivery details',
+              'Open the related document and continue editing it',
+              'Keep this notification and remind me again tomorrow')
+    actions = ['review', labels[0], 'document', labels[1], 'remind', labels[2]]
+    def action_bounds():
+        return {node['name']: node['rect'] for node in a11y.snapshot() if node.get('name') in labels
+                and node.get('role') == 'push button'}
+
+    body = 'The preview includes several lines of detail for a narrow desktop. ' * 7
+    first = await notify('Three long notification actions', body=body, actions=actions)
+    a11y.node('Three long notification actions', 'label')
+    bounds = action_bounds()
+    record('the real popup and all three long action hitboxes are measured', popup=box, dock_top=dock['y'], actions=bounds)
+    assert 0 <= box['x'] < box['x']+box['width'] <= 320 and 28 <= box['y'] < box['y']+box['height'] <= dock['y']
+    assert len(bounds) == 3, bounds
+    rows = [bounds[label] for label in labels]
+    assert all(w >= 230 and h >= 32 for _, _, w, h in rows), rows
+    assert all(before[1]+before[3] <= after[1] for before, after in zip(rows, rows[1:])), rows
+    x, y, w, h = focus_action(labels[-1])['rect']
+    if not desk.remote:
+        capture(desk.session['display'], desk.session['xauthority'], desk.run/'compact-notification-center.png',
+                desk.session['host_window'])
+    desk.send('mousemove', round(x+w/2), round(y+h/2), 'click', 1)
+    await event(('ActionInvoked', first, 'remind'))
+    await event(('NotificationClosed', first, 2))
+    record('a real click invokes the full-width final action above the Dock')
+
+    second = await notify('Keyboard notification action', body=body, actions=actions)
+    focus_action(labels[-1])
+    desk.send('key', 'space')
+    await event(('ActionInvoked', second, 'remind'))
+    await event(('NotificationClosed', second, 2))
+    wait(lambda: not a11y.find(labels[-1]), 'the completed notice drops its action')
+    record('Tab reveals the last wrapped action and Space invokes the original D-Bus key')
+    close_keyboard()
+    record('leaving the scrolled center returns to the same editor')
+
+    resize(1280, 800)
+    await notify('Actions on the restored wide output', actions=actions)
+    open_keyboard()
+    a11y.node('Actions on the restored wide output', 'label')
+    wide = action_bounds()
+    wide_row = [wide[label] for label in labels]
+    assert max(y for _, y, _, _ in wide_row) < min(y+h for _, y, _, h in wide_row), wide
+    assert all(before[0]+before[2] <= after[0] for before, after in zip(wide_row, wide_row[1:])), wide
+    close_keyboard()
+    record('restoring the wider output keeps all three actions in one accessible row', actions=wide)
 
 
 async def exercise_center(desk, a11y, record, notify, close, event, signals, banner, shown, note):
@@ -785,6 +885,7 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--center', action='store_true', help='test notification center and Do Not Disturb')
+    mode.add_argument('--compact-center', action='store_true', help='test long actions on a compact primary output')
     mode.add_argument('--recovery', action='store_true', help='test supervised Shell replacement and profile recovery')
     mode.add_argument('--orca-runtime', type=Path, help='test actual Orca speech with the private runtime')
     parser.add_argument('--dual-output', action='store_true', help='run Orca with a focused editor on a scaled secondary')
@@ -795,7 +896,8 @@ def main():
         parser.error('Orca uses the isolated native input session')
     if args.dual_output and not args.orca_runtime:
         parser.error('--dual-output requires --orca-runtime')
-    feature = ('notification-orca' if args.orca_runtime else 'notification-recovery' if args.recovery
+    feature = ('notification-compact' if args.compact_center else
+               'notification-orca' if args.orca_runtime else 'notification-recovery' if args.recovery
                else 'notification-center' if args.center else 'notifications')
     base = ROOT/'.local/verification'/f'{feature}-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
@@ -820,6 +922,8 @@ def main():
     phases = ('replace-shell', 'reuse-profile', 'bad-preference') if args.recovery else (None,)
     output_args = ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.5',
                    '--max-output-size', '3200x2400') if args.dual_output else ()
+    if args.compact_center:
+        output_args = ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
     options = dict(extra_args=(*output_args, '--profile', args.profile))
     if args.installed_bundle:
         store, name = args.installed_bundle
@@ -857,7 +961,8 @@ def verify_session(session, run, args, result, record, phase, preference):
         orca = OrcaSpeech(args.orca_runtime, session, run) if args.orca_runtime else None
         try:
             wait(lambda: a11y.request('locate'), 'actual Shell AT-SPI registration')
-            asyncio.run(exercise(desk, a11y, record, center=args.center, recovery=phase, preference=preference, orca=orca))
+            asyncio.run(exercise(desk, a11y, record, center=args.center, compact_center=args.compact_center,
+                                 recovery=phase, preference=preference, orca=orca))
         finally:
             if orca:
                 result['orca_cleanup'] = orca.close()

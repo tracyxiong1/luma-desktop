@@ -26,6 +26,11 @@ Window {
     }
     readonly property bool notificationCenterOpen: notificationCenter.visible
     property string clockText: Qt.formatDateTime(new Date(), width < 720 ? "HH:mm" : "ddd HH:mm")
+    function popupBottom(left, popupWidth) {
+        const dock = bridge.dockGeometry
+        const overlapsDock = dock.visible && left < dock.x + dock.width && left + popupWidth > dock.x
+        return overlapsDock ? Math.min(bridge.outputHeight, dock.y) : bridge.outputHeight
+    }
     function refreshClock() { clockText = Qt.formatDateTime(new Date(), width < 720 ? "HH:mm" : "ddd HH:mm") }
     onWidthChanged: refreshClock()
     Timer { interval: 1000; running: panel.visible; repeat: true; onTriggered: panel.refreshClock() }
@@ -279,6 +284,7 @@ Window {
                 network: networkStatus
                 power: powerStatus
                 profiles: powerProfiles
+                bottomLimit: panel.popupBottom(parentPosition.x, width)
                 parentPosition: Qt.point(Math.max(0, controlButton.x + controlButton.parent.x
                     + controlButton.width - width), panel.height)
                 onOpened: Qt.callLater(panel.record)
@@ -328,6 +334,7 @@ Window {
                 parent: notificationButton
                 bridge: panel.bridge
                 controller: notifications
+                bottomLimit: panel.popupBottom(parentPosition.x, width)
                 parentPosition: Qt.point(Math.max(0, notificationButton.x + notificationButton.parent.x
                     + notificationButton.width - width), panel.height)
                 onDiagnosticsChanged: Qt.callLater(panel.record)

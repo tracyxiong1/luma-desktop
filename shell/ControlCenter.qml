@@ -13,6 +13,7 @@ Popup {
     required property var power
     required property var profiles
     required property point parentPosition
+    required property int bottomLimit
     readonly property bool explicitPosition: true
     readonly property var sound: audio.view
     readonly property var radio: bluetooth.view
@@ -52,13 +53,7 @@ Popup {
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     focus: true
     width: Math.min(360, bridge.outputWidth - 24)
-    height: {
-        const dock = bridge.dockGeometry
-        const overlapsDock = dock.visible && parentPosition.x < dock.x + dock.width
-            && parentPosition.x + width > dock.x
-        const bottom = overlapsDock ? Math.min(bridge.outputHeight, dock.y) : bridge.outputHeight
-        return Math.min(implicitHeight, Math.max(1, bottom - parentPosition.y - theme.tokens.space.sm))
-    }
+    height: Math.min(implicitHeight, Math.max(1, bottomLimit - parentPosition.y - theme.tokens.space.sm))
     padding: theme.tokens.space.lg
     Component.onCompleted: bridge.registerPopup(controls)
 
