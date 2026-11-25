@@ -4,6 +4,7 @@ import argparse
 from array import array
 from collections import deque
 from contextlib import ExitStack, contextmanager, suppress
+from functools import partial
 import hashlib
 import json
 import math
@@ -584,35 +585,19 @@ def browser_speech(desk, source, orca, browser_pcm, action, phrase, *, audible, 
     return dict(speech=speech, browser_peak_pcm=max(map(abs, samples)))
 
 
-def exercise_orca(desk, app, source, orca, browser_pcm, record, *, exporter=None):
-    page = desk.page
-    canvas = page.locator('canvas')
-    settings = app.open_app('System Settings', 'org.luma.Settings')
-    canvas.focus()
-    checkpoint = orca.checkpoint()
-    page.keyboard.press('Control+f')
-    orca.hear(checkpoint, 'Find a setting')
-    checkpoint = orca.checkpoint()
-    page.keyboard.type('translucent')
-    orca.hear(checkpoint, '3 matching settings. Translucent menu bar')
-
-    def input_speech(key, phrase, *, audible):
-        canvas.focus()
-        return browser_speech(desk, source, orca, browser_pcm, lambda: page.keyboard.press(key),
-                              phrase, audible=audible)
-
-    before = input_speech('ArrowDown', 'Translucent Dock, Appearance. 2 of 3', audible=False)
+def exercise_speech_playback(desk, source, record, begin, advance, retreat, *, exporter=None):
+    before = begin(audible=False)
     record('Orca speaks in the session, and the browser remains silent before the playback gesture', **before)
 
     desk.start()
     wait(lambda: remote_capture(source), 'browser starts its authenticated capture')
-    played = input_speech('ArrowDown', 'Translucent popups, Appearance. 3 of 3', audible=True)
+    played = advance(audible=True)
     record('the browser plays the actual Orca waveform from a browser keypress', **played)
 
-    assert desk.button.get_attribute('aria-pressed') == 'true', page.locator('body').evaluate('body => body.dataset')
+    expect(desk.button).to_have_attribute('aria-pressed', 'true')
     desk.button.click(timeout=3000)
     wait(lambda: not remote_capture(source), 'the stop gesture retires the capture')
-    stopped = input_speech('ArrowUp', 'Translucent Dock, Appearance. 2 of 3', audible=False)
+    stopped = retreat(audible=False)
     record('stopping browser playback keeps Orca speaking on the session side', **stopped)
 
     desk.start()
@@ -622,26 +607,109 @@ def exercise_orca(desk, app, source, orca, browser_pcm, record, *, exporter=None
     assert desk.leases[-1] != lease
     wait(lambda: not remote_capture(source), 'reconnect retires the old capture')
     assert desk.post(lease=lease) == (409, {'error':'stale_connection'})
-    reconnected = input_speech('ArrowDown', 'Translucent popups, Appearance. 3 of 3', audible=False)
-    assert app.window('org.luma.Settings')['id'] == settings['id']
-    record('a fresh browser lease keeps the existing settings window and stays silent until another gesture',
+    reconnected = advance(audible=False)
+    record('a fresh browser lease stays silent until another gesture',
            **reconnected)
 
     desk.start()
     wait(lambda: remote_capture(source), 'the new lease starts capture after the gesture')
-    resumed = input_speech('ArrowUp', 'Translucent Dock, Appearance. 2 of 3', audible=True)
+    resumed = retreat(audible=True)
     record('the new browser lease plays a new Orca utterance', **resumed)
 
     if exporter:
         freeze_exporter(desk, source, exporter, record)
-        silent = input_speech('ArrowDown', 'Translucent popups, Appearance. 3 of 3', audible=False)
-        assert app.window('org.luma.Settings')['id'] == settings['id']
-        record('after graphics recovery the same Settings window speaks while the reconnected browser is silent',
+        silent = advance(audible=False)
+        record('after graphics recovery the session speaks while the reconnected browser is silent',
                **silent)
         desk.start()
         wait(lambda: remote_capture(source), 'a new gesture resumes the recovered monitor')
-        recovered = input_speech('ArrowUp', 'Translucent Dock, Appearance. 2 of 3', audible=True)
+        recovered = retreat(audible=True)
         record('a new gesture restores browser playback after graphics loss', **recovered)
+
+
+def open_settings(app):
+    settings = app.open_app('System Settings', 'org.luma.Settings')
+    state_path = app.run/'display-settings.json'
+    wait(lambda: LOCK['HELPERS']['read'](state_path).get('ui', {}).get('native_focused'),
+         'the original Settings window has Qt keyboard focus')
+    return settings
+
+
+def exercise_orca(desk, app, source, orca, browser_pcm, record, settings, *, exporter=None):
+    page = desk.page
+    canvas = page.locator('canvas')
+    canvas.focus()
+    checkpoint = orca.checkpoint()
+    page.keyboard.press('Control+f')
+    orca.hear(checkpoint, 'Find a setting')
+    checkpoint = orca.checkpoint()
+    page.keyboard.type('translucent')
+    orca.hear(checkpoint, '3 matching settings. Translucent menu bar')
+
+    def speak(key, phrase, *, audible):
+        canvas.focus()
+        heard = browser_speech(desk, source, orca, browser_pcm, lambda: page.keyboard.press(key),
+                               phrase, audible=audible)
+        assert app.window('org.luma.Settings')['id'] == settings['id']
+        return heard
+
+    second = 'Translucent Dock, Appearance. 2 of 3'
+    third = 'Translucent popups, Appearance. 3 of 3'
+    exercise_speech_playback(desk, source, record, partial(speak, 'ArrowDown', second),
+                             partial(speak, 'ArrowDown', third), partial(speak, 'ArrowUp', second),
+                             exporter=exporter)
+
+
+def exercise_overview(desk, app, source, orca, browser_pcm, record, a11y, notes, settings, *, exporter=None):
+    page = desk.page
+
+    def quiet_source():
+        # Drain startup and previous speech before taking the next PCM checkpoint.
+        end = orca.pcm.stat().st_size
+        return end >= 15 * FRAME_BYTES and max(map(abs, pcm_since(orca.pcm, end - 15 * FRAME_BYTES))) <= 4
+
+    def speak(key, window, position, *, audible):
+        phrase = f"Window overview. {window['title']}. {position} of 2"
+        events = a11y.request('events')
+        event_start = events[-1]['sequence'] if events else 0
+        app.canvas.focus()
+        wait(quiet_source, 'the source monitor is quiet before the overview keypress')
+        speech_start = orca.checkpoint()
+        heard = browser_speech(desk, source, orca, browser_pcm, lambda: page.keyboard.press(key),
+                               phrase, audible=audible)
+        assert heard['speech']['text'] == phrase
+        if audible:
+            utterances = list(orca.utterances_since(speech_start))
+            assert utterances == [(phrase, True)], utterances
+        state = app.state()
+        overview = state['overview']
+        assert overview['scope'] == 'workspace' and overview['windows'] == 2
+        selection = overview['selection']
+        assert (selection['name'], selection['position']) == (window['title'], position)
+        assert any(row['active'] and row['id'] == settings['id'] for row in state['windows'])
+        label = a11y.node(phrase, 'label')
+        assert 'focused' not in label['states']
+        announcements = [event for event in a11y.request('events', after=event_start)
+                         if event['sender'] == label['service'] and event['path'] == label['path']
+                         and event['member'] == 'Announcement']
+        assert len(announcements) == 1 and announcements[0]['args'][3] == phrase, announcements
+        return dict(**heard, selection=selection, announcement=announcements[0]['args'][3])
+
+    def open_overview(*, audible):
+        # The toolbar and connection handoff release remote input. Open a fresh
+        # overview after returning to the canvas in each playback state.
+        app.canvas.focus()
+        if app.state().get('overview') is not None:
+            page.keyboard.press('Escape')
+            wait(lambda: app.state().get('overview') is None, 'the previous overview is dismissed')
+        return speak('Meta+F9', settings, 1, audible=audible)
+
+    exercise_speech_playback(desk, source, record, open_overview, open_overview, open_overview, exporter=exporter)
+    record('the reconnected browser plays the second title after Tab changes the selection',
+           **speak('Tab', notes, 2, audible=True))
+    page.keyboard.press('Escape')
+    wait(lambda: app.state().get('overview') is None, 'the browser dismisses the current overview')
+    assert app.window('org.luma.Settings')['active']
 
 
 def exercise_savefiles(desk, app, source, orca, browser_pcm, record, *, exporter=None,
@@ -825,7 +893,7 @@ def orca_session(root, playwright, record, result, args):
     flags = ['--with-remote-audio', '--profile', profile]
     if args.savefiles:
         flags.append('--with-portal')
-    with settings['launch'](run, home, None, demo=False, remote=True, extra_args=flags,
+    with settings['launch'](run, home, None, demo=args.overview, remote=True, extra_args=flags,
                             extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'},
                             session_root=product_root, launcher=launcher) as (proc, session):
         runtime = runpy.run_path(str(product_root/'scripts/remote_audio.py'))['AudioRuntime']
@@ -869,13 +937,23 @@ def orca_session(root, playwright, record, result, args):
                 record('the browser selects an audio profile without starting capture',
                        profile=args.expect_audio_profile)
             app = BrowserDesktop(run, session, control, browser.page)
+            notes = wait(lambda: app.window('org.luma.Probe'), 'the original Notes window') if args.overview else None
+            if not args.savefiles:
+                settings_window = open_settings(app)
+            if args.overview:
+                accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+                a11y = accessibility(session, run)
+                cleanup.callback(a11y.close)
+                wait(lambda: a11y.request('locate'), 'actual Shell AT-SPI registration')
             orca = OrcaSpeech(args.orca_runtime, session, run, pulse=source.client_environment())
             orca.directory.mkdir()
             browser_pcm = root/'browser.pcm'
             try:
                 with capture_speech(source, orca.pcm), capture_speech(speaker, browser_pcm):
                     try:
-                        record('Orca starts with the private PulseAudio output', speech=orca.start())
+                        # Search and overview compare announcements without spoken keys.
+                        record('Orca starts with the private PulseAudio output',
+                               speech=orca.start(key_echo=args.savefiles))
                         exporter = session['remote_exporter'] if args.graphics_fault else None
                         if args.savefiles:
                             def verify_chooser(pid):
@@ -885,8 +963,15 @@ def orca_session(root, playwright, record, result, args):
                             exercise_savefiles(desk, app, source, orca, browser_pcm, record, exporter=exporter,
                                                verify_chooser=verify_chooser if release else None,
                                                shared_relay=proxy if args.shared_link_kbps else None)
+                        elif args.overview:
+                            wait(lambda: any(value.casefold().rstrip(':') == 'object:announcement'
+                                             for value in a11y.request('registered_event_types')),
+                                 'Orca registers for standard AT-SPI announcements')
+                            exercise_overview(desk, app, source, orca, browser_pcm, record, a11y, notes,
+                                              settings_window, exporter=exporter)
                         else:
-                            exercise_orca(desk, app, source, orca, browser_pcm, record, exporter=exporter)
+                            exercise_orca(desk, app, source, orca, browser_pcm, record, settings_window,
+                                          exporter=exporter)
                         profile = 'voice' if args.voice else args.expect_audio_profile
                         if profile:
                             sample_specification = ('s16le 1ch 24000Hz' if profile == 'voice' else 's16le 2ch 48000Hz')
@@ -932,7 +1017,9 @@ def main():
     parser.add_argument('--bundle', type=version_name, help='name in --bundle-store (default: after)')
     parser.add_argument('--firefox-executable', type=Path, help='use a Playwright-patched Firefox for the Orca test')
     parser.add_argument('--graphics-fault', action='store_true', help='pause the private exporter during Orca playback')
-    parser.add_argument('--savefiles', action='store_true', help='exercise SaveFiles review instead of Settings search')
+    scenario = parser.add_mutually_exclusive_group()
+    scenario.add_argument('--savefiles', action='store_true', help='exercise SaveFiles review instead of Settings search')
+    scenario.add_argument('--overview', action='store_true', help='exercise window overview with standard Orca announcements')
     audio_profile = parser.add_mutually_exclusive_group()
     audio_profile.add_argument('--voice', action='store_true', help='enable the browser voice bandwidth option')
     audio_profile.add_argument('--expect-audio-profile', choices=['voice', 'stereo'],
@@ -945,8 +1032,8 @@ def main():
     parser.add_argument('--session-root', type=Path, default=ROOT, help='launch the checkout with the pinned runtime')
     parser.add_argument('--profile', choices=['debug', 'release'], default='debug')
     args = parser.parse_args()
-    if (args.firefox_executable or args.graphics_fault or args.savefiles or args.voice or args.expect_audio_profile
-            or args.audio_limit_kbps is not None or args.shared_link_kbps is not None
+    if (args.firefox_executable or args.graphics_fault or args.savefiles or args.overview or args.voice
+            or args.expect_audio_profile or args.audio_limit_kbps is not None or args.shared_link_kbps is not None
             or args.audio_delay_ms) and not args.orca_runtime:
         parser.error('voice, relay and other Orca scenario options require --orca-runtime')
     if args.audio_delay_ms < 0 or any(
@@ -963,7 +1050,7 @@ def main():
         'scripts/verify-remote-dual-output.py', 'scripts/verify-session-lock.py', 'scripts/run-session.py',
         'scripts/remote_audio.py', 'remote/gateway.py', 'remote/transport.py', 'remote/audio.js', 'remote/viewer.js',
         'remote/connection-health.js', 'remote/index.html', 'scripts/network_fault.py',
-        'settings/SettingsFinder.qml',
+        'settings/main.py', 'settings/SettingsFinder.qml',
     )))
     if args.bundle_store:
         sources += tuple(ROOT/'scripts'/path for path in (
@@ -973,6 +1060,11 @@ def main():
         sources += tuple(ROOT/path for path in (
             'scripts/portal_probe.py', 'scripts/portal_backend.py', 'scripts/portal_ui.py',
             'files/Chooser.qml', 'files/chooser.py',
+        ))
+    if args.overview:
+        sources += tuple(ROOT/path for path in (
+            'scripts/verify-shell-accessibility.py', 'tests/clients/atspi_probe.py',
+            'shell/OverviewStatus.qml', 'shell/main.py',
         ))
     result = dict(checks=[], passed=False, source_sha256={
         str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in sources})

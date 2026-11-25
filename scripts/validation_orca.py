@@ -32,7 +32,7 @@ class OrcaSpeech:
         self.children.append(child)
         return child
 
-    def start(self):
+    def start(self, *, key_echo=True):
         directory = self.directory
         config = directory / 'config'
         (config / 'modules').mkdir(parents=True)
@@ -82,8 +82,10 @@ pcm.!default {{ type file slave.pcm "sink" file {sink} format "raw" }}
             PYTHONUNBUFFERED='1', PYTHONFAULTHANDLER='1')
         checkpoint = self.checkpoint()
         # The standard launch reports any pre-existing Orca without replacing it.
-        self.launch('orca', ['--user-prefs', str(directory / 'prefs'),
-                            '--debug-file', str(directory / 'orca.debug')], environment)
+        arguments = ['--user-prefs', str(directory / 'prefs'), '--debug-file', str(directory / 'orca.debug')]
+        if not key_echo:
+            arguments.append('--disable=key-echo')
+        self.launch('orca', arguments, environment)
         return self.hear(checkpoint, 'Screen reader on.', timeout=15)
 
     def checkpoint(self):
