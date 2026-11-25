@@ -23,7 +23,7 @@ SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 RECT = ('x', 'y', 'width', 'height')
 
 
-def exercise(desk, remote, result, oversized_rotation=False):
+def exercise(desk, remote, result, *, oversized_rotation=False, transfer_position=False):
     def output(height, width=1920):
         if remote:
             log = desk.run/'remote-exporter-1.log'
@@ -78,6 +78,13 @@ def exercise(desk, remote, result, oversized_rotation=False):
                 w[key] for key in RECT]
         result.setdefault('windows', {})[label] = dict(rect=[w[k] for k in RECT], buffer=list(expected))
         return w
+
+    if transfer_position:
+        left, right = output(800)
+        windows = (('notes', wait(lambda: window('org.luma.Probe'), 'the real Notes window')),
+                   ('gtk', wait(lambda: window('Gtk_probe.py'), 'the real GTK window')))
+        exercise_transfer_position(desk, result, left, right, windows, state_of, capture)
+        return
 
     def drag(original, source, destination, dy):
         def point(output, x, y):
@@ -334,6 +341,55 @@ def exercise(desk, remote, result, oversized_rotation=False):
     result['checks'].append('the_single_display_menu_offers_no_transfer')
 
 
+def exercise_transfer_position(desk, result, left, right, windows, state_of, capture):
+    def title_drag(original, target, offset):
+        activate_window_menu(desk.control, desk.run, original['id'], desk.send)
+        w = state_of(original)
+        area = target['work_area']
+        expected = area['x']+offset[0], area['y']+offset[1]
+        px, py = w['x']+150, w['y']+(24 if w['backend'] == 'x11' else 15)
+        dx, dy = expected[0]-w['x'], expected[1]-w['y']
+
+        def point(x, y):
+            scale = target['scale']
+            return target['x']+round((x-target['x'])*scale), round(y*scale)
+
+        desk.send('mousemove', *point(px-12, py), 'mousemove', *point(px, py), 'mousedown', 1)
+        try:
+            for step in (0.25, 0.5, 0.75, 1.0):
+                desk.send('sleep', .08, 'mousemove', *point(px+round(dx*step), py+round(dy*step)))
+            wait(lambda: (w := state_of(original)) and
+                 all(abs(w[axis]-value) <= 1 for axis, value in zip(('x', 'y'), expected)),
+                 'the actual title bar reaches the requested position')
+        finally:
+            desk.send('mouseup', 1)
+        wait(lambda: not desk.control.request('metrics')['pointer_grabbed'], 'the title bar is released')
+        w = state_of(original)
+        return w['x']-area['x'], w['y']-area['y']
+
+    def transfer(original, target, label, offset):
+        activate_window_menu(desk.control, desk.run, original['id'], desk.send, operation='move_to_other_display')
+        w = capture(label, original, target, (original['width'], original['height']))
+        area = target['work_area']
+        assert (w['x']-area['x'], w['y']-area['y']) == offset, (label, w['x'], w['y'], offset)
+
+    for label, original in windows:
+        offset = (330, left['work_area']['height'] - original['height'] - 4)
+        assert title_drag(original, left, offset) == offset
+        clamped = (right['work_area']['width'] - original['width'],
+                   right['work_area']['height'] - original['height'])
+        assert all(0 < actual < preferred for actual, preferred in zip(clamped, offset))
+        transfer(original, right, f'{label}_clamped_on_secondary', clamped)
+        transfer(original, left, f'{label}_original_position_restored', offset)
+        result['checks'].append(label+'_restores_the_original_offset_after_the_secondary_clamps_it')
+
+        transfer(original, right, f'{label}_clamped_before_new_drag', clamped)
+        changed = title_drag(original, right, (60, 110))
+        result.setdefault('manual_offsets', {})[label] = list(changed)
+        transfer(original, left, f'{label}_new_position_retained', changed)
+        result['checks'].append(label+'_preserves_the_new_offset_chosen_by_the_user')
+
+
 def exercise_oversized_rotation(desk, remote, result, output, state_of):
     left, _ = output(960, 3000)
     original = wait(lambda: next((w for w in desk.state()['windows'] if w['title'] == 'Luma X11 Probe'
@@ -444,7 +500,9 @@ def exercise_oversized_rotation(desk, remote, result, output, state_of):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
-    parser.add_argument('--oversized-rotation', action='store_true', help='test a fitted GTK window beside a rotated output')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--oversized-rotation', action='store_true', help='test a fitted GTK window beside a rotated output')
+    modes.add_argument('--transfer-position', action='store_true', help='check position recovery after a temporary cross-display clamp')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     report = Path(tempfile.mkdtemp(prefix='floating-cross-output-', dir=ROOT/'.local/verification'))
@@ -453,12 +511,14 @@ def main():
              'shell/Shell.qml', 'shell/WindowMenuContent.qml', 'shell/window_actions.py',
              'crates/luma-compositor/src/control.rs', 'crates/luma-compositor/src/shell_actions.rs',
              'crates/luma-compositor/src/x11_layout.rs', 'crates/luma-compositor/src/window_state.rs',
+             'crates/luma-compositor/src/state.rs', 'crates/luma-compositor/src/window_placement.rs',
              'crates/luma-compositor/src/winit.rs', 'crates/luma-compositor/src/focus.rs',
              'crates/luma-compositor/src/grabs/move_grab.rs', 'crates/luma-compositor/src/window_layout.rs',
              'crates/luma-compositor/src/handlers/scaling.rs', 'crates/luma-compositor/src/handlers/xdg_shell.rs',
              'crates/luma-compositor/src/xwayland.rs',
              'crates/luma-compositor/src/winit/virtual_secondary.rs')
-    result = dict(passed=False, remote=args.remote_input, oversized_rotation=args.oversized_rotation, checks=[], sources={
+    result = dict(passed=False, remote=args.remote_input, oversized_rotation=args.oversized_rotation,
+                  transfer_position=args.transfer_position, checks=[], sources={
         path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths})
     flags = ('--profile', 'release', '--with-x11', '--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
     if not args.remote_input:
@@ -484,7 +544,8 @@ def main():
                 with ControlClient(session['runtime']) as control:
                     remote = RemoteInput(session, run, control) if args.remote_input else None
                     try:
-                        exercise(SESSION['Desktop'](run, session, control, remote), remote, result, args.oversized_rotation)
+                        exercise(SESSION['Desktop'](run, session, control, remote), remote, result,
+                                 oversized_rotation=args.oversized_rotation, transfer_position=args.transfer_position)
                     finally:
                         if remote:
                             remote.close(control)

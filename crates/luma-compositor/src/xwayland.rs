@@ -759,6 +759,7 @@ impl XwmHandler for Luma {
         if self.window_is_constrained(&window) {
             return;
         }
+        self.display_transfer_offsets.remove(&window);
         self.cancel_output_fit(&window);
         let edges = match edge {
             X11ResizeEdge::Top => ResizeEdge::TOP,

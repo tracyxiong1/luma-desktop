@@ -853,6 +853,7 @@ impl Luma {
     }
 
     pub(crate) fn save_moved_window_placement(&mut self, window: &Window) {
+        self.display_transfer_offsets.remove(window);
         if let Some(layout) = self
             .window_layouts
             .get_mut(window)

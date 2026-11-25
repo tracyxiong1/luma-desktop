@@ -76,6 +76,8 @@ pub struct Luma {
     pub unmapped_windows: HashMap<Window, Point<i32, Logical>>,
     pub(crate) startup_fits: HashMap<Window, crate::startup_fit::StartupFit>,
     pub window_layouts: HashMap<Window, crate::window_layout::WindowLayout>,
+    // Preserve the requested work-area offset while an explicit move is clamped.
+    pub(crate) display_transfer_offsets: HashMap<Window, Point<i32, Logical>>,
     pub tile_preview: Option<crate::tiling::TilePreview>,
     pub minimized_windows: HashMap<Window, Point<i32, Logical>>,
     /// X11 frames requested visible, awaiting a fresh Wayland buffer commit.
@@ -238,6 +240,7 @@ impl Luma {
             startup_fits: HashMap::new(),
             minimized_windows: HashMap::new(),
             window_layouts: HashMap::new(),
+            display_transfer_offsets: HashMap::new(),
             tile_preview: None,
             restoring_windows: HashMap::new(),
             pending_activation: None,

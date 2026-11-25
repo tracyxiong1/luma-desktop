@@ -34,6 +34,11 @@ pub(crate) struct WindowFit {
     translation: Point<f64, Logical>,
 }
 
+struct FloatingTransferTarget {
+    rect: Rectangle<i32, Logical>,
+    clamped_offset: Option<Point<i32, Logical>>,
+}
+
 impl WindowFit {
     pub(crate) fn floating(
         window: &Window,
@@ -334,28 +339,49 @@ impl Luma {
         window: &Window,
         layout: &WindowLayout,
     ) -> Option<Rectangle<i32, Logical>> {
+        self.floating_transfer_target(window, layout)
+            .map(|target| target.rect)
+            .or(layout.floating)
+    }
+
+    fn floating_transfer_target(
+        &self,
+        window: &Window,
+        layout: &WindowLayout,
+    ) -> Option<FloatingTransferTarget> {
         let mut rect = layout.floating?;
-        if let Some(area) = layout
-            .transfer_output
-            .as_ref()
-            .and_then(|o| self.output_work_area(o))
-        {
-            let source = self.window_work_area(window)?;
-            rect.loc += area.loc - source.loc;
-            rect.loc = crate::window_state::fit_window_origin(rect, area);
-        }
-        Some(rect)
+        let area = self.output_work_area(layout.transfer_output.as_ref()?)?;
+        let source = self.window_work_area(window)?;
+        let offset = self
+            .display_transfer_offsets
+            .get(window)
+            .copied()
+            .unwrap_or(rect.loc - source.loc);
+        let requested = area.loc + offset;
+        rect.loc = requested;
+        rect.loc = crate::window_state::fit_window_origin(rect, area);
+        Some(FloatingTransferTarget {
+            rect,
+            clamped_offset: (rect.loc != requested).then_some(offset),
+        })
     }
 
     // Keep the source output authoritative until the destination configure commits.
     pub(crate) fn commit_display_transfer(&mut self, window: &Window, layout: &mut WindowLayout) {
-        let floating = self.layout_floating_rect(window, layout);
+        let target = self.floating_transfer_target(window, layout);
         if let Some(output) = layout
             .transfer_output
             .take()
             .filter(|output| self.space.output_geometry(output).is_some())
         {
-            layout.floating = floating;
+            if let Some(target) = target {
+                layout.floating = Some(target.rect);
+                if let Some(offset) = target.clamped_offset {
+                    self.display_transfer_offsets.insert(window.clone(), offset);
+                } else {
+                    self.display_transfer_offsets.remove(window);
+                }
+            }
             layout.output = Some(output);
         }
         self.window_layouts.insert(window.clone(), layout.clone());
