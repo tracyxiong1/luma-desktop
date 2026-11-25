@@ -126,11 +126,8 @@ impl Luma {
             return;
         };
         let held_window = self.with_held_floating_move(|grab, window| {
-            if let Some(area) = self
-                .window_work_area(window)
-                .filter(|_| window.toplevel().is_some())
-            {
-                grab.note_deferred_output_fit(area.size);
+            if let Some(area) = self.window_work_area(window) {
+                grab.note_deferred_output_fit(window, area.size);
             }
             window.clone()
         });

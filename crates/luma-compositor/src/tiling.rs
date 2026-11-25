@@ -123,19 +123,42 @@ pub struct TilePreview {
     pub output: smithay::output::Output,
 }
 
+fn wayland_size_limits(window: &Window) -> Option<(Size<i32, Logical>, Size<i32, Logical>)> {
+    let top = window.toplevel()?;
+    Some(with_states(top.wl_surface(), |states| {
+        let mut cached = states.cached_state.get::<SurfaceCachedState>();
+        let limits = cached.current();
+        (
+            limits.min_size.clamp((1, 1), (i32::MAX, i32::MAX)),
+            limits.max_size,
+        )
+    }))
+}
+
+fn within_maximum(size: Size<i32, Logical>, max: Size<i32, Logical>) -> bool {
+    (max.w <= 0 || size.w <= max.w) && (max.h <= 0 || size.h <= max.h)
+}
+
+/// Fit a floating window independently on each axis. If the work area is
+/// smaller than the client's minimum on one axis, use that axis's minimum.
+pub(crate) fn fit_wayland_size(
+    window: &Window,
+    preferred: Size<i32, Logical>,
+    bounds: Size<i32, Logical>,
+) -> Option<Size<i32, Logical>> {
+    let (min, max) = wayland_size_limits(window)?;
+    let size = preferred.clamp(min, (bounds.w.max(min.w), bounds.h.max(min.h)));
+    within_maximum(size, max).then_some(size)
+}
+
 pub fn size_refusal(window: &Window, size: Size<i32, Logical>) -> Option<&'static str> {
     if let Some(x11) = window.x11_surface() {
         return crate::x11_layout::x11_size_refusal(x11, size);
     }
-    let top = window.toplevel()?;
-    let (min, max) = with_states(top.wl_surface(), |states| {
-        let mut cached = states.cached_state.get::<SurfaceCachedState>();
-        let limits = cached.current();
-        (limits.min_size, limits.max_size)
-    });
-    if size.w < min.w.max(1) || size.h < min.h.max(1) {
+    let (min, max) = wayland_size_limits(window)?;
+    if size.w < min.w || size.h < min.h {
         Some("minimum_size")
-    } else if (max.w > 0 && size.w > max.w) || (max.h > 0 && size.h > max.h) {
+    } else if !within_maximum(size, max) {
         Some("maximum_size")
     } else {
         None

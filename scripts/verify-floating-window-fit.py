@@ -4,12 +4,15 @@ import argparse
 import hashlib
 import json
 from pathlib import Path
+import re
 import runpy
 import shutil
+import subprocess
 import tempfile
 import traceback
 
 from application_model import install_fixture_entry
+from capture import capture
 from control_client import ControlClient
 from desktop_catalog import read_entry
 from terminal_session import APP_ID as TERMINAL
@@ -20,6 +23,14 @@ from validation_remote import RemoteInput
 ROOT = Path(__file__).resolve().parents[1]
 SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 CHROME, CHROME_DESKTOP = 'google-chrome', 'org.luma.ChromeFitProbe.desktop'
+
+
+def install_chrome(desk, home, browser, page):
+    install_fixture_entry(desk.run/'data', CHROME_DESKTOP, 'Google Chrome', [
+        '/usr/bin/env', 'WAYLAND_DEBUG=client', browser, '--ozone-platform=wayland', '--disable-gpu',
+        '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
+        '--disable-component-update', f'--user-data-dir={home/"chrome"}', '--window-size=1100,760', page,
+    ], visible=True, app_ids=[CHROME])
 
 
 def exercise(desk, remote, home, browser, live_output, result):
@@ -49,11 +60,7 @@ def exercise(desk, remote, home, browser, live_output, result):
         traced = wait(lambda: fingerprint if (fingerprint := terminal_fingerprint()) and fingerprint != original else None,
                       'the actual Launcher sees the trace-enabled entry before selection')
         result['terminal_entry_fingerprints'] = dict(original=original, traced=traced)
-    install_fixture_entry(data, CHROME_DESKTOP, 'Google Chrome', [
-        '/usr/bin/env', 'WAYLAND_DEBUG=client', browser, '--ozone-platform=wayland', '--disable-gpu',
-        '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
-        '--disable-component-update', f'--user-data-dir={home/"chrome"}', '--window-size=1100,760', 'about:blank',
-    ], visible=True, app_ids=[CHROME])
+    install_chrome(desk, home, browser, 'about:blank')
 
     def matches(window, rect, *, fullscreen=False):
         if (window['maximized'] or window['fullscreen'] != fullscreen
@@ -197,10 +204,117 @@ def exercise(desk, remote, home, browser, live_output, result):
         result['checks'].append('fullscreen_while_already_fitted_keeps_the_original_size')
 
 
+def exercise_compact_minimum(desk, home, browser, result):
+    def resize(width, height):
+        subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), str(width), str(height)],
+                       env=desk.env, check=True, timeout=5)
+        return wait(lambda: outputs[0] if len(outputs := desk.state()['outputs']) == 2
+                    and (outputs[0]['width'], outputs[0]['height']) == (width // 2, height) else None,
+                    'the private host presents the requested primary output')
+
+    def observe(label, area, size):
+        def ready():
+            window = desk.window(CHROME)
+            if window is None:
+                return None
+            assert (window['id'], window['pid']) == (original['id'], original['pid']) and window['backend'] == 'wayland'
+            result['observed'][label] = {name: window[name] for name in
+                                        ('id', 'pid', 'x', 'y', 'width', 'height', 'buffer', 'title', 'active')}
+            if ((window['width'], window['height']) != size or window['layout_pending'] or not window['active']
+                    or window['maximized'] or window['fullscreen']):
+                return None
+            if any(not area[axis] <= window[axis] <= area[axis]+max(0, area[extent]-window[extent])
+                   for axis, extent in (('x', 'width'), ('y', 'height'))):
+                return None
+            if any(not window[axis] <= window['buffer'][axis] <= window[axis]+64
+                   for axis in ('width', 'height')):
+                return None
+            if window['id'] in desk.control.request('metrics')['presented_windows']:
+                return window
+
+        return wait(ready, label, 5)
+
+    wide = resize(2560, 900)
+    page = home/'fit-probe.html'
+    page.write_text('''<!doctype html>
+<title>Luma Chrome fit</title>
+<style>textarea { position: fixed; inset: 12px; font-size: 20px; }</style>
+<textarea aria-label="Resize input" placeholder="Resize input"></textarea>
+<script>
+const field = document.querySelector('textarea');
+function report() {
+    document.title = 'Luma Chrome fit ' + innerWidth + 'x' + innerHeight + ' ' + field.value;
+}
+window.addEventListener('resize', report);
+field.addEventListener('pointerdown', () => { field.value = 'pointer '; report(); });
+field.addEventListener('input', report);
+report();
+</script>
+''')
+    install_chrome(desk, home, browser, page.as_uri())
+    original = desk.open_app('Google Chrome', CHROME, desktop_id=CHROME_DESKTOP)
+    launch = wait(lambda: next((row for row in SESSION['read'](desk.run/'application-service-state.json').get('launches', [])
+                                if row['pid'] == original['pid'] and row['desktop_id'] == CHROME_DESKTOP), None),
+                  'the service owns the original Chrome launch')
+    log = desk.run/'applications'/launch['instance']/'output.log'
+    hint = wait(lambda: re.search(r'xdg_toplevel[#@]\d+\.set_min_size\((\d+), (\d+)\)', log.read_text()),
+                'Chrome advertises its native minimum size')
+    minimum = result['chrome_minimum'] = tuple(map(int, hint.groups()))
+    start = (original['width'], original['height'])
+    assert start[0] > minimum[0] > 320 and start[1] > 332 > minimum[1]
+    wide_area = wide['work_area']
+    wait(lambda: desk.window(CHROME)['title'].startswith('Luma Chrome fit'), 'Chrome paints the local fixture')
+    before = observe('wide', wide_area, start)
+
+    area = result['compact_work_area'] = resize(640, 480)['work_area']
+    compact_size = (minimum[0], area['height'])
+    window = observe('compact', area, compact_size)
+    result['checks'].append('Chrome follows both axes as far as its actual minimum allows')
+    desk.send('mousemove', window['x']+100, window['y']+132, 'click', 1,
+              'type', '--clearmodifiers', '--', 'narrow')
+    narrow_title = wait(lambda: title if (title := desk.window(CHROME)['title']).endswith('pointer narrow - Google Chrome')
+                        else None, 'the same Chrome content accepts real pointer and keyboard input')
+    viewport = r'Luma Chrome fit (\d+)x(\d+)'
+    assert all(int(narrow) < int(wide) for narrow, wide in
+               zip(re.match(viewport, narrow_title).groups(), re.match(viewport, before['title']).groups()))
+    result['chrome_viewport_title'] = narrow_title
+    result['checks'].append('the resized Chrome page receives real input')
+    if not desk.remote:
+        screenshot = desk.run/'compact-chrome.png'
+        capture(desk.session['display'], desk.session['xauthority'], screenshot, desk.session['host_window'])
+        result['compact_screenshot'] = str(screenshot.relative_to(ROOT))
+
+    desk.send('key', 'F11')
+    fullscreen = wait(lambda: window if (window := desk.window(CHROME))['fullscreen']
+                      and not window['layout_pending'] else None, 'Chrome enters fullscreen on the compact output')
+    result['compact_fullscreen'] = {name: fullscreen[name] for name in ('x', 'y', 'width', 'height')}
+    desk.send('key', 'F11')
+    observe('after_fullscreen', area, compact_size)
+    result['checks'].append('exiting fullscreen restores the same fitted floating window')
+
+    resize(2560, 900)
+    restored = observe('reexpanded', wide_area, start)
+    assert restored['title'].endswith('pointer narrow - Google Chrome')
+    result['checks'].append('the original Chrome window and page survive expansion')
+
+    desk.send('key', 'ctrl+shift+w')
+    wait(lambda: not desk.window(CHROME) and not Path(f'/proc/{original["pid"]}').exists(),
+         'the original private browser exits')
+    resize(640, 480)
+    new_profile = home/'second-launch'
+    new_profile.mkdir()
+    install_chrome(desk, new_profile, browser, page.as_uri())
+    first = result['first_mapped'][CHROME] = desk.open_app('Google Chrome', CHROME, desktop_id=CHROME_DESKTOP)
+    assert (first['width'], first['height']) == compact_size and first['id'] != original['id'], first
+    result['checks'].append('a fresh Chrome launch first appears at its compact floating size')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
-    parser.add_argument('--live-output', action='store_true', help='change the output with both windows already open')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--live-output', action='store_true', help='change the output with both windows already open')
+    modes.add_argument('--compact-minimum', action='store_true', help='shrink a dual output below the Chrome window minimum')
     args = parser.parse_args()
     base = ROOT/'.local/verification'
     report = Path(tempfile.mkdtemp(prefix='floating-window-fit-', dir=base))
@@ -208,16 +322,20 @@ def main():
     paths = ('crates/luma-compositor/src/handlers/compositor.rs', 'crates/luma-compositor/src/focus.rs',
              'crates/luma-compositor/src/handlers/scaling.rs', 'crates/luma-compositor/src/handlers/xdg_shell.rs',
              'crates/luma-compositor/src/window_layout.rs', 'crates/luma-compositor/src/window_state.rs',
-             'crates/luma-compositor/src/window_placement.rs',
+             'crates/luma-compositor/src/window_placement.rs', 'crates/luma-compositor/src/tiling.rs',
+             'crates/luma-compositor/src/startup_fit.rs', 'crates/luma-compositor/src/grabs/move_grab.rs',
              'crates/luma-compositor/src/grabs/resize_grab.rs', 'scripts/validation_dock.py',
              'scripts/verify-floating-window-fit.py')
     result = dict(passed=False, remote=args.remote_input, live_output=args.live_output,
-                  checks=[], windows={}, first_mapped={}, after_change={},
+                  compact_minimum=args.compact_minimum, checks=[], windows={}, first_mapped={}, after_change={}, observed={},
                   sources={name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in paths})
     try:
         browser = shutil.which('google-chrome-stable')
         assert browser, 'Install Google Chrome for the private Wayland test'
+        result['browser'] = subprocess.check_output([browser, '--version'], text=True, timeout=5).strip()
         flags = ('--profile', 'release')
+        if args.compact_minimum:
+            flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
         if not args.remote_input:
             flags += ('--max-output-size', '3200x2400')
         with tempfile.TemporaryDirectory(prefix='luma-floating-window-fit-') as directory:
@@ -230,8 +348,11 @@ def main():
                 with ControlClient(session['runtime']) as control:
                     remote = RemoteInput(session, run, control) if args.remote_input else None
                     try:
-                        exercise(SESSION['Desktop'](run, session, control, remote), remote, home, browser,
-                                 args.live_output, result)
+                        desk = SESSION['Desktop'](run, session, control, remote)
+                        if args.compact_minimum:
+                            exercise_compact_minimum(desk, home, browser, result)
+                        else:
+                            exercise(desk, remote, home, browser, args.live_output, result)
                     finally:
                         if remote:
                             remote.close(control)

@@ -11,7 +11,7 @@ use smithay::{
     wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
 };
 
-use crate::{tiling::size_refusal, Luma};
+use crate::{tiling::fit_wayland_size, Luma};
 
 const FIT_GRACE: Duration = Duration::from_millis(250);
 const FRAME_INTERVAL: Duration = Duration::from_millis(16);
@@ -73,8 +73,10 @@ impl Luma {
             return false;
         };
         let requested = window.geometry().size;
-        let target = fit_size(requested, area.size);
-        if target == requested || size_refusal(window, target).is_some() {
+        let Some(target) = fit_wayland_size(window, requested, area.size) else {
+            return false;
+        };
+        if target == requested {
             return false;
         }
         let extra_extent = window.bbox().size - requested;
@@ -132,8 +134,10 @@ impl Luma {
                 continue;
             };
             let fit = self.startup_fits.get_mut(&window).unwrap();
-            let target = fit_size(fit.requested, area.size);
-            if target == fit.target || size_refusal(&window, target).is_some() {
+            let Some(target) = fit_wayland_size(&window, fit.requested, area.size) else {
+                continue;
+            };
+            if target == fit.target {
                 continue;
             }
             let top = window.toplevel().unwrap();
@@ -151,10 +155,6 @@ impl Luma {
             self.loop_handle.remove(fit.timer);
         }
     }
-}
-
-fn fit_size(size: Size<i32, Logical>, bounds: Size<i32, Logical>) -> Size<i32, Logical> {
-    (size.w.min(bounds.w), size.h.min(bounds.h)).into()
 }
 
 fn within(size: Size<i32, Logical>, limit: Size<i32, Logical>) -> bool {

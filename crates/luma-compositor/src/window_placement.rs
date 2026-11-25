@@ -15,7 +15,7 @@ use std::{
 use crate::{
     placement_protocol::{valid_identity, ProfileSlot, MAX_PROFILE_SLOTS},
     profile_storage::{self, Writer},
-    tiling::{size_refusal, Tile},
+    tiling::{fit_wayland_size, size_refusal, Tile},
     window_layout::WindowLayout,
     Luma,
 };
@@ -788,12 +788,10 @@ impl Luma {
                 return;
             }
         }
-        let size = (
-            floating.size.w.min(area.size.w),
-            floating.size.h.min(area.size.h),
-        )
-            .into();
-        if !self.window_is_constrained(window) && size_refusal(window, size).is_none() {
+        if !self.window_is_constrained(window) {
+            let Some(size) = fit_wayland_size(window, floating.size, area.size) else {
+                return;
+            };
             let configured = window.toplevel().unwrap().with_pending_state(|state| {
                 if state.size.is_some() {
                     return false;

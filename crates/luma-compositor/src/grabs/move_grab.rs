@@ -1,5 +1,9 @@
 // Adapted from Smithay Smallvil v0.7.0; see licenses/Smithay-MIT.txt.
-use crate::{pointer_focus::PointerFocus, tiling::TileDrag, Luma};
+use crate::{
+    pointer_focus::PointerFocus,
+    tiling::{fit_wayland_size, TileDrag},
+    Luma,
+};
 use smithay::{
     desktop::Window,
     input::pointer::{
@@ -24,10 +28,11 @@ pub struct MoveSurfaceGrab {
 }
 
 impl MoveSurfaceGrab {
-    pub(crate) fn note_deferred_output_fit(&self, bounds: Size<i32, Logical>) {
+    pub(crate) fn note_deferred_output_fit(&self, window: &Window, bounds: Size<i32, Logical>) {
         let original = self.initial_window_rect.size;
-        let fitted = original.clamp((0, 0), bounds);
-        if fitted != original {
+        if let Some(fitted) =
+            fit_wayland_size(window, original, bounds).filter(|size| *size != original)
+        {
             self.deferred_output_fits
                 .borrow_mut()
                 .insert((fitted.w, fitted.h));

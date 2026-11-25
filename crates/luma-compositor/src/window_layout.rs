@@ -18,7 +18,7 @@ use smithay::{
 };
 
 use crate::{
-    tiling::{size_refusal, Tile, TileDrag},
+    tiling::{fit_wayland_size, size_refusal, Tile, TileDrag},
     Luma,
 };
 
@@ -250,11 +250,11 @@ impl Luma {
         let preferred = previous.map_or(preferred_geometry.size, |layout| {
             layout.preferred_floating_size(preferred_geometry)
         });
-        let limit = preferred.clamp((0, 0), area.size);
         let target = if let Some(surface) = x11 {
+            let limit = preferred.clamp((0, 0), area.size);
             crate::x11_layout::fit_x11_size(surface, limit).unwrap_or(rect.size)
-        } else if size_refusal(window, limit).is_none() {
-            limit
+        } else if let Some(size) = fit_wayland_size(window, preferred, area.size) {
+            size
         } else {
             return false;
         };
@@ -532,9 +532,8 @@ impl Luma {
                     .floating
                     .zip(self.window_work_area(window))
                     .and_then(|(mut rect, area)| {
-                        let size =
-                            (rect.size.w.min(area.size.w), rect.size.h.min(area.size.h)).into();
-                        if size == rect.size || size_refusal(window, size).is_some() {
+                        let size = fit_wayland_size(window, rect.size, area.size)?;
+                        if size == rect.size {
                             return None;
                         }
                         rect.size = size;
