@@ -32,6 +32,8 @@ def main():
     recent = tools.addMenu('Recent')
     delayed = tools.addMenu('Delayed')
     rebuild = tools.addMenu('Rebuild')
+    locked = tools.addMenu('Locked tools')
+    locked.menuAction().setEnabled(False)
     counter = 0
 
     def toggle(checked):
@@ -68,6 +70,8 @@ def main():
 
     recent.aboutToShow.connect(populate_recent)
     delayed.aboutToShow.connect(populate_delayed)
+    locked.addAction('Locked command').triggered.connect(complete)
+    locked.aboutToShow.connect(lambda: (path/'locked-prepared').touch())
 
     def rebuild_parent():
         if rebuild.isEmpty():
@@ -82,6 +86,10 @@ def main():
             command.unlink()
             details.removeAction(finish)
             details.addAction('Replacement sample').triggered.connect(complete)
+        for enabled, command in ((False, path/'disable-details'), (True, path/'enable-details')):
+            if command.is_file():
+                command.unlink()
+                details.menuAction().setEnabled(enabled)
 
     timer = QTimer(window, interval=30)
     timer.timeout.connect(change_layout)

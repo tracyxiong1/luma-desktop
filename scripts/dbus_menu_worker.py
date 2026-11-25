@@ -41,7 +41,7 @@ def shortcut_label(sequence):
     return ', '.join(steps)
 
 
-def read_rows(children, commands, submenus, seen, depth=0):
+def read_rows(children, commands, submenus, seen, depth=0, parent_enabled=True):
     rows = []
     if depth >= MAX_DEPTH:
         return rows
@@ -57,14 +57,13 @@ def read_rows(children, commands, submenus, seen, depth=0):
         if not isinstance(label, str) or not label.strip():
             continue
         label = re.sub(r'_(.)', r'\1', label).strip()[:160]
+        enabled = parent_enabled and attributes.get('enabled') is not False
         if children or attributes.get('children-display') == 'submenu':
-            if attributes.get('enabled') is False:
-                continue
-            submenus.add(identity)
-            rows.append(dict(kind='submenu', label=label, menu_id=identity,
-                             children=read_rows(children, commands, submenus, seen, depth+1)))
+            if enabled:
+                submenus.add(identity)
+            rows.append(dict(kind='submenu', label=label, menu_id=identity, enabled=enabled,
+                             children=read_rows(children, commands, submenus, seen, depth+1, enabled)))
             continue
-        enabled = attributes.get('enabled') is not False
         row = dict(kind='action', label=label, enabled=enabled, action=identity)
         if shortcut := shortcut_label(attributes.get('shortcut')):
             row['shortcut'] = shortcut

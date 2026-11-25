@@ -21,11 +21,12 @@ Popup {
         for (const step of path) {
             const row = step.menuId === undefined ? rows[step.index]
                 : rows.find(item => item.menu_id === step.menuId)
-            if (!row || row.kind !== "submenu") return {rows: [], title: ""}
+            if (!row || row.kind !== "submenu" || !isSelectable(row))
+                return {rows: [], title: "", available: false}
             rows = row.children
             title = row.label
         }
-        return {rows: rows, title: title}
+        return {rows: rows, title: title, available: true}
     }
     readonly property int depth: path.length
     readonly property int rowCount: page.rows.length
@@ -54,7 +55,8 @@ Popup {
         if (bridge.beginPopupAccessible(menu)) open()
     }
     function isSelectable(row) {
-        return row.kind === "submenu" || (row.kind === "action" && row.enabled)
+        return (row.kind === "submenu" && row.enabled !== false)
+            || (row.kind === "action" && row.enabled === true)
     }
     function selectableRow(start, direction) {
         for (let index = start; index >= 0 && index < rowCount; index += direction) {
@@ -117,8 +119,12 @@ Popup {
         if (index >= 0 && index !== current) focusRow(index)
     }
     function restoreSelection(opening) {
-        if (!visible || !list.activeFocus || preparing || !bridge.windowMenuFocused(menu)
-                || opening !== bridge.windowMenuOpening(menu)) return
+        if (!visible || opening !== bridge.windowMenuOpening(menu)) return
+        if (!page.available) {
+            close()
+            return
+        }
+        if (!list.activeFocus || preparing || !bridge.windowMenuFocused(menu)) return
         const current = list.currentIndex
         const next = selectableRow(Math.max(0, current), 1)
         if (next !== current)
@@ -264,7 +270,7 @@ Popup {
                 width: ListView.view.width
                 height: menu.rowHeight
                 text: entry.label ?? ""
-                enabled: submenu || entry.enabled === true
+                enabled: menu.isSelectable(entry)
                 checked: entry.checked === true
                 highlighted: ListView.isCurrentItem && !heading
                 Accessible.name: submenu ? qsTr("%1, submenu").arg(text) : text

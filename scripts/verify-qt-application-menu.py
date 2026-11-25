@@ -21,6 +21,7 @@ from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
 SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
+Accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
 COMPAT = ROOT/'.local/compat/usr/lib'
 
 
@@ -269,6 +270,57 @@ def exercise(desk, record, xwayland, local_only, orca):
              'only a fresh confirmation reaches the replacement action')
         record('a live Qt layout change cancels a held click and allows a fresh activation')
 
+        open_menu()
+        desk.send('key', 'Right')
+        page('Tools')
+        locked = next((row for row in rows() if row['label'] == 'Locked tools'), None)
+        assert locked and locked['enabled'] is False, locked
+        assert locked['children'][0]['enabled'] is False, locked
+        desk.send('key', 'End')
+        wait(lambda: menu().get('selection') == 4, 'End stops before the disabled submenu')
+        desk.send('key', 'l', 'Down')
+        assert menu()['selection'] == 4 and menu()['title'] == 'Tools'
+        a11y = Accessibility(desk.session, desk.run)
+        try:
+            unavailable = a11y.node('Locked tools, submenu', 'menu item')
+            assert 'enabled' not in unavailable['states'] and 'sensitive' not in unavailable['states'], unavailable
+            x, y, width, height = unavailable['rect']
+            assert width > 0 and height > 0, unavailable
+            scale = desk.state()['outputs'][0]['scale']
+            desk.send('mousemove', round((x + width/2)*scale), round((y + height/2)*scale), 'click', 1)
+            a11y.request('press', path=unavailable['path'])
+        finally:
+            a11y.close()
+        assert menu()['opened'] and menu()['title'] == 'Tools' and not menu()['preparing']
+        assert not (directory/'locked-prepared').exists() and window(identity)['title'] == 'Qt finished 3'
+        record('a disabled submenu remains visible and skips keyboard, pointer and accessible activation',
+               states=unavailable['states'], bounds=unavailable['rect'])
+
+        desk.send('key', 'Home', 'Down')
+        wait(lambda: menu().get('selection') == 1, 'Details receives keyboard focus')
+        desk.send('keydown', 'Right')
+        try:
+            (directory/'disable-details').touch()
+            wait(lambda: rows()[1].get('enabled') is False and menu().get('opened')
+                 and menu().get('title') == 'Tools' and menu().get('selection') == 2,
+                 'disabling the selected submenu keeps its parent open and focuses Recent')
+        finally:
+            desk.send('keyup', 'Right')
+        assert menu()['title'] == 'Tools' and not menu()['preparing']
+        (directory/'enable-details').touch()
+        wait(lambda: rows()[1].get('enabled') is True, 'Qt re-enables the same submenu')
+        desk.send('key', 'Up', 'Right')
+        page('Details')
+        desk.send('keydown', 'Return')
+        try:
+            (directory/'disable-details').touch()
+            wait(lambda: rows()[1].get('enabled') is False and not menu().get('opened'),
+                 'disabling the current ancestor withdraws its open child page')
+        finally:
+            desk.send('keyup', 'Return')
+        assert window(identity)['title'] == 'Qt finished 3'
+        record('Qt availability updates preserve a valid page, restore navigation and cancel a revoked child activation')
+
         select_tools_item(4)
         wait(lambda: not menu().get('opened') and rows()[0]['label'] == 'New sibling',
              'a sibling change during preparation invalidates the current navigation')
@@ -315,7 +367,7 @@ def main():
                'shell/main.py', 'shell/gtk_menu.py', 'shell/GtkApplicationMenu.qml', 'shell/TopPanel.qml',
                'protocols/kde-appmenu.xml', 'crates/luma-compositor/src/qt_appmenu.rs', 'crates/luma-compositor/src/control.rs',
                'dependencies/smithay/0025-x11-dbus-menu-address.patch', 'tests/clients/qt_menu_probe.py',
-               'scripts/validation_orca.py')
+               'scripts/validation_orca.py', 'scripts/verify-shell-accessibility.py', 'tests/clients/atspi_probe.py')
     result = dict(passed=False, remote=args.remote_input, xwayland=args.xwayland, local_only=args.local_only,
                   orca=bool(args.orca_runtime), checks=[],
                   source_sha256={path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in sources})
@@ -328,7 +380,7 @@ def main():
     if args.xwayland:
         flags.append('--with-x11')
     try:
-        environment = {'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1', 'GSETTINGS_BACKEND': 'memory'} if args.orca_runtime else None
+        environment = {'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1', 'GSETTINGS_BACKEND': 'memory'}
         with SESSION['launch'](run, home, None, remote=args.remote_input, extra_args=flags,
                                extra_env=environment) as (proc, session):
             result['compositor_sha256'] = session['compositor_build']['sha256']
