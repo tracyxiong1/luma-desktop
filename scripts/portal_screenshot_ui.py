@@ -170,12 +170,12 @@ def main():
 
     class Review(QObject):
         allowed = False
-        display = 0
+        source = 0
 
         @Slot(bool, int)
-        def finish(self, allowed, display):
+        def finish(self, allowed, source):
             self.allowed = allowed
-            self.display = display
+            self.source = source
             app.quit()
 
     class WindowReview(QObject):
@@ -207,7 +207,7 @@ def main():
         review = Review()
         context.setContextProperty('review', review)
         context.setContextProperty('captureMode', request['mode'])
-        context.setContextProperty('displayChoices', request.get('displays', []))
+        context.setContextProperty('sourceChoices', request.get('sources', []))
         qml = 'ScreenshotConsent.qml'
     engine.load(QUrl.fromLocalFile(str(Path(__file__).resolve().parents[1]/'portal'/qml)))
     if not engine.rootObjects():
@@ -219,7 +219,7 @@ def main():
     if picker is not None:
         reply = json.dumps(picker.decision) if picker.decision is not None else 'canceled'
     elif casting:
-        reply = json.dumps(review.display) if review.allowed else 'canceled'
+        reply = json.dumps(review.source) if review.allowed else 'canceled'
     else:
         reply = 'approved' if review.allowed else 'canceled'
     print(reply, flush=True)

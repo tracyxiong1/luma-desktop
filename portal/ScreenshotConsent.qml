@@ -5,10 +5,15 @@ import "../ui/Luma" as Luma
 
 ApplicationWindow {
     id: root
-    readonly property bool choosingDisplay: captureMode === "screen-share" && displayChoices.length > 1
+    readonly property bool casting: captureMode === "screen-share"
+    readonly property int displayCount: sourceChoices.filter(source => source.kind === "display").length
+    readonly property bool choosingSource: casting && sourceChoices.length > 0
+                                          && (sourceChoices.length > 1 || displayCount === 0)
+    readonly property bool sharingWindow: casting && sourceChoice.currentIndex >= 0
+                                         && (sourceChoices[sourceChoice.currentIndex] || {}).kind === "window"
     visible: true
     width: 442
-    height: choosingDisplay ? 253 : 205
+    height: choosingSource ? 253 : 205
     minimumWidth: width
     minimumHeight: height
     maximumWidth: width
@@ -37,7 +42,8 @@ ApplicationWindow {
         Label {
             Layout.fillWidth: true
             text: forTextRecognition ? qsTr("Read text from the desktop?")
-                 : root.choosingDisplay ? qsTr("Which display would you like to share?")
+                 : root.casting && sourceChoices.length === 0 ? qsTr("No windows are available to share.")
+                 : root.choosingSource ? qsTr("What would you like to share?")
                  : captureMode === "screen-share" ? qsTr("Share this display?")
                  : captureMode === "color" ? qsTr("Choose a color from the desktop?")
                  : captureMode === "region" ? qsTr("Choose what to share?")
@@ -49,7 +55,7 @@ ApplicationWindow {
         Label {
             Layout.fillWidth: true
             text: forTextRecognition ? qsTr("Only recognized text from your selection will go to the requesting app. No image is saved.")
-                 : captureMode === "screen-share" ? qsTr("The requesting application can see your display until the share ends.")
+                 : root.casting ? qsTr("The requesting application can see the selected source until the share ends.")
                  : captureMode === "color" ? qsTr("Choose one pixel from a snapshot of the current desktop.")
                  : captureMode === "region" ? qsTr("Only the area you select will be sent to the requesting application.")
                  : qsTr("One image of all displays will be sent to the requesting application.")
@@ -65,15 +71,40 @@ ApplicationWindow {
             color: theme.tokens.colors.muted
         }
         ComboBox {
-            id: displayChoice
+            id: sourceChoice
             Layout.fillWidth: true
-            visible: root.choosingDisplay
+            visible: root.choosingSource
             enabled: visible
-            Accessible.name: qsTr("Display to share")
-            model: displayChoices.map(function(size, index) {
-                return (index === 0 ? qsTr("Left display · %1 × %2") : qsTr("Right display · %1 × %2"))
-                    .arg(size[0]).arg(size[1])
+            Accessible.name: qsTr("Source to share")
+            model: sourceChoices.map(function(source, index) {
+                if (source.kind === "window")
+                    return qsTr("Window · %1 · %2").arg(source.title).arg(source.application)
+                const title = root.displayCount === 1 ? qsTr("Display · %1 × %2")
+                    : index === 0 ? qsTr("Left display · %1 × %2") : qsTr("Right display · %1 × %2")
+                return title.arg(source.width).arg(source.height)
             })
+            contentItem: Label {
+                text: sourceChoice.displayText
+                textFormat: Text.PlainText
+                elide: Text.ElideRight
+                verticalAlignment: Text.AlignVCenter
+                leftPadding: 6
+                rightPadding: 18
+            }
+            delegate: ItemDelegate {
+                id: sourceRow
+                required property int index
+                required property string modelData
+                width: sourceChoice.width
+                text: modelData
+                highlighted: sourceChoice.highlightedIndex === index
+                contentItem: Label {
+                    text: sourceRow.text
+                    textFormat: Text.PlainText
+                    elide: Text.ElideRight
+                    verticalAlignment: Text.AlignVCenter
+                }
+            }
         }
         Item { Layout.fillHeight: true }
         RowLayout {
@@ -81,11 +112,12 @@ ApplicationWindow {
             spacing: 8
             ConsentButton { id: cancelButton; label: qsTr("Cancel"); onActivated: review.finish(false, 0) }
             ConsentButton {
-                label: captureMode === "screen-share" ? qsTr("Share Display")
+                label: root.casting ? (root.sharingWindow ? qsTr("Share Window") : qsTr("Share Display"))
                      : captureMode === "color" ? qsTr("Choose Color")
                      : captureMode === "region" ? qsTr("Select Region") : qsTr("Allow Once")
                 primary: true
-                onActivated: review.finish(true, root.choosingDisplay ? displayChoice.currentIndex : 0)
+                enabled: !root.casting || sourceChoice.currentIndex >= 0
+                onActivated: review.finish(true, root.casting ? sourceChoice.currentIndex : 0)
             }
         }
     }

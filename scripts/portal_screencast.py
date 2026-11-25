@@ -8,14 +8,14 @@ import sys
 
 from dbus_next import Message, Variant
 
-from screencast_capture import ScreencastCapture
+from screencast_capture import MONITOR, WINDOW, ScreencastCapture
 from screencast_runtime import environment, verify
 
 INTERFACE = 'org.freedesktop.impl.portal.ScreenCast'
 SESSION_INTERFACE = 'org.freedesktop.impl.portal.Session'
 OBJECT = '/org/freedesktop/portal/desktop'
 METHODS = {'CreateSession': 'oosa{sv}', 'SelectSources': 'oosa{sv}', 'Start': 'oossa{sv}'}
-PROPERTIES = {'version': Variant('u', 4), 'AvailableSourceTypes': Variant('u', 1),
+PROPERTIES = {'version': Variant('u', 4), 'AvailableSourceTypes': Variant('u', MONITOR | WINDOW),
               'AvailableCursorModes': Variant('u', 1)}
 XML = f'<interface name="{INTERFACE}">' + ''.join(
     f'<method name="{method}">' + ''.join(f'<arg type="{item}" direction="in"/>' for item in signature[:-5])
@@ -57,7 +57,7 @@ class Session:
     path: str
     sender: str
     app: str
-    selected: bool = False
+    source_types: int = 0
     request: str | None = None
     task: asyncio.Task | None = None
     closing: bool = False
@@ -153,14 +153,15 @@ class ScreenCast:
             return
         if message.member == 'SelectSources':
             options = message.body[-1]
-            types = options.get('types', Variant('u', 1))
+            types = options.get('types', Variant('u', MONITOR))
             cursor = options.get('cursor_mode', Variant('u', 1))
-            if session.selected or types.signature != 'u' or not (types.value & 1) or cursor != Variant('u', 1):
+            supported = types.value & (MONITOR | WINDOW) if types.signature == 'u' else 0
+            if session.source_types or not supported or cursor != Variant('u', 1):
                 self.response(message, 2)
             else:
-                session.selected = True
+                session.source_types = supported
                 self.response(message, 0)
-        elif session.selected and self.active is None:
+        elif session.source_types and self.active is None:
             self.active = session
             session.request = request
             session.task = asyncio.create_task(self.serve_session(session, message))
@@ -176,7 +177,7 @@ class ScreenCast:
             pid = await self.backend.caller_pid(session.sender)
             if pid is None:
                 raise OSError('The frontend exited')
-            grant = await self.capture.review(self.backend.environment, session.app)
+            grant = await self.capture.review(self.backend.environment, session.app, session.source_types)
             if grant is None:
                 status = 1
                 return
@@ -201,8 +202,11 @@ class ScreenCast:
                 if not node.strip().isdigit():
                     raise OSError('The video node did not start')
                 grant.check_active()
-                streams = [[int(node), {'source_type': Variant('u', 1), 'position': Variant('(ii)', list(grant.position)),
-                                        'size': Variant('(ii)', list(grant.logical_size))}]]
+                properties = {'source_type': Variant('u', grant.source_type),
+                              'size': Variant('(ii)', list(grant.logical_size))}
+                if grant.source_type == MONITOR:
+                    properties['position'] = Variant('(ii)', list(grant.position))
+                streams = [[int(node), properties]]
                 started = True
                 session.request = None
                 self.response(message, 0, {'streams': Variant('a(ua{sv})', streams)})

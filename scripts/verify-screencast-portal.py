@@ -18,6 +18,7 @@ from uuid import uuid4
 
 from PIL import Image, ImageDraw
 
+from application_model import install_fixture_entry
 from capture import capture as capture_x11
 from control_client import ControlClient
 from portal_frontend_build import verify as verify_frontend
@@ -38,6 +39,13 @@ SESSION = 'org.freedesktop.portal.Session'
 INTERFACE = 'org.freedesktop.portal.ScreenCast'
 PROMPT = 'org.luma.ScreencastConsent'
 MONITOR_COLORS = (((41, 95, 157), (185, 126, 48)), ((172, 44, 113), (55, 147, 105)))
+WINDOW_TARGET = 'org.luma.CastTarget'
+WINDOW_COVER = 'org.luma.CastCover'
+WINDOW_TARGET_TITLE = 'Sharing target'
+WINDOW_COVER_TITLE = 'Covering window'
+WINDOW_START_COLOR = '#a62359'
+WINDOW_UPDATED_COLOR = '#2bb865'
+WINDOW_COVER_COLOR = '#294dcc'
 
 
 class Client(SCREENSHOT['PortalClient']):
@@ -166,7 +174,7 @@ async def exercise(desktop, base, work, runtime, result, record):
         await other.init()
         properties, = await client.call(FRONTEND, OBJECT, 'org.freedesktop.DBus.Properties',
                                         'GetAll', 's', [INTERFACE])
-        assert properties['version'].value == 4 and properties['AvailableSourceTypes'].value == 1
+        assert properties['version'].value == 4 and properties['AvailableSourceTypes'].value == 3
         assert properties['AvailableCursorModes'].value == 1
         await client.call(BACKEND, OBJECT, 'org.freedesktop.impl.portal.ScreenCast', 'CreateSession',
                           'oosa{sv}', [OBJECT+'/request/1_99/raw', OBJECT+'/session/1_99/raw', '', {}],
@@ -508,19 +516,178 @@ async def exercise_displays(desk, base, work, runtime, result, record):
         await bus.wait_for_disconnect()
 
 
+def install_window_fixtures(work, profile):
+    fixture = ROOT/'tests/clients/screencast_window.py'
+    python = ROOT/'.local/venv/bin/python'
+    for app_id, title, color in (
+        (WINDOW_TARGET, WINDOW_TARGET_TITLE, WINDOW_START_COLOR),
+        (WINDOW_COVER, WINDOW_COVER_TITLE, WINDOW_COVER_COLOR),
+    ):
+        paint = work/(app_id+'.color')
+        paint.write_text(color)
+        close = work/(app_id+'.close')
+        install_fixture_entry(profile/'data', app_id+'.desktop', title,
+                              [python, fixture, app_id, title, paint, close],
+                              visible=True, app_ids=(app_id,))
+
+
+async def exercise_window(desk, base, work, runtime, result, record):
+    session = desk.session
+    media = Path(session['runtime'])/'screencast'
+    pipe = media/'luma-screencast'
+    env = environment(os.environ, runtime, media)
+    bus = await MessageBus(bus_address=session['dbus_address'], negotiate_unix_fd=True).connect()
+    client = Client(bus)
+    paint = work/(WINDOW_TARGET+'.color')
+    close = work/(WINDOW_TARGET+'.close')
+
+    def image(name=None):
+        return capture_x11(session['display'], session['xauthority'], base/name if name else None,
+                           session['host_window'])
+
+    def prompt():
+        window = desk.window(PROMPT)
+        if window and window['active'] and window['id'] in desk.control.request('metrics')['presented_windows']:
+            return window
+
+    def indicator():
+        return next((w for w in desk.state()['windows'] if w.get('shell_panel') == 'screen_sharing'
+                     and w['visible'] and w['buffer']), None)
+
+    async def begin(types):
+        share = await client.create()
+        assert await client.select(share, types=Variant('u', types)) == [0, {}]
+        handle = await client.start(share)
+        wait(prompt, 'real window chooser presented')
+        assert not pipe.exists() and not indicator()
+        return share, handle
+
+    def choose_next():
+        desk.send('key', 'Shift_L+Tab', 'Down', 'Tab')
+
+    async def approve(types, *, next_choice=False):
+        target = desk.window(WINDOW_TARGET)
+        share, handle = await begin(types)
+        if next_choice:
+            choose_next()
+        desk.send('key', 'Tab', 'space')
+        code, details = await client.response(handle)
+        assert code == 0, (code, details)
+        (node, properties), = details['streams'].value
+        assert properties == {'source_type': Variant('u', 2),
+                              'size': Variant('(ii)', [target['width'], target['height']])}, properties
+        return share, node, target
+
+    async def revoked(share, descriptor):
+        await client.wait_closed(share)
+        poller = select.poll()
+        poller.register(descriptor, select.POLLHUP | select.POLLERR)
+        assert any(flags & select.POLLHUP for _, flags in await asyncio.to_thread(poller.poll, 5000))
+        wait(lambda: not indicator() and not pipe.exists(), 'window stream and sharing indicator are retired')
+        await client.remote(share, allowed=False)
+
+    try:
+        await client.init()
+        share, handle = await begin(2)
+        assert not desk.window(WINDOW_TARGET) and not desk.window(WINDOW_COVER)
+        desk.send('key', 'Escape')
+        assert await client.response(handle) == [1, {}]
+        await client.remote(share, allowed=False)
+        record('a window-only request with an empty window list offers no desktop stream')
+
+        desk.open_app(WINDOW_TARGET_TITLE, WINDOW_TARGET)
+        desk.open_app(WINDOW_COVER_TITLE, WINDOW_COVER)
+        (work/(WINDOW_COVER+'.maximize')).touch()
+        wait(lambda: (cover := desk.window(WINDOW_COVER)) and cover['maximized'] and not cover['layout_pending'],
+             'the independent covering window is maximized')
+
+        share, node, target = await approve(2, next_choice=True)
+        width, height = target['width'], target['height']
+        point = target['x'] + width//2, target['y'] + height//2
+        covering = tuple(bytes.fromhex(WINDOW_COVER_COLOR[1:]))
+        wait(lambda: image().getpixel(point) == covering, 'the actual desktop shows the covering window')
+        wait(indicator, 'window sharing indicator is mapped')
+        assert desk.state()['screencast_window'] is True
+        image('occluded-window.png')
+
+        with os.fdopen(await client.remote(share, allowed=True), 'rb') as granted, ExitStack() as stack:
+            with os.fdopen(await client.remote(share, allowed=True), 'rb') as transport:
+                log = stack.enter_context((base/'window-subscriber.log').open('wb'))
+                subscriber = subprocess.Popen([work/'probe', str(width), str(height), str(transport.fileno()),
+                                               str(node)], env=env, pass_fds=(transport.fileno(),),
+                                              stdout=subprocess.PIPE, stderr=log, bufsize=0)
+                stack.callback(TRANSPORT['retire'], subscriber)
+            line = TRANSPORT['line']
+            assert line(subscriber) == f'visible {node} luma-screencast'
+            assert line(subscriber).startswith('node ')
+
+            async def match_frame(color):
+                pixels = (bytes.fromhex(color[1:])+b'\xff')*(width*height)
+                expected = await asyncio.to_thread(TRANSPORT['checksum'], pixels)
+                for _ in range(45):
+                    raw = line(subscriber).split()
+                    assert raw[:3] == ['frame', str(width*height*4), str(width*4)], raw
+                    if raw[-1] == expected:
+                        return dict(color=color, frame=raw, expected_checksum=expected)
+                raise AssertionError((color, raw, expected))
+
+            first = await match_frame(WINDOW_START_COLOR)
+            updated = paint.with_suffix('.new')
+            updated.write_text(WINDOW_UPDATED_COLOR)
+            updated.replace(paint)
+            second = await match_frame(WINDOW_UPDATED_COLOR)
+            assert image().getpixel(point) == covering and desk.window(WINDOW_COVER)['active']
+            result['frames'] = [first, second]
+            record('the fully obscured window delivers both exact RGBA frames without the covering window')
+            close.touch()
+            await revoked(share, granted.fileno())
+        record('withdrawing the selected window closes the issued media connection')
+
+        close.unlink()
+        replacement = desk.open_app(WINDOW_TARGET_TITLE, WINDOW_TARGET)
+        assert replacement['id'] != target['id']
+        share, handle = await begin(3)
+        choose_next()
+        image('combined-window-picker.png')
+        close.touch()
+        wait(lambda: not desk.window(WINDOW_TARGET), 'the selected window is gone before approval')
+        desk.send('key', 'Tab', 'space')
+        code, details = await client.response(handle)
+        assert code != 0 and 'streams' not in details and not pipe.exists()
+        await client.remote(share, allowed=False)
+        record('a vanished window choice in a combined chooser never falls back to another source')
+
+        close.unlink()
+        desk.open_app(WINDOW_TARGET_TITLE, WINDOW_TARGET)
+        share, _, target = await approve(3, next_choice=True)
+        with os.fdopen(await client.remote(share, allowed=True), 'rb') as granted:
+            (work/(WINDOW_TARGET+'.maximize')).touch()
+            wait(lambda: (window := desk.window(WINDOW_TARGET)) and window['maximized'] and not window['layout_pending'],
+                 'the shared window has committed its new size')
+            await revoked(share, granted.fileno())
+        record('a committed window resize retires the old fixed-format stream')
+    finally:
+        bus.disconnect()
+        await bus.wait_for_disconnect()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
-    parser.add_argument('--dual-output', action='store_true')
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument('--dual-output', action='store_true')
+    scope.add_argument('--window', action='store_true')
     options = parser.parse_args()
     runtime = verify()
     parent = ROOT/'.local/verification'
     parent.mkdir(exist_ok=True)
-    prefix = 'screencast-displays-' if options.dual_output else 'screencast-portal-'
+    prefix = ('screencast-displays-' if options.dual_output else
+              'screencast-window-' if options.window else 'screencast-portal-')
     base = Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
     print(base, flush=True)
     result = dict(passed=False, checks=[], remote_input=options.remote_input, dual_output=options.dual_output,
-                  compositor_sha256=digest(ROOT/'target/release/luma-compositor'), runtime=runtime.name)
+                  window=options.window, compositor_sha256=digest(ROOT/'target/release/luma-compositor'),
+                  runtime=runtime.name)
     helpers, lock = SCREENSHOT['HELPERS'], SCREENSHOT['LOCK']
 
     def record(name):
@@ -543,6 +710,10 @@ def main():
             locker.chmod(0o700)
             profile = None
             flags = ['--profile', 'release', '--with-screen-cast', '--session-locker', str(locker)]
+            if options.window:
+                profile = work/'profile'
+                SessionProfile(profile).close()
+                install_window_fixtures(work, profile)
             if options.dual_output:
                 flags += ['--with-virtual-dual-output', '--virtual-secondary-scale', '1.5']
                 if not options.remote_input:
@@ -557,12 +728,13 @@ def main():
                     wallpaper.save(path)
                     path.chmod(0o600)
             with helpers['launch'](live, home, profile, remote=options.remote_input,
-                                   extra_args=flags) as (_, session):
+                                   demo=not options.window, extra_args=flags) as (_, session):
                 with ControlClient(session['runtime']) as control:
                     remote = RemoteInput(session, live, control) if options.remote_input else None
                     try:
                         desktop = helpers['Desktop'](live, session, control, remote)
-                        scenario = exercise_displays if options.dual_output else exercise
+                        scenario = (exercise_displays if options.dual_output else
+                                    exercise_window if options.window else exercise)
                         asyncio.run(scenario(desktop, base, work, runtime, result, record))
                     finally:
                         if remote:

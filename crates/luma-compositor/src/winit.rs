@@ -911,6 +911,8 @@ pub fn init_winit(
                         Some(request) if request.window().is_some() => (Some(request), None),
                         other => (None, other),
                     };
+                    let window_screenshot = window_screenshot
+                        .or_else(|| screencast.take_if(|request| request.window().is_some()));
                     let (capture, frame_render) = {
                         let (renderer, mut framebuffer) = backend.bind().unwrap();
                         let mut capture = None;

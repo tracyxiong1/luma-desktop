@@ -558,6 +558,7 @@ impl Luma {
     fn withdraw_window(&mut self, window: &Window) {
         let desktop_return = self.desktop_items_return_on_withdrawal(window);
         self.retire_selected_screenshot_window(window);
+        self.withdraw_screencast_window(window);
         if self.grouped_work.anchor.as_ref() == Some(window) {
             self.grouped_work.anchor = None;
             self.grouped_work.cancel_press();

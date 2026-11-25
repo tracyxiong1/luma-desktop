@@ -14,6 +14,7 @@ use rustix::net::{
     recvmsg, send, sockopt, RecvAncillaryBuffer, RecvAncillaryMessage, RecvFlags, ReturnFlags,
     SendFlags, SocketType,
 };
+use serde::Serialize;
 use smithay::{
     desktop::Window,
     output::Output,
@@ -30,7 +31,7 @@ use smithay::{
 };
 
 use crate::{
-    screenshot::{peer_waiting, Request, MAX_CAPTURE_SIZE},
+    screenshot::{peer_waiting, window_capture_size, Request, WindowLabel, MAX_CAPTURE_SIZE},
     state::ClientState,
     Luma,
 };
@@ -38,6 +39,8 @@ use crate::{
 const REVIEW_TIMEOUT: Duration = Duration::from_secs(90);
 const MIN_FRAME_INTERVAL: Duration = Duration::from_millis(34);
 const MAX_MONITORS: usize = 2;
+const MONITOR_SOURCE: u8 = 1;
+const WINDOW_SOURCE: u8 = 2;
 
 #[derive(PartialEq)]
 struct Monitor {
@@ -51,20 +54,42 @@ struct Monitor {
 struct Review {
     client: ClientId,
     monitors: Vec<Monitor>,
+    choices: Vec<Option<Choice>>,
     seen: bool,
     expires: Instant,
 }
 
+enum Choice {
+    Monitor(usize),
+    Window(Window),
+}
+
+#[derive(Serialize)]
+#[serde(tag = "kind", rename_all = "snake_case")]
+enum ChoiceLabel {
+    Display {
+        width: i32,
+        height: i32,
+    },
+    Window {
+        #[serde(flatten)]
+        label: WindowLabel,
+    },
+}
+
 struct Stream {
-    review: Review,
-    selected: usize,
+    review_client: ClientId,
+    monitors: Vec<Monitor>,
+    output_index: usize,
+    window: Option<Window>,
+    logical_size: Size<i32, Logical>,
     lifetime: OwnedFd,
     next_frame: Instant,
 }
 
 impl Stream {
     fn monitor(&self) -> &Monitor {
-        &self.review.monitors[self.selected]
+        &self.monitors[self.output_index]
     }
 }
 
@@ -87,6 +112,12 @@ impl Screencast {
 
     pub(crate) fn active_generation(&self) -> Option<u64> {
         self.stream.as_ref().map(|_| self.generation)
+    }
+
+    pub(crate) fn sharing_window(&self) -> bool {
+        self.stream
+            .as_ref()
+            .is_some_and(|stream| stream.window.is_some())
     }
 
     pub(crate) fn shared_geometry(&self) -> Option<Rectangle<i32, Logical>> {
@@ -116,6 +147,33 @@ fn review_presented(windows: &[Window], review: &ClientId) -> bool {
 }
 
 impl Luma {
+    pub(crate) fn withdraw_screencast_window(&mut self, window: &Window) {
+        if self
+            .screencast
+            .stream
+            .as_ref()
+            .and_then(|stream| stream.window.as_ref())
+            == Some(window)
+        {
+            self.retire_screencast();
+        }
+        if let Some(review) = self.screencast.review.as_mut() {
+            for choice in &mut review.choices {
+                if matches!(choice, Some(Choice::Window(candidate)) if candidate == window) {
+                    *choice = None;
+                }
+            }
+        }
+    }
+
+    fn screencast_window_live(&self, stream: &Stream) -> bool {
+        stream.window.as_ref().is_none_or(|window| {
+            self.window_capture_candidate(window)
+                && window.geometry().size == stream.logical_size
+                && self.window_output(window) == Some(&stream.monitor().output)
+        })
+    }
+
     fn screencast_monitors(&self) -> Option<Vec<Monitor>> {
         let monitors: Vec<_> = self
             .host_output_regions()
@@ -169,7 +227,8 @@ impl Luma {
         if let Some(stream) = self.screencast.stream.as_ref() {
             if self.session_locked()
                 || !peer_waiting(&stream.lifetime)
-                || self.screencast_monitors().as_ref() != Some(&stream.review.monitors)
+                || self.screencast_monitors().as_ref() != Some(&stream.monitors)
+                || !self.screencast_window_live(stream)
             {
                 self.retire_screencast();
             }
@@ -203,12 +262,13 @@ impl Luma {
             || !peer_waiting(&stream.lifetime)
             || self.host_canvas_size().map(|canvas| canvas.to_physical(1)) != Some(size)
             || !Rectangle::from_size(size).contains_rect(region)
-            || self.screencast_monitors().as_ref() != Some(&stream.review.monitors)
+            || self.screencast_monitors().as_ref() != Some(&stream.monitors)
+            || !self.screencast_window_live(stream)
         {
             self.retire_screencast();
             return None;
         }
-        if review_presented(presented, &stream.review.client) {
+        if review_presented(presented, &stream.review_client) {
             return None;
         }
         if self.screencast.require_indicator
@@ -226,8 +286,10 @@ impl Luma {
         self.screencast.pending.take().filter(Request::waiting)
     }
 
-    fn start_screencast_review(&mut self, socket: OwnedFd) -> Option<Vec<u8>> {
+    fn start_screencast_review(&mut self, socket: OwnedFd, types: u8) -> Option<Vec<u8>> {
         if self.screencast.stream.is_some()
+            || types == 0
+            || types & !(MONITOR_SOURCE | WINDOW_SOURCE) != 0
             || sockopt::socket_type(&socket).ok() != Some(SocketType::STREAM)
             || self.screencast.review.as_ref().is_some_and(|review| {
                 self.display_handle
@@ -240,19 +302,41 @@ impl Luma {
         }
         let monitors = self.screencast_monitors()?;
         let generation = self.screencast.generation.checked_add(1)?;
+        let mut choices = Vec::new();
+        let mut labels = Vec::new();
+        if types & MONITOR_SOURCE != 0 {
+            for (index, monitor) in monitors.iter().enumerate() {
+                choices.push(Some(Choice::Monitor(index)));
+                labels.push(ChoiceLabel::Display {
+                    width: monitor.region.size.w,
+                    height: monitor.region.size.h,
+                });
+            }
+        }
+        if types & WINDOW_SOURCE != 0 {
+            let (windows, window_labels) = self.window_choices(None);
+            choices.extend(
+                windows
+                    .into_iter()
+                    .map(|window| Some(Choice::Window(window))),
+            );
+            labels.extend(
+                window_labels
+                    .into_iter()
+                    .map(|label| ChoiceLabel::Window { label }),
+            );
+        }
+        let mut reply = generation.to_le_bytes().to_vec();
+        reply.extend(serde_json::to_vec(&labels).ok()?);
         let client = self
             .display_handle
             .insert_client(UnixStream::from(socket), Arc::new(ClientState::default()))
             .ok()?;
         self.screencast.generation = generation;
-        let mut reply = generation.to_le_bytes().to_vec();
-        for monitor in &monitors {
-            reply.extend(monitor.region.size.w.to_le_bytes());
-            reply.extend(monitor.region.size.h.to_le_bytes());
-        }
         self.screencast.review = Some(Review {
             client: client.id(),
             monitors,
+            choices,
             seen: false,
             expires: Instant::now() + REVIEW_TIMEOUT,
         });
@@ -261,7 +345,7 @@ impl Luma {
 
     fn approve_screencast(&mut self, lifetime: OwnedFd, selected: usize) -> Option<Response> {
         let review = self.screencast.review.as_ref()?;
-        let monitor = review.monitors.get(selected)?;
+        let choice = review.choices.get(selected)?.as_ref()?;
         if !review.seen
             || (self.screencast.require_indicator && self.shell_identity.current().is_none())
             || self.screencast_monitors().as_ref() != Some(&review.monitors)
@@ -280,11 +364,37 @@ impl Luma {
             // Its Wayland disconnect can arrive one dispatch after its stdout.
             return Some(Response::Waiting);
         }
-        let size = monitor.region.size;
-        let logical = monitor.logical;
+        let (output_index, size, logical, window) = match choice {
+            Choice::Monitor(index) => {
+                let monitor = review.monitors.get(*index)?;
+                (*index, monitor.region.size, monitor.logical, None)
+            }
+            Choice::Window(window) => {
+                if !self.window_capture_candidate(window) {
+                    return None;
+                }
+                let output = self.window_output(window)?;
+                let index = review
+                    .monitors
+                    .iter()
+                    .position(|monitor| &monitor.output == output)?;
+                let logical = window.geometry().size;
+                let size = window_capture_size(logical, review.monitors[index].scale)?;
+                (
+                    index,
+                    size,
+                    Rectangle::from_size(logical),
+                    Some(window.clone()),
+                )
+            }
+        };
+        let review = self.screencast.review.take()?;
         self.screencast.stream = Some(Stream {
-            review: self.screencast.review.take()?,
-            selected,
+            review_client: review.client,
+            monitors: review.monitors,
+            output_index,
+            window,
+            logical_size: logical.size,
             lifetime,
             next_frame: Instant::now(),
         });
@@ -302,12 +412,11 @@ impl Luma {
             return;
         }
         stream.next_frame = now + MIN_FRAME_INTERVAL;
-        self.screencast.pending = Some(Request::display(
-            peer,
-            pixels,
-            stream.review.client.clone(),
-            stream.monitor().region,
-        ));
+        let review = stream.review_client.clone();
+        self.screencast.pending = Some(match &stream.window {
+            Some(window) => Request::window_snapshot(peer, pixels, review, window.clone()),
+            None => Request::display(peer, pixels, review, stream.monitor().region),
+        });
         self.needs_redraw = true;
     }
 }
@@ -381,8 +490,8 @@ pub(crate) fn install(
             let flags = SendFlags::DONTWAIT | SendFlags::NOSIGNAL;
             let expected = state.screencast.generation.to_le_bytes();
             match (&data[..message.bytes], fds.next(), fds.next()) {
-                ([b'P'], Some(review), None) => {
-                    if let Some(reply) = state.start_screencast_review(review) {
+                ([b'P', types], Some(review), None) => {
+                    if let Some(reply) = state.start_screencast_review(review, *types) {
                         let _ = send(&peer, &reply, flags);
                     }
                 }

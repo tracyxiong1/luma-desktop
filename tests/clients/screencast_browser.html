@@ -15,12 +15,13 @@
 const video = document.querySelector("video");
 const canvas = document.createElement("canvas");
 const canvasContext = canvas.getContext("2d", {willReadFrequently: true});
+const displaySurface = location.search === "?surface=window" ? "window" : "monitor";
 window.captureResult = {status: "idle"};
 document.querySelector("#share").onclick = async () => {
   window.captureResult = {status: "requesting"};
   try {
     const stream = await navigator.mediaDevices.getDisplayMedia({
-      video: {displaySurface: "monitor"}, audio: false, selfBrowserSurface: "exclude"
+      video: {displaySurface}, audio: false, selfBrowserSurface: "exclude"
     });
     const [track] = stream.getVideoTracks();
     window.captureResult = {status: "live", settings: track.getSettings()};

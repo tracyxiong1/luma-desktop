@@ -38,7 +38,7 @@ Window {
         }
         Label {
             Layout.fillWidth: true
-            text: qsTr("Sharing your screen")
+            text: indicator.bridge.screenSharingWindow ? qsTr("Sharing a window") : qsTr("Sharing your screen")
             color: theme.tokens.colors.text
             elide: Text.ElideRight
         }

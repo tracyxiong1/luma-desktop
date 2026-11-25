@@ -1388,6 +1388,11 @@ class Desktop(QObject):
             return self.last_snapshot['state'].get('screencast_generation') or ''
         return ''
 
+    @Property(bool, notify=changed)
+    def screenSharingWindow(self):
+        return (self.ready and self.last_snapshot is not None
+                and self.last_snapshot['state'].get('screencast_window') is True)
+
     @Slot(str)
     def stopScreenSharing(self, generation):
         if generation and generation == self.screenSharingGeneration:

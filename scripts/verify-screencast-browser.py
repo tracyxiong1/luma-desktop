@@ -35,7 +35,7 @@ def page_server():
             pass
 
         def do_GET(self):
-            if self.path != '/':
+            if self.path not in ('/', '/?surface=window'):
                 self.send_error(404)
                 return
             page = HTML.read_bytes()
@@ -56,13 +56,20 @@ def page_server():
             thread.join(timeout=5)
 
 
-def exercise(work, base, desk, url, record, result):
+def exercise(work, base, desk, url, record, result, window_fixture=None):
     debug = work/'browser'/'DevToolsActivePort'
+    if window_fixture:
+        target = desk.open_app(window_fixture['WINDOW_TARGET_TITLE'], window_fixture['WINDOW_TARGET'])
+        physical = [target[key] for key in ('width', 'height')]
+        before, after = (list(bytes.fromhex(window_fixture[key][1:]))
+                         for key in ('WINDOW_START_COLOR', 'WINDOW_UPDATED_COLOR'))
     desk.open_app('Chrome ScreenCast check', 'google-chrome', desktop_id=DESKTOP_ID)
     wait(debug.is_file, 'the owned Chrome debugging endpoint')
     port = int(debug.read_text().splitlines()[0])
     session = desk.session
-    physical = [desk.state()['outputs'][0][name] for name in ('physical_width', 'physical_height')]
+    if not window_fixture:
+        physical = [desk.state()['outputs'][0][name] for name in ('physical_width', 'physical_height')]
+        before, after = [177, 26, 106], [32, 152, 64]
     scale = desk.state()['outputs'][0]['scale']
 
     def capture(name):
@@ -104,6 +111,12 @@ def exercise(work, base, desk, url, record, result):
                     for w in desk.state()['windows'] if w['visible']]
                 raise
 
+        def approve():
+            if window_fixture:
+                # The other app was opened first and is the last source in the chooser.
+                desk.send('key', 'Shift_L+Tab', 'space', 'End', 'Return', 'Tab')
+            desk.send('key', 'Tab', 'space')
+
         request_consent()
         desk.send('key', 'Escape')
         wait(lambda: not desk.window(CONSENT), 'Luma dismisses the rejected request')
@@ -118,7 +131,7 @@ def exercise(work, base, desk, url, record, result):
         record('Chrome gets no media when the user cancels Luma consent')
 
         request_consent()
-        desk.send('key', 'Tab', 'space')
+        approve()
         wait(lambda: not desk.window(CONSENT) and indicator()
              and (browser := desk.window('google-chrome')) and browser['active'],
              'Chrome regains focus with the approved capture source')
@@ -149,34 +162,45 @@ def exercise(work, base, desk, url, record, result):
             raise
         result['approved'] = page.evaluate('captureResult')
         assert result['approved']['status'] == 'live', result['approved']
-        assert result['approved']['settings']['displaySurface'] == 'monitor', result['approved']
+        surface = 'window' if window_fixture else 'monitor'
+        assert result['approved']['settings']['displaySurface'] == surface, result['approved']
 
         def first_frame_or_confirmation():
             if presented_consent():
                 return 'reopen'
-            return page.evaluate('readSharedVideo([177, 26, 106])')
+            return page.evaluate('readSharedVideo', before)
 
         first = wait(first_frame_or_confirmation, 'Chrome reopens the source or decodes video', 12)
         result['system_confirmations'] = 1
         if first == 'reopen':
             # Chrome can create a second portal session to open the source
             # chosen in its preview. Luma requires consent for each session.
-            desk.send('key', 'Tab', 'space')
+            approve()
             result['system_confirmations'] += 1
 
         function = '(expected) => (frame => frame && frame.samples > 1200 && frame)(readSharedVideo(expected))'
         try:
-            first = page.wait_for_function(function, arg=[177, 26, 106], timeout=12000).json_value()
+            first = page.wait_for_function(function, arg=before, timeout=12000).json_value()
         except Exception:
-            result['decoded_probe'] = page.evaluate('readSharedVideo([177, 26, 106])')
+            result['decoded_probe'] = page.evaluate('readSharedVideo', before)
             result['video_status'] = page.evaluate('videoStatus()')
             capture('chrome-decoding.png')
             raise
-        page.locator('#change').click()
-        second = page.wait_for_function(function, arg=[32, 152, 64], timeout=12000).json_value()
+        if window_fixture:
+            paint = work/(window_fixture['WINDOW_TARGET']+'.color')
+            change = paint.with_suffix('.new')
+            change.write_text(window_fixture['WINDOW_UPDATED_COLOR'])
+            change.replace(paint)
+        else:
+            page.locator('#change').click()
+        second = page.wait_for_function(function, arg=after, timeout=12000).json_value()
         assert [first['width'], first['height']] == [second['width'], second['height']] == physical
         result['decoded'] = [first, second]
-        record('Chrome decodes both real desktop color states at monitor size')
+        if window_fixture:
+            assert min(first['samples'], second['samples']) >= physical[0]*physical[1]*.99/8
+            record('Chrome decodes both color states of the selected Wayland window at its actual size')
+        else:
+            record('Chrome decodes both real desktop color states at monitor size')
 
         banner = wait(indicator, 'the desktop exposes Stop sharing')
         desk.click(banner, dict(x=banner['width']-90, y=4, width=60, height=32))
@@ -189,11 +213,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--chrome', type=Path, default=Path('/usr/bin/google-chrome-stable'))
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--window', action='store_true')
     options = parser.parse_args()
     chrome = options.chrome.resolve(strict=True)
     base = Path(tempfile.mkdtemp(prefix='screencast-chrome-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
-    result = dict(passed=False, checks=[], version=subprocess.check_output([chrome, '--version'], text=True).strip(),
+    result = dict(passed=False, checks=[], window=options.window,
+                  version=subprocess.check_output([chrome, '--version'], text=True).strip(),
                   remote_input=options.remote_input, runtime=verify().name, page_sha256=digest(HTML))
 
     def record(label):
@@ -205,6 +231,11 @@ def main():
             work = Path(temporary)
             profile, home = work/'profile', work/'home'
             SessionProfile(profile).close()
+            window_fixture = None
+            if options.window:
+                window_fixture = runpy.run_path(str(ROOT/'scripts/verify-screencast-portal.py'))
+                window_fixture['install_window_fixtures'](work, profile)
+                url += '?surface=window'
             home.mkdir(mode=0o700)
             install_fixture_entry(profile/'data', DESKTOP_ID, 'Chrome ScreenCast check',
                 [chrome, '--ozone-platform=wayland', '--disable-gpu', '--no-first-run', '--no-default-browser-check',
@@ -216,13 +247,14 @@ def main():
                  visible=True, app_ids=('google-chrome',))
             live = base/'live'
             with HELPERS['launch'](live, home, profile, remote=options.remote_input,
+                                   demo=not options.window,
                                    extra_args=['--profile', 'release', '--with-screen-cast']) as (_, session):
                 result['compositor'] = session['compositor_build']
                 with ControlClient(session['runtime']) as control:
                     remote = RemoteInput(session, live, control) if options.remote_input else None
                     try:
                         desk = HELPERS['Desktop'](live, session, control, remote)
-                        exercise(work, base, desk, url, record, result)
+                        exercise(work, base, desk, url, record, result, window_fixture)
                     finally:
                         if remote:
                             remote.close(control)

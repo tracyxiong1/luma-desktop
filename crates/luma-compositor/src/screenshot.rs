@@ -36,7 +36,7 @@ use smithay::{
             Resource,
         },
     },
-    utils::{IsAlive, Physical, Rectangle, Size},
+    utils::{IsAlive, Logical, Physical, Rectangle, Size},
     wayland::{compositor::with_states, seat::WaylandFocus, shell::xdg::XdgToplevelSurfaceData},
 };
 
@@ -47,6 +47,20 @@ pub(crate) const MAX_CAPTURE_SIZE: (i32, i32) = (3200, 2400);
 const MAX_PIXELS: u64 = MAX_CAPTURE_SIZE.0 as u64 * MAX_CAPTURE_SIZE.1 as u64;
 const MAX_CAPTURE_OUTPUTS: usize = 2;
 const MAX_WINDOW_CHOICES: usize = 32;
+
+pub(crate) fn window_capture_size(
+    logical: Size<i32, Logical>,
+    scale: f64,
+) -> Option<Size<i32, Physical>> {
+    if logical.is_empty() {
+        return None;
+    }
+    let ratio = scale
+        .min(f64::from(MAX_CAPTURE_SIZE.0) / f64::from(logical.w))
+        .min(f64::from(MAX_CAPTURE_SIZE.1) / f64::from(logical.h));
+    let size = logical.to_physical_precise_round(ratio);
+    (!size.is_empty()).then_some(size)
+}
 
 #[derive(Default)]
 pub(crate) struct Screenshot {
@@ -71,7 +85,7 @@ enum ReviewKind {
 }
 
 #[derive(Serialize)]
-struct WindowLabel {
+pub(crate) struct WindowLabel {
     title: String,
     application: String,
 }
@@ -302,7 +316,7 @@ impl Luma {
         self.screenshot.trusted_portal_surface(surface) || self.screencast.review_surface(surface)
     }
 
-    fn window_capture_candidate(&self, window: &Window) -> bool {
+    pub(crate) fn window_capture_candidate(&self, window: &Window) -> bool {
         window.alive()
             && self.window_ids.contains_key(window)
             && !self.is_shell(window)
@@ -320,12 +334,13 @@ impl Luma {
             .is_none_or(|window| self.window_capture_candidate(window))
     }
 
-    fn window_choices(&self, requester: i32) -> (Vec<Window>, Vec<WindowLabel>) {
+    pub(crate) fn window_choices(&self, requester: Option<i32>) -> (Vec<Window>, Vec<WindowLabel>) {
         self.space
             .elements()
             .rev()
             .filter(|window| {
-                self.window_capture_candidate(window) && self.window_pid(window) != Some(requester)
+                self.window_capture_candidate(window)
+                    && requester.is_none_or(|pid| self.window_pid(window) != Some(pid))
             })
             .take(MAX_WINDOW_CHOICES)
             .map(|window| (window.clone(), window_label(window)))
@@ -425,6 +440,23 @@ impl Request {
 
     pub(crate) fn waiting(&self) -> bool {
         self.expires > Instant::now() && peer_waiting(&self.peer)
+    }
+
+    pub(crate) fn window_snapshot(
+        peer: OwnedFd,
+        pixels: OwnedFd,
+        review: ClientId,
+        window: Window,
+    ) -> Self {
+        Self {
+            peer,
+            pixels,
+            review,
+            expires: Instant::now() + FRAME_TIMEOUT,
+            regions: None,
+            crop: None,
+            window: Some(window),
+        }
     }
 
     pub(crate) fn window(&self) -> Option<&Window> {
@@ -654,7 +686,7 @@ pub(crate) fn install(
                     if pid.len() == 4 && state.screenshot.pending.is_none() =>
                 {
                     let requester = i32::from_le_bytes(pid.try_into().unwrap());
-                    let (windows, labels) = state.window_choices(requester);
+                    let (windows, labels) = state.window_choices(Some(requester));
                     let Ok(labels) = serde_json::to_vec(&labels) else {
                         return Ok(PostAction::Continue);
                     };
@@ -713,15 +745,12 @@ pub(crate) fn install(
                             .filter(|window| state.window_capture_candidate(window))
                         {
                             state.screenshot.selected_window = Some(window.clone());
-                            state.screenshot.pending = Some(Request {
+                            state.screenshot.pending = Some(Request::window_snapshot(
                                 peer,
                                 pixels,
-                                review: review.client,
-                                expires: Instant::now() + FRAME_TIMEOUT,
-                                regions: None,
-                                crop: None,
-                                window: Some(window.clone()),
-                            });
+                                review.client,
+                                window.clone(),
+                            ));
                             state.needs_redraw = true;
                         }
                     }

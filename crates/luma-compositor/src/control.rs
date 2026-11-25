@@ -1646,6 +1646,7 @@ impl Luma {
         let mut model = json!({"applications":self.applications.model, "switcher":self.switcher, "window_placement_storage":self.window_placements.model(), "scrolling":self.scrolling.model(), "shell_connected":self.shell_pid.is_some(), "xwayland_display":self.xdisplay,
             "session_lock_available":self.session_lock_available(),
             "screencast_generation": self.screencast.active_generation().map(|generation| generation.to_string()),
+            "screencast_window": self.screencast.sharing_window(),
             "display_profile":self.display_profile.model(),
             "virtual_secondary_connected":self.virtual_secondary.as_ref().map(crate::winit::VirtualSecondary::connected),
             "launch_intents":self.launch_intents.snapshot(),

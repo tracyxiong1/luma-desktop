@@ -1036,18 +1036,9 @@ pub(super) fn capture_screenshot_window(
     let Some(window) = request.window() else {
         return;
     };
-    let logical = window.geometry().size;
-    if logical.is_empty() {
+    let Some(size) = crate::screenshot::window_capture_size(window.geometry().size, scale) else {
         return;
-    }
-    let limit = crate::screenshot::MAX_CAPTURE_SIZE;
-    let ratio = scale
-        .min(f64::from(limit.0) / f64::from(logical.w))
-        .min(f64::from(limit.1) / f64::from(logical.h));
-    let size = logical.to_physical_precise_round(ratio);
-    if size.is_empty() {
-        return;
-    }
+    };
     let Some(mut texture) = render_window_snapshot(renderer, window, size, [1.0; 4]) else {
         return;
     };
