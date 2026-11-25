@@ -1,4 +1,5 @@
 """Transfer sealed desktop bundles without extracting through archive links."""
+from contextlib import contextmanager
 import hashlib
 import os
 from pathlib import Path
@@ -84,15 +85,32 @@ def unpack_members(archive, directory):
         path.chmod(mode)
 
 
-def unpack(source, checksum, directory):
+def archive_checksum(checksum):
     if not re.fullmatch(r'[0-9a-f]{64}', checksum):
         raise ValueError('Expected a lowercase archive SHA-256')
-    # Check exactly the bytes subsequently passed to the decompressor,
-    # even if another process changes the supplied file during the copy.
+
+
+@contextmanager
+def open_archive(source):
     fd = os.open(source, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
-    with os.fdopen(fd, 'rb') as compressed, tempfile.TemporaryFile(dir=directory) as verified:
+    with os.fdopen(fd, 'rb') as compressed:
         if not stat.S_ISREG(os.fstat(compressed.fileno()).st_mode):
             raise ValueError('Use a regular bundle archive file')
+        yield compressed
+
+
+def verify_archive(source, checksum):
+    archive_checksum(checksum)
+    with open_archive(source) as compressed:
+        if hashlib.file_digest(compressed, 'sha256').hexdigest() != checksum:
+            raise ValueError('Bundle archive SHA-256 mismatch')
+
+
+def unpack(source, checksum, directory):
+    archive_checksum(checksum)
+    # Check exactly the bytes subsequently passed to the decompressor,
+    # even if another process changes the supplied file during the copy.
+    with open_archive(source) as compressed, tempfile.TemporaryFile(dir=directory) as verified:
         digest = hashlib.sha256()
         while block := compressed.read(1024 * 1024):
             verified.write(block)

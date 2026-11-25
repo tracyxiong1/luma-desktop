@@ -16,12 +16,13 @@ import sys
 import tarfile
 import tempfile
 
-from release_archive import pack, unpack
+from release_archive import archive_checksum, pack, unpack, verify_archive
 from release_deb import LAUNCHER_VERSION, SYSTEM_ROOT, bundle_deb, launcher_deb, system_slot
 
 ROOT = Path(__file__).resolve().parents[1]
 BUNDLE_SCHEMA = 'luma.desktop-bundle.v1'
 SELECTION_SCHEMA = 'luma.desktop-selection.v1'
+ARCHIVE_RECEIPT_SCHEMA = 'luma.archive-receipt.v1'
 REQUIRED_RUNTIME = ('venv', 'sysroot', 'qt-wayland', 'preview-runtimes',
                     'portal-runtimes', 'portal-builds', 'portal-sandboxes')
 OPTIONAL_RUNTIME = ('compat', 'xwayland', 'xwayland-sysroot', 'terminal', 'terminal-ime',
@@ -189,6 +190,10 @@ def sync_directory(path):
         os.fsync(fd)
     finally:
         os.close(fd)
+
+
+def manifest_digest(manifest):
+    return hashlib.sha256(json.dumps(manifest, sort_keys=True).encode()).hexdigest()
 
 
 def resolve_revision(revision, work):
@@ -620,12 +625,58 @@ class Releases:
         return dict(name=manifest['name'], archive=str(output), sha256=checksum)
 
     def install(self, archive, checksum):
-        with tempfile.TemporaryDirectory(prefix='.install-', dir=self.versions) as temporary:
-            candidate = Path(temporary)
-            unpack(archive.expanduser(), checksum, candidate)
-            manifest = self.validate_directory(candidate, seal=True)
-            self.publish(candidate, manifest['name'])
-        return manifest
+        archive_checksum(checksum)
+        archive = archive.expanduser()
+        with self.locked('.install.lock'):
+            receipts = self.store/'.archive-receipts'
+            receipts.mkdir(mode=0o700, exist_ok=True)
+            info = receipts.lstat()
+            if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & 0o077:
+                raise ValueError('Use a private, user-owned archive receipt directory')
+
+            for receipt in receipts.glob('*.json'):
+                try:
+                    name = version_name(receipt.stem)
+                    info = receipt.lstat()
+                    if (not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid()
+                            or info.st_mode & 0o077 or info.st_nlink != 1 or info.st_size > 512):
+                        continue
+                    record = json.loads(receipt.read_text())
+                except (OSError, ValueError):
+                    continue
+                if (not isinstance(record, dict) or record.get('schema') != ARCHIVE_RECEIPT_SCHEMA
+                        or record.get('archive_sha256') != checksum
+                        or not os.path.lexists(self.versions/name)):
+                    continue
+                verify_archive(archive, checksum)
+                _, installed = self.validate(name)
+                if record.get('manifest_sha256') == manifest_digest(installed):
+                    return installed
+
+            with tempfile.TemporaryDirectory(prefix='.install-', dir=self.versions) as temporary:
+                candidate = Path(temporary)
+                unpack(archive, checksum, candidate)
+                manifest = self.validate_directory(candidate, seal=True)
+                name = manifest['name']
+                try:
+                    self.publish(candidate, name)
+                except FileExistsError:
+                    _, installed = self.validate(name)
+                    if installed != manifest:
+                        raise FileExistsError(f'Bundle already exists with different contents: {name}')
+
+            fd, temporary = tempfile.mkstemp(prefix='.receipt-', dir=receipts)
+            try:
+                with os.fdopen(fd, 'w') as output:
+                    json.dump(dict(schema=ARCHIVE_RECEIPT_SCHEMA, archive_sha256=checksum,
+                                   manifest_sha256=manifest_digest(manifest)), output)
+                    output.flush()
+                    os.fsync(output.fileno())
+                os.replace(temporary, receipts/f'{name}.json')
+                sync_directory(receipts)
+            finally:
+                Path(temporary).unlink(missing_ok=True)
+            return manifest
 
     def select(self, name):
         with self.locked():
@@ -693,7 +744,7 @@ def main():
     export = commands.add_parser('export', help='write a checked bundle archive and its SHA-256')
     export.add_argument('name', type=release_reference)
     export.add_argument('archive', type=Path)
-    install = commands.add_parser('install', help='verify and install an archive without activating it')
+    install = commands.add_parser('install', help='verify and install or reuse an archive without activating it')
     install.add_argument('archive', type=Path)
     install.add_argument('--sha256', required=True, help='archive digest obtained from the producer')
     deb = commands.add_parser('deb', help='build a co-installable Debian package for a sealed bundle')

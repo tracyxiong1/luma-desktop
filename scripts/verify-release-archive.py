@@ -119,10 +119,21 @@ def main():
         archive, checksum = packages['before']
         installed = target/'versions/before'
         identity = installed.stat().st_ino
-        command(target, 'install', str(archive), '--sha256', checksum, failure='Bundle already exists')
+        expected = json.loads((installed/'bundle.json').read_bytes())
+        receipt = target/'.archive-receipts/before.json'
+        previous_receipt = receipt.read_bytes(), receipt.stat().st_ino
+        assert command(target, 'install', str(archive), '--sha256', checksum) == expected
+        assert (receipt.read_bytes(), receipt.stat().st_ino) == previous_receipt
+        command(target, 'install', str(packages['after'][0]), '--sha256', checksum, failure='SHA-256 mismatch')
+        assert installed.stat().st_ino == identity and command(target, 'status') == blank
+        record('reinstall verifies the archive and reuses the same installed directory and receipt')
+
+        receipt.unlink()
+        assert command(target, 'install', str(archive), '--sha256', checksum) == expected
+        assert receipt.read_bytes() == previous_receipt[0]
         assert installed.stat().st_ino == identity and command(target, 'status') == blank
         assert sorted(path.name for path in (target/'versions').iterdir()) == ['after', 'before']
-        record('a duplicate install preserves the installed version and leaves no staging directory')
+        record('reinstall verifies an older installation without a receipt and records it without replacement')
         result['passed'] = True
     except Exception as error:
         result['error'] = repr(error)
