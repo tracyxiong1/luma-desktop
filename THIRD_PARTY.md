@@ -172,6 +172,12 @@ the corresponding source under `.local`. Package copyright notices and LGPL
 license references are retained in the Debian runtime tree beside the patched
 binary's release directory. [Debian source package](https://packages.debian.org/source/bookworm/xdg-desktop-portal)
 
+The optional ScreenCast transport uses programs, modules, and development
+headers from Debian 12's PipeWire `0.3.65-3+deb12u1`. Their archive hashes are
+pinned in [the PipeWire package lock](dependencies/screencast/pipewire-debs.sha256).
+The transport uses the matching `libpipewire-0.3.so.0` from the portal runtime.
+The development build extracts selected files into `.local`. [Debian source and copyright links](https://packages.debian.org/bookworm/pipewire-bin)
+
 `protocols/gtk-shell.xml` is copied unchanged from GTK tag `3.24.38`,
 [`gdk/wayland/protocol/gtk-shell.xml`](https://github.com/GNOME/gtk/blob/3.24.38/gdk/wayland/protocol/gtk-shell.xml).
 The upstream [`COPYING`](https://github.com/GNOME/gtk/blob/3.24.38/COPYING)

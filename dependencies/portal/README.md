@@ -59,7 +59,9 @@ FileChooser 接收真实 Wayland 父窗口句柄。模态选择器仅阻止发�
 
 FileChooser 也接收 `x11:<XID>`。当会话 D-Bus 调用进程和合成器核验的 XWayland 窗口所有者匹配时，Wayland 选择器使用该 XWayland 窗口作为父窗口。所有者无法核验时会打开独立选择器。[XWayland 父窗口验证](../../docs/verification/2026-11-16-m2-file-chooser.md#xwayland-文件选择器父窗口)
 
-验证范围覆盖使用 Flatpak 兼容元数据的隔离客户端。完整 Flatpak／第三方应用、恶意同用户进程、所有沙箱和权限矩阵、完整模态矩阵、AT/Orca 与资源预算仍开放。Settings、Screenshot、外部链接 OpenURI、OpenFile 和 OpenDirectory 已有分项验证，录屏仍待实现。[目录定位验证](../../docs/verification/2026-11-20-m1-portal-open-directory.md)
+验证范围覆盖使用 Flatpak 兼容元数据的隔离客户端。完整 Flatpak／第三方应用、恶意同用户进程、所有沙箱和权限矩阵、完整模态矩阵、AT/Orca 与资源预算仍开放。Settings、Screenshot、外部链接 OpenURI、OpenFile 和 OpenDirectory 已有分项验证。[目录定位验证](../../docs/verification/2026-11-20-m1-portal-open-directory.md)
+
+录屏的私有 PipeWire 运行时已验证真实视频节点、密封帧传输和节点回收。公开 ScreenCast 服务与用户授权窗口仍待接入。[录屏传输验证](../../docs/verification/2026-11-25-m1-screencast-transport.md)
 
 ## 来源
 
