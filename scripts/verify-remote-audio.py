@@ -951,9 +951,9 @@ def orca_session(root, playwright, record, result, args):
             try:
                 with capture_speech(source, orca.pcm), capture_speech(speaker, browser_pcm):
                     try:
-                        # Search and overview compare announcements without spoken keys.
+                        # Match overview announcements without mixing in spoken shortcut keys.
                         record('Orca starts with the private PulseAudio output',
-                               speech=orca.start(key_echo=args.savefiles))
+                               speech=orca.start(key_echo=not args.overview))
                         exporter = session['remote_exporter'] if args.graphics_fault else None
                         if args.savefiles:
                             def verify_chooser(pid):
@@ -1050,7 +1050,7 @@ def main():
         'scripts/verify-remote-dual-output.py', 'scripts/verify-session-lock.py', 'scripts/run-session.py',
         'scripts/remote_audio.py', 'remote/gateway.py', 'remote/transport.py', 'remote/audio.js', 'remote/viewer.js',
         'remote/connection-health.js', 'remote/index.html', 'scripts/network_fault.py',
-        'settings/main.py', 'settings/SettingsFinder.qml',
+        'settings/main.py', 'settings/SettingsFinder.qml', 'settings/AccessibleSearchStatus.qml',
     )))
     if args.bundle_store:
         sources += tuple(ROOT/'scripts'/path for path in (

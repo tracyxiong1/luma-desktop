@@ -3,8 +3,9 @@ import QtQuick
 Item {
     required property bool active
     property string message: ""
+    property bool standardAnnouncement: false
     visible: false
-    Accessible.role: Accessible.Notification
+    Accessible.role: standardAnnouncement ? Accessible.StaticText : Accessible.Notification
     Accessible.focusable: false
     Accessible.name: message
     onActiveChanged: if (!active) reset()
@@ -21,5 +22,10 @@ Item {
         Qt.callLater(show)
     }
 
-    function show() { visible = active && message.length > 0 }
+    function show() {
+        if (!active || !message.length) return
+        standardAnnouncement = displays.hasAnnouncementListener()
+        visible = true
+        if (standardAnnouncement) Accessible.announce(message, Accessible.Polite)
+    }
 }

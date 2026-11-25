@@ -33,10 +33,14 @@ ColumnLayout {
     }
     onQueryChanged: {
         speechStatus.reset()
-        if (searching)
+        if (searching) {
+            // Older readers can process queued key presses after the query
+            // changes and interrupt a showing-event notification.
+            searchFeedback.interval = displays.hasAnnouncementListener() ? 350 : 1200
             searchFeedback.restart()
-        else
+        } else {
             searchFeedback.stop()
+        }
     }
 
     function clearSearch() { field.clear() }
@@ -79,7 +83,6 @@ ColumnLayout {
     spacing: theme.tokens.space.sm
     Timer {
         id: searchFeedback
-        interval: 350
         onTriggered: {
             if (!root.feedbackActive) return
             const count = root.matches.length

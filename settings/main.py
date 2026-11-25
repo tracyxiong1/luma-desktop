@@ -416,6 +416,10 @@ class Displays(QObject):
     def windowFocused(self, window):
         return window is not None and QGuiApplication.focusWindow() == window
 
+    @Slot(result=bool)
+    def hasAnnouncementListener(self):
+        return QGuiApplication.instance().property('_lumaAtSpiAnnouncementListener') is True
+
     @Slot(QObject, bool)
     def setReverseScrolling(self, window, reversed):
         if not self.ready or not self.scrolling or self.scroll_request is not None or not self.windowFocused(window):

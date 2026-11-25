@@ -164,15 +164,39 @@ def exercise(desk, args, record, orca):
 
     initial = page('displays')
     if orca:
+        wait(lambda: view().get('native_focused'), 'Settings has native keyboard focus before Orca starts')
         record('Orca starts private speech synthesis', speech=orca.start())
-        checkpoint = orca.checkpoint()
-        desk.send('key', 'ctrl+f')
-        orca.hear(checkpoint, 'Find a setting')
-        checkpoint = orca.checkpoint()
-        desk.send('type', '--clearmodifiers', '--', 'translucent')
-        wait(lambda: len(finder().get('names', [])) == 3, 'three settings results')
-        record('Orca speaks the result count and the first selected control',
-               speech=orca.hear(checkpoint, '3 matching settings. Translucent menu bar'))
+        accessible = runpy.run_path(str(ROOT / 'scripts/verify-shell-accessibility.py'))['Accessibility']
+        with ExitStack() as stack:
+            actor = accessible(session, run)
+            stack.callback(actor.close)
+            wait(lambda: actor.request('retarget', pid=window['pid']), 'accessible Settings process')
+            standard = any(value.casefold().rstrip(':') == 'object:announcement'
+                           for value in actor.request('registered_event_types'))
+            checkpoint = orca.checkpoint()
+            desk.send('key', 'ctrl+f')
+            wait(lambda: finder()['field']['focused'], 'Ctrl+F focuses the actual search field')
+            orca.hear(checkpoint, 'Find a setting')
+            events = actor.request('events')
+            first = events[-1]['sequence'] if events else 0
+            checkpoint = orca.checkpoint()
+            desk.send('type', '--clearmodifiers', '--', 'translucent')
+            wait(lambda: len(finder().get('names', [])) == 3, 'three settings results')
+            label = '3 matching settings. Translucent menu bar, Appearance'
+            speech = orca.hear(checkpoint, label)
+            status = actor.node(label, 'label' if standard else 'notification')
+            assert 'focused' not in status['states']
+            dispatched = [event for event in actor.request('events', after=first)
+                          if event['sender'] == status['service'] and event['path'] == status['path']]
+            announcements = [event for event in dispatched if event['member'] == 'Announcement']
+            if standard:
+                assert len(announcements) == 1 and announcements[0]['args'][1:4] == [1, 0, label], dispatched
+                assert not actor.find(label, 'notification')
+            else:
+                assert not announcements and any(event['member'] == 'StateChanged'
+                                                 and event['args'][:2] == ['showing', 1] for event in dispatched)
+            record('Orca speaks the result count and the first selected control',
+                   speech=speech, standard_announcement=standard, atspi_role=status['role'])
 
         checkpoint = orca.checkpoint()
         desk.send('key', 'Down')
@@ -357,9 +381,10 @@ def main():
     refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     identities = [path_identity(path) for path in refs]
     sources = [Path(__file__), *sorted((ROOT/'settings').glob('*.qml')),
-               ROOT/'settings/default_applications.py',
+               ROOT/'settings/default_applications.py', ROOT/'settings/main.py',
                ROOT/'scripts/verify-session-profile.py', ROOT/'scripts/validation_remote.py',
-               ROOT/'scripts/validation_orca.py']
+               ROOT/'scripts/validation_orca.py', ROOT/'scripts/verify-shell-accessibility.py',
+               ROOT/'tests/clients/atspi_probe.py']
     result = dict(passed=False, remote_input=args.remote_input, optionals=args.optionals, checks=[],
                   orca=bool(args.orca_runtime),
                   source_sha256={str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources})
