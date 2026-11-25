@@ -451,7 +451,9 @@ fn output_elements(
         if let Some(board) = scene.boards.iter().find(|board| &board.output == output) {
             if state.space.outputs().next() == Some(output) {
                 for status in presented.iter().rev().filter(|window| {
-                    state.is_overview_status(window) || state.is_notification(window)
+                    state.is_overview_status(window)
+                        || state.is_notification(window)
+                        || state.is_screencast_indicator(window)
                 }) {
                     append_window(state, status, logical, scale, clip, renderer, elements);
                 }

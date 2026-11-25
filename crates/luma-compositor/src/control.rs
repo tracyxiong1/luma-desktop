@@ -638,6 +638,21 @@ impl Control {
                         "shell_action" => {
                             state.shell_action(peer.id, peer.pid, &request, &mut reply)
                         }
+                        "stop_screencast" => {
+                            if !peer.shell {
+                                reply["reason"] = json!("shell_registration_required");
+                            } else if state.screencast.active_generation().is_some_and(
+                                |generation| {
+                                    crate::launch_intents::decimal(&request["generation"])
+                                        == Ok(generation)
+                                },
+                            ) {
+                                state.retire_screencast();
+                                reply["status"] = json!("accepted");
+                            } else {
+                                reply["reason"] = json!("stale_screencast_generation");
+                            }
+                        }
                         "set_menu_bar_material" => {
                             if !peer.shell {
                                 reply["reason"] = json!("shell_registration_required");
@@ -1025,6 +1040,7 @@ impl Control {
             // Release an EOF we have already observed before processing a
             // later connection's one-shot Shell registration in this turn.
             if peer.closed && peer.shell && state.shell_identity.closed(peer.id).is_some() {
+                state.retire_screencast();
                 state.launch_intents.revoke_foreground();
                 state.shell_input.revoke();
                 state.shell_input_delivery = None;
@@ -1197,6 +1213,7 @@ impl Luma {
             && !self.is_overview_status(window)
             && !self.is_work_rail_status(window)
             && !self.is_notification(window)
+            && !self.is_screencast_indicator(window)
             && !self.is_screen_keyboard(window)
             && !self.is_content_dialog(window)
             && !self.is_desktop_background(window)
@@ -1210,6 +1227,10 @@ impl Luma {
     }
     pub(crate) fn is_notification(&self, window: &Window) -> bool {
         self.shell_title_matches(window, "Luma Notification")
+    }
+
+    pub(crate) fn is_screencast_indicator(&self, window: &Window) -> bool {
+        self.shell_title_matches(window, "Luma Screen Sharing")
     }
 
     pub(crate) fn is_screen_keyboard(&self, window: &Window) -> bool {
@@ -1356,6 +1377,7 @@ impl Luma {
             let overview = self.is_overview_status(&window);
             let work_rail = self.is_work_rail_status(&window);
             let notification = self.is_notification(&window);
+            let sharing = self.is_screencast_indicator(&window);
             let keyboard = self.is_screen_keyboard(&window);
             let background = self.is_desktop_background(&window);
             let geometry = if self.is_wallpaper(&window) {
@@ -1386,6 +1408,8 @@ impl Luma {
                 )
             } else if notification {
                 ((geometry.size.w - 32).clamp(1, 380), 156)
+            } else if sharing {
+                (260.min(geometry.size.w.max(1)), 40)
             } else if keyboard {
                 self.screen_keyboard.panel_size(geometry.size)
             } else if overview {
@@ -1413,6 +1437,11 @@ impl Luma {
                     (
                         geometry.loc.x + geometry.size.w - size.0 - 16,
                         geometry.loc.y + crate::window_layout::MENU_BAR_HEIGHT + 12,
+                    )
+                } else if sharing {
+                    (
+                        geometry.loc.x + (geometry.size.w - size.0) / 2,
+                        geometry.loc.y + crate::window_layout::MENU_BAR_HEIGHT + 8,
                     )
                 } else if keyboard {
                     self.screen_keyboard.panel_origin(geometry)
@@ -1490,7 +1519,7 @@ impl Luma {
                 "app_id_truncated": app_id.chars().count() > 512,
                 "title":title.chars().take(512).collect::<String>(), "pid":self.window_pid(window),
                 "role": if self.is_desktop_background(window) {"background"} else if self.is_menu_bar(window) {"panel"} else if self.is_shell(window) {"shell"} else if window.x11_surface().is_some_and(|x| x.is_override_redirect()) {"popup"} else {"application"},
-                "shell_panel": if self.is_wallpaper(window) {Some("wallpaper")} else if self.is_desktop_items(window) {Some("desktop_items")} else if self.is_menu_bar(window) {Some("menu_bar")} else if self.is_content_dialog(window) {Some("content_dialog")} else if self.is_overview_status(window) {Some("overview")} else if self.is_work_rail_status(window) {Some("work_rail_status")} else if self.is_notification(window) {Some("notification")} else if self.is_screen_keyboard(window) {Some("screen_keyboard")} else if self.is_dock(window) {Some("dock")} else {None},
+                "shell_panel": if self.is_wallpaper(window) {Some("wallpaper")} else if self.is_desktop_items(window) {Some("desktop_items")} else if self.is_menu_bar(window) {Some("menu_bar")} else if self.is_content_dialog(window) {Some("content_dialog")} else if self.is_overview_status(window) {Some("overview")} else if self.is_work_rail_status(window) {Some("work_rail_status")} else if self.is_notification(window) {Some("notification")} else if self.is_screencast_indicator(window) {Some("screen_sharing")} else if self.is_screen_keyboard(window) {Some("screen_keyboard")} else if self.is_dock(window) {Some("dock")} else {None},
                 "backend": if window.x11_surface().is_some() {"x11"} else {"wayland"},
                 "parent":self.window_parents.get(window).and_then(|p| self.window_ids.get(p)),
                 "modal_hint":self.modal_hint(window),
@@ -1614,6 +1643,7 @@ impl Luma {
         }
         let mut model = json!({"applications":self.applications.model, "switcher":self.switcher, "window_placement_storage":self.window_placements.model(), "scrolling":self.scrolling.model(), "shell_connected":self.shell_pid.is_some(), "xwayland_display":self.xdisplay,
             "session_lock_available":self.session_lock_available(),
+            "screencast_generation": self.screencast.active_generation().map(|generation| generation.to_string()),
             "display_profile":self.display_profile.model(),
             "virtual_secondary_connected":self.virtual_secondary.as_ref().map(crate::winit::VirtualSecondary::connected),
             "launch_intents":self.launch_intents.snapshot(),

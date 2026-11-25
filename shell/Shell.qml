@@ -17,6 +17,7 @@ ApplicationWindow {
     }
     DesktopItemsWindow { bridge: desktop }
     TopPanel { id: topPanel; bridge: desktop }
+    ScreenSharingIndicator { bridge: desktop }
     OverviewStatus { bridge: desktop; model: desktop.overview }
     WorkRailStatus { model: desktop.workRailStatus }
     ScreenKeyboard { bridge: desktop }

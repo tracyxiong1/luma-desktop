@@ -564,6 +564,7 @@ impl Luma {
         }
         if self.mapped_windows.contains(window) {
             if self.is_notification(window)
+                || self.is_screencast_indicator(window)
                 || self.is_overview_status(window)
                 || self.is_work_rail_status(window)
             {

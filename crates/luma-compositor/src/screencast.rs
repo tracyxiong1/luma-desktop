@@ -66,9 +66,21 @@ pub(crate) struct Screencast {
     review: Option<Review>,
     stream: Option<Stream>,
     pending: Option<Request>,
+    require_indicator: bool,
 }
 
 impl Screencast {
+    pub(crate) fn for_session() -> Self {
+        Self {
+            require_indicator: std::env::var_os("LUMA_SCREENCAST_REQUIRE_INDICATOR").is_some(),
+            ..Self::default()
+        }
+    }
+
+    pub(crate) fn active_generation(&self) -> Option<u64> {
+        self.stream.as_ref().map(|_| self.generation)
+    }
+
     pub(crate) fn review_surface(&self, surface: &WlSurface) -> bool {
         self.review.as_ref().is_some_and(|review| {
             surface
@@ -171,6 +183,13 @@ impl Luma {
         if review_presented(presented, &stream.review.client) {
             return None;
         }
+        if self.screencast.require_indicator
+            && !presented
+                .iter()
+                .any(|window| self.is_screencast_indicator(window))
+        {
+            return None;
+        }
         self.screencast.pending.take().filter(Request::waiting)
     }
 
@@ -205,6 +224,7 @@ impl Luma {
     fn approve_screencast(&mut self, lifetime: OwnedFd) -> Option<Response> {
         let review = self.screencast.review.as_ref()?;
         if !review.seen
+            || (self.screencast.require_indicator && self.shell_identity.current().is_none())
             || self.screencast_monitor().as_ref() != Some(&review.monitor)
             || sockopt::socket_type(&lifetime).ok() != Some(SocketType::SEQPACKET)
             || !peer_waiting(&lifetime)

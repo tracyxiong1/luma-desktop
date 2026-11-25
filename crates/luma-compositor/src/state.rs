@@ -258,7 +258,7 @@ impl Luma {
             background_effects: Default::default(),
             session_lock: crate::session_lock::SessionProtection::new(&dh),
             screenshot: Default::default(),
-            screencast: Default::default(),
+            screencast: crate::screencast::Screencast::for_session(),
             rendered_frames: 0,
             render_backend: serde_json::Value::Null,
             frame_trace: Default::default(),

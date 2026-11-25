@@ -1382,6 +1382,17 @@ class Desktop(QObject):
         return (self.ready and self.last_snapshot is not None
                 and self.last_snapshot['state'].get('session_lock_available') is True)
 
+    @Property(str, notify=changed)
+    def screenSharingGeneration(self):
+        if self.ready and self.last_snapshot:
+            return self.last_snapshot['state'].get('screencast_generation') or ''
+        return ''
+
+    @Slot(str)
+    def stopScreenSharing(self, generation):
+        if generation and generation == self.screenSharingGeneration:
+            self.command('stop_screencast', generation=generation)
+
     @Slot(QObject, QObject, str, bool, result=str)
     def requestSessionLock(self, popup, item, press, accessible):
         if not self.sessionLockAvailable or self.socket.state() != QLocalSocket.ConnectedState:

@@ -643,6 +643,13 @@ impl Luma {
                 && self.mapped_windows.contains(window)
                 && self.window_has_buffer(window);
         }
+        if self.is_screencast_indicator(window) {
+            return self.screencast.active_generation().is_some()
+                && self.space.outputs().next() == Some(output)
+                && self.space.element_location(window).is_some()
+                && self.mapped_windows.contains(window)
+                && self.window_has_buffer(window);
+        }
         if self.is_work_rail_status(window) {
             return self.work_rail_status_visible_on(output)
                 && self.space.element_location(window).is_some()
@@ -692,14 +699,21 @@ impl Luma {
                 return Some((window, location));
             }
         }
-        let windows = self.space.elements().rev().filter(|w| {
+        let indicator = self.screencast.active_generation().and_then(|_| {
+            self.space.elements().find(|window| {
+                self.is_screencast_indicator(window)
+                    && self.window_is_presented_on(window, output, fullscreen.as_ref())
+            })
+        });
+        let windows = indicator.into_iter().chain(self.space.elements().rev().filter(|w| {
             self.window_is_presented_on(w, output, fullscreen.as_ref())
+                && !self.is_screencast_indicator(w)
                 && (self.overview.scene.is_none() || self.is_overview_status(w) || self.is_notification(w))
                 && !self.is_wallpaper(w)
                 && !self.is_work_rail_status(w)
                 // The X11 drag icon can follow the pointer across a native drop site.
                 && !w.x11_surface().is_some_and(|x11| x11.window_type() == Some(WmWindowType::Dnd))
-        });
+        }));
         let mut desktop_items = None;
         for window in windows {
             let (Some(origin), Some(bounds)) = (

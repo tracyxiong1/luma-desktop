@@ -15,6 +15,7 @@ import sys
 import tempfile
 from uuid import uuid4
 
+from capture import capture as capture_x11
 from control_client import ControlClient
 from portal_frontend_build import verify as verify_frontend
 from portal_runtime import verify as verify_bus
@@ -95,6 +96,8 @@ async def exercise(desktop, base, work, runtime, result, record):
     screen = desktop.state()['outputs'][0]
     dimensions = list(map(str, (screen['physical_width'], screen['physical_height'])))
     width, height = map(int, dimensions)
+    tokens = json.loads((ROOT/'ui/tokens.json').read_text())
+    indicator_color = tuple(bytes.fromhex(tokens['colors']['light']['errorStrong'][1:]))
     media = Path(session['runtime'])/'screencast'
     pipe = media/'luma-screencast'
     base_env = environment(os.environ, runtime, media)
@@ -108,15 +111,31 @@ async def exercise(desktop, base, work, runtime, result, record):
         if window and window['active'] and window['id'] in control.request('metrics')['presented_windows']:
             return window
 
+    def indicator():
+        return next((w for w in desktop.state()['windows'] if w.get('shell_panel') == 'screen_sharing'
+                     and w['visible'] and w['buffer']), None)
+
+    def visible_indicator():
+        window = indicator()
+        if window:
+            scale = screen['scale']
+            offset = window['geometry_offset']
+            point = (round((window['x']-offset['x']+16)*scale),
+                     round((window['y']-offset['y']+20)*scale))
+            image = capture_x11(session['display'], session['xauthority'], None, session['host_window'])
+            if image.getpixel(point) == indicator_color:
+                return window
+
     def retired():
-        wait(lambda: not pipe.exists() and not desktop.window(PROMPT), 'portal retires the prompt and media graph')
+        wait(lambda: not pipe.exists() and not desktop.window(PROMPT) and not indicator(),
+             'portal retires the prompt, indicator and media graph')
 
     async def approved(caller):
         share = await caller.create()
         assert await caller.select(share, types=Variant('u', 1), cursor_mode=Variant('u', 1)) == [0, {}]
         handle = await caller.start(share)
         wait(prompt, 'real consent was focused')
-        assert not pipe.exists()
+        assert not pipe.exists() and not indicator()
         desktop.send('key', 'Tab', 'space')
         code, details = await caller.response(handle)
         assert code == 0 and set(details) == {'streams'}, (code, details)
@@ -130,6 +149,12 @@ async def exercise(desktop, base, work, runtime, result, record):
         poller = select.poll()
         poller.register(descriptor, select.POLLHUP | select.POLLERR)
         assert any(flags & select.POLLHUP for _, flags in await asyncio.to_thread(poller.poll, 5000))
+
+    async def stop_sharing(share, descriptor, banner):
+        desktop.click(banner, dict(x=banner['width']-90, y=4, width=60, height=32))
+        await client.wait_closed(share)
+        await retire_fd(descriptor)
+        retired()
 
     try:
         await client.init()
@@ -217,6 +242,70 @@ async def exercise(desktop, base, work, runtime, result, record):
         finally:
             os.close(descriptor)
         record('the application disconnecting retires its graph and held media connection')
+
+        notes = wait(lambda: desktop.window('org.luma.Probe'), 'Notes is visible for fullscreen')
+        titlebar = json.loads((desktop.run/'qt-ime.json').read_text())['chrome']['chrome']
+        desktop.click(notes, titlebar['fullscreen'])
+        wait(lambda: (notes := desktop.window('org.luma.Probe')) and notes['fullscreen'] and not notes['layout_pending'],
+             'Notes fullscreen layout presented')
+        share, _ = await approved(client)
+        descriptor = await client.remote(share, allowed=True)
+        try:
+            banner = wait(visible_indicator, 'sharing indicator is visible over fullscreen')
+            assert not any(w['visible'] and w.get('shell_panel') == 'menu_bar' for w in desktop.state()['windows'])
+            generation = desktop.state()['screencast_generation']
+            rejected = control.request('stop_screencast', generation=generation)
+            assert rejected['status'] == 'rejected' and rejected['reason'] == 'shell_registration_required'
+            assert visible_indicator()
+            if not desktop.remote:
+                capture_x11(session['display'], session['xauthority'], base/'sharing-indicator.png',
+                            session['host_window'])
+            await stop_sharing(share, descriptor, banner)
+            assert desktop.window('org.luma.Probe')['fullscreen']
+        finally:
+            os.close(descriptor)
+        desktop.send('key', 'F11')
+        wait(lambda: (notes := desktop.window('org.luma.Probe')) and not notes['fullscreen'],
+             'Notes exits fullscreen')
+        record('the visible fullscreen indicator lets the user stop sharing and disconnects the media descriptor')
+
+        share, _ = await approved(client)
+        descriptor = await client.remote(share, allowed=True)
+        try:
+            desktop.send('key', 'Super_L+F9')
+            wait(lambda: desktop.state().get('overview'), 'window overview opens during sharing')
+            banner = wait(visible_indicator, 'sharing indicator is visible in window overview')
+            await stop_sharing(share, descriptor, banner)
+            assert desktop.state().get('overview')
+        finally:
+            os.close(descriptor)
+        desktop.send('key', 'Escape')
+        wait(lambda: not desktop.state().get('overview'), 'window overview closes')
+        record('the sharing indicator remains visible and stops sharing from the window overview')
+
+        share, _ = await approved(client)
+        descriptor = await client.remote(share, allowed=True)
+        shell = session['shell_pid']
+        try:
+            wait(visible_indicator, 'the Shell presented its sharing indicator')
+            with os.fdopen(os.pidfd_open(shell), 'rb') as process:
+                arguments = Path(f'/proc/{shell}/cmdline').read_bytes().split(b'\0')
+                assert any(value == b'shell/main.py' or value == os.fsencode(ROOT/'shell/main.py')
+                           for value in arguments)
+                signal.pidfd_send_signal(process.fileno(), signal.SIGKILL)
+            await client.wait_closed(share)
+            await retire_fd(descriptor)
+            retired()
+
+            def shell_recovered():
+                current = json.loads((desktop.run/'session.json').read_text())
+                return current['shell_status'] == 'running' and current['shell_pid'] != shell
+
+            wait(shell_recovered, 'the Shell supervisor starts a replacement', 18)
+            await client.remote(share, allowed=False)
+        finally:
+            os.close(descriptor)
+        record('losing the Shell retires the share and the replacement starts with no indicator')
 
         share, _ = await approved(client)
         descriptor = await client.remote(share, allowed=True)

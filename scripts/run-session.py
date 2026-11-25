@@ -548,6 +548,7 @@ def launch_generation(parser, args, core_recovery=None):
     env.pop('LUMA_LOGIND_LOCK_FD', None)
     env.pop('LUMA_SCREENSHOT_FD', None)
     env.pop('LUMA_SCREENCAST_FD', None)
+    env.pop('LUMA_SCREENCAST_REQUIRE_INDICATOR', None)
     env.pop('LUMA_WORKSPACE_LAYOUT_PATH', None)
     env.pop('LUMA_SCREEN_KEYBOARD', None)
     env.pop('LUMA_REMOTE_CLIPBOARD', None)
@@ -874,6 +875,7 @@ def launch_generation(parser, args, core_recovery=None):
                 cast_core, cast_portal = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
                 cast_fd = peers.enter_context(cast_core).fileno()
                 compositor_env['LUMA_SCREENCAST_FD'] = str(cast_fd)
+                compositor_env['LUMA_SCREENCAST_REQUIRE_INDICATOR'] = '1'
                 core_fds += (cast_fd,)
             if args.with_logind_lock:
                 logind_control, lock_core = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
