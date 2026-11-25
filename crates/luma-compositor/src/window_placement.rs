@@ -667,11 +667,14 @@ impl Luma {
             return;
         };
         self.relocate_window_group(window, placement.workspace);
-        let Some(area) = self.window_work_area(window) else {
+        let mut floating = placement.floating_rect();
+        let Some(output) = self.output_for_window_rect(window, floating).cloned() else {
+            return;
+        };
+        let Some(area) = self.output_work_area(&output) else {
             return;
         };
         let saved = placement.layout;
-        let mut floating = placement.floating_rect();
         let mut bounded = (
             floating.size.w.min(area.size.w),
             floating.size.h.min(area.size.h),
@@ -710,9 +713,11 @@ impl Luma {
         }
         let fullscreen = saved.fullscreen
             && self
-                .window_output_rect(window)
+                .space
+                .output_geometry(&output)
                 .is_some_and(|rect| size_refusal(window, rect.size).is_none());
         let mut layout = WindowLayout::restored(floating, axes, fullscreen, tile);
+        layout.output = Some(output);
         // Iconification withdraws the X11 buffer. Finish the configure while
         // the client can still paint, then apply the saved minimized state.
         layout.minimize_on_commit = placement.minimized;
