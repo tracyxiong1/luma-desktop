@@ -169,6 +169,8 @@ scripts/run-session.sh --with-demo
 
 重复执行同一个 `stage` 命令时，版本名、提交和打包选项一致即可校验并复用已有版本。改变提交、构建类型或打包选项时，请用新版本名。已封存的版本可继续用于启动和回退，需要传输时再执行 `export`。[装配复用验证](docs/verification/2026-11-20-m3-desktop-release-bundles.md#重复装配复用已封存版本)
 
+装配期间按 Ctrl+C 或发送 SIGTERM 可以取消。正在执行的构建子命令先结束，随后工具回收尚未发布的暂存目录。同一个版本名可再次装配。[中断与重试验证](docs/verification/2026-11-20-m3-desktop-release-bundles.md#中断版本装配)
+
 每个 Luma 会话在自己的运行目录启动 D-Bus。服务发现使用会话的 XDG 数据目录，激活进程继承会话的 Wayland 显示。启用 XWayland 时，激活进程也可以连接本会话的 XWayland。[会话总线验证](docs/verification/2026-11-19-m0-session-dbus.md)
 
 在 Debian 12 x86_64 上，运行 `scripts/bootstrap-gtk3.sh` 后，新的工作区会话默认使用 Luma 构建的 GTK3。它修复了原生 Wayland 对话框无法主动撤销父窗的问题，适用于会话内样例、Launcher 和私有 D-Bus 激活的应用。尚未准备运行时的工作区会话，以及显式使用 `--gtk3 system` 的会话，使用系统 GTK3。
