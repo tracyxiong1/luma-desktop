@@ -15,9 +15,17 @@ maximize_file = close_file.with_suffix('.maximize')
 
 
 class Scene(QRasterWindow):
+    shortcut_count = 0
+
     def paintEvent(self, _event):
         with QPainter(self) as painter:
             painter.fillRect(0, 0, self.width(), self.height(), QColor(color_file.read_text().strip()))
+
+    def keyPressEvent(self, event):
+        if event.key() == Qt.Key.Key_F7 and event.modifiers() == Qt.KeyboardModifier.MetaModifier:
+            self.shortcut_count += 1
+            close_file.with_suffix('.shortcut').write_text(str(self.shortcut_count))
+        super().keyPressEvent(event)
 
 
 app = QGuiApplication([])

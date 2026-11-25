@@ -45,6 +45,7 @@ Window {
         Button {
             id: stop
             text: qsTr("Stop sharing")
+            Accessible.description: qsTr("Super+F7")
             focus: true
             property string pressedGeneration: ""
             onPressed: pressedGeneration = indicator.generation

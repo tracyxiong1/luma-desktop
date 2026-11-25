@@ -204,10 +204,20 @@ def exercise(work, base, desk, url, record, result, window_fixture=None):
             record('Chrome decodes both real desktop color states at monitor size')
 
         banner = wait(indicator, 'the desktop exposes Stop sharing')
-        desk.click(banner, dict(x=banner['width']-90, y=4, width=60, height=32))
+        if window_fixture:
+            browser = wait(lambda: (window := desk.window('google-chrome')) and window['active'] and window,
+                           'Chrome keeps keyboard focus during the window share')
+            desk.send('key', 'Super_L+F7')
+        else:
+            desk.click(banner, dict(x=banner['width']-90, y=4, width=60, height=32))
         page.wait_for_function("captureResult.status === 'ended'", timeout=12000)
         wait(lambda: not indicator(), 'the sharing indicator is gone after stopping')
-        record('Stop sharing ends the live JavaScript video track')
+        if window_fixture:
+            current = desk.window('google-chrome')
+            assert current['id'] == browser['id'] and current['active']
+            record('Super+F7 ends the JavaScript video track and preserves Chrome focus')
+        else:
+            record('Stop sharing ends the live JavaScript video track')
 
 
 def main():

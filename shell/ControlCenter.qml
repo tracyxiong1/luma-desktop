@@ -1687,6 +1687,7 @@ Popup {
             Layout.fillWidth: true
             text: qsTr("Stop sharing")
             Accessible.name: qsTr("Stop screen sharing")
+            Accessible.description: qsTr("Super+F7")
             targetRevision: controls.bridge.screenSharingGeneration
             onSubmit: {
                 if (!visible || !controls.opened || !controls.bridge.windowMenuFocused(controls)) return

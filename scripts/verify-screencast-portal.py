@@ -354,7 +354,8 @@ async def exercise(desktop, base, work, runtime, result, record):
             wait(visible_indicator, 'the new fullscreen share is visible')
             open_sharing_controls(desktop)
             desktop.send('key', 'Tab')
-            a11y.node('Stop screen sharing', 'push button', focused=True)
+            stop = a11y.node('Stop screen sharing', 'push button', focused=True)
+            assert stop['description'] == 'Super+F7', stop
             desktop.send('key', 'space')
             await client.wait_closed(share)
             await retire_fd(granted.fileno())
@@ -363,6 +364,23 @@ async def exercise(desktop, base, work, runtime, result, record):
         wait(lambda: (notes := desktop.window('org.luma.Probe')) and notes['fullscreen'] and notes['active'],
              'keyboard Stop returns focus to the original fullscreen window')
         record('keyboard Controls stops the active share from fullscreen and returns focus to the original app')
+
+        share, _ = await approved(client)
+        with os.fdopen(await client.remote(share, allowed=True), 'rb') as granted:
+            original = wait(lambda: (window := desktop.window('org.luma.Probe')) and window['active'] and window,
+                            'the original fullscreen app is focused while sharing')
+            desktop.send('keydown', 'Super_L', 'keydown', 'F7')
+            try:
+                await client.wait_closed(share)
+                await retire_fd(granted.fileno())
+                retired()
+            finally:
+                desktop.send('keyup', 'F7', 'keyup', 'Super_L')
+            current = desktop.window('org.luma.Probe')
+            assert current['id'] == original['id'] and current['fullscreen'] and current['active']
+            wait(lambda: (keys := control.request('metrics')['system_keys'])['physical_keys'] == keys['consumed_keys'] == 0,
+                 'both shortcut releases are drained without disturbing focus')
+        record('Super+F7 stops the active display share without leaving the focused fullscreen window')
 
         desktop.send('key', 'F11')
         wait(lambda: (notes := desktop.window('org.luma.Probe')) and not notes['fullscreen'],
@@ -796,19 +814,31 @@ async def exercise_window(desk, base, work, runtime, result, record):
             await revoked(share, granted.fileno())
         record('withdrawing the selected window closes the issued media connection')
 
+        (work/(WINDOW_COVER+'.close')).touch()
+        wait(lambda: not desk.window(WINDOW_COVER), 'only the target window remains in the combined chooser')
         close.unlink()
         replacement = desk.open_app(WINDOW_TARGET_TITLE, WINDOW_TARGET)
         assert replacement['id'] != target['id']
+        wait(lambda: desk.window(WINDOW_TARGET)['active'], 'the replacement is the most recent window before consent')
         share, handle = await begin(3)
         await confirm_requires_choice(desk, client, handle, pipe)
         record('a combined display and window chooser requires a selection before approval')
-        choose_share_source(desk, 1)
+        desk.send('key', 'Shift_L+Tab', 'space', 'End', 'Return', 'Tab')
+        tokens = json.loads((ROOT/'ui/tokens.json').read_text())
+        accent = tuple(bytes.fromhex(tokens['colors']['light']['accent'][1:]))
+
+        def approval_enabled():
+            panel = prompt()
+            if panel:
+                return image().getpixel((panel['x']+panel['width']-27, panel['y']+panel['height']-49)) == accent
+
+        wait(approval_enabled, 'the selected source is shown before closing the target window')
         image('combined-window-picker.png')
         close.touch()
         wait(lambda: not desk.window(WINDOW_TARGET), 'the selected window is gone before approval')
         desk.send('key', 'Tab', 'space')
         code, details = await client.response(handle)
-        assert code != 0 and 'streams' not in details and not pipe.exists()
+        assert code != 0 and 'streams' not in details and not pipe.exists(), (code, details, pipe.exists())
         await client.remote(share, allowed=False)
         record('a vanished window choice in a combined chooser never falls back to another source')
 
@@ -821,6 +851,24 @@ async def exercise_window(desk, base, work, runtime, result, record):
                  'the shared window has committed its new size')
             await revoked(share, granted.fileno())
         record('a committed window resize retires the old fixed-format stream')
+
+        wait(lambda: desk.window(WINDOW_TARGET)['active'], 'the shared application owns keyboard focus')
+        shortcut = close.with_suffix('.shortcut')
+        desk.send('key', 'Super_L+F7')
+        wait(lambda: shortcut.exists() and shortcut.read_text() == '1',
+             'the ordinary chord reaches the original application when idle')
+
+        share, _, original = await approve(3, 1)
+        with os.fdopen(await client.remote(share, allowed=True), 'rb') as granted:
+            wait(lambda: desk.window(WINDOW_TARGET)['active'], 'the original target is focused after choosing it')
+            desk.send('key', 'Super_L+F7')
+            await revoked(share, granted.fileno())
+            current = desk.window(WINDOW_TARGET)
+            assert current['id'] == original['id'] and current['active'] and current['maximized']
+            assert shortcut.read_text() == '1'
+        desk.send('key', 'Super_L+F7')
+        wait(lambda: shortcut.read_text() == '2', 'the command is passed through again after sharing ends')
+        record('Super+F7 stops a window share from the original app and passes through when no share is active')
     finally:
         bus.disconnect()
         await bus.wait_for_disconnect()

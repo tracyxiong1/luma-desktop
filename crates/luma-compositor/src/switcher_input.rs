@@ -16,6 +16,7 @@ use crate::{
 const PREFIX_LIMIT: usize = 32;
 const POINTER_CANCEL_KEY: u32 = 200; // Private remote F22.
 const SHOW_DESKTOP_KEY: u32 = 40; // D on the current US host mapping.
+const STOP_SHARING_KEY: u32 = 73; // F7
 const SEPARATE_WORK_APP_KEY: u32 = 95; // F11
 const GROUPED_WORK_KEY: u32 = 96; // F12
 
@@ -412,12 +413,15 @@ impl Luma {
             self.enter_dock_keyboard(event, kind);
             return true;
         }
+        let stop_sharing =
+            event.code.raw() == STOP_SHARING_KEY && self.screencast.active_generation().is_some();
         if pressed
             && logo_down
             && !self.system_keys.prefix.is_empty()
             && (matches!(event.code.raw(), 113 | 114)
                 || (!reverse
-                    && (matches!(event.code.raw(), SHOW_DESKTOP_KEY | GROUPED_WORK_KEY)
+                    && (stop_sharing
+                        || matches!(event.code.raw(), SHOW_DESKTOP_KEY | GROUPED_WORK_KEY)
                         || (matches!(
                             event.code.raw(),
                             SEPARATE_WORK_APP_KEY | WORK_RAIL_SHORTCUT
@@ -440,6 +444,10 @@ impl Luma {
             self.system_keys.clear_prefix();
             self.system_keys.gesture = true;
             self.system_keys.consumed.insert(event.code);
+            if stop_sharing {
+                self.retire_screencast();
+                return true;
+            }
             self.note_input_focus_choice(event.gesture);
             if event.code.raw() == WORK_RAIL_SHORTCUT {
                 return true;
