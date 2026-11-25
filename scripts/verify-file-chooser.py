@@ -245,6 +245,58 @@ def main():
             result['filter_defaults']['list'] = value
             record('OpenFile preselects and returns a non-first filter from an explicit list')
 
+            request(current_folder=source_folder, accept_label='_Import &Review__all <b>')
+            settled(folder)
+            observed = result['accept_mnemonics'] = {}
+            if args.accessibility:
+                accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+                actor = accessibility(session, run)
+                wait(lambda: actor.request('retarget', pid=current['pid']), 'custom chooser on the private AT-SPI bus')
+                observed['accessible_button'] = actor.node('Import &Review_all <b>', 'push button')['name']
+            choose('02-other.txt')
+            ev('key', 'alt+r', 'Home')
+            wait(lambda: ui()['selected'] == 0, 'the literal ampersand does not consume input or submit the request')
+            assert 'response' not in read(current['client_state'])
+            choose('02-other.txt', focus_listing=False)
+            ev('key', 'alt+i')
+            observed['open'] = response(0)
+            assert observed['open']['uris'] == [(folder/'02-other.txt').as_uri()]
+            record('OpenFile activates its mnemonic and keeps the literal ampersand from becoming a shortcut')
+            if args.accessibility:
+                record('AT-SPI exposes the custom label with a literal ampersand, underscore and angle brackets')
+
+            target = folder/'existing.txt'
+            original_target = target.read_bytes()
+            request('SaveFile', current_folder=source_folder, current_name=target.name, accept_label='_Replace')
+            settled(folder)
+            click('filename')
+            wait(lambda: ui()['ui']['active'] and ui()['ui']['filename']['focused'], 'file name receives focus before its mnemonic')
+            ev('key', 'alt+r')
+            wait(lambda: ui()['ui']['overwriteReady'], 'custom accept mnemonic opens overwrite confirmation')
+            ev('key', 'alt+r')
+            click('overwriteNo')
+            wait(lambda: not ui()['ui']['overwriteVisible'], 'the actual No button dismisses confirmation')
+            assert 'response' not in read(current['client_state']) and target.read_bytes() == original_target
+            ev('key', 'alt+r')
+            wait(lambda: ui()['ui']['overwriteReady'], 'custom accept mnemonic reopens overwrite confirmation')
+            click('overwriteYes')
+            observed['save'] = response(0)
+            assert observed['save']['uris'] == [target.as_uri()] and target.read_bytes() == original_target
+            record('SaveFile mnemonic opens review and still requires a separate overwrite confirmation')
+
+            request('SaveFiles', current_folder=source_folder, accept_label='_Review destinations',
+                    files=[list(b'mnemonic-one.txt\0'), list(b'mnemonic-two.txt\0')])
+            nested = folder/'Nested'
+            settled(folder)
+            choose(nested.name)
+            ev('key', 'alt+r')
+            wait(lambda: ui()['ui']['overwriteReady'], 'batch save mnemonic opens destination review')
+            click('overwriteYes')
+            observed['batch'] = response(0)
+            assert observed['batch']['uris'] == [(nested/name).as_uri() for name in ('mnemonic-one.txt', 'mnemonic-two.txt')]
+            assert not any((nested/name).exists() for name in ('mnemonic-one.txt', 'mnemonic-two.txt'))
+            record('SaveFiles mnemonic reaches batch review and returns both destinations after confirmation')
+
             request(parent_window='wayland:unknown-surface-handle', modal=True)
             settled(home)
             chooser_id = window()['id']
@@ -361,8 +413,6 @@ def main():
             if args.accessibility:
                 first, second = '01 <b>中文.txt', '02-other.txt'
                 request(multiple=True)
-                accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
-                actor = accessibility(session, run)
                 wait(lambda: actor.request('retarget', pid=current['pid']), 'actual chooser on private AT-SPI bus')
                 # A caller without a parent window has no activation token.
                 click('listing')

@@ -377,7 +377,28 @@ ApplicationWindow {
             Label { Layout.fillWidth: true; text: browser.selectedCount + " selected"; color: theme.tokens.colors.muted }
             Button { id: currentFolder; visible: chooser.modeName === "directory" || chooser.modeName === "save-files"; text: "Use this folder"; enabled: !chooser.busy && !browser.busy; onClicked: chooser.accept(true) }
             Button { id: cancel; text: "Cancel"; onClicked: chooser.cancel() }
-            Button { id: accept; text: chooser.acceptLabel; enabled: !chooser.busy && !browser.busy; onClicked: chooser.accept(false) }
+            Button {
+                id: accept
+                enabled: !root.modalOpen && !chooser.busy && !browser.busy
+                Accessible.name: chooser.acceptLabel
+                contentItem: Label {
+                    text: chooser.acceptStyledLabel
+                    textFormat: Text.StyledText
+                    font: accept.font
+                    color: accept.palette.buttonText
+                    horizontalAlignment: Text.AlignHCenter
+                    verticalAlignment: Text.AlignVCenter
+                    elide: Text.ElideRight
+                    Accessible.ignored: true
+                }
+                onClicked: chooser.accept(false)
+                Shortcut {
+                    sequence: chooser.acceptShortcut
+                    enabled: accept.enabled
+                    autoRepeat: false
+                    onActivated: accept.click()
+                }
+            }
         }
     }
     // Publish geometry after layout polish and the actual frame. A popup's

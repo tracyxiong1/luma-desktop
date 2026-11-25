@@ -1,17 +1,36 @@
 """Qt Quick chooser UI for a single portal request."""
 import ctypes
+from html import escape
 import json
 import os
 from pathlib import Path
+import re
 import sys
 
 from main import Browser,ROOT,Appearance,OutputObserver,display,shiboken6
 from PySide6.QtCore import QObject,Property,Signal,Slot,QProcess,QTimer,QUrl,Qt
-from PySide6.QtGui import QGuiApplication
+from PySide6.QtGui import QGuiApplication,QKeySequence
 from PySide6.QtQml import QQmlApplicationEngine
 from chooser_batch import names as batch_names
 from task_worker import valid_entry_name
 from window_placement_client import ForeignParent
+
+
+def accept_button_label(label):
+    """Decode GTK-style mnemonics into plain text, escaped display text and a Qt shortcut."""
+    plain, styled = [], []
+    shortcut = QKeySequence()
+    for index, part in enumerate(re.split(r'_(.)', label, flags=re.DOTALL)):
+        text = display(part)
+        plain.append(text)
+        escaped = escape(text, quote=False)
+        if index % 2 and part != '_' and shortcut.isEmpty():
+            shortcut = (QKeySequence(Qt.KeyboardModifier.AltModifier | Qt.Key.Key_Ampersand)
+                        if part == '&' else QKeySequence.mnemonic('&'+part))
+            if not shortcut.isEmpty():
+                escaped = '<u>'+escaped+'</u>'
+        styled.append(escaped)
+    return ''.join(plain), ''.join(styled), shortcut.toString(QKeySequence.SequenceFormat.PortableText)
 
 
 class ChooserBrowser(Browser):
@@ -37,6 +56,9 @@ class Chooser(QObject):
     def __init__(self,request):
         super().__init__();self.request=request;self.mode=request.get('mode','open')
         if self.mode not in ('open','save','directory','save-files'):raise ValueError('Unsupported chooser mode')
+        default_label = {'open': 'Open', 'save': 'Save', 'directory': 'Select folder', 'save-files': 'Choose folder'}
+        self._accept_label, self._accept_styled, self._accept_shortcut = accept_button_label(
+            request.get('accept_label') or default_label[self.mode])
         self.files=batch_names(request.get('files'))if self.mode=='save-files'else[]
         current_filter = request.get('current_filter')
         self.filters = request.get('filters', [])
@@ -77,7 +99,11 @@ class Chooser(QObject):
     @Property(str,constant=True)
     def application(self):return display(self.request.get('app_id')or'Application')
     @Property(str,constant=True)
-    def acceptLabel(self):return display(self.request.get('accept_label')or('Choose folder'if self.mode=='save-files'else'Save'if self.mode=='save'else'Select folder'if self.mode=='directory'else'Open'))
+    def acceptLabel(self):return self._accept_label
+    @Property(str,constant=True)
+    def acceptStyledLabel(self):return self._accept_styled
+    @Property(str,constant=True)
+    def acceptShortcut(self):return self._accept_shortcut
     @Property(bool,constant=True)
     def multiple(self):return self.mode not in ('save','save-files')and bool(self.request.get('multiple',False))
     @Property(int,constant=True)
