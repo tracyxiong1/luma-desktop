@@ -402,7 +402,7 @@ function restoreDisplayOptions(followWindow) {
     saved = JSON.parse(sessionStorage.getItem(displayOptionsKey));
   } catch { /* Storage can be blocked by the browser. */ }
   const follow = followWindow === true;
-  fit.checked = typeof saved?.fit === 'boolean' ? saved.fit : follow;
+  fit.checked = saved?.fit !== false;
   resizeDesktop.checked = typeof saved?.resize === 'boolean' ? saved.resize : follow;
 }
 

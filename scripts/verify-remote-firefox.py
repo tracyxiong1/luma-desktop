@@ -180,9 +180,24 @@ def exercise_firefox(desk, browser, run, browser_home, record):
 
     page.on('websocket',track)
     observe_releases(page)
+    initial_viewport = page.viewport_size
+    page.set_viewport_size({'width':900, 'height':700})
     page.goto(link)
     desk.ready()
     browser.focus()
+    assert page.locator('#fit').is_checked() and not page.locator('#resize').is_checked()
+    fixed = display_state(desk, 1280, 800, DPR)
+    fitted = page.locator('canvas').evaluate("""canvas => {
+        const view = document.querySelector('#desktop').getBoundingClientRect();
+        const frame = canvas.getBoundingClientRect();
+        return {area: [view.width, view.height], css: [frame.width, frame.height],
+                pixels: [canvas.width, canvas.height]};
+    }""")
+    assert fitted['pixels'] == [1920, 1200] and fitted['css'][0] < 1280
+    assert all(css <= area + 1 for css, area in zip(fitted['css'], fitted['area'])), fitted
+    page.set_viewport_size(initial_viewport)
+    assert display_state(desk, 1280, 800, DPR)['configuration_id'] == fixed['configuration_id']
+    record('Firefox fits the entire fractional-DPR desktop by default without changing the fixed output', view=fitted)
     page.evaluate('''() => {
       window.focusEvents = [];
       for (const name of ['blur', 'focus', 'visibilitychange']) {
@@ -364,12 +379,12 @@ def exercise_firefox(desk, browser, run, browser_home, record):
            downloaded_sha256=hashlib.sha256(binary).hexdigest())
 
     old_lease = desk.leases[-1]
-    page.locator('#fit').check()
+    page.locator('#fit').uncheck()
     assert not page.locator('#resize').is_checked()
     page.reload(wait_until='domcontentloaded')
     desk.ready()
     display_state(desk, 1280, 800, DPR)
-    assert page.locator('#fit').is_checked() and not page.locator('#resize').is_checked()
+    assert not page.locator('#fit').is_checked() and not page.locator('#resize').is_checked()
     assert desk.leases[-1] != old_lease and desk.window(APP)['id'] == first_window
     assert notes().get('text') == transferred
     record('Firefox reload keeps its separate display options and reconnects to the same Notes')

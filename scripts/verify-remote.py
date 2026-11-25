@@ -422,7 +422,9 @@ try:
               });
             })();""")
         page = context.pages[0] if context.pages else context.wait_for_event('page', timeout=15000)
-        page.set_viewport_size({'width': 1440, 'height': 1040})
+        verify_default_fit = not (args.follow_window or args.display or args.network)
+        page.set_viewport_size({'width': 900, 'height': 700} if verify_default_fit else
+                               {'width': 1440, 'height': 1040})
         errors = []
         page.on('pageerror', lambda error: errors.append(str(error)))
         encodings = []
@@ -464,7 +466,6 @@ try:
         assert page.locator('#secondary-display').is_hidden()
         assert page.locator('#secondary-rotation').is_hidden()
         assert page.locator('#resize').is_checked() is args.follow_window
-        assert page.locator('#fit').is_checked() is args.follow_window
         focus_browser('Luma Desktop')
         result['browser_metrics'] = page.evaluate('({dpr: devicePixelRatio, width: innerWidth, height: innerHeight})')
         assert result['browser_metrics']['dpr'] == 1
@@ -474,6 +475,62 @@ try:
         offered = verify_frame_encoding(encodings, exporter_log)
         assert websocket_status(cookie=cookie, origin=base) == 409
         record('real browser connection, default Hextile negotiation and exclusive control', encodings=offered)
+
+        def preview_geometry():
+            return page.evaluate("""() => {
+              const desktop = document.querySelector('#desktop').getBoundingClientRect();
+              const canvas = document.querySelector('canvas');
+              if (!canvas) return null;
+              const frame = canvas.getBoundingClientRect();
+              return {state: document.body.dataset.state, area: [desktop.width, desktop.height],
+                      pixels: [canvas.width, canvas.height], fitted: [frame.width, frame.height]};
+            }""")
+
+        if verify_default_fit:
+            result['stage'] = 'default-fit-on-first-connection'
+            output = control.state()['state']['outputs'][0]
+            default_lease = leases[-1]
+            resize_requests = len(output_requests)
+            views = result['default_fit_views'] = [preview_geometry()]
+            assert page.locator('#fit').is_checked(), views
+
+            def fixed_fit():
+                view = preview_geometry()
+                if not view or view['state'] != 'connected' or view['pixels'] != [1280, 800]:
+                    return None
+                factor = min(1, view['area'][0] / 1280, view['area'][1] / 800)
+                if all(abs(axis * factor - actual) <= 1
+                       for axis, actual in zip(view['pixels'], view['fitted'])):
+                    return view
+
+            for width, height in ((900, 700), (520, 520), (1440, 1040)):
+                page.set_viewport_size({'width': width, 'height': height})
+                views.append(wait(fixed_fit, 'whole fixed desktop fits the browser without enlarging'))
+            assert views[-1]['fitted'] == [1280, 800]
+            assert leases[-1] == default_lease and len(output_requests) == resize_requests
+            current = control.state()['state']['outputs'][0]
+            assert current['configuration_id'] == output['configuration_id']
+            assert (current['width'], current['height'], current['scale']) == (1280, 800, 1)
+            record('first connection fits the whole fixed desktop in narrow views and keeps native size in a wide view',
+                   views=views)
+
+            result['stage'] = 'manual-fit-opt-out'
+            page.set_viewport_size({'width': 900, 'height': 700})
+            wait(fixed_fit, 'fixed desktop fits before switching to native size')
+            page.locator('#fit').uncheck()
+            native = preview_geometry()
+            assert native['fitted'] == [1280, 800] and native['fitted'][0] > native['area'][0], native
+            page.reload(wait_until='domcontentloaded')
+            page.locator('body[data-state="connected"]').wait_for(timeout=15000)
+            assert leases[-1] != default_lease
+            assert not page.locator('#fit').is_checked() and not page.locator('#resize').is_checked()
+            assert preview_geometry()['fitted'] == [1280, 800]
+            page.locator('#fit').check()
+            page.set_viewport_size({'width': 1440, 'height': 1040})
+            wait(fixed_fit, 're-enabled fit is stable in the wide browser view')
+            focus_browser('Luma Desktop')
+            record('manual native-size choice survives reloading the viewer', view=native)
+        assert page.locator('#fit').is_checked()
 
         def window():
             return next((w for w in control.state()['state']['windows'] if w['pid'] == session['demo_pid']), None)
@@ -507,14 +564,7 @@ try:
         if args.follow_window:
             def follow_layout(follow=True, scale=1):
                 def observe():
-                    view = page.evaluate("""() => {
-                      const desktop = document.querySelector('#desktop').getBoundingClientRect();
-                      const canvas = document.querySelector('canvas');
-                      if (!canvas) return null;
-                      const frame = canvas.getBoundingClientRect();
-                      return {state: document.body.dataset.state, area: [desktop.width, desktop.height],
-                              pixels: [canvas.width, canvas.height], fitted: [frame.width, frame.height]};
-                    }""")
+                    view = preview_geometry()
                     if not view or view['state'] != 'connected':
                         return None
                     output = control.state()['state']['outputs'][0]
