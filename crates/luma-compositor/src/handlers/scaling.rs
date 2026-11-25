@@ -33,8 +33,10 @@ impl Luma {
         if let Some(scale) = self.common_output_scale() {
             return scale;
         }
-        let output = if self.is_wallpaper(window) {
-            self.wallpaper_output(window)
+        let output = if window.toplevel().is_some() {
+            // A fitted native window can have more raw overlap with a different
+            // output. Use the output that actually presents its committed layout.
+            self.window_output(window)
         } else {
             self.retained_geometry(window)
                 .and_then(|rect| self.output_for_rect(rect))

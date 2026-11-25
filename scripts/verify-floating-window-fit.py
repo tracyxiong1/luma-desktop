@@ -542,6 +542,95 @@ report();
     result['checks'].append('a fresh Chrome launch first appears at its compact floating size')
 
 
+def exercise_compact_secondary(desk, home, browser, result):
+    page = home/'scale-probe.html'
+    page.write_text('''<!doctype html>
+<title>Luma Chrome scale</title>
+<style>
+body { margin: 0; background: rgb(240, 168, 36); }
+button { position: fixed; top: 45%; right: 8px; width: 72px; height: 42px; border: 0; background: rgb(42, 174, 92); }
+</style>
+<button>Right</button>
+<script>
+let hits = 0;
+function report() {
+    document.title = `Luma Chrome scale ${innerWidth}x${innerHeight} dpr=${devicePixelRatio} hits=${hits}`;
+}
+window.addEventListener('resize', report);
+matchMedia('(resolution: 1dppx)').addEventListener('change', report);
+document.querySelector('button').addEventListener('click', () => { hits++; report(); });
+report();
+</script>
+''')
+    install_chrome(desk, home, browser, page.as_uri())
+    original = desk.open_app('Google Chrome', CHROME, desktop_id=CHROME_DESKTOP)
+    subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), '640', '480'],
+                   env=desk.env, check=True, timeout=5)
+    left, right = wait(lambda: outputs if len(outputs := desk.state()['outputs']) == 2 and
+                       (outputs[0]['width'], outputs[0]['height']) == (320, 480) else None,
+                       'the compact mixed-scale outputs are presented')
+    assert (left['scale'], right['scale'], right['width'], right['height']) == (1.0, 2.0, 160, 240)
+
+    def fullscreen(target):
+        def ready():
+            window = desk.window(CHROME)
+            if window:
+                result['latest_chrome'] = {k: window[k] for k in ('id', 'pid', 'x', 'y', 'width', 'height', 'title', 'buffer')}
+                if (window['fullscreen'] and not window['layout_pending']
+                        and window['x'] == target['x'] + (target['width'] - window['width']) // 2
+                        and result['latest_chrome']['title'].startswith('Luma Chrome scale')):
+                    return window
+            return None
+        window = wait(ready, 'the same browser commits its fullscreen rectangle')
+        assert (window['id'], window['pid']) == (original['id'], original['pid'])
+        return window
+
+    def action(operation):
+        activate_window_menu(desk.control, desk.run, original['id'], desk.send, operation=operation)
+
+    action('fullscreen')
+    primary = fullscreen(left)
+    assert 'dpr=1 ' in primary['title']
+    action('move_to_other_display')
+    secondary = fullscreen(right)
+    assert secondary['x'] < right['x'] - right['width'], secondary
+    result['checks'].append('the narrow secondary owns a browser whose logical rectangle overlaps the primary more')
+
+    def resolved_scale():
+        w = fullscreen(right)
+        matched_buffer = all(w['buffer'][axis] == w[axis] * 2 for axis in ('width', 'height'))
+        return w if 'dpr=2 ' in w['title'] and matched_buffer else None
+    scaled = wait(resolved_scale, 'the browser uses the assigned secondary DPR and actual 2x buffer')
+    result['secondary_chrome'] = {k: scaled[k] for k in ('x', 'y', 'width', 'height', 'title', 'buffer')}
+    result['checks'].append('the actual fullscreen browser adopts the assigned secondary preferred scale')
+
+    ratio = right['width'] / scaled['width']
+    x = right['x'] + round((scaled['width']-38) * ratio * right['scale'])
+    y = round(((right['height']-scaled['height']*ratio)/2
+               + (scaled['height']*.45+20)*ratio) * right['scale'])
+    edge = right['x'] + round((scaled['width']-16) * ratio * right['scale'])
+
+    def fitted_frame():
+        image = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+        return image if (image.getpixel((edge, y)) == (42, 174, 92)
+                         and image.getpixel((right['x']-5, y)) != (240, 168, 36)) else None
+    image = wait(fitted_frame, 'the fitted browser paints its right button only on the secondary')
+    desk.send('mousemove', x, y, 'click', 1)
+    wait(lambda: 'hits=1 ' in fullscreen(right)['title'], 'the fitted right edge receives the real pointer click')
+    screenshot = desk.run/'compact-secondary-chrome.png'
+    image.save(screenshot)
+    result['secondary_screenshot'] = str(screenshot.relative_to(ROOT))
+    result['checks'].append('the fitted second display shows the browser and maps its right edge input')
+
+    action('move_to_other_display')
+    def returned_scale():
+        w = fullscreen(left)
+        return ('dpr=1 hits=1 ' in w['title']
+                and all(w['buffer'][axis] == w[axis] for axis in ('width', 'height')))
+    wait(returned_scale, 'the original browser returns to the primary DPR and retains the click count')
+    result['checks'].append('moving back restores the primary preferred scale and keeps the original page')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
@@ -549,6 +638,7 @@ def main():
     modes.add_argument('--live-output', action='store_true', help='change the output with both windows already open')
     modes.add_argument('--compact-minimum', action='store_true', help='shrink a dual output below the Chrome window minimum')
     modes.add_argument('--compact-fill', action='store_true', help='fill a primary work area below the Chrome minimum size')
+    modes.add_argument('--compact-secondary', action='store_true', help='move an oversized fullscreen Chrome window to a 2x secondary')
     args = parser.parse_args()
     base = ROOT/'.local/verification'
     report = Path(tempfile.mkdtemp(prefix='floating-window-fit-', dir=base))
@@ -565,6 +655,7 @@ def main():
              'scripts/verify-floating-window-fit.py')
     result = dict(passed=False, remote=args.remote_input, live_output=args.live_output,
                   compact_minimum=args.compact_minimum, compact_fill=args.compact_fill,
+                  compact_secondary=args.compact_secondary,
                   checks=[], windows={}, first_mapped={}, after_change={}, observed={},
                   sources={name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in paths})
     try:
@@ -574,6 +665,8 @@ def main():
         flags = ('--profile', 'release')
         if args.compact_minimum or args.compact_fill:
             flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
+        if args.compact_secondary:
+            flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '2')
         if not args.remote_input:
             flags += ('--max-output-size', '3200x2400')
         with tempfile.TemporaryDirectory(prefix='luma-floating-window-fit-') as directory:
@@ -587,7 +680,9 @@ def main():
                     remote = RemoteInput(session, run, control) if args.remote_input else None
                     try:
                         desk = SESSION['Desktop'](run, session, control, remote)
-                        if args.compact_minimum or args.compact_fill:
+                        if args.compact_secondary:
+                            exercise_compact_secondary(desk, home, browser, result)
+                        elif args.compact_minimum or args.compact_fill:
                             exercise_compact_minimum(desk, home, browser, result, args.compact_fill)
                         else:
                             exercise(desk, remote, home, browser, args.live_output, result)

@@ -800,7 +800,8 @@ impl Luma {
         if transferring && !latest_committed {
             return;
         }
-        let remember = latest_committed && layout.pending.is_some() && layout.save_on_commit;
+        let layout_committed = latest_committed && layout.pending.is_some();
+        let remember = layout_committed && layout.save_on_commit;
         if !self.window_has_buffer(window) {
             return;
         }
@@ -922,6 +923,11 @@ impl Luma {
             self.window_layouts.remove(window);
         } else if latest_committed {
             self.window_layouts.insert(window.clone(), layout);
+        }
+        if layout_committed {
+            // A transfer can change the assigned output without changing the
+            // rectangle's dominant overlap, or before the relocation sees it.
+            self.update_window_scale(window);
         }
         self.layout_shell();
         self.refresh_modal_pointer();
