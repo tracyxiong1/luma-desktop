@@ -693,6 +693,16 @@ read -r luma_video_address
 /usr/bin/python3 scripts/releasectl.py launch --bundle desktop-video -- --with-remote --remote-video-address "$luma_video_address"
 ```
 
+需要在独立安装版启用标准屏幕共享时，先准备目标提交的 ScreenCast 运行时，再用
+`stage --with-screen-cast` 将它封存到版本包。启动时同样传入 `--with-screen-cast`。
+通过浏览器操作该桌面时，打包和启动各加 `--with-remote`。[安装版屏幕共享验证](docs/verification/2026-11-25-m1-screencast-portal.md#独立安装版)
+
+```bash
+/usr/bin/python3 scripts/screencast_runtime.py
+/usr/bin/python3 scripts/releasectl.py stage desktop-share --with-screen-cast
+/usr/bin/python3 scripts/releasectl.py launch --bundle desktop-share -- --with-screen-cast
+```
+
 本机版本包可用 `export` 导出为归档。接收方使用生产方提供的 SHA-256 执行 `install`，然后用已有的 `launch --bundle` 预览或用 `activate` 切换默认版本。[版本包导出与安装验证](docs/verification/2026-11-20-m3-release-archives.md)
 
 ```bash

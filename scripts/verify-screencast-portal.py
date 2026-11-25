@@ -24,6 +24,7 @@ from capture import capture as capture_x11
 from control_client import ControlClient
 from portal_frontend_build import verify as verify_frontend
 from portal_runtime import verify as verify_bus
+from releasectl import Releases
 from screencast_runtime import ROOT, compile_client, digest, environment, extract_packages, verify
 from session_profile import SessionProfile
 from validation import wait
@@ -115,6 +116,7 @@ async def exercise(desktop, base, work, runtime, result, record):
     media = Path(session['runtime'])/'screencast'
     pipe = media/'luma-screencast'
     base_env = environment(os.environ, runtime, media)
+    product_root = runtime.parents[2]
     bus, other_bus = [await MessageBus(bus_address=session['dbus_address'], negotiate_unix_fd=True).connect()
                       for _ in range(2)]
     connections = [bus, other_bus]
@@ -169,7 +171,8 @@ async def exercise(desktop, base, work, runtime, result, record):
         notice = base/'withheld-frontend-owner.json'
         previous = notice.read_bytes() if notice.exists() else None
         with os.fdopen(os.pidfd_open(frontend), 'rb') as process:
-            assert Path(f'/proc/{frontend}/exe').resolve(strict=True) == verify_frontend().resolve()
+            expected = product_root/verify_frontend().relative_to(ROOT)
+            assert Path(f'/proc/{frontend}/exe').resolve(strict=True) == expected
             poller = select.poll()
             poller.register(process.fileno(), select.POLLIN)
             started = time.monotonic()
@@ -228,6 +231,20 @@ async def exercise(desktop, base, work, runtime, result, record):
         record('closing the public Request retires the pending consent')
 
         share, node = await approved(client)
+        if 'installed_bundle' in result:
+            backend = Path('/proc', str(session['portal_backend_pid']))
+            children = (backend/'task'/backend.name/'children').read_text().split()
+            executables = {Path('/proc', pid, 'exe').resolve(): Path('/proc', pid) for pid in children}
+            daemon, publisher = runtime/'usr/bin/pipewire', runtime/'bin/publish'
+            daemon_maps = (executables[daemon]/'maps').read_text()
+            publisher_maps = (executables[publisher]/'maps').read_text()
+            modules = runtime/'usr/lib/x86_64-linux-gnu/pipewire-0.3'
+            access = modules/'libpipewire-module-luma-cast-access.so'
+            library = product_root/'.local/portal-builds'
+            assert str(access) in daemon_maps and str(library) in publisher_maps
+            result['running_media_executables'] = [str(daemon), str(publisher)]
+            result['running_media_access_module'] = str(access)
+            record('the installed portal uses the bundled media binaries, access module and library')
         await other.remote(share, allowed=False)
         direct = subprocess.check_output([runtime/'usr/bin/pw-dump'], env=base_env, timeout=5)
         assert {item['type'] for item in json.loads(direct)} <= {'PipeWire:Interface:Core'}, direct
@@ -330,7 +347,7 @@ async def exercise(desktop, base, work, runtime, result, record):
             wait(visible_indicator, 'the Shell presented its sharing indicator')
             with os.fdopen(os.pidfd_open(shell), 'rb') as process:
                 arguments = Path(f'/proc/{shell}/cmdline').read_bytes().split(b'\0')
-                assert any(value == b'shell/main.py' or value == os.fsencode(ROOT/'shell/main.py')
+                assert any(value == b'shell/main.py' or value == os.fsencode(product_root/'shell/main.py')
                            for value in arguments)
                 signal.pidfd_send_signal(process.fileno(), signal.SIGKILL)
             await client.wait_closed(share)
@@ -743,23 +760,41 @@ async def exercise_window(desk, base, work, runtime, result, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument('--dual-output', action='store_true')
     scope.add_argument('--window', action='store_true')
     scope.add_argument('--frontend-owner-fault', action='store_true',
                        help='withhold the D-Bus frontend owner notice from ScreenCast while testing frontend exit')
     options = parser.parse_args()
-    runtime = verify()
+    product_root, launcher, installed = ROOT, None, None
+    if options.installed_bundle:
+        store, name = options.installed_bundle
+        releases = Releases(Path(store))
+        product_root, installed = releases.validate(name)
+        runtime = Path(subprocess.check_output(
+            ['/usr/bin/python3', '-EBs', str(product_root/'scripts/screencast_runtime.py'), '--check'],
+            text=True).strip())
+        assert runtime == product_root/'.local/screencast'/installed['screencast']['runtime']
+        assert digest(runtime/'manifest.json') == installed['screencast']['manifest_sha256']
+        launcher = ['/usr/bin/python3', '-EBs', str(product_root/'scripts/releasectl.py'), '--store', str(releases.store),
+                    'launch', '--bundle', name, '--']
+    else:
+        runtime = verify()
     parent = ROOT/'.local/verification'
     parent.mkdir(exist_ok=True)
     prefix = ('screencast-displays-' if options.dual_output else
               'screencast-window-' if options.window else 'screencast-portal-')
     base = Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
     print(base, flush=True)
+    profile_name = installed['profile'] if installed else 'release'
+    compositor = product_root/'target'/profile_name/'luma-compositor'
     result = dict(passed=False, checks=[], remote_input=options.remote_input, dual_output=options.dual_output,
                   window=options.window, frontend_owner_fault=options.frontend_owner_fault,
-                  compositor_sha256=digest(ROOT/'target/release/luma-compositor'),
+                  compositor_sha256=digest(compositor),
                   runtime=runtime.name)
+    if installed:
+        result['installed_bundle'] = installed
     helpers, lock = SCREENSHOT['HELPERS'], SCREENSHOT['LOCK']
 
     def record(name):
@@ -781,7 +816,7 @@ def main():
             locker.write_text('#!/bin/sh\nexec '+shlex.join([str(executable), str(commands)])+'\n')
             locker.chmod(0o700)
             profile = None
-            flags = ['--profile', 'release', '--with-screen-cast', '--session-locker', str(locker)]
+            flags = ['--profile', profile_name, '--with-screen-cast', '--session-locker', str(locker)]
             if options.window:
                 profile = work/'profile'
                 SessionProfile(profile).close()
@@ -801,8 +836,17 @@ def main():
                     path.chmod(0o600)
             with helpers['launch'](live, home, profile, remote=options.remote_input,
                                    demo=not options.window, extra_args=flags,
+                                   session_root=product_root, launcher=launcher,
                                    extra_env=withhold_frontend_owner_notice(base)
                                    if options.frontend_owner_fault else None) as (_, session):
+                if installed:
+                    frontend = product_root/verify_frontend().relative_to(ROOT)
+                    assert Path(f"/proc/{session['compositor_pid']}/exe").resolve(strict=True) == compositor
+                    assert Path(f"/proc/{session['portal_frontend_pid']}/exe").resolve(strict=True) == frontend
+                    backend = Path('/proc', str(session['portal_backend_pid']))
+                    assert (backend/'cwd').resolve(strict=True) == product_root
+                    assert b'scripts/portal_backend.py' in (backend/'cmdline').read_bytes().split(b'\0')
+                    record('the installed compositor and both portal processes run from the recipient bundle')
                 with ControlClient(session['runtime']) as control:
                     remote = RemoteInput(session, live, control) if options.remote_input else None
                     try:

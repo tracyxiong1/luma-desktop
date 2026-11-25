@@ -16,6 +16,7 @@ from playwright.sync_api import sync_playwright
 from application_model import install_fixture_entry
 from capture import capture as capture_x11
 from control_client import ControlClient
+from releasectl import Releases
 from screencast_runtime import ROOT, digest, verify
 from session_profile import SessionProfile
 from validation import wait
@@ -214,13 +215,26 @@ def main():
     parser.add_argument('--chrome', type=Path, default=Path('/usr/bin/google-chrome-stable'))
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--window', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     options = parser.parse_args()
     chrome = options.chrome.resolve(strict=True)
+    product_root, launcher, installed = ROOT, None, None
+    if options.installed_bundle:
+        store, name = options.installed_bundle
+        releases = Releases(Path(store))
+        product_root, installed = releases.validate(name)
+        launcher = ['/usr/bin/python3', '-EBs', str(product_root/'scripts/releasectl.py'), '--store', str(releases.store),
+                    'launch', '--bundle', name, '--']
     base = Path(tempfile.mkdtemp(prefix='screencast-chrome-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     result = dict(passed=False, checks=[], window=options.window,
                   version=subprocess.check_output([chrome, '--version'], text=True).strip(),
-                  remote_input=options.remote_input, runtime=verify().name, page_sha256=digest(HTML))
+                  remote_input=options.remote_input, page_sha256=digest(HTML))
+    if installed:
+        result.update(installed_bundle=installed, runtime=installed['screencast']['runtime'])
+    else:
+        result['runtime'] = verify().name
+    profile_name = installed['profile'] if installed else 'release'
 
     def record(label):
         result['checks'].append(label)
@@ -247,8 +261,8 @@ def main():
                  visible=True, app_ids=('google-chrome',))
             live = base/'live'
             with HELPERS['launch'](live, home, profile, remote=options.remote_input,
-                                   demo=not options.window,
-                                   extra_args=['--profile', 'release', '--with-screen-cast']) as (_, session):
+                                   demo=not options.window, session_root=product_root, launcher=launcher,
+                                   extra_args=['--profile', profile_name, '--with-screen-cast']) as (_, session):
                 result['compositor'] = session['compositor_build']
                 with ControlClient(session['runtime']) as control:
                     remote = RemoteInput(session, live, control) if options.remote_input else None
