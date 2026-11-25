@@ -218,7 +218,7 @@ class VideoJob:
                 with suppress(OSError):
                     process.stdin.close()
                 try:
-                    process.wait(.4)
+                    process.wait(1.0 if 'turn' in self.config else .4)
                 except subprocess.TimeoutExpired:
                     process.kill()
                     process.wait()

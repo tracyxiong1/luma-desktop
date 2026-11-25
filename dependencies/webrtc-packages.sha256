@@ -2,6 +2,7 @@ f203b2e2a07334d26e7e8d391bdddf20c1dd3c9a43bd40f92e50d70a69c1c551  gir1.2-glib-2.
 e182ceaf57a25534c9fee2460a04df4a887e7bde15b5aca836cee70e233016cf  gir1.2-gst-plugins-bad-1.0_1.22.0-4+deb12u7_amd64.deb
 039b90bb9e1e07e65225700dbb9f274fd385a6c9c1dffeeb891c6f664d88853d  gir1.2-gst-plugins-base-1.0_1.22.0-3+deb12u6_amd64.deb
 4bc5cca5155b3afb57c2cc3660111b7be89a8c234a0c027783cdadad4b8053d8  gir1.2-gstreamer-1.0_1.22.0-2+deb12u1_amd64.deb
+25eef092f07f9ac5c5d839603bf7e250fc1596877cba466967fcad88d0604fbe  gir1.2-nice-0.1_0.1.21-1_amd64.deb
 82d6ee1a36d36b412bb0eed400405bc24d411047ec3c69c2ab278d266462f803  gstreamer1.0-nice_0.1.21-1_amd64.deb
 bc9b5680cd0625dee5dbd39641ce181f6a7937c1e7578692ca8c228e2b43251e  gstreamer1.0-plugins-bad_1.22.0-4+deb12u7_amd64.deb
 d38e5b5b40e8a94253d7e4ee9828fffb83b0e84b34948bd11809de395feca3d4  gstreamer1.0-plugins-base_1.22.0-3+deb12u6_amd64.deb

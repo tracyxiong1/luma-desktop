@@ -15,7 +15,7 @@ import gi
 gi.require_version('Gst', '1.0')
 gi.require_version('GstSdp', '1.0')
 gi.require_version('GstWebRTC', '1.0')
-from gi.repository import Gst, GstSdp, GstWebRTC
+from gi.repository import GLib, Gst, GstSdp, GstWebRTC
 
 from webrtc_turn_tls import tls_turn_url
 
@@ -55,6 +55,28 @@ def signal_answer(peer, offer):
         peer.disconnect(handle)
 
 
+def close_turn(agent):
+    # The relay refresh runs on libnice's ICE context. This context receives
+    # the completion callback, with a bound if the relay is already gone.
+    context = GLib.MainContext.new()
+    loop = GLib.MainLoop.new(context, False)
+
+    def finished(*_):
+        loop.quit()
+        return GLib.SOURCE_REMOVE
+
+    timeout = GLib.timeout_source_new(650)
+    timeout.set_callback(finished)
+    timeout.attach(context)
+    context.push_thread_default()
+    try:
+        agent.close_async(finished)
+        loop.run()
+    finally:
+        context.pop_thread_default()
+        timeout.destroy()
+
+
 def run(config):
     offer = config['offer']
     payload = int(re.search(r'a=rtpmap:(\d+) VP8/90000', offer)[1])
@@ -69,10 +91,14 @@ def run(config):
         f'rtpvp8pay pt={payload} ! '
         f'application/x-rtp,media=video,encoding-name=VP8,clock-rate=90000,payload={payload} ! '
         'webrtcbin name=peer bundle-policy=max-bundle')
+    turn_agent = None
     try:
         peer = pipeline.get_by_name('peer')
         address = config.get('ice_address')
         turn = config.get('turn')
+        if turn:
+            gi.require_version('Nice', '0.1')
+            from gi.repository import Nice
         if address:
             ice = peer.get_property('ice-agent')
             agent = ice.get_property('agent')
@@ -81,6 +107,9 @@ def run(config):
                 raise RuntimeError('GStreamer refused the configured ICE address')
             ice.set_property('ice-tcp', False)
         if turn:
+            if not isinstance(agent, Nice.Agent):
+                raise RuntimeError('GStreamer did not provide the configured TURN agent')
+            turn_agent = agent
             peer.set_property('ice-transport-policy', GstWebRTC.WebRTCICETransportPolicy.RELAY)
             if not peer.emit('add-turn-server', turn['url']):
                 raise RuntimeError('GStreamer refused the configured TURN endpoint')
@@ -126,7 +155,12 @@ def run(config):
             set_state(pipeline, state)
             print(json.dumps({'state': command}), flush=True)
     finally:
-        pipeline.set_state(Gst.State.NULL)
+        try:
+            if turn_agent is not None:
+                pipeline.set_state(Gst.State.PAUSED)
+                close_turn(turn_agent)
+        finally:
+            pipeline.set_state(Gst.State.NULL)
 
 
 def set_state(pipeline, state):

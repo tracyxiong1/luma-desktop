@@ -388,7 +388,12 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
             except AssertionError as error:
                 if len(offer_responses) > response_count and offer_responses[-1].status >= 400:
                     lines = offers[-1]['offer'].splitlines()
-                    detail = {'response': offer_responses[-1].json(),
+                    response = offer_responses[-1]
+                    try:
+                        rejection = response.json()
+                    except BrowserError:
+                        rejection = {'status': response.status}
+                    detail = {'response': rejection,
                               'media': [line for line in lines if line.startswith('m=')],
                               'directions': [line for line in lines if line in
                                              ('a=recvonly', 'a=sendrecv', 'a=sendonly', 'a=inactive')],
@@ -572,6 +577,15 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
         (commands / 'draw').touch()
         wait(lambda: (commands / 'keyboard').exists(), 'locker receives the original input focus')
         stopped(workers[-1])
+        if turn_fixture:
+            def released_allocations():
+                log = (output / 'coturn.log').read_text()
+                return len(re.findall(r': refreshed,[^\n]*username=<[^>]*:luma-desktop-[^>]+>, lifetime=0(?:,|$)', log,
+                                      flags=re.MULTILINE))
+
+            wait(lambda: released_allocations() >= len(workers),
+                 'the relay confirms each stopped desktop allocation before unlock')
+            turn_released = released_allocations()
         locked = {**offers[-1], 'id': str(uuid4()), 'sequence': offers[-1]['sequence'] + 1}
         rejection = post('/video/offer', locked)
         assert rejection.status == 409 and rejection.json()['error'] == 'video_locked'
@@ -767,6 +781,7 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
             outcome['split_network'] = network_report
         if turn_fixture:
             outcome['wire_signaling']['credentials_require_active_unlocked_lease'] = True
+            outcome['wire_signaling']['desktop_allocations_released_before_unlock'] = turn_released
         if sustained is not None:
             outcome['sustained_video'] = sustained
         if control_faults:

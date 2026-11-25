@@ -163,7 +163,7 @@ def turn_network(stack, output, browser, prefix, fixture, test_config):
         f'listening-ip={TURN_DESKTOP}', f'listening-ip={TURN_BROWSER}', f'relay-ip={TURN_DESKTOP}',
         f'listening-port={TURN_LISTENER_PORT}', f'min-port={TURN_PORTS[0]}', f'max-port={TURN_PORTS[1]}',
         'realm=luma-test.invalid', 'use-auth-secret', f'static-auth-secret={settings["secret"]}',
-        'no-dtls', 'no-cli', 'no-tcp-relay', 'relay-threads=1', 'user-quota=4',
+        'no-dtls', 'no-cli', 'no-tcp-relay', 'relay-threads=1', 'user-quota=4', 'verbose',
         f'userdb={output / "coturn.db"}', f'pidfile={output / "coturn.pid"}', 'log-file=stdout',
     ]
     if transport != 'tcp':
