@@ -259,8 +259,10 @@ def prepare_screencast(candidate):
 
 def build(candidate, profile):
     env = dict(bundle_environment(), CARGO_TARGET_DIR=str(candidate/'target'))
-    for name in ('CARGO_BUILD_TARGET', 'RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS'):
+    for name in ('CARGO_BUILD_TARGET', 'RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS', 'LUMA_RELEASE_CARGO_CACHE'):
         env.pop(name, None)
+    if (candidate/'scripts/build_release_cargo.py').is_file():
+        env['LUMA_RELEASE_CARGO_CACHE'] = str(ROOT/'.local/release-cargo')
     args = ['--release'] if profile == 'release' else []
     subprocess.run(['bash', 'scripts/build.sh', *args], cwd=candidate, env=env, check=True, stdout=sys.stderr)
     target = candidate/'target'
@@ -275,9 +277,11 @@ def build(candidate, profile):
         shutil.rmtree(helper_cache)
     for name in BUILD_CACHE:
         (local/name).unlink()
-    for name in ('smithay', 'winit'):
-        shutil.rmtree(local/f'{name}-patched')
-        (local/f'bootstrap-{name}.lock').unlink()
+    for name in ('smithay', 'smithay-client-toolkit', 'winit'):
+        prepared = local/f'{name}-patched'
+        if prepared.is_dir():
+            shutil.rmtree(prepared)
+        (local/f'bootstrap-{name}.lock').unlink(missing_ok=True)
     font_link = local/'fonts-current'
     selected_font = font_link.resolve(strict=True).relative_to(local)
     font_link.unlink()

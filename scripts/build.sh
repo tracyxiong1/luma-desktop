@@ -11,6 +11,10 @@ cd "$LUMA_ROOT"
 /usr/bin/python3 scripts/portal_sandbox.py --check
 /usr/bin/python3 -B scripts/build_native_helpers.py files-placement
 scripts/build-session-lock.sh
-cargo build --locked "$@"
+if [[ -n ${LUMA_RELEASE_CARGO_CACHE:-} ]]; then
+    /usr/bin/python3 -B scripts/build_release_cargo.py --cache "$LUMA_RELEASE_CARGO_CACHE" "$@"
+else
+    cargo build --locked "$@"
+fi
 /usr/bin/python3 scripts/qt_runtime.py
 python -m compileall -q shell settings files
