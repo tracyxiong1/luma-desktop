@@ -48,58 +48,64 @@
     <h2 id="local-text-title">本机输入</h2>
     <button id="local-text-close" type="button">关闭</button>
   </div>
-  <label for="local-text">要插入到远端输入框的文本</label>
-  <textarea id="local-text" rows="4" spellcheck="false" autocomplete="off" disabled></textarea>
-  <div class="text-actions">
-    <span id="local-text-count"></span>
-    <button id="local-text-submit" type="button" disabled>插入</button>
+  <div class="dialog-body">
+    <label for="local-text">要插入到远端输入框的文本</label>
+    <textarea id="local-text" rows="4" spellcheck="false" autocomplete="off" disabled></textarea>
+    <div class="text-actions">
+      <span id="local-text-count"></span>
+      <button id="local-text-submit" type="button" disabled>插入</button>
+    </div>
+    <p id="local-text-status" role="status"></p>
   </div>
-  <p id="local-text-status" role="status"></p>
 </dialog>
 <dialog id="clipboard-panel" aria-labelledby="clipboard-title">
   <div class="dialog-heading">
     <h2 id="clipboard-title">剪贴板</h2>
     <form method="dialog"><button>关闭</button></form>
   </div>
-  <label for="clipboard-text">文本</label>
-  <textarea id="clipboard-text" rows="6" spellcheck="false" autocomplete="off"></textarea>
-  <img id="clipboard-image" alt="剪贴板图片预览" hidden>
-  <p id="clipboard-limit"></p>
-  <div class="clipboard-actions">
-    <button id="clipboard-send" type="button">发送到远端</button>
-    <button id="clipboard-receive" type="button">读取远端</button>
-    <button id="clipboard-receive-image" type="button" hidden>读取图片</button>
-    <button id="clipboard-copy" type="button">复制到本机</button>
+  <div class="dialog-body">
+    <label for="clipboard-text">文本</label>
+    <textarea id="clipboard-text" rows="6" spellcheck="false" autocomplete="off"></textarea>
+    <img id="clipboard-image" alt="剪贴板图片预览" hidden>
+    <p id="clipboard-limit"></p>
+    <div class="clipboard-actions">
+      <button id="clipboard-send" type="button">发送到远端</button>
+      <button id="clipboard-receive" type="button">读取远端</button>
+      <button id="clipboard-receive-image" type="button" hidden>读取图片</button>
+      <button id="clipboard-copy" type="button">复制到本机</button>
+    </div>
+    <p id="clipboard-status" role="status"></p>
   </div>
-  <p id="clipboard-status" role="status"></p>
 </dialog>
 <dialog id="files-panel" aria-labelledby="files-title">
   <div class="dialog-heading">
     <h2 id="files-title">文件传输</h2>
     <form method="dialog"><button>关闭</button></form>
   </div>
-  <label for="files-input">上传到远端 Remote Inbox</label>
-  <div class="files-upload-row">
-    <input id="files-input" type="file" multiple>
-    <button id="files-upload" type="button">上传</button>
-  </div>
-  <div class="files-upload-row">
-    <label for="files-folder-input">选择文件夹</label>
-    <input id="files-folder-input" type="file" webkitdirectory>
-    <button id="files-folder-upload" type="button">上传文件夹</button>
-  </div>
-  <p id="files-folder-drop" class="files-folder-drop">拖入一个文件夹，可保留空目录。</p>
-  <p id="files-limit"></p>
-  <ul id="files-results" aria-label="上传结果"></ul>
-  <div class="files-section">
-    <h3>从远端 Remote Outbox 下载</h3>
-    <div class="files-download-actions">
-      <button id="files-archive" type="button">下载 ZIP</button>
-      <button id="files-refresh" type="button">刷新</button>
+  <div class="dialog-body">
+    <label for="files-input">上传到远端 Remote Inbox</label>
+    <div class="files-upload-row">
+      <input id="files-input" type="file" multiple>
+      <button id="files-upload" type="button">上传</button>
     </div>
+    <div class="files-upload-row">
+      <label for="files-folder-input">选择文件夹</label>
+      <input id="files-folder-input" type="file" webkitdirectory>
+      <button id="files-folder-upload" type="button">上传文件夹</button>
+    </div>
+    <p id="files-folder-drop" class="files-folder-drop">拖入一个文件夹，可保留空目录。</p>
+    <p id="files-limit"></p>
+    <ul id="files-results" aria-label="上传结果"></ul>
+    <div class="files-section">
+      <h3>从远端 Remote Outbox 下载</h3>
+      <div class="files-download-actions">
+        <button id="files-archive" type="button">下载 ZIP</button>
+        <button id="files-refresh" type="button">刷新</button>
+      </div>
+    </div>
+    <ul id="files-outbox"></ul>
+    <p id="files-status" role="status"></p>
   </div>
-  <ul id="files-outbox"></ul>
-  <p id="files-status" role="status"></p>
 </dialog>
 <footer>
   <span id="render-scale"></span>

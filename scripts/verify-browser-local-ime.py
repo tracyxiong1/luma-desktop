@@ -12,7 +12,7 @@ import tempfile
 
 from playwright.sync_api import Error as BrowserError, expect, sync_playwright
 
-from browser_fixture import BrowserFixture
+from browser_fixture import BrowserFixture, dialog_action_layout
 from control_client import ControlClient
 from validation import path_identity, wait
 from validation_dock import activate_window
@@ -211,8 +211,19 @@ def exercise(view, browser, record, use_system_ime):
     expect(submit).to_be_enabled()
     assert view.leases[-1] == original_lease and view.window(QT_NOTE)['id'] == original_window
     read(qt_log, '')
-    view.submit()
+    resize_output(lambda: page.set_viewport_size({'width':320, 'height':150}))
+    expect(field).to_be_focused()
+    page.keyboard.press('Tab')
+    expect(submit).to_be_focused()
+    short_panel = dialog_action_layout(submit)
+    assert short_panel['actionHit'] and short_panel['closeHit'], short_panel
+    page.keyboard.press('Enter')
     read(qt_log, '你好')
+    expect(field).not_to_be_visible()
+    assert view.leases[-1] == original_lease and view.window(QT_NOTE)['id'] == original_window
+    record('the short local input dialog retains Close while submitting into the same Notes',
+           layout=short_panel)
+    resize_output(lambda: page.set_viewport_size(viewport))
     assert view.generation() == clipboard_generation
     record('trusted browser composition commits only after Insert, with no clipboard mutation',
            system_ime=use_system_ime, browser_events=page.evaluate('window.compositionEvents'))

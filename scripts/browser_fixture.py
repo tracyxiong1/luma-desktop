@@ -9,6 +9,20 @@ from validation import wait
 from display_lease import DisplayLease, wait_xserver
 
 
+def dialog_action_layout(action):
+    return action.evaluate("""action => {
+        const dialog = action.closest('dialog');
+        const close = dialog.querySelector('.dialog-heading button');
+        function hit(control) {
+            const {left, top, width, height} = control.getBoundingClientRect();
+            return control.contains(document.elementFromPoint(left + width / 2, top + height / 2));
+        }
+        return { actionHit: hit(action), closeHit: hit(close),
+                 actionTop: Math.round(action.getBoundingClientRect().top),
+                 closeTop: Math.round(close.getBoundingClientRect().top) };
+    }""")
+
+
 class BrowserFixture:
     def __init__(self, run, playwright, size=(1440, 1040), *, environment=None,
                  firefox=False, firefox_executable=None, firefox_prefs=None, device_scale_factor=1):

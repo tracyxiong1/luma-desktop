@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 from PIL import Image, ImageChops
 from playwright.sync_api import expect, sync_playwright
 
-from browser_fixture import BrowserFixture
+from browser_fixture import BrowserFixture, dialog_action_layout
 from capture import capture
 from control_client import ControlClient
 from releasectl import Releases
@@ -336,14 +336,19 @@ def exercise_firefox(desk, browser, run, browser_home, record):
     desk.button.click()
     desk.field.fill(transferred)
     with page.expect_response(applied_output) as output:
-        page.set_viewport_size({'width':960, 'height':730})
+        page.set_viewport_size({'width':320, 'height':150})
     assert output.value.ok
     desk.ready()
     after_width = control.state()['state']['outputs'][0]['physical_width']
     assert after_width < before_width and desk.leases[-1] == active_lease
     expect(desk.field).to_be_focused()
     expect(desk.field).to_have_value(transferred)
-    desk.panel.locator('#clipboard-send').click()
+    send = desk.panel.locator('#clipboard-send')
+    page.keyboard.press('Tab')
+    expect(send).to_be_focused()
+    short_clipboard = dialog_action_layout(send)
+    assert short_clipboard['actionHit'] and short_clipboard['closeHit'], short_clipboard
+    page.keyboard.press('Enter')
     expect(desk.status).to_contain_text('已发送')
     desk.close_panel()
     with page.expect_response(applied_output) as output:
@@ -377,6 +382,7 @@ def exercise_firefox(desk, browser, run, browser_home, record):
 
     binary = bytes(range(256))*64
     root = run/'remote-files'
+    page.set_viewport_size({'width':320, 'height':150})
     page.locator('#files-open').click()
     status = page.locator('#files-status')
     expect(status).to_contain_text('没有可下载')
@@ -388,16 +394,23 @@ def exercise_firefox(desk, browser, run, browser_home, record):
     assert (root/'Inbox'/source).read_bytes()==binary
     (root/'Outbox'/source).write_bytes(binary)
     page.locator('#files-refresh').click()
+    download = page.locator('#files-outbox').get_by_role('button',name=source,exact=True)
+    download.focus()
+    short_files = dialog_action_layout(download)
+    assert short_files['actionHit'] and short_files['closeHit'], short_files
     with page.expect_download(timeout=12000) as event:
-        page.locator('#files-outbox').get_by_role('button',name=source,exact=True).click()
+        page.keyboard.press('Enter')
     actual = event.value
     assert actual.suggested_filename==source
     target = browser_home/'firefox-download.bin'
     actual.save_as(target)
     assert target.read_bytes()==binary
     page.locator('#files-panel').get_by_role('button',name='关闭').click()
+    page.set_viewport_size(viewport)
     record('Firefox file picker and download preserve a real binary file and Unicode filename',
            downloaded_sha256=hashlib.sha256(binary).hexdigest())
+    record('Firefox short clipboard and file dialogs keep Close reachable from their transfer actions',
+           clipboard=short_clipboard, files=short_files)
 
     old_lease = desk.leases[-1]
     page.locator('#fit').uncheck()
