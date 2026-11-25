@@ -124,6 +124,8 @@ OpenDocument 文件也可搜索正文，覆盖 ODT 标题和段落、ODS 单元�
 
 应用菜单里，Home 和 End 跳到当前菜单的第一项或最后一项可用命令。上下箭头跳过分组标题和禁用项，焦点所在行会滚入视野。[长菜单键盘验证](docs/verification/2026-11-20-m3-gtk-menu-state.md#长应用菜单的键盘导航)
 
+应用在菜单打开时禁用当前命令，列表焦点会移到邻近的可用命令。确认新命令需要重新按 Enter。[菜单焦点验证](docs/verification/2026-11-20-m3-gtk-menu-state.md#命令禁用后的焦点恢复)
+
 通过 XWayland 运行的 GTK 3 和 GTK 4 应用导出菜单后，也可从 **App Menu** 使用。Shell 通过 XRes 核对菜单所属进程。用 `scripts/run-session.sh --with-gtk4-x11` 启动 XWayland 上的 GTK 4 样例。[动作命名空间和条件隐藏验证](docs/verification/2026-11-20-m3-gtk-menu-visibility.md)
 
 用 `scripts/run-session.sh --with-qt-appmenu` 启用 Qt Widgets 全局菜单。通过 XWayland 运行 Qt 应用时同时添加 `--with-x11`。支持导出菜单的 Qt 6.11.3 应用可在顶部栏使用 **App Menu**，默认会话使用应用自己的菜单。[Qt 应用菜单验证](docs/verification/2026-11-20-m3-qt-application-menu.md)
