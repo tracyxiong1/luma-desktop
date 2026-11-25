@@ -34,9 +34,9 @@ pub(crate) struct WindowFit {
     translation: Point<f64, Logical>,
 }
 
-struct FloatingPosition {
-    rect: Rectangle<i32, Logical>,
-    clamped_offset: Option<Point<i32, Logical>>,
+pub(crate) struct FloatingPosition {
+    pub(crate) rect: Rectangle<i32, Logical>,
+    pub(crate) clamped_offset: Option<Point<i32, Logical>>,
 }
 
 impl WindowFit {
@@ -355,7 +355,7 @@ impl Luma {
         Some(self.fit_floating_position(window, rect, area, source.loc))
     }
 
-    fn fit_floating_position(
+    pub(crate) fn fit_floating_position(
         &self,
         window: &Window,
         mut rect: Rectangle<i32, Logical>,
@@ -392,11 +392,12 @@ impl Luma {
         area: Rectangle<i32, Logical>,
     ) -> Point<i32, Logical> {
         let target = self.fit_floating_position(window, rect, area, area.loc);
-        let temporarily_fitted = self
-            .window_layouts
-            .get(window)
-            .and_then(|layout| layout.before_output_fit)
-            .is_some_and(|preferred| preferred != rect.size);
+        let temporarily_fitted = self.window_layouts.get(window).is_some_and(|layout| {
+            layout.configured_floating_fit.is_some()
+                || layout
+                    .before_output_fit
+                    .is_some_and(|preferred| preferred != rect.size)
+        });
         // A small buffer can fit the old position before the preferred size
         // arrives. Keep the offset until that larger rectangle also fits.
         if target.clamped_offset.is_some() || !temporarily_fitted {
@@ -1099,6 +1100,14 @@ impl Luma {
                 if transferring {
                     if let Some(area) = self.window_work_area(window) {
                         return crate::window_state::fit_window_origin(
+                            Rectangle::new(rect.loc, size),
+                            area,
+                        );
+                    }
+                } else if latest_committed && self.supports_floating_fit(window) {
+                    if let Some(area) = self.window_work_area(window) {
+                        return self.restore_floating_position(
+                            window,
                             Rectangle::new(rect.loc, size),
                             area,
                         );

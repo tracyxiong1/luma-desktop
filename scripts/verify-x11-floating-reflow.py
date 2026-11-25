@@ -260,6 +260,21 @@ def exercise(desk, remote, home, xterm, result):
 
     set_hints(**aspect_hints)
     assert output(1280, 900) == wide
+    activate_window_menu(desk.control, desk.run, gtk['id'], desk.send)
+    w = window(GTK)
+    px, py = w['x'] + 150, w['y'] + 24
+    dx, dy = 260 - w['x'], 100 - w['y']
+    move(px - 16, py)
+    move(px, py)
+    desk.send('mousedown', 1)
+    try:
+        for fraction in (0.25, 0.5, 0.75, 1):
+            desk.send('sleep', .08)
+            move(px + round(dx*fraction), py + round(dy*fraction))
+    finally:
+        desk.send('mouseup', 1)
+    initial_gtk = wait(lambda: w if (w := window(GTK)) and abs(w['x']-260) <= 1 and abs(w['y']-100) <= 1 else None,
+                       'the real title drag sets the saved GTK window position')
     snapshot('before_layout_restore', GTK, gtk, (896, 672), wide)
     query('xdotool', 'windowsize', str(terminal['x11_id']), *map(str, initial))
     snapshot('before_layout_restore', XTERM, terminal, initial, wide)
@@ -304,8 +319,9 @@ def exercise(desk, remote, home, xterm, result):
     request_state(terminal, 'remove', 'horizontal', '--second', 'vertical')
     snapshot('second_narrow_layout_restore', XTERM, terminal, tmp_size, narrow)
     assert output(1280, 900) == wide
-    snapshot('expanded_after_layout_restore', GTK, gtk, (896, 672), wide)
+    expanded_gtk = snapshot('expanded_after_layout_restore', GTK, gtk, (896, 672), wide)
     snapshot('expanded_after_layout_restore', XTERM, terminal, initial, wide)
+    assert (expanded_gtk['x'], expanded_gtk['y']) == (initial_gtk['x'], initial_gtk['y'])
     result['checks'].append('the_same_x11_windows_recover_their_original_size_after_nested_layout_changes')
 
     request_state(gtk, 'add', 'fullscreen')

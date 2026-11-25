@@ -98,6 +98,7 @@ def main():
             wait(lambda:note() and note()['visible'] and shell(),'mapped Qt windows')
             if not remote:ev('windowfocus','--sync',session['host_window'])
             text('geometry','geometry');original=note(); original_rect=rect(original)
+            initial_output = output()
             light = json.loads((ROOT/'ui/tokens.json').read_text())['colors']['light']
             active_colors = {'close': light['chromeClose'], 'minimize': light['chromeMinimize'],
                              'fullscreen': light['chromeFullscreen']}
@@ -266,6 +267,18 @@ def main():
             assert denied['status']=='rejected' and denied['reason']=='shell_peer_mismatch',denied
             result['ordinary_peer_rejection']=denied
             record('Shell cannot be filled or fullscreened through the application control API')
+            dimensions = {name: initial_output[name] for name in ('width', 'height', 'scale')}
+            change = (remote.configure_output(**dimensions) if remote else
+                      control.request('configure_output', **dimensions))
+            assert change['status'] == 'accepted', change
+            wait(lambda: output()['presented_configuration_id'] == change['configuration_id'],
+                 'the original wide output is presented again')
+            expanded = wait(lambda: (w := note()) and not w['layout_pending'] and
+                            rect(w)[2:] == original_rect[2:] and w, 'the original floating size returns')
+            result['expanded_floating_origin'] = dict(expected=original_rect, observed=rect(expanded))
+            mode(False, False, original_rect)
+            assert (note()['id'], note()['pid']) == (original['id'], original['pid'])
+            record('the original floating position returns after leaving fullscreen and fill on a smaller output')
             result['final_note']=note()
         result['passed']=True
     except Exception as error:

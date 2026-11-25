@@ -5,13 +5,29 @@ use smithay::{
     backend::renderer::utils::with_renderer_surface_state,
     desktop::Window,
     reexports::wayland_server::Resource,
-    utils::{Logical, Rectangle, Size},
+    utils::{Logical, Point, Rectangle, Size},
     wayland::seat::WaylandFocus,
     xwayland::{xwm::WmWindowType, X11Surface, XWaylandClientData},
 };
 
 use crate::tiling::size_refusal;
 use crate::Luma;
+
+struct X11LayoutTarget {
+    rect: Rectangle<i32, Logical>,
+    fitted: bool,
+    clamped_offset: Option<Point<i32, Logical>>,
+}
+
+impl X11LayoutTarget {
+    fn exact(rect: Rectangle<i32, Logical>) -> Self {
+        Self {
+            rect,
+            fitted: false,
+            clamped_offset: None,
+        }
+    }
+}
 
 pub(crate) fn x11_can_fit(surface: &X11Surface) -> bool {
     !surface.is_override_redirect()
@@ -213,18 +229,17 @@ impl Luma {
     }
 
     pub fn x11_layout_geometry(&self, window: &Window) -> Option<Rectangle<i32, Logical>> {
-        self.x11_layout_target(window).map(|(rect, _)| rect)
+        self.x11_layout_target(window).map(|target| target.rect)
     }
 
-    /// Compute the configure target and whether it fitted a saved floating size.
-    fn x11_layout_target(&self, window: &Window) -> Option<(Rectangle<i32, Logical>, bool)> {
+    fn x11_layout_target(&self, window: &Window) -> Option<X11LayoutTarget> {
         let layout = self.window_layouts.get(window)?;
         let output = self.layout_output(window, layout)?;
         if layout.fullscreen {
             return self
                 .space
                 .output_geometry(&output)
-                .map(|rect| (rect, false));
+                .map(X11LayoutTarget::exact);
         }
         let mut rect = self
             .layout_floating_rect(window, layout)
@@ -232,29 +247,48 @@ impl Luma {
         let work = self.output_work_area(&output)?;
         if layout.before_output_fit.is_some() {
             rect.loc = crate::window_state::fit_window_origin(rect, work);
-            return Some((rect, false));
+            return Some(X11LayoutTarget::exact(rect));
         }
         if let Some(tile) = layout.tile.filter(|_| layout.drag_restore.is_none()) {
-            return Some((tile.rect(work), false));
+            return Some(X11LayoutTarget::exact(tile.rect(work)));
         }
         if layout.maximized == (false, false)
             && layout.floating.is_some()
             && self.mapped_windows.contains(window)
-            && (rect.size.w > work.size.w || rect.size.h > work.size.h)
         {
             if let Some(surface) = window.x11_surface().filter(|surface| x11_can_fit(surface)) {
-                let fitted =
-                    fit_x11_size(surface, rect.size, work.size).filter(|&size| size != rect.size);
+                let exceeds = rect.size.w > work.size.w || rect.size.h > work.size.h;
+                let fitted = exceeds
+                    .then(|| fit_x11_size(surface, rect.size, work.size))
+                    .flatten()
+                    .filter(|&size| size != rect.size);
                 rect.size = fitted.unwrap_or(rect.size);
-                rect.loc = layout.drag_restore.map_or_else(
-                    || crate::window_state::fit_window_origin(rect, work),
-                    |drag| drag.location(rect.size),
-                );
-                return Some((rect, fitted.is_some()));
+                if layout.drag_restore.is_none() && layout.transfer_output.is_none() {
+                    let position = self.fit_floating_position(window, rect, work, work.loc);
+                    return Some(X11LayoutTarget {
+                        rect: position.rect,
+                        fitted: fitted.is_some(),
+                        clamped_offset: position.clamped_offset,
+                    });
+                }
+                if exceeds {
+                    rect.loc = layout.drag_restore.map_or_else(
+                        || crate::window_state::fit_window_origin(rect, work),
+                        |drag| drag.location(rect.size),
+                    );
+                    return Some(X11LayoutTarget {
+                        rect,
+                        fitted: fitted.is_some(),
+                        clamped_offset: None,
+                    });
+                }
             }
         }
         if let Some(drag) = layout.drag_restore {
-            return Some((Rectangle::new(drag.location(rect.size), rect.size), false));
+            return Some(X11LayoutTarget::exact(Rectangle::new(
+                drag.location(rect.size),
+                rect.size,
+            )));
         }
         let output = self.space.output_geometry(&output)?;
         if layout.maximized.0 {
@@ -281,7 +315,7 @@ impl Luma {
                 output.loc.y + (output.size.h - rect.size.h).max(0),
             );
         }
-        Some((rect, false))
+        Some(X11LayoutTarget::exact(rect))
     }
 
     fn x11_tile_is_invalid(&self, window: &Window) -> bool {
@@ -316,14 +350,18 @@ impl Luma {
         if self.x11_tile_is_invalid(window) {
             self.window_layouts.get_mut(window).unwrap().tile = None;
         }
-        let Some((rect, fitted)) = self.x11_layout_target(window) else {
+        let Some(target) = self.x11_layout_target(window) else {
             return;
         };
+        if let Some(offset) = target.clamped_offset {
+            self.floating_position_offsets
+                .insert(window.clone(), offset);
+        }
         self.window_layouts
             .get_mut(window)
             .unwrap()
-            .configured_floating_fit = fitted.then_some(rect);
-        self.send_x11_layout(window, surface, rect);
+            .configured_floating_fit = target.fitted.then_some(target.rect);
+        self.send_x11_layout(window, surface, target.rect);
     }
 
     pub(crate) fn move_x11_floating_window(
