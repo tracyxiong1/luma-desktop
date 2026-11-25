@@ -48,6 +48,10 @@ class ControlConnectionLost(Exception):
 
 
 class GatewayServer(LibProxyServer):
+    # A replacement gateway can bind the same port while old TCP connections
+    # finish closing. A live listener still owns the port exclusively.
+    allow_reuse_address = True
+
     def service_actions(self):
         super().service_actions()
         if self.input_owner.control_connection_lost():
@@ -884,6 +888,7 @@ def main():
     parser.add_argument('--source-epoch', required=True)
     parser.add_argument('--exporter-pid', type=int, required=True)
     parser.add_argument('--exporter-start-ticks', required=True)
+    parser.add_argument('--listen-port', type=int, default=0)
     parser.add_argument('--https-origin', type=https_origin)
     parser.add_argument('--follow-window', action='store_true')
     parser.add_argument('--ime', action='store_true')
@@ -897,6 +902,8 @@ def main():
     parser.add_argument('--video-window', type=int)
     parser.add_argument('--video-runtime', type=Path)
     args = parser.parse_args()
+    if not 0 <= args.listen_port <= 65535:
+        parser.error('--listen-port must be between 0 and 65535')
     if not re.fullmatch(r'[0-9a-fA-F]{32}', args.source_epoch) or args.exporter_pid <= 0 or not re.fullmatch(r'[0-9]+', args.exporter_start_ticks):
         parser.error('Invalid remote source or exporter process identity')
     video_arguments = (args.video_address, args.video_window, args.video_runtime)
@@ -911,8 +918,11 @@ def main():
             turn = TurnRelay(args.video_turn_config)
         except (OSError, ValueError) as error:
             parser.error(str(error))
-    server = GatewayServer(RequestHandlerClass=Handler, listen_host='127.0.0.1', listen_port=0,
-                           web=str(ROOT / 'remote'), unix_target=args.socket)
+    try:
+        server = GatewayServer(RequestHandlerClass=Handler, listen_host='127.0.0.1', listen_port=args.listen_port,
+                               web=str(ROOT / 'remote'), unix_target=args.socket)
+    except OSError as error:
+        parser.exit(1, f'Cannot listen on 127.0.0.1:{args.listen_port}: {error}\n')
     server.daemon_threads = True
     server.secret = secrets.token_urlsafe(32)
     server.cookie_name = 'luma_session_' + str(server.server_address[1])

@@ -332,6 +332,8 @@ def session_options():
                         help="reserve a native validation host extent; default: 1280x800")
     remote_mode = parser.add_mutually_exclusive_group()
     remote_mode.add_argument("--with-remote", action="store_true")
+    parser.add_argument("--remote-port", type=int,
+                        help="keep this loopback port across remote gateway restarts")
     parser.add_argument("--remote-https-origin", type=https_origin,
                         help="allow this exact HTTPS origin through a reverse proxy")
     parser.add_argument("--remote-follow-window", action="store_true",
@@ -415,6 +417,11 @@ def launch_generation(parser, args, core_recovery=None):
             parser.error(f'Prepare the pinned widget sandbox with scripts/portal_sandbox.py ({error})')
     if args.remote_follow_window and not args.with_remote:
         parser.error("--remote-follow-window requires --with-remote")
+    if args.remote_port is not None:
+        if not args.with_remote:
+            parser.error("--remote-port requires --with-remote")
+        if not 1 <= args.remote_port <= 65535:
+            parser.error("--remote-port must be between 1 and 65535")
     if args.remote_https_origin and not args.with_remote:
         parser.error("--remote-https-origin requires --with-remote")
     if args.with_remote_clipboard and not args.with_remote:
@@ -1319,6 +1326,7 @@ def launch_generation(parser, args, core_recovery=None):
                               '--socket', str(rfb_socket), '--source-epoch', source_epoch,
                               '--exporter-pid', str(exporter.pid),
                               '--exporter-start-ticks', exporter_identity['start_ticks'],
+                              *(['--listen-port', str(args.remote_port)] if args.remote_port is not None else []),
                               *(['--https-origin', args.remote_https_origin] if args.remote_https_origin else []),
                               *(['--follow-window'] if args.remote_follow_window else []),
                               *(['--ime'] if args.with_ime else []),
@@ -1342,6 +1350,8 @@ def launch_generation(parser, args, core_recovery=None):
                             exporter_start_ticks=exporter_identity['start_ticks'])
             if any(str(metadata.get(key)) != str(value) for key, value in expected.items()):
                 raise RuntimeError('Gateway readiness metadata does not match this source')
+            if args.remote_port is not None and metadata.get('port') != args.remote_port:
+                raise RuntimeError('Gateway readiness metadata does not match the requested port')
             subprocess.run(['xdotool', 'windowfocus', '--sync', host_window],
                            env=env, check=True, capture_output=True)
             return metadata
