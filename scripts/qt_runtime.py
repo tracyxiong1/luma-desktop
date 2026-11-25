@@ -32,10 +32,12 @@ LIST_SELECTION_PATCH = 'dependencies/qt-wayland/0017-batch-file-list-selection-n
 CARET_PATCH = 'dependencies/qt-wayland/0018-coalesce-duplicate-atspi-caret-events.patch'
 ANNOUNCEMENT_LISTENER_PATCH = 'dependencies/qt-wayland/0019-track-atspi-announcement-listeners.patch'
 TRANSIENT_PARENT_PATCH = 'dependencies/qt-wayland/0020-live-transient-parents.patch'
+POPUP_ACCESSIBLE_TREE_PATCH = 'dependencies/qt-wayland/0021-expose-visible-popup-accessibility-roots.patch'
 PATCHES = (PATCH, FOCUS_PATCH, POINTER_FOCUS_PATCH, RECEIPT_PATCH, ATSPI_PATCH, POPUP_PATCH, CONTEXT_PATCH,
            DOCK_ENTRY_PATCH, POSITION_PATCH, ENTRY_ROOTS_PATCH, POINTER_MENU_PATCH, NOTIFY_PATCH,
            DESTROYED_RECEIPT_PATCH, POINTER_ENTER_PATCH, ACCESSIBLE_POPUP_PATCH, POINTER_DRAG_PATCH,
-           LIST_SELECTION_PATCH, CARET_PATCH, ANNOUNCEMENT_LISTENER_PATCH, TRANSIENT_PARENT_PATCH)
+           LIST_SELECTION_PATCH, CARET_PATCH, ANNOUNCEMENT_LISTENER_PATCH, TRANSIENT_PARENT_PATCH,
+           POPUP_ACCESSIBLE_TREE_PATCH)
 SOURCE_LOCK = 'dependencies/qt-wayland/source.json'
 PROTOCOL = 'protocols/luma-shell-input-v1.xml'
 BUILD_INPUTS = (*PATCHES, SOURCE_LOCK, PROTOCOL,

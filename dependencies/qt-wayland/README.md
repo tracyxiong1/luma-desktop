@@ -91,3 +91,7 @@ Shell 在准确 contentItem.windowChanged 所给出的隐藏 Popup QWindow 上�
 ## 已显示窗口的父窗变更
 
 补丁 0020 让当前 xdg-toplevel 响应 `QWindow::transientParentChanged`，可给仍显示的对话框清除或更换父窗。QtGui 同时重新核对受活动模态影响的顶层窗口，并拒绝循环父窗关系。xdg-popup 仍使用创建时的父窗。[Qt QWindow API](https://doc.qt.io/qt-6/qwindow.html#transientParent-prop) · [模态验证](../../docs/verification/2026-11-06-m0-modal.md#qt-已显示对话框的父窗变更)
+
+## 独立弹窗的无障碍树
+
+补丁 0021 让可见的独立弹窗进入应用的无障碍树。弹窗需要有瞬态父窗，其无障碍对象也需要将应用报告为直接父节点。已经隶属于其他窗口的菜单保留原有层级。弹窗关闭后会从应用子节点中移除。[弹窗树与读屏验证](../../docs/verification/2026-11-20-m3-gtk-menu-state.md#独立弹窗进入无障碍树)

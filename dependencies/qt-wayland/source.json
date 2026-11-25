@@ -115,6 +115,11 @@
       "path": "dependencies/qt-wayland/0020-live-transient-parents.patch",
       "sha256": "4c0afedd3394a32d3d05c5837c033c465bbe7f38b99e6b41666f8579be378663",
       "bytes": 4796
+    },
+    {
+      "path": "dependencies/qt-wayland/0021-expose-visible-popup-accessibility-roots.patch",
+      "sha256": "0e7176f652aa23720d27e2cc4c06f8ef939889d70ce1a4ffba47908d7f4dad53",
+      "bytes": 1401
     }
   ],
   "protocol": {
@@ -138,6 +143,10 @@
     "src/gui/accessible/linux/qspiapplicationadaptor_p.h": {
       "sha256": "d3235543ff0dcb3a1d8747b9adaad6daf5bb31f7705dd6b4e08250efffd61e26",
       "bytes": 1481
+    },
+    "src/gui/accessible/qaccessibleobject.cpp": {
+      "sha256": "9db8668131fdd8a275a0ad716bbd6fc60cc3297a7a03d56629d2413a3c8a584f",
+      "bytes": 4895
     },
     "src/gui/kernel/qguiapplication.cpp": {
       "sha256": "e15a5af4df61c49be9be4132ce2b4faee5c5abc313badf1efe5e6875a669cd2a",

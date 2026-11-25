@@ -1,0 +1,37 @@
+diff --git a/src/gui/accessible/qaccessibleobject.cpp b/src/gui/accessible/qaccessibleobject.cpp
+--- a/src/gui/accessible/qaccessibleobject.cpp
++++ b/src/gui/accessible/qaccessibleobject.cpp
+@@ -119,19 +119,25 @@
+     return nullptr;
+ }
+ 
+-// all toplevel windows except popups
+ static QObjectList topLevelObjects()
+ {
+     QObjectList list;
+     const QWindowList tlw(QGuiApplication::topLevelWindows());
+-    for (int i = 0; i < tlw.size(); ++i) {
+-        QWindow *w = tlw.at(i);
+-        if (w->type() != Qt::Popup) {
+-            if (QAccessibleInterface *root = w->accessibleRoot()) {
+-                if (root->object())
+-                    list.append(root->object());
+-            }
++    for (QWindow *window : tlw) {
++        const bool popup = window->type() == Qt::Popup;
++        if (popup && (!window->isVisible() || !window->transientParent()))
++            continue;
++        QAccessibleInterface *root = window->accessibleRoot();
++        if (!root || !root->object())
++            continue;
++        if (popup) {
++            // A separate Quick popup can report the application as its parent.
++            // Menus already exposed under another window stay there.
++            QAccessibleInterface *parent = root->parent();
++            if (!parent || parent->object() != qApp)
++                continue;
+         }
++        list.append(root->object());
+     }
+ 
+     return list;

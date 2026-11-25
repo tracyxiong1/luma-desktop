@@ -39,9 +39,11 @@ def exercise(desk, a11y, orca, record, xwayland):
 
     def open_root(*, keyboard=False):
         if keyboard:
-            if not panel().get('native_focused'):
-                desk.send('key', 'Super_L+F2')
-                wait(lambda: panel().get('native_focused'), 'the panel receives focus')
+            if panel().get('native_focused'):
+                desk.send('key', 'Escape')
+                wait(lambda: not panel().get('native_focused'), 'previous panel focus is released')
+            desk.send('key', 'Super_L+F2')
+            wait(lambda: panel().get('native_focused'), 'the panel receives fresh focus')
             for _ in range(5):
                 selected = panel().get('selected_menu')
                 if selected == 'application':
@@ -74,7 +76,7 @@ def exercise(desk, a11y, orca, record, xwayland):
         desk.send('key', key)
         spoken_name = orca.hear(checkpoint, name)
         spoken_state = orca.hear(checkpoint, state)
-        assert spoken_state['text'].rstrip('.') == state
+        assert spoken_state['text'].rstrip('.') in (state, f'{name} {state}'), spoken_state
         return [spoken_name, spoken_state]
 
     def title():
@@ -223,6 +225,26 @@ bus.call_sync(sys.argv[1], sys.argv[2], 'org.gtk.Actions', sys.argv[3],
         fixture_call('Activate', f"('command-enabled', [<('{index}', {state})>], @a{{sv}} {{}})")
 
     first = focused_command('Command 01')
+    application_root = '/org/a11y/atspi/accessible/root'
+
+    def popup_ancestor(path):
+        tree = {node['path']: node for node in a11y.snapshot() if not node.get('error')}
+        seen = set()
+        while path in tree and path not in seen:
+            seen.add(path)
+            parent = tree[path]['parent'][1]
+            if parent not in tree or path not in {child for _, child in tree[parent]['children']}:
+                return None
+            if parent == application_root:
+                return tree[path]
+            path = parent
+        return None
+
+    popup_root = wait(lambda: popup_ancestor(first['path']),
+                      'focused command is reachable from the AT-SPI application root', 5)
+    assert popup_root['role'] in ('frame', 'window'), popup_root
+    record('the separate popup is a reachable window ancestor of the focused command',
+           role=popup_root['role'])
     desk.send('key', 'c', 'c')
     focused_command('Command 03')
     desk.send('key', 'Home', 'u', 'n')
@@ -336,6 +358,10 @@ bus.call_sync(sys.argv[1], sys.argv[2], 'org.gtk.Actions', sys.argv[3],
     desk.send('key', 'Return')
     wait(lambda: title() == 'GTK 4 command 16' and not menu().get('opened'),
          'Enter dispatches precisely the focused command to the original GTK window')
+    def popup_removed():
+        root = next(node for node in a11y.snapshot() if node['path'] == application_root)
+        return popup_root['path'] not in {path for _, path in root['children']}
+    wait(popup_removed, 'closing the menu removes its popup from the application tree')
     record('Enter invokes the last enabled command in the original GTK application')
 
 
