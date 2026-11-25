@@ -6,6 +6,7 @@ import "../ui/Luma" as Luma
 
 Window {
     id: status
+    required property var bridge
     required property var model
     palette: Luma.ControlPalette { appearance: theme }
     title: "Luma Work Rail Status"
@@ -29,18 +30,26 @@ Window {
         .filter(part => part.length).join(". ")
     property bool presented: false
     property bool announcementVisible: false
+    property bool standardAnnouncement: false
     property string publishedAnnouncement: ""
 
     function publishAnnouncement() {
         if (!visible || !presented) return
+        if (announcementVisible && publishedAnnouncement === announcement) return
+        const direct = bridge.hasAnnouncementListener()
+        if (!direct && announcementVisible) {
+            // Older readers announce the new name when the notification is shown.
+            announcementVisible = false
+            Qt.callLater(publishAnnouncement)
+            return
+        }
+        standardAnnouncement = direct
         publishedAnnouncement = announcement
         announcementVisible = true
+        if (direct) caption.Accessible.announce(publishedAnnouncement, Accessible.Polite)
     }
     function refreshAnnouncement() {
-        if (!presented || publishedAnnouncement === announcement) return
-        // Orca also handles the notification's showing-state change on AT-SPI.
-        announcementVisible = false
-        Qt.callLater(publishAnnouncement)
+        if (presented) Qt.callLater(publishAnnouncement)
     }
     onAnnouncementChanged: refreshAnnouncement()
     onVisibleChanged: if (!visible) {
@@ -75,6 +84,7 @@ Window {
                 Accessible.ignored: true
             }
             Label {
+                id: caption
                 Layout.fillWidth: true
                 visible: status.announcementVisible
                 text: status.groupName
@@ -83,7 +93,7 @@ Window {
                 font.pixelSize: theme.tokens.font.subtitle
                 elide: Text.ElideRight
                 Accessible.name: status.publishedAnnouncement
-                Accessible.role: Accessible.Notification
+                Accessible.role: status.standardAnnouncement ? Accessible.StaticText : Accessible.Notification
                 Accessible.focusable: false
             }
         }

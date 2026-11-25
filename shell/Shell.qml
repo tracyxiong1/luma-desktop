@@ -19,7 +19,7 @@ ApplicationWindow {
     TopPanel { id: topPanel; bridge: desktop }
     ScreenSharingIndicator { bridge: desktop }
     OverviewStatus { bridge: desktop; model: desktop.overview }
-    WorkRailStatus { model: desktop.workRailStatus }
+    WorkRailStatus { bridge: desktop; model: desktop.workRailStatus }
     ScreenKeyboard { bridge: desktop }
     NotificationBanner { bridge: desktop; controller: notifications; centerOpen: topPanel.notificationCenterOpen }
     ContentOpenWindow { bridge: desktop; controller: desktop.contentOpen }
