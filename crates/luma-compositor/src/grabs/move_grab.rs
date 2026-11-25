@@ -8,8 +8,9 @@ use smithay::{
         GestureSwipeEndEvent, GestureSwipeUpdateEvent, GrabStartData as PointerGrabStartData,
         MotionEvent, PointerGrab, PointerInnerHandle, RelativeMotionEvent,
     },
-    utils::{Logical, Point, Rectangle},
+    utils::{Logical, Point, Rectangle, Size},
 };
+use std::{cell::RefCell, collections::HashSet};
 
 pub struct MoveSurfaceGrab {
     pub start_data: PointerGrabStartData<Luma>,
@@ -17,18 +18,33 @@ pub struct MoveSurfaceGrab {
     pub window: Option<Window>,
     pub initial_window_rect: Rectangle<i32, Logical>,
     pub initial_work_area: Option<Rectangle<i32, Logical>>,
+    pub deferred_output_fits: RefCell<HashSet<(i32, i32)>>,
     pub tile_drag: Option<TileDrag>,
     pub save_move: bool,
 }
 
+impl MoveSurfaceGrab {
+    pub(crate) fn note_deferred_output_fit(&self, bounds: Size<i32, Logical>) {
+        let original = self.initial_window_rect.size;
+        let fitted = original.clamp((0, 0), bounds);
+        if fitted != original {
+            self.deferred_output_fits
+                .borrow_mut()
+                .insert((fitted.w, fitted.h));
+        }
+    }
+}
+
 impl Luma {
-    pub(crate) fn held_floating_window(&self) -> Option<Window> {
+    pub(crate) fn with_held_floating_move<T>(
+        &self,
+        f: impl FnOnce(&MoveSurfaceGrab, &Window) -> T,
+    ) -> Option<T> {
         self.seat.get_pointer()?.with_grab(|_, grab| {
-            let grab = grab.downcast_ref::<MoveSurfaceGrab>()?;
-            grab.tile_drag
-                .is_none()
-                .then(|| grab.window.clone())
-                .flatten()
+            let grab = grab
+                .downcast_ref::<MoveSurfaceGrab>()
+                .filter(|grab| grab.tile_drag.is_none())?;
+            Some(f(grab, grab.window.as_ref()?))
         })?
     }
 }
@@ -225,14 +241,28 @@ impl PointerGrab<Luma> for MoveSurfaceGrab {
                 data.move_x11_floating_window(window, self.initial_window_rect);
                 data.relocate_window(window, self.initial_window_rect.loc);
             }
-            if self.initial_work_area != data.window_work_area(window) {
+            if self.initial_work_area != data.window_work_area(window)
+                || !self.deferred_output_fits.get_mut().is_empty()
+            {
                 // Reflow after Smithay releases the pointer lock, including when an
                 // output changed in place while this drag was held.
                 let window = window.clone();
                 let save_move = self.save_move;
-                let before_move = self.initial_window_rect;
+                let original = self.initial_window_rect.size;
+                let deferred_fits = std::mem::take(self.deferred_output_fits.get_mut());
                 data.loop_handle.insert_idle(move |state| {
-                    if !state.reflow_floating_window_from(&window, Some(before_move))
+                    // A Wayland client may have fitted itself to an earlier or
+                    // current work area while the compositor deferred its own fit.
+                    let before_fit = state.retained_geometry(&window).and_then(|rect| {
+                        let matches_current_area = state
+                            .window_work_area(&window)
+                            .is_some_and(|area| rect.size == original.clamp((0, 0), area.size));
+                        (window.toplevel().is_some()
+                            && (matches_current_area
+                                || deferred_fits.contains(&(rect.size.w, rect.size.h))))
+                        .then_some(original)
+                    });
+                    if !state.reflow_floating_window_from(&window, before_fit)
                         && window.toplevel().is_some()
                         && !state.window_is_constrained(&window)
                     {

@@ -512,7 +512,7 @@ impl Luma {
                 self.cancel_window_interactions(window);
             }
         }
-        let held_window = self.held_floating_window();
+        let held_window = self.with_held_floating_move(|_, window| window.clone());
         update_mode(left, left_size, left_scale, 0, Transform::Normal);
         update_mode(
             right,

@@ -189,6 +189,7 @@ impl XdgShellHandler for Luma {
                 start_data,
                 initial_window_rect,
                 initial_work_area: self.window_work_area(&window),
+                deferred_output_fits: Default::default(),
                 window: Some(window),
                 tile_drag,
                 save_move: false,

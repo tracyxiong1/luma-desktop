@@ -105,8 +105,10 @@ def exercise(desk, remote, result):
     notes = wait(lambda: window('org.luma.Probe'), 'real Notes is visible')
     gtk = wait(lambda: window('Gtk_probe.py'), 'real GTK XWayland window is visible')
     sizes = {w['backend']: (w['width'], w['height']) for w in (notes, gtk)}
-    for canvas_width, height, downward in ((1920, 520, 64), (1520, 680, 260)):
+    for canvas_width, height, downward, roundtrip in ((1920, 520, 64, False), (1520, 680, 260, False),
+                                                     (1920, 520, 64, True)):
         for label, original in (('notes', notes), ('gtk', gtk)):
+            name = label+('_roundtrip' if roundtrip else str(height))
             activate_window_menu(desk.control, desk.run, original['id'], desk.send)
             start = state_of(original)
             x, y = start['x'] + 150, start['y'] + (24 if start['backend'] == 'x11' else 15)
@@ -120,17 +122,28 @@ def exercise(desk, remote, result):
                 assert desk.control.request('metrics')['pointer_move_window'] == original['id']
                 left, _ = output(height, canvas_width)
                 unchanged = state_of(original)
-                result.setdefault('held_output_resize', {})[label+str(height)] = {
+                evidence = result.setdefault('held_output_resize', {})[name] = {
                     'canvas': [canvas_width, height],
                     'before': [held[k] for k in RECT],
                     'after': [unchanged[k] for k in RECT],
                     'grabbed': desk.control.request('metrics')['pointer_grabbed'],
                 }
+                if roundtrip:
+                    if label == 'notes':
+                        unchanged = wait(lambda: w if (w := state_of(original))
+                                         and w['height'] == left['work_area']['height'] else None,
+                                         'Notes commits a smaller buffer while the title is still held')
+                    evidence['at_smaller_size'] = [unchanged[k] for k in RECT]
+                    left, _ = output(800)
+                    expanded = state_of(original)
+                    evidence['expanded_while_held'] = [expanded[k] for k in RECT]
+                    assert (expanded['x'], expanded['y']) == (held['x'], held['y'])
+                    assert desk.control.request('metrics')['pointer_move_window'] == original['id']
                 desk.send('mousemove', x+76, y+downward)
                 def continued():
                     current = state_of(original)
                     if current:
-                        result['held_output_resize'][label+str(height)]['continued'] = [current[k] for k in RECT]
+                        evidence['continued'] = [current[k] for k in RECT]
                         return (current['x'], current['y']) == (held['x']+12, held['y'])
                     return None
                 wait(continued, 'the same held drag accepts further motion')
@@ -138,12 +151,14 @@ def exercise(desk, remote, result):
                 desk.send('mouseup', 1)
             width, preferred_height = sizes[original['backend']]
             fitted = (min(width, left['work_area']['width']), min(preferred_height, left['work_area']['height']))
-            capture(label+str(height)+'_after_drag_resize', original, left, fitted)
-            left, _ = output(800)
-            capture(label+str(height)+'_after_drag_expansion', original, left, (width, preferred_height))
+            capture(name+'_after_drag_resize', original, left, fitted)
+            if not roundtrip:
+                left, _ = output(800)
+                capture(name+'_after_drag_expansion', original, left, (width, preferred_height))
     assert all(row['before'][:2] == row['after'][:2] and row['grabbed']
                for row in result['held_output_resize'].values()), result['held_output_resize']
     result['checks'].append('output_resize_defers_geometry_for_the_active_move_and_refits_after_release')
+    result['checks'].append('shrink_and_expansion_during_one_grab_preserves_the_original_size')
 
     activate_window_menu(desk.control, desk.run, notes['id'], desk.send, operation='maximize')
     wait(lambda: state_of(notes)['maximized'] and not state_of(notes)['layout_pending'], 'Notes is maximized')

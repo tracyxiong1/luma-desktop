@@ -125,7 +125,15 @@ impl Luma {
         let Some(output) = self.space.outputs().next().cloned() else {
             return;
         };
-        let held_window = self.held_floating_window();
+        let held_window = self.with_held_floating_move(|grab, window| {
+            if let Some(area) = self
+                .window_work_area(window)
+                .filter(|_| window.toplevel().is_some())
+            {
+                grab.note_deferred_output_fit(area.size);
+            }
+            window.clone()
+        });
         let windows: Vec<_> = self.space.elements().cloned().collect();
         for window in windows {
             if held_window.as_ref() == Some(&window) {

@@ -217,7 +217,7 @@ impl Luma {
     pub(crate) fn reflow_floating_window_from(
         &mut self,
         window: &Window,
-        before_move: Option<Rectangle<i32, Logical>>,
+        before_fit: Option<Size<i32, Logical>>,
     ) -> bool {
         let x11 = window.x11_surface();
         let eligible = if let Some(top) = window.toplevel() {
@@ -246,17 +246,11 @@ impl Luma {
         }
         let pending = previous.is_some_and(WindowLayout::is_pending);
         let last_target = previous.and_then(|layout| layout.floating);
-        let bounded =
-            |size: Size<i32, Logical>| (size.w.min(area.size.w), size.h.min(area.size.h)).into();
-        // A Wayland client may already have fitted itself while the title drag
-        // held the compositor's geometry. Recover its pre-move size in that case.
-        let before_fit = before_move
-            .filter(|start| x11.is_none() && rect.size == bounded(start.size))
-            .unwrap_or(rect);
-        let preferred = previous.map_or(before_fit.size, |layout| {
-            layout.preferred_floating_size(before_fit)
+        let preferred_geometry = Rectangle::new(rect.loc, before_fit.unwrap_or(rect.size));
+        let preferred = previous.map_or(preferred_geometry.size, |layout| {
+            layout.preferred_floating_size(preferred_geometry)
         });
-        let limit = bounded(preferred);
+        let limit = preferred.clamp((0, 0), area.size);
         let target = if let Some(surface) = x11 {
             crate::x11_layout::fit_x11_size(surface, limit).unwrap_or(rect.size)
         } else if size_refusal(window, limit).is_none() {
