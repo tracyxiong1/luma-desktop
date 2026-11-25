@@ -17,6 +17,7 @@ import tempfile
 import time
 import traceback
 
+from capture import capture as capture_x11
 from control_client import ControlClient
 from display_lease import DisplayLease, cleanup_xserver_paths, snapshot_xserver_paths, wait_xserver
 from qt_runtime import prepare
@@ -35,7 +36,7 @@ from pathlib import Path
 from qt_runtime import preload_python_gui
 preload_python_gui()
 from PySide6.QtCore import QTimer
-from PySide6.QtGui import QColor, QGuiApplication, QRasterWindow, QPainter
+from PySide6.QtGui import QColor, QCursor, QGuiApplication, QPainter, QPixmap, QRasterWindow
 
 class Scene(QRasterWindow):
     def paintEvent(self, event):
@@ -48,6 +49,9 @@ app.setDesktopFileName('org.luma.ScreencastFixture')
 scene = Scene()
 scene.setTitle('Live Cast Fixture')
 scene.resize(460, 240)
+cursor = QPixmap(23, 17)
+cursor.fill(QColor('#db239d'))
+scene.setCursor(QCursor(cursor, 7, 9))
 scene.show()
 timer = QTimer()
 timer.timeout.connect(scene.update)
@@ -170,7 +174,7 @@ async def verify_desktop(run, work, runtime, report):
         scene = launch('scene', [PYTHON, '-c', SCENE, str(color)], dict(qt_env, PYTHONPATH=str(ROOT/'scripts')))
         control = stack.enter_context(ControlClient(socket_dir))
         worker = stack.enter_context(ControlClient(socket_dir))
-        WindowAdmission(worker, core_env).window(scene.pid, 'Live Cast Fixture')
+        scene_window = WindowAdmission(worker, core_env).window(scene.pid, 'Live Cast Fixture')
 
         def state():
             return control.state()['state']
@@ -229,6 +233,24 @@ async def verify_desktop(run, work, runtime, report):
 
         red_hash = await scene_hash(grant, bytes.fromhex('bd314aff'))
         record('the approved grant captures real rendered application pixels')
+
+        point = (scene_window['x']+100, scene_window['y']+100)
+        input_event('mousemove', '--window', host, *map(str, (1, 1)))
+        input_event('mousemove', '--window', host, *map(str, point))
+
+        def host_cursor_visible():
+            frame = capture_x11(display, auth, None, host)
+            return frame.getpixel(point) == (219, 35, 157)
+
+        wait(host_cursor_visible, 'custom Wayland cursor rendered on the owned host window')
+        with os.fdopen(await grant.frame(), 'rb') as image:
+            rgba = image.read()
+        offset = (point[1]*width+point[0])*4
+        assert rgba[offset:offset+4] == bytes.fromhex('bd314aff')
+        assert bytes.fromhex('db239dff')*8 not in rgba
+        assert host_cursor_visible()
+        assert await asyncio.to_thread(TRANSPORT['checksum'], rgba) == red_hash
+        record('the local custom cursor stays visible and never appears in the shared pixels')
 
         media = environment(env, runtime, media_dir)
         launch('pipewire', [runtime/'usr/bin/pipewire', '-c', 'pipewire.conf'], media)

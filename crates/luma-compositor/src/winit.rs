@@ -900,15 +900,39 @@ pub fn init_winit(
                             2
                         }
                     });
-                    let screenshot = state
-                        .take_screenshot_request(&presented)
-                        .or_else(|| state.take_screencast_frame(&presented, size));
+                    let screenshot = state.take_screenshot_request(&presented);
+                    let mut screencast = screenshot
+                        .is_none()
+                        .then(|| state.take_screencast_frame(&presented, size))
+                        .flatten();
                     let (window_screenshot, screenshot) = match screenshot {
                         Some(request) if request.window().is_some() => (Some(request), None),
                         other => (None, other),
                     };
-                    let (screenshot, frame_render) = {
+                    let (capture, frame_render) = {
                         let (renderer, mut framebuffer) = backend.bind().unwrap();
+                        let mut capture = None;
+                        if let Some(request) =
+                            screencast.take_if(|_| state.cursor.surface().is_some())
+                        {
+                            // Read the cursor-free scene before painting the actual
+                            // host frame. The intermediate pass must never present.
+                            canvas.render(
+                                state,
+                                &presented,
+                                renderer,
+                                &mut framebuffer,
+                                size,
+                                render::HostFrame {
+                                    trace: false,
+                                    copy_to_egl: true,
+                                    force_upload: false,
+                                    draw_cursor: false,
+                                },
+                            );
+                            capture = Some(request.read(renderer, &framebuffer, size));
+                        }
+                        let screenshot = screenshot.or(screencast);
                         let frame_render = canvas.render(
                             state,
                             &presented,
@@ -919,10 +943,13 @@ pub fn init_winit(
                                 trace: trace.is_some(),
                                 copy_to_egl: screenshot.is_some(),
                                 force_upload,
+                                draw_cursor: true,
                             },
                         );
                         (
-                            screenshot.map(|request| request.read(renderer, &framebuffer, size)),
+                            capture.or_else(|| {
+                                screenshot.map(|request| request.read(renderer, &framebuffer, size))
+                            }),
                             frame_render,
                         )
                     };
@@ -936,8 +963,8 @@ pub fn init_winit(
                     if state.overview.scene.is_none() {
                         state.observe_screencast_review(&presented);
                     }
-                    if let Some(screenshot) = screenshot {
-                        screenshot.deliver(backend.renderer());
+                    if let Some(capture) = capture {
+                        capture.deliver(backend.renderer());
                     }
                     if let Some(request) = window_screenshot {
                         let scale = request

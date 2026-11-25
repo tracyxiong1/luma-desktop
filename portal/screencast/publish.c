@@ -6,6 +6,7 @@
 #include <pipewire/pipewire.h>
 #include <spa/param/video/format-utils.h>
 #include <spa/utils/result.h>
+#include <spa/utils/string.h>
 #include <stdio.h>
 #include <stdlib.h>
 #include <string.h>
@@ -14,14 +15,97 @@
 #include <sys/stat.h>
 #include <unistd.h>
 
+#define MAX_CONSUMERS 8
+
+struct consumer {
+    uint32_t port, node;
+    struct pw_proxy *link;
+};
+
 struct publisher {
     struct pw_main_loop *loop;
     struct pw_stream *stream;
     const void *frame;
     unsigned width, height;
     size_t size;
-    bool ready, stopping;
+    bool ready, stopping, portal;
+    struct pw_registry *registry;
+    struct spa_hook registry_listener;
+    uint32_t output;
+    struct consumer consumers[MAX_CONSUMERS];
     int result;
+};
+
+static void connect_consumers(struct publisher *publisher)
+{
+    if (publisher->output == PW_ID_ANY)
+        return;
+    struct pw_core *core = pw_stream_get_core(publisher->stream);
+    uint32_t source = pw_stream_get_node_id(publisher->stream);
+    for (size_t i = 0; i < MAX_CONSUMERS; ++i) {
+        struct consumer *consumer = &publisher->consumers[i];
+        if (consumer->port == 0 || consumer->link != NULL)
+            continue;
+        struct pw_properties *props = pw_properties_new(NULL, NULL);
+        if (props == NULL)
+            continue;
+        pw_properties_setf(props, PW_KEY_LINK_OUTPUT_NODE, "%u", source);
+        pw_properties_setf(props, PW_KEY_LINK_OUTPUT_PORT, "%u", publisher->output);
+        pw_properties_setf(props, PW_KEY_LINK_INPUT_NODE, "%u", consumer->node);
+        pw_properties_setf(props, PW_KEY_LINK_INPUT_PORT, "%u", consumer->port);
+        consumer->link = pw_core_create_object(core, "link-factory", PW_TYPE_INTERFACE_Link,
+                                               PW_VERSION_LINK, &props->dict, 0);
+        pw_properties_free(props);
+    }
+}
+
+static void add_port(void *data, uint32_t id, uint32_t permissions, const char *type,
+                     uint32_t version, const struct spa_dict *props)
+{
+    struct publisher *publisher = data;
+    const char *direction, *owner;
+    uint32_t node;
+    if (!spa_streq(type, PW_TYPE_INTERFACE_Port) || props == NULL
+        || (direction = spa_dict_lookup(props, PW_KEY_PORT_DIRECTION)) == NULL
+        || (owner = spa_dict_lookup(props, PW_KEY_NODE_ID)) == NULL || !spa_atou32(owner, &node, 10))
+        return;
+    if (spa_streq(direction, "out") && node == pw_stream_get_node_id(publisher->stream)) {
+        publisher->output = id;
+    } else if (spa_streq(direction, "in")) {
+        /* The portal graph is recreated for each share and contains one source.
+         * Only clients holding that share's granted media descriptor can add sinks. */
+        for (size_t i = 0; i < MAX_CONSUMERS; ++i) {
+            struct consumer *consumer = &publisher->consumers[i];
+            if (consumer->port == 0) {
+                *consumer = (struct consumer) { .port = id, .node = node };
+                break;
+            }
+        }
+    }
+    connect_consumers(publisher);
+}
+
+static void remove_port(void *data, uint32_t id)
+{
+    struct publisher *publisher = data;
+    bool output = publisher->output == id;
+    if (output)
+        publisher->output = PW_ID_ANY;
+    for (size_t i = 0; i < MAX_CONSUMERS; ++i) {
+        struct consumer *consumer = &publisher->consumers[i];
+        if (consumer->link && (output || consumer->port == id)) {
+            pw_proxy_destroy(consumer->link);
+            consumer->link = NULL;
+        }
+        if (consumer->port == id)
+            consumer->port = 0;
+    }
+}
+
+static const struct pw_registry_events graph_events = {
+    PW_VERSION_REGISTRY_EVENTS,
+    .global = add_port,
+    .global_remove = remove_port,
 };
 
 static void discard_frame(struct publisher *publisher)
@@ -102,6 +186,16 @@ static void state_changed(void *data, enum pw_stream_state previous,
         publisher->result = 1;
         pw_main_loop_quit(publisher->loop);
     } else if (state == PW_STREAM_STATE_PAUSED && !publisher->ready) {
+        if (publisher->portal) {
+            struct pw_core *core = pw_stream_get_core(publisher->stream);
+            publisher->registry = pw_core_get_registry(core, PW_VERSION_REGISTRY, 0);
+            if (publisher->registry == NULL) {
+                publisher->result = 1;
+                pw_main_loop_quit(publisher->loop);
+                return;
+            }
+            pw_registry_add_listener(publisher->registry, &publisher->registry_listener, &graph_events, publisher);
+        }
         publisher->ready = true;
         printf("%u\n", pw_stream_get_node_id(publisher->stream));
         fflush(stdout);
@@ -171,7 +265,7 @@ static int number(const char *input)
 
 int main(int argc, char **argv)
 {
-    if (argc != 4)
+    if (argc != 4 && !(argc == 5 && spa_streq(argv[4], "--portal")))
         return 2;
     int fd = number(argv[1]), width = number(argv[2]), height = number(argv[3]);
     int kind;
@@ -180,7 +274,8 @@ int main(int argc, char **argv)
         || getsockopt(fd, SOL_SOCKET, SO_TYPE, &kind, &kind_size) != 0 || kind != SOCK_SEQPACKET
         || fcntl(fd, F_SETFD, FD_CLOEXEC) < 0)
         return 2;
-    struct publisher publisher = { .width = width, .height = height, .size = (size_t)width * height * 4 };
+    struct publisher publisher = { .width = width, .height = height, .size = (size_t)width * height * 4,
+                                   .portal = argc == 5, .output = PW_ID_ANY };
     pw_init(NULL, NULL);
     publisher.loop = pw_main_loop_new(NULL);
     if (publisher.loop == NULL)
@@ -216,6 +311,11 @@ int main(int argc, char **argv)
     publisher.stopping = true;
     if (input != NULL)
         pw_loop_destroy_source(loop, input);
+    if (publisher.registry != NULL) {
+        spa_hook_remove(&publisher.registry_listener);
+        pw_proxy_destroy((struct pw_proxy *)publisher.registry);
+        remove_port(&publisher, publisher.output);
+    }
     if (publisher.stream != NULL)
         pw_stream_destroy(publisher.stream);
     pw_main_loop_destroy(publisher.loop);

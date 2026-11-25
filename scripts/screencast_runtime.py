@@ -17,18 +17,19 @@ ROOT = Path(__file__).resolve().parents[1]
 LOCK = ROOT/'dependencies/screencast/pipewire-debs.sha256'
 SOURCE = ROOT/'portal/screencast'
 LIB = Path('usr/lib/x86_64-linux-gnu')
-CONFIGS = ('pipewire.conf', 'client.conf')
+CONFIGS = ('pipewire.conf', 'portal-pipewire.conf', 'client.conf')
 MODULES = ('protocol-native', 'access', 'client-node', 'link-factory', 'metadata')
 PROGRAMS = ('pipewire', 'pw-link', 'pw-dump')
 PAYLOAD = [*(Path('usr/bin')/program for program in PROGRAMS),
            *(LIB/'pipewire-0.3'/f'libpipewire-module-{module}.so' for module in MODULES),
            LIB/'spa-0.2/support/libspa-support.so']
-BUILD_FILES = [*PAYLOAD, Path('bin/publish'), *(Path('config')/name for name in CONFIGS)]
+ACCESS = LIB/'pipewire-0.3/libpipewire-module-luma-cast-access.so'
+BUILD_FILES = [*PAYLOAD, Path('bin/publish'), ACCESS, *(Path('config')/name for name in CONFIGS)]
 
 
 def inputs():
     return {str(path.relative_to(ROOT)): digest(path)
-            for path in (LOCK, ROOT/'dependencies/portal/frontend.json', SOURCE/'publish.c',
+            for path in (LOCK, ROOT/'dependencies/portal/frontend.json', SOURCE/'publish.c', SOURCE/'access.c',
                          Path(__file__).resolve(), *(SOURCE/name for name in CONFIGS))}
 
 
@@ -63,10 +64,11 @@ def extract_packages(destination, cache, *, sdk_only=False):
         subprocess.run(['dpkg-deb', '-x', str(deb), str(destination)], check=True)
 
 
-def compile_client(source, output, sdk):
+def compile_client(source, output, sdk, *, shared=False):
     portal = verify_portal()
     headers = sdk/'usr/include'
     subprocess.run(['/usr/bin/cc', '-std=gnu11', '-O2', '-Wall', '-Wextra', '-Werror', '-Wno-unused-parameter',
+                    *(['-shared', '-fPIC'] if shared else []),
                     '-isystem', str(headers/'pipewire-0.3'), '-isystem', str(headers/'spa-0.2'),
                     '-o', str(output), str(source), str(portal/LIB/'libpipewire-0.3.so.0')], check=True)
 
@@ -93,6 +95,7 @@ def prepare():
             shutil.copyfile(SOURCE/name, runtime/'config'/name)
         (runtime/'bin').mkdir()
         compile_client(SOURCE/'publish.c', runtime/'bin/publish', extracted)
+        compile_client(SOURCE/'access.c', runtime/ACCESS, extracted, shared=True)
         if inputs() != source_inputs:
             raise RuntimeError('ScreenCast build inputs changed during preparation')
         manifest = dict(inputs=source_inputs, files={str(path): digest(runtime/path) for path in BUILD_FILES})

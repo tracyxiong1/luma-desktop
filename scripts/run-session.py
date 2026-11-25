@@ -318,6 +318,8 @@ def session_options():
     parser.add_argument("--with-portal", action="store_true", help="Start the Luma FileChooser, Settings and Screenshot backends with the locked frontend")
     parser.add_argument("--with-screen-text", action="store_true",
                         help="enable local OCR of a user-approved screen selection; implies --with-portal")
+    parser.add_argument("--with-screen-cast", action="store_true",
+                        help="enable approved single-display sharing with the standard ScreenCast portal")
     parser.add_argument("--with-context-assistant", action="store_true",
                         help="register the offline Context Assistant in the Launcher")
     parser.add_argument("--with-usage-time", action="store_true",
@@ -462,6 +464,14 @@ def launch_generation(parser, args, core_recovery=None):
         except (OSError, ValueError) as error:
             parser.error(f'Prepare the screen OCR runtime with scripts/bootstrap-ocr.sh ({error})')
         args.with_portal = True
+    cast_runtime = None
+    if args.with_screen_cast:
+        from screencast_runtime import verify as verify_screencast
+        try:
+            cast_runtime = verify_screencast()
+        except (OSError, ValueError, RuntimeError) as error:
+            parser.error(f'Prepare ScreenCast with python3 scripts/screencast_runtime.py ({error})')
+        args.with_portal = True
     if args.with_document_portal:
         from portal_documents import namespace as document_namespace
         document_namespace()
@@ -515,6 +525,9 @@ def launch_generation(parser, args, core_recovery=None):
     # AF_UNIX paths are limited to 108 bytes on Linux; deep workspaces cannot
     # safely contain the Wayland socket. mkdtemp creates a private 0700 directory.
     runtime = Path(tempfile.mkdtemp(prefix=f"luma-{os.getuid()}-"))
+    cast_directory = runtime/'screencast'
+    if cast_runtime is not None:
+        cast_directory.mkdir(mode=0o700)
     env = os.environ.copy()
     env.pop('LUMA_SHELL_INPUT_RECEIPTS', None)
     env.pop('LUMA_REMOTE_FILE_ROOT', None)
@@ -604,6 +617,7 @@ def launch_generation(parser, args, core_recovery=None):
     notification_broker = None
     core_health = None
     screenshot_portal = None
+    cast_portal = None
     portal_worker = portal_launcher = None
     permission_owner = None
     core_unresponsive = False
@@ -856,6 +870,11 @@ def launch_generation(parser, args, core_recovery=None):
                 screenshot_fd = peers.enter_context(screenshot_core).fileno()
                 compositor_env['LUMA_SCREENSHOT_FD'] = str(screenshot_fd)
                 core_fds += (screenshot_fd,)
+            if cast_runtime is not None:
+                cast_core, cast_portal = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+                cast_fd = peers.enter_context(cast_core).fileno()
+                compositor_env['LUMA_SCREENCAST_FD'] = str(cast_fd)
+                core_fds += (cast_fd,)
             if args.with_logind_lock:
                 logind_control, lock_core = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
                 lock_fd = peers.enter_context(lock_core).fileno()
@@ -1185,15 +1204,31 @@ def launch_generation(parser, args, core_recovery=None):
                 wait_until(portal_documents.ready, children)
             screenshot_fd = screenshot_portal.fileno()
             launch_fd = portal_launcher.fileno()
+            backend_fds = (screenshot_fd, launch_fd)
+            cast_arguments = []
+            frontend_env = portal_env
+            if cast_portal is not None:
+                from screencast_runtime import environment as cast_environment
+                cast_fd = cast_portal.fileno()
+                backend_fds += (cast_fd,)
+                cast_arguments = ['--screencast-fd', str(cast_fd), '--screencast-dir', str(cast_directory)]
+                descriptors = runtime/'portal-descriptors'
+                descriptors.mkdir(mode=0o700)
+                config = (ROOT/'portal/luma.portal').read_text()
+                (descriptors/'luma.portal').write_text(config.replace(
+                    'Interfaces=', 'Interfaces=org.freedesktop.impl.portal.ScreenCast;', 1))
+                frontend_env = cast_environment(portal_env, cast_runtime, cast_directory)
+                frontend_env.update(XDG_DESKTOP_PORTAL_DIR=str(descriptors), LD_LIBRARY_PATH=portal_env['LD_LIBRARY_PATH'])
             portal_backend = PortalProcess('backend',
                 ['/usr/bin/python3', 'scripts/portal_backend.py', '--state-log', str(run/'portal-state.json'),
                  '--screenshot-fd', str(screenshot_fd), '--open-uri-fd', str(launch_fd),
-                 '--frontend-executable', str(frontend_binary), *(['--screen-text'] if args.with_screen_text else [])],
-                qt_env, 'LUMA_PORTAL_READY', launch, children, run, pass_fds=(screenshot_fd, launch_fd))
+                 '--frontend-executable', str(frontend_binary), *(['--screen-text'] if args.with_screen_text else []),
+                 *cast_arguments],
+                qt_env, 'LUMA_PORTAL_READY', launch, children, run, pass_fds=backend_fds)
             wait_until(portal_backend.ready, children)
             portal_frontend = PortalProcess('frontend',
                 ['setpriv', '--pdeathsig', 'TERM', str(frontend_binary), '--verbose'],
-                portal_env, 'org.freedesktop.portal.Desktop acquired', launch, children, run)
+                frontend_env, 'org.freedesktop.portal.Desktop acquired', launch, children, run)
             wait_until(portal_frontend.ready, children)
 
         def portal_state():
@@ -1802,6 +1837,8 @@ def launch_generation(parser, args, core_recovery=None):
             logind_control.close()
         if screenshot_portal is not None:
             screenshot_portal.close()
+        if cast_portal is not None:
+            cast_portal.close()
         if portal_launcher is not None:
             portal_launcher.close()
         if portal_worker is not None and application_model_worker is None:

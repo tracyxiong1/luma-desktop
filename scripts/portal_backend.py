@@ -17,6 +17,7 @@ from dbus_next import Message,MessageType,Variant,NameFlag,RequestNameReply
 from dbus_next.aio import MessageBus
 import portal_settings
 import portal_screenshot
+import portal_screencast
 import portal_open_uri
 from qt_runtime import prepare
 from x11_client_identity import X11IdentityError, process_start_ticks
@@ -71,12 +72,13 @@ def request_data(message):
 
 
 class Backend:
-    def __init__(self,bus,environment,output,screenshot,open_uri_fd,frontend,lifetime):
+    def __init__(self,bus,environment,output,screenshot,open_uri_fd,frontend,lifetime,cast_fd=None,cast_dir=None):
         self.bus=bus;self.environment=environment;self.output=output;self.active={};self.tasks=set();self.stopping=False
         self.settings = portal_settings.PortalSettings(self.publish_setting)
         self.screenshot = screenshot
         self.screenshot_handle = None
         self.open_uri = portal_open_uri.OpenURI(self, open_uri_fd, frontend, lifetime) if open_uri_fd is not None else None
+        self.screencast = portal_screencast.ScreenCast(self, cast_fd, cast_dir, frontend) if cast_fd is not None else None
 
     def publish_setting(self, key, value):
         self.bus.send(Message.new_signal(OBJECT, portal_settings.INTERFACE, 'SettingChanged',
@@ -250,10 +252,15 @@ class Backend:
         try:
             if not await self.authorized(message):
                 self.bus.send(Message.new_error(message,'org.freedesktop.DBus.Error.AccessDenied','Requests must originate at the session portal frontend.'));return
-            if message.member=='Close':
+            if message.interface == 'org.freedesktop.impl.portal.Request' and message.member == 'Close':
+                if self.screencast and self.screencast.owns_request(message.path):
+                    await self.screencast.close_request(message)
                 value=self.active.get(message.path)
                 if value and value['sender']==message.sender:await self.stop_request(value)
                 self.bus.send(Message.new_method_return(message));return
+            if self.screencast and message.interface in (portal_screencast.INTERFACE, portal_screencast.SESSION_INTERFACE):
+                await self.screencast.request(message)
+                return
             if message.interface == portal_screenshot.INTERFACE:
                 await self.capture_screenshot(message)
                 return
@@ -312,6 +319,8 @@ class Backend:
     def owner_gone(self, sender):
         if self.open_uri:
             self.open_uri.revoke(sender)
+        if self.screencast:
+            self.screencast.owner_gone(sender)
         for value in list(self.active.values()):
             if value['sender'] == sender and not value['cancelled']:
                 value['cancelled'] = True
@@ -344,12 +353,35 @@ class Backend:
                 self.bus.send(Message.new_method_return(message,signature='a{sv}',body=[{}]));return True
             if message.interface=='org.freedesktop.DBus.Introspectable'and message.member=='Introspect':
                 self.bus.send(Message.new_method_return(message,signature='s',body=['<node><interface name="org.freedesktop.impl.portal.Request"><method name="Close"/></interface></node>']));return True
+        if self.screencast and portal_screencast.path_owner(message.path, 'session'):
+            if message.interface == portal_screencast.SESSION_INTERFACE and message.member == 'Close' and message.signature == '':
+                self.spawn(self.request(message))
+                return True
+            if message.interface == 'org.freedesktop.DBus.Introspectable' and message.member == 'Introspect':
+                self.bus.send(Message.new_method_return(message, 's', [portal_screencast.SESSION_XML]))
+                return True
+            if message.interface == 'org.freedesktop.DBus.Properties':
+                reply = self.screencast.session_properties(message)
+                if reply is not None:
+                    self.bus.send(reply)
+                    return True
         if message.path==OBJECT:
             if message.interface=='org.freedesktop.DBus.Introspectable'and message.member=='Introspect':
                 extra = (portal_screenshot.XML if self.screenshot else '') + (portal_open_uri.XML if self.open_uri else '')
+                if self.screencast:
+                    extra += portal_screencast.XML
                 xml = XML.replace('</node>', extra+'</node>')
                 self.bus.send(Message.new_method_return(message,signature='s',body=[xml]));return True
             if message.interface=='org.freedesktop.DBus.Properties':
+                if self.screencast and message.body and message.body[0] == portal_screencast.INTERFACE:
+                    if message.member == 'GetAll' and message.signature == 's':
+                        self.bus.send(Message.new_method_return(message, 'a{sv}', [portal_screencast.PROPERTIES]))
+                        return True
+                    if message.member == 'Get' and message.signature == 'ss':
+                        value = portal_screencast.PROPERTIES.get(message.body[1])
+                        if value is not None:
+                            self.bus.send(Message.new_method_return(message, 'v', [value]))
+                            return True
                 if message.member=='Get'and message.body==[INTERFACE,'version']:
                     self.bus.send(Message.new_method_return(message,signature='v',body=[Variant('u',2)]));return True
                 if message.member=='GetAll'and message.body==[INTERFACE]:
@@ -391,17 +423,23 @@ class Backend:
                     and message.member == 'AccessDialog' and message.signature == 'osssssa{sv}'):
                 self.spawn(self.request(message))
                 return True
+            if (self.screencast and message.interface == portal_screencast.INTERFACE
+                    and portal_screencast.METHODS.get(message.member) == message.signature):
+                self.spawn(self.request(message))
+                return True
         if message.interface=='org.freedesktop.impl.portal.Request'and message.member=='Close'and message.signature=='':self.spawn(self.request(message));return True
         return False
 
 
-async def serve(output, screenshot_fd, open_uri_fd, frontend, screen_text_enabled, lifetime):
+async def serve(output, screenshot_fd, open_uri_fd, frontend, screen_text_enabled, lifetime, cast_fd, cast_dir):
     environment,_=prepare(os.environ,'luma');environment['QT_QPA_PLATFORM']='wayland'
     for key in ('LUMA_APPLICATION_WORKER_CAPABILITY','LUMA_SHELL_INPUT_RECEIPTS','LUMA_FILES_STATE_LOG'):environment.pop(key,None)
     screenshot = portal_screenshot.Screenshot(screenshot_fd) if screenshot_fd is not None else None
     if screenshot:
         await screenshot.register_backend(lifetime)
-    bus=await MessageBus(negotiate_unix_fd=True).connect();backend=Backend(bus,environment,output,screenshot,open_uri_fd,frontend,lifetime);bus.add_message_handler(backend.dispatch)
+    bus=await MessageBus(negotiate_unix_fd=True).connect()
+    backend=Backend(bus,environment,output,screenshot,open_uri_fd,frontend,lifetime,cast_fd,cast_dir)
+    bus.add_message_handler(backend.dispatch)
     reply=await bus.request_name(BACKEND,NameFlag.DO_NOT_QUEUE)
     if reply!=RequestNameReply.PRIMARY_OWNER:raise RuntimeError('Another Luma portal backend already owns this bus')
     await bus.call(Message(destination='org.freedesktop.DBus',path='/org/freedesktop/DBus',interface='org.freedesktop.DBus',member='AddMatch',signature='s',body=["type='signal',sender='org.freedesktop.DBus',interface='org.freedesktop.DBus',member='NameOwnerChanged',arg0='"+FRONTEND+"'"]))
@@ -421,6 +459,8 @@ async def serve(output, screenshot_fd, open_uri_fd, frontend, screen_text_enable
     backend.stopping=True
     if screen_text:
         await screen_text.close()
+    if backend.screencast:
+        await backend.screencast.close()
     for value in list(backend.active.values()):await backend.stop_request(value)
     if backend.tasks:await asyncio.gather(*list(backend.tasks),return_exceptions=True)
     if screenshot:
@@ -436,6 +476,8 @@ def main():
     parser.add_argument('--open-uri-fd', type=int)
     parser.add_argument('--frontend-executable', type=Path)
     parser.add_argument('--screen-text', action='store_true')
+    parser.add_argument('--screencast-fd', type=int)
+    parser.add_argument('--screencast-dir', type=Path)
     args=parser.parse_args()
     if (args.open_uri_fd is None) != (args.frontend_executable is None):
         parser.error('--open-uri-fd and --frontend-executable must be supplied together')
@@ -443,12 +485,15 @@ def main():
         parser.error('OpenURI requires the compositor portal channel')
     if args.screen_text and args.screenshot_fd is None:
         parser.error('Screen Text requires the compositor portal channel')
+    if (args.screencast_fd is None) != (args.screencast_dir is None) or (
+            args.screencast_fd is not None and args.frontend_executable is None):
+        parser.error('ScreenCast requires a channel, private directory, and supervised frontend')
     parent=os.getppid()
     if ctypes.CDLL(None).prctl(1,9,0,0,0)or os.getppid()!=parent:return 1
     reader, writer = os.pipe2(os.O_CLOEXEC | os.O_NONBLOCK)
     try:
         asyncio.run(serve(args.state_log, args.screenshot_fd, args.open_uri_fd,
-                          args.frontend_executable, args.screen_text, reader))
+                          args.frontend_executable, args.screen_text, reader, args.screencast_fd, args.screencast_dir))
     finally:
         os.close(writer)
         os.close(reader)

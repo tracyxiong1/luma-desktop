@@ -25,7 +25,7 @@ use smithay::{
             Resource,
         },
     },
-    utils::{Physical, Size, Transform},
+    utils::{Logical, Physical, Size, Transform},
     wayland::seat::WaylandFocus,
 };
 
@@ -42,6 +42,7 @@ const MIN_FRAME_INTERVAL: Duration = Duration::from_millis(34);
 struct Monitor {
     output: Output,
     size: Size<i32, Physical>,
+    logical_size: Size<i32, Logical>,
     scale: f64,
     transform: Transform,
 }
@@ -101,6 +102,7 @@ impl Luma {
         Some(Monitor {
             output: output.clone(),
             size: region.size,
+            logical_size: self.space.output_geometry(output)?.size,
             scale: output.current_scale().fractional_scale(),
             transform: output.current_transform(),
         })
@@ -221,12 +223,13 @@ impl Luma {
         }
         let review = self.screencast.review.take()?;
         let size = review.monitor.size;
+        let logical_size = review.monitor.logical_size;
         self.screencast.stream = Some(Stream {
             review,
             lifetime,
             next_frame: Instant::now(),
         });
-        Some(Response::Size(size))
+        Some(Response::Size(size, logical_size))
     }
 
     fn request_screencast_frame(&mut self, peer: OwnedFd, pixels: OwnedFd) {
@@ -247,7 +250,7 @@ impl Luma {
 
 enum Response {
     Waiting,
-    Size(Size<i32, Physical>),
+    Size(Size<i32, Physical>, Size<i32, Logical>),
 }
 
 pub(crate) fn install(
@@ -325,12 +328,11 @@ pub(crate) fn install(
                             Response::Waiting => {
                                 let _ = send(&peer, b"W", flags);
                             }
-                            Response::Size(size) => {
-                                let _ = send(
-                                    &peer,
-                                    &[size.w.to_le_bytes(), size.h.to_le_bytes()].concat(),
-                                    flags,
-                                );
+                            Response::Size(size, logical) => {
+                                let dimensions = [size.w, size.h, logical.w, logical.h]
+                                    .map(i32::to_le_bytes)
+                                    .concat();
+                                let _ = send(&peer, &dimensions, flags);
                             }
                         }
                     }

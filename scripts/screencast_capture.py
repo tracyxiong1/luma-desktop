@@ -33,6 +33,7 @@ class ScreencastCapture:
             try:
                 env = dict(environment, WAYLAND_SOCKET=str(prompt.fileno()))
                 process = await asyncio.create_subprocess_exec(
+                    '/usr/bin/setpriv', '--pdeathsig', 'KILL',
                     str(ROOT/'.local/venv/bin/python'), str(ROOT/'scripts/portal_screenshot_ui.py'),
                     env=env, pass_fds=(prompt.fileno(),), stdin=asyncio.subprocess.PIPE,
                     stdout=asyncio.subprocess.PIPE)
@@ -45,10 +46,10 @@ class ScreencastCapture:
                 with peer:
                     try:
                         async with asyncio.timeout(2):
-                            while (reply := await self.exchange(b'A'+generation, peer.fileno(), reply_sizes=(1, 8))) == b'W':
+                            while (reply := await self.exchange(b'A'+generation, peer.fileno(), reply_sizes=(1, 16))) == b'W':
                                 await asyncio.sleep(.01)
-                        width, height = struct.unpack('<II', reply)
-                        grant = FrameGrant(self, generation, lifetime, (width, height))
+                        width, height, logical_w, logical_h = struct.unpack('<IIII', reply)
+                        grant = FrameGrant(self, generation, lifetime, (width, height), (logical_w, logical_h))
                     except BaseException:
                         lifetime.close()
                         raise
@@ -63,11 +64,12 @@ class ScreencastCapture:
 
 
 class FrameGrant:
-    def __init__(self, capture, generation, lifetime, size):
+    def __init__(self, capture, generation, lifetime, size, logical_size):
         self.capture = capture
         self.generation = generation
         self.lifetime = lifetime
         self.size = size
+        self.logical_size = logical_size
         self.next_frame = 0
         self.in_flight = asyncio.Lock()
 

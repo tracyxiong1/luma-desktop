@@ -1,0 +1,225 @@
+"""ScreenCast sessions served to the supervised XDG Desktop Portal frontend."""
+import asyncio
+from dataclasses import dataclass
+from pathlib import Path
+import re
+import socket
+import sys
+
+from dbus_next import Message, Variant
+
+from screencast_capture import ScreencastCapture
+from screencast_runtime import environment, verify
+
+INTERFACE = 'org.freedesktop.impl.portal.ScreenCast'
+SESSION_INTERFACE = 'org.freedesktop.impl.portal.Session'
+OBJECT = '/org/freedesktop/portal/desktop'
+METHODS = {'CreateSession': 'oosa{sv}', 'SelectSources': 'oosa{sv}', 'Start': 'oossa{sv}'}
+PROPERTIES = {'version': Variant('u', 4), 'AvailableSourceTypes': Variant('u', 1),
+              'AvailableCursorModes': Variant('u', 1)}
+XML = f'<interface name="{INTERFACE}">' + ''.join(
+    f'<method name="{method}">' + ''.join(f'<arg type="{item}" direction="in"/>' for item in signature[:-5])
+    + '<arg type="a{sv}" direction="in"/><arg type="u" direction="out"/><arg type="a{sv}" direction="out"/></method>'
+    for method, signature in METHODS.items()
+) + ''.join(f'<property name="{name}" type="u" access="read"/>' for name in PROPERTIES) + '</interface>'
+SESSION_XML = (f'<node><interface name="{SESSION_INTERFACE}"><method name="Close"/><signal name="Closed"/>'
+               '<property name="version" type="u" access="read"/></interface></node>')
+MAX_SESSIONS = 32
+
+
+def path_owner(path, kind):
+    if len(path) > 1024:
+        return None
+    prefix = f'{OBJECT}/{kind}/'
+    if path.startswith(prefix):
+        return re.fullmatch(r'([0-9]+_[0-9]+)/[A-Za-z0-9_]+', path[len(prefix):])
+    return None
+
+
+async def stop(process):
+    if process is not None and process.returncode is None:
+        try:
+            process.terminate()
+        except ProcessLookupError:
+            pass
+        try:
+            await asyncio.wait_for(process.wait(), 2)
+        except TimeoutError:
+            try:
+                process.kill()
+            except ProcessLookupError:
+                pass
+            await process.wait()
+
+
+@dataclass
+class Session:
+    path: str
+    sender: str
+    app: str
+    selected: bool = False
+    request: str | None = None
+    task: asyncio.Task | None = None
+    closing: bool = False
+
+
+class ScreenCast:
+    def __init__(self, backend, fd, directory, frontend):
+        self.backend = backend
+        self.capture = ScreencastCapture(socket.socket(fileno=fd))
+        self.frontend = frontend.resolve(strict=True)
+        self.directory = directory
+        self.runtime = verify()
+        self.media_env = environment(backend.environment, self.runtime, directory)
+        self.sessions = {}
+        self.active = None
+
+    def response(self, message, status, result=None):
+        self.backend.bus.send(Message.new_method_return(message, 'ua{sv}', [status, result or {}]))
+
+    def owns_request(self, path):
+        return self.active is not None and self.active.request == path
+
+    def retire(self, session):
+        self.forget(session)
+        if not session.closing:
+            session.closing = True
+            if session.task is not None:
+                session.task.cancel()
+
+    def forget(self, session):
+        if self.sessions.get(session.path) is session:
+            del self.sessions[session.path]
+
+    async def close_request(self, message):
+        session = self.active
+        if session is not None and session.request == message.path and session.sender == message.sender:
+            self.retire(session)
+            await self.wait_for_close(session)
+
+    async def wait_for_close(self, session):
+        if session.task is not None:
+            await asyncio.gather(session.task, return_exceptions=True)
+        if self.active is session:
+            self.active = None
+
+    def owner_gone(self, sender):
+        for session in list(self.sessions.values()):
+            if session.sender == sender:
+                self.retire(session)
+                if session.task is not None:
+                    self.backend.spawn(self.wait_for_close(session))
+
+    async def close(self):
+        for session in list(self.sessions.values()):
+            self.retire(session)
+        if self.active is not None:
+            await self.wait_for_close(self.active)
+        self.capture.channel.close()
+
+    def session_properties(self, message):
+        if message.member == 'GetAll' and message.body == [SESSION_INTERFACE]:
+            return Message.new_method_return(message, 'a{sv}', [{'version': Variant('u', 1)}])
+        if message.member == 'Get' and message.body == [SESSION_INTERFACE, 'version']:
+            return Message.new_method_return(message, 'v', [Variant('u', 1)])
+        return None
+
+    async def request(self, message):
+        if message.interface == SESSION_INTERFACE:
+            session = self.sessions.get(message.path)
+            if session is not None and session.sender == message.sender:
+                self.retire(session)
+                await self.wait_for_close(session)
+            self.backend.bus.send(Message.new_method_return(message))
+            return
+
+        request, path, app = message.body[:3]
+        caller = path_owner(path, 'session')
+        owner = path_owner(request, 'request')
+        if (self.backend.stopping or caller is None or owner is None
+                or caller[1] != owner[1] or len(app) > 256):
+            self.response(message, 2)
+            return
+        if message.member == 'CreateSession':
+            if path in self.sessions or len(self.sessions) >= MAX_SESSIONS:
+                self.response(message, 2)
+            else:
+                self.sessions[path] = Session(path, message.sender, app)
+                self.response(message, 0)
+            return
+        session = self.sessions.get(path)
+        if session is None or (session.sender, session.app) != (message.sender, app) or session.task is not None:
+            self.response(message, 2)
+            return
+        if message.member == 'SelectSources':
+            options = message.body[-1]
+            types = options.get('types', Variant('u', 1))
+            cursor = options.get('cursor_mode', Variant('u', 1))
+            if session.selected or types.signature != 'u' or not (types.value & 1) or cursor != Variant('u', 1):
+                self.response(message, 2)
+            else:
+                session.selected = True
+                self.response(message, 0)
+        elif session.selected and self.active is None:
+            self.active = session
+            session.request = request
+            session.task = asyncio.create_task(self.serve_session(session, message))
+        else:
+            self.response(message, 2)
+
+    async def serve_session(self, session, message):
+        grant = publisher = daemon = None
+        started = False
+        status = 2
+        binary = self.runtime/'bin/publish'
+        try:
+            pid = await self.backend.caller_pid(session.sender)
+            if pid is None:
+                raise OSError('The frontend exited')
+            grant = await self.capture.review(self.backend.environment, session.app)
+            if grant is None:
+                status = 1
+                return
+            media_env = dict(self.media_env, LUMA_CAST_FRONTEND_PID=str(pid),
+                             LUMA_CAST_FRONTEND_EXE=str(self.frontend), LUMA_CAST_PUBLISHER_EXE=str(binary))
+            subprocess = ('/usr/bin/setpriv', '--pdeathsig', 'TERM')
+            daemon = await asyncio.create_subprocess_exec(
+                *subprocess, str(self.runtime/'usr/bin/pipewire'), '-c', 'portal-pipewire.conf',
+                env=media_env, stdout=asyncio.subprocess.DEVNULL, stdin=asyncio.subprocess.DEVNULL)
+            async with asyncio.timeout(5):
+                while not (self.directory/'luma-screencast').is_socket():
+                    if daemon.returncode is not None:
+                        raise OSError('The private PipeWire server exited')
+                    await asyncio.sleep(.01)
+            channel, peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+            with channel, peer:
+                publisher = await asyncio.create_subprocess_exec(
+                    *subprocess, str(binary), str(peer.fileno()), *map(str, grant.size), '--portal', env=self.media_env,
+                    pass_fds=(peer.fileno(),), stdout=asyncio.subprocess.PIPE, stdin=asyncio.subprocess.DEVNULL)
+                peer.close()
+                node = await asyncio.wait_for(publisher.stdout.readline(), 5)
+                if not node.strip().isdigit():
+                    raise OSError('The video node did not start')
+                grant.check_active()
+                streams = [[int(node), {'source_type': Variant('u', 1), 'position': Variant('(ii)', [0, 0]),
+                                        'size': Variant('(ii)', list(grant.logical_size))}]]
+                started = True
+                session.request = None
+                self.response(message, 0, {'streams': Variant('a(ua{sv})', streams)})
+                await grant.publish(channel)
+        except asyncio.CancelledError:
+            status = 1
+        except (OSError, ValueError) as error:
+            print(f'ScreenCast session ended: {error}', file=sys.stderr, flush=True)
+        finally:
+            if grant is not None:
+                grant.close()
+            await stop(publisher)
+            await stop(daemon)
+            self.forget(session)
+            if self.active is session:
+                self.active = None
+            if not started:
+                self.response(message, status)
+            elif not session.closing:
+                self.backend.bus.send(Message.new_signal(session.path, SESSION_INTERFACE, 'Closed'))

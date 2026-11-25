@@ -72,6 +72,7 @@ pub(super) struct HostFrame {
     pub trace: bool,
     pub copy_to_egl: bool,
     pub force_upload: bool,
+    pub draw_cursor: bool,
 }
 
 #[derive(Default)]
@@ -110,7 +111,7 @@ impl Canvas {
         let host_region = Rectangle::from_size(size);
         let locked = state.session_locked();
         let clear = if locked { LOCKED_CLEAR } else { CLEAR };
-        if let Some((surface, position, output)) = (!locked)
+        if let Some((surface, position, output)) = (host.draw_cursor && !locked)
             .then(|| state.cursor.surface())
             .flatten()
             .zip(state.pointer_host_position())
