@@ -34,6 +34,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--with-ime', action='store_true', help='start the session with Fcitx enabled')
     parser.add_argument('--held-read', action='store_true')
     parser.add_argument('--large-directory', action='store_true')
     parser.add_argument('--directory-size', type=int, default=2500, help='number of entries for --large-directory')
@@ -170,6 +171,8 @@ def main():
         print(name, flush=True)
     try:
         flags=['--with-remote']if args.remote_input else['--max-output-size','3200x2400']
+        if args.with_ime:
+            flags.append('--with-ime')
         if args.compact_queue:
             flags.extend(('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25'))
         environment = (dict(os.environ, QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1')
@@ -1315,6 +1318,22 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 ev('key', 'ctrl+Home')
                 expect_list(0, selected)
                 record('Ctrl with Page Up, Page Down, Home and End moves focus without changing selection')
+
+                ev('key', 'Home', 'ctrl+End')
+                expect_list(63, [0])
+                ev('key', 'ctrl+space')
+                expect_list(63, [0, 63])
+                ev('key', 'ctrl+Up', 'ctrl+space')
+                expect_list(62, [0, 62, 63])
+                ev('key', 'ctrl+Down', 'ctrl+space')
+                ui = expect_list(63, [0, 62])
+                assert not ui['previewOpened']
+                ev('key', 'ctrl+shift+Up')
+                expect_list(62, [0, 62, 63])
+                record('Ctrl+Space toggles the focused file and supplies the next range anchor without opening Preview')
+
+                ev('key', 'Home')
+                expect_list(0, [0])
 
                 ev('key', 'shift+End')
                 expect_list(63, list(range(64)))
@@ -2546,6 +2565,26 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 accessible_selection({'b.txt', 'm.txt'}, 'b.txt')
                 events = expect_selection_events(mark, [('b.txt', 1)])
                 record('AT-SPI distinguishes focus-only navigation and the anchored keyboard selection', events=events)
+
+                ev('key', 'ctrl+End')
+                accessible_selection({'b.txt', 'm.txt'}, 'y.txt')
+                mark = event_mark()
+                ev('keydown', 'Control_L', 'keydown', 'space')
+                try:
+                    accessible_selection(set(original_paths), 'y.txt')
+                    time.sleep(.8)
+                    assert len(files()['selected_rows']) == 3 and not files()['ui']['previewOpened']
+                finally:
+                    ev('keyup', 'space', 'keyup', 'Control_L')
+                added = expect_selection_events(mark, [('y.txt', 1)])
+                mark = event_mark()
+                ev('key', 'ctrl+space')
+                accessible_selection({'b.txt', 'm.txt'}, 'y.txt')
+                removed = expect_selection_events(mark, [('y.txt', 0)])
+                ev('key', 'ctrl+Home')
+                accessible_selection({'b.txt', 'm.txt'}, 'b.txt')
+                record('AT-SPI reports one selection change per Ctrl+Space press, including a held key',
+                       added=added, removed=removed)
 
                 mark = event_mark()
                 ev('key', 'ctrl+a')

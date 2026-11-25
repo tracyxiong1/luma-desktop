@@ -391,17 +391,26 @@ ApplicationWindow {
         enabled: browser.canToggleFavorite && listing.activeFocus && !root.chromeBlocked
         onActivated: browser.setCurrentFavorite(!browser.currentFavorite)
     }
-    readonly property bool copyLocationShortcutEnabled: active && listing.activeFocus && !chromeBlocked
+    readonly property bool listShortcutEnabled: active && listing.activeFocus && !chromeBlocked
         && !previewDialog.visible && !browser.busy && !listing.Drag.active
     Shortcut {
+        sequence: "Ctrl+Space"
+        enabled: root.listShortcutEnabled && browser.selectedRow >= 0
+        autoRepeat: false
+        onActivated: {
+            nameJump.clear()
+            browser.pick(browser.selectedRow, Qt.ControlModifier)
+        }
+    }
+    Shortcut {
         sequence: "Ctrl+Shift+C"
-        enabled: root.copyLocationShortcutEnabled
+        enabled: root.listShortcutEnabled
         autoRepeat: false
         onActivated: fileTasks.copyLocations(browser.selectedCount === 0, false)
     }
     Shortcut {
         sequence: "Ctrl+Alt+C"
-        enabled: root.copyLocationShortcutEnabled
+        enabled: root.listShortcutEnabled
         autoRepeat: false
         onActivated: fileTasks.copyLocations(browser.selectedCount === 0, true)
     }
