@@ -36,7 +36,7 @@ PDF 快速预览支持 Ctrl+F 文内查找。输入词句后按 Enter，预览�
 
 应用传入 `interactive=true` 时，用户可在快照里拖拽框选，也可用键盘移动和调整选区。门户返回所选区域的 PNG。[区域截图验证](docs/verification/2026-11-20-m1-portal-screenshot-region.md)
 
-工作区会话可先运行 `python3 scripts/screencast_runtime.py`，再用 `--with-screen-cast` 启用标准 ScreenCast 单屏共享。应用请求共享时，在系统窗口选择 **Share Display** 授权。锁屏、应用断开和结束共享都会关闭本次媒体连接。[ScreenCast 用法与验证](docs/verification/2026-11-25-m1-screencast-portal.md)
+工作区会话可先运行 `python3 scripts/screencast_runtime.py`，再用 `--with-screen-cast` 启用标准 ScreenCast 单屏共享。应用请求共享时，在系统窗口选择 **Share Display** 授权。共享期间桌面顶部会显示提示，可随时点 **Stop sharing**。锁屏或应用断开也会关闭本次媒体连接。[ScreenCast 用法与验证](docs/verification/2026-11-25-m1-screencast-portal.md)
 
 用 `--with-screen-text` 启动后，可从启动器打开 **Screen Text**，授权并选择单个显示器、全部显示器或自定义区域，在本机识别文字。结果可随时清除，锁屏或 60 秒到期也会清除。此流程只向请求方返回文字，截图留在临时内存。[屏幕文字用法](docs/verification/2026-11-20-m5-screen-text.md) · [显示器选择验证](docs/verification/2026-11-20-m5-screen-text-displays.md)
 
