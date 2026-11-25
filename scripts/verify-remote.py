@@ -540,6 +540,42 @@ try:
             wait(lambda: client_state().get('text') == '', 'clear fixture input')
             record('narrow preview fits the minimum desktop and accepts input at scaled coordinates', view=narrow)
 
+            result['stage'] = 'minimum-output-local-resize'
+            original = window()
+            original_output = control.state()['state']['outputs'][0]['configuration_id']
+            request_count = len(output_requests)
+            active_lease = leases[-1]
+            editor()
+            page.keyboard.down('Control')
+            page.mouse.move(*point(original['x'] + 210, original['y'] + 24))
+            page.mouse.down()
+            try:
+                held = wait(lambda: (actual if (actual := held_input())['keys'] and actual['buttons'] else None),
+                            'mouse and modifier reach the server before resizing')
+                with page.expect_response(lambda response: response.request.method == 'GET' and
+                                          urlsplit(response.url).path == '/output'):
+                    page.set_viewport_size({'width': 500, 'height': 470})
+                page.wait_for_timeout(450)
+                resized = follow_layout()
+                trace = dict(before=narrow, after=resized, held_before=held, held_after=held_input(),
+                             output_before=original_output,
+                             output_after=control.state()['state']['outputs'][0]['configuration_id'],
+                             output_posts=len(output_requests) - request_count,
+                             lease_unchanged=leases[-1] == active_lease)
+                result['minimum_output_resize'] = trace
+                assert trace['held_after'] == held, trace
+                assert resized['fitted'] != narrow['fitted'] and resized['pixels'] == narrow['pixels'], trace
+                assert trace['output_before'] == trace['output_after'] and trace['output_posts'] == 0, trace
+                assert trace['lease_unchanged'], trace
+                page.mouse.move(*point(original['x'] + 240, original['y'] + 44), steps=6)
+                wait(lambda: window()['x'] == original['x'] + 30 and window()['y'] == original['y'] + 20,
+                     'the held pointer continues moving the original window at its new scale')
+            finally:
+                page.mouse.up()
+                page.keyboard.up('Control')
+            wait(lambda: held_input() == {'keys': [], 'buttons': 0}, 'normal release after local fit')
+            record('resizing at the minimum output preserves held input and the original drag', **trace)
+
             result['stage'] = 'compact-toolbar'
             page.set_viewport_size({'width': 320, 'height': 240})
             short = follow_layout()

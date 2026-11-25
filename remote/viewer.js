@@ -608,15 +608,6 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
   }
   try {
     const supersedesResize = document.body.dataset.state === 'resizing';
-    // The inert canvas and temporarily disabled controls can lose focus.
-    // Carry the original target across superseded requests until one settles.
-    const focused = document.activeElement;
-    if (!supersedesResize || focused !== document.body) client.outputFocus = focused;
-    client.releaseInput();
-    if (!current()) return;
-    client.viewOnly = true;
-    state('resizing', '正在调整桌面…');
-    reconnect.disabled = true;
     const path = `/output?lease=${connectionLease}`;
     const capabilities = await request(path);
     const target = capabilities.canvas ?? capabilities.output;
@@ -638,13 +629,33 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
       width = Math.min(width, align(maxWidth / scale));
       height = Math.min(height, align(maxHeight / scale));
     }
+    const samePhysicalSize = width * scale === target.physical_width && height * scale === target.physical_height;
+    const logicalChange = width !== target.width || height !== target.height || scale !== target.scale;
+    // A local fit can change even when the already presented output stays put.
+    if (connected && !secondaryChange && !logicalChange && samePhysicalSize &&
+        capabilities.output.pending_configuration_id === null &&
+        client.outputConfigurationId === target.configuration_id &&
+        target.presented_configuration_id === target.configuration_id &&
+        client._fbWidth === target.physical_width && client._fbHeight === target.physical_height &&
+        client.fullFrameReady) {
+      client._updateScale();
+      return;
+    }
+
+    // The inert canvas and temporarily disabled controls can lose focus.
+    // Carry the original target across superseded requests until one settles.
+    const focused = document.activeElement;
+    if (!supersedesResize || focused !== document.body) client.outputFocus = focused;
+    client.releaseInput();
+    if (!current()) return;
+    client.viewOnly = true;
+    state('resizing', '正在调整桌面…');
+    reconnect.disabled = true;
     client.framebufferScale = scale;
     client._updateScale();
     const rotating = secondaryChange && 'rotation' in secondaryChange;
     const endpoint = rotating ? '/output/secondary/rotation' : secondaryChange ? '/output/secondary' : '/output';
     const change = secondaryChange ?? { width, height, scale };
-    const samePhysicalSize = width * scale === target.physical_width && height * scale === target.physical_height;
-    const logicalChange = width !== target.width || height !== target.height || scale !== target.scale;
     // A superseded size may have reached the compositor but not this canvas.
     // The latest size can match the old canvas even when it differs from target.
     const refreshNeeded = secondaryChange || supersedesResize || (samePhysicalSize && logicalChange);
@@ -685,6 +696,7 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
         client.framebufferScale = scale;
         client._updateScale();
         if (!client.health.check()) return;
+        client.outputConfigurationId = output.configuration_id;
         client.viewOnly = false;
         client.secondaryConnected = secondary;
         secondaryDisplay.hidden = typeof secondary !== 'boolean';
