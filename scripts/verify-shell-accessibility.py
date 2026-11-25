@@ -178,6 +178,8 @@ def main():
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--with-ime', action='store_true', help='also verify fresh Fcitx preedit/commit after popup close')
     parser.add_argument('--orca-runtime', type=Path, help='also verify speech in an entry suite')
+    parser.add_argument('--orca-pointer-first', action='store_true',
+                        help='open the Launcher with a pointer before the remote keyboard entry')
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--rapid-reopen-only', type=int, metavar='COUNT',
                         help='only exercise 1–100 immediate Escape/reopen cycles and final editor input')
@@ -186,6 +188,8 @@ def main():
     args = parser.parse_args()
     if args.orca_runtime and not (args.accessible_entry_only or args.remote_entry_gate_only):
         parser.error('--orca-runtime requires --accessible-entry-only or --remote-entry-gate-only')
+    if args.orca_pointer_first and not (args.orca_runtime and args.remote_entry_gate_only):
+        parser.error('--orca-pointer-first requires the authenticated RFB entry suite with Orca')
     if args.rapid_reopen_only is not None and not 1 <= args.rapid_reopen_only <= 100:
         parser.error('--rapid-reopen-only must be between 1 and 100')
     run = (args.output_dir or ROOT/'.local/verification'/
@@ -193,7 +197,7 @@ def main():
     run.mkdir(parents=True, exist_ok=False, mode=0o700)
     session_dir = run/'session'
     result = dict(scope=__doc__, source_sha256=source_hashes(args.orca_runtime), checks=[], passed=False,
-                  with_ime=args.with_ime, with_orca=bool(args.orca_runtime),
+                  with_ime=args.with_ime, with_orca=bool(args.orca_runtime), orca_pointer_first=args.orca_pointer_first,
                   mode='remote-entry-gate-only' if args.remote_entry_gate_only else
                   'accessible-entry-only' if args.accessible_entry_only else
                   'rapid-reopen-only' if args.rapid_reopen_only else 'full',
@@ -259,9 +263,34 @@ def main():
         events = accessibility.request('events')
         return events[-1]['sequence'] if events else 0
 
+    def registered_event_types():
+        return {value.casefold().replace('-', '').rstrip(':')
+                for value in accessibility.request('registered_event_types')}
+
+    def start_screen_reader():
+        nonlocal orca
+        focus_events = {'object:statechanged:focused', 'window:activate'}
+        before = registered_event_types()
+        assert not focus_events & before, before
+        orca = OrcaSpeech(args.orca_runtime, session, run)
+        speech = orca.start()
+        spoken_ns = time.monotonic_ns()
+        # Orca can finish synthesizing its startup message before subscribing
+        # to focus events. Send the first input after the real subscriptions.
+        listeners = wait(lambda: types if focus_events <= (types := registered_event_types()) else None,
+                         'Orca registers for focus changes and window activation')
+        record('Orca starts actual eSpeak NG speech and registers for focus events', speech=speech,
+               focus_subscriptions=sorted(focus_events), after_startup_speech_ns=time.monotonic_ns()-spoken_ns)
+        return listeners
+
+    def focus_receipt(node, after):
+        return wait(lambda: next((event for event in accessibility.request('events', after=after)
+                                  if event['sender'] == node['service'] and event['path'] == node['path']
+                                  and event['member'] == 'StateChanged' and event['args'][:2] == ['focused', 1]), None),
+                    'the real focused control emits an AT-SPI focus event')
+
     def catalog_feedback(name, after):
-        standard = any(value.casefold().rstrip(':') == 'object:announcement'
-                       for value in accessibility.request('registered_event_types'))
+        standard = 'object:announcement' in registered_event_types()
         if standard:
             announcements = [event for event in accessibility.request('events', after=after)
                              if event['member'] == 'Announcement' and event['args'][3] == name]
@@ -323,6 +352,16 @@ def main():
              any(w['role'] == 'shell' and w['popup_count'] > 0 for w in state()['windows']), 'native Launcher popup')
         accessibility.node('Applications', 'dialog')
         return accessibility.node('Search applications', 'text', focused=True)
+
+    def speak_pointer_entry():
+        nonlocal stage
+        stage = 'Orca reads the focused search field after pointer entry'
+        checkpoint = orca.checkpoint()
+        event_mark = catalog_event_mark()
+        search_field = open_directory()
+        record('Orca speaks the focused search field after an authenticated pointer opening',
+               search_focus=focus_receipt(search_field, event_mark),
+               speech=orca.hear(checkpoint, 'Search applications'))
 
     def search(value, atspi=False):
         node = accessibility.node('Search applications', 'text')
@@ -519,38 +558,59 @@ def main():
             accessibility.node('Applications', 'push button')
             assert not diagnostic()['catalog_popup_visible'] and note_text() == expected_text
             assert control.request('metrics')['shell_input']['popup_authority']['accepted'] == before
+            if args.orca_runtime:
+                stage = 'Orca registers its focus listeners'
+                listeners = start_screen_reader()
+                if args.orca_pointer_first:
+                    speak_pointer_entry()
+                    ev('key', 'Escape')
+                    wait(lambda: not diagnostic().get('catalog_popup_visible') and note()['active'],
+                         'pointer-opened Launcher restores the original application')
+                    assert note_text() == expected_text
+                    after_pointer = control.request('metrics')['shell_input']['popup_authority']
+                    assert after_pointer['accepted'] == before+1
+                    before = after_pointer['accepted']
+                stage = 'Orca reads the Launcher after keyboard entry'
+                checkpoint = orca.checkpoint()
+                event_mark = catalog_event_mark()
             ev('keydown', 'Super_L', 'key', 'F6', 'keyup', 'Super_L')
             wait(lambda: diagnostic().get('switcher_ui', {}).get('dock_focus') == 'launcher', 'authenticated Dock keyboard entry')
+            if orca:
+                button = accessibility.node('Applications', 'push button', focused=True)
+                dock_voice = orca.hear(checkpoint, 'Applications button' if 'object:announcement' in listeners
+                                       else 'Applications push button')
+                dock_event = focus_receipt(button, event_mark)
+                checkpoint = orca.checkpoint()
+                event_mark = catalog_event_mark()
             ev('key', 'space')
             wait(lambda: diagnostic().get('switcher_ui', {}).get('catalog_popup_native_focused'),
                  'authenticated RFB opens using its real keyboard gesture')
             assert control.request('metrics')['shell_input']['popup_authority']['accepted'] == before+1
             assert 'bind_accessible_popup(' not in (session_dir/'shell.log').read_text()
             record('RFB retains its real keyboard opening while the Native AT branch has no authority')
+            if orca:
+                field = accessibility.node('Search applications', 'text', focused=True)
+                record('Orca speaks the keyboard Launcher button and focused search field',
+                       entry=dock_voice, entry_focus=dock_event,
+                       speech=orca.hear(checkpoint, 'Search applications'), search_focus=focus_receipt(field, event_mark))
             ev('key', 'Escape')
             wait(lambda: not diagnostic().get('catalog_popup_visible')
                  and diagnostic().get('switcher_ui', {}).get('dock_focus') == 'launcher', 'Escape returns to the borrowed Dock')
             ev('key', 'Escape')
+            if orca and not args.orca_pointer_first:
+                wait(lambda: note()['active'], 'keyboard dismissal restores Notes before the pointer opening')
+                speak_pointer_entry()
+                ev('key', 'Escape')
             returned('-remote-escape')
             assert note()['id'] == origin['id']
-            record('authenticated keyboard closure returns input to the original Notes window')
-            if args.orca_runtime:
-                orca = OrcaSpeech(args.orca_runtime, session, run)
-                record('Orca starts actual eSpeak NG speech', speech=orca.start())
-                ev('key', 'Super_L+F6')
-                wait(lambda: diagnostic().get('switcher_ui', {}).get('dock_focus') == 'launcher',
-                     'authenticated keyboard focuses the Launcher button')
-                accessibility.node('Applications', 'push button', focused=True)
-                ev('key', 'space')
-                search_field = accessibility.node('Search applications', 'text', focused=True)
-                record('authenticated RFB reaches the editable search field in the active screen-reader session',
-                       search=search_field)
+            record('authenticated Launcher dismissal returns input to the original Notes window')
+            if orca:
+                open_directory()
                 exercise_orca_catalog_feedback()
         elif args.accessible_entry_only:
             if args.orca_runtime:
                 stage = 'private screen reader starts while Notes is focused'
-                orca = OrcaSpeech(args.orca_runtime, session, run)
-                record('Orca starts actual eSpeak NG speech', speech=orca.start())
+                start_screen_reader()
             stage = 'explicit AT-SPI Press opens the Launcher from Notes focus'
             origin = note()
             assert origin['active'] and not diagnostic().get('catalog_popup_visible')
