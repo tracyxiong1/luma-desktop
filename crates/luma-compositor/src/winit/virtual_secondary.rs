@@ -1,6 +1,7 @@
 use std::{collections::HashSet, time::Duration};
 
 use smithay::{
+    desktop::Window,
     reexports::{
         calloop::timer::{TimeoutAction, Timer},
         wayland_server::backend::GlobalId,
@@ -59,6 +60,9 @@ impl Luma {
         let right = self.space.outputs().nth(1).cloned();
         let size = self.host_canvas_size()?.to_physical(1);
         let host_position = self.pointer_host_position();
+        let previous_work_origin = self
+            .output_work_area(right.as_ref().unwrap_or(&primary))?
+            .loc;
         let origin = right
             .as_ref()
             .and_then(|output| self.space.output_geometry(output))
@@ -153,18 +157,27 @@ impl Luma {
             rect.loc -= Point::from((origin, 0));
             fit_window_origin(rect, work_area)
         };
+        let fit_window = |state: &mut Self, window: &Window, position| {
+            let mut rect = Rectangle::new(position, window.geometry().size);
+            if state.can_restore_floating_position(window) {
+                rect.loc += work_area.loc - previous_work_origin;
+                state.restore_floating_position(window, rect, work_area)
+            } else {
+                fit(rect)
+            }
+        };
         for (window, _) in &affected {
             if let Some(position) = self.space.element_location(window) {
-                self.relocate_window(
-                    window,
-                    fit(Rectangle::new(position, window.geometry().size)),
-                );
+                let location = fit_window(self, window, position);
+                self.relocate_window(window, location);
+            } else if let Some(position) = self.minimized_windows.get(window).copied() {
+                let location = fit_window(self, window, position);
+                self.minimized_windows.insert(window.clone(), location);
             }
         }
         for (window, position) in self
-            .minimized_windows
+            .unmapped_windows
             .iter_mut()
-            .chain(self.unmapped_windows.iter_mut())
             .chain(self.restoring_windows.iter_mut())
         {
             if self

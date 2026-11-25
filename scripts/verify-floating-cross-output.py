@@ -49,6 +49,14 @@ def exercise(desk, remote, result, *, oversized_rotation=False, transfer_positio
     def state_of(original):
         return next((w for w in desk.state()['windows'] if w['id'] == original['id'] and w['visible']), None)
 
+    def hotplug(connected, *, await_frame=True):
+        reply = (remote.set_secondary_connected(connected) if remote else
+                 desk.control.request('set_virtual_secondary_connected', connected=connected))
+        assert reply['status'] == 'accepted', reply
+        field = 'presented_configuration_id' if await_frame else 'configuration_id'
+        return wait(lambda: outputs if len(outputs := desk.state()['outputs']) == (2 if connected else 1)
+                    and outputs[0][field] == reply['configuration_id'] else None, 'the connector topology changes')
+
     if oversized_rotation:
         exercise_oversized_rotation(desk, remote, result, output, state_of)
         return
@@ -83,7 +91,7 @@ def exercise(desk, remote, result, *, oversized_rotation=False, transfer_positio
         left, right = output(800)
         windows = (('notes', wait(lambda: window('org.luma.Probe'), 'the real Notes window')),
                    ('gtk', wait(lambda: window('Gtk_probe.py'), 'the real GTK window')))
-        exercise_transfer_position(desk, result, left, right, windows, state_of, capture, output)
+        exercise_transfer_position(desk, result, left, right, windows, state_of, capture, output, hotplug)
         return
 
     def drag(original, source, destination, dy):
@@ -105,14 +113,6 @@ def exercise(desk, remote, result, *, oversized_rotation=False, transfer_positio
                      and destination['x'] <= w['x'] < destination['x']+destination['width'] else None,
                      'the real title drag reaches the target output')
         result.setdefault('after_title_drag', {})[original['backend']] = [moved[key] for key in RECT]
-
-    def hotplug(connected, *, await_frame=True):
-        reply = (remote.set_secondary_connected(connected) if remote else
-                 desk.control.request('set_virtual_secondary_connected', connected=connected))
-        assert reply['status'] == 'accepted', reply
-        field = 'presented_configuration_id' if await_frame else 'configuration_id'
-        return wait(lambda: outputs if len(outputs := desk.state()['outputs']) == (2 if connected else 1)
-                    and outputs[0][field] == reply['configuration_id'] else None, 'the connector topology changes')
 
     output(800)
     notes = wait(lambda: window('org.luma.Probe'), 'real Notes is visible')
@@ -341,7 +341,7 @@ def exercise(desk, remote, result, *, oversized_rotation=False, transfer_positio
     result['checks'].append('the_single_display_menu_offers_no_transfer')
 
 
-def exercise_transfer_position(desk, result, left, right, windows, state_of, capture, output):
+def exercise_transfer_position(desk, result, left, right, windows, state_of, capture, output, hotplug):
     def title_drag(original, target, offset):
         activate_window_menu(desk.control, desk.run, original['id'], desk.send)
         w = state_of(original)
@@ -380,6 +380,26 @@ def exercise_transfer_position(desk, result, left, right, windows, state_of, cap
 
     def restore(original):
         activate_window_menu(desk.control, desk.run, original['id'], desk.send)
+
+    def restore_after_hotplug(original):
+        def switcher():
+            return desk.state()['switcher']
+
+        desk.send('keydown', 'Super_L', 'key', 'Tab')
+        try:
+            current = wait(lambda: (s := switcher())['active'] and s, 'the keyboard switcher opens')
+            target = next(entry['id'] for entry in current['entries'] if entry['window'] == original['id'])
+            for _ in range(len(current['entries'])):
+                if current['selected'] == target:
+                    break
+                previous = current['selected']
+                desk.send('key', 'Tab')
+                current = wait(lambda: (s := switcher())['selected'] != previous and s,
+                               'a real Tab advances the keyboard switcher')
+            assert current['selected'] == target
+        finally:
+            desk.send('keyup', 'Super_L')
+        wait(lambda: (w := state_of(original)) and w['active'], 'the switcher restores the original window')
 
     for label, original in windows:
         offset = (330, left['work_area']['height'] - original['height'] - 4)
@@ -452,6 +472,44 @@ def exercise_transfer_position(desk, result, left, right, windows, state_of, cap
         area = wide_right['work_area']
         assert (restored['x']-area['x'], restored['y']-area['y']) == changed
         result['checks'].append(label+'_keeps_its_secondary_position_across_minimize_restore_and_resize')
+
+        minimize(original)
+        primary, = hotplug(False)
+        restore_after_hotplug(original)
+        restored = capture(f'{label}_unminimized_after_secondary_disconnect', original, primary, size)
+        assert (restored['x'], restored['y']-primary['work_area']['y']) == changed
+        result['checks'].append(label+'_preserves_its_work_area_offset_when_the_secondary_disappears')
+
+        preferred = (600, 100)
+        assert title_drag(original, primary, preferred) == preferred
+        minimize(original)
+        left, right = hotplug(True)
+        restore_after_hotplug(original)
+        fitted = capture(f'{label}_unminimized_after_secondary_reconnect', original, left, size)
+        assert (fitted['x'], fitted['y']-left['work_area']['y']) == (
+            left['work_area']['width']-size[0], preferred[1])
+        primary, = hotplug(False)
+        restored = capture(f'{label}_expanded_after_restoring_post_reconnect', original, primary, size)
+        assert (restored['x'], restored['y']-primary['work_area']['y']) == preferred
+        result['checks'].append(label+'_recovers_its_primary_offset_after_reconnecting_then_restoring')
+
+        minimize(original)
+        hotplug(True)
+        primary, = hotplug(False)
+        restore_after_hotplug(original)
+        restored = capture(f'{label}_unminimized_after_hotplug_roundtrip', original, primary, size)
+        assert (restored['x'], restored['y']-primary['work_area']['y']) == preferred
+        result['checks'].append(label+'_preserves_its_primary_offset_through_hotplug_while_minimized')
+
+        left, _ = hotplug(True)
+        fitted = capture(f'{label}_visible_after_secondary_reconnect', original, left, size)
+        assert (fitted['x'], fitted['y']-left['work_area']['y']) == (
+            left['work_area']['width']-size[0], preferred[1])
+        primary, = hotplug(False)
+        restored = capture(f'{label}_visible_after_hotplug_roundtrip', original, primary, size)
+        assert (restored['x'], restored['y']-primary['work_area']['y']) == preferred
+        result['checks'].append(label+'_preserves_its_primary_offset_through_hotplug_while_visible')
+        left, right = hotplug(True)
 
 
 def exercise_oversized_rotation(desk, remote, result, output, state_of):
