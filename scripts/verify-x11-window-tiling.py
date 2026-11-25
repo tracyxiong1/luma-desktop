@@ -360,6 +360,35 @@ def main():
                 clear()
                 layout('left', scaled_left)
                 record('RFB disconnect during X11 drag cancels detach and restores the X11 slot')
+                remote = RemoteInput(session, run, control)
+
+            set_hints()
+            action('untile')
+            layout(None, floating)
+            width, height, scale = 800, 480, 1
+            change = (remote.configure_output(width, height, scale) if remote
+                      else control.request('configure_output', width=width, height=height, scale=scale))
+            wait(lambda: output()['configuration_id'] == change['configuration_id'], 'narrow X11 output')
+            work = output()['work_area']
+            wx, wy, ww, wh = rect(work)
+            fitted_size = [min(floating[2], ww), min(floating[3], wh)]
+            action('tile_right')
+            tiled = layout('right', [wx + ww//2, wy, ww - ww//2, wh])
+            tx, ty = begin()
+            anchor = round((tx - tiled['x']) / tiled['width'] * (fitted_size[0] - 1))
+            destination = (wx + (ww - fitted_size[0])//2 + anchor, ty)
+            move(*destination)
+            detached = layout(None)
+            result['narrow_detach'] = rect(detached)
+            assert rect(detached) == [destination[0] - anchor, wy, *fitted_size], detached
+            send('mouseup', 1)
+            clear()
+            change = (remote.configure_output(1280, 800, 1) if remote
+                      else control.request('configure_output', width=1280, height=800, scale=1))
+            wait(lambda: output()['configuration_id'] == change['configuration_id'], 'expanded X11 output')
+            expanded = layout(None, [detached['x'], detached['y'], *floating[2:]])
+            record('a fitted X11 title drag preserves the grabbed point and the original floating size',
+                   fitted=rect(detached), expanded=rect(expanded))
         result['passed'] = True
     except Exception as error:
         result.update(passed=False, error=str(error), traceback=traceback.format_exc())

@@ -394,6 +394,34 @@ def main():
             action('tile_right')
             layout('right', destinations[1][2])
 
+            narrow = rect(configure(800, 480, 1)['work_area'])
+            nx, ny, nw, nh = narrow
+            tiled = layout('right', [nx + nw//2, ny, nw - nw//2, nh])
+            tx, ty, _, _ = begin_tiled_drag()
+            size = [min(floating[2], nw), min(floating[3], nh)]
+            anchor = round((tx - tiled['x']) / tiled['width'] * (size[0] - 1))
+            destination = (nx + (nw - size[0])//2 + anchor, ty)
+
+            def release_fitted_detach():
+                move(*destination)
+                wait(lambda: note()['layout_pending'], 'fitted detach waits for the paused client')
+                send('mouseup', 1)
+                clear()
+
+            paused_note(release_fitted_detach)
+            fitted = layout(None)
+            result['narrow_detach'] = rect(fitted)
+            assert rect(fitted) == [destination[0] - anchor, ny, *size], fitted
+            assert [fitted['buffer']['width'], fitted['buffer']['height']] == size
+            assert fitted['id'] == original['id'] and fitted['pid'] == original['pid']
+            configure(desktop['width'], desktop['height'], desktop['scale'])
+            expanded = layout(None, [fitted['x'], fitted['y'], *floating[2:]])
+            record('release before the fitted detach commits preserves the grabbed point and original size',
+                   fitted=rect(fitted), expanded=rect(expanded))
+
+            action('tile_right')
+            layout('right', destinations[1][2])
+
             small = configure(640, 480, 1.5)
             sx, sy, sw, sh = rect(small['work_area'])
             restored = layout(None)
@@ -414,6 +442,7 @@ def main():
             layout(None, rect(restored))
             record('too-small tile shows a rendered refusal and an explanation, preserving floating geometry',
                    refusal=denied, pixel=sample, explanation=panel['name'])
+
             if remote:
                 configure(desktop['width'], desktop['height'], desktop['scale'])
                 original_position = rect(layout(None))

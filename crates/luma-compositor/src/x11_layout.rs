@@ -203,10 +203,7 @@ impl Luma {
             rect.loc = crate::window_state::fit_window_origin(rect, work);
             return Some((rect, false));
         }
-        if let Some(drag) = layout.drag_restore {
-            return Some((Rectangle::new(drag.location(rect.size), rect.size), false));
-        }
-        if let Some(tile) = layout.tile {
+        if let Some(tile) = layout.tile.filter(|_| layout.drag_restore.is_none()) {
             return Some((tile.rect(work), false));
         }
         if layout.maximized == (false, false)
@@ -218,10 +215,16 @@ impl Luma {
                 if let Some(surface) = window.x11_surface().filter(|surface| x11_can_fit(surface)) {
                     let fitted = fit_x11_size(surface, limit);
                     rect.size = fitted.unwrap_or(rect.size);
-                    rect.loc = crate::window_state::fit_window_origin(rect, work);
+                    rect.loc = layout.drag_restore.map_or_else(
+                        || crate::window_state::fit_window_origin(rect, work),
+                        |drag| drag.location(rect.size),
+                    );
                     return Some((rect, fitted.is_some()));
                 }
             }
+        }
+        if let Some(drag) = layout.drag_restore {
+            return Some((Rectangle::new(drag.location(rect.size), rect.size), false));
         }
         let output = self.window_output_rect(window)?;
         if layout.maximized.0 {
@@ -339,7 +342,7 @@ impl Luma {
     }
 
     pub fn apply_x11_layout(&mut self, window: &Window) {
-        let Some(layout) = self.window_layouts.get(window).cloned() else {
+        let Some(mut layout) = self.window_layouts.get(window).cloned() else {
             return;
         };
         let Some(x11) = layout.x11.as_ref() else {
@@ -374,6 +377,9 @@ impl Luma {
         } else if self.space.element_location(window).is_some() {
             self.relocate_window(window, rect.loc);
         }
+        if !follow_pointer {
+            layout.finish_released_drag(rect.loc);
+        }
         if layout.maximized == (false, false)
             && !layout.fullscreen
             && layout.tile.is_none()
@@ -386,7 +392,10 @@ impl Luma {
             self.window_layouts.remove(window);
         } else {
             let current = self.window_layouts.get_mut(window).unwrap();
-            current.commit_floating_fit();
+            if !follow_pointer {
+                current.finish_released_drag(rect.loc);
+                current.commit_floating_fit();
+            }
             current.applied_tile = layout
                 .tile
                 .filter(|_| !layout.fullscreen && layout.drag_restore.is_none())

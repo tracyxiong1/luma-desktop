@@ -77,9 +77,28 @@ impl WindowLayout {
     }
 
     pub(crate) fn commit_floating_fit(&mut self) {
+        // Keep the original rectangle available for Escape and another tile
+        // until the drag has actually been released.
+        if self.drag_restore.is_some() {
+            return;
+        }
         if let Some(fit) = self.configured_floating_fit.take() {
             self.before_output_fit = self.floating.map(|rect| rect.size);
             self.floating = Some(fit);
+        }
+    }
+
+    pub(crate) fn finish_released_drag(&mut self, location: Point<i32, Logical>) {
+        if !self.drag_restore.is_some_and(|drag| drag.released) {
+            return;
+        }
+        self.drag_restore = None;
+        self.output = None;
+        if let Some(fit) = self.configured_floating_fit.as_mut() {
+            fit.loc = location;
+            if let Some(floating) = self.floating.as_mut() {
+                floating.loc = location;
+            }
         }
     }
 
@@ -351,6 +370,7 @@ impl Luma {
     }
 
     pub fn finish_tiled_drag(&mut self, window: &Window, keep_floating: bool) {
+        let location = self.space.element_location(window);
         let Some(layout) = self.window_layouts.get_mut(window) else {
             return;
         };
@@ -365,6 +385,13 @@ impl Luma {
             layout.tile = None;
             if layout.is_pending() {
                 layout.save_on_commit = true;
+            } else if let Some(location) =
+                location.filter(|_| layout.configured_floating_fit.is_some())
+            {
+                layout.finish_released_drag(location);
+                let saved = layout.clone();
+                layout.commit_floating_fit();
+                self.save_committed_window_layout(window, &saved);
             } else {
                 self.window_layouts.remove(window);
                 self.save_window_placement(window);
@@ -478,7 +505,6 @@ impl Luma {
                 }
             }
             if configured_tile.is_none()
-                && layout.drag_restore.is_none()
                 && layout.before_output_fit.is_none()
                 && top.parent().is_none()
                 && self.mapped_windows.contains(window)
@@ -668,6 +694,9 @@ impl Luma {
                 *retained = location;
             } else if self.space.element_location(window).is_some() {
                 self.relocate_window(window, location);
+            }
+            if latest_committed {
+                layout.finish_released_drag(location);
             }
         }
         if remember {
