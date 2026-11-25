@@ -291,6 +291,17 @@ def exercise_secondary_reopen(desk, remote, result):
 
     checkpoint(None)
     close(moved, right)
+    _, wide = configure_secondary_canvas(desk, remote, 800, width=2800)
+    assert saved[0] + saved[2]/2 < wide['x'], (saved, wide)
+    reopened = desk.open_app('Luma Notes', APP, desktop_id=DESKTOP)
+    shifted = [saved[0]+wide['x']-right['x'], *saved[1:]]
+    first = capture('secondary_first_with_moved_seam', reopened, first=True)
+    result['secondary_moved_seam_expected'] = shifted
+    assert rect(first) == shifted, result['secondary_first_with_moved_seam']
+    assert [first['buffer'][key] for key in ('width', 'height')] == [
+        round(axis*wide['scale']) for axis in shifted[2:]]
+    result['checks'].append('reopening_after_the_seam_moves_preserves_the_secondary_and_relative_position')
+    close(first, wide)
     _, small = configure_secondary_canvas(desk, remote, 480)
     area = small['work_area']
     width, height = min(saved[2], area['width']), min(saved[3], area['height'])

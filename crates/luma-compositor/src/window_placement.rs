@@ -18,6 +18,7 @@ use crate::{
     profile_storage::{self, Writer},
     tiling::{fit_wayland_size, size_refusal, Tile},
     window_layout::WindowLayout,
+    winit::SECONDARY_NAME,
     Luma,
 };
 
@@ -111,6 +112,8 @@ struct Placement {
     layout: SavedLayout,
     #[serde(default, skip_serializing_if = "is_false")]
     minimized: bool,
+    #[serde(default, skip_serializing_if = "Option::is_none")]
+    secondary_offset: Option<[i32; 2]>,
 }
 
 impl Placement {
@@ -127,10 +130,41 @@ impl Placement {
             && (-32768..=32768).contains(&self.y)
             && (1..=32768).contains(&self.width)
             && (1..=32768).contains(&self.height)
+            && self.secondary_offset.is_none_or(|offset| {
+                offset
+                    .into_iter()
+                    .all(|axis| (-32768..=32768).contains(&axis))
+            })
     }
 
     fn floating_rect(self) -> Rectangle<i32, Logical> {
         Rectangle::new((self.x, self.y).into(), (self.width, self.height).into())
+    }
+
+    fn floating_rect_on(
+        self,
+        output: &Output,
+        area: Rectangle<i32, Logical>,
+    ) -> Rectangle<i32, Logical> {
+        let mut floating = self.floating_rect();
+        if let Some(offset) = self
+            .secondary_offset
+            .filter(|_| output.name() == SECONDARY_NAME)
+        {
+            floating.loc = area.loc + Point::from((offset[0], offset[1]));
+        }
+        floating
+    }
+
+    fn overlay_secondary_offset(&mut self, saved: Option<Self>) {
+        if let Some(saved) = saved.filter(|saved| {
+            Self {
+                secondary_offset: None,
+                ..*saved
+            } == *self
+        }) {
+            self.secondary_offset = saved.secondary_offset;
+        }
     }
 }
 
@@ -235,6 +269,11 @@ struct PlacementStorage {
     documents: Vec<DocumentPlacement>,
     x11_axes: Vec<DocumentPlacement>,
     x11_axis_write: Option<X11AxisWrite>,
+    secondary_positions: Option<Document>,
+}
+
+fn secondary_positions_path(path: &Path) -> PathBuf {
+    path.with_file_name("window-secondary-placements.json")
 }
 
 fn x11_axis_path(path: &Path) -> PathBuf {
@@ -301,12 +340,29 @@ impl PlacementStorage {
             .filter(|write| write.documents == state.document_windows)
             .map_or(x11_axes.as_slice(), |write| write.axes.as_slice());
         state.overlay_x11_axes(axes);
+        let secondary_positions = match profile_storage::load::<Document>(
+            &secondary_positions_path(path),
+            2 * MAX_PLACEMENT_BYTES,
+        ) {
+            Ok(Some(positions))
+                if positions.version == LEGACY_COMBINED_VERSION && positions.valid() =>
+            {
+                state.overlay_secondary_positions(&positions);
+                Some(positions)
+            }
+            Ok(None) => None,
+            Ok(Some(_)) | Err(_) => {
+                tracing::warn!("Ignoring unreadable secondary display window placements");
+                None
+            }
+        };
         Ok((
             Self {
                 base,
                 documents,
                 x11_axes,
                 x11_axis_write,
+                secondary_positions,
             },
             state,
         ))
@@ -320,7 +376,9 @@ impl PlacementStorage {
 
     fn save(&mut self, state: &Document, path: &Path) -> io::Result<()> {
         self.finish_x11_axis_write(path)?;
-        let mut documents = state.document_windows.clone();
+        let mut checkpoint = state.clone();
+        let has_secondary_positions = checkpoint.take_secondary_positions();
+        let mut documents = std::mem::take(&mut checkpoint.document_windows);
         let mut x11_axes = Vec::new();
         for entry in &mut documents {
             if entry.placement.layout.base.single_axis() {
@@ -349,17 +407,22 @@ impl PlacementStorage {
         }
         self.finish_x11_axis_write(path)?;
         self.save_x11_axes(path, x11_axes)?;
-        let base = Document {
-            document_windows: Vec::new(),
-            // Clone only the fields written to the base file.
-            version: state.version,
-            windows: state.windows.clone(),
-            files_windows: state.files_windows.clone(),
-            notes_windows: state.notes_windows.clone(),
-        };
-        if self.base.as_ref() != Some(&base) {
-            profile_storage::save(&base, path)?;
-            self.base = Some(base);
+        if self.base.as_ref() != Some(&checkpoint) {
+            profile_storage::save(&checkpoint, path)?;
+            self.base = Some(checkpoint);
+        }
+        if has_secondary_positions || self.secondary_positions.is_some() {
+            let mut positions = if has_secondary_positions {
+                state.clone()
+            } else {
+                Document::default()
+            };
+            positions.version = LEGACY_COMBINED_VERSION;
+            if self.secondary_positions.as_ref() != Some(&positions) {
+                // Only a matching, already durable legacy placement can use an offset.
+                profile_storage::save(&positions, &secondary_positions_path(path))?;
+                self.secondary_positions = Some(positions);
+            }
         }
         Ok(())
     }
@@ -399,6 +462,60 @@ impl PlacementStorage {
 }
 
 impl Document {
+    fn take_secondary_positions(&mut self) -> bool {
+        let placements = self
+            .windows
+            .values_mut()
+            .chain(
+                self.files_windows
+                    .values_mut()
+                    .map(|slot| &mut slot.placement),
+            )
+            .chain(
+                self.notes_windows
+                    .values_mut()
+                    .map(|slot| &mut slot.placement),
+            )
+            .chain(
+                self.document_windows
+                    .iter_mut()
+                    .map(|entry| &mut entry.placement),
+            );
+        let mut found = false;
+        for placement in placements {
+            found |= placement.secondary_offset.take().is_some();
+        }
+        found
+    }
+
+    fn overlay_secondary_positions(&mut self, saved: &Self) {
+        for (app, placement) in &mut self.windows {
+            placement.overlay_secondary_offset(saved.windows.get(app).copied());
+        }
+        for (slots, anchors) in [
+            (&mut self.files_windows, &saved.files_windows),
+            (&mut self.notes_windows, &saved.notes_windows),
+        ] {
+            for (slot, entry) in slots {
+                let saved = anchors
+                    .get(slot)
+                    .filter(|anchor| anchor.identity == entry.identity);
+                entry
+                    .placement
+                    .overlay_secondary_offset(saved.map(|anchor| anchor.placement));
+            }
+        }
+        for entry in &mut self.document_windows {
+            let saved = saved
+                .document_windows
+                .iter()
+                .find(|anchor| anchor.fingerprint == entry.fingerprint);
+            entry
+                .placement
+                .overlay_secondary_offset(saved.map(|anchor| anchor.placement));
+        }
+    }
+
     fn overlay_x11_axes(&mut self, x11_axes: &[DocumentPlacement]) {
         for record in &mut self.document_windows {
             // A rollback can update the ordinary checkpoint. Only extend the
@@ -596,6 +713,19 @@ impl WindowPlacements {
 }
 
 impl Luma {
+    fn saved_placement_output(&self, window: &Window, placement: Placement) -> Option<&Output> {
+        if placement.secondary_offset.is_some() {
+            if let Some(output) = self
+                .space
+                .outputs()
+                .find(|output| output.name() == SECONDARY_NAME)
+            {
+                return Some(output);
+            }
+        }
+        self.output_for_window_rect(window, placement.floating_rect())
+    }
+
     fn placement_key(&self, window: &Window) -> Option<(Key, Option<String>)> {
         if !self.window_placements.enabled() {
             return None;
@@ -667,13 +797,13 @@ impl Luma {
             return;
         };
         self.relocate_window_group(window, placement.workspace);
-        let mut floating = placement.floating_rect();
-        let Some(output) = self.output_for_window_rect(window, floating).cloned() else {
+        let Some(output) = self.saved_placement_output(window, placement).cloned() else {
             return;
         };
         let Some(area) = self.output_work_area(&output) else {
             return;
         };
+        let mut floating = placement.floating_rect_on(&output, area);
         let saved = placement.layout;
         let mut bounded = (
             floating.size.w.min(area.size.w),
@@ -769,8 +899,8 @@ impl Luma {
         let Some(area) = self.output_work_area(&output) else {
             return;
         };
+        let floating = placement.floating_rect_on(&output, area);
         self.update_window_scale(window);
-        let floating = placement.floating_rect();
         let saved = placement.layout;
         if self.restores_window_layout(window)
             && !saved.is_floating()
@@ -833,9 +963,15 @@ impl Luma {
         &mut self,
         window: &Window,
     ) -> Option<(Option<Point<i32, Logical>>, bool)> {
-        let area = self
-            .initial_window_placement_output(window)
-            .and_then(|output| self.output_work_area(output));
+        let target = self
+            .window_placements
+            .first_map
+            .get(window)
+            .and_then(|placement| {
+                let output = self.initial_window_placement_output(window)?;
+                let area = self.output_work_area(output)?;
+                Some((placement.floating_rect_on(output, area), area))
+            });
         let placement = self.window_placements.first_map.remove(window)?;
         let (key, _) = self.placement_key(window)?;
         if self.window_placements.owners.get(&key) != Some(window) {
@@ -845,13 +981,14 @@ impl Luma {
             self.workspaces.assign(*id, placement.workspace);
         }
         let location = (!self.window_is_constrained(window)).then(|| {
-            let rect = Rectangle::new((placement.x, placement.y).into(), window.geometry().size);
-            match area {
-                Some(area) if self.can_restore_floating_position(window) => {
-                    self.restore_floating_position(window, rect, area)
+            if let Some((mut rect, area)) = target {
+                rect.size = window.geometry().size;
+                if self.can_restore_floating_position(window) {
+                    return self.restore_floating_position(window, rect, area);
                 }
-                _ => rect.loc,
+                return rect.loc;
             }
+            placement.floating_rect().loc
         });
         Some((
             location,
@@ -868,7 +1005,7 @@ impl Luma {
         if window.toplevel()?.parent().is_some() {
             return None;
         }
-        self.output_for_window_rect(window, placement.floating_rect())
+        self.saved_placement_output(window, *placement)
     }
 
     pub(crate) fn save_window_placement(&mut self, window: &Window) {
@@ -1015,6 +1152,11 @@ impl Luma {
             .get(window)
             .and_then(|offset| self.window_work_area(window).map(|area| area.loc + *offset))
             .unwrap_or(rect.loc);
+        let secondary_offset = self
+            .window_output(window)
+            .filter(|output| output.name() == SECONDARY_NAME)
+            .and_then(|output| self.output_work_area(output))
+            .map(|area| [origin.x - area.loc.x, origin.y - area.loc.y]);
         let placement = Placement {
             workspace,
             x: origin.x,
@@ -1023,6 +1165,7 @@ impl Luma {
             height: rect.size.h,
             layout,
             minimized: self.minimized_windows.contains_key(window),
+            secondary_offset,
         };
         self.window_placements.store(key, identity, placement);
     }
@@ -1068,6 +1211,7 @@ mod tests {
                 fullscreen: true,
             },
             minimized: false,
+            secondary_offset: None,
         };
         let sidecar = [DocumentPlacement {
             fingerprint: "a".repeat(64),
@@ -1086,6 +1230,86 @@ mod tests {
     }
 
     #[test]
+    fn secondary_offsets_only_extend_matching_legacy_placements() {
+        let placement = Placement {
+            workspace: 1,
+            x: 740,
+            y: 28,
+            width: 420,
+            height: 240,
+            layout: SavedLayout::default(),
+            minimized: false,
+            secondary_offset: Some([100, 28]),
+        };
+        let primary = Key::Primary(App::Notes);
+        let slot = Key::Slot(SlottedApp::Files, 2);
+        let document = Key::Document([b'a'; 64]);
+        let partial = Placement {
+            layout: SavedLayout {
+                base: BaseLayout::MaximizedHorizontal,
+                fullscreen: false,
+            },
+            ..placement
+        };
+        let mut saved = Document::default();
+        saved.set(primary, None, placement);
+        saved.set(slot, Some("original".into()), placement);
+        saved.set(document, None, partial);
+
+        let mut legacy = saved.clone();
+        assert!(legacy.take_secondary_positions());
+        assert!(!serde_json::to_string(&legacy)
+            .unwrap()
+            .contains("secondary_offset"));
+        legacy.set(
+            slot,
+            Some("replacement".into()),
+            Placement {
+                secondary_offset: None,
+                ..placement
+            },
+        );
+        let mut actual = legacy.clone();
+        actual.overlay_secondary_positions(&saved);
+        assert!(actual.get(primary, None) == Some(placement));
+        assert!(actual.get(document, None) == Some(partial));
+        assert!(actual
+            .get(slot, Some("replacement"))
+            .unwrap()
+            .secondary_offset
+            .is_none());
+
+        legacy.set(
+            primary,
+            None,
+            Placement {
+                x: 30,
+                secondary_offset: None,
+                ..placement
+            },
+        );
+        legacy.set(
+            document,
+            None,
+            Placement {
+                secondary_offset: None,
+                ..partial.without_single_axis()
+            },
+        );
+        legacy.overlay_secondary_positions(&saved);
+        assert!(legacy
+            .get(primary, None)
+            .unwrap()
+            .secondary_offset
+            .is_none());
+        assert!(legacy
+            .get(document, None)
+            .unwrap()
+            .secondary_offset
+            .is_none());
+    }
+
+    #[test]
     fn document_placements_keep_recent_keys_and_preserve_builtin_geometry() {
         let placement = Placement {
             workspace: 1,
@@ -1095,6 +1319,7 @@ mod tests {
             height: 220,
             layout: SavedLayout::default(),
             minimized: false,
+            secondary_offset: None,
         };
         let mut document = Document::default();
         let primary = Key::Primary(App::Files);

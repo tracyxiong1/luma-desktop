@@ -90,7 +90,11 @@ def main():
                         help='restore a large saved document after starting a narrower session')
     parser.add_argument('--secondary-reopen', action='store_true',
                         help='restore saved document layouts on a mixed-scale secondary')
+    parser.add_argument('--shift-secondary', action='store_true',
+                        help='restart the mixed-scale session with a different screen split')
     args = parser.parse_args()
+    if args.shift_secondary and not args.secondary_reopen:
+        parser.error('--shift-secondary requires --secondary-reopen')
     options, bundle = session_options(args.installed_bundle, args.profile)
     base = Path(tempfile.mkdtemp(prefix='x11-document-ewmh-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
@@ -177,12 +181,18 @@ def main():
             options['extra_args'] += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
             run = base/'initial'
             titles = (MAX, HORIZONTAL, VERTICAL)
-            with HELPERS.launch(run, home, profile, **options) as (process, manifest):
+            initial = options
+            if args.shift_secondary:
+                initial = dict(options, extra_args=options['extra_args'] + ('--max-output-size', '3200x2400'))
+            with HELPERS.launch(run, home, profile, **initial) as (process, manifest):
                 result['core_builds'].append(build(manifest, options, bundle))
                 DOCUMENTS['install_reader'](base, profile, 'x11', product=options['session_root'])
                 with ControlClient(manifest['runtime']) as control:
                     desk = HELPERS.Desktop(run, manifest, control)
                     fixture = Fixture(control, manifest)
+                    if args.shift_secondary:
+                        desk.send('windowsize', '--sync', manifest['host_window'], 1920, 800)
+                        wait(lambda: desk.state()['outputs'][1]['x'] == 960, 'the wide virtual canvas is presented')
                     files = desk.open_app('Files', RECOVERY.FILES)
                     _, right = desk.state()['outputs']
                     work = PLACEMENT.rect(right['work_area'])
@@ -214,12 +224,25 @@ def main():
                 result['core_builds'].append(build(manifest, options, bundle))
                 with ControlClient(manifest['runtime']) as control:
                     fixture = Fixture(control, manifest)
-                    checks = ((MAX, (True, True), False, work),
-                              (HORIZONTAL, (False, False), True, PLACEMENT.rect(right)),
-                              (VERTICAL, (False, False), False, floats[VERTICAL]))
+                    _, target = control.state()['state']['outputs']
+                    delta = target['x'] - right['x']
+                    assert (delta != 0) == args.shift_secondary, (right, target)
+                    target_area = target['work_area']
+                    target_preferred = {title:[rect[0]+delta, *rect[1:]] for title, rect in preferred.items()}
+
+                    def visible(title):
+                        x, y, width, height = target_preferred[title]
+                        fit_x = min(max(x, target_area['x']), target_area['x']+target_area['width']-width)
+                        fit_y = min(max(y, target_area['y']), target_area['y']+target_area['height']-height)
+                        return [fit_x, fit_y, width, height]
+
+                    checks = ((MAX, (True, True), False, PLACEMENT.rect(target_area)),
+                              (HORIZONTAL, (False, False), True, PLACEMENT.rect(target)),
+                              (VERTICAL, (False, False), False, visible(VERTICAL)))
                     observed = {title:fixture.applied(title, axes, fullscreen) for title, axes, fullscreen, _ in checks}
                     expected = {title:geometry for title, _, _, geometry in checks}
-                    result['secondary_reopen'] = {'expected':expected, 'observed':observed}
+                    result['secondary_reopen'] = {'x_before':right['x'], 'x_after':target['x'],
+                                                  'expected':expected, 'observed':observed}
                     assert observed == expected, result['secondary_reopen']
                     assert all(fixture.window(title)['pid'] != pids[title] for title in titles)
                     record('Core restart restores the three layouts on the saved secondary with matching X server geometry')
@@ -228,8 +251,8 @@ def main():
                         desk = HELPERS.Desktop(run, manifest, control, remote)
                         for title, key in ((MAX, 'ctrl+u'), (HORIZONTAL, 'F11')):
                             activate(desk, fixture, title, key)
-                            fixture.applied(title, (False, False), rect=floats[title])
-                            checkpoint(fixture, title, None, preferred[title])
+                            fixture.applied(title, (False, False), rect=visible(title))
+                            checkpoint(fixture, title, None, target_preferred[title])
                         record('actual RFB input exits both layouts to the original saved secondary positions')
                     finally:
                         remote.close(control)

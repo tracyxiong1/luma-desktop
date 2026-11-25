@@ -38,7 +38,7 @@ pub(crate) use display_profile::DisplayProfile;
 pub(crate) use virtual_secondary::VirtualSecondary;
 
 pub(crate) const MIN_DUAL_CANVAS_WIDTH: i32 = 1280;
-const SECONDARY_NAME: &str = "winit-right";
+pub(crate) const SECONDARY_NAME: &str = "winit-right";
 const MAX_RETAINED_THUMBNAILS: usize = 32;
 const FRAME_INTERVAL: Duration = Duration::from_millis(16);
 
