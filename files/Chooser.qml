@@ -19,8 +19,8 @@ ApplicationWindow {
         let area = outputs.workArea;
         if (area.width && area.height) { width = Math.min(width, area.width); height = Math.min(height, area.height); }
     }
-    Component.onCompleted: { fit(); listing.forceActiveFocus(); }
-    Connections { target: outputs; function onChanged() { root.fit(); } }
+    Component.onCompleted: listing.forceActiveFocus()
+    Connections { target: outputs; function onChanged() { if (root.visible) root.fit(); } }
     onClosing: event => { if (!chooser.closeReady) { event.accepted = false; chooser.cancel(); } }
     Shortcut { sequence: "Escape"; enabled: !root.modalOpen; onActivated: chooser.cancel() }
     Shortcut { sequence: "Ctrl+L"; enabled: !root.modalOpen; onActivated: { address.forceActiveFocus(); address.selectAll(); } }

@@ -336,8 +336,28 @@ def main():
     parent = ForeignParent(request.get('parent_window', ''))
     if (parent.handle or request.get('x11_parent')) and request.get('modal', True):
         window.setModality(Qt.WindowModality.WindowModal)
-    window.show()
-    parent.attach(window)
+
+    initial_layout = QTimer(app)
+    initial_layout.setSingleShot(True)
+
+    def show_chooser(fallback=False):
+        area = outputs.workArea
+        if not area and not fallback:
+            return
+        initial_layout.stop()
+        outputs.changed.disconnect(show_chooser)
+        if area:
+            window.fit()
+        else:
+            window.resize(window.minimumWidth(), window.minimumHeight())
+        window.show()
+        parent.attach(window)
+
+    # Let the work area constrain the window before it commits its first buffer.
+    outputs.changed.connect(show_chooser)
+    initial_layout.timeout.connect(lambda: show_chooser(fallback=True))
+    initial_layout.start(500)
+    show_chooser()
     try:
         app.exec();print(json.dumps(chooser.result or dict(response=1,results={}),ensure_ascii=True),flush=True)
     finally:

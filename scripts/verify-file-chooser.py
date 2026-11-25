@@ -21,12 +21,49 @@ from validation_remote import RemoteInput,_transport
 ROOT=Path(__file__).resolve().parents[1]
 
 
+def delay_chooser_output_observer(run):
+    fixture = run/'output-observer-fixture'
+    fixture.mkdir()
+    hook = fixture/'sitecustomize.py'
+    hook.write_text("""
+import builtins
+import os
+from pathlib import Path
+import sys
+
+fixture = Path(FIXTURE)
+if sys.argv[0].endswith('scripts/portal_ui.py') and (fixture/'hold').exists():
+    original_import = builtins.__import__
+
+    def imported(name, *args, **kwargs):
+        module = original_import(name, *args, **kwargs)
+        if name == 'output_observer' and hasattr(module, 'OutputObserver'):
+            original_connect = module.OutputObserver.connect
+
+            def connect(self):
+                if (fixture/'hold').exists():
+                    (fixture/str(os.getpid())).touch(exist_ok=True)
+                    self.retry.start(10)
+                    return
+                self.retry.setInterval(1000)
+                original_connect(self)
+
+            module.OutputObserver.connect = connect
+            builtins.__import__ = original_import
+        return module
+
+    builtins.__import__ = imported
+""".replace('FIXTURE', repr(str(fixture))))
+    return fixture
+
+
 def main():
     parser=argparse.ArgumentParser(description=__doc__);parser.add_argument('--remote-input',action='store_true');parser.add_argument('--document-portal',action='store_true')
     parser.add_argument('--contrast', action='store_true', help='exercise both high contrast palettes in the live chooser')
     parser.add_argument('--accent', action='store_true', help='exercise painted accent selection in the live chooser')
     parser.add_argument('--accessibility', action='store_true', help='exercise keyboard and AT-SPI through an actual portal request')
     parser.add_argument('--list-navigation', action='store_true', help='verify paging and acceptance of the existing selection')
+    parser.add_argument('--initial-layout', action='store_true', help='exercise initial chooser placement with a delayed work-area observer')
     parser.add_argument('--x11-parent', action='store_true', help='use a real Qt client on the session’s private XWayland')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
@@ -80,6 +117,9 @@ def main():
         if args.document_portal:command.append('--with-document-portal')
         if args.remote_input:command.append('--with-remote')
         environment = dict(os.environ, HOME=str(home))
+        if args.initial_layout:
+            layout_fixture = delay_chooser_output_observer(run)
+            environment['PYTHONPATH'] = os.pathsep.join(filter(None, (str(layout_fixture), environment.get('PYTHONPATH'))))
         if args.accessibility:
             environment['QT_LINUX_ACCESSIBILITY_ALWAYS_ON'] = '1'
         launcher=subprocess.Popen(command,env=environment,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
@@ -154,7 +194,7 @@ def main():
                 current=dict(handle=handle,pid=value['pid'],ui=desktop/(handle.rsplit('/',1)[-1]+'-chooser.json'))
                 uis[current['pid']]=_transport.identity(current['pid'])
                 wait(lambda:window()and window().get('buffer')and window().get('visible')and not window().get('layout_pending')and ui().get('ui',{}).get('visible'),'actual sandbox chooser frame',20)
-            def request(method='OpenFile', *, parent_window='', **options):
+            def request(method='OpenFile', *, parent_window='', wait_for_frame=True, **options):
                 nonlocal sequence,current
                 sequence+=1;options_path=run/f'options-{sequence}.json';options_path.write_text(json.dumps(options));client_state=run/f'client-{sequence}.json';close_file=run/f'close-{sequence}'
                 log=(run/f'client-{sequence}.log').open('wb')
@@ -168,7 +208,8 @@ def main():
                 value=wait(lambda:next((v for v in read(desktop/'portal-state.json').get('requests',[])if v['handle']==handle and v['pid']),None),'backend owns original chooser process',20)
                 current=dict(client=p,client_state=client_state,handle=handle,pid=value['pid'],ui=desktop/(handle.rsplit('/',1)[-1]+'-chooser.json'),close_file=close_file)
                 uis[current['pid']]=_transport.identity(current['pid'])
-                wait(lambda:window()and window().get('buffer')and window().get('visible')and not window().get('layout_pending')and ui().get('ui',{}).get('visible'),'actual chooser frame',20)
+                if wait_for_frame:
+                    wait(lambda:window()and window().get('buffer')and window().get('visible')and not window().get('layout_pending')and ui().get('ui',{}).get('visible'),'actual chooser frame',20)
                 return current
             def response(expected):
                 value=wait(lambda:read(current['client_state'])if'response'in read(current['client_state'])else None,'actual standard Response',20)
@@ -185,6 +226,62 @@ def main():
                 ev('key','Home')
                 for _ in range(index):ev('key','Down')
                 wait(lambda:ui()['selected']==index,'actual chooser row '+name)
+
+            if args.initial_layout:
+                def configure_output(width, height, scale):
+                    request_output = remote.configure_output if remote else (
+                        lambda width, height, scale: control.request('configure_output', width=width, height=height, scale=scale))
+                    reply = request_output(width, height, scale)
+                    assert reply['status'] == 'accepted', reply
+                    return wait(lambda: output if (output := state()['outputs'][0])['configuration_id'] == reply['configuration_id']
+                                and not output['pending_configuration_id'] else None, 'the actual chooser output is stable')
+
+                original_output = state()['outputs'][0]
+                output = configure_output(640, 480, 1.5)
+                work = output['work_area']
+                hold = layout_fixture/'hold'
+                evidence = result['initial_layout'] = dict(work_area=work)
+
+                def start_held():
+                    hold.touch()
+                    request(current_folder=list(os.fsencode(folder)+b'\0'), wait_for_frame=False)
+                    wait(lambda: (layout_fixture/str(current['pid'])).exists(), 'chooser reaches the withheld observer connection')
+
+                def presented():
+                    w = window()
+                    if w and w['visible'] and w['buffer'] and w['id'] in control.request('metrics')['presented_windows']:
+                        return w
+
+                start_held()
+                fallback = wait(presented, 'a chooser frame is presented with the observer held', 4)
+                evidence['fallback'] = {k:fallback[k] for k in ('id','x','y','width','height','buffer')}
+                assert (fallback['width'], fallback['height']) == (540, 320), evidence
+                click('cancel')
+                response(1)
+                hold.unlink()
+                record('a withheld work-area observer opens a usable compact chooser after the bounded fallback')
+
+                start_held()
+                assert not presented(), 'the chooser was presented before the first work area'
+                hold.unlink()
+                exact = wait(presented, 'chooser presents after the real output observer connects', 4)
+                evidence['observed'] = {k:exact[k] for k in ('id','x','y','width','height','buffer')}
+                assert (exact['width'], exact['height']) == (work['width'], work['height']), evidence
+                click('cancel')
+                response(1)
+                record('the first presented chooser frame fits the real work area when the observer connects')
+
+                start_held()
+                assert not presented()
+                current['close_file'].touch()
+                wait(lambda: read(current['client_state']).get('closed'), 'caller cancels a waiting chooser')
+                assert current['client'].wait(timeout=5) == 0
+                wait(lambda: _transport.identity(current['pid']) is None, 'the waiting chooser has exited')
+                assert not window()
+                hold.unlink()
+                record('Request.Close retires a chooser while it waits for the initial work area')
+                if not remote:
+                    configure_output(original_output['width'], original_output['height'], original_output['scale'])
 
             if args.list_navigation:
                 directory = home/'Chooser paging'
