@@ -16,7 +16,21 @@ pub struct MoveSurfaceGrab {
     /// None drains a cancelled press sequence until all buttons are released.
     pub window: Option<Window>,
     pub initial_window_rect: Rectangle<i32, Logical>,
+    pub initial_work_area: Option<Rectangle<i32, Logical>>,
     pub tile_drag: Option<TileDrag>,
+    pub save_move: bool,
+}
+
+impl Luma {
+    pub(crate) fn held_floating_window(&self) -> Option<Window> {
+        self.seat.get_pointer()?.with_grab(|_, grab| {
+            let grab = grab.downcast_ref::<MoveSurfaceGrab>()?;
+            grab.tile_drag
+                .is_none()
+                .then(|| grab.window.clone())
+                .flatten()
+        })?
+    }
 }
 
 impl PointerGrab<Luma> for MoveSurfaceGrab {
@@ -96,25 +110,11 @@ impl PointerGrab<Luma> for MoveSurfaceGrab {
                     data.tile_window(window, tile, self.initial_window_rect, Some(output));
                 } else if data.tile_preview.is_none() {
                     data.finish_tiled_drag(window, true);
-                    if self.tile_drag.is_none()
+                    self.save_move = self.tile_drag.is_none()
                         && data
                             .space
                             .element_location(window)
-                            .is_some_and(|location| location != self.initial_window_rect.loc)
-                    {
-                        let source = data.output_for_rect(self.initial_window_rect);
-                        let destination = data.window_output(window);
-                        if source != destination {
-                            // The pointer grab must finish before the X11 reflow checks it.
-                            let window = window.clone();
-                            data.loop_handle.insert_idle(move |state| {
-                                state.reflow_floating_window(&window);
-                                state.save_moved_window_placement(&window);
-                            });
-                        } else {
-                            data.save_moved_window_placement(window);
-                        }
-                    }
+                            .is_some_and(|location| location != self.initial_window_rect.loc);
                 }
             }
             handle.unset_grab(self, data, event.serial, event.time, true);
@@ -214,16 +214,42 @@ impl PointerGrab<Luma> for MoveSurfaceGrab {
         data.set_operation_cursor(None);
         if let Some(window) = self.window.as_ref().filter(|_| self.tile_drag.is_some()) {
             data.finish_tiled_drag(window, false);
-        } else if let Some(window) = self.window.as_ref().filter(|window| {
-            data.tile_preview
+        } else if let Some(window) = self.window.as_ref() {
+            if data
+                .tile_preview
                 .as_ref()
-                .is_some_and(|p| p.window == **window)
+                .is_some_and(|p| p.window == *window)
                 && data.space.element_location(window).is_some()
-        }) {
-            // A refused drop or cancellation can leave the title bar
-            // outside the output. Keep the original window reachable.
-            data.move_x11_floating_window(window, self.initial_window_rect);
-            data.relocate_window(window, self.initial_window_rect.loc);
+            {
+                // A refused drop or cancellation restores the original title position.
+                data.move_x11_floating_window(window, self.initial_window_rect);
+                data.relocate_window(window, self.initial_window_rect.loc);
+            }
+            if self.initial_work_area != data.window_work_area(window) {
+                // Reflow after Smithay releases the pointer lock, including when an
+                // output changed in place while this drag was held.
+                let window = window.clone();
+                let save_move = self.save_move;
+                let before_move = self.initial_window_rect;
+                data.loop_handle.insert_idle(move |state| {
+                    if !state.reflow_floating_window_from(&window, Some(before_move))
+                        && window.toplevel().is_some()
+                        && !state.window_is_constrained(&window)
+                    {
+                        if let Some(location) = state.space.element_location(&window) {
+                            let position = state.clamp_window_location(&window, location);
+                            if position != location {
+                                state.relocate_window(&window, position);
+                            }
+                        }
+                    }
+                    if save_move {
+                        state.save_moved_window_placement(&window);
+                    }
+                });
+            } else if self.save_move {
+                data.save_moved_window_placement(window);
+            }
         }
         data.clear_tile_preview();
     }

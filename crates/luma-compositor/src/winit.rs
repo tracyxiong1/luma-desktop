@@ -512,6 +512,7 @@ impl Luma {
                 self.cancel_window_interactions(window);
             }
         }
+        let held_window = self.held_floating_window();
         update_mode(left, left_size, left_scale, 0, Transform::Normal);
         update_mode(
             right,
@@ -535,6 +536,9 @@ impl Luma {
             rect.loc
         };
         for (window, position, use_right) in relocate {
+            if held_window.as_ref() == Some(&window) {
+                continue;
+            }
             self.relocate_window(
                 &window,
                 adjust(Rectangle::new(position, window.geometry().size), use_right),

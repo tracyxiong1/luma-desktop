@@ -125,11 +125,14 @@ def exercise(desk, remote, home, xterm, result):
         for dx in (16, 32, 52, 72):
             desk.send('sleep', .08)
             move(px + dx, py)
+        wait(lambda: (w := window(GTK)) and w['x'] == before_move['x'] + 72,
+             'the compositor receives the last real drag motion')
     finally:
         desk.send('mouseup', 1)
     def moved_window():
         w = observed(GTK, gtk, (920, 332), short)
-        return w if w and w['x'] >= before_move['x'] + 48 else None
+        return w if (w and w['x'] == before_move['x'] + 72
+                     and not desk.control.request('metrics')['pointer_grabbed']) else None
     moved = wait(moved_window, 'the same GTK window moves by its real title bar')
     query('xdotool', 'windowsize', xid, '920', '332')
     assert snapshot('after_narrow_move', GTK, gtk, (920, 332), short)['x'] == moved['x']

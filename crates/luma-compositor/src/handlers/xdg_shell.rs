@@ -188,8 +188,10 @@ impl XdgShellHandler for Luma {
             let grab = MoveSurfaceGrab {
                 start_data,
                 initial_window_rect,
+                initial_work_area: self.window_work_area(&window),
                 window: Some(window),
                 tile_drag,
+                save_move: false,
             };
 
             pointer.set_grab(self, grab, serial, Focus::Clear);

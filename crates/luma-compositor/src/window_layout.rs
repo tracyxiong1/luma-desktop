@@ -211,6 +211,14 @@ impl Luma {
     /// Resize an ordinary mapped window when its output changes. Remember the
     /// original size while the output still constrains it, without checkpointing a temporary size.
     pub(crate) fn reflow_floating_window(&mut self, window: &Window) -> bool {
+        self.reflow_floating_window_from(window, None)
+    }
+
+    pub(crate) fn reflow_floating_window_from(
+        &mut self,
+        window: &Window,
+        before_move: Option<Rectangle<i32, Logical>>,
+    ) -> bool {
         let x11 = window.x11_surface();
         let eligible = if let Some(top) = window.toplevel() {
             top.parent().is_none() && !crate::grabs::resize_grab::in_progress(top.wl_surface())
@@ -238,8 +246,17 @@ impl Luma {
         }
         let pending = previous.is_some_and(WindowLayout::is_pending);
         let last_target = previous.and_then(|layout| layout.floating);
-        let preferred = previous.map_or(rect.size, |layout| layout.preferred_floating_size(rect));
-        let limit = (preferred.w.min(area.size.w), preferred.h.min(area.size.h)).into();
+        let bounded =
+            |size: Size<i32, Logical>| (size.w.min(area.size.w), size.h.min(area.size.h)).into();
+        // A Wayland client may already have fitted itself while the title drag
+        // held the compositor's geometry. Recover its pre-move size in that case.
+        let before_fit = before_move
+            .filter(|start| x11.is_none() && rect.size == bounded(start.size))
+            .unwrap_or(rect);
+        let preferred = previous.map_or(before_fit.size, |layout| {
+            layout.preferred_floating_size(before_fit)
+        });
+        let limit = bounded(preferred);
         let target = if let Some(surface) = x11 {
             crate::x11_layout::fit_x11_size(surface, limit).unwrap_or(rect.size)
         } else if size_refusal(window, limit).is_none() {
@@ -257,6 +274,10 @@ impl Luma {
         if target == rect.size && !pending && !x11_needs_move {
             if preferred == target {
                 self.cancel_output_fit(window);
+            } else if last_target.is_none_or(|last| last.size != rect.size) {
+                let layout = self.window_layouts.entry(window.clone()).or_default();
+                layout.floating = Some(rect);
+                layout.before_output_fit = Some(preferred);
             }
             return false;
         }

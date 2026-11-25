@@ -710,8 +710,10 @@ impl XwmHandler for Luma {
         let grab = MoveSurfaceGrab {
             start_data,
             initial_window_rect,
+            initial_work_area: self.window_work_area(&window),
             window: Some(window),
             tile_drag,
+            save_move: false,
         };
         self.seat.get_pointer().unwrap().set_grab(
             self,

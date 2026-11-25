@@ -22,16 +22,23 @@ RECT = ('x', 'y', 'width', 'height')
 
 
 def exercise(desk, remote, result):
-    def output(height):
+    def output(height, width=1920):
         if remote:
-            reply = remote.configure_output(1920, height, 1)
+            log = desk.run/'remote-exporter-1.log'
+            offset = log.stat().st_size
+            reply = remote.configure_output(width, height, 1)
             assert reply['status'] == 'accepted', reply
             wait(lambda: desk.state()['output_canvas']['presented_configuration_id'] == reply['configuration_id'],
                  'the remote canvas presents the requested size')
+            def exporter_ready():
+                with log.open() as stream:
+                    stream.seek(offset)
+                    return re.search(rf'rfbNewFramebuffer\([^,]+, [^,]+, {width}, {height},', stream.read())
+            wait(exporter_ready, 'the RFB exporter updates its actual framebuffer')
         else:
-            desk.send('windowsize', '--sync', desk.session['host_window'], 1920, height)
+            desk.send('windowsize', '--sync', desk.session['host_window'], width, height)
         return wait(lambda: outputs if len(outputs := desk.state()['outputs']) == 2
-                    and outputs[0]['physical_height'] == height and outputs[0]['physical_width'] == 960 else None,
+                    and outputs[0]['physical_height'] == height and outputs[0]['physical_width'] == width//2 else None,
                     'both outputs are ready')
 
     def window(app):
@@ -98,6 +105,46 @@ def exercise(desk, remote, result):
     notes = wait(lambda: window('org.luma.Probe'), 'real Notes is visible')
     gtk = wait(lambda: window('Gtk_probe.py'), 'real GTK XWayland window is visible')
     sizes = {w['backend']: (w['width'], w['height']) for w in (notes, gtk)}
+    for canvas_width, height, downward in ((1920, 520, 64), (1520, 680, 260)):
+        for label, original in (('notes', notes), ('gtk', gtk)):
+            activate_window_menu(desk.control, desk.run, original['id'], desk.send)
+            start = state_of(original)
+            x, y = start['x'] + 150, start['y'] + (24 if start['backend'] == 'x11' else 15)
+            desk.send('mousemove', x-12, y, 'mousemove', x, y, 'mousedown', 1)
+            try:
+                for delta in (16, 36, 64):
+                    desk.send('sleep', .08, 'mousemove', x+delta, y+round(delta*downward/64))
+                held = wait(lambda: w if (w := state_of(original)) and
+                            (w['x'], w['y']) == (start['x']+64, start['y']+downward) else None,
+                            'actual title drag moves the window before resizing')
+                assert desk.control.request('metrics')['pointer_move_window'] == original['id']
+                left, _ = output(height, canvas_width)
+                unchanged = state_of(original)
+                result.setdefault('held_output_resize', {})[label+str(height)] = {
+                    'canvas': [canvas_width, height],
+                    'before': [held[k] for k in RECT],
+                    'after': [unchanged[k] for k in RECT],
+                    'grabbed': desk.control.request('metrics')['pointer_grabbed'],
+                }
+                desk.send('mousemove', x+76, y+downward)
+                def continued():
+                    current = state_of(original)
+                    if current:
+                        result['held_output_resize'][label+str(height)]['continued'] = [current[k] for k in RECT]
+                        return (current['x'], current['y']) == (held['x']+12, held['y'])
+                    return None
+                wait(continued, 'the same held drag accepts further motion')
+            finally:
+                desk.send('mouseup', 1)
+            width, preferred_height = sizes[original['backend']]
+            fitted = (min(width, left['work_area']['width']), min(preferred_height, left['work_area']['height']))
+            capture(label+str(height)+'_after_drag_resize', original, left, fitted)
+            left, _ = output(800)
+            capture(label+str(height)+'_after_drag_expansion', original, left, (width, preferred_height))
+    assert all(row['before'][:2] == row['after'][:2] and row['grabbed']
+               for row in result['held_output_resize'].values()), result['held_output_resize']
+    result['checks'].append('output_resize_defers_geometry_for_the_active_move_and_refits_after_release')
+
     activate_window_menu(desk.control, desk.run, notes['id'], desk.send, operation='maximize')
     wait(lambda: state_of(notes)['maximized'] and not state_of(notes)['layout_pending'], 'Notes is maximized')
     left, right = output(520)
@@ -134,7 +181,10 @@ def main():
     report = Path(tempfile.mkdtemp(prefix='floating-cross-output-', dir=ROOT/'.local/verification'))
     print(report, flush=True)
     paths = ('scripts/verify-floating-cross-output.py', 'scripts/validation_dock.py', 'scripts/validation_remote.py',
+             'crates/luma-compositor/src/winit.rs', 'crates/luma-compositor/src/focus.rs',
              'crates/luma-compositor/src/grabs/move_grab.rs', 'crates/luma-compositor/src/window_layout.rs',
+             'crates/luma-compositor/src/handlers/scaling.rs', 'crates/luma-compositor/src/handlers/xdg_shell.rs',
+             'crates/luma-compositor/src/xwayland.rs',
              'crates/luma-compositor/src/winit/virtual_secondary.rs')
     result = dict(passed=False, remote=args.remote_input, checks=[], sources={
         path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths})
