@@ -53,6 +53,7 @@ class ChooserBrowser(Browser):
 class Chooser(QObject):
     changed=Signal()
     finished=Signal()
+    selectionRequired = Signal()
 
     def __init__(self,request):
         super().__init__();self.request=request;self.mode=request.get('mode','open')
@@ -209,7 +210,11 @@ class Chooser(QObject):
             if not self.multiple and len(items)>1:items=[]
             if self.mode=='open'and len(items)==1 and any(row['directory']and row['_path']==items[0]['path']for row in tab.rows):
                 self.browser.go(items[0]['path']);return
-        if not items:self._message='Choose an item first.';self.changed.emit();return
+        if not items:
+            self._message = 'Choose an item first.'
+            self.changed.emit()
+            self.selectionRequired.emit()
+            return
         self._items=items;self.validate()
 
     @Slot(bool)

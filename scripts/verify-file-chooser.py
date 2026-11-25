@@ -63,11 +63,16 @@ def main():
     parser.add_argument('--accent', action='store_true', help='exercise painted accent selection in the live chooser')
     parser.add_argument('--accessibility', action='store_true', help='exercise keyboard and AT-SPI through an actual portal request')
     parser.add_argument('--list-navigation', action='store_true', help='verify paging and acceptance of the existing selection')
+    parser.add_argument('--selection-speech', type=Path, metavar='ORCA_RUNTIME',
+                        help='verify spoken keyboard selection with an isolated Orca runtime')
     parser.add_argument('--initial-layout', action='store_true', help='exercise initial chooser placement with a delayed work-area observer')
     parser.add_argument('--x11-parent', action='store_true', help='use a real Qt client on the session’s private XWayland')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args=parser.parse_args()
+    if args.selection_speech:
+        args.list_navigation = True
+        args.accessibility = True
     if args.document_portal:
         from document_portal_validation import enter_namespace, reap_adopted
         enter_namespace(Path(__file__).resolve())
@@ -84,6 +89,8 @@ def main():
         *[ROOT/'scripts'/name for name in ('appearance_preferences.py','portal_settings.py','portal_backend.py','portal_ui.py','portal_runtime.py','portal_frontend.py','portal_probe.py','portal_documents.py','portal_sandbox.py','document_portal_probe.py','document_portal_control.py','document_portal_validation.py','display_lease.py','run-session.py','run-session.sh','qt_runtime.py','content_handlers.py','mime_associations.py','desktop_catalog.py','validation_remote.py','verify-remote-input-integration.py','validation.py','control_client.py','capture.py','output_observer.py')]]
     if args.accessibility:
         sources.extend((ROOT/'scripts/verify-shell-accessibility.py', ROOT/'tests/clients/atspi_probe.py'))
+    if args.selection_speech:
+        sources.append(ROOT/'scripts/validation_orca.py')
     sources.extend(ROOT/name for name in ('scripts/window_placement_client.py', 'scripts/build_native_helpers.py',
         'scripts/portal_screenshot.py', 'scripts/x11_client_identity.py', 'crates/luma-compositor/src/screenshot.rs',
         'crates/luma-compositor/src/modal.rs',
@@ -316,6 +323,49 @@ def main():
                 def page_length(layout):
                     row_height = next(row['geometry']['height'] for row in layout['rows'] if row['index'] == 0)
                     return max(1, int(layout['listing']['height'] // row_height))
+
+                if args.selection_speech:
+                    from validation_orca import OrcaSpeech
+                    speech = OrcaSpeech(args.selection_speech, session, run)
+                    spoken = result['selection_speech'] = {}
+                    try:
+                        spoken['start'] = speech.start()
+                        checkpoint = speech.checkpoint()
+                        start_list(multiple=True)
+                        expect_list(0, [0])
+                        spoken['initial_file'] = speech.hear(checkpoint, entries[0].name)
+                        checkpoint = speech.checkpoint()
+                        ev('key', 'ctrl+End')
+                        expect_list(63, [0])
+                        spoken['focused_end'] = speech.hear(checkpoint, entries[63].name)
+                        for count, selected in ((2, [0, 63]), (1, [0])):
+                            checkpoint = speech.checkpoint()
+                            ev('key', 'ctrl+space')
+                            expect_list(63, selected)
+                            spoken[str(count)] = speech.hear(checkpoint, f'{count} selected')
+                        checkpoint = speech.checkpoint()
+                        ev('key', 'ctrl+Home')
+                        expect_list(0, [0])
+                        spoken['focused_start'] = speech.hear(checkpoint, entries[0].name)
+                        checkpoint = speech.checkpoint()
+                        ev('key', 'ctrl+space')
+                        expect_list(0, [])
+                        spoken['0'] = speech.hear(checkpoint, '0 selected')
+                        checkpoint = speech.checkpoint()
+                        ev('key', 'Return')
+                        spoken['empty'] = speech.hear(checkpoint, 'Choose an item first.')
+                        assert 'response' not in read(current['client_state'])
+                        ev('key', 'ctrl+space')
+                        expect_list(0, [0])
+                    finally:
+                        result['selection_speech_cleanup'] = speech.close(wake=lambda: ev('key', 'shift+Tab'))
+                    assert result['selection_speech_cleanup']
+                    wait(lambda: not ui()['ui']['listingFocused'], 'wake key left the list')
+                    ev('key', 'Tab')
+                    expect_list(0, [0])
+                    ev('key', 'Return')
+                    assert response(0)['uris'] == [entries[0].as_uri()]
+                    record('Orca speaks the keyboard selection counts and empty selection prompt in the real chooser')
 
                 start_list(multiple=True)
                 expect_list(0, [0])

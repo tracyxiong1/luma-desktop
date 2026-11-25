@@ -35,7 +35,48 @@ ApplicationWindow {
         autoRepeat: false
         onActivated: {
             nameJump.clear()
+            const before = browser.selectedCount
             chooser.pick(browser.selectedRow, Qt.ControlModifier)
+            if (browser.selectedCount !== before)
+                selectionNotice.announce(selectionCount.text)
+        }
+    }
+    Connections {
+        target: chooser
+        function onSelectionRequired() { selectionNotice.announce(chooser.message) }
+    }
+    Item {
+        id: selectionNotice
+        anchors.fill: parent
+        visible: false
+        property int count: -1
+        property string message: ""
+        readonly property bool current: root.active && !root.modalOpen && !chooser.busy && !browser.busy
+                                         && browser.selectedCount === count
+        Accessible.role: Accessible.Notification
+        Accessible.name: message
+        Accessible.focusable: false
+        onCurrentChanged: if (!current) {
+            delay.stop()
+            visible = false
+        }
+        function announce(text) {
+            visible = false
+            count = browser.selectedCount
+            message = text
+            delay.restart()
+        }
+        Timer {
+            id: delay
+            // Publish after the row and list selection events.
+            interval: 250
+            onTriggered: {
+                if (!selectionNotice.current) return
+                if (browser.has_announcement_listener())
+                    selectionCount.Accessible.announce(selectionNotice.message, Accessible.Polite)
+                else
+                    selectionNotice.visible = true
+            }
         }
     }
     Dialog {
@@ -411,7 +452,7 @@ ApplicationWindow {
                 enabled: chooser.canCreateFolder
                 onClicked: chooser.prepareFolder()
             }
-            Label { Layout.fillWidth: true; text: browser.selectedCount + " selected"; color: theme.tokens.colors.muted }
+            Label { id: selectionCount; Layout.fillWidth: true; text: browser.selectedCount + " selected"; color: theme.tokens.colors.muted }
             Button { id: currentFolder; visible: chooser.modeName === "directory" || chooser.modeName === "save-files"; text: "Use this folder"; enabled: !chooser.busy && !browser.busy; onClicked: chooser.accept(true) }
             Button { id: cancel; text: "Cancel"; onClicked: chooser.cancel() }
             Button {
