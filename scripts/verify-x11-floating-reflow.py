@@ -112,6 +112,34 @@ def exercise(desk, remote, home, xterm, result):
     result['checks'].append('the_original_sizes_return_when_space_is_available')
 
     xid = str(gtk['x11_id'])
+    short = output(1280, 480)
+    before_move = snapshot('before_narrow_move', GTK, gtk, (920, 332), short)
+    activate_window_menu(desk.control, desk.run, gtk['id'], desk.send)
+    px, py = before_move['x'] + 150, before_move['y'] + 24
+    def move(x, y):
+        desk.send('mousemove', round(x*scale), round(y*scale))
+    move(px - 16, py)
+    move(px, py)
+    desk.send('mousedown', 1)
+    try:
+        for dx in (16, 32, 52, 72):
+            desk.send('sleep', .08)
+            move(px + dx, py)
+    finally:
+        desk.send('mouseup', 1)
+    def moved_window():
+        w = observed(GTK, gtk, (920, 332), short)
+        return w if w and w['x'] >= before_move['x'] + 48 else None
+    moved = wait(moved_window, 'the same GTK window moves by its real title bar')
+    query('xdotool', 'windowsize', xid, '920', '332')
+    assert snapshot('after_narrow_move', GTK, gtk, (920, 332), short)['x'] == moved['x']
+    assert output(1280, 900) == wide
+    after = window(GTK)
+    result['first_after_move_expansion'] = sample_size = [after['width'], after['height']]
+    enlarged = snapshot('expanded_after_narrow_move', GTK, gtk, (920, 688), wide)
+    assert (enlarged['x'], enlarged['y']) == (moved['x'], moved['y']), (sample_size, enlarged)
+    result['checks'].append('moving_fitted_gtk_preserves_its_original_size_and_new_position')
+
     def set_hints(**limits):
         subprocess.run(['/usr/bin/python3', '-c', SET_HINTS, xid, json.dumps(limits)],
                        env=x11, check=True, timeout=5)
@@ -229,6 +257,7 @@ def main():
              'scripts/x11-modal-state.py', 'tests/clients/gtk_probe.py',
              'crates/luma-compositor/src/window_layout.rs', 'crates/luma-compositor/src/window_state.rs',
              'crates/luma-compositor/src/window_placement.rs',
+             'crates/luma-compositor/src/grabs/move_grab.rs',
              'crates/luma-compositor/src/x11_layout.rs', 'crates/luma-compositor/src/xwayland.rs')
     result = dict(passed=False, remote=args.remote_input, checks=[], sources={
         path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths})

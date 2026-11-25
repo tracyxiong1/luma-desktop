@@ -57,7 +57,10 @@ impl WindowLayout {
         self.pending.is_some() || self.x11.as_ref().is_some_and(|x11| x11.pending.is_some())
     }
 
-    fn preferred_floating_size(&self, rect: Rectangle<i32, Logical>) -> Size<i32, Logical> {
+    pub(crate) fn preferred_floating_size(
+        &self,
+        rect: Rectangle<i32, Logical>,
+    ) -> Size<i32, Logical> {
         self.before_output_fit
             .filter(|_| {
                 self.is_pending() || self.floating.is_some_and(|target| target.size == rect.size)

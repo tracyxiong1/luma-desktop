@@ -132,6 +132,32 @@ def exercise(desk, remote, managed, hold, result):
     wait(lambda: editor_contains('Before after'), 'same Notes editor accepts input after changing output')
     result['checks'].append('live_resize_keeps_window_and_editable_text')
 
+    move_area = configure(800, 480)
+    resized = wait(lambda: s if (s := observe(original, 'before_move')) and fits(s, move_area) else None,
+                   'Notes fits the shorter output before moving')
+    _, diagnostic = NOTES['diagnostic'](desk.run, original)
+    title = diagnostic['chrome']['chrome']['drag']
+    NOTES['application'].placement.drag(desk, title, -30 if resized['x'] >= 45 else 45, 0, window=resized)
+    moved = wait(lambda: s if (s := observe(original, 'narrow_after_move'))
+                 and abs(s['x'] - resized['x']) >= 25 else None, 'original Notes title bar moves the window')
+    assert fits(moved, move_area)
+    if managed:
+        profile = desk.run.parent/'profile/state/window-placements.json'
+        def saved_move():
+            placement = SESSION.read(profile).get('windows', {}).get('notes', {})
+            return placement if placement.get('x') == moved['x'] and placement.get('y') == moved['y'] else None
+        result['saved_move'] = wait(saved_move, 'the new position is checkpointed')
+        assert (result['saved_move']['width'], result['saved_move']['height']) == (600, 400), result['saved_move']
+    assert configure(960, 720) == wide
+    enlarged = wait(lambda: s if (s := observe(original, 'expanded_after_move')) and fits(s, wide) else None,
+                    'Notes expands at its new position')
+    assert enlarged['x'] == moved['x'] and enlarged['y'] == moved['y']
+    assert editor_contains('Before after')
+    result['checks'].append('moving_the_fitted_window_keeps_its_original_size_and_new_position')
+    assert configure(640, 480) == narrow
+    resized = wait(lambda: s if (s := observe(original, 'before_manual_resize')) and fits(s, narrow) else None,
+                   'Notes fits again before manual resizing')
+
     def resize_handle():
         state = NOTES['diagnostic'](desk.run, original)[1]
         handles = state.get('chrome', {}).get('resizeFrame', {}).get('handles', [])
@@ -167,6 +193,7 @@ def main():
     pythonpath = os.pathsep.join(filter(None, (str(report), os.environ.get('PYTHONPATH'))))
     paths = ('shell/main.py', 'shell/Probe.qml', 'shell/notes_windows.py', 'scripts/output_observer.py',
              'crates/luma-compositor/src/window_layout.rs', 'crates/luma-compositor/src/handlers/xdg_shell.rs',
+             'crates/luma-compositor/src/window_placement.rs', 'crates/luma-compositor/src/grabs/move_grab.rs',
              'scripts/verify-notes-output-layout.py')
     result = dict(passed=False, remote=args.remote_input, managed=args.managed, checks=[],
                   sources={path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths})

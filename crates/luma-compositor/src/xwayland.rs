@@ -651,7 +651,13 @@ impl XwmHandler for Luma {
                     .x11
                     .as_ref()
                     .and_then(|state| state.pending)
-                    .or_else(|| self.x11_layout_geometry(&window));
+                    .or_else(|| {
+                        if layout.before_output_fit.is_some() {
+                            Some(surface.geometry())
+                        } else {
+                            self.x11_layout_geometry(&window)
+                        }
+                    });
                 let _ = surface.configure(geometry);
                 return;
             }
@@ -673,12 +679,7 @@ impl XwmHandler for Luma {
         _: Option<u32>,
     ) {
         if let Some(window) = self.x11_window(&surface) {
-            if self
-                .window_layouts
-                .get(&window)
-                .is_some_and(|layout| layout.before_output_fit.is_none() || layout.is_pending())
-            {
-                self.x11_layout_configured(&window, geometry);
+            if self.x11_layout_configured(&window, geometry) {
                 return;
             }
             if let Some(location) = self
@@ -706,7 +707,6 @@ impl XwmHandler for Luma {
         if self.window_is_constrained(&window) && tile_drag.is_none() {
             return;
         }
-        self.cancel_output_fit(&window);
         let grab = MoveSurfaceGrab {
             start_data,
             initial_window_rect,

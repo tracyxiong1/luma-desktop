@@ -283,8 +283,47 @@ impl Luma {
         let Some((rect, fitted)) = self.x11_layout_target(window) else {
             return;
         };
+        self.window_layouts
+            .get_mut(window)
+            .unwrap()
+            .configured_floating_fit = fitted.then_some(rect);
+        self.send_x11_layout(window, surface, rect);
+    }
+
+    pub(crate) fn move_x11_floating_window(
+        &mut self,
+        window: &Window,
+        mut rect: Rectangle<i32, Logical>,
+    ) {
+        let Some(surface) = window.x11_surface() else {
+            return;
+        };
+        if let Some(layout) = self
+            .window_layouts
+            .get_mut(window)
+            .filter(|layout| layout.before_output_fit.is_some())
+        {
+            if let Some(floating) = layout.floating.as_mut() {
+                floating.loc = rect.loc;
+            }
+            if let Some(pending) = layout.x11.as_ref().and_then(|x11| x11.pending) {
+                // Keep the size configure in flight and supersede only its origin.
+                rect.size = pending.size;
+                self.send_x11_layout(window, surface, rect);
+                return;
+            }
+            rect.size = surface.geometry().size;
+        }
+        let _ = surface.configure(rect);
+    }
+
+    fn send_x11_layout(
+        &mut self,
+        window: &Window,
+        surface: &X11Surface,
+        rect: Rectangle<i32, Logical>,
+    ) {
         let layout = self.window_layouts.get_mut(window).unwrap();
-        layout.configured_floating_fit = fitted.then_some(rect);
         let x11 = layout.x11.get_or_insert_with(|| X11Layout {
             confirmed: Some(surface.geometry()),
             ..Default::default()
@@ -292,7 +331,7 @@ impl Luma {
         // ConfigureWindow does not emit ConfigureNotify when geometry is unchanged.
         // Reuse the last confirmed geometry only when no different request is in flight.
         x11.configured = if x11.pending.is_none() {
-            x11.confirmed == Some(rect)
+            x11.confirmed == Some(rect) && surface.geometry() == rect
         } else {
             x11.pending == Some(rect) && x11.configured
         };
@@ -326,19 +365,27 @@ impl Luma {
         }
     }
 
-    pub fn x11_layout_configured(&mut self, window: &Window, geometry: Rectangle<i32, Logical>) {
-        if let Some(x11) = self
-            .window_layouts
-            .get_mut(window)
-            .and_then(|s| s.x11.as_mut())
-        {
+    /// Record the confirmed geometry and report whether a layout consumes the move.
+    pub fn x11_layout_configured(
+        &mut self,
+        window: &Window,
+        geometry: Rectangle<i32, Logical>,
+    ) -> bool {
+        let Some(layout) = self.window_layouts.get_mut(window) else {
+            return false;
+        };
+        let managed = layout.before_output_fit.is_none() || layout.is_pending();
+        if let Some(x11) = layout.x11.as_mut() {
             x11.confirmed = Some(geometry);
             // Older events must not roll back a newer requested position.
             if x11.pending == Some(geometry) {
                 x11.configured = true;
             }
         }
-        self.apply_x11_layout(window);
+        if managed {
+            self.apply_x11_layout(window);
+        }
+        managed
     }
 
     pub fn apply_x11_layout(&mut self, window: &Window) {

@@ -59,14 +59,9 @@ impl PointerGrab<Luma> for MoveSurfaceGrab {
             data.update_tile_preview(window, event.location);
             return;
         }
-        let new_location = self.initial_window_rect.loc.to_f64() + delta;
-        if let Some(x11) = window.x11_surface() {
-            let _ = x11.configure(smithay::utils::Rectangle::new(
-                new_location.to_i32_round(),
-                window.geometry().size,
-            ));
-        }
-        data.map_window_with_scale(window, new_location.to_i32_round());
+        let new_location = (self.initial_window_rect.loc.to_f64() + delta).to_i32_round();
+        data.move_x11_floating_window(window, Rectangle::new(new_location, window.geometry().size));
+        data.map_window_with_scale(window, new_location);
         data.update_tile_preview(window, event.location);
     }
 
@@ -107,7 +102,7 @@ impl PointerGrab<Luma> for MoveSurfaceGrab {
                             .element_location(window)
                             .is_some_and(|location| location != self.initial_window_rect.loc)
                     {
-                        data.save_window_placement(window);
+                        data.save_moved_window_placement(window);
                     }
                 }
             }
@@ -216,9 +211,7 @@ impl PointerGrab<Luma> for MoveSurfaceGrab {
         }) {
             // A refused drop or cancellation can leave the title bar
             // outside the output. Keep the original window reachable.
-            if let Some(x11) = window.x11_surface() {
-                let _ = x11.configure(self.initial_window_rect);
-            }
+            data.move_x11_floating_window(window, self.initial_window_rect);
             data.relocate_window(window, self.initial_window_rect.loc);
         }
         data.clear_tile_preview();

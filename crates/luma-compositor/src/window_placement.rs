@@ -822,6 +822,18 @@ impl Luma {
         }
     }
 
+    pub(crate) fn save_moved_window_placement(&mut self, window: &Window) {
+        if let Some(layout) = self
+            .window_layouts
+            .get_mut(window)
+            .filter(|layout| layout.before_output_fit.is_some() && layout.is_pending())
+        {
+            layout.save_on_commit = true;
+        } else {
+            self.save_window_placement(window);
+        }
+    }
+
     pub(crate) fn checkpoint_x11_document_resize(
         &mut self,
         window: &Window,
@@ -924,7 +936,13 @@ impl Luma {
             self.space
                 .element_location(window)
                 .or_else(|| self.minimized_windows.get(window).copied())
-                .map(|location| Rectangle::new(location, window.geometry().size))
+                .map(|location| {
+                    let mut rect = Rectangle::new(location, window.geometry().size);
+                    if let Some(layout) = self.window_layouts.get(window) {
+                        rect.size = layout.preferred_floating_size(rect);
+                    }
+                    rect
+                })
         }) else {
             return;
         };
