@@ -13,10 +13,8 @@ use smithay::{
 use crate::tiling::size_refusal;
 use crate::Luma;
 
-pub fn x11_size_refusal(surface: &X11Surface, size: Size<i32, Logical>) -> Option<&'static str> {
-    // Compare in X11 client pixels using the same rounding as ConfigureWindow.
-    // The output's physical scale can differ from XWayland's client scale.
-    let scale = surface
+fn x11_client_scale(surface: &X11Surface) -> f64 {
+    surface
         .wl_surface()
         .and_then(|surface| surface.client())
         .and_then(|client| {
@@ -24,9 +22,18 @@ pub fn x11_size_refusal(surface: &X11Surface, size: Size<i32, Logical>) -> Optio
                 .get_data::<XWaylandClientData>()
                 .map(|data| data.compositor_state.client_scale())
         })
-        .unwrap_or(1.0);
-    let width = i64::from((f64::from(size.w) * scale).round() as i32);
-    let height = i64::from((f64::from(size.h) * scale).round() as i32);
+        .unwrap_or(1.0)
+}
+
+fn client_pixels(length: i32, scale: f64) -> i64 {
+    i64::from((f64::from(length) * scale).round() as i32)
+}
+
+pub fn x11_size_refusal(surface: &X11Surface, size: Size<i32, Logical>) -> Option<&'static str> {
+    // Compare in X11 client pixels using the same rounding as ConfigureWindow.
+    let scale = x11_client_scale(surface);
+    let width = client_pixels(size.w, scale);
+    let height = client_pixels(size.h, scale);
     let hints = surface.size_hints().unwrap_or_default();
     let (min_w, min_h) = hints.min_size.or(hints.base_size).unwrap_or((1, 1));
     if width < i64::from(min_w.max(1)) || height < i64::from(min_h.max(1)) {
@@ -70,6 +77,66 @@ pub fn x11_size_refusal(surface: &X11Surface, size: Size<i32, Logical>) -> Optio
     None
 }
 
+pub(crate) fn fit_x11_size(
+    surface: &X11Surface,
+    limit: Size<i32, Logical>,
+) -> Option<Size<i32, Logical>> {
+    if x11_size_refusal(surface, limit).is_none() {
+        return Some(limit);
+    }
+    let scale = x11_client_scale(surface);
+    let hints = surface.size_hints().unwrap_or_default();
+    let (min_w, min_h) = hints.min_size.or(hints.base_size).unwrap_or((1, 1));
+    let (max_w, max_h) = hints.max_size.unwrap_or_default();
+    let (base_w, base_h) = hints.base_size.or(hints.min_size).unwrap_or_default();
+    let (step_w, step_h) = hints.size_increment.unwrap_or_default();
+    let axis = |limit, min: i32, max, base: i32, step| {
+        (1..=limit).filter_map(move |logical| {
+            let pixels = client_pixels(logical, scale);
+            let delta = pixels - i64::from(base.max(0));
+            (pixels >= i64::from(min.max(1))
+                && (max <= 0 || pixels <= i64::from(max))
+                && (step <= 0 || (delta >= 0 && delta % i64::from(step) == 0)))
+                .then_some((logical, pixels))
+        })
+    };
+    // Search only representable logical sizes. For each candidate width,
+    // the aspect ratios define an interval in which to pick the tallest legal height.
+    let heights: Vec<_> = axis(limit.h, min_h, max_h, base_h, step_h).collect();
+    let (aspect_w, aspect_h) = hints.base_size.unwrap_or_default();
+    let aspect_w = i64::from(aspect_w.max(0));
+    let aspect_h = i64::from(aspect_h.max(0));
+    for (width, pixels) in axis(limit.w, min_w, max_w, base_w, step_w).rev() {
+        let mut min_height = 0;
+        let mut max_height = i64::MAX;
+        if let Some((lower, upper)) = hints.aspect {
+            let content_w = pixels - aspect_w;
+            if lower.numerator > 0 && lower.denominator > 0 {
+                min_height = aspect_h + 1;
+                max_height = aspect_h
+                    + content_w * i64::from(lower.denominator) / i64::from(lower.numerator);
+            }
+            if upper.numerator > 0 && upper.denominator > 0 {
+                let denominator = i64::from(upper.numerator);
+                let numerator = content_w * i64::from(upper.denominator);
+                min_height = aspect_h + ((numerator + denominator - 1) / denominator).max(1);
+            }
+            if min_height > 0 && content_w <= 0 {
+                continue;
+            }
+        }
+        let matching = heights.partition_point(|&(_, pixels)| pixels <= max_height);
+        if let Some(&(height, pixels)) =
+            matching.checked_sub(1).and_then(|index| heights.get(index))
+        {
+            if pixels >= min_height {
+                return Some((width, height).into());
+            }
+        }
+    }
+    None
+}
+
 #[derive(Clone, Default)]
 pub struct X11Layout {
     pub pending: Option<Rectangle<i32, Logical>>,
@@ -97,6 +164,9 @@ impl Luma {
             return;
         }
         let mut layout = self.window_layouts.get(window).cloned().unwrap_or_default();
+        if layout.before_output_fit.take().is_some() {
+            layout.floating = self.retained_geometry(window);
+        }
         layout.maximized = axes;
         layout.drag_restore = None;
         if axes != (false, false) {
@@ -118,6 +188,10 @@ impl Luma {
         }
         let mut rect = layout.floating.or_else(|| self.retained_geometry(window))?;
         let work = self.window_work_area(window)?;
+        if layout.before_output_fit.is_some() {
+            rect.loc = crate::window_state::fit_window_origin(rect, work);
+            return Some(rect);
+        }
         if let Some(drag) = layout.drag_restore {
             return Some(Rectangle::new(drag.location(rect.size), rect.size));
         }
@@ -278,6 +352,9 @@ impl Luma {
             && !layout.fullscreen
             && layout.tile.is_none()
             && !follow_pointer
+            && layout
+                .before_output_fit
+                .is_none_or(|size| size == rect.size)
         {
             self.window_layouts.remove(window);
         } else {

@@ -58,6 +58,7 @@ lib.XCloseDisplay(display)
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     args = parser.parse_args()
     run = ROOT / '.local/verification' / f'x11-tiling-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     sources = [Path(__file__), ROOT / 'tests/clients/gtk_probe.py',
@@ -76,7 +77,7 @@ def main():
     process = session = remote = None
     try:
         flags = ['--with-remote'] if args.remote_input else ['--max-output-size', '3200x2400']
-        process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-x11',
+        process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-x11', '--profile', args.profile,
                                     *flags, '--output-dir', str(run)], start_new_session=True)
 
         def started():

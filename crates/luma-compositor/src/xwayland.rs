@@ -264,6 +264,20 @@ impl Luma {
         }
         Some((window, grab))
     }
+
+    pub(crate) fn x11_geometry_grab_active(&self, window: &Window) -> bool {
+        self.seat.get_pointer().is_some_and(|pointer| {
+            pointer
+                .with_grab(|_, grab| {
+                    grab.downcast_ref::<MoveSurfaceGrab>()
+                        .is_some_and(|g| g.window.as_ref() == Some(window))
+                        || grab
+                            .downcast_ref::<ResizeSurfaceGrab>()
+                            .is_some_and(|g| g.window() == window)
+                })
+                .unwrap_or(false)
+        })
+    }
 }
 
 impl XwmHandler for Luma {
@@ -599,6 +613,15 @@ impl XwmHandler for Luma {
         _: Option<Reorder>,
     ) {
         if let Some(window) = self.x11_window(&surface) {
+            if self.window_layouts.get(&window).is_some_and(|layout| {
+                layout.before_output_fit.is_some()
+                    && layout.floating.is_some_and(|rect| {
+                        w.is_some_and(|width| width != rect.size.w as u32)
+                            || h.is_some_and(|height| height != rect.size.h as u32)
+                    })
+            }) {
+                self.cancel_output_fit(&window);
+            }
             if let Some(layout) = self.window_layouts.get(&window) {
                 let geometry = layout
                     .x11
@@ -626,7 +649,11 @@ impl XwmHandler for Luma {
         _: Option<u32>,
     ) {
         if let Some(window) = self.x11_window(&surface) {
-            if self.window_layouts.contains_key(&window) {
+            if self
+                .window_layouts
+                .get(&window)
+                .is_some_and(|layout| layout.before_output_fit.is_none() || layout.is_pending())
+            {
                 self.x11_layout_configured(&window, geometry);
                 return;
             }
@@ -655,6 +682,7 @@ impl XwmHandler for Luma {
         if self.window_is_constrained(&window) && tile_drag.is_none() {
             return;
         }
+        self.cancel_output_fit(&window);
         let grab = MoveSurfaceGrab {
             start_data,
             initial_window_rect,
@@ -676,6 +704,7 @@ impl XwmHandler for Luma {
         if self.window_is_constrained(&window) {
             return;
         }
+        self.cancel_output_fit(&window);
         let edges = match edge {
             X11ResizeEdge::Top => ResizeEdge::TOP,
             X11ResizeEdge::Bottom => ResizeEdge::BOTTOM,

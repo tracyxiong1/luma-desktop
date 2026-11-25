@@ -148,10 +148,12 @@ impl Luma {
                         continue;
                     }
                     self.restoring_windows.insert(window.clone(), location);
-                    if self.window_layouts.contains_key(&window) {
-                        self.configure_window_layout(&window);
-                    } else {
-                        let _ = x11.configure(Rectangle::new(location, window.geometry().size));
+                    if !self.reflow_floating_window(&window) {
+                        if self.window_layouts.contains_key(&window) {
+                            self.configure_window_layout(&window);
+                        } else {
+                            let _ = x11.configure(Rectangle::new(location, window.geometry().size));
+                        }
                     }
                     continue;
                 }

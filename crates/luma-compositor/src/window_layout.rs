@@ -161,11 +161,20 @@ impl Luma {
     /// Resize an ordinary mapped window when its output changes. Remember the
     /// original size while the output still constrains it, without checkpointing a temporary size.
     pub(crate) fn reflow_floating_window(&mut self, window: &Window) -> bool {
-        let Some(top) = window.toplevel() else {
-            return false;
+        let x11 = window.x11_surface();
+        let eligible = if let Some(top) = window.toplevel() {
+            top.parent().is_none() && !crate::grabs::resize_grab::in_progress(top.wl_surface())
+        } else {
+            x11.is_some_and(|surface| {
+                !surface.is_override_redirect()
+                    && surface.is_transient_for().is_none()
+                    && surface
+                        .window_type()
+                        .is_none_or(|kind| kind == WmWindowType::Normal)
+                    && !self.x11_geometry_grab_active(window)
+            })
         };
-        if top.parent().is_some()
-            || crate::grabs::resize_grab::in_progress(top.wl_surface())
+        if !eligible
             || self.is_shell(window)
             || self.is_trusted_portal_window(window)
             || !self.mapped_windows.contains(window)
@@ -173,7 +182,7 @@ impl Luma {
         {
             return false;
         }
-        let Some(rect) = self.space.element_geometry(window) else {
+        let Some(rect) = self.retained_geometry(window) else {
             return false;
         };
         let Some(area) = self.window_work_area(window) else {
@@ -184,31 +193,41 @@ impl Luma {
             return false;
         }
         let pending = previous.is_some_and(WindowLayout::is_pending);
-        let last_target = previous
-            .and_then(|layout| layout.floating)
-            .map(|rect| rect.size);
+        let last_target = previous.and_then(|layout| layout.floating);
         let preferred = previous
-            .filter(|_| pending || last_target == Some(rect.size))
+            .filter(|_| pending || last_target.is_some_and(|target| target.size == rect.size))
             .and_then(|layout| layout.before_output_fit)
             .unwrap_or(rect.size);
-        let target = (preferred.w.min(area.size.w), preferred.h.min(area.size.h)).into();
-        if target == rect.size && !pending {
+        let limit = (preferred.w.min(area.size.w), preferred.h.min(area.size.h)).into();
+        let target = if let Some(surface) = x11 {
+            crate::x11_layout::fit_x11_size(surface, limit).unwrap_or(rect.size)
+        } else if size_refusal(window, limit).is_none() {
+            limit
+        } else {
+            return false;
+        };
+        let mut new_rect = Rectangle::new(rect.loc, target);
+        let x11_needs_move = if let Some(surface) = x11 {
+            new_rect.loc = crate::window_state::fit_window_origin(new_rect, area);
+            surface.geometry().loc != new_rect.loc
+        } else {
+            false
+        };
+        if target == rect.size && !pending && !x11_needs_move {
             if preferred == target {
                 self.cancel_output_fit(window);
             }
             return false;
         }
-        if last_target == Some(target) || size_refusal(window, target).is_some() {
+        if last_target
+            .is_some_and(|last| last.size == target && (x11.is_none() || last.loc == new_rect.loc))
+        {
             return false;
         }
-        self.window_layouts.insert(
-            window.clone(),
-            WindowLayout {
-                floating: Some(Rectangle::new(rect.loc, target)),
-                before_output_fit: Some(preferred),
-                ..Default::default()
-            },
-        );
+        let mut layout = previous.cloned().unwrap_or_default();
+        layout.floating = Some(new_rect);
+        layout.before_output_fit = Some(preferred);
+        self.window_layouts.insert(window.clone(), layout);
         self.configure_window_layout(window);
         true
     }

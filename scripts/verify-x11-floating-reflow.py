@@ -1,0 +1,187 @@
+#!/usr/bin/env python3
+"""Verify output reflow for real GTK and xterm windows on private XWayland."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import re
+import runpy
+import shutil
+import subprocess
+import tempfile
+import traceback
+
+from application_model import install_fixture_entry
+from control_client import ControlClient
+from validation import wait
+from validation_dock import activate_window_menu
+from validation_remote import RemoteInput
+
+ROOT = Path(__file__).resolve().parents[1]
+SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
+SET_HINTS = runpy.run_path(str(ROOT/'scripts/verify-x11-window-tiling.py'))['SET_HINTS']
+GTK, XTERM = 'Luma X11 Probe', 'Luma Xterm Reflow'
+APP_ID = 'LumaXtermReflow'
+DESKTOP_ID = 'org.luma.XtermReflow.desktop'
+
+
+def exercise(desk, remote, home, xterm, result):
+    x11 = dict(os.environ, DISPLAY=desk.session['xwayland_display'], XAUTHORITY=desk.session['xwayland_authority'])
+    scale = 1.5 if remote else 1
+
+    def output(width, height):
+        reply = (remote.configure_output(width, height, scale) if remote else
+                 desk.control.request('configure_output', width=width, height=height, scale=scale))
+        assert reply['status'] == 'accepted', reply
+        return wait(lambda: o if (o := desk.state()['outputs'][0])['presented_configuration_id']
+                    == reply['configuration_id'] else None, 'the requested output is presented')['work_area']
+
+    def window(title):
+        return next((w for w in desk.state()['windows']
+                     if w['title'] == title and w['backend'] == 'x11' and w['visible']), None)
+
+    def query(*args):
+        return subprocess.check_output(args, env=x11, text=True, timeout=5)
+
+    def observed(title, original, size, area):
+        w = window(title)
+        if not w or w['layout_pending'] or w['maximized'] or w['fullscreen']:
+            return None
+        assert all(w[key] == original[key] for key in ('id', 'pid', 'x11_id'))
+        if (w['width'], w['height']) != size or (w['buffer']['width'], w['buffer']['height']) != size:
+            return None
+        if (not area['x'] <= w['x'] <= area['x'] + area['width'] - size[0]
+                or not area['y'] <= w['y'] <= area['y'] + area['height'] - size[1]):
+            return None
+        fields = ('Absolute upper-left X', 'Absolute upper-left Y', 'Width', 'Height')
+        info = query('xwininfo', '-id', str(w['x11_id']))
+        rect = [int(re.search(r'^\s*' + field + r':\s*(-?\d+)', info, re.M)[1]) for field in fields]
+        return w if rect == [w['x'], w['y'], *size] else None
+
+    def snapshot(label, title, original, size, area):
+        win = wait(lambda: observed(title, original, size, area), f'{title} server and buffer are {size}')
+        fields = ('id', 'pid', 'x11_id', 'x', 'y', 'width', 'height', 'active', 'buffer')
+        result.setdefault(label, {})[title] = {name: win[name] for name in fields}
+        return win
+
+    wide = output(1280, 900)
+    gtk = wait(lambda: window(GTK), 'the initial GTK X11 window is visible')
+    query('xdotool', 'windowsize', str(gtk['x11_id']), '920', '688')
+    snapshot('wide', GTK, gtk, (920, 688), wide)
+    install_fixture_entry(desk.run/'data', DESKTOP_ID, XTERM,
+                          ['/usr/bin/env', 'DISPLAY='+x11['DISPLAY'], 'XAUTHORITY='+x11['XAUTHORITY'],
+                           xterm, '-class', APP_ID, '-T', XTERM, '-geometry', '145x46', '-e', '/bin/bash'],
+                          visible=True, app_ids=[APP_ID])
+    terminal = desk.open_app(XTERM, APP_ID, desktop_id=DESKTOP_ID)
+    activate_window_menu(desk.control, desk.run, terminal['id'], desk.send)
+    hints = query('xprop', '-id', str(terminal['x11_id']), 'WM_NORMAL_HINTS')
+    base = tuple(map(int, re.search(r'base size: (\d+) by (\d+)', hints).groups()))
+    increments = tuple(map(int, re.search(r'resize increment: (\d+) by (\d+)', hints).groups()))
+    result['xterm_hints'] = {'base': base, 'increments': increments}
+    initial = tuple(start+count*step for start, step, count in zip(base, increments, (145, 46)))
+    snapshot('wide', XTERM, terminal, initial, wide)
+
+    def grid_size(area):
+        return tuple(start + (min(original, limit)-start)//step*step for start, step, original, limit
+                     in zip(base, increments, initial, (area['width'], area['height'])))
+
+    narrow = output(640, 480)
+    snapshot('narrow', GTK, gtk, (640, 332), narrow)
+    tmp_size = grid_size(narrow)
+    focused = snapshot('narrow', XTERM, terminal, tmp_size, narrow)
+    assert focused['active'] and not window(GTK)['active']
+    result['checks'].append('gtk_and_xterm_reflow_without_replacing_windows_or_focus')
+    desk.send('type', '--clearmodifiers', '--', 'stty size > xterm-grid.txt')
+    desk.send('key', 'Return')
+    grid = home/'xterm-grid.txt'
+    actual = wait(lambda: grid.read_text().strip() if grid.is_file() else None, 'original xterm PTY reports its grid')
+    cols, rows = ((size-start)//step for size, start, step in zip(tmp_size, base, increments))
+    assert actual == f'{rows} {cols}', actual
+    result['grid'] = actual
+    result['checks'].append('xterm_obeys_its_grid_hints_and_retains_pty_input')
+
+    intermediate = output(900, 652)
+    snapshot('intermediate', GTK, gtk, (900, 504), intermediate)
+    snapshot('intermediate', XTERM, terminal, grid_size(intermediate), intermediate)
+    assert output(1280, 900) == wide
+    snapshot('expanded', GTK, gtk, (920, 688), wide)
+    snapshot('expanded', XTERM, terminal, initial, wide)
+    result['checks'].append('the_original_sizes_return_when_space_is_available')
+
+    xid = str(gtk['x11_id'])
+    query('xdotool', 'windowsize', xid, '896', '672')
+    snapshot('aspect_wide', GTK, gtk, (896, 672), wide)
+    subprocess.run(['/usr/bin/python3', '-c', SET_HINTS, xid, json.dumps({
+        'minimum': [360, 270], 'base': [0, 0], 'increments': [16, 12], 'aspect': [4, 3, 4, 3],
+    })], env=x11, check=True, timeout=5)
+    activate_window_menu(desk.control, desk.run, terminal['id'], desk.send, operation='minimize')
+    wait(lambda: any(w['id'] == terminal['id'] and w['minimized'] for w in desk.state()['windows']),
+         'the original xterm is minimized')
+    assert output(640, 480) == narrow
+    snapshot('aspect_narrow', GTK, gtk, (432, 324), narrow)
+    activate_window_menu(desk.control, desk.run, terminal['id'], desk.send)
+    snapshot('aspect_narrow', XTERM, terminal, tmp_size, narrow)
+    result['checks'].append('aspect_ratio_and_increments_fit_together')
+    result['checks'].append('minimized_xterm_fits_the_current_output_when_restored')
+    chosen = tuple(start+count*step for start, step, count in zip(base, increments, (96, 20)))
+    query('xdotool', 'windowsize', str(terminal['x11_id']), *map(str, chosen))
+    snapshot('manual', XTERM, terminal, chosen, narrow)
+    assert output(1280, 900) == wide
+    snapshot('manual_expanded', XTERM, terminal, chosen, wide)
+    snapshot('manual_expanded', GTK, gtk, (896, 672), wide)
+    result['checks'].append('an_explicit_x11_resize_is_preserved_on_output_growth')
+
+    subprocess.run(['/usr/bin/python3', '-c', SET_HINTS, xid, json.dumps({'minimum': [800, 600]})],
+                   env=x11, check=True, timeout=5)
+    assert output(640, 480) == narrow
+    # The app's minimum is larger than the work area. Verify the actual
+    # unscaled buffer and server geometry while the reachable origin is retained.
+    w = snapshot('cannot_fit', GTK, gtk, (896, 672), wide)
+    assert (w['x'], w['y']) == (narrow['x'], narrow['y'])
+    result['checks'].append('a_minimum_larger_than_the_output_keeps_the_existing_size')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--remote-input', action='store_true')
+    args = parser.parse_args()
+    report = Path(tempfile.mkdtemp(prefix='x11-floating-reflow-', dir=ROOT/'.local/verification'))
+    print(report, flush=True)
+    paths = ('scripts/verify-x11-floating-reflow.py', 'scripts/verify-x11-window-tiling.py', 'tests/clients/gtk_probe.py',
+             'crates/luma-compositor/src/window_layout.rs', 'crates/luma-compositor/src/window_state.rs',
+             'crates/luma-compositor/src/x11_layout.rs', 'crates/luma-compositor/src/xwayland.rs')
+    result = dict(passed=False, remote=args.remote_input, checks=[], sources={
+        path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths})
+    flags = ('--profile', 'release', '--with-x11')
+    if not args.remote_input:
+        flags += ('--max-output-size', '3200x2400')
+    try:
+        xterm = shutil.which('xterm')
+        assert xterm, 'Install xterm for the private XWayland test'
+        with tempfile.TemporaryDirectory(prefix='luma-x11-floating-reflow-') as directory:
+            home = Path(directory)
+            (home/'.bashrc').write_text("PS1='luma$ '\n")
+            run = report/'session'
+            with SESSION['launch'](run, home, None, demo=False, remote=args.remote_input,
+                                   extra_args=flags) as (process, session):
+                result['core'] = session['compositor_build']
+                with ControlClient(session['runtime']) as control:
+                    remote = RemoteInput(session, run, control) if args.remote_input else None
+                    try:
+                        exercise(SESSION['Desktop'](run, session, control, remote), remote, home, xterm, result)
+                    finally:
+                        if remote:
+                            remote.close(control)
+            assert process.returncode == 0
+        result['passed'] = True
+    except Exception:
+        result['error'] = traceback.format_exc()
+        print(result['error'], flush=True)
+    finally:
+        (report/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+    return 0 if result['passed'] else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
