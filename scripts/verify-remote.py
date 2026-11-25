@@ -39,6 +39,7 @@ parser = argparse.ArgumentParser()
 scope = parser.add_mutually_exclusive_group()
 scope.add_argument('--network', action='store_true', help='also inject delay and directional blackholes')
 scope.add_argument('--display', action='store_true', help='also negotiate DPR and dynamic output geometry')
+scope.add_argument('--follow-window', action='store_true', help='verify starting the viewer in follow-window mode')
 parser.add_argument('--max-layout', action='store_true',
                     help='with --display, exercise a 3200x2400 same-size layout change on a narrow link')
 parser.add_argument('--max-layout-rate', type=int,
@@ -51,7 +52,8 @@ if args.max_layout and not args.display:
     parser.error('--max-layout requires --display')
 if args.max_layout_rate is not None and (not args.max_layout or args.max_layout_rate <= 0):
     parser.error('--max-layout-rate requires --max-layout and a positive bit rate')
-kind = 'remote-network' if args.network else 'remote-display' if args.display else 'remote'
+kind = ('remote-network' if args.network else 'remote-display' if args.display else
+        'remote-follow-window' if args.follow_window else 'remote')
 run = args.report_dir.resolve() if args.report_dir else (
     ROOT / '.local/verification' / f"{kind}-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}")
 if run.exists():
@@ -230,8 +232,10 @@ def held_input():
         x11.XCloseDisplay(display)
 
 
-clipboard_flag = ['--with-remote-clipboard'] if args.display else []
-process = subprocess.Popen([*launcher, '--with-demo', '--with-ime', '--with-remote', *clipboard_flag,
+remote_options = ['--with-remote-clipboard'] if args.display else []
+if args.follow_window:
+    remote_options.append('--remote-follow-window')
+process = subprocess.Popen([*launcher, '--with-demo', '--with-ime', '--with-remote', *remote_options,
                             '--output-dir', str(run)], cwd=ROOT,
                            stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
 try:
@@ -278,7 +282,8 @@ try:
     link = (run / 'remote-url').read_text().strip()
     token = link.split('#token=', 1)[1]
     assert (run / 'remote-url').stat().st_mode & 0o777 == 0o600
-    assert http('/session')[0] == 401
+    unauthorized = http('/session')
+    assert unauthorized[0] == 401 and 'follow_window' not in json.loads(unauthorized[2])
     assert http('/session', token='wrong', origin=True)[0] == 403
     assert http('/session', token='中文', origin=True)[0] == 403
     assert http('/session', token=token, origin='https://example.invalid')[0] == 403
@@ -286,6 +291,7 @@ try:
     assert status == 200
     assert 'HttpOnly' in headers['Set-Cookie'] and 'SameSite=Strict' in headers['Set-Cookie']
     cookie = headers['Set-Cookie'].split(';', 1)[0]
+    assert json.loads(http('/session', cookie=cookie)[2]).get('follow_window', False) is args.follow_window
     assert websocket_status(origin=base) == 403
     assert websocket_status(cookie=cookie, origin='https://example.invalid') == 403
     assert http('/novnc/%2e%2e/%2e%2e/%2e%2e/remote-url')[0] == 404
@@ -400,6 +406,8 @@ try:
         page.locator('canvas').wait_for()
         assert page.locator('#secondary-display').is_hidden()
         assert page.locator('#secondary-rotation').is_hidden()
+        assert page.locator('#resize').is_checked() is args.follow_window
+        assert page.locator('#fit').is_checked() is args.follow_window
         focus_browser('Luma Desktop')
         result['browser_metrics'] = page.evaluate('({dpr: devicePixelRatio, width: innerWidth, height: innerHeight})')
         assert result['browser_metrics']['dpr'] == 1
@@ -438,6 +446,53 @@ try:
             w = window()
             scale = control.state()['state']['outputs'][0]['scale']
             click((w['x'] + 100) * scale, (w['y'] + 180) * scale)
+
+        if args.follow_window:
+            def follow_layout(follow=True):
+                def observe():
+                    view = page.evaluate("""() => {
+                      const desktop = document.querySelector('#desktop').getBoundingClientRect();
+                      const canvas = document.querySelector('canvas');
+                      if (!canvas) return null;
+                      const frame = canvas.getBoundingClientRect();
+                      return {state: document.body.dataset.state, area: [desktop.width, desktop.height],
+                              pixels: [canvas.width, canvas.height], fitted: [frame.width, frame.height]};
+                    }""")
+                    if not view or view['state'] != 'connected':
+                        return None
+                    output = control.state()['state']['outputs'][0]
+                    size = [max(minimum, int(axis) // 4 * 4)
+                            for minimum, axis in zip((640, 480), view['area'])] if follow else [1280, 800]
+                    if output['pending_configuration_id'] is not None or view['pixels'] != size:
+                        return None
+                    if [output['width'], output['height'], output['scale']] != [*size, 1]:
+                        return None
+                    return view
+                return wait(observe, 'browser and compositor settle on the requested preview layout', 15)
+
+            record('first connection follows the browser without manual controls', view=follow_layout())
+            page.set_viewport_size({'width': 520, 'height': 520})
+            narrow = follow_layout()
+            assert narrow['pixels'] == [640, 480]
+            assert all(rendered <= available for rendered, available in zip(narrow['fitted'], narrow['area']))
+            editor()
+            page.keyboard.type('preview', delay=30)
+            wait(lambda: client_state().get('text') == 'preview', 'input in fitted narrow preview')
+            page.keyboard.press('Control+a')
+            page.keyboard.press('Backspace')
+            wait(lambda: client_state().get('text') == '', 'clear fixture input')
+            record('narrow preview fits the minimum desktop and accepts input at scaled coordinates', view=narrow)
+
+            page.set_viewport_size({'width': 1440, 'height': 1040})
+            page.locator('#resize').uncheck()
+            page.locator('#fit').uncheck()
+            follow_layout(follow=False)
+            old_lease = leases[-1]
+            page.locator('#reconnect').click()
+            page.locator('body[data-state="connected"]').wait_for()
+            assert leases[-1] != old_lease
+            assert not page.locator('#resize').is_checked() and not page.locator('#fit').is_checked()
+            record('manual display choices survive reconnect in the same viewer', view=follow_layout(follow=False))
 
         @contextmanager
         def trace_pinyin(name):
@@ -1583,6 +1638,9 @@ try:
         page.set_viewport_size({'width': 1440, 'height': 1040})
         page.goto(link)
         page.locator('body[data-state="connected"]').wait_for()
+        if args.follow_window:
+            assert page.locator('#resize').is_checked() and page.locator('#fit').is_checked()
+            record('a fresh browser page applies the session display defaults again', view=follow_layout())
         editor()
         page.keyboard.press('Control+End')
         page.keyboard.type('-recovered', delay=30)
@@ -1603,6 +1661,9 @@ try:
             link = fault_proxy.url(link)
         page.goto(link)
         page.locator('body[data-state="connected"]').wait_for()
+        if args.follow_window:
+            assert page.locator('#resize').is_checked() and page.locator('#fit').is_checked()
+            record('gateway recovery keeps the session display defaults', view=follow_layout())
         editor()
         page.keyboard.press('Control+End')
         page.keyboard.type('-transport', delay=30)

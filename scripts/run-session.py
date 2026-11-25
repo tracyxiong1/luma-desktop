@@ -331,6 +331,8 @@ def session_options():
                         help="reserve a native validation host extent; default: 1280x800")
     remote_mode = parser.add_mutually_exclusive_group()
     remote_mode.add_argument("--with-remote", action="store_true")
+    parser.add_argument("--remote-follow-window", action="store_true",
+                        help="start the remote viewer with a desktop that follows and fits the browser window")
     parser.add_argument("--with-remote-clipboard", action="store_true",
                         help="allow manual text clipboard transfer with the active browser")
     parser.add_argument("--with-remote-audio", action="store_true",
@@ -408,6 +410,8 @@ def launch_generation(parser, args, core_recovery=None):
             widget_sandbox = checked_tool()
         except (OSError, ValueError) as error:
             parser.error(f'Prepare the pinned widget sandbox with scripts/portal_sandbox.py ({error})')
+    if args.remote_follow_window and not args.with_remote:
+        parser.error("--remote-follow-window requires --with-remote")
     if args.with_remote_clipboard and not args.with_remote:
         parser.error("--with-remote-clipboard requires --with-remote")
     if (args.with_remote_audio or args.with_remote_microphone) and (not args.with_remote or args.audio_socket):
@@ -1310,6 +1314,7 @@ def launch_generation(parser, args, core_recovery=None):
                               '--socket', str(rfb_socket), '--source-epoch', source_epoch,
                               '--exporter-pid', str(exporter.pid),
                               '--exporter-start-ticks', exporter_identity['start_ticks'],
+                              *(['--follow-window'] if args.remote_follow_window else []),
                               *(['--ime'] if args.with_ime else []),
                               *(['--audio'] if args.with_remote_audio else []),
                               *(['--microphone'] if args.with_remote_microphone else []),

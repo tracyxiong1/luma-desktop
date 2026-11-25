@@ -329,6 +329,7 @@ const microphone = new RemoteMicrophone(document.querySelector('#microphone'), d
 const files = new RemoteFiles();
 const fit = document.querySelector('#fit');
 const resizeDesktop = document.querySelector('#resize');
+let initialDisplayOptionsApplied = false;
 const bandwidthSaving = document.querySelector('#bandwidth-saving');
 let bandwidthPreference = bandwidthSaving.checked ? true : null;
 const secondaryDisplay = document.querySelector('#secondary-display');
@@ -505,6 +506,11 @@ async function connect(token = null) {
       reconnect.disabled = false;
       return;
     }
+    if (!initialDisplayOptionsApplied) {
+      fit.checked = resizeDesktop.checked = session.follow_window === true;
+      fit.disabled = resizeDesktop.disabled = false;
+      initialDisplayOptionsApplied = true;
+    }
     imeEnabled = session.ime;
     textInputCapability = session.text_input;
     clipboardMax = session.clipboard?.max_bytes || 0;
@@ -522,8 +528,8 @@ async function connect(token = null) {
     clipboardOpen.title = clipboardMax ? '手动传输文本' : '此会话未启用剪贴板传输';
     clipboardSequence = 0;
     document.querySelector('footer').textContent = imeEnabled
-      ? '清晰模式 · 默认按原始画面尺寸显示。中文输入请使用桌面输入法：点击“中 / 英”后输入拼音。'
-      : '清晰模式 · 默认按原始画面尺寸显示。此会话未启用中文输入法。';
+      ? '中文请点击“中 / 英”后输入拼音。'
+      : '此会话未启用中文输入法。';
     lease = crypto.randomUUID();
     outputSequence = 0;
     const connectionLease = lease;

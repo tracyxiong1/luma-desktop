@@ -197,6 +197,7 @@ class Handler(ProxyRequestHandler):
                          'ime': self.server.ime}
                 if authenticated:
                     state.update(input_state)
+                    state['follow_window'] = self.server.follow_window
                     state['clipboard'] = {'max_bytes': CLIPBOARD_MAX_BYTES, 'html_send': True,
                                           'html_receive': True} if self.server.clipboard else None
                     if self.server.clipboard_image:
@@ -864,6 +865,7 @@ def main():
     parser.add_argument('--source-epoch', required=True)
     parser.add_argument('--exporter-pid', type=int, required=True)
     parser.add_argument('--exporter-start-ticks', required=True)
+    parser.add_argument('--follow-window', action='store_true')
     parser.add_argument('--ime', action='store_true')
     parser.add_argument('--clipboard', action='store_true')
     parser.add_argument('--audio', action='store_true')
@@ -901,6 +903,7 @@ def main():
     server.last_transport = None
     server.run = args.run
     server.runtime = os.environ['XDG_RUNTIME_DIR']
+    server.follow_window = args.follow_window
     server.ime = args.ime
     server.clipboard = args.clipboard
     server.clipboard_image = args.clipboard and (Path(server.runtime) / 'clipboard-png.sock').is_socket()
