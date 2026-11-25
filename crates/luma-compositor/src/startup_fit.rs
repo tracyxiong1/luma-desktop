@@ -7,7 +7,7 @@ use smithay::{
         timer::{TimeoutAction, Timer},
         RegistrationToken,
     },
-    utils::{Logical, Serial, Size},
+    utils::{Logical, Rectangle, Serial, Size},
     wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
 };
 
@@ -18,8 +18,9 @@ const FRAME_INTERVAL: Duration = Duration::from_millis(16);
 
 pub(crate) struct StartupFit {
     serial: Serial,
+    requested: Size<i32, Logical>,
     target: Size<i32, Logical>,
-    max_extent: Size<i32, Logical>,
+    extra_extent: Size<i32, Logical>,
     timer: RegistrationToken,
 }
 
@@ -48,9 +49,14 @@ impl Luma {
             // An ack can commit a smaller geometry without replacing the old buffer.
             let ready = committed_serial.is_some_and(|serial| serial >= fit.serial)
                 && within(geometry, fit.target)
-                && within(extent, fit.max_extent);
+                && within(extent, fit.target + fit.extra_extent);
             if !other_layout && !ready {
                 return true;
+            }
+            if !other_layout && fit.requested != fit.target {
+                let layout = self.window_layouts.entry(window.clone()).or_default();
+                layout.floating = Some(Rectangle::new(self.unmapped_windows[window], geometry));
+                layout.before_output_fit = Some(fit.requested);
             }
             self.cancel_startup_fit(window);
             return false;
@@ -67,16 +73,11 @@ impl Luma {
             return false;
         };
         let requested = window.geometry().size;
-        let target = (requested.w.min(area.size.w), requested.h.min(area.size.h)).into();
+        let target = fit_size(requested, area.size);
         if target == requested || size_refusal(window, target).is_some() {
             return false;
         }
-        let extent = window.bbox().size;
-        let max_extent = (
-            extent.w - (requested.w - target.w),
-            extent.h - (requested.h - target.h),
-        )
-            .into();
+        let extra_extent = window.bbox().size - requested;
         let waiting = window.clone();
         let deadline = Instant::now() + FIT_GRACE;
         let Ok(timer) = self
@@ -114,12 +115,35 @@ impl Luma {
             window.clone(),
             StartupFit {
                 serial,
+                requested,
                 target,
-                max_extent,
+                extra_extent,
                 timer,
             },
         );
         true
+    }
+
+    pub(crate) fn refresh_startup_fits(&mut self) {
+        let waiting: Vec<_> = self.startup_fits.keys().cloned().collect();
+        for window in waiting {
+            self.update_window_scale(&window);
+            let Some(area) = self.window_work_area(&window) else {
+                continue;
+            };
+            let fit = self.startup_fits.get_mut(&window).unwrap();
+            let target = fit_size(fit.requested, area.size);
+            if target == fit.target || size_refusal(&window, target).is_some() {
+                continue;
+            }
+            let top = window.toplevel().unwrap();
+            top.with_pending_state(|state| {
+                state.size = Some(target);
+                state.bounds = Some(area.size);
+            });
+            fit.serial = crate::gtk_shell::send_configure(top);
+            fit.target = target;
+        }
     }
 
     pub(crate) fn cancel_startup_fit(&mut self, window: &Window) {
@@ -127,6 +151,10 @@ impl Luma {
             self.loop_handle.remove(fit.timer);
         }
     }
+}
+
+fn fit_size(size: Size<i32, Logical>, bounds: Size<i32, Logical>) -> Size<i32, Logical> {
+    (size.w.min(bounds.w), size.h.min(bounds.h)).into()
 }
 
 fn within(size: Size<i32, Logical>, limit: Size<i32, Logical>) -> bool {

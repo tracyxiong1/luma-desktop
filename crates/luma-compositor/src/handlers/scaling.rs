@@ -141,6 +141,7 @@ impl Luma {
             self.update_window_scale(&window);
             self.reflow_floating_window(&window);
         }
+        self.refresh_startup_fits();
         let constrained: Vec<_> = self
             .window_layouts
             .iter()

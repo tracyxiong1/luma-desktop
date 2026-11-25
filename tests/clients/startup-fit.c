@@ -18,7 +18,9 @@ static struct wl_surface *surface;
 static struct xdg_surface *xdg;
 static struct wl_buffer *buffer;
 static int width, height;
+static int drawn_width, drawn_height;
 static bool first_buffer, waiting, replacement_ready, draw_allowed, remapping;
+static bool replaced;
 
 static void frame_done(void *data, struct wl_callback *callback, uint32_t time)
 {
@@ -32,6 +34,8 @@ static const struct wl_callback_listener frame_listener = {.done = frame_done};
 
 static void draw(int w, int h)
 {
+    drawn_width = w;
+    drawn_height = h;
     int length = w * h * 4;
     int fd = memfd_create("startup-fit", MFD_CLOEXEC);
     if (fd < 0 || ftruncate(fd, length) < 0)
@@ -55,10 +59,15 @@ static void configure_surface(void *data, struct xdg_surface *object, uint32_t s
     if (!first_buffer) {
         first_buffer = true;
         draw(remapping ? 500 : 900, remapping ? 300 : 620);
-    } else if (!waiting && width > 0 && width < 900 && height > 0 && height < 620) {
-        waiting = true;
+    } else if (replaced && width > 0 && height > 0) {
+        if (width != drawn_width || height != drawn_height)
+            draw(width, height);
+    } else if (width > 0 && height > 0 && (waiting || width < 900 || height < 620)) {
+        if (!waiting) {
+            waiting = true;
+            wl_callback_add_listener(wl_surface_frame(surface), &frame_listener, NULL);
+        }
         xdg_surface_set_window_geometry(object, 0, 0, width, height);
-        wl_callback_add_listener(wl_surface_frame(surface), &frame_listener, NULL);
         wl_surface_commit(surface);
         puts("stale buffer committed");
         fflush(stdout);
@@ -150,6 +159,7 @@ int main(int argc, char **argv)
         }
         if (draw_allowed && replacement_ready) {
             draw_allowed = false;
+            replaced = true;
             draw(width, height);
         }
     }

@@ -40,12 +40,14 @@ def exercise(desk, remote, binary, report, result):
     def state():
         return control.state()['state']
 
-    reply = (remote.configure_output(640, 480, 1) if remote else
-             control.request('configure_output', width=640, height=480, scale=1))
-    assert reply['status'] == 'accepted', reply
-    output = wait(lambda: value if (value := state()['outputs'][0])['presented_configuration_id']
-                  == reply['configuration_id'] else None, 'narrow output is presented')
-    area = result['work_area'] = output['work_area']
+    def configure(width, height):
+        reply = (remote.configure_output(width, height, 1) if remote else
+                 control.request('configure_output', width=width, height=height, scale=1))
+        assert reply['status'] == 'accepted', reply
+        return wait(lambda: value if (value := state()['outputs'][0])['presented_configuration_id']
+                    == reply['configuration_id'] else None, 'requested output is presented')['work_area']
+
+    area = result['work_area'] = configure(640, 480)
 
     def window():
         return next((w for w in state()['windows'] if w['app_id'] == APP), None)
@@ -134,6 +136,47 @@ def exercise(desk, remote, binary, report, result):
         result['remap_presented'] = sample(item)
         result['checks'].append('null_buffer_cancels_the_fit_and_the_role_can_remap')
 
+    area = configure(800, 660)
+    with client('resized-output') as fd:
+        pending = hidden('before_output_change')
+        area = configure(640, 480)
+        assert not presented(pending), 'the old frame has not been presented'
+        os.write(fd, b'f')
+        item = wait(lambda: w if (w := window()) and presented(w) else None,
+                    'the original window is first presented after an output change')
+        result['after_output_change'] = sample(item)
+        assert item['id'] == pending['id'] and item['active']
+        for axis in ('width', 'height'):
+            assert item[axis] == item['buffer'][axis] == area[axis], sample(item)
+        result['checks'].append('first_presentation_fits_the_latest_output')
+
+        configure(1280, 900)
+        def expanded():
+            w = by_id(pending['id'])
+            if w and not w['layout_pending'] and (w['buffer']['width'], w['buffer']['height']) == (900, 620):
+                return w
+            return None
+        item = wait(expanded, 'the original window returns to its requested size')
+        assert item['active'] and item['pid'] == pending['pid']
+        assert (item['width'], item['height']) == (900, 620)
+        result['after_output_growth'] = sample(item)
+        result['checks'].append('a_window_first_seen_on_a_narrow_output_recovers_its_requested_size')
+
+    area = configure(640, 480)
+    with client('expanded-output') as fd:
+        pending = hidden('before_early_output_growth')
+        configure(1280, 900)
+        # The initial buffer is already the right size if the output has grown.
+        if not presented(pending):
+            os.write(fd, b'f')
+        item = wait(lambda: w if (w := window()) and presented(w) else None,
+                    'the original window is first presented after the output grows')
+        result['after_early_output_growth'] = sample(item)
+        assert item['id'] == pending['id'] and item['active']
+        assert (item['width'], item['height']) == (900, 620)
+        assert (item['buffer']['width'], item['buffer']['height']) == (900, 620)
+        result['checks'].append('first_presentation_recovers_the_requested_size_if_the_output_grows')
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -142,7 +185,8 @@ def main():
     report = Path(tempfile.mkdtemp(prefix='startup-window-presentation-', dir=ROOT/'.local/verification'))
     print(report, flush=True)
     source_paths = [CLIENT, Path(__file__).resolve(), ROOT/'scripts/verify-session-profile.py', *(ROOT/'crates/luma-compositor/src'/path for path in
-                    ('focus.rs', 'handlers/compositor.rs', 'startup_fit.rs', 'state.rs', 'window_layout.rs', 'window_placement.rs'))]
+                    ('focus.rs', 'handlers/compositor.rs', 'handlers/scaling.rs', 'startup_fit.rs',
+                     'state.rs', 'window_layout.rs', 'window_placement.rs'))]
     result = dict(passed=False, remote=args.remote_input, checks=[], sources={
         str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in source_paths if path.exists()})
     flags = ('--profile', 'release')
