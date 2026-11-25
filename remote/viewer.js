@@ -319,6 +319,7 @@ class ClearRFB extends RFB {
 }
 
 const status = document.querySelector('#status');
+const linkStatus = document.querySelector('#link-status');
 const reconnect = document.querySelector('#reconnect');
 const disconnect = document.querySelector('#disconnect');
 const ime = document.querySelector('#ime');
@@ -364,6 +365,7 @@ let outputSequence = 0;
 let outputTimer = null;
 let outputAbort = null;
 let connectAbort = null;
+let linkAbort = null;
 let clipboardMax = 0;
 let clipboardHtmlSend = false;
 let clipboardHtmlReceive = false;
@@ -442,7 +444,14 @@ function connectionLost(client, connectionLease, reason, details) {
   void retireLease(connectionLease);
 }
 
-async function connect(token = null) {
+function cancelLinkValidation() {
+  linkAbort?.abort();
+  linkAbort = null;
+  linkStatus.textContent = '';
+}
+
+async function connect() {
+  cancelLinkValidation();
   const generation = ++connectGeneration;
   connectAbort?.abort();
   const controller = new AbortController();
@@ -467,11 +476,6 @@ async function connect(token = null) {
   try {
     await retireLease(previousLease);
     if (!current()) return;
-    if (token) {
-      await request('/session', { method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ token }) });
-      if (!current()) return;
-    }
     let session;
     for (let attempt = 0; attempt < 50; attempt++) {
       session = await request('/session').then(r => r.json());
@@ -977,6 +981,7 @@ clipboardCopy.addEventListener('click', async () => {
 
 reconnect.addEventListener('click', () => connect());
 disconnect.addEventListener('click', () => {
+  cancelLinkValidation();
   release();
   stopClient(rfb);
   outputGeneration++;
@@ -1050,6 +1055,7 @@ for (const type of ['keydown', 'keyup', 'pointermove', 'pointerdown', 'pointerup
   window.addEventListener(type, event => { if (connected) rfb?.reconcileInput(event); }, true);
 }
 window.addEventListener('pagehide', () => {
+  cancelLinkValidation();
   connectGeneration++;
   connectAbort?.abort();
   outputGeneration++;
@@ -1062,10 +1068,34 @@ window.addEventListener('pagehide', () => {
   void retireLease(lease);
 }, true);
 
-async function connectFromLink() {
+async function connectFromLink(event) {
   const token = new URLSearchParams(location.hash.slice(1)).get('token');
-  history.replaceState(null, '', location.pathname);
-  await connect(token);
+  if (token === null) {
+    if (!event) await connect();
+    return;
+  }
+  history.replaceState(history.state, '', location.pathname + location.search);
+  cancelLinkValidation();
+  const controller = new AbortController();
+  linkAbort = controller;
+  let response;
+  try {
+    response = await fetch('/session', { method: 'POST', headers: { 'Content-Type': 'application/json' },
+      body: JSON.stringify({ token }), signal: AbortSignal.any([controller.signal, AbortSignal.timeout(3000)]) });
+  } catch { /* Handle a failed or cancelled validation without touching the live connection. */ }
+  if (linkAbort !== controller) return;
+  linkAbort = null;
+  if (response?.ok) {
+    await connect();
+    return;
+  }
+  const rejected = response?.status === 403;
+  const message = rejected ? '连接链接无效，请使用当前会话的链接。' : '无法验证连接链接，请稍后重试。';
+  if (rfb || reconnect.disabled) {
+    linkStatus.textContent = message;
+  } else {
+    state(rejected ? 'unauthorized' : 'failed', message);
+  }
 }
 // A restarted gateway can keep the same SSH forwarding/browser address.
 // Following its new credential link then changes only the fragment; modules

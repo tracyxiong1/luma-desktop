@@ -528,6 +528,56 @@ try:
                 return wait(observe, 'browser and compositor settle on the requested preview layout', 15)
 
             record('first connection follows the browser without manual controls', view=follow_layout())
+
+            result['stage'] = 'stale-link-keeps-current-connection'
+            active_lease = leases[-1]
+            desktop_area = follow_layout()['area']
+            page.evaluate("""() => {
+              window.linkStates = [];
+              new MutationObserver(() => linkStates.push(document.body.dataset.state))
+                .observe(document.body, { attributeFilter: ['data-state'] });
+            }""")
+            with page.expect_response(lambda response: response.request.method == 'POST' and
+                                      urlsplit(response.url).path == '/session') as invalid:
+                page.evaluate("location.hash = 'token=expired-test-link'")
+            assert invalid.value.status == 403
+            page.wait_for_timeout(650)
+            retained = dict(states=page.evaluate('window.linkStates'),
+                            original_lease=http('/output?lease=' + active_lease, cookie=cookie)[0],
+                            current_state=page.locator('body').get_attribute('data-state'),
+                            fragment_removed=not urlsplit(page.url).fragment)
+            result['stale_link'] = retained
+            assert retained == dict(states=[], original_lease=200, current_state='connected',
+                                    fragment_removed=True), retained
+            assert leases[-1] == active_lease
+            assert '连接链接无效' in page.locator('#link-status').inner_text()
+            assert follow_layout()['area'] == desktop_area
+            editor()
+            page.keyboard.type('kept', delay=30)
+            wait(lambda: client_state().get('text') == 'kept', 'same connection still sends input after rejected link')
+            page.keyboard.press('Control+a')
+            page.keyboard.press('Backspace')
+            wait(lambda: client_state().get('text') == '', 'clear stale link fixture input')
+            record('a rejected same-page link keeps the authenticated connection and original window', **retained)
+
+            page.evaluate("location.hash = 'local-anchor'")
+            page.wait_for_timeout(350)
+            assert urlsplit(page.url).fragment == 'local-anchor'
+            assert page.evaluate('window.linkStates') == [] and leases[-1] == active_lease
+            page.evaluate("history.replaceState(history.state, '', location.pathname)")
+            inactive = context.new_page()
+            try:
+                inactive.goto(link.partition('#')[0] + '#token=expired-test-link')
+                inactive.locator('body[data-state="unauthorized"]').wait_for(timeout=5000)
+                assert not urlsplit(inactive.url).fragment
+                assert inactive.request.get(base + '/session').status == 200
+                assert http('/output?lease=' + active_lease, cookie=cookie)[0] == 200
+            finally:
+                inactive.close()
+            page.bring_to_front()
+            focus_browser('Luma Desktop')
+            record('ordinary fragments keep the connection and a new page rejects an explicit stale credential')
+
             page.set_viewport_size({'width': 520, 'height': 520})
             narrow = follow_layout()
             assert narrow['pixels'] == [640, 480]

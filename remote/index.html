@@ -8,6 +8,7 @@
 <header>
   <strong><span class="mark">L</span> Luma</strong>
   <span id="status" role="status">正在连接…</span>
+  <span id="link-status" class="viewer-notice" role="status"></span>
   <div class="actions" role="group" aria-label="远程桌面工具">
     <label><input id="fit" type="checkbox" disabled>适应窗口</label>
     <label><input id="resize" type="checkbox" disabled>桌面随窗口调整</label>
@@ -36,7 +37,7 @@
   </div>
   <div class="fullscreen-control" hidden>
     <button id="preview-fullscreen" type="button">全屏预览</button>
-    <span id="fullscreen-status" role="status"></span>
+    <span id="fullscreen-status" class="viewer-notice" role="status"></span>
   </div>
 </header>
 <span id="audio-status" role="status" class="visually-hidden"></span>
