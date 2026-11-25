@@ -306,8 +306,16 @@ async def exercise_pick_color(desktop, directory, commands, result, record):
     original = sample('01-original-pixels', [left, right])
     center, y = original.width//2, original.height//2
     if desktop.remote:
-        decoded = LOCK['REMOTE_STRIP'](desktop.remote, center-1, 2, 1, y=y)
-        assert decoded.tobytes() == bytes((*left, *right))
+        expected = bytes((*left, *right))
+        evidence = result['rfb_fixture_pixels'] = {'expected': list(expected)}
+
+        def updated_strip():
+            decoded = LOCK['REMOTE_STRIP'](desktop.remote, center-1, 2, 1, y=y).tobytes()
+            evidence.setdefault('first', list(decoded))
+            evidence['last'] = list(decoded)
+            return decoded == expected
+
+        wait(updated_strip, 'authenticated RFB delivers the fixture colors already visible on the host')
         record('the test pixels also decode independently from authenticated RFB')
 
     Accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
