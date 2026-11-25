@@ -38,7 +38,11 @@ class Chooser(QObject):
         super().__init__();self.request=request;self.mode=request.get('mode','open')
         if self.mode not in ('open','save','directory','save-files'):raise ValueError('Unsupported chooser mode')
         self.files=batch_names(request.get('files'))if self.mode=='save-files'else[]
-        self.filters=request.get('filters',[]);self.choices=request.get('choices',[]);self.choice_values={}
+        current_filter = request.get('current_filter')
+        self.filters = request.get('filters', [])
+        if not self.filters and current_filter is not None:
+            self.filters = [current_filter]
+        self.choices=request.get('choices',[]);self.choice_values={}
         if len(self.filters)>64 or len(self.choices)>32:raise ValueError('The chooser request exceeds its limits')
         for title,rules in self.filters:
             if not isinstance(title,str)or len(title)>256 or not 1<=len(rules)<=64:raise ValueError('Invalid file filter')
@@ -49,8 +53,7 @@ class Chooser(QObject):
             identifiers=[key for key,value in options]if options else['false','true']
             if selected not in identifiers:selected=identifiers[0]
             self.choice_values[identifier]=selected
-        self.filter_index=0
-        if request.get('current_filter')in self.filters:self.filter_index=self.filters.index(request['current_filter'])
+        self.filter_index = self.filters.index(current_filter) if current_filter in self.filters else 0
         directory=request.get('current_folder')or str(Path.home())
         current=request.get('current_file')
         if current:directory=os.path.dirname(current)

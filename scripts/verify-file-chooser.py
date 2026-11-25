@@ -208,6 +208,43 @@ def main():
             result['filechooser_version'] = 4
             record('the public frontend advertises FileChooser version 4 for clients that gate current_folder')
 
+            source_folder = list(os.fsencode(folder) + b'\0')
+            images = ['Image formats', [[1, 'image/*']]]
+            request(current_folder=source_folder, current_filter=images)
+            view = settled(folder)
+            rows = [row['name'] for row in view['rows']]
+            result['filter_defaults'] = {'open': dict(rows=rows, picker_enabled=view['ui']['filter']['enabled'])}
+            assert rows == ['Nested', '03-image.png'] and not view['ui']['filter']['enabled']
+            choose('03-image.png')
+            click('accept')
+            value = response(0)
+            assert value['uris'] == [(folder/'03-image.png').as_uri()] and value['current_filter'] == images
+            result['filter_defaults']['open']['response'] = value
+            record('OpenFile applies and returns the requested MIME filter when filters is omitted')
+
+            text_files = ['Text files', [[0, '*.txt']]]
+            draft = folder/'filtered-draft.txt'
+            request('SaveFile', current_folder=source_folder, current_name=draft.name,
+                    filters=[], current_filter=text_files)
+            view = settled(folder)
+            assert '03-image.png' not in [row['name'] for row in view['rows']]
+            assert any(row['name'] == '02-other.txt' for row in view['rows']) and view['file_name'] == draft.name
+            click('accept')
+            value = response(0)
+            assert value['uris'] == [draft.as_uri()] and value['current_filter'] == text_files and not draft.exists()
+            result['filter_defaults']['save'] = value
+            record('SaveFile applies a fixed glob with an explicitly empty filter list and returns it without creating a file')
+
+            request(current_folder=source_folder, filters=[text_files, images], current_filter=images)
+            view = settled(folder)
+            assert view['filter_index'] == 1 and [row['name'] for row in view['rows']] == ['Nested', '03-image.png']
+            choose('03-image.png')
+            click('accept')
+            value = response(0)
+            assert value['uris'] == [(folder/'03-image.png').as_uri()] and value['current_filter'] == images
+            result['filter_defaults']['list'] = value
+            record('OpenFile preselects and returns a non-first filter from an explicit list')
+
             request(parent_window='wayland:unknown-surface-handle', modal=True)
             settled(home)
             chooser_id = window()['id']

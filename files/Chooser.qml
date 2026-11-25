@@ -333,7 +333,7 @@ ApplicationWindow {
             TextField { id: filename; Layout.fillWidth: true; text: chooser.fileName; selectByMouse: true; Accessible.name: "Save file name"; onTextEdited: chooser.setFileName(text); onAccepted: chooser.accept(false) }
         }
         ComboBox {
-            id: filters; visible: count > 0; Layout.fillWidth: true; model: chooser.filterNames; currentIndex: chooser.filterIndex; onActivated: chooser.setFilter(currentIndex); Accessible.name: "File type filter"
+            id: filters; visible: count > 0; enabled: count > 1; Layout.fillWidth: true; model: chooser.filterNames; currentIndex: chooser.filterIndex; onActivated: chooser.setFilter(currentIndex); Accessible.name: "File type filter"
             contentItem: Label { text: filters.displayText; textFormat: Text.PlainText; elide: Text.ElideRight; verticalAlignment: Text.AlignVCenter }
             delegate: ItemDelegate { required property string modelData; width: filters.width; contentItem: Label { text: modelData; textFormat: Text.PlainText; elide: Text.ElideRight } }
         }
