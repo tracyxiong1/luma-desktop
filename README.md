@@ -126,6 +126,8 @@ OpenDocument 文件也可搜索正文，覆盖 ODT 标题和段落、ODS 单元�
 
 Page Up 和 Page Down 按菜单的可见行数移动焦点，并跳过禁用项。[应用菜单翻页验证](docs/verification/2026-11-20-m3-gtk-menu-state.md#应用菜单的键盘翻页)
 
+在应用菜单中输入命令名称的开头可定位可用项，重复按同一字母可循环，按 Enter 确认。[菜单名称定位验证](docs/verification/2026-11-20-m3-gtk-menu-state.md#输入名称定位应用菜单命令)
+
 应用在菜单打开时禁用当前命令，列表焦点会移到邻近的可用命令。确认新命令需要重新按 Enter。[菜单焦点验证](docs/verification/2026-11-20-m3-gtk-menu-state.md#命令禁用后的焦点恢复)
 
 通过 XWayland 运行的 GTK 3 和 GTK 4 应用导出菜单后，也可从 **App Menu** 使用。Shell 通过 XRes 核对菜单所属进程。用 `scripts/run-session.sh --with-gtk4-x11` 启动 XWayland 上的 GTK 4 样例。[动作命名空间和条件隐藏验证](docs/verification/2026-11-20-m3-gtk-menu-visibility.md)
