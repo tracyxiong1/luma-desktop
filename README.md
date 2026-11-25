@@ -382,7 +382,7 @@ devbox 上的独立 Chromium 和 Firefox 已实测认证、无损画面、分数
 scripts/run-session.sh --with-demo --with-remote --remote-https-origin https://127.0.0.1:18443
 ```
 
-代理使用浏览器信任的证书，将站点根路径和 WebSocket 转发到 `remote.json` 中的回环地址与端口。保留浏览器发送的 `Host`、`Origin` 和 WebSocket 升级信息，以及网关的 `Set-Cookie`。打开连接时，将 `remote-url` 的协议和主机替换为配置的 HTTPS 来源，保留认证片段。HTTPS 入口使用独立的安全 Cookie，Luma 网关仍只监听回环地址。[HTTPS 代理验证](docs/verification/2026-11-06-m0-remote.md#https-反向代理)
+代理使用浏览器信任的证书，将站点根路径和 WebSocket 转发到 `remote.json` 中的回环地址与端口。保留浏览器发送的 `Host`、`Origin` 和 WebSocket 升级信息，以及网关的 `Set-Cookie`。打开连接时，将 `remote-url` 的协议和主机替换为配置的 HTTPS 来源，保留认证片段。HTTPS 入口使用独立的安全 Cookie，Luma 网关仍只监听回环地址。网关重启后，按新的 `remote.json` 更新代理上游，并使用新连接链接。[HTTPS 代理验证](docs/verification/2026-11-06-m0-remote.md#https-反向代理)
 
 默认保持 1280×800 逻辑桌面，根据浏览器 DPR 选择 1/1.25/1.5/2× 原生分辨率，最高 2×。
 勾选“桌面随窗口调整”会改变远端逻辑与物理输出。“适应窗口”只缩放显示比例。
