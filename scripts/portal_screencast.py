@@ -201,7 +201,7 @@ class ScreenCast:
                 if not node.strip().isdigit():
                     raise OSError('The video node did not start')
                 grant.check_active()
-                streams = [[int(node), {'source_type': Variant('u', 1), 'position': Variant('(ii)', [0, 0]),
+                streams = [[int(node), {'source_type': Variant('u', 1), 'position': Variant('(ii)', list(grant.position)),
                                         'size': Variant('(ii)', list(grant.logical_size))}]]
                 started = True
                 session.request = None

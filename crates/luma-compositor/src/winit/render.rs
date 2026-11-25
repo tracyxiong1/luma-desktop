@@ -448,16 +448,15 @@ fn output_elements(
         return Vec::new();
     }
     if let Some(scene) = state.overview.scene.as_ref() {
+        let primary = state.space.outputs().next() == Some(output);
+        for status in presented.iter().rev().filter(|window| {
+            (primary && (state.is_overview_status(window) || state.is_notification(window)))
+                || (state.is_screencast_indicator(window)
+                    && state.window_is_presented_on(window, output, None))
+        }) {
+            append_window(state, status, logical, scale, clip, renderer, elements);
+        }
         if let Some(board) = scene.boards.iter().find(|board| &board.output == output) {
-            if state.space.outputs().next() == Some(output) {
-                for status in presented.iter().rev().filter(|window| {
-                    state.is_overview_status(window)
-                        || state.is_notification(window)
-                        || state.is_screencast_indicator(window)
-                }) {
-                    append_window(state, status, logical, scale, clip, renderer, elements);
-                }
-            }
             overview_elements(state, scene, board, scale, clip, renderer, elements);
         }
         return Vec::new();

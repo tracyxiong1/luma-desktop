@@ -3,6 +3,7 @@
 import argparse
 import asyncio
 from contextlib import ExitStack
+from hashlib import sha256
 import json
 import os
 from pathlib import Path
@@ -15,11 +16,14 @@ import sys
 import tempfile
 from uuid import uuid4
 
+from PIL import Image, ImageDraw
+
 from capture import capture as capture_x11
 from control_client import ControlClient
 from portal_frontend_build import verify as verify_frontend
 from portal_runtime import verify as verify_bus
 from screencast_runtime import ROOT, compile_client, digest, environment, extract_packages, verify
+from session_profile import SessionProfile
 from validation import wait
 from validation_remote import RemoteInput
 
@@ -33,6 +37,7 @@ FRONTEND, BACKEND, OBJECT, REQUEST = (SCREENSHOT[key] for key in ('FRONTEND', 'B
 SESSION = 'org.freedesktop.portal.Session'
 INTERFACE = 'org.freedesktop.portal.ScreenCast'
 PROMPT = 'org.luma.ScreencastConsent'
+MONITOR_COLORS = (((41, 95, 157), (185, 126, 48)), ((172, 44, 113), (55, 147, 105)))
 
 
 class Client(SCREENSHOT['PortalClient']):
@@ -344,16 +349,177 @@ async def exercise(desktop, base, work, runtime, result, record):
             await connection.wait_for_disconnect()
 
 
+async def exercise_displays(desk, base, work, runtime, result, record):
+    session = desk.session
+    media = Path(session['runtime'])/'screencast'
+    pipe = media/'luma-screencast'
+    env = environment(os.environ, runtime, media)
+    tokens = json.loads((ROOT/'ui/tokens.json').read_text())
+    indicator_color = tuple(bytes.fromhex(tokens['colors']['light']['errorStrong'][1:]))
+    bus = await MessageBus(bus_address=session['dbus_address'], negotiate_unix_fd=True).connect()
+    client = Client(bus)
+
+    def image(name=None):
+        return capture_x11(session['display'], session['xauthority'], base/name if name else None,
+                           session['host_window'])
+
+    def prompt():
+        window = desk.window(PROMPT)
+        if window and window['active'] and window['id'] in desk.control.request('metrics')['presented_windows']:
+            return window
+
+    def indicator():
+        return next((w for w in desk.state()['windows'] if w.get('shell_panel') == 'screen_sharing'
+                     and w['visible'] and w['buffer']), None)
+
+    def indicator_point(banner, output, physical_x, x, y):
+        offset = banner['geometry_offset']
+        scale = output['scale']
+        return (physical_x+round((banner['x']-output['x']-offset['x']+x)*scale),
+                round((banner['y']-output['y']-offset['y']+y)*scale))
+
+    def visible_indicator(output, physical_x):
+        banner = indicator()
+        if banner and output['x'] <= banner['x'] <= output['x']+output['width']-banner['width']:
+            point = indicator_point(banner, output, physical_x, 16, 20)
+            if image().getpixel(point) == indicator_color:
+                return banner
+
+    async def begin():
+        share = await client.create()
+        assert await client.select(share) == [0, {}]
+        handle = await client.start(share)
+        wait(prompt, 'the real display chooser is focused and presented')
+        assert not pipe.exists() and not indicator()
+        return share, handle
+
+    async def approve(index):
+        share, handle = await begin()
+        if index == 1:
+            desk.send('key', 'Shift_L+Tab', 'Down', 'Tab')
+        desk.send('key', 'Tab', 'space')
+        code, details = await client.response(handle)
+        assert code == 0, (code, details)
+        (node, properties), = details['streams'].value
+        output = desk.state()['outputs'][index]
+        assert properties['source_type'] == Variant('u', 1), properties
+        assert properties['position'] == Variant('(ii)', [output['x'], output['y']]), properties
+        assert properties['size'] == Variant('(ii)', [output['width'], output['height']]), properties
+        return share, node
+
+    async def revoked(share, descriptor, *, expect_closed=True):
+        if expect_closed:
+            await client.wait_closed(share)
+        poller = select.poll()
+        poller.register(descriptor, select.POLLHUP | select.POLLERR)
+        assert any(flags & select.POLLHUP for _, flags in await asyncio.to_thread(poller.poll, 5000))
+        wait(lambda: not indicator() and not pipe.exists(), 'the old indicator and media graph disappear')
+        await client.remote(share, allowed=False)
+
+    def layout_change(width, height):
+        if desk.remote:
+            assert desk.remote.configure_output(width, height, 1)['status'] == 'accepted'
+        else:
+            desk.send('windowsize', '--sync', session['host_window'], width, height)
+        wait(lambda: (canvas := desk.state()['output_canvas'])['physical_width'] == width
+             and canvas['physical_height'] == height
+             and canvas['configuration_id'] == canvas['presented_configuration_id'],
+             'the new two-display layout is presented')
+
+    try:
+        await client.init()
+        outputs = desk.state()['outputs']
+        assert len(outputs) == 2 and [row['scale'] for row in outputs] == [1, 1.5], outputs
+        _, handle = await begin()
+        image('display-picker.png')
+        desk.send('key', 'Escape')
+        assert await client.response(handle) == [1, {}]
+        assert not pipe.exists() and not indicator()
+        record('canceling the two-display chooser never starts a stream')
+
+        result['outputs'] = outputs
+        physical_x = 0
+        for index, output in enumerate(outputs):
+            share, node = await approve(index)
+            width, height = output['physical_width'], output['physical_height']
+            banner = wait(lambda: visible_indicator(output, physical_x),
+                          'trusted sharing indicator pixels on the selected display')
+            with os.fdopen(await client.remote(share, allowed=True), 'rb') as granted, ExitStack() as stack:
+                descriptor = await client.remote(share, allowed=True)
+                try:
+                    log = stack.enter_context((base/f'display-{index+1}-subscriber.log').open('wb'))
+                    subscriber = subprocess.Popen([work/'probe', str(width), str(height), str(descriptor), str(node)],
+                                                  env=env, pass_fds=(descriptor,), stdout=subprocess.PIPE, stderr=log,
+                                                  bufsize=0)
+                    stack.callback(TRANSPORT['retire'], subscriber)
+                finally:
+                    os.close(descriptor)
+
+                line = TRANSPORT['line']
+                assert line(subscriber) == f'visible {node} luma-screencast'
+                assert line(subscriber).startswith('node ')
+                source = image(f'display-{index+1}-shared.png')
+                crop = source.crop((physical_x, 0, physical_x+width, height))
+                colors = MONITOR_COLORS[index]
+                assert (crop.getpixel((18, 115)), crop.getpixel((18, height-85))) == colors
+                checksum = await asyncio.to_thread(TRANSPORT['checksum'], crop.convert('RGBA').tobytes())
+                first = line(subscriber).split()
+                assert first[:3] == ['frame', str(width*height*4), str(width*4)], first
+                for _ in range(12):
+                    if first[-1] == checksum:
+                        break
+                    first = line(subscriber).split()
+                else:
+                    raise AssertionError((first, checksum, output, banner))
+                result.setdefault('frames', []).append(dict(index=index, frame=first, source_checksum=checksum))
+                record(f'display {index+1} shares exactly its own rendered pixels at its actual resolution')
+
+                if index == 1:
+                    desk.send('key', 'Super_L+F9')
+                    wait(lambda: desk.state().get('overview'), 'window overview opens during right-display sharing')
+                    banner = wait(lambda: visible_indicator(output, physical_x),
+                                  'the right-display indicator appears above window overview')
+                    image('display-2-overview.png')
+                    point = indicator_point(banner, output, physical_x, banner['width']-48, 20)
+                    desk.send('mousemove', *point, 'click', 1)
+                else:
+                    await client.call(FRONTEND, share, SESSION, 'Close')
+                await revoked(share, granted.fileno(), expect_closed=index == 1)
+            physical_x += width
+        desk.send('key', 'Escape')
+        wait(lambda: not desk.state().get('overview'), 'window overview closes')
+        record('the right-display Stop sharing button stays above overview and revokes the original media descriptor')
+
+        share, _ = await approve(1)
+        with os.fdopen(await client.remote(share, allowed=True), 'rb') as granted:
+            layout_change(1440, 900)
+            await revoked(share, granted.fileno())
+        record('resizing the display layout revokes the previously approved output stream')
+
+        share, handle = await begin()
+        layout_change(1280, 800)
+        code, details = await client.response(handle)
+        assert code != 0 and 'streams' not in details
+        await client.remote(share, allowed=False)
+        assert not pipe.exists() and not indicator() and not prompt()
+        record('resizing during consent retires the old chooser without opening any stream')
+    finally:
+        bus.disconnect()
+        await bus.wait_for_disconnect()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--dual-output', action='store_true')
     options = parser.parse_args()
     runtime = verify()
     parent = ROOT/'.local/verification'
     parent.mkdir(exist_ok=True)
-    base = Path(tempfile.mkdtemp(prefix='screencast-portal-', dir=parent))
+    prefix = 'screencast-displays-' if options.dual_output else 'screencast-portal-'
+    base = Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
     print(base, flush=True)
-    result = dict(passed=False, checks=[], remote_input=options.remote_input,
+    result = dict(passed=False, checks=[], remote_input=options.remote_input, dual_output=options.dual_output,
                   compositor_sha256=digest(ROOT/'target/release/luma-compositor'), runtime=runtime.name)
     helpers, lock = SCREENSHOT['HELPERS'], SCREENSHOT['LOCK']
 
@@ -375,14 +541,29 @@ def main():
             locker = work/'locker'
             locker.write_text('#!/bin/sh\nexec '+shlex.join([str(executable), str(commands)])+'\n')
             locker.chmod(0o700)
-            with helpers['launch'](live, home, None, remote=options.remote_input,
-                                   extra_args=['--profile', 'release', '--with-screen-cast',
-                                               '--session-locker', str(locker)]) as (_, session):
+            profile = None
+            flags = ['--profile', 'release', '--with-screen-cast', '--session-locker', str(locker)]
+            if options.dual_output:
+                flags += ['--with-virtual-dual-output', '--virtual-secondary-scale', '1.5']
+                if not options.remote_input:
+                    flags += ['--max-output-size', '3200x2400']
+                profile = work/'profile'
+                SessionProfile(profile).close()
+                right = 'wallpaper-output-'+sha256(b'winit-right').hexdigest()+'.png'
+                for name, colors in zip(('wallpaper.png', right), MONITOR_COLORS):
+                    wallpaper = Image.new('RGB', (640, 800), colors[0])
+                    ImageDraw.Draw(wallpaper).rectangle((0, 400, 639, 799), fill=colors[1])
+                    path = profile/'config'/name
+                    wallpaper.save(path)
+                    path.chmod(0o600)
+            with helpers['launch'](live, home, profile, remote=options.remote_input,
+                                   extra_args=flags) as (_, session):
                 with ControlClient(session['runtime']) as control:
                     remote = RemoteInput(session, live, control) if options.remote_input else None
                     try:
                         desktop = helpers['Desktop'](live, session, control, remote)
-                        asyncio.run(exercise(desktop, base, work, runtime, result, record))
+                        scenario = exercise_displays if options.dual_output else exercise
+                        asyncio.run(scenario(desktop, base, work, runtime, result, record))
                     finally:
                         if remote:
                             remote.close(control)

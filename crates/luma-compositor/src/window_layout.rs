@@ -644,8 +644,7 @@ impl Luma {
                 && self.window_has_buffer(window);
         }
         if self.is_screencast_indicator(window) {
-            return self.screencast.active_generation().is_some()
-                && self.space.outputs().next() == Some(output)
+            return self.screencast.shared_output() == Some(output)
                 && self.space.element_location(window).is_some()
                 && self.mapped_windows.contains(window)
                 && self.window_has_buffer(window);

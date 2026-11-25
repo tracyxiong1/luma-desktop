@@ -5,9 +5,10 @@ import "../ui/Luma" as Luma
 
 ApplicationWindow {
     id: root
+    readonly property bool choosingDisplay: captureMode === "screen-share" && displayChoices.length > 1
     visible: true
     width: 442
-    height: 205
+    height: choosingDisplay ? 253 : 205
     minimumWidth: width
     minimumHeight: height
     maximumWidth: width
@@ -26,7 +27,7 @@ ApplicationWindow {
     }
 
     Component.onCompleted: cancelButton.forceActiveFocus()
-    Shortcut { sequence: "Escape"; onActivated: review.finish(false) }
+    Shortcut { sequence: "Escape"; onActivated: review.finish(false, 0) }
 
     ColumnLayout {
         anchors.fill: parent
@@ -36,6 +37,7 @@ ApplicationWindow {
         Label {
             Layout.fillWidth: true
             text: forTextRecognition ? qsTr("Read text from the desktop?")
+                 : root.choosingDisplay ? qsTr("Which display would you like to share?")
                  : captureMode === "screen-share" ? qsTr("Share this display?")
                  : captureMode === "color" ? qsTr("Choose a color from the desktop?")
                  : captureMode === "region" ? qsTr("Choose what to share?")
@@ -62,17 +64,28 @@ ApplicationWindow {
             elide: Text.ElideRight
             color: theme.tokens.colors.muted
         }
+        ComboBox {
+            id: displayChoice
+            Layout.fillWidth: true
+            visible: root.choosingDisplay
+            enabled: visible
+            Accessible.name: qsTr("Display to share")
+            model: displayChoices.map(function(size, index) {
+                return (index === 0 ? qsTr("Left display · %1 × %2") : qsTr("Right display · %1 × %2"))
+                    .arg(size[0]).arg(size[1])
+            })
+        }
         Item { Layout.fillHeight: true }
         RowLayout {
             Layout.alignment: Qt.AlignRight
             spacing: 8
-            ConsentButton { id: cancelButton; label: qsTr("Cancel"); onActivated: review.finish(false) }
+            ConsentButton { id: cancelButton; label: qsTr("Cancel"); onActivated: review.finish(false, 0) }
             ConsentButton {
                 label: captureMode === "screen-share" ? qsTr("Share Display")
                      : captureMode === "color" ? qsTr("Choose Color")
                      : captureMode === "region" ? qsTr("Select Region") : qsTr("Allow Once")
                 primary: true
-                onActivated: review.finish(true)
+                onActivated: review.finish(true, root.choosingDisplay ? displayChoice.currentIndex : 0)
             }
         }
     }

@@ -82,6 +82,7 @@ pub(crate) struct Request {
     review: ClientId,
     expires: Instant,
     regions: Option<Vec<Rectangle<i32, Physical>>>,
+    crop: Option<Rectangle<i32, Physical>>,
     window: Option<Window>,
 }
 
@@ -405,13 +406,19 @@ fn window_label(window: &Window) -> WindowLabel {
 }
 
 impl Request {
-    pub(crate) fn desktop(peer: OwnedFd, pixels: OwnedFd, review: ClientId) -> Self {
+    pub(crate) fn display(
+        peer: OwnedFd,
+        pixels: OwnedFd,
+        review: ClientId,
+        crop: Rectangle<i32, Physical>,
+    ) -> Self {
         Self {
             peer,
             pixels,
             review,
             expires: Instant::now() + FRAME_TIMEOUT,
             regions: None,
+            crop: Some(crop),
             window: None,
         }
     }
@@ -430,18 +437,27 @@ impl Request {
         target: &GlesTarget<'_>,
         size: Size<i32, Physical>,
     ) -> Captured {
-        let mapping = if size.w <= 0 || size.h <= 0 || size.w as u64 * size.h as u64 > MAX_PIXELS {
-            None
-        } else {
+        let frame = Rectangle::from_size(size);
+        let extent = self.crop.unwrap_or(frame);
+        let mapping = (extent.size.w > 0
+            && extent.size.h > 0
+            && extent.size.w as u64 * extent.size.h as u64 <= MAX_PIXELS
+            && frame.contains_rect(extent))
+        .then(|| {
+            // For display crops the target is an EGL host window. GLES reads
+            // from the bottom edge, while the compositor stores top-left extents.
+            let x = extent.loc.x;
+            let y = size.h - extent.loc.y - extent.size.h;
             renderer
                 .copy_framebuffer(
                     target,
-                    Rectangle::from_size((size.w, size.h).into()),
+                    Rectangle::new((x, y).into(), (extent.size.w, extent.size.h).into()),
                     Fourcc::Abgr8888,
                 )
                 .map_err(|error| tracing::warn!(%error, "Cannot copy the screenshot framebuffer"))
                 .ok()
-        };
+        })
+        .flatten();
         // The GLES renderer uses opposite projections for EGL windows and
         // bound textures. An offscreen texture is already top-first here.
         let reverse_rows =
@@ -450,7 +466,7 @@ impl Request {
             peer: self.peer,
             pixels: self.pixels,
             mapping,
-            size,
+            size: extent.size,
             reverse_rows,
             regions: self.regions,
         }
@@ -671,6 +687,7 @@ pub(crate) fn install(
                             review: review.client,
                             expires: Instant::now() + FRAME_TIMEOUT,
                             regions: (*opcode == b'T').then(Vec::new),
+                            crop: None,
                             window: None,
                         });
                         state.needs_redraw = true;
@@ -702,6 +719,7 @@ pub(crate) fn install(
                                 review: review.client,
                                 expires: Instant::now() + FRAME_TIMEOUT,
                                 regions: None,
+                                crop: None,
                                 window: Some(window.clone()),
                             });
                             state.needs_redraw = true;

@@ -1380,7 +1380,9 @@ impl Luma {
             let sharing = self.is_screencast_indicator(&window);
             let keyboard = self.is_screen_keyboard(&window);
             let background = self.is_desktop_background(&window);
-            let geometry = if self.is_wallpaper(&window) {
+            let geometry = if sharing {
+                self.screencast.shared_geometry().unwrap_or(geometry)
+            } else if self.is_wallpaper(&window) {
                 let Some(geometry) = self
                     .wallpaper_output(&window)
                     .and_then(|output| self.space.output_geometry(output))

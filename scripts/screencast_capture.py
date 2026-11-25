@@ -28,7 +28,8 @@ class ScreencastCapture:
         process = grant = None
         compositor, prompt = socket.socketpair(socket.AF_UNIX, socket.SOCK_STREAM)
         with compositor, prompt:
-            generation = await self.exchange(b'P', compositor.fileno())
+            description = await self.exchange(b'P', compositor.fileno(), reply_sizes=(16, 24))
+            generation = description[:8]
             compositor.close()
             try:
                 env = dict(environment, WAYLAND_SOCKET=str(prompt.fileno()))
@@ -38,18 +39,23 @@ class ScreencastCapture:
                     env=env, pass_fds=(prompt.fileno(),), stdin=asyncio.subprocess.PIPE,
                     stdout=asyncio.subprocess.PIPE)
                 prompt.close()
-                request = json.dumps(dict(mode='screen-share', app_id=application)).encode()+b'\n'
+                displays = list(struct.iter_unpack('<ii', description[8:]))
+                request = json.dumps(dict(mode='screen-share', app_id=application, displays=displays)).encode()+b'\n'
                 decision, _ = await asyncio.wait_for(process.communicate(request), timeout=90)
-                if process.returncode != 0 or decision != b'approved\n':
+                if process.returncode != 0 or decision == b'canceled\n':
                     return None
+                selected = json.loads(decision)
+                if type(selected) is not int or not 0 <= selected < len(displays):
+                    raise ValueError('The screen sharing chooser returned an invalid display')
                 lifetime, peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
                 with peer:
                     try:
+                        approval = b'A'+generation+bytes([selected])
                         async with asyncio.timeout(2):
-                            while (reply := await self.exchange(b'A'+generation, peer.fileno(), reply_sizes=(1, 16))) == b'W':
+                            while (reply := await self.exchange(approval, peer.fileno(), reply_sizes=(1, 24))) == b'W':
                                 await asyncio.sleep(.01)
-                        width, height, logical_w, logical_h = struct.unpack('<IIII', reply)
-                        grant = FrameGrant(self, generation, lifetime, (width, height), (logical_w, logical_h))
+                        width, height, logical_w, logical_h, x, y = struct.unpack('<iiiiii', reply)
+                        grant = FrameGrant(self, generation, lifetime, (width, height), (logical_w, logical_h), (x, y))
                     except BaseException:
                         lifetime.close()
                         raise
@@ -64,12 +70,13 @@ class ScreencastCapture:
 
 
 class FrameGrant:
-    def __init__(self, capture, generation, lifetime, size, logical_size):
+    def __init__(self, capture, generation, lifetime, size, logical_size, position):
         self.capture = capture
         self.generation = generation
         self.lifetime = lifetime
         self.size = size
         self.logical_size = logical_size
+        self.position = position
         self.next_frame = 0
         self.in_flight = asyncio.Lock()
 
