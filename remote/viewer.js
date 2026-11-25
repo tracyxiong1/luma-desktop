@@ -344,6 +344,8 @@ const secondaryDisplay = document.querySelector('#secondary-display');
 const secondaryOrientation = document.querySelector('#secondary-orientation');
 const secondaryRotation = document.querySelector('#secondary-rotation');
 const desktop = document.querySelector('#desktop');
+const renderScale = document.querySelector('#render-scale');
+const inputHint = document.querySelector('#input-hint');
 const video = new RemoteVideo(desktop, document.querySelector('#video-mode'), document.querySelector('#video-status'));
 const clipboardOpen = document.querySelector('#clipboard-open');
 const clipboardPanel = document.querySelector('#clipboard-panel');
@@ -547,7 +549,8 @@ async function connect() {
     videoConfig = session.video;
     clipboardOpen.title = clipboardMax ? '手动传输文本' : '此会话未启用剪贴板传输';
     clipboardSequence = 0;
-    document.querySelector('footer').textContent = imeEnabled
+    renderScale.textContent = '';
+    inputHint.textContent = imeEnabled
       ? '中文请点击“中 / 英”后输入拼音。'
       : '此会话未启用中文输入法。';
     lease = crypto.randomUUID();
@@ -738,9 +741,7 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
             client.focus();
           }
         }
-        document.querySelector('footer').textContent =
-          (devicePixelRatio > scale ? `当前窗口使用 ${scale} 倍清晰度。` : '清晰模式。') +
-          (imeEnabled ? '中文请点击“中 / 英”后输入拼音。' : '此会话未启用中文输入法。');
+        renderScale.textContent = `渲染倍率 ${scale}×`;
         return;
       }
       await new Promise(resolve => setTimeout(resolve, 100));

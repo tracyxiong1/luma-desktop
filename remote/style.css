@@ -7,6 +7,10 @@ header:has(.fullscreen-control:not([hidden])) { grid-template-columns: max-conte
 strong { display: flex; gap: 9px; align-items: center; font-size: 20px; }
 .mark { background: #5364e8; color: white; border-radius: 10px; width: 34px; height: 34px; text-align: center; line-height: 34px; }
 #status { color: #526079; overflow-wrap: anywhere; }
+/* The available desktop height must stay stable during output negotiation. */
+body:is([data-state="connected"], [data-state="resizing"]) #status {
+  overflow: hidden; white-space: nowrap; text-overflow: ellipsis;
+}
 body[data-state="lost"] #status, body[data-state="failed"] #status { color: #a33225; }
 .actions { justify-self: end; max-width: 100%; min-width: 0; position: relative;
   display: flex; align-items: center; gap: 12px; padding: 4px; white-space: nowrap;
@@ -28,7 +32,10 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 #fullscreen-status { inset-inline-end: 0; }
 #link-status { inset-inline-start: 10px; }
 #desktop { flex: 1; min-height: 0; overflow: auto; background: #191919; }
-footer { padding: 7px 24px; color: #657087; font-size: 12px; }
+footer { display: grid; grid-template-columns: 8em minmax(0, 1fr); gap: 8px;
+  padding: 7px 24px; color: #657087; font-size: 12px; }
+#render-scale { white-space: nowrap; }
+#input-hint { overflow-wrap: anywhere; }
 @media (max-width: 1080px) {
   /* Keep the toolbar row independent of the connection status width. */
   header { grid-template-columns: max-content minmax(0, 1fr); gap: 8px; padding: 10px; }

@@ -505,7 +505,7 @@ try:
             click((w['x'] + 100) * scale, (w['y'] + 180) * scale)
 
         if args.follow_window:
-            def follow_layout(follow=True):
+            def follow_layout(follow=True, scale=1):
                 def observe():
                     view = page.evaluate("""() => {
                       const desktop = document.querySelector('#desktop').getBoundingClientRect();
@@ -520,9 +520,9 @@ try:
                     output = control.state()['state']['outputs'][0]
                     size = [max(minimum, int(axis) // 4 * 4)
                             for minimum, axis in zip((640, 480), view['area'])] if follow else [1280, 800]
-                    if output['pending_configuration_id'] is not None or view['pixels'] != size:
+                    if output['pending_configuration_id'] is not None or view['pixels'] != [axis * scale for axis in size]:
                         return None
-                    if [output['width'], output['height'], output['scale']] != [*size, 1]:
+                    if [output['width'], output['height'], output['scale']] != [*size, scale]:
                         return None
                     return view
                 return wait(observe, 'browser and compositor settle on the requested preview layout', 15)
@@ -701,6 +701,33 @@ try:
             assert len(output_requests) == request_count + 1, output_requests[request_count:]
             record('wide preview status changes preserve desktop height and send one output request',
                    view=view, transitions=heights)
+
+            result['stage'] = 'narrow-render-scale-boundary'
+            metrics = context.new_cdp_session(page)
+            try:
+                page.set_viewport_size({'width': 310, 'height': 1280})
+                metrics.send('Emulation.setDeviceMetricsOverride',
+                             {'width': 310, 'height': 1280, 'deviceScaleFactor': 2, 'mobile': False})
+                narrow = follow_layout(scale=2)
+                chrome_height = 1280 - narrow['area'][1]
+                samples = []
+                for height, scale in ((1208, 1.5), (1184, 2), (1208, 1.5)):
+                    start = len(output_requests)
+                    metrics.send('Emulation.setDeviceMetricsOverride',
+                                 {'width': 310, 'height': chrome_height + height,
+                                  'deviceScaleFactor': 2, 'mobile': False})
+                    view = follow_layout(scale=scale)
+                    page.wait_for_timeout(550)
+                    assert follow_layout(scale=scale) == view
+                    assert view['area'] == [310, height], view
+                    requests = output_requests[start:]
+                    assert [(r['width'], r['height'], r['scale']) for r in requests] == [(640, height, scale)], requests
+                    assert page.locator('#render-scale').inner_text() == f'渲染倍率 {scale}×'
+                    samples.append(dict(view=view, scale=scale))
+                record('narrow preview crosses the render scale limit without repeated resizing', samples=samples)
+            finally:
+                metrics.send('Emulation.clearDeviceMetricsOverride')
+                metrics.detach()
 
             page.set_viewport_size({'width': 1440, 'height': 1040})
             page.locator('#resize').uncheck()
