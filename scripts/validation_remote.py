@@ -167,6 +167,13 @@ class RemoteInput:
         assert code == 202, body
         return dict(status='accepted', **body)
 
+    def set_secondary_rotation(self, rotation):
+        self.sequence += 1
+        code, _, body = self.http('/output/secondary/rotation',
+                                  dict(lease=self.lease, sequence=self.sequence, rotation=rotation))
+        assert code == 202, body
+        return dict(status='accepted', **body)
+
     def close(self, control):
         if self.socket is None:
             return None

@@ -276,6 +276,27 @@ impl Luma {
             .map(|(_, output)| output)
     }
 
+    pub(crate) fn output_for_window_rect(
+        &self,
+        window: &Window,
+        rect: Rectangle<i32, Logical>,
+    ) -> Option<&Output> {
+        let overlap = self.output_for_rect(rect)?;
+        let title_output = self.output_at(rect.loc.to_f64()).unwrap_or(overlap);
+        // The raw buffer of a fitted floating window may overlap another
+        // display more than the one that actually contains its title and frame.
+        if title_output != overlap
+            && self.supports_floating_fit(window)
+            && !self.window_is_constrained(window)
+            && self
+                .output_work_area(title_output)
+                .is_some_and(|area| WindowFit::floating(window, rect, area).is_some())
+        {
+            return Some(title_output);
+        }
+        Some(overlap)
+    }
+
     pub(crate) fn window_output(&self, window: &Window) -> Option<&Output> {
         if self.is_wallpaper(window) {
             return self.wallpaper_output(window);
@@ -286,7 +307,7 @@ impl Luma {
             .filter(|output| self.space.output_geometry(output).is_some())
             .or_else(|| {
                 self.retained_geometry(window)
-                    .and_then(|rect| self.output_for_rect(rect))
+                    .and_then(|rect| self.output_for_window_rect(window, rect))
             })
             .or_else(|| self.space.outputs().next())
     }
@@ -410,6 +431,16 @@ impl Luma {
         .then_some(parent)
     }
 
+    fn supports_floating_fit(&self, window: &Window) -> bool {
+        if let Some(x11) = window.x11_surface() {
+            return crate::x11_layout::x11_can_fit(x11);
+        }
+        window.toplevel().is_some()
+            && !self.is_shell(window)
+            && !self.is_trusted_portal_window(window)
+            && !self.window_parents.contains_key(window)
+    }
+
     /// Present an oversized window within the area reserved by its
     /// committed layout. Keep client coordinates and saved geometry separate.
     pub(crate) fn presentation_fit(&self, window: &Window) -> Option<WindowFit> {
@@ -417,8 +448,8 @@ impl Luma {
         if let Some(parent) = self.x11_popup_presentation_parent(window) {
             return Some(self.presentation_fit(parent)?.fit_popup(geometry));
         }
-        if let Some(x11) = window.x11_surface() {
-            if !crate::x11_layout::x11_can_fit(x11) || self.window_is_constrained(window) {
+        if window.x11_surface().is_some() {
+            if !self.supports_floating_fit(window) || self.window_is_constrained(window) {
                 return None;
             }
             return WindowFit::floating(window, geometry, self.window_work_area(window)?);
@@ -429,11 +460,7 @@ impl Luma {
         } else if self.window_is_maximized(window) {
             WindowFit::new(geometry, self.window_work_area(window)?, true)
         } else {
-            if self.is_shell(window)
-                || self.is_trusted_portal_window(window)
-                || self.window_parents.contains_key(window)
-                || self.window_tile(window).is_some()
-            {
+            if !self.supports_floating_fit(window) || self.window_tile(window).is_some() {
                 return None;
             }
             WindowFit::floating(window, geometry, self.window_work_area(window)?)

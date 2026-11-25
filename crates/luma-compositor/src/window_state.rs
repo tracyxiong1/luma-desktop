@@ -253,8 +253,10 @@ impl Luma {
             .fullscreen_ancestor(window)
             .and_then(|full| self.window_output_rect(full))
             .or_else(|| {
-                let output =
-                    self.output_for_rect(Rectangle::new(location, window.geometry().size))?;
+                let output = self.output_for_window_rect(
+                    window,
+                    Rectangle::new(location, window.geometry().size),
+                )?;
                 if unmanaged {
                     self.space.output_geometry(output)
                 } else {

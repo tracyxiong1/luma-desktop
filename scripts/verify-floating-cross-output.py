@@ -23,7 +23,7 @@ SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 RECT = ('x', 'y', 'width', 'height')
 
 
-def exercise(desk, remote, result):
+def exercise(desk, remote, result, oversized_rotation=False):
     def output(height, width=1920):
         if remote:
             log = desk.run/'remote-exporter-1.log'
@@ -48,6 +48,10 @@ def exercise(desk, remote, result):
 
     def state_of(original):
         return next((w for w in desk.state()['windows'] if w['id'] == original['id'] and w['visible']), None)
+
+    if oversized_rotation:
+        exercise_oversized_rotation(desk, remote, result, output, state_of)
+        return
 
     def capture(label, original, target, size):
         area = target['work_area']
@@ -330,9 +334,117 @@ def exercise(desk, remote, result):
     result['checks'].append('the_single_display_menu_offers_no_transfer')
 
 
+def exercise_oversized_rotation(desk, remote, result, output, state_of):
+    left, _ = output(960, 3000)
+    original = wait(lambda: next((w for w in desk.state()['windows'] if w['title'] == 'Luma X11 Probe'
+                                 and w['backend'] == 'x11' and w['visible']), None), 'the real GTK window')
+    activate_window_menu(desk.control, desk.run, original['id'], desk.send)
+    x11 = dict(os.environ, DISPLAY=desk.session['xwayland_display'], XAUTHORITY=desk.session['xwayland_authority'])
+    xid = str(original['x11_id'])
+    subprocess.run(['xdotool', 'windowsize', xid, '1456', '272'], env=x11, check=True, timeout=5)
+    w = wait(lambda: w if (w := state_of(original)) and (w['width'], w['height']) == (1456, 272)
+             else None, 'GTK commits its preferred geometry')
+    work = left['work_area']
+    x, y = w['x']+150, w['y']+24
+    desk.send('mousemove', x-12, y, 'mousemove', x, y, 'mousedown', 1)
+    try:
+        for step in (0.25, 0.5, 0.75, 1.0):
+            px = x + round((work['x']+150-x)*step)
+            py = y + round((work['y']+24-y)*step)
+            desk.send('sleep', .08, 'mousemove', px, py)
+        def at_origin():
+            w = state_of(original)
+            if w:
+                result['last_positioning_rect'] = [w[k] for k in RECT]
+                return (w['x'], w['y']) == (work['x'], work['y'])
+            return False
+        wait(at_origin, 'the real title bar moves to the primary work-area origin')
+    finally:
+        desk.send('mouseup', 1)
+    hints = runpy.run_path(str(ROOT/'scripts/verify-x11-window-tiling.py'))['SET_HINTS']
+    subprocess.run(['/usr/bin/python3', '-c', hints, xid,
+                    json.dumps(dict(minimum=[1291, 180], base=[0, 0], increments=[16, 4]))],
+                   env=x11, check=True, timeout=5)
+    left, right = output(960, 1280)
+    result['canvas'] = [1280, 960]
+
+    def fit_on(label, target):
+        area = target['work_area']
+        def settled():
+            w = state_of(original)
+            if w:
+                result.setdefault('observed', {})[label] = {k: w[k] for k in RECT}
+                if (not w['layout_pending'] and (w['width'], w['height']) == (1296, 272)
+                        and (w['x'], w['y']) == (area['x'], area['y'])):
+                    return w
+            return None
+        w = wait(settled, label)
+        assert all(w[key] == original[key] for key in ('id', 'pid', 'x11_id'))
+        assert (w['buffer']['width'], w['buffer']['height']) == (1296, 272)
+        return w
+
+    before = fit_on('projected_on_primary_before_rotation', left)
+
+    def rotate(degrees):
+        reply = (remote.set_secondary_rotation(degrees) if remote else desk.control.request(
+            'configure_virtual_output', output=right['name'], scale=right['scale'], rotation=degrees))
+        assert reply['status'] == 'accepted', reply
+        return wait(lambda: outputs if (outputs := desk.state()['outputs'])[1]['rotation'] == degrees
+                    and outputs[1]['presented_configuration_id'] == reply['configuration_id'] else None,
+                    'the rotated secondary presents a frame')
+
+    left, right = rotate(90)
+    assert (right['x'], right['width'], right['height']) == (640, 768, 512)
+    # Compare the original logical buffer's intersections against the new outputs.
+    def overlap(target):
+        width = min(before['x']+before['width'], target['x']+target['width']) - max(before['x'], target['x'])
+        height = min(before['y']+before['height'], target['y']+target['height']) - max(before['y'], target['y'])
+        return max(0, width)*max(0, height)
+    result['raw_overlaps'] = [overlap(target) for target in (left, right)]
+    assert result['raw_overlaps'][1] > result['raw_overlaps'][0]
+    primary = fit_on('same_projected_window_remains_on_primary_after_rotation', left)
+    result['checks'].append('rotation_of_a_neighbor_cannot_move_the_fitted_window')
+
+    def type_in(w, target, text):
+        x, y, _, h = SESSION['read'](desk.run/'x11-geometry.json')['entry']
+        area = target['work_area']
+        scale = target['scale'] * min(area['width']/w['width'], area['height']/w['height'])
+        px = (w['x']-target['x'])*target['scale'] + (x+20-w['geometry_offset']['x'])*scale
+        py = (w['y']-target['y'])*target['scale'] + (y+h/2-w['geometry_offset']['y'])*scale
+        if target['rotation'] == 90:
+            px, py = target['physical_width']-py, px
+        desk.send('mousemove', target['x']+round(px), round(py), 'click', 1, 'key', 'ctrl+a')
+        desk.send('type', '--clearmodifiers', '--', text)
+        wait(lambda: SESSION['read'](desk.run/'x11-state.json')['text'] == text,
+             'the original GTK input receives actual clicks on its assigned display')
+
+    type_in(primary, left, 'Primary after rotation')
+    activate_window_menu(desk.control, desk.run, original['id'], desk.send, operation='move_to_other_display')
+    secondary = fit_on('explicitly_transferred_to_rotated_secondary', right)
+    type_in(secondary, right, 'Rotated secondary')
+    result['checks'].append('an_explicit_transfer_moves_the_same_window_and_its_input_to_the_rotated_output')
+
+    activate_window_menu(desk.control, desk.run, original['id'], desk.send, operation='move_to_other_display')
+    fit_on('returned_from_rotated_secondary', left)
+    assert SESSION['read'](desk.run/'x11-state.json')['text'] == 'Rotated secondary'
+    result['checks'].append('returning_to_the_original_output_preserves_the_window_geometry_and_text')
+
+    activate_window_menu(desk.control, desk.run, original['id'], desk.send, operation='minimize')
+    wait(lambda: any(w['id'] == original['id'] and w['minimized'] for w in desk.state()['windows']),
+         'the fitted window is minimized before the next rotation')
+    rotate(0)
+    left, _ = rotate(90)
+    desk.send('mousemove', 100, 100)
+    activate_window_menu(desk.control, desk.run, original['id'], desk.send)
+    fit_on('minimized_and_restored_after_rotation', left)
+    assert SESSION['read'](desk.run/'x11-state.json')['text'] == 'Rotated secondary'
+    result['checks'].append('the minimized window stays on its display across rotation and restore')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--oversized-rotation', action='store_true', help='test a fitted GTK window beside a rotated output')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     report = Path(tempfile.mkdtemp(prefix='floating-cross-output-', dir=ROOT/'.local/verification'))
@@ -340,13 +452,13 @@ def main():
     paths = ('scripts/verify-floating-cross-output.py', 'scripts/validation_dock.py', 'scripts/validation_remote.py',
              'shell/Shell.qml', 'shell/WindowMenuContent.qml', 'shell/window_actions.py',
              'crates/luma-compositor/src/control.rs', 'crates/luma-compositor/src/shell_actions.rs',
-             'crates/luma-compositor/src/x11_layout.rs',
+             'crates/luma-compositor/src/x11_layout.rs', 'crates/luma-compositor/src/window_state.rs',
              'crates/luma-compositor/src/winit.rs', 'crates/luma-compositor/src/focus.rs',
              'crates/luma-compositor/src/grabs/move_grab.rs', 'crates/luma-compositor/src/window_layout.rs',
              'crates/luma-compositor/src/handlers/scaling.rs', 'crates/luma-compositor/src/handlers/xdg_shell.rs',
              'crates/luma-compositor/src/xwayland.rs',
              'crates/luma-compositor/src/winit/virtual_secondary.rs')
-    result = dict(passed=False, remote=args.remote_input, checks=[], sources={
+    result = dict(passed=False, remote=args.remote_input, oversized_rotation=args.oversized_rotation, checks=[], sources={
         path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths})
     flags = ('--profile', 'release', '--with-x11', '--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
     if not args.remote_input:
@@ -372,7 +484,7 @@ def main():
                 with ControlClient(session['runtime']) as control:
                     remote = RemoteInput(session, run, control) if args.remote_input else None
                     try:
-                        exercise(SESSION['Desktop'](run, session, control, remote), remote, result)
+                        exercise(SESSION['Desktop'](run, session, control, remote), remote, result, args.oversized_rotation)
                     finally:
                         if remote:
                             remote.close(control)

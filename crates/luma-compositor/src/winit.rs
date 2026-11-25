@@ -483,16 +483,17 @@ impl Luma {
                     .map(|p| (w.clone(), p, use_right))
             })
             .collect::<Vec<_>>();
-        // Resolve retained rectangles against the old outputs. A window
-        // spanning the seam follows the output with the larger overlap.
+        // Resolve retained rectangles against the old outputs before changing the modes.
         let retained_sides: HashMap<_, _> = self
             .minimized_windows
             .iter()
             .chain(self.unmapped_windows.iter())
             .chain(self.restoring_windows.iter())
             .filter_map(|(window, position)| {
-                let output =
-                    self.output_for_rect(Rectangle::new(*position, window.geometry().size));
+                let output = self.output_for_window_rect(
+                    window,
+                    Rectangle::new(*position, window.geometry().size),
+                );
                 Some((*self.window_ids.get(window)?, track_output(output)?))
             })
             .collect();
@@ -503,7 +504,7 @@ impl Luma {
                 let rect = layout.floating?;
                 Some((
                     *self.window_ids.get(window)?,
-                    track_output(self.output_for_rect(rect))?,
+                    track_output(self.output_for_window_rect(window, rect))?,
                 ))
             })
             .collect();

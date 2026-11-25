@@ -96,10 +96,10 @@ impl Luma {
                     && right.as_ref().is_none_or(|output| {
                         self.window_output(window) == Some(output)
                             || self.unmapped_windows.get(window).is_some_and(|location| {
-                                self.output_for_rect(Rectangle::new(
-                                    *location,
-                                    window.geometry().size,
-                                )) == Some(output)
+                                self.output_for_window_rect(
+                                    window,
+                                    Rectangle::new(*location, window.geometry().size),
+                                ) == Some(output)
                             })
                     })
             })
@@ -114,7 +114,7 @@ impl Luma {
                 let id = *self.window_ids.get(window)?;
                 right
                     .as_ref()
-                    .is_none_or(|output| self.output_for_rect(rect) == Some(output))
+                    .is_none_or(|output| self.output_for_window_rect(window, rect) == Some(output))
                     .then_some(id)
             })
             .collect();

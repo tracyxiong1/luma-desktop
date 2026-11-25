@@ -39,7 +39,7 @@ impl Luma {
             self.window_output(window)
         } else {
             self.retained_geometry(window)
-                .and_then(|rect| self.output_for_rect(rect))
+                .and_then(|rect| self.output_for_window_rect(window, rect))
         };
         output
             .or_else(|| self.space.outputs().next())
