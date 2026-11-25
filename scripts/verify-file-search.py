@@ -1,14 +1,17 @@
 #!/usr/bin/env python3
 """Exercise incremental filename and document search in a real session."""
 import argparse
+import configparser
 import hashlib
 import json
 import os
 from pathlib import Path
 import runpy
+import subprocess
 import time
 
 from application_content import FOLDER_HANDLER
+from application_model import install_fixture_entry
 from capture import capture
 from control_client import ControlClient
 from session_profile import SessionProfile
@@ -253,10 +256,173 @@ def exercise(desk, home, document, restricted, record):
     private.parent.chmod(0o700)
 
 
+def exercise_compact(desk, profile, document, record, result):
+    identities = []
+    for index in range(16):
+        identity = f'org.example.CompactChooser{index:02}.desktop'
+        install_fixture_entry(profile/'data', identity, f'Compact Reader {index:02}', ['/bin/true'],
+                              visible=True, file_argument=True, mime_types=['text/plain'])
+        identities.append(identity)
+    ids = ';'.join(identities+[DOCUMENTS['DESKTOP']])+';'
+    (profile/'config/mimeapps.list').write_text('[Default Applications]\ntext/plain='+identities[0]
+                                              +';\n[Added Associations]\ntext/plain='+ids+'\n')
+
+    def shell():
+        return SESSION['read'](desk.run/'shell-state.json')
+
+    def panel(role):
+        return next((window for window in desk.state()['windows'] if window.get('shell_panel') == role
+                     and window['visible'] and window['buffer']), None)
+
+    def resize(width, height):
+        subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), str(width), str(height)],
+                       env=desk.env, check=True, timeout=5)
+        wait(lambda: len(outputs := desk.state()['outputs']) == 2
+             and (outputs[0]['width'], outputs[0]['height']) == (width//2, height)
+             and (tray := panel('dock')) and tray['buffer']['width'] == min(520, width//2-32)
+             and shell().get('top_panel', {}).get('width') == width//2,
+             'the primary output and Dock have settled')
+
+    def open_chooser():
+        desk.click(panel('dock'), shell()['switcher_ui']['buttons']['launcher'])
+        wait(lambda: shell()['switcher_ui']['catalog_actions']['search_focused'], 'the real file-search keyboard entry')
+        desk.send('key', 'ctrl+a')
+        desk.send('type', '--clearmodifiers', '--', '? cafe')
+        wait(lambda: [row['name'] for row in shell()['filtered_catalog']] == [document.name], 'the real file is found')
+        desk.send('key', 'Return')
+
+        def ready():
+            state = shell()['content_open']
+            ui = state['ui']
+            if (state['request'] and state['files'] == str(document) and state['request'] == ui.get('request')
+                    and ui.get('open', {}).get('enabled') and ui.get('list_focused')
+                    and {row['desktop_id'] for row in state['handlers']} >= set(identities+[DOCUMENTS['DESKTOP']])):
+                return state
+
+        selection = wait(ready, 'the original file has the complete handler list')
+        view = wait(lambda: w if (w := panel('content_dialog')) and w['active'] else None,
+                    'the chooser owns actual keyboard focus')
+        return view, selection
+
+    def fitted(view, box):
+        return (0 <= box['x'] < box['x']+box['width'] <= view['width']
+                and 0 <= box['y'] < box['y']+box['height'] <= view['height'])
+
+    def footer_fit(view):
+        ui = shell()['content_open']['ui']
+        rows = {name: ui[name] for name in ('defaults', 'cancel', 'open')}
+        return rows if all(fitted(view, box) for box in rows.values()) else None
+
+    def geometry(view):
+        return {key: view[key] for key in ('x', 'y', 'width', 'height', 'buffer')}
+
+    def window_fit(width, height):
+        window = panel('content_dialog')
+        if (window and window['active'] and 0 <= window['x'] < window['x']+window['width'] <= width
+                and 0 <= window['y'] < window['y']+window['height'] <= height):
+            return window
+
+    resize(1280, 800)
+    note = desk.open_app('Notes', 'org.luma.Probe', desktop_id='org.luma.Notes.desktop')
+    original, selection = open_chooser()
+    request = selection['request']
+    resize(640, 480)
+    view = wait(lambda: window_fit(320, 480), 'the active dialog fits the primary output')
+    buttons = wait(lambda: footer_fit(view), 'all three footer controls lie inside the visible dialog')
+    evidence = result['compact'] = {'window': geometry(view), 'buttons': buttons}
+    assert original['id'] == view['id'] and shell()['content_open']['request'] == request
+    record('the same open file dialog and all three footer buttons fit after shrinking the output')
+
+    resize(1280, 800)
+    expanded = wait(lambda: window if (window := window_fit(640, 800)) and
+                    (window['width'], window['height']) == (600, 500) else None,
+                    'the same dialog regains its ordinary size')
+    evidence['restored'] = geometry(expanded)
+    assert expanded['id'] == original['id'] and shell()['content_open']['request'] == request
+    record('the original file request survives restoring the larger output')
+
+    resize(640, 480)
+    view = wait(lambda: window_fit(320, 480), 'the original chooser again fits the compact output')
+    buttons = wait(lambda: footer_fit(view), 'the compact footer has settled')
+    desk.click(view, buttons['cancel'])
+    wait(lambda: not panel('content_dialog') and desk.window('org.luma.Probe')['active'],
+         'the pointer Cancel returns to the original Notes')
+    assert desk.window('org.luma.Probe')['id'] == note['id'] and not desk.window(DOCUMENTS['APP'])
+    record('the visible Cancel returns to the original application')
+
+    view, selection = open_chooser()
+    target = next(index for index, entry in enumerate(selection['handlers']) if entry['desktop_id'] == DOCUMENTS['DESKTOP'])
+    assert target >= len(identities) and selection['selected'] == 0
+    desk.send('key', 'Page_Down')
+    page = wait(lambda: row if 0 < (row := shell()['content_open']['selected']) < target else None,
+                'Page Down advances by the visible rows')
+    for key, expected in (('Page_Up', 0), ('End', len(selection['handlers'])-1), ('Home', 0)):
+        desk.send('key', key)
+        wait(lambda: shell()['content_open']['selected'] == expected, f'{key} reaches the expected row')
+    evidence['page_step'] = page
+    record('paging and edge shortcuts select the correct application rows')
+
+    for index in range(target):
+        desk.send('key', 'Down')
+        wait(lambda: shell()['content_open']['selected'] == index+1, 'actual keyboard selection advances')
+
+    def visible_handler():
+        ui = shell()['content_open']['ui']
+        rows = [entry for entry in ui['handlers'] if entry['in_view']]
+        evidence['visible_handler_indices'] = [entry['index'] for entry in rows]
+        return next((entry for entry in rows if entry['index'] == target and fitted(view, entry)), None)
+
+    handler = wait(visible_handler, 'the last fixture handler scrolls completely into the dialog viewport')
+    assert shell()['content_open']['request'] != request
+    evidence['selected_handler'] = handler
+
+    def confirmation_ready():
+        state = shell()['content_open']
+        ui = state['ui']
+        evidence['confirmation_ready'] = {'list_focused': ui['list_focused'], 'busy': state['busy'],
+                                          'open_enabled': ui['open']['enabled']}
+        return ui['open']['enabled'] and not state['busy'] and ui['list_focused']
+
+    wait(confirmation_ready, 'the selected handler and native list focus are ready for confirmation')
+    desk.send('key', 'Return')
+
+    def confirmation_focused():
+        state = shell()['content_open']
+        ui = state['ui']
+        evidence['after_enter'] = dict(index=state['selected'], focused=ui['open']['focused'])
+        return ui if state['selected'] == target and ui['open']['focused'] else None
+
+    ui = wait(confirmation_focused, 'the selected file moves focus to the actual confirmation')
+    assert not desk.window(DOCUMENTS['APP'])
+    assert ui['defaults']['enabled'] and fitted(view, ui['defaults'])
+    if not desk.remote:
+        shot = desk.run/'compact-open-with.png'
+        capture(desk.session['display'], desk.session['xauthority'], shot, desk.session['host_window'])
+        evidence['screenshot'] = str(shot.relative_to(ROOT))
+    desk.click(view, ui['defaults'])
+    saved = wait(lambda: state if (state := shell()['content_open'])['defaults']['message'] == 'Default application saved.'
+                 and state['handlers'][target]['default'] and state['ui']['open']['enabled'] else None,
+                 'the real compact Set As Default button saves only the original chosen application')
+    assert saved['handlers'][saved['selected']]['desktop_id'] == DOCUMENTS['DESKTOP']
+    preferences = configparser.ConfigParser(interpolation=None)
+    preferences.read(profile/'config/mimeapps.list')
+    defaults = preferences['Default Applications']['text/plain'].strip(';').split(';')
+    assert defaults == [DOCUMENTS['DESKTOP'], identities[0]], defaults
+    evidence['saved_defaults'] = defaults
+    record('the compact default-application button saves the chosen handler without launching it')
+    assert not desk.window(DOCUMENTS['APP'])
+    desk.click(view, saved['ui']['open'])
+    opened = wait(lambda: w if (w := desk.window(DOCUMENTS['APP'])) and w['active'] else None,
+                  'the chosen last handler reads the original document')
+    assert opened['title'] == document.read_text().strip()
+    record('the scrolled handler and explicit Open deliver the original file')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--compact', action='store_true')
     args = parser.parse_args()
     base = ROOT/'.local/verification'/f'file-search-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, profile, run = base/'home', base/'profile', base/'session'
@@ -286,9 +452,9 @@ def main():
     refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in refs]
     sources = ('scripts/verify-file-search.py', 'scripts/file_search_worker.py', 'shell/file_search.py',
-               'shell/Shell.qml', 'shell/main.py', 'shell/launch_owners.py', 'shell/content_open.py',
+               'shell/Shell.qml', 'shell/ContentOpenWindow.qml', 'shell/main.py', 'shell/launch_owners.py', 'shell/content_open.py',
                'scripts/content_open_worker.py', 'scripts/application_content.py')
-    result = dict(passed=False, remote=args.remote_input, checks=[], source_sha256={
+    result = dict(passed=False, remote=args.remote_input, checks=[], compact=None, source_sha256={
         path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in sources})
 
     def record(name):
@@ -296,15 +462,21 @@ def main():
         print(name, flush=True)
 
     try:
+        flags = ('--profile', args.profile)
+        if args.compact:
+            flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
         with SESSION['launch'](run, home, profile, demo=False, remote=args.remote_input,
-                               extra_args=('--profile', args.profile)) as (proc, session):
+                               extra_args=flags) as (proc, session):
             result['compositor_sha256'] = session['compositor_build']['sha256']
             DOCUMENTS['install_reader'](base, profile)
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
                     desk = SESSION['Desktop'](run, session, control, remote)
-                    exercise(desk, home, document, restricted, record)
+                    if args.compact:
+                        exercise_compact(desk, profile, document, record, result)
+                    else:
+                        exercise(desk, home, document, restricted, record)
                 finally:
                     if remote:
                         remote.close(control)

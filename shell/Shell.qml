@@ -22,7 +22,7 @@ ApplicationWindow {
     WorkRailStatus { model: desktop.workRailStatus }
     ScreenKeyboard { bridge: desktop }
     NotificationBanner { bridge: desktop; controller: notifications; centerOpen: topPanel.notificationCenterOpen }
-    ContentOpenWindow { controller: desktop.contentOpen }
+    ContentOpenWindow { bridge: desktop; controller: desktop.contentOpen }
     visible: desktop.ready
     width: 520
     height: 88

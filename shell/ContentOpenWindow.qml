@@ -7,14 +7,16 @@ import "../ui/Luma" as Luma
 Window {
     id: root
     palette: Luma.ControlPalette { appearance: theme }
+    required property var bridge
     required property var controller
     title: controller.desktopItem ? "Luma Desktop Open With"
         : controller.searchResult ? "Luma Search Open With" : "Luma Open With"
     visible: controller.opened
     transientParent: null
     flags: Qt.Window | Qt.FramelessWindowHint
-    width: 600
-    height: controller.revealingItem ? 252 : 500
+    width: Math.min(600, Math.max(1, bridge.outputWidth - 32))
+    height: Math.min(controller.revealingItem ? 252 : 500, Math.max(1, bridge.outputHeight - 64))
+    readonly property bool compactLayout: width < 360
     color: theme.tokens.colors.panel
     property bool initialRevealFocusPending: false
     function focusInitialReveal() {
@@ -44,21 +46,44 @@ Window {
             for (let item of applications.contentItem.children) {
                 if (item.objectName && item.objectName.indexOf("content-handler-") === 0) {
                     const point = item.mapToItem(root.contentItem, 0, 0)
-                    handlers.push({index:item.index,x:point.x,y:point.y,width:item.width,height:item.height})
+                    handlers.push({index: item.index, x: point.x, y: point.y, width: item.width, height: item.height,
+                        in_view: item.y >= applications.contentY && item.y + item.height <= applications.contentY + applications.height})
                 }
             }
-            root.controller.recordUi({defaults:{x:d.x,y:d.y,width:defaultButton.width,height:defaultButton.height,enabled:defaultButton.enabled},handlers:handlers,request:root.controller.requestKey,open: {x:p.x,y:p.y,width:openButton.width,height:openButton.height,enabled:openButton.enabled,focused:openButton.activeFocus},cancel:{x:c.x,y:c.y,width:cancelButton.width,height:cancelButton.height},visible:root.visible,filesText:root.controller.files})
+            root.controller.recordUi({
+                defaults: {x: d.x, y: d.y, width: defaultButton.width, height: defaultButton.height, enabled: defaultButton.enabled},
+                handlers: handlers, list_focused: applications.activeFocus, request: root.controller.requestKey,
+                open: {x: p.x, y: p.y, width: openButton.width, height: openButton.height,
+                    enabled: openButton.enabled, focused: openButton.activeFocus},
+                cancel: {x: c.x, y: c.y, width: cancelButton.width, height: cancelButton.height},
+                visible: root.visible, filesText: root.controller.files
+            })
         }
     }
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: 16
-        spacing: 10
-        Label { text: root.controller.revealingItem ? "Show in Files" : root.controller.dockAppName ? "Open in " + root.controller.dockAppName : root.controller.folder ? "Open Folder" : "Open With"; textFormat: Text.PlainText; font.pixelSize: 22; color: theme.tokens.colors.text }
-        Label { visible: !root.controller.dockAppName; text: root.controller.revealingItem ? "Open the containing folder and select this item." : root.controller.folder ? "Open this folder in Files." : "Choose an application for these files."; color: theme.tokens.colors.text }
+        anchors.margins: root.compactLayout ? 12 : 16
+        spacing: root.compactLayout ? 8 : 10
+        Label {
+            Layout.fillWidth: true
+            text: root.controller.revealingItem ? "Show in Files" : root.controller.dockAppName
+                ? "Open in " + root.controller.dockAppName : root.controller.folder ? "Open Folder" : "Open With"
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            font.pixelSize: 22
+            color: theme.tokens.colors.text
+        }
+        Label {
+            Layout.fillWidth: true
+            visible: !root.controller.dockAppName
+            text: root.controller.revealingItem ? "Open the containing folder and select this item."
+                : root.controller.folder ? "Open this folder in Files." : "Choose an application for these files."
+            wrapMode: Text.WordWrap
+            color: theme.tokens.colors.text
+        }
         ScrollView {
             Layout.fillWidth: true
-            Layout.preferredHeight: 84
+            Layout.preferredHeight: root.compactLayout && !root.controller.revealingItem ? 64 : 84
             clip: true
             TextArea {
                 id: itemPath
@@ -78,14 +103,47 @@ Window {
             clip: true
             model: root.controller.handlers
             currentIndex: root.controller.selected
-            keyNavigationEnabled: true
+            keyNavigationEnabled: false
             activeFocusOnTab: true
             Accessible.role: Accessible.List
             Accessible.name: "Applications that can open the selection"
             Accessible.description: "Press Enter to focus " + openButton.text + ", then press Enter again to confirm."
             property int confirmationKey: 0
+            function revealSelection() {
+                const selected = root.controller.selected
+                if (!visible || selected < 0 || selected >= count) return
+                forceLayout()
+                positionViewAtIndex(selected, ListView.Contain)
+            }
+            function navigate(key) {
+                if (!count) return false
+                const current = root.controller.selected
+                let next
+                switch (key) {
+                case Qt.Key_Up: next = current - 1; break
+                case Qt.Key_Down: next = current + 1; break
+                case Qt.Key_Home: next = 0; break
+                case Qt.Key_End: next = count - 1; break
+                case Qt.Key_PageUp:
+                case Qt.Key_PageDown: {
+                    const rowHeight = currentItem ? currentItem.height : height
+                    const page = Math.max(1, Math.floor(height / Math.max(1, rowHeight)))
+                    next = current + (key === Qt.Key_PageUp ? -page : page)
+                    break
+                }
+                default: return false
+                }
+                next = Math.max(0, Math.min(next, count - 1))
+                if (next !== current) root.controller.choose(next)
+                return true
+            }
             onActiveFocusChanged: if (!activeFocus) confirmationKey = 0
             Keys.onPressed: function(event) {
+                if (!(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier | Qt.ShiftModifier))
+                        && navigate(event.key)) {
+                    event.accepted = true
+                    return
+                }
                 if (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter) return
                 event.accepted = true
                 if (!event.isAutoRepeat && openButton.enabled) confirmationKey = event.key
@@ -121,7 +179,9 @@ Window {
                     Accessible.ignored: true
                 }
             }
-            onCurrentIndexChanged: if (currentIndex !== root.controller.selected && activeFocus) root.controller.choose(currentIndex)
+            onCurrentIndexChanged: Qt.callLater(revealSelection)
+            onModelChanged: Qt.callLater(revealSelection)
+            onHeightChanged: Qt.callLater(revealSelection)
             ScrollBar.vertical: ScrollBar {}
         }
         Label { Layout.fillWidth: true; text: root.controller.message; textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: theme.tokens.colors.text }
