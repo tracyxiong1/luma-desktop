@@ -117,8 +117,11 @@ def main():
                 return value
             def window():return next((w for w in state()['windows']if w['app_id']=='org.luma.FileChooser'and w['mapped']and w['pid']==current['pid']),None)
             def click(name):
-                def control_box():
+                def target():
                     value=ui().get('ui',{})
+                    w=window()
+                    if (not w or w['layout_pending'] or (value.get('width'),value.get('height')) != (w['width'],w['height'])):
+                        return None
                     if name.startswith('choice:'):
                         box=value.get('choiceControls',{}).get(name[7:])
                     elif name.startswith('row:'):
@@ -128,11 +131,18 @@ def main():
                     else:
                         box=value.get(name)
                     if name.startswith('overwrite')and not value.get('overwriteReady'):return None
-                    return box if box and box.get('enabled')else None
-                b=wait(control_box,'enabled chooser '+name)
-                w=wait(window,'original chooser window');scale=state()['outputs'][0]['scale']
-                with(run/'clicks.jsonl').open('a')as stream:stream.write(json.dumps(dict(time_ns=time.monotonic_ns(),name=name,box=b,window=w,ui=ui().get('ui',{})))+'\n')
-                ev('mousemove',round((w['x']-w['geometry_offset']['x']+b['x']+b['width']/2)*scale),round((w['y']-w['geometry_offset']['y']+b['y']+b['height']/2)*scale),'click',1)
+                    if not box or not box.get('enabled'):
+                        return None
+                    output=state()['outputs'][0]
+                    scale=output['scale']
+                    x=round((w['x']-w['geometry_offset']['x']+box['x']+box['width']/2)*scale)
+                    y=round((w['y']-w['geometry_offset']['y']+box['y']+box['height']/2)*scale)
+                    if 0<=x<output['width']*scale and 0<=y<output['height']*scale:
+                        return box,w,value,x,y
+                    return None
+                b,w,value,x,y=wait(target,'visible chooser control '+name)
+                with(run/'clicks.jsonl').open('a')as stream:stream.write(json.dumps(dict(time_ns=time.monotonic_ns(),name=name,box=b,window=w,ui=value))+'\n')
+                ev('mousemove',x,y,'click',1)
             def settled(path):
                 return wait(lambda:ui()if ui().get('path')==str(path)and not ui().get('browser_busy',True)and ui().get('ui',{}).get('generation')==ui().get('generation')and not ui()['ui'].get('busy',True)else None,'real chooser path '+str(path))
             def navigate(path):
