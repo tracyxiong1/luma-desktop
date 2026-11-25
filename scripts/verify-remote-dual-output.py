@@ -205,6 +205,7 @@ def exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_sca
         before[k] for k in ('physical_width', 'physical_height', 'scale')]
     assert (only['width'], only['height']) == (canvas['width'], canvas['height'])
     assert toggle.inner_text() == '连接副屏'
+    assert toggle.evaluate('(element) => document.activeElement === element')
     detached_screens = qt_output_geometry(report, only)['screens']
     restored = desk.window(dual.APP)
     assert (restored['id'], restored['pid']) == (original['id'], original['pid']) and not restored['fullscreen']
@@ -262,6 +263,7 @@ def exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_sca
     assert final['configuration_id'] > pending['output_canvas']['configuration_id']
     assert [path for path, _ in requests[count:]] == ['/output/secondary', '/output']
     assert toggle.inner_text() == '断开副屏'
+    assert toggle.evaluate('(element) => document.activeElement === element')
     replugged_screens = qt_output_geometry(report, left, right)['screens']
     colors = [list(dual.COLOR), list(mixed.RIGHT)]
     wait(lambda: desk.pixels((65, 65), (final['physical_width'] - 60, 65)) == colors,
@@ -407,6 +409,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--secondary-scale', type=float, choices=(1.0, 1.25, 1.5, 2.0))
     parser.add_argument('--hotplug', action='store_true', help='also toggle the secondary from the browser')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     args = parser.parse_args()
     base = ROOT/'.local/verification'/f'remote-dual-output-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, profile, run = base/'home', base/'profile', base/'session'
@@ -425,13 +428,14 @@ def main():
              'remote/index.html', 'remote/viewer.js', 'remote/connection-health.js',
              'dependencies/smithay/source.json')
     sources.update({name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in paths})
-    result = dict(passed=False, checks=[], source_sha256=sources, fixed_secondary_scale=args.secondary_scale)
+    result = dict(passed=False, checks=[], source_sha256=sources, fixed_secondary_scale=args.secondary_scale,
+                  profile=args.profile)
 
     def record(name, **evidence):
         result['checks'].append(dict(name=name, passed=True, **evidence))
         print(name, flush=True)
 
-    flags = ['--with-virtual-dual-output']
+    flags = ['--profile', args.profile, '--with-virtual-dual-output']
     if args.secondary_scale is not None:
         flags += ['--virtual-secondary-scale', str(args.secondary_scale)]
     try:

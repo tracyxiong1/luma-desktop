@@ -608,6 +608,10 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
   }
   try {
     const supersedesResize = document.body.dataset.state === 'resizing';
+    // The inert canvas and temporarily disabled controls can lose focus.
+    // Carry the original target across superseded requests until one settles.
+    const focused = document.activeElement;
+    if (!supersedesResize || focused !== document.body) client.outputFocus = focused;
     client.releaseInput();
     if (!current()) return;
     client.viewOnly = true;
@@ -682,7 +686,15 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
         state('connected', '已连接');
         video.update(videoConfig, connectionLease, output.configuration_id);
         reconnect.disabled = false;
-        if (!textInput.isOpen && !clipboardPanel.open) client.focus();
+        const priorFocus = client.outputFocus;
+        client.outputFocus = null;
+        if (document.activeElement === document.body && !document.querySelector('dialog[open]')) {
+          if (priorFocus && priorFocus !== document.body && !desktop.contains(priorFocus)) {
+            priorFocus.focus({ preventScroll: true });
+          } else {
+            client.focus();
+          }
+        }
         document.querySelector('footer').textContent =
           (devicePixelRatio > scale ? `此会话最高支持 ${scale} 倍清晰度。` : '清晰模式。') +
           (imeEnabled ? '中文请点击“中 / 英”后输入拼音。' : '此会话未启用中文输入法。');

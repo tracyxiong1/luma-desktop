@@ -483,6 +483,34 @@ try:
             wait(lambda: client_state().get('text') == '', 'clear fixture input')
             record('narrow preview fits the minimum desktop and accepts input at scaled coordinates', view=narrow)
 
+            result['stage'] = 'resize-preserves-viewer-toolbar-focus'
+            fit = page.locator('#fit')
+            fit.focus()
+            page.set_viewport_size({'width': 1080, 'height': 780})
+            view = follow_layout()
+            focused = page.evaluate('document.activeElement?.id')
+            page.keyboard.press('Space')
+            result['resize_focus'] = dict(focused=focused, fit_checked=fit.is_checked(), view=view,
+                                          editor_text=client_state().get('text'))
+            assert focused == 'fit' and not fit.is_checked(), result['resize_focus']
+            assert client_state().get('text') == ''
+            page.keyboard.press('Space')
+            assert fit.is_checked()
+            record('browser resize preserves the toolbar checkbox and its keyboard input', view=view)
+
+            result['stage'] = 'resize-restores-viewer-canvas-focus'
+            editor()
+            canvas = page.locator('canvas')
+            assert canvas.evaluate('(element) => document.activeElement === element')
+            page.set_viewport_size({'width': 1200, 'height': 820})
+            view = follow_layout()
+            assert canvas.evaluate('(element) => document.activeElement === element')
+            page.keyboard.press('q')
+            wait(lambda: client_state().get('text') == 'q', 'restored canvas sends input without another click')
+            page.keyboard.press('Backspace')
+            wait(lambda: client_state().get('text') == '', 'clear restored canvas input')
+            record('browser resize returns focus to the previously active canvas', view=view)
+
             page.set_viewport_size({'width': 1440, 'height': 1040})
             page.locator('#resize').uncheck()
             page.locator('#fit').uncheck()
