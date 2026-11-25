@@ -382,6 +382,53 @@ def exercise(desk, report, secondary_scale, record, hotplug=False):
     assert desk.window(dual.APP)['fullscreen']
     record('left browser input remains usable alongside right fullscreen')
 
+    note = desk.window('org.luma.Probe')
+    px, py = desk.window_point(note, after_left, 150, 15)
+    page.mouse.move(px, py)
+    page.mouse.down()
+    try:
+        page.mouse.move(px + 22, py + 18, steps=8)
+
+        def held_window():
+            pointer = desk.control.request('metrics')
+            if pointer['pointer_move_window'] == note['id'] and pointer['pointer_buttons_pressed'] == 1:
+                return desk.window('org.luma.Probe')
+
+        wait(held_window, 'actual browser title drag owns the pointer')
+        def change_while_held(height):
+            with page.expect_response(lambda res: res.request.method == 'GET'
+                                      and urlsplit(res.url).path == '/output'):
+                viewport(1132, height, 1.5)
+            # Exercise a sustained press past the viewer's 200 ms resize debounce.
+            page.wait_for_timeout(300)
+            current = desk.state()['output_canvas']
+            browser_state = page.locator('body').get_attribute('data-state')
+            held = held_window()
+            assert held and current['configuration_id'] == after_canvas['configuration_id'] and browser_state == 'connected', (
+                'viewport resize interrupted the real held drag',
+                after_canvas['configuration_id'], current['configuration_id'], browser_state, bool(held))
+            return held
+
+        change_while_held(905)
+        held = change_while_held(950)
+        px, py = desk.window_point(held, after_left, 150, 15)
+        page.mouse.move(px, py + 16)
+        continued = wait(lambda: w if (w := held_window()) and w['y'] > held['y'] else None,
+                         'the same browser drag continues on the old logical output')
+    finally:
+        page.mouse.up()
+
+    viewport_height = int(page.locator('#desktop').bounding_box()['height']) // 4 * 4
+    after_drop, _, _ = wait_mode(desk, 1280, viewport_height, 1.5, secondary_scale or 1.5)
+    dropped = desk.window_after_drag('org.luma.Probe')
+    assert after_drop['configuration_id'] == after_canvas['configuration_id'] + 1
+    assert (dropped['id'], dropped['pid'], dropped['y']) == (note['id'], note['pid'], continued['y']), (
+        dual.rect(held), dual.rect(continued), dual.rect(dropped))
+    record('viewer viewport resize preserves the real title drag and applies the new canvas after release',
+           previous_configuration=after_canvas['configuration_id'], configuration=after_drop['configuration_id'],
+           previous_height=after_canvas['height'], height=after_drop['height'],
+           held=dual.rect(held), dropped=dual.rect(dropped))
+
     viewport(1920, 1060, 2)
     wide_area = page.locator('#desktop').bounding_box()
     wide_height = int(wide_area['height']) // 4 * 4
@@ -468,6 +515,9 @@ def main():
                 finally:
                     browser.close()
         result['passed'] = True
+    except Exception as error:
+        result['error'] = str(error)
+        raise
     finally:
         (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
         print(base, flush=True)

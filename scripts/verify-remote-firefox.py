@@ -100,7 +100,7 @@ def observe_releases(page):
     page.route('**/viewer.js', prepend, times=1)
 
 
-def recover_missed_releases(page, held, notes, record):
+def recover_missed_releases(page, held, notes, defer_resize, record):
     x, y = page.evaluate('window.releaseProbe.canvasPoint')
     # Keep the held press in the editor, away from the preceding focus click.
     x += 24
@@ -130,6 +130,7 @@ def recover_missed_releases(page, held, notes, record):
     page.mouse.move(x+8, y)
     key_repaired = expect_held(0, 1, 'a real move repairs Control and preserves the held button')
 
+    finish_resize = defer_resize()
     omit(['pointerup', 'mouseup'])
     page.mouse.up()
     omit([])
@@ -137,6 +138,7 @@ def recover_missed_releases(page, held, notes, record):
     assert before_pointer_repair == [0, 1], before_pointer_repair
     page.mouse.move(x+12, y)
     pointer_repaired = expect_held(0, 0, 'a real move clears the stale button')
+    resized = finish_resize()
     omitted = page.evaluate('window.releaseProbe.omitted')
     assert omitted == [['keyup', 'ControlLeft'], ['pointerup', 0], ['mouseup', 0]], omitted
 
@@ -148,6 +150,7 @@ def recover_missed_releases(page, held, notes, record):
     record('Firefox repairs omitted modifier and button releases independently and preserves a live chord',
            initial=initial, chord=chord, before_key_repair=before_key_repair, key_repaired=key_repaired,
            before_pointer_repair=before_pointer_repair, pointer_repaired=pointer_repaired, omitted=omitted)
+    return resized
 
 
 def exercise_firefox(desk, browser, run, browser_home, record):
@@ -247,16 +250,29 @@ def exercise_firefox(desk, browser, run, browser_home, record):
     assert desk.window(APP)['id']==first_window
     record('moving Firefox focus from the canvas to the toolbar clears the real held modifier and pointer button')
 
-    editor(240)
-    recover_missed_releases(page, held, notes, record)
+    def viewport_geometry():
+        return page.locator('#desktop').evaluate('''desktop => {
+          const r=desktop.getBoundingClientRect();
+          return [Math.floor(r.width / 4) * 4, Math.floor(r.height / 4) * 4];
+        }''')
 
     page.locator('#resize').check()
-    page.set_viewport_size({'width':1044,'height':756})
-    width,height = page.locator('#desktop').evaluate('''desktop => {
-      const r=desktop.getBoundingClientRect();
-      return [Math.floor(r.width / 4) * 4, Math.floor(r.height / 4) * 4];
-    }''')
-    resized = display_state(desk,width,height,DPR)
+    before_resize = display_state(desk, *viewport_geometry(), DPR)
+    editor(240)
+
+    def defer_resize():
+        with page.expect_response(lambda response: response.request.method == 'GET'
+                                  and urlsplit(response.url).path == '/output'):
+            page.set_viewport_size({'width':1044,'height':756})
+        page.wait_for_timeout(300)
+        state = control.state()['state']['outputs'][0]
+        assert state['configuration_id'] == before_resize['configuration_id'] and held() == [0, 1], state
+        assert page.locator('body').get_attribute('data-state') == 'connected'
+        return lambda: display_state(desk, *viewport_geometry(), DPR)
+
+    resized = recover_missed_releases(page, held, notes, defer_resize, record)
+    assert resized['configuration_id'] > before_resize['configuration_id']
+    width, height = resized['width'], resized['height']
     assert (width,height)!=(1280,800)
     page.locator('#resize').uncheck()
     display_state(desk,1280,800,DPR)
@@ -264,7 +280,8 @@ def exercise_firefox(desk, browser, run, browser_home, record):
     page.keyboard.press('Control+End')
     page.keyboard.type('-resized',delay=45)
     wait(lambda:notes().get('text')=='你好-fox-resized','post-resize pointer and input')
-    record('Firefox viewport resize applies a real new fractional framebuffer and keeps controls aligned',
+    record('Firefox applies its pending fractional viewport resize after reconciling an omitted release',
+           previous_configuration=before_resize['configuration_id'], configuration=resized['configuration_id'],
            resized=[width,height,resized['physical_width'],resized['physical_height']])
 
     transferred = 'Firefox 手动剪贴板\nsecond line'
@@ -498,6 +515,7 @@ def main():
     parser.add_argument('--native-firefox',type=Path,help='also test physical X11 focus in this standalone Firefox')
     parser.add_argument('--recover-missed-focus',action='store_true',
                         help='validate return input after a standalone browser misses native blur')
+    parser.add_argument('--profile', choices=('debug', 'release'))
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args=parser.parse_args()
     if args.recover_missed_focus and not args.native_firefox:
@@ -510,6 +528,7 @@ def main():
         directory.mkdir(mode=0o700)
     result={'passed':False,'checks':[]}
     launch = LAUNCH
+    product_root = ROOT
     if args.installed_bundle:
         store, bundle_name = args.installed_bundle
         releases = Releases(Path(store))
@@ -518,12 +537,16 @@ def main():
                     'launch', '--bundle', bundle_name, '--']
         launch = partial(launch, session_root=product_root, launcher=launcher)
         result['installed_bundle'] = dict(name=bundle_name, commit=bundle['commit'], profile=bundle['profile'])
+    result['viewer_sha256'] = hashlib.sha256((product_root/'remote/viewer.js').read_bytes()).hexdigest()
+    result['verifier_sha256'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
 
     def record(name,**values):
         result['checks'].append(dict(name=name,**values))
         print(name,flush=True)
     try:
         flags=['--with-ime','--with-remote-clipboard','--with-remote-files']
+        profile_args = ['--profile', args.profile] if args.profile else []
+        flags += profile_args
         with launch(run,home,None,remote=True,extra_args=flags) as (_,session), sync_playwright() as p, \
                 ControlClient(session['runtime']) as control:
             executable = args.firefox_executable or Path(p.firefox.executable_path)
@@ -546,7 +569,7 @@ def main():
                     directory=base/'native-firefox'
                     native_home=directory/'home'
                     native_home.mkdir(parents=True,mode=0o700)
-                    with launch(directory/'session',native_home,None,remote=True) as (_,native), \
+                    with launch(directory/'session',native_home,None,remote=True,extra_args=profile_args) as (_,native), \
                             ControlClient(native['runtime']) as native_control:
                         standalone_focus(directory/'session',native_control,browser,directory,
                                          args.native_firefox.resolve(),record,args.recover_missed_focus)

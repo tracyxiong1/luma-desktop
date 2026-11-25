@@ -105,6 +105,7 @@ class ClearRFB extends RFB {
       this.cancelInputGesture(Boolean(touch & 1));
       RFB.messages.pointerEvent(this._sock, ...this.lastPointer, this._mouseButtonMask);
     }
+    this.resumeViewportResize();
   }
 
   _initMsg() {
@@ -221,6 +222,13 @@ class ClearRFB extends RFB {
     super._sendMouse(x, y, mask);
     if (this.inputConnected()) {
       this.lastPointer = [this._display.absX(x), this._display.absY(y)];
+      this.resumeViewportResize();
+    }
+  }
+  resumeViewportResize() {
+    if (this.resizeAfterPointer && !(this._mouseButtonMask & 7) && rfb === this && this.inputConnected()) {
+      this.resizeAfterPointer = false;
+      scheduleOutput(true);
     }
   }
   cancelInputGesture(releaseLeft = false) {
@@ -277,6 +285,7 @@ class ClearRFB extends RFB {
       // Release at the last sent position before the new physical movement.
       if (this.lastPointer) RFB.messages.pointerEvent(this._sock, ...this.lastPointer, mask);
       if (mask === 0) releaseCapture();
+      this.resumeViewportResize();
     }
   }
   releaseInput(cancelTouch = true) {
@@ -299,6 +308,7 @@ class ClearRFB extends RFB {
       this._sendMouse(this._mousePos.x, this._mousePos.y, 0);
     }
     releaseCapture();
+    this.resumeViewportResize();
   }
   _sendEncodings(outputBoundary = false) {
     if (this.waitingForOutputBoundary && !outputBoundary) {
@@ -615,7 +625,7 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
   if (rfb !== client || !client.transportConnected) return;
   if (secondaryChange) {
     client.changingSecondary = true;
-    client.resizeAfterSecondary = outputTimer !== null;
+    client.resizeAfterSecondary = outputTimer !== null || client.resizeAfterPointer;
     clearTimeout(outputTimer);
     outputTimer = null;
   }
@@ -667,6 +677,13 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
       client._updateScale();
       return;
     }
+    // Only switch the remote coordinate system once the current pointer
+    // sequence has sent its release. The local fit remains responsive.
+    if (connected && !secondaryChange && (client._mouseButtonMask & 7)) {
+      client.resizeAfterPointer = true;
+      return;
+    }
+    client.resizeAfterPointer = false;
 
     // The inert canvas and temporarily disabled controls can lose focus.
     // Carry the original target across superseded requests until one settles.
