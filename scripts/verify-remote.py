@@ -2,7 +2,7 @@
 """Real isolated Chromium -> authenticated RFB -> Smithay -> native Qt."""
 import argparse
 import base64
-from contextlib import contextmanager
+from contextlib import ExitStack, contextmanager
 import ctypes
 import hashlib
 import io
@@ -98,6 +98,51 @@ browser_processes = []
 fault_proxy = None
 suspended_exporter = None
 lease_watchers = []
+interrupted = None
+acquiring = False
+cleaning_up = False
+
+
+class VerificationInterrupted(BaseException):
+    """Leave the verification without running further browser assertions."""
+
+
+def interrupt(signum, _frame):
+    global interrupted
+    if cleaning_up or interrupted is not None:
+        return
+    interrupted = signum
+    if not acquiring:
+        raise VerificationInterrupted
+
+
+@contextmanager
+def acquire_owned_resource():
+    global acquiring
+    previous = acquiring
+    acquiring = True
+    try:
+        yield
+    finally:
+        acquiring = previous
+    if interrupted is not None and not acquiring:
+        raise VerificationInterrupted
+
+
+def retire_process_group(child):
+    # The owned Chromium group may outlive its leader after the crash check.
+    try:
+        os.killpg(child.pid, signal.SIGTERM)
+    except ProcessLookupError:
+        pass
+    try:
+        child.wait(timeout=5)
+    except subprocess.TimeoutExpired:
+        try:
+            os.killpg(child.pid, signal.SIGKILL)
+        except ProcessLookupError:
+            pass
+        child.wait()
 
 
 def record(name, **details):
@@ -198,8 +243,9 @@ def watch_lease_retirement(started, cookie):
             stopped.wait(.02)
 
     thread = threading.Thread(target=observe, name='lease-deadline-observer', daemon=True)
-    lease_watchers.append((stopped, thread))
-    thread.start()
+    with acquire_owned_resource():
+        thread.start()
+        lease_watchers.append((stopped, thread))
     return observation, stopped, thread
 
 
@@ -235,10 +281,16 @@ def held_input():
 remote_options = ['--with-remote-clipboard'] if args.display else []
 if args.follow_window:
     remote_options.append('--remote-follow-window')
-process = subprocess.Popen([*launcher, '--with-demo', '--with-ime', '--with-remote', *remote_options,
-                            '--output-dir', str(run)], cwd=ROOT,
-                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+process = None
+signal.signal(signal.SIGTERM, interrupt)
+signal.signal(signal.SIGINT, interrupt)
 try:
+    result['stage'] = 'session-startup'
+    with acquire_owned_resource():
+        process = subprocess.Popen([*launcher, '--with-demo', '--with-ime', '--with-remote', *remote_options,
+                                    '--output-dir', str(run)], cwd=ROOT, stdout=subprocess.PIPE,
+                                   stderr=subprocess.PIPE, start_new_session=True)
+
     def ready():
         if process.poll() is not None:
             raise AssertionError(process.communicate())
@@ -299,16 +351,18 @@ try:
     record('HTTP and WebSocket authentication, origin, private token and path boundaries')
 
     if args.network or args.display:
-        fault_proxy = FaultProxy(session['remote']['port'])
+        with acquire_owned_resource():
+            fault_proxy = FaultProxy(session['remote']['port'])
         link = fault_proxy.url(link)
 
     from display_lease import DisplayLease, wait_xserver
-    browser_display_lease = DisplayLease(300, 400)
+    with acquire_owned_resource():
+        browser_display_lease = DisplayLease(300, 400)
     browser_display = browser_display_lease.number
     browser_env = dict(os.environ, DISPLAY=f':{browser_display}', XAUTHORITY=str(run / 'browser-Xauthority'))
     subprocess.run(['xauth', '-f', browser_env['XAUTHORITY'], 'add', browser_env['DISPLAY'],
                     '.', secrets.token_hex(16)], check=True, capture_output=True)
-    with (run / 'browser-xvfb.log').open('wb') as log:
+    with acquire_owned_resource(), (run / 'browser-xvfb.log').open('wb') as log:
         browser_display_process = subprocess.Popen(['Xvfb', browser_env['DISPLAY'], '-screen', '0',
                                                      '1600x1200x24', '-nolisten', 'tcp', '-auth', browser_env['XAUTHORITY']],
                                                     stdout=log, stderr=log, start_new_session=True,
@@ -325,14 +379,14 @@ try:
         # session, hiding real blur even from a second CDP session. Attach to
         # our own new Chromium with no_defaults to test actual browser focus.
         profile = run / f'browser-profile-{len(browser_processes)}'
-        with (run / f'browser-{len(browser_processes)}.log').open('wb') as log:
+        with acquire_owned_resource(), (run / f'browser-{len(browser_processes)}.log').open('wb') as log:
             child = subprocess.Popen(['/usr/bin/chromium', '--ozone-platform=x11', '--disable-gpu',
                                       '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
                                       '--disable-component-update', '--password-store=basic',
                                       '--user-data-dir=' + str(profile), '--remote-debugging-port=0',
                                       '--window-size=1440,1040', 'about:blank'], env=browser_env,
                                      stdout=log, stderr=log, start_new_session=True)
-        browser_processes.append(child)
+            browser_processes.append(child)
         def debug_endpoint():
             assert child.poll() is None, f'owned browser exited: {child.returncode}'
             try:
@@ -345,7 +399,10 @@ try:
         port = wait(debug_endpoint, 'complete new browser debug endpoint')
         return playwright.chromium.connect_over_cdp(f'http://127.0.0.1:{port}', no_defaults=True)
 
-    with sync_playwright() as playwright, ControlClient(session['runtime']) as control:
+    with ExitStack() as services:
+        with acquire_owned_resource():
+            playwright = services.enter_context(sync_playwright())
+            control = services.enter_context(ControlClient(session['runtime']))
         result['stage'] = 'browser-startup'
         browser = launch_browser(playwright)
         result['browser'] = browser.version
@@ -1708,6 +1765,8 @@ try:
         browser = None
     result['passed'] = True
     result.pop('stage', None)
+except VerificationInterrupted:
+    pass
 except Exception as error:
     # Playwright errors may include the authentication fragment; redact it.
     message = str(error)
@@ -1747,6 +1806,7 @@ except Exception as error:
                 pass
     raise SystemExit(message) from None
 finally:
+    cleaning_up = True
     for stopped, thread in lease_watchers:
         stopped.set()
         thread.join(timeout=3.5)
@@ -1761,32 +1821,27 @@ finally:
         except Exception as error:
             result.update(passed=False, proxy_cleanup_error=str(error))
     for child in browser_processes:
-        # Include orphaned descendants after the intentional browser SIGKILL.
-        try:
-            os.killpg(child.pid, signal.SIGTERM)
-        except ProcessLookupError:
-            pass
-        try:
-            child.wait(timeout=5)
-        except subprocess.TimeoutExpired:
-            os.killpg(child.pid, signal.SIGKILL)
-            child.wait()
-    if browser_display_process and browser_display_process.poll() is None:
-        browser_display_process.terminate()
-        browser_display_process.wait(timeout=5)
+        retire_process_group(child)
+    if browser_display_process:
+        retire_process_group(browser_display_process)
     if browser_display_lease:
         browser_display_lease.close()
     if session:
         current = manifest()
+    if process is not None:
         if process.poll() is None:
-            os.kill(session['session_pid'], signal.SIGTERM)
-    elif process.poll() is None:
-        os.killpg(process.pid, signal.SIGTERM)
-    try:
-        process.communicate(timeout=15)
-    except subprocess.TimeoutExpired:
-        process.kill()
-        process.communicate()
+            if session:
+                process.terminate()
+            else:
+                try:
+                    os.killpg(process.pid, signal.SIGTERM)
+                except ProcessLookupError:
+                    pass
+        try:
+            process.communicate(timeout=15)
+        except subprocess.TimeoutExpired:
+            process.kill()
+            process.communicate()
     if session:
         with socket.socket() as probe:
             probe.settimeout(1)
@@ -1803,6 +1858,13 @@ finally:
         result['cleanup'] = cleaned
         if not cleaned:
             result['passed'] = False
+    elif interrupted is not None:
+        details = {'launcher_exited': process is None or process.poll() is not None,
+                   'credential_removed': not (run / 'remote-url').exists()}
+        result.update(cleanup_details=details, cleanup=all(details.values()))
+    if interrupted is not None:
+        result.update(passed=False, status='interrupted', interrupted=signal.Signals(interrupted).name)
+        run.mkdir(parents=True, exist_ok=True)
     if run.exists():
         result['source_changes'] = [name for name, digest in result['sources'].items()
                                     if hashlib.sha256(source_files[name].read_bytes()).hexdigest() != digest]
@@ -1837,5 +1899,7 @@ finally:
         (run / 'result.json').write_text(json.dumps(result, indent=2, ensure_ascii=False) + '\n')
     print(run)
 
+if interrupted is not None:
+    raise SystemExit(128 + interrupted)
 if not result.get('passed'):
     raise SystemExit(1)
