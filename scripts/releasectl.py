@@ -548,7 +548,7 @@ def main():
         elif args.command == 'install':
             result = releases.install(args.archive, args.sha256)
         elif args.command == 'deb':
-            result = bundle_deb(*releases.validate(args.name), args.archive, args.version)
+            result = bundle_deb(*releases.validate(args.name), args.archive, args.version, fingerprint=fingerprint)
         elif args.command == 'deb-launcher':
             result = launcher_deb(args.archive, args.version)
         elif args.command == 'status':

@@ -1,9 +1,11 @@
 """Package co-installable, sealed release payloads for Debian systems."""
 import hashlib
+import json
 import os
 from pathlib import Path
 import re
 import shutil
+import stat
 import subprocess
 import tempfile
 
@@ -40,7 +42,7 @@ def system_slot(manifest):
     return f'{name}-{manifest["payload"]["sha256"][:24]}'
 
 
-def build_deb(output, package, version, description, dependencies, populate):
+def build_deb(output, version, description, dependencies, populate):
     if not re.fullmatch(r'[0-9][a-zA-Z0-9.+:~\-]*', version):
         raise ValueError('Invalid Debian package version')
     subprocess.run(['/usr/bin/dpkg', '--validate-version', version], check=True)
@@ -52,7 +54,8 @@ def build_deb(output, package, version, description, dependencies, populate):
         stage = Path(temporary)/'package'
         control = stage/'DEBIAN'
         control.mkdir(parents=True)
-        populate(stage)
+        metadata = populate(stage)
+        package = metadata['package']
         (control/'control').write_text(
             f'Package: {package}\nVersion: {version}\nArchitecture: {architecture}\n'
             'Section: x11\nPriority: optional\nMaintainer: Luma Desktop project <luma@localhost>\n'
@@ -69,7 +72,7 @@ def build_deb(output, package, version, description, dependencies, populate):
             os.fsync(fd)
         finally:
             os.close(fd)
-    return dict(package=package, version=version, architecture=architecture,
+    return dict(**metadata, version=version, architecture=architecture,
                 archive=str(output), sha256=checksum)
 
 
@@ -83,13 +86,13 @@ def launcher_deb(output, version):
         wrapper.parent.mkdir(parents=True)
         wrapper.write_text(LAUNCHER)
         wrapper.chmod(0o755)
+        return dict(package=LAUNCHER_PACKAGE)
 
-    return build_deb(output, LAUNCHER_PACKAGE, version, 'Luma Desktop version selection and launcher',
+    return build_deb(output, version, 'Luma Desktop version selection and launcher',
                      ('coreutils', 'python3 (>= 3.11)'), populate)
 
 
-def bundle_deb(directory, manifest, output, version):
-    slot = system_slot(manifest)
+def bundle_deb(directory, manifest, output, version, *, fingerprint):
     config = (directory/'.local/venv/pyvenv.cfg').read_text()
     match = re.search(r'^version = (\d+)\.(\d+)\.\d+$', config, re.M)
     if not match:
@@ -106,18 +109,38 @@ def bundle_deb(directory, manifest, output, version):
     gtk3 = ('libgtk-3-0',) if 'gtk3' in manifest else ()
 
     def populate(stage):
-        payload = stage/SYSTEM_ROOT.relative_to('/')/'versions'/slot
+        payload = stage/'payload'
         shutil.copytree(directory, payload, symlinks=True)
+        if fingerprint(payload) != manifest['payload']:
+            raise ValueError('Sealed bundle changed while copying it for Debian packaging')
+        payload.chmod(0o755)
         for path in payload.rglob('*'):
             name = path.relative_to(payload)
             if path.is_symlink():
                 check_link(payload, name, path.readlink())
-            elif path.stat().st_mode & 0o7000:
+                continue
+            mode = path.stat().st_mode
+            if mode & 0o7000:
                 raise ValueError(f'Privileged file mode in Debian bundle: {name}')
+            # dpkg installs these files as root. Each desktop user must be
+            # able to read the sealed content and run its executable files.
+            public_mode = 0o555 if stat.S_ISDIR(mode) or mode & 0o111 else 0o444
+            if stat.S_IMODE(mode) != public_mode:
+                path.chmod(public_mode)
 
-    package = f'luma-desktop-release-{slot}'
-    result = build_deb(output, package, version, 'Luma Desktop sealed release bundle',
-                       (f'{LAUNCHER_PACKAGE} (>= {LAUNCHER_VERSION})', *HOST_RUNTIME, *python,
-                        *locker, *media, *video, *screencast, *gtk3),
-                       populate)
-    return dict(result, bundle=f'system:{slot}')
+        system_manifest = dict(manifest, payload=fingerprint(payload))
+        if system_manifest != manifest:
+            metadata = payload/'bundle.json'
+            metadata.unlink()
+            metadata.write_text(json.dumps(system_manifest, indent=2)+'\n')
+            metadata.chmod(0o444)
+        slot = system_slot(system_manifest)
+        destination = stage/SYSTEM_ROOT.relative_to('/')/'versions'/slot
+        destination.parent.mkdir(parents=True)
+        payload.rename(destination)
+        destination.chmod(0o555)
+        return dict(package=f'luma-desktop-release-{slot}', bundle=f'system:{slot}')
+
+    return build_deb(output, version, 'Luma Desktop sealed release bundle',
+                     (f'{LAUNCHER_PACKAGE} (>= {LAUNCHER_VERSION})', *HOST_RUNTIME, *python,
+                      *locker, *media, *video, *screencast, *gtk3), populate)
