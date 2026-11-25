@@ -533,6 +533,24 @@ try:
             screen.evaluate('screen => screen.scrollTo(224, 160)')
             panned = preview_scroll()
             assert panned == [224, 160], panned
+
+            result['stage'] = 'native-pan-during-viewport-resize'
+            page.set_viewport_size({'width': 1440, 'height': 1040})
+            wait(lambda: preview_scroll() == [0, 0], 'the enlarged viewport shows the whole desktop')
+            page.set_viewport_size({'width': 900, 'height': 700})
+            result['native_pan_after_viewport_resize'] = preview_scroll()
+            wait(lambda: preview_scroll() == panned, 'original pan restored when the viewport narrows')
+            page.set_viewport_size({'width': 1440, 'height': 700})
+            wait(lambda: preview_scroll() == [0, 160], 'the widened viewport clamps only the horizontal offset')
+            screen.evaluate('screen => screen.scrollTo(0, 112)')
+            assert preview_scroll() == [0, 112]
+            page.set_viewport_size({'width': 900, 'height': 700})
+            panned = [224, 112]
+            wait(lambda: preview_scroll() == panned, 'the new vertical offset and old horizontal offset are kept')
+            assert leases[-1] == default_lease and len(output_requests) == resize_requests
+            record('native preview preserves pan through viewport expansion and updates the separately panned axis',
+                   restored=preview_scroll(), output_configuration_id=output['configuration_id'])
+
             fit.check()
             wait(fixed_fit, 'whole desktop fits after viewing a panned native-size frame')
             assert preview_scroll() == [0, 0]
@@ -547,11 +565,16 @@ try:
             assert returned['reconnected'] == panned and leases[-1] != default_lease, returned
             reconnected = leases[-1]
             screen.evaluate('screen => screen.scrollTo(192, 140)')
+            page.set_viewport_size({'width': 1440, 'height': 1040})
+            wait(lambda: preview_scroll() == [0, 0], 'the current offsets are clamped before reloading')
             page.reload(wait_until='domcontentloaded')
             page.locator('body[data-state="connected"]').wait_for(timeout=15000)
             assert leases[-1] != reconnected
             assert not fit.is_checked() and not page.locator('#resize').is_checked()
             assert preview_geometry()['fitted'] == [1280, 800]
+            assert preview_scroll() == [0, 0]
+            page.set_viewport_size({'width': 900, 'height': 700})
+            wait(lambda: preview_scroll() == [192, 140], 'reload while clamped retains the pan for the next narrow view')
             returned['reloaded'] = preview_scroll()
             assert returned['reloaded'] == [192, 140], returned
             focus_browser('Luma Desktop')

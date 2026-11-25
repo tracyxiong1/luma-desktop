@@ -224,6 +224,10 @@ class ClearRFB extends RFB {
   get previewScroll() {
     return [this._screen.scrollLeft, this._screen.scrollTop];
   }
+  get previewScrollLimits() {
+    const screen = this._screen;
+    return [screen.scrollWidth - screen.clientWidth, screen.scrollHeight - screen.clientHeight];
+  }
   restorePreviewScroll(position) {
     this._screen.scrollTo(...position);
   }
@@ -430,7 +434,15 @@ function restoreDisplayOptions(followWindow) {
 }
 
 function rememberNativeScroll(client) {
-  if (!client.scaleViewport) nativePreviewScroll = client.previewScroll;
+  if (client.scaleViewport) return;
+  const limits = client.previewScrollLimits;
+  nativePreviewScroll = client.previewScroll.map((offset, axis) => {
+    const saved = nativePreviewScroll[axis];
+    const limit = limits[axis];
+    // Resizing can clamp the visible position, including to zero. Scroll
+    // metrics are integer CSS pixels, but a scroll offset can be fractional.
+    return saved > limit && Math.abs(offset - limit) < 1 ? saved : offset;
+  });
 }
 
 function saveDisplayOptions() {
@@ -858,7 +870,10 @@ function watchPixelRatio() {
   }, { once: true });
 }
 watchPixelRatio();
-new ResizeObserver(() => scheduleOutput()).observe(desktop);
+new ResizeObserver(() => {
+  if (rfb?.inputConnected() && !rfb.scaleViewport) rfb.restorePreviewScroll(nativePreviewScroll);
+  scheduleOutput();
+}).observe(desktop);
 
 function release(cancelTouch = true) {
   const client = rfb;

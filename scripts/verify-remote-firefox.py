@@ -427,18 +427,30 @@ def exercise_firefox(desk, browser, run, browser_home, record):
     page.locator('#fit').uncheck()
     assert not page.locator('#resize').is_checked()
     screen = page.locator('#desktop > div')
+    def current_scroll():
+        return screen.evaluate('screen => [screen.scrollLeft, screen.scrollTop]')
     scroll = screen.evaluate('screen => { screen.scrollTo(192, 140); return [screen.scrollLeft, screen.scrollTop]; }')
     assert scroll == [192, 140], scroll
+    output = display_state(desk, 1280, 800, DPR)
+    page.set_viewport_size({'width':1440, 'height':1040})
+    wait(lambda:current_scroll()==[0, 0], 'Firefox clamps native pan in the larger viewport')
+    page.set_viewport_size({'width':900, 'height':700})
+    wait(lambda:current_scroll()==scroll, 'Firefox restores both offsets in the original viewport')
+    assert display_state(desk, 1280, 800, DPR)['configuration_id'] == output['configuration_id']
+    assert desk.leases[-1] == old_lease
+    page.set_viewport_size({'width':1440, 'height':1040})
+    wait(lambda:current_scroll()==[0, 0], 'Firefox is clamped before reloading')
     page.reload(wait_until='domcontentloaded')
     desk.ready()
     display_state(desk, 1280, 800, DPR)
     assert not page.locator('#fit').is_checked() and not page.locator('#resize').is_checked()
-    restored_scroll = screen.evaluate('screen => [screen.scrollLeft, screen.scrollTop]')
-    assert restored_scroll == scroll, restored_scroll
+    assert current_scroll() == [0, 0]
+    page.set_viewport_size({'width':900, 'height':700})
+    wait(lambda:current_scroll()==scroll, 'Firefox restores the saved scroll after reloading while clamped')
     assert desk.leases[-1] != old_lease and desk.window(APP)['id'] == first_window
     assert notes().get('text') == transferred
     page.set_viewport_size(viewport)
-    record('Firefox reload keeps separate display options, native scroll and the original Notes', scroll=restored_scroll)
+    record('Firefox keeps native scroll after resizing and reloading while clamped, with the original Notes', scroll=scroll)
     return first_window
 
 
