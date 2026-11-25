@@ -29,13 +29,20 @@ ApplicationWindow {
     title: "Luma"
     color: theme.tokens.colors.transparent
     readonly property int dockHorizontalSpacing: width < 400 ? theme.tokens.space.md : theme.tokens.space.section
-    readonly property int dockWorkspaceMenuHeight: Math.min(480,
-        Math.max(1, desktop.dockGeometry.y - topPanel.height - theme.tokens.space.md))
-    function dockWorkspaceMenuPosition(left, top, popupWidth) {
+    readonly property int availableDockPopupHeight: Math.max(1,
+        desktop.dockGeometry.y - topPanel.height - theme.tokens.space.md)
+    readonly property int dockWorkspaceMenuHeight: Math.min(480, availableDockPopupHeight)
+    readonly property int launcherPopupHeight: Math.min(484, availableDockPopupHeight)
+    function dockPopupPosition(left, top, popupWidth) {
         const dock = desktop.dockGeometry
         const margin = theme.tokens.space.xl
         const x = Math.max(margin, Math.min(left, desktop.outputWidth - popupWidth - margin))
         return Qt.point(x - dock.x, top - dock.y)
+    }
+    function popupAboveDockButton(button, popupWidth, popupHeight) {
+        const dock = desktop.dockGeometry
+        const left = dock.x + button.mapToItem(shellWindow.contentItem, 0, 0).x
+        return dockPopupPosition(left, dock.y - popupHeight - theme.tokens.space.md, popupWidth)
     }
     readonly property var switcherState: desktop.switcher
     readonly property int selectedIndex: {
@@ -362,10 +369,12 @@ ApplicationWindow {
                     Accessible.name: title
                     parent: launcherButton
                     popupType: Popup.Window
-                    width: 480
-                    height: Math.min(484, desktop.outputHeight - 128)
-                    x: 0
-                    y: -height - 8
+                    width: Math.min(480, Math.max(1, desktop.outputWidth - 2 * theme.tokens.space.xl))
+                    height: shellWindow.launcherPopupHeight
+                    readonly property bool explicitPosition: true
+                    readonly property point parentPosition: shellWindow.popupAboveDockButton(
+                        launcherButton, width, shellWindow.launcherPopupHeight)
+                    readonly property bool compactLayout: width < 360
                     padding: theme.tokens.space.section
                     focus: true
                     property string openingKey: ""
@@ -407,7 +416,11 @@ ApplicationWindow {
                         return {
                             desktop_id: desktop.directory.actionDesktop,
                             focused: item && item.activeFocus ? item.launchDesktopAction : "",
+                            result_desktop_id: item ? item.launchTarget : "",
+                            result_title: item ? item.titleSnapshot() : null,
                             result: item ? shellWindow.buttonGeometry(item, opened) : null,
+                            result_in_view: item !== null && item.y >= applicationList.contentY
+                                && item.y + item.height <= applicationList.contentY + applicationList.height,
                             review: shellWindow.buttonGeometry(reviewPlan, opened),
                             review_focused: reviewPlan.activeFocus,
                             cancel_plan: shellWindow.buttonGeometry(cancelPlan, opened),
@@ -738,6 +751,12 @@ ApplicationWindow {
                                     : qsTr("Application actions")) : "Application results"
                             Accessible.description: desktop.directory.fileMode ? applicationDirectory.fileNotice : catalogStatus.text
                             ScrollBar.vertical: ScrollBar {}
+                            function revealFocusedResult() {
+                                if (!activeFocus || !currentItem || !applicationDirectory.opened) return
+                                forceLayout()
+                                positionViewAtIndex(currentIndex, ListView.Contain)
+                                Qt.callLater(shellWindow.recordSwitcherUi)
+                            }
                             function focusResult(index) {
                                 applicationDirectory.cancelAttempt()
                                 if (count === 0) {
@@ -749,6 +768,7 @@ ApplicationWindow {
                                 positionViewAtIndex(currentIndex, ListView.Contain)
                                 forceActiveFocus()
                                 if (currentItem) currentItem.forceActiveFocus()
+                                if (applicationDirectory.compactLayout) Qt.callLater(revealFocusedResult)
                             }
                             onCurrentItemChanged: {
                                 if (activeFocus && currentItem && applicationDirectory.visible)
@@ -807,7 +827,7 @@ ApplicationWindow {
                                 readonly property string actionDescription: actionText + ". " + detailText
                                 readonly property string launchErrorMessage: catalogInfo.name + ". " + actionDescription
                                 width: ListView.view.width
-                                height: 62
+                                height: applicationDirectory.compactLayout ? Math.max(62, implicitHeight) : 62
                                 enabled: systemAction.length ? desktop.ready : desktop.directory.ready
                                 focus: ListView.isCurrentItem
                                 highlighted: activeFocus
@@ -819,6 +839,9 @@ ApplicationWindow {
                                 Accessible.selectable: true
                                 Accessible.selected: ListView.isCurrentItem
                                 readonly property string launchTarget: catalogInfo.desktop_id
+                                function titleSnapshot() {
+                                    return {lines: resultTitle.lineCount, truncated: resultTitle.truncated}
+                                }
                                 readonly property string fileResult: catalogInfo.file_result || ""
                                 readonly property string systemAction: catalogInfo.system_action || ""
                                 readonly property string launchDesktopAction: catalogInfo.desktop_action || ""
@@ -876,6 +899,8 @@ ApplicationWindow {
                                     if (activeFocus) applicationList.currentIndex = index
                                     else invalidate()
                                 }
+                                onHeightChanged: if (activeFocus && applicationDirectory.compactLayout)
+                                    Qt.callLater(applicationList.revealFocusedResult)
                                 onLaunchTargetChanged: invalidate(true)
                                 onLaunchFingerprintChanged: invalidate(true)
                                 onLaunchOwnerKeyChanged: invalidate(true)
@@ -925,7 +950,20 @@ ApplicationWindow {
                                     ColumnLayout {
                                         Layout.fillWidth: true
                                         spacing: theme.tokens.space.xxs
-                                        Label { text: catalogInfo.name; textFormat: Text.PlainText; Layout.fillWidth: true; elide: Text.ElideRight; color: theme.tokens.colors.text; font.pixelSize: theme.tokens.font.subtitle; Accessible.ignored: true }
+                                        Label {
+                                            id: resultTitle
+                                            text: catalogInfo.name
+                                            textFormat: Text.PlainText
+                                            Layout.fillWidth: true
+                                            elide: Text.ElideRight
+                                            wrapMode: applicationDirectory.compactLayout ? Text.WrapAtWordBoundaryOrAnywhere : Text.NoWrap
+                                            maximumLineCount: applicationDirectory.compactLayout ? 2 : 1
+                                            color: theme.tokens.colors.text
+                                            font.pixelSize: theme.tokens.font.subtitle
+                                            Accessible.ignored: true
+                                            onLineCountChanged: if (applicationList.currentItem === applicationResult && applicationDirectory.opened)
+                                                Qt.callLater(shellWindow.recordSwitcherUi)
+                                        }
                                         Label {
                                             text: applicationResult.detailText
                                             visible: !applicationResult.systemAction || text.length > 0
@@ -1093,9 +1131,8 @@ ApplicationWindow {
                         onDiagnosticsChanged: Qt.callLater(shellWindow.recordSwitcherUi)
                         parent: workspaceButton
                         explicitPosition: true
-                        parentPosition: shellWindow.dockWorkspaceMenuPosition(
-                            desktop.dockGeometry.x + workspaceButton.mapToItem(shellWindow.contentItem, 0, 0).x,
-                            desktop.dockGeometry.y - shellWindow.dockWorkspaceMenuHeight - theme.tokens.space.md, width)
+                        parentPosition: shellWindow.popupAboveDockButton(
+                            workspaceButton, width, shellWindow.dockWorkspaceMenuHeight)
                         height: shellWindow.dockWorkspaceMenuHeight
                     }
                 }
@@ -1119,7 +1156,7 @@ ApplicationWindow {
                         bridge: desktop
                         parent: topMenusButton
                         explicitPosition: true
-                        parentPosition: shellWindow.dockWorkspaceMenuPosition(theme.tokens.space.section, topPanel.height, width)
+                        parentPosition: shellWindow.dockPopupPosition(theme.tokens.space.section, topPanel.height, width)
                         height: shellWindow.dockWorkspaceMenuHeight
                         onDiagnosticsChanged: Qt.callLater(shellWindow.recordSwitcherUi)
                     }

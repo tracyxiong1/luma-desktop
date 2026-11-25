@@ -6,9 +6,11 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import subprocess
 import time
 
 from application_model import install_fixture_entry
+from capture import capture
 from control_client import ControlClient
 from validation import path_identity, wait
 from validation_remote import RemoteInput
@@ -145,20 +147,123 @@ def exercise(desk, record):
     record('a pinyin result uses the original desktop-file ID and command arguments')
 
 
+def exercise_compact(desk, record, evidence):
+    run = desk.run
+    query = 'Luma Compact Fixture'
+    entries = [f'org.luma.CompactFixture{index:02}.desktop' for index in range(12)]
+    for index, identity in enumerate(entries):
+        cmd = ([ROOT/'.local/venv/bin/python', ROOT/'tests/clients/launcher_probe.py', 'compact-last']
+               if identity == entries[-1] else ['/bin/true'])
+        install_fixture_entry(run/'data', identity, f'{query} {index:02}', cmd,
+                              visible=True, app_ids=[APP_ID] if identity == entries[-1] else ())
+
+    def shell():
+        return helpers.read(run/'shell-state.json')
+
+    def dock():
+        return next((window for window in desk.state()['windows'] if window.get('shell_panel') == 'dock'
+                     and window['visible'] and window['buffer']), None)
+
+    def popup():
+        return desk.control.request('metrics').get('shell_popup_geometry')
+
+    def resize(width, height):
+        subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), str(width), str(height)],
+                       env=desk.env, check=True, timeout=5)
+        wait(lambda: len(desk.state()['outputs']) == 2 and shell().get('top_panel', {}).get('width') == width//2
+             and desk.state()['outputs'][0]['height'] == height, 'the private dual-output host presents the new size')
+
+    def open_launcher():
+        opener = wait(lambda: shell().get('switcher_ui', {}).get('buttons', {}).get('launcher'), 'real Dock Launcher')
+        desk.click(wait(dock, 'the Dock is visible'), opener)
+        wait(lambda: shell()['switcher_ui']['catalog_popup_native_focused'], 'the actual launcher receives focus')
+        return wait(popup, 'the actual launcher popup geometry')
+
+    def search():
+        desk.send('key', 'ctrl+a')
+        desk.send('type', '--clearmodifiers', query)
+        wait(lambda: [row['desktop_id'] for row in shell()['filtered_catalog']] == entries,
+             'all twelve actual catalog results are shown')
+
+    def bounds(label, width):
+        def settled():
+            box = popup()
+            tray = dock()
+            if box and tray:
+                evidence[label] = dict(popup=box, dock_top=tray['y'])
+                if 0 <= box['x'] < box['x']+box['width'] <= width and 28 <= box['y'] < box['y']+box['height'] <= tray['y']:
+                    return box
+        return wait(settled, label, 3)
+
+    resize(1280, 800)
+    note = desk.open_app('Notes', 'org.luma.Probe', desktop_id='org.luma.Notes.desktop')
+    first = open_launcher()
+    assert first['width'] == 480, first
+    search()
+    desk.send('key', 'Down', 'End')
+    resize(640, 480)
+    wait(lambda: not popup() and desk.window('org.luma.Probe')['active'],
+         'the output change retires the old popup and restores focus to the original Notes')
+    record('an output change retires the old popup and restores the original app')
+    open_launcher()
+    compact = bounds('compact_reopened', 320)
+    assert compact['width'] == 296 and shell()['catalog_query'] == query
+    record('the actual Launcher stays within the compact primary work area')
+
+    search()
+    desk.send('key', 'Down', 'End')
+    tray = dock()
+    def last_result():
+        view = shell()['switcher_ui']['catalog_actions']
+        row = view['result']
+        if not row or view.get('result_desktop_id') != entries[-1]:
+            return None
+        evidence['last_result'] = dict(row=row, title=view['result_title'], in_view=view['result_in_view'])
+        if (compact['x'] <= tray['x']+row['x'] < tray['x']+row['x']+row['width'] <= compact['x']+compact['width']
+                and compact['y'] <= tray['y']+row['y'] < tray['y']+row['y']+row['height'] <= compact['y']+compact['height']
+                and view['result_in_view'] and view['result_title'] == {'lines': 2, 'truncated': False}):
+            return row
+
+    row = wait(last_result, 'the last result is fully visible with an untruncated two-line title')
+    record('the last result retains its full title in the compact list')
+    if not desk.remote:
+        shot = run/'compact-launcher.png'
+        capture(desk.session['display'], desk.session['xauthority'], shot, desk.session['host_window'])
+        evidence['screenshot'] = str(shot.relative_to(ROOT))
+    desk.click(tray, row)
+    window = wait(lambda: desk.window(APP_ID), 'the last scrolled launch target maps')
+    launches = helpers.read(run/'application-service-state.json')['launches']
+    launch, = [item for item in launches if item['desktop_id'] in entries]
+    assert launch['desktop_id'] == entries[-1] and launch['pid'] == window['pid']
+    wait(lambda: desk.window(APP_ID)['active'] and not popup(), 'the launched app receives focus as the popup closes')
+    record('End scrolls to the final row and a real click launches its app')
+
+    resize(1280, 800)
+    open_launcher()
+    assert bounds('wide_reopened', 640)['width'] == 480
+    desk.send('key', 'Escape')
+    wait(lambda: not popup() and desk.window(APP_ID)['id'] == window['id'] and desk.window(APP_ID)['active'],
+         'Escape after expansion returns to the launched window')
+    assert any(row['id'] == note['id'] for row in desk.state()['windows'])
+    record('after expansion the launcher regains its standard width and returns to the original focused window')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--compact', action='store_true')
     args = parser.parse_args()
     base = ROOT/'.local/verification'/f'launcher-search-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
     sources = [Path(__file__), ROOT/'shell/main.py', ROOT/'shell/Shell.qml', ROOT/'scripts/desktop_catalog.py',
                ROOT/'scripts/application_model.py', ROOT/'scripts/application_service.py', ROOT/'scripts/run-session.py',
-               ROOT/'scripts/validation_remote.py', ROOT/'scripts/verify-session-profile.py',
+               ROOT/'scripts/validation_remote.py', ROOT/'scripts/verify-session-profile.py', ROOT/'scripts/capture.py',
                ROOT/'tests/clients/launcher_probe.py', ROOT/'shell/catalog_search.py', ROOT/'scripts/launcher_pinyin.py',
                ROOT/'shell/search-requirements.txt']
     hashes = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources if p.exists()}
-    result = dict(passed=False, checks=[], source_sha256=hashes,
+    result = dict(passed=False, checks=[], source_sha256=hashes, compact={} if args.compact else None,
                   input_mode='authenticated RFB' if args.remote_input else 'native XTEST')
     paths = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in paths]
@@ -169,12 +274,20 @@ def main():
 
     try:
         locale = dict(LC_ALL='', LC_MESSAGES='fr_CA.UTF-8', LANG='C.UTF-8', XDG_DATA_DIRS=str(base/'system-data'))
-        with helpers.launch(run, home, None, remote=args.remote_input, demo=False, extra_env=locale) as (_, session):
+        flags = ('--profile', args.profile)
+        if args.compact:
+            flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
+        with helpers.launch(run, home, None, remote=args.remote_input, demo=False, extra_env=locale,
+                            extra_args=flags) as (_, session):
             result['running_core_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
-                    exercise(helpers.Desktop(run, session, control, remote), record)
+                    desk = helpers.Desktop(run, session, control, remote)
+                    if args.compact:
+                        exercise_compact(desk, record, result['compact'])
+                    else:
+                        exercise(desk, record)
                 finally:
                     if remote:
                         remote.close(control)
