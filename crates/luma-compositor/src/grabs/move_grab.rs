@@ -102,7 +102,18 @@ impl PointerGrab<Luma> for MoveSurfaceGrab {
                             .element_location(window)
                             .is_some_and(|location| location != self.initial_window_rect.loc)
                     {
-                        data.save_moved_window_placement(window);
+                        let source = data.output_for_rect(self.initial_window_rect);
+                        let destination = data.window_output(window);
+                        if source != destination {
+                            // The pointer grab must finish before the X11 reflow checks it.
+                            let window = window.clone();
+                            data.loop_handle.insert_idle(move |state| {
+                                state.reflow_floating_window(&window);
+                                state.save_moved_window_placement(&window);
+                            });
+                        } else {
+                            data.save_moved_window_placement(window);
+                        }
                     }
                 }
             }

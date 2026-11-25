@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Disconnect and reconnect a real Wayland output through native System Settings."""
+import argparse
 import hashlib
 import importlib.util
 import json
@@ -169,6 +170,9 @@ def exercise(desk, report, wallpaper_paths, record):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    args = parser.parse_args()
     base = ROOT/'.local/verification'/f'virtual-output-hotplug-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, profile, run = base/'home', base/'profile', base/'native'
     home.mkdir(parents=True, mode=0o700)
@@ -194,7 +198,7 @@ def main():
         print(name, flush=True)
 
     try:
-        flags = (*mixed.wallpaper.DUAL, '--virtual-secondary-scale', '1.5')
+        flags = (*mixed.wallpaper.DUAL, '--virtual-secondary-scale', '1.5', '--profile', args.profile)
         with helpers.launch(run, home, profile, extra_args=flags) as (_, session):
             report = dual.install_probe(base, profile, run)
             result['running_core_sha256'] = session['compositor_build']['sha256']

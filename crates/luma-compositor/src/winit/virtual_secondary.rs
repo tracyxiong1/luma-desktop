@@ -180,7 +180,7 @@ impl Luma {
                 continue;
             };
             if right.is_some() && affected_ids.contains(id) {
-                layout.output = Some(primary.clone());
+                layout.output = layout.before_output_fit.is_none().then(|| primary.clone());
                 layout.fullscreen = false;
                 layout.drag_restore = None;
             }

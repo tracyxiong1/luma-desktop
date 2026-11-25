@@ -88,6 +88,7 @@ impl WindowLayout {
         if let Some(fit) = self.configured_floating_fit.take() {
             self.before_output_fit = self.floating.map(|rect| rect.size);
             self.floating = Some(fit);
+            self.output = None;
         }
     }
 

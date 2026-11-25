@@ -160,6 +160,13 @@ class RemoteInput:
         assert code==202, body
         return dict(status='accepted',**body)
 
+    def set_secondary_connected(self, connected):
+        self.sequence += 1
+        code, _, body = self.http('/output/secondary', dict(lease=self.lease, sequence=self.sequence,
+                                                            connected=connected))
+        assert code == 202, body
+        return dict(status='accepted', **body)
+
     def close(self, control):
         if self.socket is None:
             return None
