@@ -132,6 +132,27 @@ def exercise(desk, remote, managed, hold, result):
     wait(lambda: editor_contains('Before after'), 'same Notes editor accepts input after changing output')
     result['checks'].append('live_resize_keeps_window_and_editable_text')
 
+    def resize_handle():
+        state = NOTES['diagnostic'](desk.run, original)[1]
+        handles = state.get('chrome', {}).get('resizeFrame', {}).get('handles', [])
+        handle = next((value for value in handles if value['name'] == 'bottomRight'), None)
+        if handle:
+            return dict(x=handle['x'], y=handle['y'], width=handle['w'], height=handle['h'])
+
+    handle = wait(resize_handle, 'the fitted window has a real bottom-right resize handle')
+    NOTES['application'].placement.drag(desk, handle, -60, -32, window=resized)
+    def manually_resized():
+        state = observe(original, 'manual_resize')
+        if state and abs(state['width'] - 540) <= 1 and abs(state['height'] - 300) <= 1:
+            return state['width'], state['height']
+
+    chosen = wait(manually_resized, 'user resize commits a new floating size')
+    assert configure(960, 720) == wide
+    wait(lambda: (state := observe(original, 'after_expand')) and fits(state, wide, chosen),
+         'wider output preserves the user-selected size')
+    assert editor_contains('Before after')
+    result['checks'].append('manual_resize_takes_precedence_over_the_pre_fit_size')
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -145,6 +166,7 @@ def main():
     hold = delay_work_area(report)
     pythonpath = os.pathsep.join(filter(None, (str(report), os.environ.get('PYTHONPATH'))))
     paths = ('shell/main.py', 'shell/Probe.qml', 'shell/notes_windows.py', 'scripts/output_observer.py',
+             'crates/luma-compositor/src/window_layout.rs', 'crates/luma-compositor/src/handlers/xdg_shell.rs',
              'scripts/verify-notes-output-layout.py')
     result = dict(passed=False, remote=args.remote_input, managed=args.managed, checks=[],
                   sources={path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths})

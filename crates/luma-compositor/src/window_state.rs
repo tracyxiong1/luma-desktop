@@ -163,10 +163,16 @@ impl Luma {
                     top.with_pending_state(|state| {
                         state.states.unset(xdg_toplevel::State::Suspended);
                     });
-                    if self.window_layouts.contains_key(&window) {
-                        self.configure_window_layout(&window);
-                    } else {
-                        crate::gtk_shell::send_pending_configure(top);
+                    if !self.reflow_floating_window(&window) {
+                        if self
+                            .window_layouts
+                            .get(&window)
+                            .is_some_and(|layout| layout.before_output_fit.is_none())
+                        {
+                            self.configure_window_layout(&window);
+                        } else {
+                            crate::gtk_shell::send_pending_configure(top);
+                        }
                     }
                 }
             }

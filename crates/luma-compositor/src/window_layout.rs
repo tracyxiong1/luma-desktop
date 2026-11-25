@@ -9,7 +9,7 @@ use smithay::{
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::protocol::wl_surface::WlSurface,
     },
-    utils::{Logical, Point, Rectangle, Serial},
+    utils::{Logical, Point, Rectangle, Serial, Size},
     wayland::{
         compositor::with_states,
         shell::xdg::{ToplevelSurface, XdgToplevelSurfaceData},
@@ -48,6 +48,7 @@ pub struct WindowLayout {
     pub(crate) save_on_commit: bool,
     pub(crate) minimize_on_commit: bool,
     pub(crate) output: Option<Output>,
+    pub(crate) before_output_fit: Option<Size<i32, Logical>>,
 }
 
 impl WindowLayout {
@@ -155,6 +156,72 @@ impl Luma {
 
     pub(crate) fn window_work_area(&self, window: &Window) -> Option<Rectangle<i32, Logical>> {
         self.output_work_area(self.window_output(window)?)
+    }
+
+    /// Resize an ordinary mapped window when its output changes. Remember the
+    /// original size while the output still constrains it, without checkpointing a temporary size.
+    pub(crate) fn reflow_floating_window(&mut self, window: &Window) -> bool {
+        let Some(top) = window.toplevel() else {
+            return false;
+        };
+        if top.parent().is_some()
+            || crate::grabs::resize_grab::in_progress(top.wl_surface())
+            || self.is_shell(window)
+            || self.is_trusted_portal_window(window)
+            || !self.mapped_windows.contains(window)
+            || self.window_is_constrained(window)
+        {
+            return false;
+        }
+        let Some(rect) = self.space.element_geometry(window) else {
+            return false;
+        };
+        let Some(area) = self.window_work_area(window) else {
+            return false;
+        };
+        let previous = self.window_layouts.get(window);
+        if previous.is_some_and(|layout| layout.before_output_fit.is_none()) {
+            return false;
+        }
+        let pending = previous.is_some_and(WindowLayout::is_pending);
+        let last_target = previous
+            .and_then(|layout| layout.floating)
+            .map(|rect| rect.size);
+        let preferred = previous
+            .filter(|_| pending || last_target == Some(rect.size))
+            .and_then(|layout| layout.before_output_fit)
+            .unwrap_or(rect.size);
+        let target = (preferred.w.min(area.size.w), preferred.h.min(area.size.h)).into();
+        if target == rect.size && !pending {
+            if preferred == target {
+                self.cancel_output_fit(window);
+            }
+            return false;
+        }
+        if last_target == Some(target) || size_refusal(window, target).is_some() {
+            return false;
+        }
+        self.window_layouts.insert(
+            window.clone(),
+            WindowLayout {
+                floating: Some(Rectangle::new(rect.loc, target)),
+                before_output_fit: Some(preferred),
+                ..Default::default()
+            },
+        );
+        self.configure_window_layout(window);
+        true
+    }
+
+    pub(crate) fn cancel_output_fit(&mut self, window: &Window) -> bool {
+        let is_fit = self
+            .window_layouts
+            .get(window)
+            .is_some_and(|layout| layout.before_output_fit.is_some());
+        if is_fit {
+            self.window_layouts.remove(window);
+        }
+        is_fit
     }
 
     pub fn window_is_maximized(&self, window: &Window) -> bool {
@@ -283,6 +350,9 @@ impl Luma {
         let output = output.or_else(|| self.window_output(window).cloned());
         let layout = self.window_layouts.entry(window.clone()).or_default();
         layout.output = output;
+        if layout.before_output_fit.take().is_some() {
+            layout.floating = None;
+        }
         layout.floating.get_or_insert(floating);
         layout.tile = Some(tile);
         layout.drag_restore = None;
@@ -302,6 +372,10 @@ impl Luma {
             return false;
         }
         let mut layout = self.window_layouts.get(window).cloned().unwrap_or_default();
+        if layout.before_output_fit.take().is_some() {
+            layout.pending = None;
+            layout.floating = self.retained_geometry(window);
+        }
         layout.drag_restore = None;
         if let Some(tile) = Tile::from_command(command) {
             if !self.can_tile(window)
@@ -435,6 +509,9 @@ impl Luma {
         let Some(mut layout) = self.window_layouts.get(window).cloned() else {
             return;
         };
+        if layout.before_output_fit.is_some() && layout.pending.is_none() {
+            return;
+        }
         let current = with_states(top.wl_surface(), |states| {
             states
                 .data_map
@@ -517,6 +594,10 @@ impl Luma {
             // An older floating commit must not move a dragged window back
             // to its original location before the tile configure is applied.
             None
+        } else if layout.before_output_fit.is_some() {
+            self.space
+                .element_location(window)
+                .map(|loc| self.clamp_window_location(window, loc))
         } else {
             layout
                 .floating
@@ -541,6 +622,12 @@ impl Luma {
             && layout.maximized == (false, false)
             && !layout.fullscreen
             && layout.tile.is_none()
+            && layout.before_output_fit.is_none_or(|preferred| {
+                size == preferred
+                    && layout
+                        .floating
+                        .is_some_and(|target| target.size == preferred)
+            })
         {
             self.window_layouts.remove(window);
         } else if latest_committed {

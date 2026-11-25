@@ -139,14 +139,17 @@ impl Luma {
                 self.relocate_window(&window, position);
             }
             self.update_window_scale(&window);
+            self.reflow_floating_window(&window);
         }
         let constrained: Vec<_> = self
             .window_layouts
-            .keys()
+            .iter()
             // A suspended client may acknowledge without redrawing. Reflow
             // its layout when it is mapped again, before requiring a buffer.
-            .filter(|window| !self.minimized_windows.contains_key(*window))
-            .cloned()
+            .filter(|(window, layout)| {
+                !self.minimized_windows.contains_key(*window) && layout.before_output_fit.is_none()
+            })
+            .map(|(window, _)| window.clone())
             .collect();
         for window in constrained {
             self.configure_window_layout(&window);

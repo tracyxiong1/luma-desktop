@@ -349,6 +349,15 @@ pub fn cancel(surface: &WlSurface) {
     ResizeSurfaceState::with(surface, |state| *state = ResizeSurfaceState::Idle);
 }
 
+pub(crate) fn in_progress(surface: &WlSurface) -> bool {
+    compositor::with_states(surface, |states| {
+        states
+            .data_map
+            .get::<RefCell<ResizeSurfaceState>>()
+            .is_some_and(|state| *state.borrow() != ResizeSurfaceState::Idle)
+    })
+}
+
 /// State of the resize operation.
 ///
 /// It is stored inside of WlSurface,

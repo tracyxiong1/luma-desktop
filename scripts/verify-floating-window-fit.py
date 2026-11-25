@@ -14,6 +14,7 @@ from control_client import ControlClient
 from desktop_catalog import read_entry
 from terminal_session import APP_ID as TERMINAL
 from validation import wait
+from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,12 +22,15 @@ SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 CHROME, CHROME_DESKTOP = 'google-chrome', 'org.luma.ChromeFitProbe.desktop'
 
 
-def exercise(desk, remote, home, browser, result):
-    reply = (remote.configure_output(640, 480, 1.5) if remote else
-             desk.control.request('configure_output', width=640, height=480, scale=1.5))
-    assert reply['status'] == 'accepted', reply
-    output = wait(lambda: output if (output := desk.state()['outputs'][0])['presented_configuration_id']
-                  == reply['configuration_id'] else None, 'narrow output is presented')
+def exercise(desk, remote, home, browser, live_output, result):
+    def configure(width, height):
+        reply = (remote.configure_output(width, height, 1.5) if remote else
+                 desk.control.request('configure_output', width=width, height=height, scale=1.5))
+        assert reply['status'] == 'accepted', reply
+        return wait(lambda: output if (output := desk.state()['outputs'][0])['presented_configuration_id']
+                    == reply['configuration_id'] else None, 'the requested output is presented')
+
+    output = configure(1280, 900) if live_output else configure(640, 480)
     area = result['work_area'] = output['work_area']
     data = desk.run/'data'
     terminal_desktop = TERMINAL+'.desktop'
@@ -75,7 +79,56 @@ def exercise(desk, remote, home, browser, result):
         result['checks'].append(app+'_original_floating_window_fits')
         return window
 
-    open_fitted('Luma Terminal', TERMINAL, terminal_desktop)
+    if live_output:
+        terminal = desk.open_app('Luma Terminal', TERMINAL, desktop_id=terminal_desktop)
+        chrome = desk.open_app('Google Chrome', CHROME, desktop_id=CHROME_DESKTOP)
+        wait(lambda: desk.window(CHROME)['active'], 'Chrome owns focus before resizing')
+        original = {TERMINAL: terminal, CHROME: chrome}
+        fields = ('id', 'pid', 'x', 'y', 'width', 'height', 'buffer', 'active')
+        result['before_change'] = {app: {name: desk.window(app)[name] for name in fields} for app in original}
+
+        def fitted_windows(work_area, snapshots):
+            for app, window in original.items():
+                width, height = (min(window[axis], work_area[axis]) for axis in ('width', 'height'))
+
+                def settled():
+                    current = desk.window(app)
+                    if not current:
+                        return None
+                    snapshots[app] = {name: current[name] for name in fields}
+                    x, y = current['x'], current['y']
+                    if not (work_area['x'] <= x <= work_area['x'] + work_area['width'] - width
+                            and work_area['y'] <= y <= work_area['y'] + work_area['height'] - height):
+                        return None
+                    return observe(app, window, dict(x=x, y=y, width=width, height=height))
+
+                wait(settled, 'existing '+app+' fits the new work area', 5)
+
+        output = configure(640, 480)
+        area = result['work_area'] = output['work_area']
+        assert all(window['width'] > area['width'] and window['height'] > area['height'] for window in original.values())
+        fitted_windows(area, result['after_change'])
+        result['checks'].append('both_original_floating_windows_fit_after_output_change')
+        output = configure(900, 652)
+        fitted_windows(output['work_area'], result.setdefault('intermediate', {}))
+        result['checks'].append('each_axis_fits_the_intermediate_work_area')
+        output = configure(1280, 900)
+        fitted_windows(output['work_area'], result.setdefault('reexpanded', {}))
+        result['checks'].append('original_window_sizes_return_when_space_is_available')
+        assert desk.window(CHROME)['active'] and not desk.window(TERMINAL)['active']
+        result['checks'].append('output_change_preserves_the_foreground_app')
+        activate_window_menu(desk.control, desk.run, terminal['id'], desk.send, operation='minimize')
+        wait(lambda: any(w['id'] == terminal['id'] and w['minimized'] for w in desk.state()['windows']),
+             'the real Terminal is minimized before the output changes')
+        output = configure(640, 480)
+        terminal_again = desk.open_app('Luma Terminal', TERMINAL, desktop_id=terminal_desktop)
+        assert terminal_again['id'] == terminal['id'] and terminal_again['pid'] == terminal['pid']
+        wait(lambda: desk.window(TERMINAL)['active'], 'Terminal receives focus after reselection')
+        fitted_windows(area, result['windows'])
+        result['checks'].append('restoring_the_minimized_terminal_fits_the_current_output')
+    else:
+        open_fitted('Luma Terminal', TERMINAL, terminal_desktop)
+
     wait((home/'terminal-ready').exists, 'the interactive PTY is ready')
     desk.send('type', '--clearmodifiers', '--', 'stty size > grid.txt')
     desk.send('key', 'Return')
@@ -85,7 +138,12 @@ def exercise(desk, remote, home, browser, result):
     assert 0 < rows < 26 and 0 < columns < 88
     result['checks'].append('keyboard_and_pty_grid_follow_the_smaller_terminal')
 
-    chrome = open_fitted('Google Chrome', CHROME, CHROME_DESKTOP)
+    if live_output:
+        current = desk.open_app('Google Chrome', CHROME, desktop_id=CHROME_DESKTOP)
+        assert current['id'] == chrome['id'] and current['pid'] == chrome['pid']
+        wait(lambda: desk.window(CHROME)['active'], 'Chrome receives focus after reselection')
+    else:
+        chrome = open_fitted('Google Chrome', CHROME, CHROME_DESKTOP)
     desk.send('key', 'F11')
     full = {name: output[name] for name in ('x', 'y', 'width', 'height')}
     result['chrome_fullscreen'] = wait(lambda: observe(CHROME, chrome, full, fullscreen=True), 'Chrome enters full output')
@@ -97,13 +155,18 @@ def exercise(desk, remote, home, browser, result):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--live-output', action='store_true', help='change the output with both windows already open')
     args = parser.parse_args()
     base = ROOT/'.local/verification'
     report = Path(tempfile.mkdtemp(prefix='floating-window-fit-', dir=base))
     print(report, flush=True)
     paths = ('crates/luma-compositor/src/handlers/compositor.rs', 'crates/luma-compositor/src/focus.rs',
-             'crates/luma-compositor/src/window_layout.rs', 'scripts/verify-floating-window-fit.py')
-    result = dict(passed=False, remote=args.remote_input, checks=[], windows={}, first_mapped={},
+             'crates/luma-compositor/src/handlers/scaling.rs', 'crates/luma-compositor/src/handlers/xdg_shell.rs',
+             'crates/luma-compositor/src/window_layout.rs', 'crates/luma-compositor/src/window_state.rs',
+             'crates/luma-compositor/src/grabs/resize_grab.rs', 'scripts/validation_dock.py',
+             'scripts/verify-floating-window-fit.py')
+    result = dict(passed=False, remote=args.remote_input, live_output=args.live_output,
+                  checks=[], windows={}, first_mapped={}, after_change={},
                   sources={name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in paths})
     try:
         browser = shutil.which('google-chrome-stable')
@@ -121,7 +184,8 @@ def main():
                 with ControlClient(session['runtime']) as control:
                     remote = RemoteInput(session, run, control) if args.remote_input else None
                     try:
-                        exercise(SESSION['Desktop'](run, session, control, remote), remote, home, browser, result)
+                        exercise(SESSION['Desktop'](run, session, control, remote), remote, home, browser,
+                                 args.live_output, result)
                     finally:
                         if remote:
                             remote.close(control)

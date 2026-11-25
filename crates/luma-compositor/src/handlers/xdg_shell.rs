@@ -231,9 +231,13 @@ impl XdgShellHandler for Luma {
             };
             let initial_window_location = self.space.element_location(&window).unwrap();
             let initial_window_size = window.geometry().size;
+            let canceled_fit = self.cancel_output_fit(&window);
 
             surface.with_pending_state(|state| {
                 state.states.set(xdg_toplevel::State::Resizing);
+                if canceled_fit {
+                    state.size = Some(initial_window_size);
+                }
             });
 
             crate::gtk_shell::send_pending_configure(&surface);
