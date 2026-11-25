@@ -188,12 +188,54 @@ bus.call_sync(sys.argv[1], sys.argv[2], 'org.gtk.Actions', sys.argv[3],
     wait(lambda: title() == 'GTK 4 optional action · 1', 'only the fresh activation reaches the restored action')
     record('hiding the selected action cancels held Enter and showing it allows one fresh activation')
 
+    commands = menu()['entries'][1]['children']
+    assert commands[0]['enabled'] is False and commands[-1]['enabled'] is False
+    assert any(row['kind'] == 'heading' for row in commands)
+    rows = {row['label']: index for index, row in enumerate(commands)}
+    open_root(keyboard=True)
+    desk.send('key', 'Down')
+    wait(lambda: menu().get('selection') == 1, 'the Commands submenu is focused')
+    turn_page('Right', 1, 'Commands')
+
+    def focused_command(name):
+        def current():
+            if menu().get('selection') == rows[name]:
+                return a11y.find(name, 'menu item', focused=True)
+        return wait(current, f'{name} has visible keyboard focus, last index {menu().get("selection")}', 5)
+
+    focused_command('Command 01')
+    desk.send('key', 'End')
+    last = focused_command('Command 16')
+    x, y, width, height = last['rect']
+    area = a11y.node('Commands', 'list')['rect']
+    assert area[0] <= x and area[1] <= y
+    assert x+width <= area[0]+area[2] and y+height <= area[1]+area[3], (last, area)
+    desk.send('key', 'Down')
+    focused_command('Command 16')
+    record('End scrolls to the last enabled command and Down stops before the unavailable tail', bounds=last['rect'])
+
+    desk.send('key', 'Home')
+    focused_command('Command 01')
+    desk.send('key', 'Down')
+    focused_command('Command 02')
+    desk.send('key', 'Up')
+    focused_command('Command 01')
+    record('Home, Down, and Up skip headings and disabled commands')
+
+    desk.send('key', 'End')
+    focused_command('Command 16')
+    desk.send('key', 'Return')
+    wait(lambda: title() == 'GTK 4 command 16' and not menu().get('opened'),
+         'Enter dispatches precisely the focused command to the original GTK window')
+    record('Enter invokes the last enabled command in the original GTK application')
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--xwayland', action='store_true')
     parser.add_argument('--orca-runtime', type=Path)
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='gtk4-application-menu-', dir=ROOT/'.local/verification'))
     run, home = base/'session', base/'home'
@@ -218,7 +260,8 @@ def main():
     try:
         environment = {'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1', 'GSETTINGS_BACKEND': 'memory'}
         backend = '--with-gtk4-x11' if args.xwayland else '--with-gtk4'
-        with SESSION['launch'](run, home, None, remote=args.remote_input, extra_args=(backend,),
+        with SESSION['launch'](run, home, None, remote=args.remote_input,
+                               extra_args=(backend, '--profile', args.profile),
                                extra_env=environment) as (proc, session):
             result['compositor_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:

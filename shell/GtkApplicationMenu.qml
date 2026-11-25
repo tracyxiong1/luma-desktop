@@ -46,12 +46,24 @@ Popup {
     function openAccessible() {
         if (bridge.beginPopupAccessible(menu)) open()
     }
+    function selectableRow(start, direction) {
+        for (let index = start; index >= 0 && index < rowCount; index += direction) {
+            const row = page.rows[index]
+            if (row.kind === "submenu" || (row.kind === "action" && row.enabled))
+                return index
+        }
+        return -1
+    }
     function focusRow(index) {
         if (!visible) return
-        if (page.rows[index]?.kind === "heading")
-            index = page.rows.findIndex(row => row.kind !== "heading")
         list.currentIndex = index
+        if (index >= 0) list.positionViewAtIndex(index, ListView.Contain)
         list.forceActiveFocus()
+    }
+    function focusFirst() { focusRow(selectableRow(0, 1)) }
+    function moveSelection(start, direction) {
+        const index = selectableRow(start, direction)
+        if (index >= 0) focusRow(index)
     }
     function beginPreparation(index, menuId) {
         const opening = bridge.windowMenuOpening(menu)
@@ -61,7 +73,7 @@ Popup {
     }
     function visit(index, menuId) {
         path = [...path, {index: index, menuId: menuId}]
-        Qt.callLater(focusRow, 0)
+        Qt.callLater(focusFirst)
     }
     function openSubmenu(index) {
         const menuId = page.rows[index]?.menu_id
@@ -86,7 +98,7 @@ Popup {
     }
     onOpened: {
         beginPreparation(-1, 0)
-        focusRow(0)
+        focusFirst()
     }
     onClosed: pending = null
     onPreparingChanged: if (!preparing) showLoading = false
@@ -110,7 +122,7 @@ Popup {
                         && menu.bridge.windowMenuFocused(menu)) {
                     menu.originalTopology = menu.source.topology
                     if (requested.index >= 0) menu.visit(requested.index, requested.menuId)
-                    else Qt.callLater(menu.focusRow, 0)
+                    else Qt.callLater(menu.focusFirst)
                     return
                 }
             }
@@ -160,11 +172,19 @@ Popup {
                 const pagePath = menu.path.map(step => step.menuId ?? step.index).join("/")
                 return Array.from({length: menu.rowCount}, (_, index) => pagePath + ":" + index)
             }
-            keyNavigationEnabled: true
+            keyNavigationEnabled: false
             Accessible.name: menu.depth ? menu.page.title : qsTr("Application actions")
             Accessible.role: Accessible.List
             Keys.onLeftPressed: event => {
                 if ((menu.depth || menu.preparing) && !event.isAutoRepeat) menu.back()
+            }
+            Keys.onUpPressed: menu.moveSelection(currentIndex < 0 ? count - 1 : currentIndex - 1, -1)
+            Keys.onDownPressed: menu.moveSelection(currentIndex + 1, 1)
+            Keys.onPressed: function(event) {
+                if (event.key === Qt.Key_Home) menu.moveSelection(0, 1)
+                else if (event.key === Qt.Key_End) menu.moveSelection(count - 1, -1)
+                else return
+                event.accepted = true
             }
             delegate: ItemDelegate {
                 id: row

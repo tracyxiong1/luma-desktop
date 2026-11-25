@@ -35,6 +35,15 @@ class MenuProbe(Gtk.Application):
             view.append_item(item)
         tools.append_submenu('View', view)
         menu.append_submenu('Tools', tools)
+        commands, items = Gio.Menu(), Gio.Menu()
+        commands.append('Unavailable first', 'win.disabled-command')
+        for index in range(1, 17):
+            if index == 2:
+                items.append('Unavailable between commands', 'win.disabled-command')
+            items.append(f'Command {index:02}', f'win.command::{index:02}')
+        commands.append_section('Commands list', items)
+        commands.append('Unavailable last', 'win.disabled-command')
+        menu.append_submenu('Commands', commands)
         self.set_menubar(menu)
 
     def do_activate(self):
@@ -56,6 +65,12 @@ class MenuProbe(Gtk.Application):
         visibility = Gio.SimpleAction.new('visibility', GLib.VariantType.new('b'))
         visibility.connect('activate', self.set_visibility)
         self.window.add_action(visibility)
+        disabled = Gio.SimpleAction.new('disabled-command', None)
+        disabled.set_enabled(False)
+        self.window.add_action(disabled)
+        command = Gio.SimpleAction.new('command', GLib.VariantType.new('s'))
+        command.connect('activate', self.run_command)
+        self.window.add_action(command)
         self.window.set_child(Gtk.Label(label='GTK 4 application menu'))
         self.update_title()
         self.window.present()
@@ -74,6 +89,9 @@ class MenuProbe(Gtk.Application):
             self.window.add_action(self.optional)
         else:
             self.window.remove_action('optional')
+
+    def run_command(self, _action, target):
+        self.window.set_title('GTK 4 command ' + target.get_string())
 
 
 if __name__ == '__main__':
