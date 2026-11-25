@@ -535,6 +535,7 @@ Dock 现按应用实例显示，主按钮激活最近使用的窗口；数量按
 逐窗菜单选择原父窗口，再由合成器把焦点交给其模态窗口。新对话框晚于首帧取得 Wayland 窗口归属时，也会重新检查焦点。原生与认证 RFB 的 Qt 模态专项各通过 14 项，包括后台对话框和 Dock 期间的归属变化。`python3 scripts/verify-modal.py` 与附加 `--remote-input` 分别运行相同矩阵。[模态焦点验证](docs/verification/2026-11-19-m1-native-modal-admission.md)
 [Dock 验证](docs/verification/2026-11-06-m1-dock-applications.md)包含登记期间点击、成员销毁、Shell 重启和原生菜单缩放。
 点击 Dock 的 **L** 打开应用目录，按名称、ID 或说明搜索，再按 Enter 或点击启动。
+主屏较窄时，启动器保持在主屏内，底边位于 Dock 上方。结果名称可显示两行，按 End 可滚动到末项。[窄屏启动器验证](docs/verification/2026-11-19-m1-launcher-catalog-live.md#窄屏启动器)
 失败时保留列表并提供原因与 Retry；直接进程的启动中、无窗口、失败和退出状态可见，Shell 重启后恢复。
 [启动器验证](docs/verification/2026-11-06-m1-application-launcher.md)记录 9 项目录、6 项服务和 10 项真实界面检查。
 应用目录打开后可用 Tab、Shift+Tab、方向键、Home/End 和 Enter 搜索、选择、重试与关闭。
