@@ -14,6 +14,7 @@ import subprocess
 import tempfile
 
 from control_client import ControlClient
+from releasectl import STAGE_LEASE, STAGE_PREFIX, stage_identity
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
 
@@ -183,6 +184,20 @@ def main():
         assert not (store/'versions/cancelled').exists() and not list((store/'versions').glob('.build-*'))
         assert cli(store, 'status') == first
         record('SIGTERM interrupts a queued stage while another operation still holds the staging lock')
+
+        interrupted = Path(tempfile.mkdtemp(prefix=STAGE_PREFIX, dir=store/'versions'))
+        lease_path = interrupted.with_suffix('.lease')
+        (interrupted/'sample').write_text('isolated interrupted build')
+        interrupted.chmod(0o555)
+        with lease_path.open('xb') as lease:
+            lease.write(STAGE_LEASE + stage_identity(interrupted.lstat()))
+            lease.flush()
+            fcntl.flock(lease, fcntl.LOCK_EX)
+            assert cli(store, 'stage', args.before, '--revision', original['commit'], *options) == original
+            assert interrupted.is_dir() and lease_path.is_file()
+        assert cli(store, 'stage', args.before, '--revision', original['commit'], *options) == original
+        assert not interrupted.exists() and not lease_path.exists() and cli(store, 'status') == first
+        record('stage preserves a live staging lease and reclaims the sealed worktree after it is released')
 
         future = roots[args.after]/'shell/TopPanel.qml'
         pristine, mode = future.read_bytes(), stat.S_IMODE(future.stat().st_mode)

@@ -31,6 +31,24 @@ QT_RUNTIME_ENV = 'LUMA_QT_RUNTIME_PREFIX'
 MANIFEST = 'bundle.json'
 REMOTE_PACKAGES = 'dependencies/remote-packages.sha256'
 VIDEO_PACKAGES = 'dependencies/webrtc-packages.sha256'
+STAGE_PREFIX = '.build-stage-'
+STAGE_LEASE = b'luma.release-stage.v1\n'
+
+
+def stage_identity(info):
+    return f'{info.st_dev}:{info.st_ino}\n'.encode()
+
+
+def remove_worktree(directory):
+    if os.path.lexists(directory):
+        # Sealing removes write access from directories. Only change modes
+        # within this private staging payload, without following any links.
+        for root, _, _ in os.walk(directory, followlinks=False):
+            path = Path(root)
+            if path.is_symlink():
+                raise ValueError(f'Staging payload is a symlink: {path}')
+            path.chmod(stat.S_IMODE(path.stat().st_mode) | 0o700, follow_symlinks=False)
+        shutil.rmtree(directory)
 
 
 class StageCancelled(Exception):
@@ -44,6 +62,11 @@ class StageWork:
         self.waiting = False
         self.published = False
         self.isolate_commands = False
+        self.lease_fd = None
+
+    @property
+    def pass_fds(self):
+        return () if self.lease_fd is None else (self.lease_fd,)
 
     def check(self):
         if self.signum is not None and not self.published:
@@ -80,22 +103,69 @@ class StageWork:
 
     def run(self, args, **options):
         with self.defer_interrupt():
-            return subprocess.run(args, start_new_session=self.isolate_commands, **options)
+            return subprocess.run(args, start_new_session=self.isolate_commands,
+                                  pass_fds=self.pass_fds, **options)
 
     def output(self, args, **options):
         return self.run(args, check=True, stdout=subprocess.PIPE, **options).stdout
 
     @contextmanager
     def directory(self, parent):
-        temporary = None
+        directory = None
+        marker = None
         try:
             with self.defer_interrupt():
-                temporary = tempfile.TemporaryDirectory(prefix='.build-', dir=parent)
-            yield Path(temporary.name)
+                directory = Path(tempfile.mkdtemp(prefix=STAGE_PREFIX, dir=parent))
+                marker = directory.with_suffix('.lease')
+                self.lease_fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600)
+                fcntl.flock(self.lease_fd, fcntl.LOCK_EX)
+                with os.fdopen(self.lease_fd, 'wb', closefd=False) as lease:
+                    lease.write(STAGE_LEASE + stage_identity(directory.lstat()))
+            yield directory
         finally:
-            if temporary is not None:
+            if directory is not None:
                 with self.defer_interrupt():
-                    temporary.cleanup()
+                    try:
+                        remove_worktree(directory)
+                        # Keep the marker until the payload is gone so a
+                        # second interrupted cleanup can retry.
+                        if self.lease_fd is not None:
+                            marker.unlink()
+                    finally:
+                        if self.lease_fd is not None:
+                            os.close(self.lease_fd)
+                            self.lease_fd = None
+
+    def recover(self, parent):
+        for marker in sorted(parent.glob(f'{STAGE_PREFIX}*.lease')):
+            try:
+                fd = os.open(marker, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
+            except OSError:
+                continue
+            try:
+                info = os.fstat(fd)
+                if not stat.S_ISREG(info.st_mode) or info.st_uid != os.getuid() or info.st_nlink != 1:
+                    continue
+                try:
+                    fcntl.flock(fd, fcntl.LOCK_EX | fcntl.LOCK_NB)
+                except BlockingIOError:
+                    # A subprocess still holds the same open file description.
+                    continue
+                record = os.read(fd, 128)
+                identity = record.removeprefix(STAGE_LEASE)
+                if identity == record or not re.fullmatch(rb'[0-9]+:[0-9]+\n', identity):
+                    continue
+                directory = marker.with_suffix('')
+                if os.path.lexists(directory):
+                    info = directory.lstat()
+                    if (not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid()
+                            or info.st_mode & 0o022 or stage_identity(info) != identity):
+                        continue
+                with self.defer_interrupt():
+                    remove_worktree(directory)
+                    marker.unlink()
+            finally:
+                os.close(fd)
 
 
 def version_name(value):
@@ -130,7 +200,7 @@ def resolve_revision(revision, work):
 def archive_revision(commit, destination, work):
     with work.defer_interrupt(), subprocess.Popen(
             ['git', 'archive', '--format=tar', commit], cwd=ROOT, stdout=subprocess.PIPE,
-            start_new_session=work.isolate_commands) as git:
+            start_new_session=work.isolate_commands, pass_fds=work.pass_fds) as git:
         with tarfile.open(fileobj=git.stdout, mode='r|') as archive:
             for member in archive:
                 path = Path(member.name)
@@ -455,6 +525,7 @@ class Releases:
         # A concurrent retry shares the sealed result without repeating the build.
         # Keep activation and launch independent of the build duration.
         with self.locked('.stage.lock'):
+            work.recover(self.versions)
             if os.path.lexists(target):
                 return reuse()
             with work.directory(self.versions) as candidate:
