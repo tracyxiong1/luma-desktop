@@ -741,6 +741,8 @@ read -r luma_video_address
 
 本机版本包可用 `export` 导出为归档。接收方使用生产方提供的 SHA-256 执行 `install`，然后用已有的 `launch --bundle` 预览或用 `activate` 切换默认版本。[版本包导出与安装验证](docs/verification/2026-11-20-m3-release-archives.md)
 
+重复安装同一份归档时，工具会重新校验归档和本地封存文件，再复用原目录。没有安装记录的旧版本会完整核对一次。内容不同的同名归档需要用新版本名重新装配。[归档重试验证](docs/verification/2026-11-20-m3-release-archives.md#重复安装复用封存版本)
+
 ```bash
 /usr/bin/python3 scripts/releasectl.py export desktop-1 desktop-1.tar.gz
 read -r bundle_sha256
