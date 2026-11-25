@@ -177,11 +177,16 @@ def open_window_menu(control, run, window_id, send_input):
         wait(advanced, 'Qt handles the actual Dock navigation key')
     else:
         raise AssertionError('Original application is not reachable in the Dock')
+    previous_openings = {m['opening'] for m in ui().get('window_menus', []) if m['opening']}
     send_input('key', 'Down')
 
     def menu():
-        return next((m for m in ui().get('window_menus',[])
-                     if m['application']==application and m['visible'] and m['opening']), None)
+        # The application association can change while Qt opens the popup.
+        # Match the original window and a new opening for this key press.
+        menus = [m for m in ui().get('window_menus', [])
+                 if m['visible'] and m['opening'] and m['opening'] not in previous_openings
+                 and any(item['window'] == str(window_id) for item in m['items'])]
+        return menus[0] if len(menus) == 1 else None
     try:
         opened = wait(menu, 'actual original window menu opens')
     except AssertionError as error:
@@ -205,7 +210,6 @@ def open_window_menu(control, run, window_id, send_input):
     opening = opened['opening']
     wait(lambda: (current := menu()) and current['opening']==opening and current['native_focused'],
          'original popup QWindow receives native keyboard focus')
-    assert any(item['window']==str(window_id) for item in opened['items']), 'Original target missing from menu'
     return menu, opened, visited
 
 
