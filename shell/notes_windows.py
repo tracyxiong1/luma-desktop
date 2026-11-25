@@ -69,10 +69,11 @@ class WindowList:
 class NotesWindows(QObject):
     changed = Signal()
 
-    def __init__(self, state_home, appearance, url, probe_factory):
+    def __init__(self, state_home, appearance, outputs, url, probe_factory):
         super().__init__()
         self.book = WindowList(state_home)
         self.appearance = appearance
+        self.outputs = outputs
         self.url = QUrl.fromLocalFile(str(url))
         self.probe_factory = probe_factory
         self.opened = {}
@@ -112,6 +113,7 @@ class NotesWindows(QObject):
         context.setContextProperty('theme', self.appearance)
         context.setContextProperty('noteDocument', notes)
         context.setContextProperty('notesWindows', self)
+        context.setContextProperty('noteOutputs', self.outputs)
         context.setContextProperty('probe', probe)
         engine.load(self.url)
         roots = engine.rootObjects()
@@ -127,7 +129,7 @@ class NotesWindows(QObject):
         if not self.placement or not self.placement.tag(window, slot, identity):
             self.placement_error = 'Notes window positions could not be restored.'
         notes.start()
-        window.show()
+        self.outputs.show_fitted_window(window)
         self.error = ''
         self.changed.emit()
         return True

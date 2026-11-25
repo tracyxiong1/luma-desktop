@@ -1,0 +1,175 @@
+#!/usr/bin/env python3
+"""Verify Notes fits both its initial and a changed output work area."""
+import argparse
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import tempfile
+import traceback
+
+from control_client import ControlClient
+from validation import wait
+from validation_remote import RemoteInput
+
+ROOT = Path(__file__).resolve().parents[1]
+NOTES = runpy.run_path(str(ROOT/'scripts/verify-notes-recovery.py'))
+SESSION, APP, DESKTOP = NOTES['helpers'], NOTES['APP'], NOTES['DESKTOP']
+
+
+def delay_work_area(report):
+    hold = report/'hold-output'
+    (report/'sitecustomize.py').write_text(f'''
+import builtins
+from pathlib import Path
+import sys
+
+hold = Path({str(hold)!r})
+if sys.argv[0].endswith('shell/main.py') and '--demo' in sys.argv and hold.exists():
+    original_import = builtins.__import__
+
+    def imported(name, *args, **kwargs):
+        module = original_import(name, *args, **kwargs)
+        if name == 'output_observer' and hasattr(module, 'OutputObserver'):
+            builtins.__import__ = original_import
+            observer = module.OutputObserver
+            original_connect, original_update = observer.connect, observer.update_areas
+
+            def connect(self):
+                if hold.exists():
+                    hold.with_suffix('.observed').touch()
+                    self.retry.start(10)
+                    return
+                self.retry.setInterval(1000)
+                original_connect(self)
+
+            def update(self, outputs):
+                original_update(self, outputs)
+                if self.workAreas:
+                    hold.with_suffix('.ready').touch()
+
+            observer.connect, observer.update_areas = connect, update
+        return module
+
+    builtins.__import__ = imported
+''')
+    return hold
+
+
+def exercise(desk, remote, managed, hold, result):
+    def configure(width, height):
+        reply = (remote.configure_output(width, height, 1.5) if remote else
+                 desk.control.request('configure_output', width=width, height=height, scale=1.5))
+        assert reply['status'] == 'accepted', reply
+        return wait(lambda: output if (output := desk.state()['outputs'][0])['presented_configuration_id']
+                    == reply['configuration_id'] else None, 'the requested output is presented')['work_area']
+
+    def observe(window, label):
+        state = desk.window(APP)
+        if not state or state['id'] != window['id']:
+            return None
+        if state['id'] not in desk.control.request('metrics')['presented_windows']:
+            return None
+        result[label] = {key: state[key] for key in ('id', 'pid', 'x', 'y', 'width', 'height', 'buffer')}
+        return state
+
+    def fits(window, area, size=(600, 400)):
+        width, height = size
+        return (window['width'] == min(width, area['width']) and window['height'] == min(height, area['height'])
+                and area['x'] <= window['x'] <= area['x'] + area['width'] - window['width']
+                and area['y'] <= window['y'] <= area['y'] + area['height'] - window['height'])
+
+    def open_note(label, area, size=(600, 400)):
+        window = desk.open_app('Luma Notes', APP, desktop_id=DESKTOP)
+        state = wait(lambda: observe(window, label), 'the first Notes buffer is presented')
+        assert fits(state, area, size), result[label]
+        result['checks'].append(label)
+        return state
+
+    def close(window):
+        def button():
+            _, state = NOTES['diagnostic'](desk.run, window)
+            return state.get('chrome', {}).get('chrome', {}).get('close')
+        desk.click(window, wait(button, 'Notes title-bar Close'))
+        wait(lambda: not desk.window(APP), 'real Close withdraws Notes')
+        wait(lambda: any(row.get('pid') == window['pid'] and row.get('exit_code') == 0
+                         for row in NOTES['application'].service(desk.run).get('launches', [])),
+             'the Notes worker exits normally')
+
+    narrow = result['narrow_work_area'] = configure(640, 480)
+    close(open_note('narrow_first_frame', narrow))
+    result['checks'].append('close_in_narrow_window')
+    hold.touch()
+    compact = open_note('compact_without_work_area', narrow, (360, 240))
+    assert hold.with_suffix('.observed').exists() and not hold.with_suffix('.ready').exists()
+    hold.unlink()
+    wait(hold.with_suffix('.ready').exists, 'the original Notes observer receives the work area')
+    assert desk.window(APP)['id'] == compact['id']
+    assert NOTES['diagnostic'](desk.run, compact)[1].get('focused')
+    close(compact)
+    result['checks'].append('compact_window_reconnects_with_editor_focus_and_closes')
+    wide = result['wide_work_area'] = configure(960, 720)
+    original = open_note('wide_first_frame', wide)
+
+    def enter(text):
+        desk.send('type', '--clearmodifiers', '--', text)
+
+    def editor_contains(text):
+        _, state = NOTES['diagnostic'](desk.run, original)
+        if managed:
+            return state.get('note', {}).get('text_sha256') == NOTES['digest'](text)
+        return state.get('text') == text
+
+    wait(lambda: NOTES['diagnostic'](desk.run, original)[1].get('focused'), 'Notes editor has keyboard focus')
+    enter('Before')
+    wait(lambda: editor_contains('Before'), 'real Notes text input before changing output')
+    assert configure(640, 480) == narrow
+    resized = wait(lambda: state if (state := observe(original, 'after_shrink')) and fits(state, narrow) else None,
+                   'the original Notes window fits the new work area')
+    assert resized['pid'] == original['pid'] and editor_contains('Before')
+    enter(' after')
+    wait(lambda: editor_contains('Before after'), 'same Notes editor accepts input after changing output')
+    result['checks'].append('live_resize_keeps_window_and_editable_text')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--managed', action='store_true')
+    args = parser.parse_args()
+    report = Path(tempfile.mkdtemp(prefix='notes-output-layout-', dir=ROOT/'.local/verification'))
+    print(report, flush=True)
+    run, home, profile = report/'live', report/'home', report/'profile'
+    home.mkdir()
+    hold = delay_work_area(report)
+    pythonpath = os.pathsep.join(filter(None, (str(report), os.environ.get('PYTHONPATH'))))
+    paths = ('shell/main.py', 'shell/Probe.qml', 'shell/notes_windows.py', 'scripts/output_observer.py',
+             'scripts/verify-notes-output-layout.py')
+    result = dict(passed=False, remote=args.remote_input, managed=args.managed, checks=[],
+                  sources={path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths})
+    flags = ('--profile', 'release') if args.remote_input else ('--profile', 'release', '--max-output-size', '3200x2400')
+    try:
+        with SESSION.launch(run, home, profile if args.managed else None, remote=args.remote_input, demo=False,
+                            extra_args=flags, extra_env={'LUMA_VERIFY_NOTE_DIGEST': '1',
+                                                         'PYTHONPATH': pythonpath}) as (process, session):
+            result['core'] = session['compositor_build']
+            with ControlClient(session['runtime']) as control:
+                remote = RemoteInput(session, run, control) if args.remote_input else None
+                try:
+                    exercise(SESSION.Desktop(run, session, control, remote), remote, args.managed, hold, result)
+                finally:
+                    if remote:
+                        remote.close(control)
+        assert process.returncode == 0
+        result['passed'] = True
+    except Exception:
+        result['error'] = traceback.format_exc()
+        print(result['error'], flush=True)
+    finally:
+        (report/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+    return 0 if result['passed'] else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())

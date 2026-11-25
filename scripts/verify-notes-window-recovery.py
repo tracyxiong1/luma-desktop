@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Verify independent Notes documents and window slots across Core loss."""
+import argparse
 import hashlib
 import importlib.util
 import json
@@ -23,9 +24,9 @@ placement = application.placement
 
 
 def sources():
-    return notes.sources() | {
-        str(Path(__file__).relative_to(ROOT)): hashlib.sha256(Path(__file__).read_bytes()).hexdigest(),
-    }
+    paths = (Path(__file__), ROOT/'scripts/output_observer.py')
+    return notes.sources() | {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
+                              for path in paths}
 
 
 def roots(control):
@@ -72,6 +73,9 @@ def move(desk, window, slot, dx):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    args = parser.parse_args()
     base = ROOT/'.local/verification'/f'notes-window-recovery-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, profile = base/'home', base/'profile'
     home.mkdir(parents=True, mode=0o700)
@@ -80,7 +84,8 @@ def main():
     first_record = profile/'state/notes-document.json'
     geometry = profile/'state/window-placements.json'
     intent = profile/'state/applications.json'
-    options = dict(demo=False, extra_env={'LUMA_VERIFY_NOTE_DIGEST': '1'})
+    options = dict(demo=False, extra_args=('--profile', args.profile),
+                   extra_env={'LUMA_VERIFY_NOTE_DIGEST': '1'})
     reference_paths = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     original_refs = [path_identity(p) for p in reference_paths]
     result = dict(passed=False, checks=[], source_sha256=sources(), core_builds=[])

@@ -59,6 +59,13 @@ class OutputObserver(QObject):
     @Property('QVariantMap', notify=workAreasChanged)
     def workAreas(self): return self._areas
 
+    def show_fitted_window(self, window):
+        def work_area():
+            screen = window.screen()
+            return self._areas.get(screen.name(), self._area) if screen else self._area
+
+        show_window_with_work_area(window, self.workAreasChanged, work_area)
+
     def update_areas(self, outputs):
         area = outputs[0].get('work_area', {}) if outputs else {}
         areas = {output['name']: output['work_area'] for output in outputs if 'work_area' in output}

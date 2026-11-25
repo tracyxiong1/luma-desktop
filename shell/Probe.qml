@@ -8,7 +8,7 @@ import "../ui/Luma" as Luma
 ApplicationWindow {
     id: root
     palette: Luma.ControlPalette { appearance: theme }
-    visible: notesWindows === null
+    visible: false
     width: 600
     height: 400
     minimumWidth: 360
@@ -19,10 +19,22 @@ ApplicationWindow {
     readonly property bool documentMode: noteDocument !== null
     readonly property bool draftPending: documentMode && noteDocument.pendingDraft
     readonly property bool canEditDocument: documentMode && !draftPending
+    readonly property var outputWorkArea: (screen && noteOutputs.workAreas[screen.name]) || noteOutputs.workArea
     property string discardAction: ""
     property bool approvedClose: false
     property bool applyingEditorView: false
     property int editorViewGeneration: 0
+
+    function fitToOutput() {
+        const area = outputWorkArea
+        if (!area.width || visibility !== Window.Windowed)
+            return
+        width = Math.min(width, Math.max(minimumWidth, area.width))
+        height = Math.min(height, Math.max(minimumHeight, area.height))
+    }
+
+    onOutputWorkAreaChanged: fitToOutput()
+    onVisibleChanged: if (visible) fitToOutput()
 
     function currentEditorView() {
         const flick = noteScroll.contentItem

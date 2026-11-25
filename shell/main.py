@@ -39,6 +39,7 @@ from content_open import ContentOpen
 from control_frames import ControlFrames
 from file_search import FileSearch
 from gtk_menu import ApplicationMenu
+from output_observer import OutputObserver
 
 
 class ShellHealth(QObject):
@@ -2244,10 +2245,11 @@ def main():
     app.setDesktopFileName("org.luma.Probe" if args.demo else "org.luma.Shell")
     app.setApplicationName("Luma Notes" if args.demo else "Luma")
     appearance = Appearance(app)
+    note_outputs = OutputObserver(app) if args.demo else None
     note_mode = os.environ.get('LUMA_MANAGED_NOTES')
     if args.demo and note_mode in ('save', 'restore'):
         from notes_windows import NotesWindows
-        windows = NotesWindows(Path(os.environ['XDG_STATE_HOME']), appearance,
+        windows = NotesWindows(Path(os.environ['XDG_STATE_HOME']), appearance, note_outputs,
                                Path(__file__).with_name('Probe.qml'), Probe)
         try:
             return app.exec() if windows.start(note_mode == 'restore') else 1
@@ -2258,6 +2260,7 @@ def main():
     probe = Probe()
     engine.rootContext().setContextProperty('noteDocument', None)
     engine.rootContext().setContextProperty('notesWindows', None)
+    engine.rootContext().setContextProperty('noteOutputs', note_outputs)
     engine.rootContext().setContextProperty("probe", probe)
     desktop = None if args.demo else Desktop(appearance, health_channel)
     if desktop:
@@ -2294,6 +2297,8 @@ def main():
     engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name("Probe.qml" if args.demo else "Shell.qml"))))
     if not engine.rootObjects() or (not args.demo and app.input_receipts_failed()):
         return 1
+    if note_outputs:
+        note_outputs.show_fitted_window(engine.rootObjects()[0])
     if desktop:
         desktop.bind_root_window(engine.rootObjects()[0])
         notifications.start(notification_fd)
