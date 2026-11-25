@@ -48,7 +48,7 @@ static void receive_frame(void *data, int fd, uint32_t mask)
     if (received < 0 && (errno == EAGAIN || errno == EINTR) && !(mask & (SPA_IO_HUP | SPA_IO_ERR)))
         return;
     if (received <= 0) {
-        publisher->result = received < 0;
+        publisher->result = received < 0 && errno != ECONNRESET && !(mask & SPA_IO_HUP);
         pw_main_loop_quit(publisher->loop);
         return;
     }
@@ -85,6 +85,10 @@ static void receive_frame(void *data, int fd, uint32_t mask)
     publisher->frame = frame;
     if (pw_stream_get_state(publisher->stream, NULL) == PW_STREAM_STATE_STREAMING)
         pw_stream_trigger_process(publisher->stream);
+    if (send(fd, "A", 1, MSG_DONTWAIT | MSG_NOSIGNAL) != 1) {
+        publisher->result = errno != EPIPE && errno != ECONNRESET;
+        pw_main_loop_quit(publisher->loop);
+    }
 }
 
 static void state_changed(void *data, enum pw_stream_state previous,

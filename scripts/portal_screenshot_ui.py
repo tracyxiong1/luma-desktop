@@ -164,8 +164,9 @@ def main():
     from appearance import Appearance
 
     app = QGuiApplication(sys.argv)
-    app.setApplicationName('Luma Screenshot')
-    app.setDesktopFileName('org.luma.ScreenshotConsent')
+    casting = request['mode'] == 'screen-share'
+    app.setApplicationName('Luma Screen Sharing' if casting else 'Luma Screenshot')
+    app.setDesktopFileName('org.luma.ScreencastConsent' if casting else 'org.luma.ScreenshotConsent')
 
     class Review(QObject):
         allowed = False

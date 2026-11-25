@@ -438,9 +438,7 @@ impl Luma {
             }
             return;
         }
-        if self.screenshot.trusted_portal_surface(&surface)
-            && !self.screenshot.is_file_chooser(&surface)
-        {
+        if self.trusted_portal_surface(&surface) && !self.screenshot.is_file_chooser(&surface) {
             self.cancel_overview();
             self.assign_window_workspace(window, None);
             self.claim_window_workspace(window);

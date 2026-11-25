@@ -582,7 +582,7 @@ async def run(args, base, result, record):
     wrapper.chmod(0o700)
     home, directory = base/'home', base/'live'
     home.mkdir(mode=0o700)
-    extra = ['--with-portal', '--session-locker', str(wrapper)]
+    extra = ['--profile', args.profile, '--with-portal', '--session-locker', str(wrapper)]
     if args.dual_output:
         extra += ['--with-virtual-dual-output', '--virtual-secondary-scale', '1.25']
     env = {'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'} if args.pick_color or args.region else None
@@ -602,6 +602,7 @@ async def run(args, base, result, record):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--dual-output', action='store_true')
     mode = parser.add_mutually_exclusive_group()
@@ -623,7 +624,7 @@ def main():
         'crates/luma-compositor/src/screenshot.rs', 'crates/luma-compositor/src/state.rs',
         'crates/luma-compositor/src/winit.rs', 'crates/luma-compositor/src/winit/render.rs')]]
     result = dict(passed=False, checks=[], remote_input=args.remote_input, dual_output=args.dual_output, pick_color=args.pick_color, region_mode=args.region,
-                  compositor_sha256=sha(LOCK['CORE']),
+                  profile=args.profile, compositor_sha256=sha(ROOT/'target'/args.profile/'luma-compositor'),
                   source_sha256={str(path.resolve().relative_to(ROOT)): sha(path) for path in inputs})
     reference = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in reference]

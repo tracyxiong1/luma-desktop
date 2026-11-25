@@ -309,6 +309,7 @@ impl Luma {
         self.session_lock.restarts.clear();
         self.session_lock.generation = self.session_lock.generation.saturating_add(1);
         self.revoke_screenshot_on_lock();
+        self.retire_screencast();
         self.dock_thumbnail = None;
         self.needs_redraw = true;
     }

@@ -13,6 +13,7 @@ ApplicationWindow {
     maximumWidth: width
     maximumHeight: height
     title: forTextRecognition ? qsTr("Screen Text Request")
+         : captureMode === "screen-share" ? qsTr("Screen Sharing Request")
          : captureMode === "color" ? qsTr("Color Request") : qsTr("Screenshot Request")
     color: "transparent"
     font: theme.uiFont
@@ -35,6 +36,7 @@ ApplicationWindow {
         Label {
             Layout.fillWidth: true
             text: forTextRecognition ? qsTr("Read text from the desktop?")
+                 : captureMode === "screen-share" ? qsTr("Share this display?")
                  : captureMode === "color" ? qsTr("Choose a color from the desktop?")
                  : captureMode === "region" ? qsTr("Choose what to share?")
                  : qsTr("Share a screenshot of the desktop?")
@@ -45,6 +47,7 @@ ApplicationWindow {
         Label {
             Layout.fillWidth: true
             text: forTextRecognition ? qsTr("Only recognized text from your selection will go to the requesting app. No image is saved.")
+                 : captureMode === "screen-share" ? qsTr("The requesting application can see your display until the share ends.")
                  : captureMode === "color" ? qsTr("Choose one pixel from a snapshot of the current desktop.")
                  : captureMode === "region" ? qsTr("Only the area you select will be sent to the requesting application.")
                  : qsTr("One image of all displays will be sent to the requesting application.")
@@ -65,7 +68,8 @@ ApplicationWindow {
             spacing: 8
             ConsentButton { id: cancelButton; label: qsTr("Cancel"); onActivated: review.finish(false) }
             ConsentButton {
-                label: captureMode === "color" ? qsTr("Choose Color")
+                label: captureMode === "screen-share" ? qsTr("Share Display")
+                     : captureMode === "color" ? qsTr("Choose Color")
                      : captureMode === "region" ? qsTr("Select Region") : qsTr("Allow Once")
                 primary: true
                 onActivated: review.finish(true)

@@ -34,6 +34,29 @@ WINDOW_LIST_REPLY_SIZES = range(10, 24 * 1024 + 9)
 MAX_WINDOW_CHOICES = 32
 
 
+async def exchange_frame_request(channel, packet, fd=None, *, timeout=FRAME_TIMEOUT, reply_sizes=(8,),
+                                 rejection='The compositor rejected the screenshot request'):
+    receiver, peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
+    with receiver, peer:
+        descriptors = array('i', [peer.fileno()])
+        if fd is not None:
+            descriptors.append(fd)
+        channel.sendmsg([packet], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, descriptors)],
+                        socket.MSG_DONTWAIT | socket.MSG_NOSIGNAL)
+        peer.close()
+        loop = asyncio.get_running_loop()
+        readable = asyncio.Event()
+        loop.add_reader(receiver, readable.set)
+        try:
+            await asyncio.wait_for(readable.wait(), timeout)
+            reply = receiver.recv(max(reply_sizes) + 1)
+            if len(reply) not in reply_sizes:
+                raise OSError(rejection)
+            return reply
+        finally:
+            loop.remove_reader(receiver)
+
+
 class Screenshot:
     def __init__(self, fd):
         self.channel = socket.socket(fileno=fd)
@@ -47,25 +70,7 @@ class Screenshot:
         await self.exchange(b'B', reader)
 
     async def exchange(self, packet, fd=None, *, timeout=FRAME_TIMEOUT, reply_sizes=(8,)):
-        receiver, peer = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET)
-        with receiver, peer:
-            fds = array('i', [peer.fileno()])
-            if fd is not None:
-                fds.append(fd)
-            self.channel.sendmsg([packet], [(socket.SOL_SOCKET, socket.SCM_RIGHTS, fds)],
-                                 socket.MSG_DONTWAIT | socket.MSG_NOSIGNAL)
-            peer.close()
-            loop = asyncio.get_running_loop()
-            readable = asyncio.Event()
-            loop.add_reader(receiver, readable.set)
-            try:
-                await asyncio.wait_for(readable.wait(), timeout)
-                reply = receiver.recv(reply_sizes[-1] + 1)
-                if len(reply) not in reply_sizes:
-                    raise OSError('The compositor rejected the screenshot request')
-                return reply
-            finally:
-                loop.remove_reader(receiver)
+        return await exchange_frame_request(self.channel, packet, fd, timeout=timeout, reply_sizes=reply_sizes)
 
     async def start(self, review_socket, require_storage):
         if require_storage and sum(1 for _ in self.directory.iterdir()) >= MAX_SCREENSHOTS:

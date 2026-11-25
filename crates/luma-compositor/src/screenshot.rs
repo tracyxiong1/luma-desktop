@@ -132,7 +132,7 @@ impl Screenshot {
     }
 }
 
-fn peer_waiting(peer: &OwnedFd) -> bool {
+pub(crate) fn peer_waiting(peer: &OwnedFd) -> bool {
     // Each request has a fresh return socket. EOF retires a canceled request,
     // and the caller never sends any bytes on this return channel.
     matches!(
@@ -294,7 +294,11 @@ impl Luma {
     pub(crate) fn is_trusted_portal_window(&self, window: &Window) -> bool {
         window
             .wl_surface()
-            .is_some_and(|surface| self.screenshot.trusted_portal_surface(&surface))
+            .is_some_and(|surface| self.trusted_portal_surface(&surface))
+    }
+
+    pub(crate) fn trusted_portal_surface(&self, surface: &WlSurface) -> bool {
+        self.screenshot.trusted_portal_surface(surface) || self.screencast.review_surface(surface)
     }
 
     fn window_capture_candidate(&self, window: &Window) -> bool {
@@ -401,6 +405,21 @@ fn window_label(window: &Window) -> WindowLabel {
 }
 
 impl Request {
+    pub(crate) fn desktop(peer: OwnedFd, pixels: OwnedFd, review: ClientId) -> Self {
+        Self {
+            peer,
+            pixels,
+            review,
+            expires: Instant::now() + FRAME_TIMEOUT,
+            regions: None,
+            window: None,
+        }
+    }
+
+    pub(crate) fn waiting(&self) -> bool {
+        self.expires > Instant::now() && peer_waiting(&self.peer)
+    }
+
     pub(crate) fn window(&self) -> Option<&Window> {
         self.window.as_ref()
     }

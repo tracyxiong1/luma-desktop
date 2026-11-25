@@ -3,6 +3,7 @@
 #include <pipewire/pipewire.h>
 #include <spa/param/video/format-utils.h>
 #include <stdio.h>
+#include <stdlib.h>
 
 struct probe {
     struct pw_main_loop *loop;
@@ -51,8 +52,14 @@ static const struct pw_stream_events events = {
     .process = consume,
 };
 
-int main(void)
+int main(int argc, char **argv)
 {
+    if (argc != 1 && argc != 3)
+        return 2;
+    int width = argc == 3 ? atoi(argv[1]) : 64;
+    int height = argc == 3 ? atoi(argv[2]) : 32;
+    if (width <= 0 || width > 3200 || height <= 0 || height > 2400)
+        return 2;
     pw_init(NULL, NULL);
     struct probe probe = { .loop = pw_main_loop_new(NULL) };
     if (probe.loop == NULL)
@@ -63,7 +70,7 @@ int main(void)
     uint8_t storage[256];
     struct spa_pod_builder builder = SPA_POD_BUILDER_INIT(storage, sizeof(storage));
     const struct spa_pod *format = spa_format_video_raw_build(&builder, SPA_PARAM_EnumFormat,
-        &SPA_VIDEO_INFO_RAW_INIT(.format = SPA_VIDEO_FORMAT_RGBA, .size = SPA_RECTANGLE(64, 32)));
+        &SPA_VIDEO_INFO_RAW_INIT(.format = SPA_VIDEO_FORMAT_RGBA, .size = SPA_RECTANGLE(width, height)));
     if (probe.stream == NULL || pw_stream_connect(probe.stream, PW_DIRECTION_INPUT, PW_ID_ANY,
         PW_STREAM_FLAG_MAP_BUFFERS, &format, 1) < 0) {
         probe.result = 1;

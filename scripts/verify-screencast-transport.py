@@ -150,8 +150,10 @@ def main():
                 assert not select.select([subscriber.stdout], [], [], .2)[0]
                 record('mutable or incorrectly sized frame handles deliver no video')
                 report['received'] = []
+                channel.settimeout(5)
                 for frame in frames:
                     send_frame(channel, frame)
+                    assert channel.recv(2) == b'A'
                     result = line(subscriber)
                     assert result == f'frame {len(frame)} {64*4} {checksum(frame)}', result
                     report['received'].append(result)

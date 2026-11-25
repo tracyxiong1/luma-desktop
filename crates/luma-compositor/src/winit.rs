@@ -783,6 +783,7 @@ pub fn init_winit(
         Timer::from_duration(Duration::from_millis(16)),
         move |_, _, data| {
             data.refresh_session_lock();
+            data.refresh_screencast();
             data.refresh_dock_thumbnail();
             if let Some(xwm) = data.xwm.as_mut() {
                 xwm.expire_xdnd(&data.loop_handle);
@@ -899,7 +900,9 @@ pub fn init_winit(
                             2
                         }
                     });
-                    let screenshot = state.take_screenshot_request(&presented);
+                    let screenshot = state
+                        .take_screenshot_request(&presented)
+                        .or_else(|| state.take_screencast_frame(&presented, size));
                     let (window_screenshot, screenshot) = match screenshot {
                         Some(request) if request.window().is_some() => (Some(request), None),
                         other => (None, other),
@@ -929,6 +932,9 @@ pub fn init_winit(
                     let render_done = trace.as_ref().map(|_| Instant::now());
                     if frame_render.host_shm_pixels.is_none() {
                         backend.submit(Some(&[damage])).unwrap();
+                    }
+                    if state.overview.scene.is_none() {
+                        state.observe_screencast_review(&presented);
                     }
                     if let Some(screenshot) = screenshot {
                         screenshot.deliver(backend.renderer());

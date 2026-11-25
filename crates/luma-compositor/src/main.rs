@@ -36,6 +36,7 @@ mod remote_input;
 mod remote_seat;
 mod remote_text_input;
 mod screen_keyboard;
+mod screencast;
 mod screenshot;
 mod scrolling;
 mod session_lock;
@@ -86,6 +87,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     session_watchdog::install(&event_loop.handle())?;
     logind_lock::install(&event_loop.handle())?;
     screenshot::install(&event_loop.handle())?;
+    screencast::install(&event_loop.handle())?;
     #[cfg(feature = "gesture-test-host")]
     pointer_gestures::test_host::install(&event_loop.handle())?;
 

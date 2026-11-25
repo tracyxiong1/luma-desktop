@@ -534,6 +534,7 @@ def launch_generation(parser, args, core_recovery=None):
     env.pop('LUMA_LOCK_ACCESSIBILITY_BUS', None)
     env.pop('LUMA_LOGIND_LOCK_FD', None)
     env.pop('LUMA_SCREENSHOT_FD', None)
+    env.pop('LUMA_SCREENCAST_FD', None)
     env.pop('LUMA_WORKSPACE_LAYOUT_PATH', None)
     env.pop('LUMA_SCREEN_KEYBOARD', None)
     env.pop('LUMA_REMOTE_CLIPBOARD', None)
