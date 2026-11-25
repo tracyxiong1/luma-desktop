@@ -30,7 +30,8 @@ Window {
     readonly property string announcement: [scopeName, windowName, positionText, displayText,
                     selection && selection.minimized ? qsTr("Minimized") : ""].filter(part => part.length).join(". ")
     property bool presented: false
-    property bool notificationVisible: false
+    property bool captionVisible: false
+    property bool standardAnnouncement: false
     property string publishedName: ""
     property string publishedAnnouncement: ""
     property string publishedRevision: ""
@@ -38,21 +39,23 @@ Window {
 
     function publishNotification() {
         if (!visible || !presented) return
-        publishedName = windowName
-        publishedAnnouncement = announcement
         publishedRevision = model.revision || ""
-        notificationVisible = true
-    }
-    function refreshNotification() {
-        if (!presented) return
-        if (publishedAnnouncement === announcement) {
-            publishedRevision = model.revision || ""
+        if (captionVisible && publishedAnnouncement === announcement) return
+        const direct = bridge.hasAnnouncementListener()
+        if (!direct && captionVisible) {
+            // Older readers need a fresh showing event after the name is set.
+            captionVisible = false
+            Qt.callLater(publishNotification)
             return
         }
-        // Publish a real showing-state change with the complete text. Older
-        // Orca versions consume notification visibility events.
-        notificationVisible = false
-        Qt.callLater(publishNotification)
+        standardAnnouncement = direct
+        publishedName = windowName
+        publishedAnnouncement = announcement
+        captionVisible = true
+        if (direct) caption.Accessible.announce(publishedAnnouncement, Accessible.Polite)
+    }
+    function refreshNotification() {
+        if (presented) Qt.callLater(publishNotification)
     }
     onAnnouncementChanged: refreshNotification()
     function refreshWorkspaceIds() {
@@ -67,7 +70,7 @@ Window {
     Component.onCompleted: refreshWorkspaceIds()
     onVisibleChanged: if (!visible) {
         presented = false
-        notificationVisible = false
+        captionVisible = false
         publishedAnnouncement = ""
         publishedRevision = ""
     }
@@ -136,15 +139,16 @@ Window {
                         Accessible.ignored: true
                     }
                     Label {
+                        id: caption
                         Layout.fillWidth: true
-                        visible: status.notificationVisible
+                        visible: status.captionVisible
                         text: status.publishedName
                         textFormat: Text.PlainText
                         color: theme.tokens.colors.text
                         font.pixelSize: theme.tokens.font.subtitle
                         elide: Text.ElideRight
                         Accessible.name: status.publishedAnnouncement
-                        Accessible.role: Accessible.Notification
+                        Accessible.role: status.standardAnnouncement ? Accessible.StaticText : Accessible.Notification
                         Accessible.focusable: false
                     }
                 }

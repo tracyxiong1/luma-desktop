@@ -2088,6 +2088,10 @@ class Desktop(QObject):
         self.record_state()
         return handle
 
+    @Slot(result=bool)
+    def hasAnnouncementListener(self):
+        return QGuiApplication.instance().property('_lumaAtSpiAnnouncementListener') is True
+
     @Slot(str, str, result=bool)
     def completeOverviewAction(self, handle, receipt):
         try:
