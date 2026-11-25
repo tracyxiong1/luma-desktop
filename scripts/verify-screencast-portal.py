@@ -437,6 +437,70 @@ async def exercise(desktop, base, work, runtime, result, record):
             assert current['id'] == original['id'] and current['active']
             record(f'Super+F7 stops a display share from {scope} overview without changing the selected window')
 
+        files = desktop.open_app('Files', 'org.luma.Files')
+        wait(lambda: desktop.window('org.luma.Files')['active'], 'Files has keyboard focus')
+        desktop.send('key', 'ctrl+n')
+        second = wait(lambda: next((window for window in desktop.state()['windows']
+                                    if window['app_id'] == 'org.luma.Files' and window['id'] != files['id']
+                                    and window['active'] and window['buffer']), None),
+                      'a second Files window is active')
+
+        def preview(mode, keyboard):
+            state = desktop.state()['switcher']
+            return state if state['active'] and state['mode'] == mode and state['keyboard'] == keyboard else None
+
+        def active_window():
+            return next((window['id'] for window in desktop.state()['windows'] if window['active']), None)
+
+        for opener, mode, original, expected in (
+                ('grave', 'windows', second['id'], files['id']),
+                ('Tab', 'applications', files['id'], desktop.window('org.luma.Probe')['id']),
+                (None, 'applications', desktop.window('org.luma.Probe')['id'], files['id'])):
+            share, _ = await approved(client)
+            with os.fdopen(await client.remote(share, allowed=True), 'rb') as granted:
+                wait(lambda: active_window() == original, 'consent returns focus to the original app')
+                generation = desktop.state()['screencast_generation']
+                if opener:
+                    desktop.send('keydown', 'Super_L', 'key', opener)
+                else:
+                    def apps_button():
+                        shell = SCREENSHOT['HELPERS']['read'](desktop.run/'shell-state.json')
+                        row = shell.get('switcher_ui', {}).get('buttons', {}).get('apps', {})
+                        return row if row.get('visible') and row.get('enabled') else None
+
+                    bar = next(w for w in desktop.state()['windows'] if w.get('shell_panel') == 'dock')
+                    desktop.click(bar, wait(apps_button, 'Dock Apps switcher button'))
+                try:
+                    chooser = wait(lambda: preview(mode, bool(opener)), 'the real switcher preview opens')
+                    selected = next(entry['window'] for entry in chooser['entries'] if entry['id'] == chooser['selected'])
+                    assert selected == expected and active_window() == original
+                    if opener:
+                        desktop.send('key', 'Shift_L+F7')
+                    else:
+                        desktop.send('key', 'F7')
+                        desktop.send('keydown', 'Super_L')
+                    assert desktop.state()['screencast_generation'] == generation and visible_indicator()
+                    desktop.send('key', 'F7')
+                    await client.wait_closed(share)
+                    await retire_fd(granted.fileno())
+                    retired()
+                    assert preview(mode, bool(opener)) == chooser and active_window() == original
+                    await client.remote(share, allowed=False)
+                finally:
+                    desktop.send('keyup', 'Super_L')
+                if opener:
+                    wait(lambda: not desktop.state()['switcher']['active'] and active_window() == expected,
+                         'releasing Super activates the original preview selection')
+                else:
+                    assert preview(mode, False) == chooser and active_window() == original
+                    desktop.send('key', 'Escape')
+                    wait(lambda: not desktop.state()['switcher']['active'] and active_window() == original,
+                         'the mouse-opened preview can still be canceled after the stop')
+                wait(lambda: (keys := control.request('metrics')['system_keys'])['physical_keys'] == keys['consumed_keys'] == 0,
+                     'the switcher and sharing chord drain all key releases')
+            entry = 'keyboard' if opener else 'mouse'
+            record(f'Super+F7 stops sharing from the {entry} {mode} switcher and preserves the original preview')
+
         share, _ = await approved(client)
         descriptor = await client.remote(share, allowed=True)
         shell = session['shell_pid']

@@ -172,6 +172,26 @@ impl Luma {
         }
     }
 
+    fn stop_sharing_in_preview(&mut self, event: KeyEvent, prefix: Option<KeyEvent>) -> bool {
+        let Some(prefix) = prefix else { return false };
+        let origin = self.capture_shell_input_origin();
+        if !self.system_keys.physical.contains(&prefix.code)
+            || !self
+                .system_keys
+                .physical
+                .iter()
+                .all(|key| logo(*key) || *key == event.code)
+            || !self.switcher_pointer_ready()
+            || !self.shell_input.fresh_key_press(prefix, origin)
+            || !self.shell_input.fresh_key_press(event, origin)
+        {
+            return false;
+        }
+        self.system_keys.consumed.insert(event.code);
+        self.retire_screencast();
+        true
+    }
+
     fn system_key(&mut self, event: KeyEvent) -> bool {
         let pressed = event.state == KeyState::Pressed;
         if self.system_keys.is_cancel_marker(event.code) {
@@ -202,6 +222,16 @@ impl Luma {
         } else if !self.system_keys.physical.remove(&event.code) {
             // Focus loss already released this physical key.
             return true;
+        } else if logo(event.code) {
+            if let Some(scene) = self.overview.scene.as_mut() {
+                scene.sharing_shortcut_prefix = scene
+                    .sharing_shortcut_prefix
+                    .filter(|prefix| prefix.code != event.code);
+            }
+            self.switcher.sharing_shortcut_prefix = self
+                .switcher
+                .sharing_shortcut_prefix
+                .filter(|prefix| prefix.code != event.code);
         }
         let logo_down = self.system_keys.physical.iter().any(|key| logo(*key));
         let prefix_down = self
@@ -214,11 +244,6 @@ impl Luma {
         if self.system_keys.consumed.contains(&event.code) {
             if !pressed {
                 self.system_keys.consumed.remove(&event.code);
-                if let Some(scene) = self.overview.scene.as_mut() {
-                    scene.sharing_shortcut_prefix = scene
-                        .sharing_shortcut_prefix
-                        .filter(|prefix| prefix.code != event.code);
-                }
                 if !prefix_down {
                     self.system_keys.gesture = false;
                 }
@@ -252,24 +277,8 @@ impl Luma {
                     scene.sharing_shortcut_prefix = Some(event);
                 }
                 let prefix = scene.sharing_shortcut_prefix;
-                if stop_sharing
-                    && self
-                        .system_keys
-                        .physical
-                        .iter()
-                        .all(|key| logo(*key) || *key == event.code)
-                    && self.switcher_pointer_ready()
-                {
-                    let origin = self.capture_shell_input_origin();
-                    if prefix.is_some_and(|prefix| {
-                        self.system_keys.physical.contains(&prefix.code)
-                            && self.shell_input.fresh_key_press(prefix, origin)
-                    }) && self.shell_input.fresh_key_press(event, origin)
-                    {
-                        self.system_keys.consumed.insert(event.code);
-                        self.retire_screencast();
-                        return true;
-                    }
+                if stop_sharing && self.stop_sharing_in_preview(event, prefix) {
+                    return true;
                 }
                 if matches!(event.code.raw(), 36 | 104)
                     || (logo_down && reverse && matches!(event.code.raw(), 113 | 114))
@@ -317,6 +326,17 @@ impl Luma {
                 self.system_keys.passthrough = false;
             }
             if pressed {
+                if !self.switcher.keyboard
+                    && logo(event.code)
+                    && self.system_keys.physical.iter().all(|key| logo(*key))
+                {
+                    self.switcher.sharing_shortcut_prefix = Some(event);
+                }
+                if stop_sharing
+                    && self.stop_sharing_in_preview(event, self.switcher.sharing_shortcut_prefix)
+                {
+                    return true;
+                }
                 let command = match event.code.raw() {
                     9 => "switcher_cancel",         // Escape
                     36 | 104 => "switcher_confirm", // Return / keypad Enter
@@ -516,7 +536,13 @@ impl Luma {
             } else {
                 "windows"
             };
+            let prefix = self.system_keys.prefix.iter().copied().find(|event| {
+                event.state == KeyState::Pressed
+                    && logo(event.code)
+                    && self.system_keys.physical.contains(&event.code)
+            });
             if self.start_switcher(mode, reverse, true) {
+                self.switcher.sharing_shortcut_prefix = prefix;
                 self.system_keys.clear_prefix();
                 self.system_keys.gesture = true;
                 self.system_keys.consumed.insert(event.code);

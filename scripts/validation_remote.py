@@ -95,7 +95,7 @@ class RemoteInput:
                  'BackSpace':0xff08, 'Tab':0xff09, 'Menu':0xff67, 'Right':0xff53, 'Left':0xff51,
                  'Down':0xff54, 'Up':0xff52, 'Home':0xff50, 'End':0xff57,
                  'Page_Up':0xff55, 'Page_Down':0xff56, 'space':0x20,
-                 'equal':0x3d, 'minus':0x2d,
+                 'equal':0x3d, 'minus':0x2d, 'grave':0x60,
                  'F2':0xffbf, 'F3':0xffc0, 'F6':0xffc3, 'F7':0xffc4, 'F8':0xffc5, 'F9':0xffc6, 'F10':0xffc7,
                  'F11':0xffc8, 'F12':0xffc9}
         if name in names:

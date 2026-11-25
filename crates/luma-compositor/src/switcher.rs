@@ -2,7 +2,7 @@
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::Luma;
+use crate::{ime_gate::KeyEvent, Luma};
 
 const MAX_ENTRIES: usize = 64;
 
@@ -24,6 +24,8 @@ pub struct Switcher {
     pub selected: Option<u64>,
     pub entries: Vec<Entry>,
     pub truncated: bool,
+    #[serde(skip)]
+    pub(super) sharing_shortcut_prefix: Option<KeyEvent>,
 }
 
 impl Switcher {
@@ -58,6 +60,7 @@ impl Luma {
             self.switcher.active = false;
             self.switcher.selected = None;
             self.switcher.entries.clear();
+            self.switcher.sharing_shortcut_prefix = None;
             self.needs_redraw = true;
         }
     }
@@ -175,6 +178,7 @@ impl Luma {
             selected: entries.first().map(|entry| entry.id),
             entries,
             truncated,
+            sharing_shortcut_prefix: None,
         };
         self.switcher.cycle(reverse);
         // Bound the complete state before reporting success to a key handler
