@@ -10,6 +10,7 @@ import runpy
 import subprocess
 import tempfile
 
+from capture import capture
 from control_client import ControlClient
 from session_profile import SessionProfile
 from validation import path_identity, wait
@@ -22,7 +23,100 @@ SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 COMPAT = ROOT/'.local/compat/usr/lib'
 
 
-def exercise(desk, session, record, xwayland):
+def exercise_compact_panel(desk, panel, window, record, result):
+    def bar():
+        return next((row for row in desk.state()['windows'] if row.get('shell_panel') == 'menu_bar'
+                     and row['mapped'] and row['buffer']), None)
+
+    def resize(canvas_width, height):
+        # The private host can go smaller than the browser's dual-output minimum.
+        subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']),
+                        str(canvas_width), str(height)], env=desk.env, check=True, timeout=5)
+        width = canvas_width // 2
+        wait(lambda: (top := bar()) and top['buffer']['width'] == width and panel().get('width') == width,
+             'the top bar presents at the requested primary width')
+
+    def headers_fit():
+        snapshot = panel()
+        headers = {key: snapshot[key+'_button'] for key in ('desktop', 'window', 'control', 'notification')}
+        headers['application'] = snapshot['application_menu']['button']
+        headers['clock'] = snapshot['clock_geometry']
+        result['last_headers'] = dict(width=snapshot['width'], boxes=headers)
+        assert snapshot['application_menu']['visible'] and snapshot['clock']
+        previous_edge = 0
+        for bounds in sorted(headers.values(), key=lambda rect: rect['x']):
+            assert previous_edge <= bounds['x'] and bounds['width'] > 0, headers
+            previous_edge = bounds['x'] + bounds['width']
+        assert previous_edge <= snapshot['width'], result['last_headers']
+
+    def original_focused():
+        return next((row for row in desk.state()['windows'] if row['id'] == window['id'] and row['active']), None)
+
+    def confirm_popup(state, open_key, focus_key):
+        wait(lambda: panel()[state][open_key] and panel()[state][focus_key], 'the selected popup receives real focus')
+        def presented():
+            bounds = desk.control.request('metrics').get('shell_popup_geometry')
+            return bounds if bounds and bounds['width'] > 0 and bounds['height'] > 0 else None
+        bounds = wait(presented, 'the native popup commits a nonempty geometry')
+        result['popup_bounds'].append(bounds)
+        output = desk.state()['outputs'][0]
+        assert 0 <= bounds['x'] <= output['width'] - bounds['width'], bounds
+        assert 0 <= bounds['y'] <= output['height'] - bounds['height'], bounds
+        desk.send('key', 'Escape')
+        wait(lambda: not panel()[state][open_key], 'Escape closes the actual popup')
+        if desk.state()['dock_keyboard']['active']:
+            desk.send('key', 'Escape')
+        wait(original_focused, 'the original GTK window receives focus again')
+
+    resize(640, 480)
+    headers_fit()
+    result['compact_headers'] = result['last_headers']
+    record('all active top bar headers and the clock fit the 320-pixel primary output')
+    accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+    with closing(accessibility(desk.session, desk.run)) as actor:
+        wait(lambda: actor.request('locate'), 'the actual Shell accessibility bus')
+        for name in ('Desktops menu', 'Window menu', 'Control Center', 'Notifications', 'Application Menu'):
+            actor.node(name, 'push button')
+    record('all compact menu headers retain their full AT-SPI names')
+    if not desk.remote:
+        screenshot = desk.run/'compact-panel.png'
+        capture(desk.session['display'], desk.session['xauthority'], screenshot, desk.session['host_window'])
+        result['compact_screenshot'] = str(screenshot.relative_to(ROOT))
+
+    result['popup_bounds'] = []
+    menus = ('desktops', 'window', 'controls', 'notifications', 'application')
+    for index, name in enumerate(menus):
+        desk.send('key', 'Super_L+F2')
+        wait(lambda: panel().get('desktop_focused'), 'Super+F2 focuses the original top bar')
+        for selected in menus[1:index+1]:
+            desk.send('key', 'Right')
+            wait(lambda: panel().get('selected_menu') == selected, 'focus follows the real top bar item')
+        desk.send('key', 'Down')
+        if name in ('desktops', 'window'):
+            wait(lambda: panel()['menu']['page'] == name, 'the selected menu page is displayed')
+            confirm_popup('menu', 'visible', 'native_focused')
+        elif name == 'application':
+            confirm_popup('application_menu', 'opened', 'focused')
+        else:
+            confirm_popup('control_center' if name == 'controls' else 'notification_center', 'visible', 'native_focused')
+        record(f'keyboard opens {name} inside the primary output and restores the original app')
+
+    for state in ('control', 'notification', 'application'):
+        info = panel()
+        box = info['application_menu']['button'] if state == 'application' else info[state+'_button']
+        desk.click(bar(), box)
+        if state == 'application':
+            confirm_popup('application_menu', 'opened', 'focused')
+        else:
+            confirm_popup(state+'_center', 'visible', 'native_focused')
+        record(f'the original {state} header remains a usable pointer target')
+
+    resize(1280, 800)
+    headers_fit()
+    record('the same panel restores its wide layout and preserves the complete set of headers')
+
+
+def exercise(desk, session, record, xwayland, compact_result=None):
     def panel():
         return SESSION['read'](desk.run/'shell-state.json').get('top_panel', {})
 
@@ -55,6 +149,9 @@ def exercise(desk, session, record, xwayland):
     }
     assert menu()['window'] == str(window['id'])
     record('the actual GTK window supplies the original hierarchy and the real disabled action state')
+    if compact_result is not None:
+        exercise_compact_panel(desk, panel, window, record, compact_result)
+        return
 
     endpoint = dict(window['gtk_menu'], pid=os.getpid())
     env = dict(os.environ, DBUS_SESSION_BUS_ADDRESS=session['dbus_address'],
@@ -204,6 +301,8 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--xwayland', action='store_true')
     parser.add_argument('--with-material', action='store_true')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--compact-panel', action='store_true', help='check all top bar menus at a 320-pixel primary width')
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='gtk-application-menu-', dir=ROOT/'.local/verification'))
     run, home = base/'session', base/'home'
@@ -212,10 +311,13 @@ def main():
     original = [path_identity(path) for path in refs]
     sources = ('scripts/verify-gtk-application-menu.py', 'scripts/gtk_menu_worker.py', 'tests/clients/gtk_probe.py',
                'shell/gtk_menu.py', 'shell/main.py', 'shell/TopPanel.qml', 'shell/GtkApplicationMenu.qml',
+               'shell/WorkspaceMenu.qml', 'shell/NotificationCenter.qml', 'shell/ControlCenter.qml', 'scripts/capture.py',
+               'scripts/verify-shell-accessibility.py', 'tests/clients/atspi_probe.py',
                'crates/luma-compositor/src/control.rs', 'crates/luma-compositor/src/gtk_shell.rs',
                'protocols/gtk-shell.xml', 'scripts/x11_client_identity.py', 'scripts/run-session.py',
                'dependencies/smithay/source.json', 'dependencies/smithay/0024-x11-gtk-menu-properties.patch')
     result = dict(passed=False, remote=args.remote_input, xwayland=args.xwayland, with_material=args.with_material,
+                  compact_panel=args.compact_panel,
                   checks=[], source_sha256={
         path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in sources})
 
@@ -231,13 +333,19 @@ def main():
                 config = profile.path/'config/luma'
                 config.mkdir(mode=0o700)
                 (config/'appearance.json').write_text('{"version":1,"scheme":"light","translucent_popups":true}\n')
-        with SESSION['launch'](run, home, profile_path, remote=args.remote_input, extra_args=(backend,),
-                               extra_env={'LUMA_GTK_MENU_FIXTURE':'1'}) as (proc, session):
+        flags = (backend, '--profile', args.profile)
+        environment = {'LUMA_GTK_MENU_FIXTURE': '1'}
+        if args.compact_panel:
+            flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
+            environment['QT_LINUX_ACCESSIBILITY_ALWAYS_ON'] = '1'
+        with SESSION['launch'](run, home, profile_path, remote=args.remote_input, extra_args=flags,
+                               extra_env=environment) as (proc, session):
             result['compositor_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
-                    exercise(SESSION['Desktop'](run, session, control, remote), session, record, args.xwayland)
+                    exercise(SESSION['Desktop'](run, session, control, remote), session, record, args.xwayland,
+                             compact_result=result if args.compact_panel else None)
                 finally:
                     if remote:
                         remote.close(control)

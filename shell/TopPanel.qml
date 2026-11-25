@@ -17,6 +17,7 @@ Window {
     Component.onCompleted: bridge.bindPanelRoot(panel)
     color: "transparent"
     readonly property color headerColor: theme.tokens.colors.header
+    readonly property bool compactHeaders: width < 480
     Rectangle {
         anchors.fill: parent
         z: -1
@@ -129,15 +130,28 @@ Window {
         }
     }
     Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.tokens.colors.border }
+    component MenuHeader: ToolButton {
+        Layout.fillHeight: true
+        Layout.maximumHeight: panel.height
+        Binding on leftPadding { when: panel.compactHeaders; value: theme.tokens.space.xxs }
+        Binding on rightPadding { when: panel.compactHeaders; value: theme.tokens.space.xxs }
+    }
     RowLayout {
         anchors.fill: parent
-        anchors.leftMargin: theme.tokens.space.section
-        anchors.rightMargin: theme.tokens.space.section
-        spacing: theme.tokens.space.section
-        Label { text: "L"; font.bold: true; color: theme.tokens.colors.text; Accessible.name: "Luma" }
+        anchors.leftMargin: panel.compactHeaders ? theme.tokens.space.md : theme.tokens.space.section
+        anchors.rightMargin: anchors.leftMargin
+        spacing: panel.compactHeaders ? theme.tokens.space.xs : theme.tokens.space.section
+        Label {
+            visible: !panel.compactHeaders
+            text: "L"
+            font.bold: true
+            color: theme.tokens.colors.text
+            Accessible.name: "Luma"
+        }
         Label {
             id: currentApp
             Layout.fillWidth: true
+            Layout.minimumWidth: 0
             text: panel.bridge.tileMessage || panel.bridge.menuInfo.name
             textFormat: Text.PlainText
             elide: Text.ElideRight
@@ -145,11 +159,9 @@ Window {
             color: theme.tokens.colors.text
             Accessible.name: panel.bridge.tileMessage || ("Current application: " + text)
         }
-        ToolButton {
+        MenuHeader {
             id: desktopButton
             text: "Desktops"
-            Layout.fillHeight: true
-            Layout.maximumHeight: panel.height
             hoverEnabled: true
             onHoveredChanged: {
                 if (hovered && desktopMenu.visible && !desktopMenu.pendingAction.length) {
@@ -184,15 +196,14 @@ Window {
                 explicitPosition: true
                 parentPosition: Qt.point(Math.max(0, Math.min(panel.width - width,
                     windowButton.x + windowButton.parent.x + windowButton.width - width)), panel.height)
+                width: Math.min(360, Math.max(1, panel.width - 2 * theme.tokens.space.xl))
                 height: Math.min(480, panel.bridge.outputHeight - 48)
                 onDiagnosticsChanged: Qt.callLater(panel.record)
             }
         }
-        ToolButton {
+        MenuHeader {
             id: windowButton
             text: "Window"
-            Layout.fillHeight: true
-            Layout.maximumHeight: panel.height
             hoverEnabled: true
             onHoveredChanged: {
                 if (hovered && desktopMenu.visible && !desktopMenu.pendingAction.length) {
@@ -234,12 +245,10 @@ Window {
             Accessible.role: reportingStartup ? Accessible.Notification : Accessible.StaticText
             onTextChanged: if (reportingStartup && visible) Accessible.announce(text, Accessible.Polite)
         }
-        ToolButton {
+        MenuHeader {
             id: controlButton
             text: qsTr("Controls")
             Accessible.name: qsTr("Control Center")
-            Layout.fillHeight: true
-            Layout.maximumHeight: panel.height
             hoverEnabled: true
             PopupTrigger { id: controlPress; bridge: panel.bridge }
             onPressed: { panel.selectedMenu = 2; controlPress.begin() }
@@ -277,12 +286,11 @@ Window {
                 onClipboardDiagnosticsChanged: Qt.callLater(panel.record)
             }
         }
-        ToolButton {
+        MenuHeader {
             id: notificationButton
-            text: qsTr("Notifications")
-            Layout.fillHeight: true
-            Layout.maximumHeight: panel.height
+            text: panel.compactHeaders ? qsTr("Alerts") : qsTr("Notifications")
             hoverEnabled: true
+            Accessible.name: qsTr("Notifications")
             Accessible.description: notifications.doNotDisturb ? qsTr("Do Not Disturb is on") : ""
             PopupTrigger { id: notificationPress; bridge: panel.bridge }
             Accessible.pressed: notificationPress.handle.length > 0
@@ -331,13 +339,11 @@ Window {
             color: theme.tokens.colors.text
             Accessible.name: "Time: " + text
         }
-        ToolButton {
+        MenuHeader {
             id: appMenuButton
             visible: panel.bridge.gtkMenu.entries.length > 0
-            text: qsTr("App Menu")
+            text: panel.compactHeaders ? qsTr("App") : qsTr("App Menu")
             Accessible.name: qsTr("Application Menu")
-            Layout.fillHeight: true
-            Layout.maximumHeight: panel.height
             PopupTrigger { id: appMenuPress; bridge: panel.bridge }
             onPressed: { panel.selectedMenu = 4; appMenuPress.begin() }
             onClicked: appMenu.openPair(appMenuPress.take(), panel.bridge.capturePopupInput())
