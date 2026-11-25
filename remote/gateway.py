@@ -720,10 +720,18 @@ class Handler(ProxyRequestHandler):
                 target.settimeout(1)
                 target.connect(self.server.unix_target)
                 owner.verify_target(target)
-                raw_socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                stats = proxy(self.request, target, lambda: connection.stop.is_set() or
-                              self.server.stopping.is_set() or not owner.pump_allowed(lease),
-                              receipts=connection.receipts)
+                # RFB starts with the server version. Closing the Unix stream
+                # before x11vnc sends it can abort protocol detection before
+                # the exporter registers the client that emits our terminal.
+                # Leave the bytes queued for the regular proxy to forward.
+                target.settimeout(3)
+                if target.recv(1, socket.MSG_PEEK):
+                    raw_socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                    stats = proxy(self.request, target, lambda: connection.stop.is_set() or
+                                  self.server.stopping.is_set() or not owner.pump_allowed(lease),
+                                  receipts=connection.receipts)
+                else:
+                    stats = {'reason': 'target_closed'}
         except OwnerError as error:
             stats = {'reason': error.reason}
         except OSError:

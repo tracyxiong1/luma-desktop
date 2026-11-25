@@ -412,13 +412,14 @@ function saveDisplayOptions() {
   } catch { /* The current page can still use the choices. */ }
 }
 
-function state(name, text) {
+function state(name, text, canCancelConnect = false) {
   document.body.dataset.state = name;
   status.textContent = text;
   connected = name === 'connected';
   if (!connected) video.update(videoConfig);
   const activeLease = connected || name === 'resizing' ? lease : null;
-  disconnect.disabled = activeLease === null;
+  disconnect.disabled = activeLease === null && !canCancelConnect;
+  disconnect.textContent = canCancelConnect ? '取消连接' : '断开';
   ime.disabled = !connected || !imeEnabled;
   audio.update(activeLease, audioFormat, audioVoiceFormat, audioHandoff);
   microphone.update(activeLease, microphoneFormat);
@@ -511,7 +512,7 @@ async function connect(waitForRelease = false) {
   reconnect.disabled = true;
   delete document.body.dataset.healthReason;
   delete document.body.dataset.healthDetails;
-  state('connecting', '正在连接…');
+  state('connecting', '正在连接…', true);
   const previous = rfb;
   const previousLease = lease;
   rfb = null;
@@ -529,7 +530,7 @@ async function connect(waitForRelease = false) {
       document.body.dataset.inputReady = String(session.input_ready === true);
       if (!session.authenticated || ['blocked', 'unavailable'].includes(session.input_state) ||
           (!session.busy && session.input_ready) || (session.busy && !previousLease && !waitForRelease)) break;
-      state('draining', '正在结束上一次连接，确认完成后才能继续操作…');
+      state('draining', '正在结束上一次连接，确认完成后才能继续操作…', true);
       await new Promise(resolve => setTimeout(resolve, 100));
       if (!current()) return;
     }
@@ -1035,14 +1036,17 @@ clipboardCopy.addEventListener('click', async () => {
 
 reconnect.addEventListener('click', () => connect());
 disconnect.addEventListener('click', () => {
+  const cancelling = ['validating', 'connecting', 'draining'].includes(document.body.dataset.state);
   cancelLinkValidation();
+  connectGeneration++;
+  connectAbort?.abort();
   release();
   stopClient(rfb);
   outputGeneration++;
   outputAbort?.abort();
   clearTimeout(outputTimer);
   outputTimer = null;
-  state('disconnected', '已断开，桌面应用继续运行。');
+  state('disconnected', cancelling ? '已取消连接。' : '已断开，桌面应用继续运行。');
   offerReconnect();
   void retireLease(lease);
 });
@@ -1139,6 +1143,10 @@ async function connectFromLink(event) {
   }
   history.replaceState(history.state, '', location.pathname + location.search);
   cancelLinkValidation();
+  if (!rfb && !reconnect.disabled) {
+    reconnect.disabled = true;
+    state('validating', '正在验证连接链接…', true);
+  }
   const controller = new AbortController();
   linkAbort = controller;
   let response;
@@ -1154,7 +1162,7 @@ async function connectFromLink(event) {
   }
   const rejected = response?.status === 403;
   const message = rejected ? '连接链接无效，请使用当前会话的链接。' : '无法验证连接链接，请稍后重试。';
-  if (rfb || reconnect.disabled) {
+  if (rfb || (reconnect.disabled && document.body.dataset.state !== 'validating')) {
     linkStatus.textContent = message;
   } else {
     state(rejected ? 'unauthorized' : 'failed', message);
