@@ -198,8 +198,10 @@ def exercise_firefox(desk, browser, run, browser_home, record):
     }""")
     assert fitted['pixels'] == [1920, 1200] and fitted['css'][0] < 1280
     assert all(css <= area + 1 for css, area in zip(fitted['css'], fitted['area'])), fitted
+    page.locator('#fit').focus()
+    page.keyboard.press('Tab')
     short_views = []
-    for width, height in ((640, 180), (360, 150), (320, 180)):
+    for width, height in ((640, 180), (360, 150), (320, 180), (256, 150), (240, 180)):
         page.set_viewport_size({'width': width, 'height': height})
         short = page.wait_for_function("""() => {
             const bounds = selector => document.querySelector(selector).getBoundingClientRect();
@@ -209,9 +211,14 @@ def exercise_firefox(desk, browser, run, browser_home, record):
                 canvas.width > desktop.width) return;
             const tools = bounds('.actions');
             const fullscreen = bounds('#preview-fullscreen');
+            const label = document.querySelector('#resize').closest('label').getBoundingClientRect();
+            const focused = document.activeElement.id;
+            const resizeVisible = label.left >= tools.left && label.right <= tools.right;
+            if (innerWidth < 280 && (focused !== 'resize' || !resizeVisible)) return;
             return { area: [desktop.width, desktop.height], css: [canvas.width, canvas.height],
                      documentSize: [document.body.scrollWidth, document.body.scrollHeight],
-                     rowsOverlap: fullscreen.top < tools.bottom && tools.top < fullscreen.bottom };
+                     rowsOverlap: fullscreen.top < tools.bottom && tools.top < fullscreen.bottom,
+                     focused, resizeVisible };
         }""").json_value()
         assert short['area'][1] >= height - 100 and short['rowsOverlap'], short
         assert short['documentSize'] == [width, height], short

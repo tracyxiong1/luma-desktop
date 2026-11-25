@@ -826,6 +826,47 @@ try:
             record('short narrow preview fits the desktop and keeps keyboard resize controls and Notes input usable',
                    samples=samples)
 
+            result['stage'] = 'extra-narrow-preview'
+            page.set_viewport_size({'width': 960, 'height': 540})
+            follow_layout()
+            page.locator('#fit').focus()
+            page.keyboard.press('Tab')
+            assert page.evaluate('document.activeElement.id') == 'resize'
+            samples = []
+            for width, height in ((256, 150), (240, 180)):
+                page.set_viewport_size({'width': width, 'height': height})
+                view = follow_layout()
+                result['extra_narrow_preview'] = dict(viewport=[width, height], view=view)
+                assert view['area'][1] >= height - 100, view
+                view = wait(fitted_to_short_viewport, 'complete desktop in the extra-narrow viewport')
+                controls = page.evaluate("""() => {
+                  const toolbar = document.querySelector('.actions').getBoundingClientRect();
+                  const fullscreen = document.querySelector('#preview-fullscreen').getBoundingClientRect();
+                  const label = document.querySelector('#resize').closest('label').getBoundingClientRect();
+                  return {focused: document.activeElement.id,
+                          visible: label.left >= toolbar.left && label.right <= toolbar.right,
+                          fullscreenVisible: fullscreen.right <= innerWidth && fullscreen.left >= toolbar.right,
+                          documentSize: [document.body.scrollWidth, document.body.scrollHeight]};
+                }""")
+                assert controls == dict(focused='resize', visible=True, fullscreenVisible=True,
+                                        documentSize=[width, height]), controls
+                samples.append(dict(viewport=[width, height], view=view, controls=controls))
+            page.keyboard.press('Space')
+            follow_layout(follow=False)
+            assert not page.locator('#resize').is_checked()
+            page.keyboard.press('Space')
+            follow_layout()
+            assert page.locator('#resize').is_checked()
+            editor()
+            page.keyboard.type('compact')
+            wait(lambda: client_state().get('text') == 'compact', 'input in the same editor after live viewport narrowing')
+            page.keyboard.press('Control+a')
+            page.keyboard.press('Backspace')
+            wait(lambda: client_state().get('text') == '', 'clear extra-narrow viewport fixture input')
+            assert leases[-1] == active_lease and window()['id'] == original['id']
+            record('a sub-280-pixel short preview keeps the desktop and focused resize label visible through a live change',
+                   samples=samples)
+
             result['stage'] = 'resize-preserves-viewer-toolbar-focus'
             fit = page.locator('#fit')
             fit.focus()

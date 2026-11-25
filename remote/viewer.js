@@ -1109,8 +1109,8 @@ if (document.fullscreenEnabled) {
     }
   });
 }
-toolbar.addEventListener('focusin', ({ target }) => {
-  if (!target.matches(':focus-visible')) return;
+function revealToolbarFocus(target) {
+  if (!toolbar.contains(target) || !target.matches(':focus-visible')) return;
   const margin = 4;
   const visible = toolbar.getBoundingClientRect();
   const action = target.closest('label') ?? target;
@@ -1121,7 +1121,9 @@ toolbar.addEventListener('focusin', ({ target }) => {
   } else if (bounds.right > visible.right - margin) {
     toolbar.scrollLeft += Math.ceil(bounds.right - visible.right + margin);
   }
-});
+}
+toolbar.addEventListener('focusin', ({ target }) => revealToolbarFocus(target));
+new ResizeObserver(() => revealToolbarFocus(document.activeElement)).observe(toolbar);
 fit.addEventListener('change', () => {
   if (rfb?.inputConnected()) rememberNativeScroll(rfb);
   saveDisplayOptions();
