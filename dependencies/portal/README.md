@@ -55,7 +55,9 @@ python3 scripts/verify-display-lease-namespace.py
 
 验证器使用真实 bubblewrap 根目录、PID/网络等命名空间、零有效 capabilities、只读 `/.flatpak-info`，以及只允许公共 Desktop/Documents 的真实过滤代理。原宿主路径不挂入客户端；客户端的文档目录只绑定 `by-app/<app-id>` 视图。标准 frontend 从代理原进程的实际根目录识别应用，不由测试注入授权结果。客户端经公共 FileChooser 请求，用户输入由真实 Qt 窗口／RFB 产生，再实际读取或创建返回的 FUSE 文件；另核对系统 Documents 的 Info/List 和撤销结果。
 
-验证范围覆盖使用 Flatpak 兼容元数据的隔离客户端。完整 Flatpak／第三方应用、恶意同用户进程、所有沙箱和权限矩阵、父窗口／完整模态、AT/Orca 与资源预算仍开放。Settings、Screenshot、外部链接 OpenURI、OpenFile 和 OpenDirectory 已有分项验证，录屏仍待实现。[目录定位验证](../../docs/verification/2026-11-20-m1-portal-open-directory.md)
+FileChooser 接收真实 Wayland 父窗口句柄。模态选择器仅阻止发起窗口的输入，确认或取消后恢复焦点。非模态请求仍归属原窗口，父窗口可继续操作。[Wayland 父窗口验证](../../docs/verification/2026-11-16-m2-file-chooser.md#wayland-文件选择器父窗口)
+
+验证范围覆盖使用 Flatpak 兼容元数据的隔离客户端。完整 Flatpak／第三方应用、恶意同用户进程、所有沙箱和权限矩阵、X11 父窗口和完整模态矩阵、AT/Orca 与资源预算仍开放。Settings、Screenshot、外部链接 OpenURI、OpenFile 和 OpenDirectory 已有分项验证，录屏仍待实现。[目录定位验证](../../docs/verification/2026-11-20-m1-portal-open-directory.md)
 
 ## 来源
 
