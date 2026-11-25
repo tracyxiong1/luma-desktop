@@ -9,6 +9,7 @@ import os
 from pathlib import Path
 import re
 import shutil
+import signal
 import stat
 import subprocess
 import sys
@@ -30,6 +31,71 @@ QT_RUNTIME_ENV = 'LUMA_QT_RUNTIME_PREFIX'
 MANIFEST = 'bundle.json'
 REMOTE_PACKAGES = 'dependencies/remote-packages.sha256'
 VIDEO_PACKAGES = 'dependencies/webrtc-packages.sha256'
+
+
+class StageCancelled(Exception):
+    def __init__(self, signum):
+        self.signum = signum
+
+
+class StageWork:
+    def __init__(self):
+        self.signum = None
+        self.waiting = False
+        self.published = False
+        self.isolate_commands = False
+
+    def check(self):
+        if self.signum is not None and not self.published:
+            raise StageCancelled(self.signum)
+
+    def interrupt(self, signum, _frame):
+        if self.signum is None:
+            self.signum = signum
+            if not self.waiting:
+                self.check()
+
+    @contextmanager
+    def signals(self):
+        with ExitStack() as stack:
+            stack.callback(setattr, self, 'isolate_commands', self.isolate_commands)
+            self.isolate_commands = True
+            for signum in (signal.SIGINT, signal.SIGTERM):
+                stack.callback(signal.signal, signum, signal.getsignal(signum))
+                signal.signal(signum, self.interrupt)
+            yield
+
+    @contextmanager
+    def defer_interrupt(self):
+        # Let an active command or filesystem transaction finish before
+        # cleaning paths it can still be using.
+        was_waiting = self.waiting
+        self.waiting = True
+        try:
+            yield
+        finally:
+            self.waiting = was_waiting
+            if not was_waiting:
+                self.check()
+
+    def run(self, args, **options):
+        with self.defer_interrupt():
+            return subprocess.run(args, start_new_session=self.isolate_commands, **options)
+
+    def output(self, args, **options):
+        return self.run(args, check=True, stdout=subprocess.PIPE, **options).stdout
+
+    @contextmanager
+    def directory(self, parent):
+        temporary = None
+        try:
+            with self.defer_interrupt():
+                temporary = tempfile.TemporaryDirectory(prefix='.build-', dir=parent)
+            yield Path(temporary.name)
+        finally:
+            if temporary is not None:
+                with self.defer_interrupt():
+                    temporary.cleanup()
 
 
 def version_name(value):
@@ -55,15 +121,16 @@ def sync_directory(path):
         os.close(fd)
 
 
-def resolve_revision(revision):
-    return subprocess.check_output(
+def resolve_revision(revision, work):
+    return work.output(
         ['git', 'rev-parse', '--verify', '--end-of-options', f'{revision}^{{commit}}'],
         cwd=ROOT, text=True).strip()
 
 
-def archive_revision(commit, destination):
-    with subprocess.Popen(['git', 'archive', '--format=tar', commit], cwd=ROOT,
-                          stdout=subprocess.PIPE) as git:
+def archive_revision(commit, destination, work):
+    with work.defer_interrupt(), subprocess.Popen(
+            ['git', 'archive', '--format=tar', commit], cwd=ROOT, stdout=subprocess.PIPE,
+            start_new_session=work.isolate_commands) as git:
         with tarfile.open(fileobj=git.stdout, mode='r|') as archive:
             for member in archive:
                 path = Path(member.name)
@@ -84,14 +151,14 @@ def bundle_environment():
     return env
 
 
-def prepare_fcitx_addon(candidate, runtime, addon):
+def prepare_fcitx_addon(candidate, runtime, addon, work):
     checker = candidate/f'scripts/fcitx_{addon}_runtime.py'
     if not checker.is_file():
         return
     runtime_name = f'fcitx-{addon}'
     command = ['/usr/bin/python3', '-EBs', str(checker)]
     env = bundle_environment()
-    directory = Path(subprocess.check_output(command, cwd=candidate, env=env, text=True).strip())
+    directory = Path(work.output(command, cwd=candidate, env=env, text=True).strip())
     if directory.parent != candidate/'.local'/runtime_name or not re.fullmatch(r'[0-9a-f]{64}', directory.name):
         raise ValueError(f'Invalid Fcitx {addon} build directory in the selected revision')
     source = runtime/runtime_name/directory.name
@@ -105,20 +172,20 @@ def prepare_fcitx_addon(candidate, runtime, addon):
                 link = candidate/'.local'/name
                 link.symlink_to(runtime/name, target_is_directory=True)
                 cache_links.callback(link.unlink)
-            subprocess.run(['bash', 'scripts/bootstrap-fcitx-classicui.sh'], cwd=candidate,
-                           env=env, check=True, stdout=sys.stderr)
+            work.run(['bash', 'scripts/bootstrap-fcitx-classicui.sh'], cwd=candidate,
+                     env=env, check=True, stdout=sys.stderr)
     else:
         return
-    subprocess.run([*command, '--check'], cwd=candidate, env=env, check=True, stdout=subprocess.DEVNULL)
+    work.run([*command, '--check'], cwd=candidate, env=env, check=True, stdout=subprocess.DEVNULL)
 
 
-def prepare_gtk3(candidate):
+def prepare_gtk3(candidate, work):
     checker = candidate/'scripts/gtk3_runtime.py'
     if not checker.is_file():
         return None
     command = ['/usr/bin/python3', '-EBs', str(checker)]
     env = bundle_environment()
-    output = subprocess.check_output(command, cwd=candidate, env=env, text=True)
+    output = work.output(command, cwd=candidate, env=env, text=True)
     directory = Path(output.strip())
     if directory.parent != candidate/'.local/gtk3-builds' or not re.fullmatch(r'[0-9a-f]{64}', directory.name):
         raise ValueError('Invalid GTK3 build directory in the selected revision')
@@ -132,17 +199,17 @@ def prepare_gtk3(candidate):
         downloads = candidate/'.local/gtk3-downloads'
         downloads.symlink_to(cache, target_is_directory=True)
         try:
-            subprocess.run(['bash', 'scripts/bootstrap-gtk3.sh'], cwd=candidate,
-                           env=env, check=True, stdout=sys.stderr)
+            work.run(['bash', 'scripts/bootstrap-gtk3.sh'], cwd=candidate,
+                     env=env, check=True, stdout=sys.stderr)
         finally:
             downloads.unlink()
     if not (directory/'COPYING').is_file():
         raise ValueError('The GTK3 runtime is missing its license')
-    checked = json.loads(subprocess.check_output([*command, '--check'], cwd=candidate, env=env, text=True))
+    checked = json.loads(work.output([*command, '--check'], cwd=candidate, env=env, text=True))
     return dict(build=directory.name, libraries=checked['libraries'])
 
 
-def prepare_runtime(candidate):
+def prepare_runtime(candidate, work):
     local = candidate/'.local'
     local.mkdir()
     runtime = ROOT/'.local'
@@ -157,10 +224,10 @@ def prepare_runtime(candidate):
         if link.is_symlink() and not link.resolve(strict=True).is_relative_to(qt):
             raise ValueError(f'Qt runtime link leaves the bundled prefix: {link.relative_to(qt)}')
     # Use the archived revision's own Qt lock and wheel before building Rust.
-    subprocess.run(['/usr/bin/python3', '-EBs', 'scripts/qt_runtime.py'], cwd=candidate,
-                   env=bundle_environment(), check=True, stdout=subprocess.DEVNULL)
+    work.run(['/usr/bin/python3', '-EBs', 'scripts/qt_runtime.py'], cwd=candidate,
+             env=bundle_environment(), check=True, stdout=subprocess.DEVNULL)
     for addon in ('gtk4', 'classicui'):
-        prepare_fcitx_addon(candidate, runtime, addon)
+        prepare_fcitx_addon(candidate, runtime, addon, work)
     font = (runtime/'fonts-current').resolve(strict=True)
     shutil.copytree(font, local/'font-builds'/font.name)
     for name in BUILD_CACHE:
@@ -188,7 +255,7 @@ def relocate_remote_audio(remote):
             link.unlink()
 
 
-def prepare_remote(candidate):
+def prepare_remote(candidate, work):
     from remote_exporter import ExporterBuild, default_exporter_build
 
     # Validate the producer before copying, then validate the copy using the
@@ -196,7 +263,7 @@ def prepare_remote(candidate):
     source = ExporterBuild(default_exporter_build())
     exporter = candidate/'.local/remote-exporter'
     shutil.copytree(source.directory, exporter, symlinks=True)
-    checked = json.loads(subprocess.check_output(
+    checked = json.loads(work.output(
         ['/usr/bin/python3', '-EBs', str(candidate/'scripts/remote_exporter.py'), '--check-build', str(exporter)],
         cwd=candidate, text=True))
     if (checked['binary_sha256'] != source.binary_sha256
@@ -216,12 +283,12 @@ def prepare_remote(candidate):
             with package.open('rb') as stream:
                 if hashlib.file_digest(stream, 'sha256').hexdigest() != checksum:
                     raise ValueError(f'Remote package differs from the selected revision lock: {name}')
-            subprocess.run(['/usr/bin/dpkg-deb', '-x', str(package), str(remote)], check=True)
+            work.run(['/usr/bin/dpkg-deb', '-x', str(package), str(remote)], check=True)
     relocate_remote_audio(remote)
     return dict(exporter_sha256=checked['binary_sha256'], build_manifest_sha256=checked['build_manifest_sha256'])
 
 
-def prepare_video(candidate):
+def prepare_video(candidate, work):
     depot = ROOT/'.local/webrtc/debs'
     lock = (candidate/VIDEO_PACKAGES).read_bytes()
     with tempfile.TemporaryDirectory(prefix='.webrtc-packages-', dir=candidate) as temporary:
@@ -231,16 +298,16 @@ def prepare_video(candidate):
                     or not re.fullmatch(r'[0-9a-f]{64}', checksum)):
                 raise ValueError('Invalid WebRTC package lock entry')
             shutil.copyfile(depot/name, Path(temporary)/name)
-        subprocess.run(['bash', 'scripts/bootstrap-webrtc.sh', '--from-debs', temporary],
-                       cwd=candidate, env=bundle_environment(), check=True, stdout=sys.stderr)
+        work.run(['bash', 'scripts/bootstrap-webrtc.sh', '--from-debs', temporary],
+                 cwd=candidate, env=bundle_environment(), check=True, stdout=sys.stderr)
     return dict(package_lock_sha256=hashlib.sha256(lock).hexdigest())
 
 
-def prepare_screencast(candidate):
+def prepare_screencast(candidate, work):
     python = ['/usr/bin/python3', '-EBs']
     env = bundle_environment()
     scripts = candidate/'scripts'
-    destination = Path(subprocess.check_output(
+    destination = Path(work.output(
         [*python, '-c', 'from screencast_runtime import inputs, location; print(location(inputs()))'],
         cwd=scripts, env=env, text=True).strip())
     if (destination.parent != candidate/'.local/screencast'
@@ -253,20 +320,20 @@ def prepare_screencast(candidate):
     if any(path.is_symlink() for path in destination.rglob('*')):
         raise ValueError('The ScreenCast runtime must contain only bundled files')
     for checker in ('portal_runtime.py', 'portal_frontend.py', 'screencast_runtime.py'):
-        subprocess.run([*python, str(scripts/checker), '--check'], cwd=candidate, env=env,
-                       check=True, stdout=subprocess.DEVNULL)
+        work.run([*python, str(scripts/checker), '--check'], cwd=candidate, env=env,
+                 check=True, stdout=subprocess.DEVNULL)
     return dict(runtime=destination.name,
                 manifest_sha256=hashlib.sha256((destination/'manifest.json').read_bytes()).hexdigest())
 
 
-def build(candidate, profile):
+def build(candidate, profile, work):
     env = dict(bundle_environment(), CARGO_TARGET_DIR=str(candidate/'target'))
     for name in ('CARGO_BUILD_TARGET', 'RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS', 'LUMA_RELEASE_CARGO_CACHE'):
         env.pop(name, None)
     if (candidate/'scripts/build_release_cargo.py').is_file():
         env['LUMA_RELEASE_CARGO_CACHE'] = str(ROOT/'.local/release-cargo')
     args = ['--release'] if profile == 'release' else []
-    subprocess.run(['bash', 'scripts/build.sh', *args], cwd=candidate, env=env, check=True, stdout=sys.stderr)
+    work.run(['bash', 'scripts/build.sh', *args], cwd=candidate, env=env, check=True, stdout=sys.stderr)
     target = candidate/'target'
     binary = target/profile/'luma-compositor'
     binary.rename(candidate/'luma-compositor')
@@ -361,11 +428,12 @@ class Releases:
         return value
 
     def stage(self, name, revision, profile, *, with_remote=False, with_remote_video=False,
-              with_screen_cast=False, without_gtk3=False):
+              with_screen_cast=False, without_gtk3=False, work=None):
         if with_remote_video and not with_remote:
             raise ValueError('--with-remote-video requires --with-remote')
+        work = work if work is not None else StageWork()
         target = self.versions/name
-        commit = resolve_revision(revision)
+        commit = resolve_revision(revision, work)
 
         def reuse():
             directory, manifest = self.validate(name)
@@ -389,16 +457,15 @@ class Releases:
         with self.locked('.stage.lock'):
             if os.path.lexists(target):
                 return reuse()
-            with tempfile.TemporaryDirectory(prefix='.build-', dir=self.versions) as temporary:
-                candidate = Path(temporary)
-                archive_revision(commit, candidate)
-                prepare_runtime(candidate)
-                gtk3 = None if without_gtk3 else prepare_gtk3(candidate)
-                remote = prepare_remote(candidate) if with_remote else None
+            with work.directory(self.versions) as candidate:
+                archive_revision(commit, candidate, work)
+                prepare_runtime(candidate, work)
+                gtk3 = None if without_gtk3 else prepare_gtk3(candidate, work)
+                remote = prepare_remote(candidate, work) if with_remote else None
                 if with_remote_video:
-                    remote['video'] = prepare_video(candidate)
-                screencast = prepare_screencast(candidate) if with_screen_cast else None
-                build(candidate, profile)
+                    remote['video'] = prepare_video(candidate, work)
+                screencast = prepare_screencast(candidate, work) if with_screen_cast else None
+                build(candidate, profile, work)
                 payload = fingerprint(candidate, seal=True)
                 manifest = dict(schema=BUNDLE_SCHEMA, name=name, commit=commit, profile=profile, payload=payload)
                 if gtk3 is not None:
@@ -414,19 +481,23 @@ class Releases:
                     os.fchmod(file.fileno(), 0o444)
                     os.fsync(file.fileno())
                 try:
-                    self.publish(candidate, name)
+                    with work.defer_interrupt():
+                        self.publish(candidate, name, before_rename=work.check)
+                        work.published = True
                 except FileExistsError:
                     # An install can publish while this build is running.
                     return reuse()
             return manifest
 
-    def publish(self, candidate, name):
+    def publish(self, candidate, name, *, before_rename=None):
         target = self.versions/name
         candidate.chmod(0o555)
         sync_directory(candidate)
         with self.locked():
             if os.path.lexists(target):
                 raise FileExistsError(f'Bundle already exists: {name}')
+            if before_rename is not None:
+                before_rename()
             candidate.rename(target)
             sync_directory(self.versions)
 
@@ -572,9 +643,12 @@ def main():
     try:
         releases = Releases(args.store, args.system_root)
         if args.command == 'stage':
-            result = releases.stage(args.name, args.revision, args.profile, with_remote=args.with_remote,
-                                    with_remote_video=args.with_remote_video, with_screen_cast=args.with_screen_cast,
-                                    without_gtk3=args.without_gtk3)
+            work = StageWork()
+            with work.signals():
+                result = releases.stage(args.name, args.revision, args.profile, with_remote=args.with_remote,
+                                        with_remote_video=args.with_remote_video,
+                                        with_screen_cast=args.with_screen_cast,
+                                        without_gtk3=args.without_gtk3, work=work)
         elif args.command == 'export':
             result = releases.export(args.name, args.archive)
         elif args.command == 'install':
@@ -591,6 +665,8 @@ def main():
         else:
             result = releases.select(args.name if args.command == 'activate' else None)
         print(json.dumps(result, sort_keys=True))
+    except StageCancelled as error:
+        parser.exit(128 + error.signum, 'Bundle staging cancelled\n')
     except (OSError, ValueError, RuntimeError, tarfile.TarError, EOFError, subprocess.CalledProcessError) as error:
         parser.exit(1, f'{error}\n')
 

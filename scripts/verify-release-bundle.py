@@ -2,6 +2,7 @@
 """Activate and roll back staged bundles using real desktop sessions."""
 import argparse
 from contextlib import contextmanager
+import fcntl
 import hashlib
 import json
 import os
@@ -161,6 +162,27 @@ def main():
         assert not list((store/'versions').glob('.build-*'))
         record('an exact stage retry reuses the sealed bundle and a changed revision requires another name')
         record('a build that fails before publication leaves the active selection intact')
+
+        stage_lock = store/'.stage.lock'
+        with stage_lock.open('ab') as lock:
+            fcntl.flock(lock, fcntl.LOCK_EX)
+            pending = subprocess.Popen(['/usr/bin/python3', str(ROOT/'scripts/releasectl.py'), '--store', str(store),
+                                        'stage', 'cancelled', '--revision', original['commit'], *options],
+                                       stderr=subprocess.PIPE, text=True)
+            try:
+                descriptors = Path('/proc')/str(pending.pid)/'fd'
+                wait(lambda: any(path.resolve() == stage_lock for path in descriptors.iterdir()),
+                     'the new staging request has opened the held lock', 5)
+                pending.terminate()
+                _, error = pending.communicate(timeout=5)
+                assert pending.returncode == 143 and 'Bundle staging cancelled' in error
+            finally:
+                if pending.poll() is None:
+                    pending.kill()
+                    pending.communicate(timeout=5)
+        assert not (store/'versions/cancelled').exists() and not list((store/'versions').glob('.build-*'))
+        assert cli(store, 'status') == first
+        record('SIGTERM interrupts a queued stage while another operation still holds the staging lock')
 
         future = roots[args.after]/'shell/TopPanel.qml'
         pristine, mode = future.read_bytes(), stat.S_IMODE(future.stat().st_mode)
