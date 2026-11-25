@@ -183,7 +183,10 @@ class Chooser(QObject):
         if entry['directory']:
             self.browser.activate(index)
         elif self.mode not in ('directory', 'save-files'):
-            if not (keep_selection and self.multiple and entry['_name'] in tab.selection):
+            keep_files = keep_selection and self.multiple and tab.selection and any(
+                row['_name'] in tab.selection and not row['directory'] for row in tab.rows
+            )
+            if not keep_files:
                 self.pick(index, 0)
             self.accept(False)
 

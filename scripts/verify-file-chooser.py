@@ -26,6 +26,7 @@ def main():
     parser.add_argument('--contrast', action='store_true', help='exercise both high contrast palettes in the live chooser')
     parser.add_argument('--accent', action='store_true', help='exercise painted accent selection in the live chooser')
     parser.add_argument('--accessibility', action='store_true', help='exercise keyboard and AT-SPI through an actual portal request')
+    parser.add_argument('--list-navigation', action='store_true', help='verify paging and acceptance of the existing selection')
     parser.add_argument('--x11-parent', action='store_true', help='use a real Qt client on the session’s private XWayland')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
@@ -174,6 +175,86 @@ def main():
                 ev('key','Home')
                 for _ in range(index):ev('key','Down')
                 wait(lambda:ui()['selected']==index,'actual chooser row '+name)
+
+            if args.list_navigation:
+                directory = home/'Chooser paging'
+                directory.mkdir()
+                entries = [directory/f'file-{index:02}.txt' for index in range(64)]
+                for path in entries:
+                    path.touch()
+                start_folder = list(os.fsencode(directory) + b'\0')
+
+                def start_list(method='OpenFile', **options):
+                    request(method, current_folder=start_folder, **options)
+                    settled(directory)
+                    click('listing')
+                    ev('key', 'Home')
+
+                def expect_list(index, selected):
+                    def presented():
+                        value = ui()
+                        layout = value.get('ui', {})
+                        if (value.get('selected') != index or not layout.get('listingFocused')
+                                or [i for i, row in enumerate(value['rows']) if row['selected']] != selected):
+                            return None
+                        viewport = layout['listing']
+                        for row in layout['rows']:
+                            box = row['geometry']
+                            if (row['index'] == index and viewport['y'] <= box['y']
+                                    and box['y'] + box['height'] <= viewport['y'] + viewport['height'] + .5):
+                                return value
+                    return wait(presented, f'visible chooser row {index} with selection {selected}', 5)
+
+                def page_length(layout):
+                    row_height = next(row['geometry']['height'] for row in layout['rows'] if row['index'] == 0)
+                    return max(1, int(layout['listing']['height'] // row_height))
+
+                start_list(multiple=True)
+                expect_list(0, [0])
+                ev('key', 'shift+Down')
+                expect_list(1, [0, 1])
+                ev('key', 'ctrl+End')
+                end = expect_list(63, [0, 1])
+                ev('key', 'Return')
+                chosen = response(0)['uris']
+                result['list_navigation'] = dict(focused=end['rows'][63]['name'], returned=chosen)
+                assert chosen == [path.as_uri() for path in entries[:2]], result['list_navigation']
+                record('Return submits the selected files after Ctrl moved focus to an unselected file')
+
+                start_list(multiple=True)
+                page = page_length(expect_list(0, [0])['ui'])
+                assert page * 2 < len(entries)
+                result['list_navigation']['rows_per_page'] = page
+                ev('key', 'Page_Down')
+                expect_list(page, [page])
+                ev('key', 'Page_Up')
+                expect_list(0, [0])
+                record('Page Up and Page Down select a visible page target in the actual chooser')
+
+                ev('key', 'shift+Page_Down')
+                selected = list(range(page + 1))
+                expect_list(page, selected)
+                ev('key', 'shift+Page_Down')
+                expect_list(page * 2, list(range(page * 2 + 1)))
+                ev('key', 'shift+Page_Up')
+                expect_list(page, selected)
+                ev('key', 'ctrl+Page_Down')
+                expect_list(page * 2, selected)
+                ev('key', 'ctrl+Page_Up')
+                expect_list(page, selected)
+                ev('key', 'Return')
+                assert response(0)['uris'] == [path.as_uri() for path in entries[:page + 1]]
+                record('Shift paging extends and contracts an anchored range while Ctrl paging preserves it')
+
+                start_list('SaveFile', current_name='draft.txt')
+                page = page_length(expect_list(0, [0])['ui'])
+                ev('key', 'Page_Down')
+                assert expect_list(page, [page])['file_name'] == entries[page].name
+                ev('key', 'Page_Up')
+                assert expect_list(0, [0])['file_name'] == entries[0].name
+                click('cancel')
+                response(1)
+                record('Save paging updates the proposed name from the newly selected file')
 
             hint = home / os.fsdecode(b'Chooser hint-\xff')
             hint.mkdir()

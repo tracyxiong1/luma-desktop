@@ -198,7 +198,7 @@ python3 scripts/verify-files.py --preview-animation
 
 在保存窗口或目录选择器中，点击 **New Folder…** 或按 Ctrl+Shift+N。确认创建后会自动进入新目录，保存时保留已输入的文件名。按 Esc 可关闭新建弹窗并返回列表。已经创建的文件夹会在取消保存后保留。[新建文件夹验证](../docs/verification/2026-11-16-m2-file-chooser.md#在保存窗口或目录选择器中新建文件夹)
 
-文件列表接受方向键、Home 和 End。多选时按住 Shift 扩展选区，单按 Ctrl 配合这些键只移动焦点。在保存对话框中，用键盘选中文件会把该文件名填入名称框。选中目录时保留草稿名称。[选择器键盘验证](../docs/verification/2026-11-16-m2-file-chooser.md#键盘选择和保存文件名)
+文件列表接受方向键、Home、End 和 Page Up／Page Down。翻页步长取决于当前可见行数。多选时按住 Shift 扩展选区，按住 Ctrl 只移动焦点。焦点在文件行且已有文件选区时，Enter 提交该选区。在保存对话框中，用键盘选中文件会把该文件名填入名称框。选中目录时保留草稿名称。[选择器翻页验证](../docs/verification/2026-11-16-m2-file-chooser.md#文件选择器翻页与提交选区)
 
 在多文件打开对话框中，跨过文件夹的范围选区只保留文件。焦点可以移到文件夹，纯文件夹范围保留焦点所在目录，可用 **Open** 进入。[多文件选择验证](../docs/verification/2026-11-16-m2-file-chooser.md#多文件选区与文件夹导航)
 

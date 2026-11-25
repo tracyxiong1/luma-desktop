@@ -271,6 +271,13 @@ ApplicationWindow {
                     activeFocusOnTab: true
                     model: browser
                     currentIndex: browser.selectedRow
+                    readonly property int rowHeight: 36
+                    function navigateRows(distance, modifiers) {
+                        const before = browser.selectedRow
+                        chooser.stepSelection(distance, modifiers)
+                        if (before >= 0 && browser.selectedRow === before)
+                            positionViewAtIndex(before, ListView.Contain)
+                    }
                     Accessible.role: Accessible.List
                     Accessible.name: "Files in this folder"
                     readonly property bool _lumaReportsAccessibleSelection: true
@@ -289,16 +296,24 @@ ApplicationWindow {
                         view: listing
                         publishAllowed: listing.interactionAllowed
                     }
-                    Keys.onDownPressed: event => { nameJump.clear(); chooser.stepSelection(1, event.modifiers); event.accepted = true; }
-                    Keys.onUpPressed: event => { nameJump.clear(); chooser.stepSelection(-1, event.modifiers); event.accepted = true; }
+                    Keys.onDownPressed: event => { nameJump.clear(); listing.navigateRows(1, event.modifiers); event.accepted = true; }
+                    Keys.onUpPressed: event => { nameJump.clear(); listing.navigateRows(-1, event.modifiers); event.accepted = true; }
                     Keys.onPressed: event => {
                         if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                             if (!event.isAutoRepeat)
                                 chooser.activate(browser.selectedRow, true);
                             event.accepted = true;
                         }
-                        else if (event.key === Qt.Key_Home) { chooser.stepSelection(-count, event.modifiers); event.accepted = true; }
-                        else if (event.key === Qt.Key_End) { chooser.stepSelection(count, event.modifiers); event.accepted = true; }
+                        else if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
+                            listing.navigateRows(event.key === Qt.Key_Home ? -count : count, event.modifiers)
+                            event.accepted = true
+                        }
+                        else if (event.key === Qt.Key_PageUp || event.key === Qt.Key_PageDown) {
+                            const rowsPerPage = Math.max(1, Math.floor(height / rowHeight))
+                            listing.navigateRows(event.key === Qt.Key_PageUp ? -rowsPerPage : rowsPerPage,
+                                                 event.modifiers)
+                            event.accepted = true
+                        }
                         else if (event.key === Qt.Key_A && (event.modifiers & Qt.ControlModifier) && chooser.multiple) { chooser.selectAll(); event.accepted = true; }
                         else if (nameJump.handleKey(event)) { event.accepted = true; return; }
                         else event.accepted = false;
@@ -308,7 +323,7 @@ ApplicationWindow {
                         id: row
                         required property int index; required property var entryInfo
                         property bool selectionEventsReady: false
-                        width: ListView.view.width; height: 36
+                        width: ListView.view.width; height: listing.rowHeight
                         color: entryInfo.selected ? theme.tokens.colors.selection : theme.tokens.colors.transparent
                         border.width: listing.activeFocus && listing.currentIndex === index ? 2 : 0; border.color: theme.tokens.colors.focus
                         Label { anchors.fill: parent; anchors.leftMargin: 8; verticalAlignment: Text.AlignVCenter; text: (entryInfo.directory ? "▸ " : "") + entryInfo.name; textFormat: Text.PlainText; elide: Text.ElideMiddle; color: theme.tokens.colors.text; Accessible.ignored: true }
