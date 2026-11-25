@@ -154,7 +154,9 @@ def exercise(desk, record, xwayland, local_only, orca):
         page('Tools')
         if orca:
             unchecked = orca.hear(checkpoint, 'Show grid check box not checked')
+            shortcut = orca.hear(checkpoint, 'Shortcut: Ctrl+Shift+M')
             record('Orca speaks the Qt submenu name and the initial unchecked state', speech=[root, unchecked])
+            record('Orca reads the exported Qt shortcut after focusing its command', speech=shortcut)
             desk.send('key', 'Escape')
             wait(lambda: not menu().get('opened') and panel().get('native_focused'),
                  'the first Escape returns to the keyboard menu bar')
@@ -183,12 +185,17 @@ def exercise(desk, record, xwayland, local_only, orca):
             desk.send('key', 'Right')
             page('Tools')
             checked = orca.hear(checkpoint, 'Show grid check box checked')
+            updated_shortcut = orca.hear(checkpoint, 'Shortcut: Ctrl+Alt+M')
             checkpoint = orca.checkpoint()
             desk.send('key', 'Down')
             orca.hear(checkpoint, 'Details, submenu')
+            checkpoint = orca.checkpoint()
             desk.send('key', 'Right')
             page('Details')
+            steps = orca.hear(checkpoint, 'Shortcut: Ctrl+K, Ctrl+L')
             record('Orca reads the checked state returned by the Qt window', speech=checked)
+            record('Orca reads the changed Qt shortcut and both steps of the original combination',
+                   speech=[updated_shortcut, steps])
         else:
             details()
         capture(desk.session['display'], desk.session['xauthority'], desk.run/'qt-menu.png', desk.session['host_window'])

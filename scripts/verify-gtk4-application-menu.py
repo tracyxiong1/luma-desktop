@@ -39,10 +39,16 @@ def exercise(desk, a11y, orca, record, xwayland):
 
     def open_root(*, keyboard=False):
         if keyboard:
-            desk.send('key', 'Super_L+F2')
-            wait(lambda: panel().get('native_focused') and panel().get('desktop_focused'), 'the panel receives focus')
-            desk.send('key', 'Left')
-            wait(lambda: panel().get('selected_menu') == 'application', 'App Menu is selected')
+            if not panel().get('native_focused'):
+                desk.send('key', 'Super_L+F2')
+                wait(lambda: panel().get('native_focused'), 'the panel receives focus')
+            for _ in range(5):
+                selected = panel().get('selected_menu')
+                if selected == 'application':
+                    break
+                desk.send('key', 'Left')
+                wait(lambda: panel().get('selected_menu') != selected, 'the previous menu receives focus')
+            assert panel().get('selected_menu') == 'application'
             desk.send('key', 'Down')
         else:
             bar = next(w for w in desk.state()['windows'] if w.get('shell_panel') == 'menu_bar')
@@ -95,7 +101,10 @@ def exercise(desk, a11y, orca, record, xwayland):
         back = speak_page('Left', 0, '', 'Tools, submenu')
         record('Orca announces both same-length menu pages when entering and returning', speech=[root, child, back])
         turn_page('Right', 1, 'Tools')
+        checkpoint = orca.checkpoint()
         grid = speak_page('Right', 2, 'View', 'Show grid check box not checked')
+        shortcut = orca.hear(checkpoint, 'Shortcut: Shift+Ctrl+M')
+        record('Orca reads the exported GTK shortcut after focusing its command', speech=shortcut)
         wide = speak_row('Down', 'Wide layout', 'selected radio button')
         compact = speak_row('Down', 'Compact layout', 'not selected radio button')
         record('Orca speaks the unchecked window action and both original radio states', speech=[grid, *wide, *compact])
