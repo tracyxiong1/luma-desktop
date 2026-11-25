@@ -326,6 +326,8 @@ scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-x11
 
 启动后也可搜索 **Files** 打开原生文件浏览器。支持路径、侧栏、面包屑、多标签、排序和隐藏项，目录读取及变化监听在独立进程中；快捷键和实现边界见[Files 说明](files/README.md)，[实际验证](docs/verification/2026-11-16-m2-files-browser.md)记录原生/RFB、2500 文件、权限、故障和恢复。现已提供[文件任务、撤销](docs/verification/2026-11-16-m2-file-tasks.md)、[中断恢复](docs/verification/2026-11-16-m2-file-recovery.md)和[多选批量队列](docs/verification/2026-11-16-m2-file-batch.md)基础；预览与[打开方式](docs/verification/2026-11-16-m2-open-with.md)已有分项实现；选中文件后使用 Open With… 或 Ctrl+O，经 Shell 选择应用后打开。选择窗口可用 Set as Default 保存当前文件类型的默认应用，配置冲突和持久化范围见[记录](docs/verification/2026-11-17-m2-default-applications.md)。选中文件后按回车或双击，可直接使用共同默认应用；没有共同默认项时显示选择窗口。原输入绑定、重放拒绝与当前验证范围见[默认打开记录](docs/verification/2026-11-17-m2-direct-default.md)。
 
+Files 窗口窄于 540 像素时，**Places** 收纳侧栏，**Actions** 收纳文件操作，**Queue** 保留在工具栏。窗口宽度支持缩至 320 像素。[窄屏实测](docs/verification/2026-11-16-m2-files-browser.md#窄屏文件浏览与文件任务)
+
 启动后可从 Launcher 搜索 **System Settings** 打开原生显示设置，调整当前会话的桌面尺寸与缩放。
 编辑后点击 Apply；Reset 放弃尚未应用的草稿。可选范围由当前输出上限决定；需要更大画布时，
 启动时使用 `--max-output-size 3200x2400`。远程会话的设置页只读，尺寸仍通过浏览器显示选项调整。
