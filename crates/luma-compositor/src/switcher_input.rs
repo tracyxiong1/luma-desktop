@@ -427,7 +427,7 @@ impl Luma {
                         .fresh_key_press(*prefix, self.capture_shell_input_origin())
                 })
         }) {
-            if self.start_overview(scope) {
+            if self.start_overview(scope, event.time) {
                 self.system_keys.clear_prefix();
                 self.system_keys.gesture = true;
                 self.system_keys.consumed.insert(event.code);

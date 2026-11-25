@@ -98,7 +98,7 @@ OpenDocument 文件也可搜索正文，覆盖 ODT 标题和段落、ODS 单元�
 
 可在同一页面开启 **Keep a document index between searches**，将可检索的正文缓存到私有会话配置。重用同一会话配置时，后续查询可复用未变化的条目。关闭开关会移除已保存的缓存。[正文索引验证](docs/verification/2026-11-20-m3-search-index.md)
 
-按 `Super+F9` 可查看当前工作区的窗口，`Super+F10` 将总览限定为前台应用。点击实时缩略图，或用 Tab、方向键和 Enter 选窗。按 Esc 退出。[窗口总览验证](docs/verification/2026-11-19-m2-window-overview.md)
+按 `Super+F9` 可查看当前工作区的窗口，`Super+F10` 将总览限定为前台应用。Dock 或顶栏获得键盘焦点时也可使用这些快捷键。最小化工作区最后一个窗口后，可直接按 `Super+F9` 找回它。点击实时缩略图，或用 Tab、方向键和 Enter 选窗。按 Esc 退出。[窗口总览验证](docs/verification/2026-11-19-m2-window-overview.md)
 
 有多个工作区时，可在 `Super+F9` 总览中将窗口拖到顶部的工作区编号，或用 `Super+Shift+←/→` 移动所选窗口。点击编号切换工作区。[跨工作区拖拽验证](docs/verification/2026-11-19-m2-overview-workspace-drag.md)
 

@@ -460,20 +460,28 @@ impl Luma {
         self.needs_redraw = true;
     }
 
+    fn focused_dock_root(&self) -> Option<&DockFocus> {
+        if !self.dock_seat_ready() {
+            return None;
+        }
+        let focus = self.seat.get_keyboard()?.current_focus();
+        self.dock_keyboard
+            .current
+            .as_ref()
+            .filter(|saved| self.dock_context_valid(saved) && saved.root_has_focus(focus.as_ref()))
+    }
+
+    /// A live borrowed root can hand off even when no application can regain focus.
+    pub(crate) fn focused_dock_return(&self) -> Option<Option<Window>> {
+        self.focused_dock_root()
+            .map(|saved| self.resolve_dock_return(&saved.target))
+    }
+
     pub(crate) fn dock_escape_ready(&self, event: KeyEvent) -> bool {
-        self.dock_seat_ready()
+        self.focused_dock_root().is_some()
             && self
                 .shell_input
                 .fresh_key_press(event, self.capture_shell_input_origin())
-            && self.dock_keyboard.current.as_ref().is_some_and(|saved| {
-                self.dock_context_valid(saved)
-                    && saved.root_has_focus(
-                        self.seat
-                            .get_keyboard()
-                            .and_then(|k| k.current_focus())
-                            .as_ref(),
-                    )
-            })
     }
 
     /// The caller drains all held host keys. Clear the old seat without giving

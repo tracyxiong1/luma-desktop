@@ -13,7 +13,7 @@ from application_model import install_fixture_entry
 from capture import capture
 from control_client import ControlClient
 from validation import path_identity, wait
-from validation_dock import activate_window_menu
+from validation_dock import activate_window_menu, open_window_menu
 from validation_remote import RemoteInput
 from x11_test_client import X11Windows
 
@@ -91,8 +91,13 @@ def exercise(desk, backend, record):
         desk.send('key', 'Super_L+F9' if scope == 'workspace' else 'Super_L+F10')
         model = wait(overview, 'the compositor presents the overview')
         assert model['scope'] == scope, model
-        wait(lambda: desk.control.request('metrics')['system_keys']['physical_keys'] == 0,
-             'the opening chord has released')
+        def keys_released():
+            metrics = desk.control.request('metrics')
+            keys = metrics['system_keys']
+            return (metrics['keyboard_pressed_count'] == keys['physical_keys'] == keys['consumed_keys']
+                    == keys['pending_prefix'] == 0)
+
+        wait(keys_released, 'the opening chord releases without leaving keys in the seat')
         return model
 
     def reopen_during_status_withdrawal():
@@ -428,13 +433,53 @@ def exercise(desk, backend, record):
     wait(lambda: overview() is None and active() == second, 'Desktop 2 retains its real window focus')
     record('the two desktops expose disjoint window sets in their actual overview frames', pixels=pixels)
 
-    activate_window_menu(desk.control, run, second, desk.send, operation='minimize')
-    wait(lambda: window(second)['minimized'], 'second window is minimized on Desktop 2')
-    if desk.state()['dock_keyboard']['active']:
+    def shell_keyboard(panel):
+        borrowed = desk.state()['dock_keyboard']
+        return borrowed if borrowed['active'] and borrowed['panel'] == panel else None
+
+    for panel, shortcut in (('dock', 'F6'), ('menu_bar', 'F2')):
+        desk.send('key', f'Super_L+{shortcut}')
+        borrowed = wait(lambda: shell_keyboard(panel), f'{panel} borrows the live keyboard')
+        assert borrowed['return_window'] == second
+        model = open_overview('application')
+        assert [row['window'] for row in model['slots']] == [second]
+        assert not desk.state()['dock_keyboard']['active'] and active() == second
         desk.send('key', 'Escape')
-        wait(lambda: not desk.state()['dock_keyboard']['active'], 'Dock releases keyboard focus after minimizing')
+        wait(lambda: overview() is None and active() == second, f'{panel} handoff returns to the same app')
+        record(f'application overview from the focused {panel} preserves the exact return window')
+
+    menu, opened, _ = open_window_menu(desk.control, run, second, desk.send)
+    desk.send('key', 'Super_L+F9')
+    wait(lambda: desk.control.request('metrics')['system_keys']['physical_keys'] == 0, 'the popup chord has released')
+    assert overview() is None and menu()['opening'] == opened['opening'] and shell_keyboard('dock')
+    desk.send('key', 'Escape')
+    wait(lambda: not menu(), 'the original Dock menu closes on Escape')
+    if shell_keyboard('dock'):
+        desk.send('key', 'Escape')
+        wait(lambda: not shell_keyboard('dock'), 'the Dock releases the keyboard after the menu closes')
+    wait(lambda: active() == second, 'the original window regains focus after dismissing the menu')
+    record('an open Dock window menu retains focus and authority when the overview chord is pressed')
+
+    def minimize_from_dock():
+        activate_window_menu(desk.control, run, second, desk.send, operation='minimize')
+        wait(lambda: window(second)['minimized'] and shell_keyboard('dock'),
+             'Dock retains the keyboard after minimizing the last window')
+
+    minimize_from_dock()
+    desk.send('key', 'Super_L+F10')
+    wait(lambda: desk.control.request('metrics')['system_keys']['physical_keys'] == 0, 'the rejected chord has released')
+    assert overview() is None and shell_keyboard('dock') and window(second)['minimized']
     model = open_overview('workspace')
-    assert model['slots'][model['selected_slot']]['window'] == second
+    assert model['slots'][model['selected_slot']]['window'] == second and not desk.state()['dock_keyboard']['active']
+    assert window(second)['minimized']
+    desk.send('key', 'Return')
+    wait(lambda: overview() is None and active() == second and not window(second)['minimized'],
+         'confirming the Dock handoff restores the exact last window')
+    record('workspace overview opens directly from Dock and restores the last minimized window on confirmation')
+
+    minimize_from_dock()
+    model = open_overview('workspace')
+    assert model['slots'][model['selected_slot']]['window'] == second and window(second)['minimized']
     desk.send('key', 'Super_L+shift+Left')
     wait(lambda: window(second)['workspace'] == '1' and overview()['selected_slot'] is None,
          'the selected window moves by keyboard and its former scene remains open')

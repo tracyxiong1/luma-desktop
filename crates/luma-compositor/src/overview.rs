@@ -401,11 +401,14 @@ impl Luma {
             && (self.window_has_buffer(window) || self.retained_dock_thumbnail(window).is_some())
     }
 
-    pub(crate) fn start_overview(&mut self, scope: Scope) -> bool {
+    pub(crate) fn start_overview(&mut self, scope: Scope, time: u32) -> bool {
         if self.dock_keyboard_active() {
-            return false;
+            let Some(target) = self.focused_dock_return() else {
+                return false;
+            };
+            return self.open_overview(scope, target, Some(time));
         }
-        self.open_overview(scope, self.active_window.clone(), false)
+        self.open_overview(scope, self.active_window.clone(), None)
     }
 
     pub(crate) fn overview_revision(&self) -> u64 {
@@ -428,10 +431,19 @@ impl Luma {
         {
             return false;
         }
-        self.open_overview(scope, anchor, true)
+        self.open_overview(
+            scope,
+            anchor,
+            Some(self.start_time.elapsed().as_millis() as u32),
+        )
     }
 
-    fn open_overview(&mut self, scope: Scope, anchor: Option<Window>, from_menu: bool) -> bool {
+    fn open_overview(
+        &mut self,
+        scope: Scope,
+        anchor: Option<Window>,
+        release_shell_at: Option<u32>,
+    ) -> bool {
         if self.overview.scene.is_some()
             || self.overview.revision == u64::MAX
             || self.switcher.active
@@ -501,13 +513,10 @@ impl Luma {
             grab.ungrab(smithay::desktop::PopupUngrabStrategy::All);
         }
         self.release_popup_grab();
-        if from_menu {
+        if let Some(time) = release_shell_at {
             self.cancel_dock_keyboard();
             self.system_keys.claim_workspace_boundary();
-            self.drain_dock_keyboard_seat(self.start_time.elapsed().as_millis() as u32);
-            if let Some(anchor) = anchor {
-                self.restore_remote_focus(anchor);
-            }
+            self.restore_dock_keyboard_focus(anchor, time);
         }
         self.discard_pending_ime_keys();
         self.cancel_touch_sequence();
