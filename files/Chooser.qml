@@ -29,6 +29,15 @@ ApplicationWindow {
     Shortcut { sequence: "Alt+Right"; enabled: forward.enabled; onActivated: forward.click() }
     Shortcut { sequence: "Ctrl+H"; enabled: !root.modalOpen; onActivated: browser.setHidden(!browser.showHidden) }
     Shortcut { sequence: "Ctrl+Shift+N"; enabled: chooser.canCreateFolder; onActivated: chooser.prepareFolder() }
+    Shortcut {
+        sequence: "Ctrl+Space"
+        enabled: chooser.multiple && listing.keyboardReady && browser.selectedRow >= 0
+        autoRepeat: false
+        onActivated: {
+            nameJump.clear()
+            chooser.pick(browser.selectedRow, Qt.ControlModifier)
+        }
+    }
     Dialog {
         id: newFolder
         title: "New Folder"
@@ -282,11 +291,12 @@ ApplicationWindow {
                     Accessible.name: "Files in this folder"
                     readonly property bool _lumaReportsAccessibleSelection: true
                     readonly property bool interactionAllowed: root.active && !root.modalOpen
+                    readonly property bool keyboardReady: interactionAllowed && activeFocus && !browser.busy && !chooser.busy
                     boundsBehavior: Flickable.StopAtBounds
                     onCurrentIndexChanged: if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain)
                     FileNameJump {
                         id: nameJump
-                        available: listing.interactionAllowed && listing.activeFocus && !browser.busy && !chooser.busy
+                        available: listing.keyboardReady
                         modelGeneration: browser.generation
                         pick: (prefix, includeCurrent) => chooser.pickNamePrefix(prefix, includeCurrent)
                     }

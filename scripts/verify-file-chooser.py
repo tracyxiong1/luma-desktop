@@ -297,11 +297,12 @@ def main():
                     click('listing')
                     ev('key', 'Home')
 
-                def expect_list(index, selected):
+                def expect_list(index, selected, *, file_name=None):
                     def presented():
                         value = ui()
                         layout = value.get('ui', {})
                         if (value.get('selected') != index or not layout.get('listingFocused')
+                                or (file_name is not None and value.get('file_name') != file_name)
                                 or [i for i, row in enumerate(value['rows']) if row['selected']] != selected):
                             return None
                         viewport = layout['listing']
@@ -327,6 +328,53 @@ def main():
                 result['list_navigation'] = dict(focused=end['rows'][63]['name'], returned=chosen)
                 assert chosen == [path.as_uri() for path in entries[:2]], result['list_navigation']
                 record('Return submits the selected files after Ctrl moved focus to an unselected file')
+
+                start_list(multiple=True)
+                expect_list(0, [0])
+                ev('key', 'ctrl+End')
+                expect_list(63, [0])
+                ev('keydown', 'Control_L', 'keydown', 'space', 'sleep', '0.8',
+                   'keyup', 'space', 'keyup', 'Control_L')
+                expect_list(63, [0, 63])
+                ev('key', 'ctrl+Home', 'ctrl+space')
+                expect_list(0, [63])
+                ev('key', 'ctrl+End', 'ctrl+space')
+                expect_list(63, [])
+                ev('key', 'Return')
+                wait(lambda: ui()['message'] == 'Choose an item first.', 'empty keyboard selection stays open')
+                assert 'response' not in read(current['client_state'])
+                record('Ctrl+Space removes the last selected file and Return keeps the empty request open')
+
+                ev('key', 'ctrl+space', 'ctrl+Home', 'ctrl+Down', 'ctrl+Down', 'ctrl+space')
+                expect_list(2, [2, 63])
+                ev('key', 'ctrl+Down')
+                expect_list(3, [2, 63])
+                ev('key', 'Return')
+                chosen = response(0)['uris']
+                assert chosen == [entries[index].as_uri() for index in (2, 63)], chosen
+                result['list_navigation']['disjoint'] = chosen
+                record('Ctrl+Space toggles disjoint files and Return sends the exact selected URIs')
+
+                start_list()
+                expect_list(0, [0])
+                ev('key', 'ctrl+space')
+                expect_list(0, [0])
+                ev('key', 'Return')
+                assert response(0)['uris'] == [entries[0].as_uri()]
+                record('Ctrl+Space leaves a single-file request selected')
+
+                folders = home/'Chooser folders'
+                subfolders = [folders/f'folder-{index}' for index in range(3)]
+                for path in subfolders:
+                    path.mkdir(parents=True)
+                request(directory=True, multiple=True, current_folder=list(os.fsencode(folders) + b'\0'))
+                settled(folders)
+                click('listing')
+                ev('key', 'Home', 'ctrl+End', 'ctrl+space')
+                expect_list(2, [0, 2])
+                click('accept')
+                assert response(0)['uris'] == [path.as_uri() for path in (subfolders[0], subfolders[2])]
+                record('Ctrl+Space selects two disjoint folders for a multiple-directory request')
 
                 start_list(multiple=True)
                 page = page_length(expect_list(0, [0])['ui'])
@@ -356,9 +404,11 @@ def main():
                 start_list('SaveFile', current_name='draft.txt')
                 page = page_length(expect_list(0, [0])['ui'])
                 ev('key', 'Page_Down')
-                assert expect_list(page, [page])['file_name'] == entries[page].name
+                expect_list(page, [page], file_name=entries[page].name)
+                ev('key', 'ctrl+space')
+                expect_list(page, [page], file_name=entries[page].name)
                 ev('key', 'Page_Up')
-                assert expect_list(0, [0])['file_name'] == entries[0].name
+                expect_list(0, [0], file_name=entries[0].name)
                 click('cancel')
                 response(1)
                 record('Save paging updates the proposed name from the newly selected file')
@@ -707,11 +757,11 @@ def main():
                     assert {'selectable', 'selected'} <= set(node['states'])
                 assert 'focused' not in first_node['states'] and 'focused' in second_node['states']
 
-                def range_events():
+                def selection_notifications(row, selected, after):
                     events = [event for event in actor.request('events', after=after)
                               if event['sender'] == listing_node['service']]
-                    row_events = [event for event in events if event['path'] == second_node['path']
-                                  and event['member'] == 'StateChanged' and event['args'][:2] == ['selected', 1]]
+                    row_events = [event for event in events if event['path'] == row['path']
+                                  and event['member'] == 'StateChanged' and event['args'][:2] == ['selected', selected]]
                     if row_events:
                         list_events = [event for event in events if event['path'] == listing_node['path']
                                        and event['member'] == 'SelectionChanged'
@@ -720,7 +770,8 @@ def main():
                             return row_events + list_events
                     return None
 
-                events = wait(range_events, 'AT-SPI delivers row and aggregate selection changes')
+                events = wait(lambda: selection_notifications(second_node, 1, after),
+                              'AT-SPI delivers row and aggregate selection changes')
                 assert len(events) == 2
                 result['accessibility_before_submit'] = dict(listing=listing_node, rows=[first_node, second_node],
                                                               selection_events=events)
@@ -730,6 +781,17 @@ def main():
                 ev('key', 'Tab')
                 actor.node(second, 'list item', focused=True, selected=True)
                 record('Tab returns to the focused file after visiting the preceding control')
+                toggles = []
+                for selected in (0, 1):
+                    after = max((event['sequence'] for event in actor.request('events')), default=0)
+                    ev('key', 'ctrl+space')
+                    actor.node(second, 'list item', focused=True, selected=bool(selected))
+                    events = wait(lambda: selection_notifications(second_node, selected, after),
+                                  'AT-SPI reports the keyboard toggle to the focused row and list')
+                    assert len(events) == 2
+                    toggles.extend(events)
+                result['chooser_selection_toggle_events'] = toggles
+                record('Ctrl+Space publishes the focused file selection states and aggregate AT-SPI events')
                 ev('key', 'Return')
                 result['keyboard_response'] = response(0)
                 assert result['keyboard_response']['uris'] == [(folder/label).as_uri() for label in (first, second)]
