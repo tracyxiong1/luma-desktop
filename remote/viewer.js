@@ -418,7 +418,7 @@ function state(name, text) {
   connected = name === 'connected';
   if (!connected) video.update(videoConfig);
   const activeLease = connected || name === 'resizing' ? lease : null;
-  disconnect.disabled = !connected;
+  disconnect.disabled = activeLease === null;
   ime.disabled = !connected || !imeEnabled;
   audio.update(activeLease, audioFormat, audioVoiceFormat, audioHandoff);
   microphone.update(activeLease, microphoneFormat);

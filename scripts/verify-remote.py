@@ -1439,16 +1439,59 @@ try:
             assert client_state()['text'] == expected
             record('return to fixed 1280x800 DPR 1 without losing application state')
 
+            def output_lease_retired():
+                session_status = json.loads(http('/session', cookie=cookie)[2])
+                return not session_status['busy'] and session_status['input_ready']
+
+            result['stage'] = 'explicit-disconnect-during-withheld-resize'
+            disconnect = page.locator('#disconnect')
+            former = leases[-1]
+            connection = fault_proxy.latest()
+            sent_before = connection['sent_down']
+            try:
+                connection['downstream_limit'] = sent_before
+                device(1000, 820, 1)
+                page.locator('#resize').check()
+                page.locator('body[data-state="resizing"]').wait_for()
+                output = wait(lambda: presented(1000, 1), 'new output applies even though the old RFB frame is withheld')
+                trace = result['disconnect_during_resize'] = dict(configuration=output['configuration_id'],
+                    inert=page.locator('#desktop').evaluate('node => node.inert'),
+                    disconnect_enabled=disconnect.is_enabled(), delivered_bytes=connection['sent_down'] - sent_before,
+                    old_pixels=page.locator('canvas').evaluate('canvas => [canvas.width, canvas.height]'))
+                assert trace['inert'] and trace['disconnect_enabled'] and trace['old_pixels'] == [1280, 800], trace
+                assert trace['delivered_bytes'] == 0, trace
+                disconnect.focus()
+                page.keyboard.press('Enter')
+                page.locator('body[data-state="disconnected"]').wait_for()
+                wait(output_lease_retired, 'explicit Disconnect releases the old lease during resize', 5)
+                assert held_input() == {'keys': [], 'buttons': 0}
+                assert page.evaluate('document.activeElement?.id') == 'reconnect'
+            finally:
+                connection['downstream_limit'] = None
+            assert page.locator('body').get_attribute('data-state') == 'disconnected'
+            assert page.locator('canvas').count() == 0
+            page.keyboard.press('Enter')
+            page.locator('body[data-state="connected"]').wait_for()
+            details = settled(1, dynamic=True)
+            assert leases[-1] != former and http('/output?lease=' + former, cookie=cookie)[0] == 409
+            assert details['output']['width'] == 1000 and (window()['id'], window()['pid']) == identity
+            assert client_state()['text'] == expected
+            editor()
+            page.keyboard.press('Control+End')
+            page.keyboard.type('-disconnect', delay=20)
+            expected += '-disconnect'
+            wait(lambda: client_state()['text'] == expected, 'keyboard reconnect resumes the original editor')
+            record('keyboard Disconnect cancels a withheld resize and reconnects to the original editor', **trace)
+            page.locator('#resize').uncheck()
+            device(1440, 1040, 1)
+            settled(1)
+
             failed_lease = leases[-1]
             page.route('**/output', lambda route: route.fulfill(status=503, body='fixture unavailable'), times=1)
             page.locator('#resize').check()
             page.locator('body[data-state="failed"]').wait_for()
             assert page.locator('#desktop').evaluate('desktop => desktop.inert')
             assert page.locator('#reconnect').is_enabled()
-
-            def output_lease_retired():
-                session_status = json.loads(http('/session', cookie=cookie)[2])
-                return not session_status['busy'] and session_status['input_ready']
 
             wait(output_lease_retired, 'failed output releases the browser lease', 5)
             assert http('/output?lease=' + failed_lease, cookie=cookie)[0] == 409

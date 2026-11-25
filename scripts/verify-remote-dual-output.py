@@ -274,6 +274,44 @@ def exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_sca
            canvas=final, outputs=[dual.rect(left), dual.rect(right)], click=position, pixels=colors,
            qt_screens=replugged_screens)
 
+    former = leases[-1]
+    disconnect = page.locator('#disconnect')
+    process = os.pidfd_open(original['pid'])
+    try:
+        signal.pidfd_send_signal(process, signal.SIGSTOP)
+        try:
+            toggle.click()
+            pending = wait(lambda: state if not (state := desk.state())['virtual_secondary_connected'] else None,
+                           'the actual hot-unplug applies before the paused client presents')
+            serial = pending['output_canvas']['configuration_id']
+            assert pending['output_canvas']['presented_configuration_id'] < serial
+            assert desk.window(dual.APP)['layout_pending']
+            assert page.evaluate('document.querySelector("#desktop").inert')
+            assert disconnect.is_enabled(), 'Disconnect is unavailable during a pending hot-unplug'
+            disconnect.focus()
+            page.keyboard.press('Enter')
+            page.wait_for_selector('body[data-state=disconnected]', state='attached')
+            wait(lambda: desk.control.request('remote_input_status')['remote_input']['phase'] == 'fenced',
+                 'toolbar Disconnect fences the browser while the application is paused')
+            assert page.locator('#reconnect').evaluate('(element) => document.activeElement === element')
+        finally:
+            signal.pidfd_send_signal(process, signal.SIGCONT)
+    finally:
+        os.close(process)
+    wait(lambda: desk.state()['output_canvas']['presented_configuration_id'] == serial,
+         'the accepted layout can present after the original browser disconnects')
+    assert page.locator('body').get_attribute('data-state') == 'disconnected'
+    assert desk.canvas.count() == 0
+    page.keyboard.press('Enter')
+    detached, only = wait_single((width, height, 1.5))
+    active = fullscreen(only)
+    assert (active['id'], active['pid']) == (original['id'], original['pid'])
+    assert leases[-1] != former and detached['configuration_id'] >= serial
+    assert post('/output/secondary', dict(lease=former, sequence=10000, connected=True)) == 409
+    position = click_probe(only, 135, 143)
+    record('keyboard Disconnect retires a pending hot-unplug and reconnect keeps the accepted layout',
+           interrupted_configuration=serial, configuration=detached['configuration_id'], click=position)
+
 
 def exercise(desk, report, secondary_scale, record, hotplug=False):
     page = desk.page
