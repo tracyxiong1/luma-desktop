@@ -1,0 +1,55 @@
+<!doctype html>
+<meta charset="utf-8">
+<title>Luma ScreenCast browser check</title>
+<style>
+  body { font: 16px sans-serif; margin: 20px; }
+  #mark { width: 240px; height: 120px; background: #b11a6a; margin: 16px 0; }
+  #mark.changed { background: #209840; }
+  video { width: 240px; border: 1px solid #888; }
+</style>
+<button id="share">Share screen</button>
+<button id="change">Change test color</button>
+<div id="mark" aria-hidden="true"></div>
+<video autoplay muted playsinline></video>
+<script>
+const video = document.querySelector("video");
+const canvas = document.createElement("canvas");
+const canvasContext = canvas.getContext("2d", {willReadFrequently: true});
+window.captureResult = {status: "idle"};
+document.querySelector("#share").onclick = async () => {
+  window.captureResult = {status: "requesting"};
+  try {
+    const stream = await navigator.mediaDevices.getDisplayMedia({
+      video: {displaySurface: "monitor"}, audio: false, selfBrowserSurface: "exclude"
+    });
+    const [track] = stream.getVideoTracks();
+    window.captureResult = {status: "live", settings: track.getSettings()};
+    track.addEventListener("ended", () => { window.captureResult.status = "ended"; });
+    video.srcObject = stream;
+    video.play().catch(error => { window.captureResult.playError = error.name; });
+  } catch (error) {
+    window.captureResult = {status: "error", name: error.name, message: error.message};
+  }
+};
+document.querySelector("#change").onclick = () => document.querySelector("#mark").classList.toggle("changed");
+window.videoStatus = () => ({
+  readyState: video.readyState,
+  paused: video.paused,
+  width: video.videoWidth,
+  height: video.videoHeight,
+  muted: video.srcObject?.getVideoTracks()[0]?.muted,
+  frames: video.getVideoPlaybackQuality().totalVideoFrames,
+});
+window.readSharedVideo = (expected) => {
+  if (video.readyState < 2 || !video.videoWidth) return null;
+  canvas.width = video.videoWidth;
+  canvas.height = video.videoHeight;
+  canvasContext.drawImage(video, 0, 0);
+  const pixels = canvasContext.getImageData(0, 0, canvas.width, canvas.height).data;
+  let samples = 0;
+  for (let offset = 0; offset < pixels.length; offset += 32) {
+    if (expected.every((channel, index) => Math.abs(pixels[offset + index] - channel) <= 12)) samples++;
+  }
+  return {width: canvas.width, height: canvas.height, samples};
+};
+</script>

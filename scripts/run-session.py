@@ -1107,6 +1107,9 @@ def launch_generation(parser, args, core_recovery=None):
         app_env = dict(env)
         app_env.pop("LUMA_CONTROL_TOKEN", None)
         app_env.pop("DISPLAY", None)
+        if cast_runtime is not None:
+            from screencast_runtime import client_environment as cast_client_environment
+            app_env = cast_client_environment(app_env, cast_runtime, runtime/'pipewire-client')
         gtk = gtk4 = chromium = x11 = None
         if args.with_gtk or args.with_x11 or args.with_gtk4 or args.with_gtk4_x11:
             compat = ROOT / ".local/compat/usr"

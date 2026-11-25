@@ -1,5 +1,6 @@
 """Prepare and verify the private PipeWire runtime used for screen sharing."""
 import argparse
+from ctypes.util import find_library
 from errno import EEXIST, ENOTEMPTY
 import hashlib
 import json
@@ -123,6 +124,21 @@ def environment(base, runtime, socket_directory):
     env.update(PIPEWIRE_RUNTIME_DIR=str(socket_directory), PIPEWIRE_REMOTE='luma-screencast',
                PIPEWIRE_CONFIG_DIR=str(runtime/'config'), PIPEWIRE_MODULE_DIR=str(runtime/LIB/'pipewire-0.3'),
                SPA_PLUGIN_DIR=str(runtime/LIB/'spa-0.2'), LD_LIBRARY_PATH=str(portal/LIB))
+    return env
+
+
+def client_environment(base, runtime, directory):
+    """Supply client libraries on hosts without PipeWire, keeping their media routing."""
+    if find_library('pipewire-0.3') and (Path('/usr')/LIB/'pipewire-0.3/libpipewire-module-protocol-native.so').is_file():
+        return base
+    directory.mkdir(mode=0o700)
+    library = 'libpipewire-0.3.so.0'
+    (directory/library).symlink_to(verify_portal()/LIB/library)
+    env = dict(base)
+    env['LD_LIBRARY_PATH'] = os.pathsep.join(filter(None, (env.get('LD_LIBRARY_PATH'), str(directory))))
+    env.setdefault('PIPEWIRE_CONFIG_DIR', str(runtime/'config'))
+    env.setdefault('PIPEWIRE_MODULE_DIR', str(runtime/LIB/'pipewire-0.3'))
+    env.setdefault('SPA_PLUGIN_DIR', str(runtime/LIB/'spa-0.2'))
     return env
 
 

@@ -227,6 +227,49 @@ static void parameters_changed(void *data, uint32_t id, const struct spa_pod *fo
     pw_stream_update_params(publisher->stream, &buffers, 1);
 }
 
+static void allocate_buffer(void *data, struct pw_buffer *buffer)
+{
+    struct publisher *publisher = data;
+    struct spa_buffer *spa = buffer->buffer;
+    if (spa->n_datas != 1 || !(spa->datas[0].type & (1 << SPA_DATA_MemFd))) {
+        pw_stream_set_error(publisher->stream, -EINVAL, "ScreenCast requires a MemFd plane");
+        return;
+    }
+    /* PipeWire 0.3 allocates MemPtr planes unless the source owns allocation.
+     * Only the publisher's existing mapping may write the shared pixels. */
+    int fd = memfd_create("luma-pipewire-frame", MFD_CLOEXEC | MFD_ALLOW_SEALING);
+    void *pixels = MAP_FAILED;
+    if (fd >= 0 && ftruncate(fd, (off_t)publisher->size) == 0)
+        pixels = mmap(NULL, publisher->size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    if (pixels == MAP_FAILED ||
+        fcntl(fd, F_ADD_SEALS, F_SEAL_SHRINK | F_SEAL_GROW | F_SEAL_FUTURE_WRITE | F_SEAL_SEAL) < 0) {
+        int error = errno;
+        if (pixels != MAP_FAILED)
+            munmap(pixels, publisher->size);
+        if (fd >= 0)
+            close(fd);
+        pw_stream_set_error(publisher->stream, -error, "Could not allocate a ScreenCast frame");
+        return;
+    }
+    struct spa_data *plane = &spa->datas[0];
+    plane->type = SPA_DATA_MemFd;
+    plane->flags = SPA_DATA_FLAG_READABLE;
+    plane->fd = fd;
+    plane->mapoffset = 0;
+    plane->maxsize = publisher->size;
+    plane->data = pixels;
+}
+
+static void release_buffer(void *data, struct pw_buffer *buffer)
+{
+    struct publisher *publisher = data;
+    struct spa_buffer *spa = buffer->buffer;
+    if (spa->n_datas == 1 && spa->datas[0].type == SPA_DATA_MemFd && spa->datas[0].data != NULL) {
+        munmap(spa->datas[0].data, publisher->size);
+        close(spa->datas[0].fd);
+    }
+}
+
 static void publish_frame(void *data)
 {
     struct publisher *publisher = data;
@@ -241,6 +284,7 @@ static void publish_frame(void *data)
     plane->chunk->offset = 0;
     plane->chunk->size = 0;
     plane->chunk->stride = (int)publisher->width * 4;
+    plane->chunk->flags = 0;
     if (publisher->frame != NULL && plane->data != NULL && plane->maxsize >= publisher->size) {
         memcpy(plane->data, publisher->frame, publisher->size);
         plane->chunk->size = publisher->size;
@@ -253,6 +297,8 @@ static const struct pw_stream_events stream_events = {
     PW_VERSION_STREAM_EVENTS,
     .state_changed = state_changed,
     .param_changed = parameters_changed,
+    .add_buffer = allocate_buffer,
+    .remove_buffer = release_buffer,
     .process = publish_frame,
 };
 
@@ -300,7 +346,7 @@ int main(int argc, char **argv)
     struct spa_source *input = pw_loop_add_io(loop, fd, SPA_IO_IN | SPA_IO_HUP | SPA_IO_ERR,
                                              false, receive_frame, &publisher);
     int connected = publisher.stream && input ? pw_stream_connect(publisher.stream,
-        PW_DIRECTION_OUTPUT, PW_ID_ANY, PW_STREAM_FLAG_DRIVER | PW_STREAM_FLAG_MAP_BUFFERS,
+        PW_DIRECTION_OUTPUT, PW_ID_ANY, PW_STREAM_FLAG_DRIVER | PW_STREAM_FLAG_ALLOC_BUFFERS,
         &format, 1) : -ENOMEM;
     if (connected < 0) {
         fprintf(stderr, "Could not create the PipeWire video stream: %s\n", spa_strerror(connected));
