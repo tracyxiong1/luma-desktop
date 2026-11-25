@@ -12,6 +12,7 @@ import tempfile
 import traceback
 
 from control_client import ControlClient
+from releasectl import Releases
 from validation import wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
@@ -192,6 +193,7 @@ def exercise(desk, remote, result):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     report = Path(tempfile.mkdtemp(prefix='floating-cross-output-', dir=ROOT/'.local/verification'))
     print(report, flush=True)
@@ -207,10 +209,23 @@ def main():
     if not args.remote_input:
         flags += ('--max-output-size', '3200x2400')
     try:
+        product, launcher, bundle = ROOT, None, None
+        if args.installed_bundle:
+            store, name = args.installed_bundle
+            releases = Releases(Path(store))
+            product, bundle = releases.validate(name)
+            launcher = ['/usr/bin/python3', str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
+                        'launch', '--bundle', name, '--']
+            checks = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
+            result['installed_bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile', 'payload')}
         with tempfile.TemporaryDirectory(prefix='luma-cross-output-home-') as directory:
             run = report/'session'
-            with SESSION['launch'](run, Path(directory), None, remote=args.remote_input, extra_args=flags) as (process, session):
+            with SESSION['launch'](run, Path(directory), None, remote=args.remote_input, extra_args=flags,
+                                   session_root=product, launcher=launcher) as (process, session):
                 result['core'] = session['compositor_build']
+                if bundle:
+                    checks['verify_compositor'](session, product, bundle)
+                    checks['verify_qt'](session['shell_pid'], product, 'shell/main.py')
                 with ControlClient(session['runtime']) as control:
                     remote = RemoteInput(session, run, control) if args.remote_input else None
                     try:
@@ -219,6 +234,9 @@ def main():
                         if remote:
                             remote.close(control)
             assert process.returncode == 0
+        if bundle:
+            assert releases.validate(name) == (product, bundle)
+            result['installed_bundle']['sealed_after_run'] = True
         result['passed'] = True
     except Exception:
         result['error'] = traceback.format_exc()

@@ -7,6 +7,7 @@ import json
 import math
 import os
 from pathlib import Path
+import runpy
 import signal
 import time
 from urllib.parse import parse_qs, urlsplit
@@ -15,6 +16,7 @@ from playwright.sync_api import sync_playwright
 
 from browser_fixture import BrowserFixture
 from control_client import ControlClient
+from releasectl import Releases
 from session_profile import SessionProfile
 from validation import wait
 
@@ -513,6 +515,7 @@ def main():
     parser.add_argument('--secondary-scale', type=float, choices=(1.0, 1.25, 1.5, 2.0))
     parser.add_argument('--hotplug', action='store_true', help='also toggle the secondary from the browser')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = ROOT/'.local/verification'/f'remote-dual-output-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, profile, run = base/'home', base/'profile', base/'session'
@@ -538,13 +541,26 @@ def main():
         result['checks'].append(dict(name=name, passed=True, **evidence))
         print(name, flush=True)
 
-    flags = ['--profile', args.profile, '--with-virtual-dual-output']
-    if args.secondary_scale is not None:
-        flags += ['--virtual-secondary-scale', str(args.secondary_scale)]
     try:
-        with helpers.launch(run, home, profile, remote=True, extra_args=flags) as (_, session):
-            report = dual.install_probe(base, profile, run)
+        product, launcher, bundle = ROOT, None, None
+        if args.installed_bundle:
+            store, name = args.installed_bundle
+            releases = Releases(Path(store))
+            product, bundle = releases.validate(name)
+            launcher = ['/usr/bin/python3', str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
+                        'launch', '--bundle', name, '--']
+            checks = runpy.run_path(str(ROOT/'scripts/verify-remote-release-bundle.py'))
+            result['installed_bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile', 'payload')}
+            result['profile'] = bundle['profile']
+        flags = ['--profile', result['profile'], '--with-virtual-dual-output']
+        if args.secondary_scale is not None:
+            flags += ['--virtual-secondary-scale', str(args.secondary_scale)]
+        with helpers.launch(run, home, profile, remote=True, extra_args=flags,
+                            session_root=product, launcher=launcher) as (_, session):
+            report = dual.install_probe(base, profile, run, session_root=product)
             result['running_core_sha256'] = session['compositor_build']['sha256']
+            if bundle:
+                result['installed_bundle']['runtime'] = checks['check_release'](session, product, bundle)
             with sync_playwright() as playwright, ControlClient(session['runtime']) as control:
                 browser = BrowserFixture(run, playwright, (1520, 1020))
                 try:
@@ -552,6 +568,9 @@ def main():
                              hotplug=args.hotplug)
                 finally:
                     browser.close()
+        if bundle:
+            assert releases.validate(name) == (product, bundle)
+            result['installed_bundle']['sealed_after_run'] = True
         result['passed'] = True
     except Exception as error:
         result['error'] = str(error)

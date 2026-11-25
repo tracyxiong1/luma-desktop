@@ -24,7 +24,7 @@ APP = 'org.luma.OutputProbe'
 COLOR = (204, 40, 64)
 
 
-def install_probe(base, profile, run, *, paint_switch=False, close_marker=None):
+def install_probe(base, profile, run, *, paint_switch=False, close_marker=None, session_root=ROOT):
     state = run/'output-probe.json'
     script = base/'output-probe.py'
     script.write_text('''import json, sys
@@ -71,7 +71,7 @@ def report():
 timer.timeout.connect(report)
 timer.start()
 raise SystemExit(app.exec())
-'''.replace('SCRIPTS', repr(str(ROOT/'scripts'))).replace('APP_ID', repr(APP))
+'''.replace('SCRIPTS', repr(str(session_root/'scripts'))).replace('APP_ID', repr(APP))
        .replace('REPORT', repr(str(state))).replace('PAINT_SWITCH', repr(paint_switch))
        .replace('CLOSE_MARKER', repr(str(close_marker) if close_marker else None)))
     data = profile/'data'
