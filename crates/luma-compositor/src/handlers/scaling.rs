@@ -3,7 +3,7 @@ use smithay::{
     desktop::{find_popup_root_surface, Window},
     output::Scale,
     reexports::wayland_server::protocol::wl_surface::WlSurface,
-    utils::Transform,
+    utils::{Rectangle, Transform},
     wayland::{
         compositor::{get_parent, send_surface_state, with_states},
         fractional_scale::{with_fractional_scale, FractionalScaleHandler},
@@ -147,7 +147,15 @@ impl Luma {
                 // Keep ordinary floating windows above the reserved Dock area,
                 // using the same bounds as restore. Fullscreen keeps the full
                 // output; unmanaged X11 popups retain their previous bounds.
-                let position = self.clamp_window_location(&window, location);
+                let area = self.window_work_area(&window);
+                let position = match area.filter(|_| self.can_restore_floating_position(&window)) {
+                    Some(area) => self.restore_floating_position(
+                        &window,
+                        Rectangle::new(location, window.geometry().size),
+                        area,
+                    ),
+                    None => self.clamp_window_location(&window, location),
+                };
                 self.relocate_window(&window, position);
             }
             self.update_window_scale(&window);

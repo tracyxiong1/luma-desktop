@@ -540,10 +540,21 @@ impl Luma {
             if held_window.as_ref() == Some(&window) {
                 continue;
             }
-            self.relocate_window(
-                &window,
-                adjust(Rectangle::new(position, window.geometry().size), use_right),
-            );
+            let mut rect = Rectangle::new(position, window.geometry().size);
+            let location = if self.can_restore_floating_position(&window) {
+                let output = if use_right { right } else { left };
+                if use_right {
+                    rect.loc.x += shift;
+                }
+                self.restore_floating_position(
+                    &window,
+                    rect,
+                    self.output_work_area(output).unwrap(),
+                )
+            } else {
+                adjust(rect, use_right)
+            };
+            self.relocate_window(&window, location);
         }
         for (window, position) in self
             .minimized_windows

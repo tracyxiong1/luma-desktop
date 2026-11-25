@@ -83,7 +83,7 @@ def exercise(desk, remote, result, *, oversized_rotation=False, transfer_positio
         left, right = output(800)
         windows = (('notes', wait(lambda: window('org.luma.Probe'), 'the real Notes window')),
                    ('gtk', wait(lambda: window('Gtk_probe.py'), 'the real GTK window')))
-        exercise_transfer_position(desk, result, left, right, windows, state_of, capture)
+        exercise_transfer_position(desk, result, left, right, windows, state_of, capture, output)
         return
 
     def drag(original, source, destination, dy):
@@ -341,7 +341,7 @@ def exercise(desk, remote, result, *, oversized_rotation=False, transfer_positio
     result['checks'].append('the_single_display_menu_offers_no_transfer')
 
 
-def exercise_transfer_position(desk, result, left, right, windows, state_of, capture):
+def exercise_transfer_position(desk, result, left, right, windows, state_of, capture, output):
     def title_drag(original, target, offset):
         activate_window_menu(desk.control, desk.run, original['id'], desk.send)
         w = state_of(original)
@@ -375,6 +375,30 @@ def exercise_transfer_position(desk, result, left, right, windows, state_of, cap
 
     for label, original in windows:
         offset = (330, left['work_area']['height'] - original['height'] - 4)
+        assert title_drag(original, left, offset) == offset
+        size = (original['width'], original['height'])
+
+        narrow, _ = output(520, 1280)
+        fitted_size = (size[0], narrow['work_area']['height'])
+        fitted = capture(f'{label}_clamped_by_canvas', original, narrow, fitted_size)
+        assert (fitted['x'], fitted['y']) == (narrow['work_area']['width']-size[0], narrow['work_area']['y'])
+        intermediate, _ = output(768)
+        partial = capture(f'{label}_restored_after_partial_canvas_growth', original, intermediate, size)
+        assert (partial['x'], partial['y']-intermediate['work_area']['y']) == (
+            offset[0], intermediate['work_area']['height']-size[1])
+        wide, _ = output(800)
+        restored = capture(f'{label}_restored_after_canvas_growth', original, wide, size)
+        assert (restored['x'], restored['y']-wide['work_area']['y']) == offset, (label, restored, offset)
+        result['checks'].append(label+'_restores_the_original_position_and_size_after_canvas_growth')
+
+        narrow, _ = output(520, 1280)
+        capture(f'{label}_fitted_before_manual_move', original, narrow, fitted_size)
+        moved = title_drag(original, narrow, (20, 0))
+        wide, _ = output(800)
+        restored = capture(f'{label}_manual_position_after_canvas_growth', original, wide, size)
+        assert (restored['x'], restored['y']-wide['work_area']['y']) == moved
+        result['checks'].append(label+'_keeps_a_manual_position_after_canvas_growth')
+
         assert title_drag(original, left, offset) == offset
         clamped = (right['work_area']['width'] - original['width'],
                    right['work_area']['height'] - original['height'])

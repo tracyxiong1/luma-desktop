@@ -34,7 +34,7 @@ pub(crate) struct WindowFit {
     translation: Point<f64, Logical>,
 }
 
-struct FloatingTransferTarget {
+struct FloatingPosition {
     rect: Rectangle<i32, Logical>,
     clamped_offset: Option<Point<i32, Logical>>,
 }
@@ -348,22 +348,78 @@ impl Luma {
         &self,
         window: &Window,
         layout: &WindowLayout,
-    ) -> Option<FloatingTransferTarget> {
-        let mut rect = layout.floating?;
+    ) -> Option<FloatingPosition> {
+        let rect = layout.floating?;
         let area = self.output_work_area(layout.transfer_output.as_ref()?)?;
         let source = self.window_work_area(window)?;
+        Some(self.fit_floating_position(window, rect, area, source.loc))
+    }
+
+    fn fit_floating_position(
+        &self,
+        window: &Window,
+        mut rect: Rectangle<i32, Logical>,
+        area: Rectangle<i32, Logical>,
+        source: Point<i32, Logical>,
+    ) -> FloatingPosition {
         let offset = self
-            .display_transfer_offsets
+            .floating_position_offsets
             .get(window)
             .copied()
-            .unwrap_or(rect.loc - source.loc);
+            .unwrap_or(rect.loc - source);
         let requested = area.loc + offset;
         rect.loc = requested;
         rect.loc = crate::window_state::fit_window_origin(rect, area);
-        Some(FloatingTransferTarget {
+        FloatingPosition {
             rect,
             clamped_offset: (rect.loc != requested).then_some(offset),
-        })
+        }
+    }
+
+    fn remember_floating_position(&mut self, window: &Window, offset: Option<Point<i32, Logical>>) {
+        if let Some(offset) = offset {
+            self.floating_position_offsets
+                .insert(window.clone(), offset);
+        } else {
+            self.floating_position_offsets.remove(window);
+        }
+    }
+
+    pub(crate) fn restore_floating_position(
+        &mut self,
+        window: &Window,
+        rect: Rectangle<i32, Logical>,
+        area: Rectangle<i32, Logical>,
+    ) -> Point<i32, Logical> {
+        let target = self.fit_floating_position(window, rect, area, area.loc);
+        let temporarily_fitted = self
+            .window_layouts
+            .get(window)
+            .and_then(|layout| layout.before_output_fit)
+            .is_some_and(|preferred| preferred != rect.size);
+        // A small buffer can fit the old position before the preferred size
+        // arrives. Keep the offset until that larger rectangle also fits.
+        if target.clamped_offset.is_some() || !temporarily_fitted {
+            self.remember_floating_position(window, target.clamped_offset);
+        }
+        target.rect.loc
+    }
+
+    pub(crate) fn finish_floating_position(
+        &mut self,
+        window: &Window,
+        location: Point<i32, Logical>,
+    ) {
+        if self
+            .floating_position_offsets
+            .get(window)
+            .is_some_and(|offset| {
+                self.window_work_area(window)
+                    .is_some_and(|area| area.loc + *offset == location)
+            })
+        {
+            self.floating_position_offsets.remove(window);
+        }
     }
 
     // Keep the source output authoritative until the destination configure commits.
@@ -376,11 +432,7 @@ impl Luma {
         {
             if let Some(target) = target {
                 layout.floating = Some(target.rect);
-                if let Some(offset) = target.clamped_offset {
-                    self.display_transfer_offsets.insert(window.clone(), offset);
-                } else {
-                    self.display_transfer_offsets.remove(window);
-                }
+                self.remember_floating_position(window, target.clamped_offset);
             }
             layout.output = Some(output);
         }
@@ -467,6 +519,15 @@ impl Luma {
             && !self.window_parents.contains_key(window)
     }
 
+    pub(crate) fn can_restore_floating_position(&self, window: &Window) -> bool {
+        self.supports_floating_fit(window)
+            && !self.window_is_constrained(window)
+            && !self
+                .window_layouts
+                .get(window)
+                .is_some_and(|layout| layout.transfer_output.is_some())
+    }
+
     /// Present an oversized window within the area reserved by its
     /// committed layout. Keep client coordinates and saved geometry separate.
     pub(crate) fn presentation_fit(&self, window: &Window) -> Option<WindowFit> {
@@ -544,7 +605,12 @@ impl Luma {
         };
         let mut new_rect = Rectangle::new(rect.loc, target);
         let x11_needs_move = if let Some(surface) = x11 {
-            new_rect.loc = crate::window_state::fit_window_origin(new_rect, area);
+            let fitted = self.fit_floating_position(window, new_rect, area, area.loc);
+            if let Some(offset) = fitted.clamped_offset {
+                self.floating_position_offsets
+                    .insert(window.clone(), offset);
+            }
+            new_rect = fitted.rect;
             surface.geometry().loc != new_rect.loc
         } else {
             false
@@ -1016,9 +1082,18 @@ impl Luma {
             // to its original location before the tile configure is applied.
             None
         } else if layout.before_output_fit.is_some() {
-            self.space
-                .element_location(window)
-                .map(|loc| self.clamp_window_location(window, loc))
+            self.space.element_location(window).map(|loc| {
+                if latest_committed && self.can_restore_floating_position(window) {
+                    if let Some(area) = self.window_work_area(window) {
+                        return self.restore_floating_position(
+                            window,
+                            Rectangle::new(loc, size),
+                            area,
+                        );
+                    }
+                }
+                self.clamp_window_location(window, loc)
+            })
         } else {
             layout.floating.map(|rect| {
                 if transferring {

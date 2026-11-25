@@ -463,6 +463,9 @@ impl Luma {
         } else if self.space.element_location(window).is_some() {
             self.relocate_window(window, rect.loc);
         }
+        if layout.before_output_fit == Some(rect.size) {
+            self.finish_floating_position(window, rect.loc);
+        }
         if !follow_pointer {
             layout.finish_released_drag(rect.loc);
         }

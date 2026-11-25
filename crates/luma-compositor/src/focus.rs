@@ -557,7 +557,7 @@ impl Luma {
     /// Remove focus, stacking and interactive operations for unmap or destruction.
     fn withdraw_window(&mut self, window: &Window) {
         self.cancel_startup_fit(window);
-        self.display_transfer_offsets.remove(window);
+        self.floating_position_offsets.remove(window);
         let desktop_return = self.desktop_items_return_on_withdrawal(window);
         self.retire_selected_screenshot_window(window);
         self.withdraw_screencast_window(window);

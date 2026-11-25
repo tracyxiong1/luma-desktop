@@ -238,7 +238,7 @@ impl XdgShellHandler for Luma {
             };
             let initial_window_location = self.space.element_location(&window).unwrap();
             let initial_window_size = window.geometry().size;
-            self.display_transfer_offsets.remove(&window);
+            self.floating_position_offsets.remove(&window);
             let canceled_fit = self.cancel_output_fit(&window);
 
             surface.with_pending_state(|state| {
