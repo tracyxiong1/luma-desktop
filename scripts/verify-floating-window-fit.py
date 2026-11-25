@@ -411,6 +411,39 @@ report();
         resize(2560, 900)
         observe('expanded_after_fill', wide_area, start)
         result['checks'].append('the original window and page survive leaving the filled layout')
+
+        def chrome_action(operation):
+            activate_window_menu(desk.control, desk.run, original['id'], desk.send, operation=operation)
+
+        right = desk.state()['outputs'][1]
+        right_area = right['work_area']
+        chrome_action('maximize')
+        maximized(wide_area)
+        chrome_action('move_to_other_display')
+        moved = maximized(right_area)
+        assert all(moved[k] == right_area[k] for k in ('x', 'y', 'width', 'height'))
+        assert (moved['id'], moved['pid']) == (original['id'], original['pid'])
+        assert 'fragment=address pointer overflow' in moved['title']
+        result['checks'].append('the original filled Chrome window adopts the 125 percent secondary work area')
+        screenshot = desk.run/'chrome-filled-on-secondary.png'
+        capture(desk.session['display'], desk.session['xauthority'], screenshot, desk.session['host_window'])
+        result['secondary_fill_screenshot'] = str(screenshot.relative_to(ROOT))
+        chrome_action('unmaximize')
+        fitted_size = tuple(min(size, right_area[axis]) for size, axis in zip(start, ('width', 'height')))
+        fitted = wait(lambda: w if (w := desk.window(CHROME)) and not w['layout_pending'] and not w['maximized']
+                      and (w['width'], w['height']) == fitted_size and w['x'] >= right_area['x'] else None,
+                      'Chrome restores its preferred floating size within the secondary work area')
+        assert (fitted['id'], fitted['pid']) == (original['id'], original['pid'])
+        assert 'fragment=address pointer overflow' in fitted['title']
+        result['transferred_chrome'] = {
+            mode: {key: w[key] for key in ('id', 'pid', 'x', 'y', 'width', 'height', 'title', 'buffer')}
+            for mode, w in (('filled', moved), ('floating', fitted))
+        }
+        chrome_action('move_to_other_display')
+        chrome_action('activate')
+        moved_back = observe('transferred_back_to_primary', wide_area, start)
+        assert 'fragment=address pointer overflow' in moved_back['title']
+        result['checks'].append('restoring and moving back recovers the original Chrome size and typed text')
         return
 
     def fullscreen_on(output):
@@ -528,6 +561,7 @@ def main():
              'crates/luma-compositor/src/grabs/resize_grab.rs', 'crates/luma-compositor/src/winit/render.rs',
              'crates/luma-compositor/src/control.rs', 'crates/luma-compositor/src/state.rs',
              'crates/luma-compositor/src/pointer_focus.rs', 'scripts/validation_dock.py', 'scripts/capture.py',
+             'crates/luma-compositor/src/shell_actions.rs', 'shell/Shell.qml', 'shell/window_actions.py',
              'scripts/verify-floating-window-fit.py')
     result = dict(passed=False, remote=args.remote_input, live_output=args.live_output,
                   compact_minimum=args.compact_minimum, compact_fill=args.compact_fill,

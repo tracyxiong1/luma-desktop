@@ -194,11 +194,17 @@ impl Luma {
     /// Compute the configure target and whether it fitted a saved floating size.
     fn x11_layout_target(&self, window: &Window) -> Option<(Rectangle<i32, Logical>, bool)> {
         let layout = self.window_layouts.get(window)?;
+        let output = self.layout_output(window, layout)?;
         if layout.fullscreen {
-            return self.window_output_rect(window).map(|rect| (rect, false));
+            return self
+                .space
+                .output_geometry(&output)
+                .map(|rect| (rect, false));
         }
-        let mut rect = layout.floating.or_else(|| self.retained_geometry(window))?;
-        let work = self.window_work_area(window)?;
+        let mut rect = self
+            .layout_floating_rect(window, layout)
+            .or_else(|| self.retained_geometry(window))?;
+        let work = self.output_work_area(&output)?;
         if layout.before_output_fit.is_some() {
             rect.loc = crate::window_state::fit_window_origin(rect, work);
             return Some((rect, false));
@@ -226,7 +232,7 @@ impl Luma {
         if let Some(drag) = layout.drag_restore {
             return Some((Rectangle::new(drag.location(rect.size), rect.size), false));
         }
-        let output = self.window_output_rect(window)?;
+        let output = self.space.output_geometry(&output)?;
         if layout.maximized.0 {
             rect.loc.x = work.loc.x;
             rect.size.w = work.size.w;
@@ -420,6 +426,9 @@ impl Luma {
             // restored position. The sized X11 buffer may have arrived late.
             self.configure_x11_layout(window);
             return;
+        }
+        if layout.transfer_output.is_some() {
+            self.commit_display_transfer(window, &mut layout);
         }
         if let Some(location) = self
             .minimized_windows

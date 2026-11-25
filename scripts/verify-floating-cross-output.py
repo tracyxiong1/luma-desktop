@@ -14,7 +14,7 @@ import traceback
 from control_client import ControlClient
 from releasectl import Releases
 from validation import wait
-from validation_dock import activate_window_menu
+from validation_dock import activate_window_menu, open_window_menu
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -176,7 +176,9 @@ def exercise(desk, remote, result):
 
     primary, = hotplug(False)
     for label, original in (('notes', notes), ('gtk', gtk)):
-        capture(label+'_unplugged', original, primary, (sizes[original['backend']][0], primary['work_area']['height']))
+        w = capture(label+'_unplugged', original, primary,
+                    (sizes[original['backend']][0], primary['work_area']['height']))
+        assert not w['can_move_to_other_display']
     result['checks'].append('unplug_migrates_and_refits_both_original_windows')
     left, right = hotplug(True)
     for label, original, y in (('notes', notes, 45), ('gtk', gtk, 60)):
@@ -189,6 +191,95 @@ def exercise(desk, remote, result):
         capture(label+'_moved_back', original, left, (sizes[original['backend']][0], left['work_area']['height']))
     result['checks'].append('moving_back_to_the_shorter_work_area_refits_both_windows')
 
+    def action(original, operation, **kwargs):
+        reply = activate_window_menu(desk.control, desk.run, original['id'], desk.send,
+                                     operation=operation, **kwargs)
+        assert reply['window_action']['action_state'] == 'submitted', reply
+
+    for label, original in (('notes', notes), ('gtk', gtk)):
+        normal = sizes[original['backend']]
+        fitted = (normal[0], left['work_area']['height'])
+        action(original, 'move_to_other_display', pointer=label == 'gtk')
+        capture(label+'_menu_floating_secondary', original, right, normal)
+        action(original, 'move_to_other_display')
+        capture(label+'_menu_floating_primary', original, left, fitted)
+        action(original, 'maximize')
+        wait(lambda: state_of(original)['maximized'] and not state_of(original)['layout_pending'],
+             label+' is filled on the primary')
+        action(original, 'move_to_other_display')
+        filled = capture(label+'_menu_filled_secondary', original, right,
+                         (right['work_area']['width'], right['work_area']['height']))
+        assert filled['maximized'] and not filled['fullscreen']
+        action(original, 'unmaximize')
+        capture(label+'_menu_restored_secondary', original, right, normal)
+        action(original, 'move_to_other_display')
+        capture(label+'_menu_refitted_primary', original, left, fitted)
+    result['checks'].extend(('dock_moves_floating_wayland_and_x11_windows_in_both_directions',
+                             'dock_preserves_fill_and_restores_the_preferred_floating_size'))
+
+    action(notes, 'fullscreen')
+    wait(lambda: state_of(notes)['fullscreen'] and not state_of(notes)['layout_pending'], 'primary full screen')
+    action(notes, 'move_to_other_display')
+    full = capture('notes_menu_fullscreen_secondary', notes, right, (right['width'], right['height']))
+    assert full['fullscreen']
+    action(notes, 'unfullscreen')
+    capture('notes_menu_after_fullscreen', notes, right, sizes['wayland'])
+    result['checks'].append('dock_preserves_full_screen_on_the_new_display')
+
+    def shell():
+        return SESSION['read'](desk.run/'shell-state.json')
+
+    activate_window_menu(desk.control, desk.run, notes['id'], desk.send)
+    desk.send('keydown', 'Super_L', 'key', 'F2', 'keyup', 'Super_L')
+    wait(lambda: shell()['top_panel']['desktop_focused'], 'top panel keyboard entry')
+    desk.send('key', 'Right')
+    wait(lambda: shell()['top_panel']['window_focused'], 'top Window header focus')
+    desk.send('key', 'space')
+    opened = wait(lambda: menu if (menu := shell()['top_panel']['menu'])['visible']
+                  and menu['native_focused'] and menu['page'] == 'window' else None, 'top Window menu')
+    assert opened['window'] == str(notes['id'])
+    for _ in opened['actions']:
+        current = shell()['top_panel']['menu']
+        assert current['opening'] == opened['opening']
+        if current['focused_action'] == 'Move to Other Display':
+            desk.send('key', 'space')
+            break
+        desk.send('key', 'Tab')
+        wait(lambda: shell()['top_panel']['menu']['focused_action'] != current['focused_action'],
+             'top Window menu focus advances')
+    else:
+        raise AssertionError('Top Window menu did not reach Move to Other Display')
+    capture('notes_top_menu_floating_primary', notes, left, (sizes['wayland'][0], left['work_area']['height']))
+    popup, opening = opened['opening'].split(':')[0], opened['opening'].split(':')[-1]
+    reply = wait(lambda: row if (row := shell()['window_actions']['last']) and
+                 row.get('opening') == opening and row.get('event') == 'reply' else None, 'top menu transfer reply')
+    assert (reply['popup'], reply['opening'], reply['operation'], reply['action_state'], reply['consumed']) == (
+        popup, opening, 'move_to_other_display', 'submitted', True)
+    result['checks'].append('the_top_window_menu_moves_the_same_selected_window')
+    if not state_of(notes)['active']:
+        wait(lambda: shell()['top_panel']['native_focused'], 'top panel reacquires focus')
+        desk.send('key', 'Escape')
+    wait(lambda: state_of(notes)['active'], 'top panel returns focus to the original Notes window')
+
+    action(notes, 'tile_left')
+    wait(lambda: state_of(notes)['tile'] == 'left' and not state_of(notes)['layout_pending'], 'Notes is tiled')
+    action(notes, 'move_to_other_display')
+    tiled = wait(lambda: w if (w := state_of(notes)) and w['x'] >= right['x'] and
+                 w['tile'] == 'left' and not w['layout_pending'] else None, 'tile commits on the secondary')
+    result['windows']['notes_menu_tiled_secondary'] = dict(rect=[tiled[k] for k in RECT])
+    result['checks'].append('dock_preserves_the_tiled_side_after_moving')
+
+    hotplug(False)
+    wait(lambda: len(shell()['state']['outputs']) == 1 and not state_of(notes)['layout_pending'],
+         'Shell has adopted the surviving display and Notes has settled')
+    desk.send('mousemove', 100, 100)
+    menu, _, _ = open_window_menu(desk.control, desk.run, notes['id'], desk.send)
+    desk.send('key', 'Right')
+    controls = wait(lambda: menu() and any(row['focused'] for row in menu()['state_controls'])
+                    and menu()['state_controls'], 'single-display Dock actions')
+    assert all(c['operation'] != 'move_to_other_display' or not c['visible'] for c in controls)
+    result['checks'].append('the_single_display_menu_offers_no_transfer')
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -198,6 +289,9 @@ def main():
     report = Path(tempfile.mkdtemp(prefix='floating-cross-output-', dir=ROOT/'.local/verification'))
     print(report, flush=True)
     paths = ('scripts/verify-floating-cross-output.py', 'scripts/validation_dock.py', 'scripts/validation_remote.py',
+             'shell/Shell.qml', 'shell/WindowMenuContent.qml', 'shell/window_actions.py',
+             'crates/luma-compositor/src/control.rs', 'crates/luma-compositor/src/shell_actions.rs',
+             'crates/luma-compositor/src/x11_layout.rs',
              'crates/luma-compositor/src/winit.rs', 'crates/luma-compositor/src/focus.rs',
              'crates/luma-compositor/src/grabs/move_grab.rs', 'crates/luma-compositor/src/window_layout.rs',
              'crates/luma-compositor/src/handlers/scaling.rs', 'crates/luma-compositor/src/handlers/xdg_shell.rs',

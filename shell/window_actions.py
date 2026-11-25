@@ -19,7 +19,8 @@ TILE_LABELS = {
     'tile_bottom_right': 'Tile Bottom Right',
     'untile': 'Restore from Tile',
 }
-OPERATIONS = ('activate', 'minimize', 'maximize', 'unmaximize', 'fullscreen', 'unfullscreen') + tuple(TILE_LABELS)
+OPERATIONS = ('activate', 'minimize', 'maximize', 'unmaximize', 'fullscreen', 'unfullscreen',
+              'move_to_other_display') + tuple(TILE_LABELS)
 
 TILE_SIZE_MESSAGES = {
     'minimum_size': 'Window is too large for this tile',

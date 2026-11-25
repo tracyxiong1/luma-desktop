@@ -83,6 +83,7 @@ pub struct WindowLayout {
     pub(crate) save_on_commit: bool,
     pub(crate) minimize_on_commit: bool,
     pub(crate) output: Option<Output>,
+    pub(crate) transfer_output: Option<Output>,
     pub(crate) before_output_fit: Option<Size<i32, Logical>>,
 }
 
@@ -240,6 +241,97 @@ impl Luma {
 
     pub(crate) fn window_work_area(&self, window: &Window) -> Option<Rectangle<i32, Logical>> {
         self.output_work_area(self.window_output(window)?)
+    }
+
+    pub(crate) fn layout_output(&self, window: &Window, layout: &WindowLayout) -> Option<Output> {
+        layout
+            .transfer_output
+            .as_ref()
+            .filter(|output| self.space.output_geometry(output).is_some())
+            .cloned()
+            .or_else(|| self.window_output(window).cloned())
+    }
+
+    pub(crate) fn layout_floating_rect(
+        &self,
+        window: &Window,
+        layout: &WindowLayout,
+    ) -> Option<Rectangle<i32, Logical>> {
+        let mut rect = layout.floating?;
+        if let Some(area) = layout
+            .transfer_output
+            .as_ref()
+            .and_then(|o| self.output_work_area(o))
+        {
+            let source = self.window_work_area(window)?;
+            rect.loc += area.loc - source.loc;
+            rect.loc = crate::window_state::fit_window_origin(rect, area);
+        }
+        Some(rect)
+    }
+
+    // Keep the source output authoritative until the destination configure commits.
+    pub(crate) fn commit_display_transfer(&mut self, window: &Window, layout: &mut WindowLayout) {
+        let floating = self.layout_floating_rect(window, layout);
+        if let Some(output) = layout
+            .transfer_output
+            .take()
+            .filter(|output| self.space.output_geometry(output).is_some())
+        {
+            layout.floating = floating;
+            layout.output = Some(output);
+        }
+        self.window_layouts.insert(window.clone(), layout.clone());
+    }
+
+    pub(crate) fn other_display(&self, window: &Window) -> Option<&Output> {
+        if !self.can_tile(window)
+            || self.is_trusted_portal_window(window)
+            || self.window_parents.iter().any(|(child, parent)| {
+                parent == window && self.space.element_location(child).is_some()
+            })
+        {
+            return None;
+        }
+        let source = self.window_output(window)?;
+        let mut outputs = self.space.outputs();
+        let first = outputs.next()?;
+        let destination = if first == source {
+            outputs.next()?
+        } else {
+            outputs.find(|output| *output == source)?;
+            outputs.next().unwrap_or(first)
+        };
+        let layout = self.window_layouts.get(window);
+        if layout.is_some_and(|layout| layout.is_pending() || layout.drag_restore.is_some()) {
+            return None;
+        }
+        let area = self.output_work_area(destination)?;
+        if let Some(tile) = layout.and_then(|layout| layout.tile) {
+            size_refusal(window, tile.rect(area).size)
+                .is_none()
+                .then_some(destination)
+        } else {
+            Some(destination)
+        }
+    }
+
+    fn move_to_other_display(&mut self, window: &Window) -> bool {
+        let Some(destination) = self.other_display(window).cloned() else {
+            return false;
+        };
+        let Some(current) = self.retained_geometry(window) else {
+            return false;
+        };
+        let mut layout = self.window_layouts.get(window).cloned().unwrap_or_default();
+        layout.retain_floating_preference(Some(current));
+        layout.floating.get_or_insert(current);
+        layout.transfer_output = Some(destination);
+        layout.save_on_commit = true;
+        self.cancel_window_interactions(window);
+        self.window_layouts.insert(window.clone(), layout);
+        self.configure_window_layout(window);
+        true
     }
 
     /// Present an oversized native window within the area reserved by its
@@ -505,6 +597,9 @@ impl Luma {
 
     /// A configure is sent even for repeated requests, as required by xdg-shell.
     pub fn set_window_layout(&mut self, window: &Window, command: &str) -> bool {
+        if command == "move_to_other_display" {
+            return self.move_to_other_display(window);
+        }
         if window
             .x11_surface()
             .is_some_and(|x| x.is_override_redirect())
@@ -567,23 +662,32 @@ impl Luma {
         let Some(mut layout) = self.window_layouts.get(window).cloned() else {
             return;
         };
+        let output = self.layout_output(window, &layout);
+        let work_area = output
+            .as_ref()
+            .and_then(|output| self.output_work_area(output));
+        let floating = self.layout_floating_rect(window, &layout);
         let mut configured_tile = None;
         let mut configured_floating_fit = None;
         let rect = if layout.fullscreen {
-            self.window_output_rect(window)
+            output
+                .as_ref()
+                .and_then(|output| self.space.output_geometry(output))
         } else if layout.maximized == (true, true) {
-            self.window_work_area(window).map(|mut area| {
+            work_area.map(|mut area| {
+                let scale = output
+                    .as_ref()
+                    .map_or(1.0, |output| output.current_scale().fractional_scale());
                 let limit = Size::<i32, Logical>::from(self.output_max_size)
                     .to_f64()
-                    .downscale(self.window_scale(window))
+                    .downscale(scale)
                     .to_i32_floor();
                 area.size = maximize_wayland_size(window, area.size, limit);
                 area
             })
         } else {
             if let Some(tile) = layout.tile.filter(|_| layout.drag_restore.is_none()) {
-                configured_tile = self
-                    .window_work_area(window)
+                configured_tile = work_area
                     .map(|area| tile.rect(area))
                     .filter(|rect| size_refusal(window, rect.size).is_none())
                     .map(|rect| (tile, rect));
@@ -596,22 +700,19 @@ impl Luma {
                 && top.parent().is_none()
                 && self.mapped_windows.contains(window)
             {
-                configured_floating_fit = layout
-                    .floating
-                    .zip(self.window_work_area(window))
-                    .and_then(|(mut rect, area)| {
-                        let size = fit_wayland_size(window, rect.size, area.size)?;
-                        if size == rect.size {
-                            return None;
-                        }
-                        rect.size = size;
-                        Some(rect)
-                    });
+                configured_floating_fit = floating.zip(work_area).and_then(|(mut rect, area)| {
+                    let size = fit_wayland_size(window, rect.size, area.size)?;
+                    if size == rect.size {
+                        return None;
+                    }
+                    rect.size = size;
+                    Some(rect)
+                });
             }
             configured_tile
                 .map(|(_, rect)| rect)
                 .or(configured_floating_fit)
-                .or(layout.floating)
+                .or(floating)
         };
         top.with_pending_state(|state| {
             if layout.maximized == (true, true) {
@@ -695,6 +796,10 @@ impl Luma {
         let latest_committed = layout
             .pending
             .is_none_or(|pending| current.is_some_and(|current| current >= pending));
+        let transferring = layout.transfer_output.is_some();
+        if transferring && !latest_committed {
+            return;
+        }
         let remember = latest_committed && layout.pending.is_some() && layout.save_on_commit;
         if !self.window_has_buffer(window) {
             return;
@@ -745,6 +850,9 @@ impl Luma {
             layout.pending = None;
             layout.waiting_for_tile_buffer = false;
         }
+        if transferring {
+            self.commit_display_transfer(window, &mut layout);
+        }
         let location = if self.window_is_fullscreen(window) {
             self.window_output_rect(window)
                 .map(|r| r.loc + Point::from(((r.size.w - size.w) / 2, (r.size.h - size.h) / 2)))
@@ -767,9 +875,17 @@ impl Luma {
                 .element_location(window)
                 .map(|loc| self.clamp_window_location(window, loc))
         } else {
-            layout
-                .floating
-                .map(|r| self.clamp_window_location(window, r.loc))
+            layout.floating.map(|rect| {
+                if transferring {
+                    if let Some(area) = self.window_work_area(window) {
+                        return crate::window_state::fit_window_origin(
+                            Rectangle::new(rect.loc, size),
+                            area,
+                        );
+                    }
+                }
+                self.clamp_window_location(window, rect.loc)
+            })
         };
         if let Some(location) = location {
             if let Some(retained) = self

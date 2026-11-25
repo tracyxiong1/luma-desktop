@@ -1232,6 +1232,7 @@ ApplicationWindow {
                                         const control = windowStateItems.itemAt(i)
                                         if (control) stateControls.push({window: control.windowTarget,
                                             operation: control.operation, focused: control.activeFocus,
+                                            visible: control.visible,
                                             in_view: windowsMenu.itemInView(control, windowMenuViewport),
                                             geometry: shellWindow.buttonGeometry(control, true)})
                                     }
@@ -1938,7 +1939,8 @@ ApplicationWindow {
                                                 {operation: "maximize", label: "Fill"},
                                                 {operation: "unmaximize", label: "Restore from Fill"},
                                                 {operation: "fullscreen", label: "Full Screen"},
-                                                {operation: "unfullscreen", label: "Exit Full Screen"}].concat(Array.from(desktop.tileMenuActions))
+                                                {operation: "unfullscreen", label: "Exit Full Screen"},
+                                                {operation: "move_to_other_display", label: "Move to Other Display"}].concat(Array.from(desktop.tileMenuActions))
                                             delegate: Button {
                                                 id: windowStateButton
                                                 required property var modelData
@@ -1951,11 +1953,14 @@ ApplicationWindow {
                                                 readonly property var tileState: windowsMenu.tileWindowInfo.window
                                                 readonly property string tileRestriction: (windowsMenu.tileWindowInfo.tile_restrictions || {})[operation] || ""
                                                 Layout.fillWidth: true
+                                                Layout.columnSpan: operation === "move_to_other_display" ? 2 : 1
                                                 Layout.preferredHeight: 30
                                                 text: modelData.label
                                                 focusPolicy: Qt.StrongFocus
-                                                visible: !tiling || !!(tileState && tileState.can_tile)
-                                                enabled: windowTarget.length > 0 && (!tiling || (visible && !tileRestriction))
+                                                visible: operation === "move_to_other_display"
+                                                    ? !!(tileState && tileState.can_move_to_other_display)
+                                                    : !tiling || !!(tileState && tileState.can_tile)
+                                                enabled: visible && windowTarget.length > 0 && !tileRestriction
                                                 Accessible.name: text
                                                 Accessible.description: tileRestriction || "Apply to the selected window"
                                                 function cancelState() {

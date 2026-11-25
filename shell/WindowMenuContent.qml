@@ -16,6 +16,7 @@ ColumnLayout {
         if (operation === "activate") return true
         if (state.minimized || state.layout_pending) return false
         if (operation === "minimize") return true
+        if (operation === "move_to_other_display") return !!state.can_move_to_other_display
         if (operation === "unfullscreen") return state.fullscreen
         if (state.fullscreen) return false
         if (operation === "fullscreen") return true
@@ -65,7 +66,8 @@ ColumnLayout {
                 {operation: "maximize", label: "Fill"},
                 {operation: "unmaximize", label: "Restore from Fill"},
                 {operation: "fullscreen", label: "Full Screen"},
-                {operation: "unfullscreen", label: "Exit Full Screen"}].concat(Array.from(content.bridge.tileMenuActions))
+                {operation: "unfullscreen", label: "Exit Full Screen"},
+                {operation: "move_to_other_display", label: "Move to Other Display"}].concat(Array.from(content.bridge.tileMenuActions))
         Button {
             id: action
             required property var modelData
@@ -74,8 +76,10 @@ ColumnLayout {
             readonly property string windowTarget: content.windowTarget
             property string handle: ""
             Layout.fillWidth: true
-            visible: !(operation.startsWith("tile_") || operation === "untile")
-                     || (content.targetInfo.available && !!content.targetInfo.window.can_tile)
+            visible: operation === "move_to_other_display"
+                     ? content.targetInfo.available && !!content.targetInfo.window.can_move_to_other_display
+                     : !(operation.startsWith("tile_") || operation === "untile")
+                       || (content.targetInfo.available && !!content.targetInfo.window.can_tile)
             text: modelData.label
             Rectangle {
                 anchors.fill: parent
