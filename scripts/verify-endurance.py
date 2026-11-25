@@ -272,10 +272,49 @@ def audit_samples(data, *, input_mode, warmup_cycles, running):
     return steady, partial
 
 
+def observe_driver(result):
+    observation = trace_time()
+    pid = result.get('driver_pid')
+    expected_start = result.get('driver_start_ticks')
+    expected_boot = result.get('host_boot_id')
+    if (type(pid) is not int or pid < 1 or type(expected_start) is not int or expected_start < 1
+            or not isinstance(expected_boot, str) or not expected_boot):
+        return dict(observation, status='unverified', reason='missing_driver_identity')
+    observation.update(pid=pid, start_ticks=expected_start)
+    try:
+        boot = Path('/proc/sys/kernel/random/boot_id').read_text().strip()
+    except OSError:
+        return dict(observation, status='unverified', reason='boot_identity_unavailable')
+    if boot != expected_boot:
+        return dict(observation, status='unverified', reason='host_boot_id_mismatch')
+    try:
+        stat = Path(f'/proc/{pid}/stat').read_text().rsplit(') ', 1)[1].split()
+        state, start = stat[0], int(stat[19])
+    except FileNotFoundError:
+        return dict(observation, status='driver_exited', reason='pid_missing')
+    except (OSError, IndexError, ValueError):
+        return dict(observation, status='unverified', reason='process_identity_unavailable')
+    if start != expected_start:
+        return dict(observation, status='driver_exited', reason='pid_start_mismatch', observed_start_ticks=start)
+    if state in ('Z', 'X', 'x'):
+        return dict(observation, status='driver_exited', reason='terminal_process_state', process_state=state)
+    return dict(observation, status='running', process_state=state)
+
+
 def audit_report(directory):
     """Recompute workload and memory checks without interacting with the session."""
-    result_data = (directory / 'result.json').read_bytes()
+    report_path = directory / 'result.json'
+    result_data = report_path.read_bytes()
     result = json.loads(result_data)
+    driver = None
+    if result['status'] == 'running':
+        driver = observe_driver(result)
+        # The writer replaces this file atomically when the run finishes.
+        current = report_path.read_bytes()
+        if current != result_data:
+            result_data = current
+            result = json.loads(result_data)
+            driver = observe_driver(result) if result['status'] == 'running' else None
     driver_status = result['status']
     input_mode, warmup = result['input'], result['warmup_cycles']
     requested = result['requested_seconds']
@@ -302,6 +341,8 @@ def audit_report(directory):
                  trailing_partial_record=partial, result_sha256=hashlib.sha256(result_data).hexdigest(),
                  samples_sha256=hashlib.sha256(sample_data).hexdigest())
     if driver_status != 'finished':
+        if driver is not None:
+            audit.update(status=driver['status'], driver_observation=driver)
         if 'error' in result:
             audit['driver_error'] = result['error']
         return audit

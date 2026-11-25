@@ -1,9 +1,13 @@
 import json
+import os
 from pathlib import Path
 import runpy
+import signal
+import subprocess
 import sys
 import tempfile
 import unittest
+from unittest.mock import patch
 
 
 SCRIPTS = Path(__file__).resolve().parents[1] / 'scripts'
@@ -76,6 +80,11 @@ class EnduranceAuditTests(unittest.TestCase):
         (self.directory/'samples.jsonl').write_text(''.join(json.dumps(row)+'\n' for row in self.records) + trailing)
         return audit_report(self.directory)
 
+    def use_running_driver(self, pid):
+        stat = Path(f'/proc/{pid}/stat').read_text().rsplit(') ', 1)[1].split()
+        self.report.update(status='running', driver_pid=pid, driver_start_ticks=int(stat[19]),
+                           host_boot_id=Path('/proc/sys/kernel/random/boot_id').read_text().strip())
+
     def test_replays_the_full_legacy_rfb_report_without_a_memory_summary(self):
         elapsed = ENDURANCE['ENDURANCE_SECONDS']
         self.write_report(elapsed=elapsed, totals=(650_000,) * (elapsed // 60))
@@ -103,14 +112,74 @@ class EnduranceAuditTests(unittest.TestCase):
         audit = self.audit()
         self.assertEqual(audit['status'], 'short_run')
         self.assertNotIn('sealed_installation', audit['checks'])
-        self.report['status'] = 'running'
+        self.use_running_driver(os.getpid())
         audit = self.audit(trailing='{"cycle":')
         self.assertEqual(audit['status'], 'running')
+        self.assertEqual(audit['driver_observation']['pid'], os.getpid())
         self.assertTrue(audit['trailing_partial_record'])
         self.assertEqual(audit['steady_cycles'], 2)
         self.report['status'] = 'finished'
         with self.assertRaisesRegex(ValueError, 'incomplete record'):
             self.audit(trailing='{"cycle":')
+
+    def test_running_report_requires_a_matching_live_driver(self):
+        self.write_report()
+        self.report['status'] = 'running'
+        audit = self.audit()
+        self.assertEqual(audit['status'], 'unverified')
+        self.assertEqual(audit['driver_observation']['reason'], 'missing_driver_identity')
+
+        self.use_running_driver(os.getpid())
+        self.report['driver_start_ticks'] += 1
+        audit = self.audit()
+        self.assertEqual(audit['status'], 'driver_exited')
+        self.assertEqual(audit['driver_observation']['reason'], 'pid_start_mismatch')
+
+        self.report['host_boot_id'] = 'another-boot'
+        audit = self.audit()
+        self.assertEqual(audit['status'], 'unverified')
+        self.assertEqual(audit['driver_observation']['reason'], 'host_boot_id_mismatch')
+
+    def test_exited_driver_leaves_the_running_report_readable(self):
+        self.write_report()
+        with subprocess.Popen(['/usr/bin/sleep', '30']) as child:
+            try:
+                self.use_running_driver(child.pid)
+                self.assertEqual(self.audit()['status'], 'running')
+                child.send_signal(signal.SIGSTOP)
+                os.waitid(os.P_PID, child.pid, os.WSTOPPED)
+                audit = self.audit()
+                self.assertEqual(audit['status'], 'running')
+                self.assertEqual(audit['driver_observation']['process_state'], 'T')
+            finally:
+                child.send_signal(signal.SIGCONT)
+                child.terminate()
+            os.waitid(os.P_PID, child.pid, os.WEXITED | os.WNOWAIT)
+            audit = self.audit()
+            self.assertEqual(audit['status'], 'driver_exited')
+            self.assertEqual(audit['driver_observation']['reason'], 'terminal_process_state')
+            child.wait(timeout=5)
+            audit = self.audit()
+            self.assertEqual(audit['status'], 'driver_exited')
+            self.assertEqual(audit['driver_observation']['reason'], 'pid_missing')
+            self.assertEqual(audit['driver_status'], 'running')
+            self.assertEqual(audit['steady_cycles'], 2)
+
+    def test_atomic_terminal_report_takes_precedence_over_live_observation(self):
+        self.write_report()
+        self.use_running_driver(os.getpid())
+
+        def finish(_result):
+            terminal = self.directory/'terminal.json'
+            terminal.write_text(json.dumps(dict(self.report, status='finished')))
+            terminal.replace(self.directory/'result.json')
+            return {'status': 'running'}
+
+        with patch.dict(audit_report.__globals__, observe_driver=finish):
+            audit = self.audit()
+        self.assertEqual(audit['status'], 'short_run')
+        self.assertEqual(audit['driver_status'], 'finished')
+        self.assertNotIn('driver_observation', audit)
 
     def test_finished_driver_result_still_fails_on_missing_or_excessive_pss(self):
         for totals, status in (((650_000, None), 'insufficient_samples'), ((650_000, 900_000), 'over_budget')):
