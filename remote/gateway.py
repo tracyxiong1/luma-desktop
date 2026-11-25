@@ -726,17 +726,28 @@ class Handler(ProxyRequestHandler):
                 # the exporter registers the client that emits our terminal.
                 # A browser timeout or cancellation retires input immediately,
                 # but keeps this one target open until the exporter can finish.
+                # Watch the TCP close without consuming any WebSocket bytes.
+                poller = select.poll()
+                poller.register(target, select.POLLIN)
+                poller.register(raw_socket, select.POLLRDHUP)
                 while not self.server.stopping.is_set():
                     if connection.stop.is_set() and not retirement_started:
-                        owner.begin_retire(lease, 'client_disconnect')
+                        owner.begin_retire(lease, stats['reason'])
                         retirement_started = True
-                    if not select.select([target], [], [], .1)[0]:
+                        poller.unregister(raw_socket)
+                    ready = {fd for fd, _ in poller.poll(100)}
+                    if raw_socket.fileno() in ready and not connection.stop.is_set():
+                        stats = {'reason': 'peer_closed'}
+                        connection.stop.set()
+                        continue
+                    if target.fileno() not in ready:
                         continue
                     if target.recv(1, socket.MSG_PEEK):
-                        raw_socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
-                        stats = proxy(self.request, target, lambda: connection.stop.is_set() or
-                                      self.server.stopping.is_set() or not owner.pump_allowed(lease),
-                                      receipts=connection.receipts)
+                        if not connection.stop.is_set():
+                            raw_socket.setsockopt(socket.IPPROTO_TCP, socket.TCP_NODELAY, 1)
+                            stats = proxy(self.request, target, lambda: connection.stop.is_set() or
+                                          self.server.stopping.is_set() or not owner.pump_allowed(lease),
+                                          receipts=connection.receipts)
                     else:
                         stats = {'reason': 'target_closed'}
                     break

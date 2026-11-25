@@ -177,12 +177,101 @@ def exercise(desk, browser, proxy, link, result, *, paused_exporter=False):
                lease_generation=active['lease_generation'], terminal_count=fenced['terminal_count'])
 
 
+def crash_during_handshake(desk, browser, playwright, proxy, link, result):
+    page = desk.page
+    page.goto(link)
+    desk.ready()
+    browser.focus()
+    original = desk.window(APP)
+    desk.click_window(APP, 100, 180)
+    page.keyboard.type('before browser crash')
+    note = desk.run/'input.txt'
+    wait(lambda: note.exists() and note.read_text() == 'before browser crash', 'the original Notes receives input')
+    page.locator('#disconnect').click()
+    wait(lambda: desk.owner()['phase'] == 'fenced', 'the working lease is retired')
+
+    exporter = desk.session['remote_exporter']['pid']
+    observed = len(proxy.connections)
+    result['stage'] = 'browser_crash_before_exporter_banner'
+    try:
+        os.kill(exporter, signal.SIGSTOP)
+        wait(lambda: Path(f'/proc/{exporter}/stat').read_text().rsplit(') ', 1)[1].startswith('T'),
+             'the owned exporter is stopped')
+        page.keyboard.press('Enter')
+        pending = wait(lambda: next((item for item in proxy.connections[observed:] if item['websocket']), None),
+                       'the new browser socket reaches the proxy')
+        lease = wait(lambda: state if (state := desk.owner())['phase'] == 'active' else None,
+                     'the Core acknowledges the handshake lease')
+        expect(page.locator('body')).to_have_attribute('data-state', 'connecting')
+        browser_process = browser.children[-1]
+        command = Path(f'/proc/{browser_process.pid}/cmdline').read_bytes()
+        assert b'--remote-debugging-port=0' in command and b'--no-sandbox' not in command
+        control_calls = sum(item['channel'] == '/disconnect' for item in proxy.connections)
+        browser_process.kill()
+        browser_process.wait(timeout=5)
+        assert browser_process.returncode == -signal.SIGKILL
+        wait(lambda: pending['closed'], 'the relay observes the real browser TCP close')
+        try:
+            closed = wait(lambda: state if (state := desk.owner())['phase'] == 'draining' else None,
+                          'the Core fences input before the exporter resumes', 2)
+        finally:
+            latest = desk.owner()
+            result['after_socket_close'] = {key:latest[key] for key in
+                ('phase', 'allows_input', 'terminal_count', 'expected_terminal', 'lease_generation')}
+        assert not closed['allows_input'] and closed['terminal_count'] == lease['previous_terminal']
+        assert closed['lease_generation'] == lease['lease_generation']
+        assert sum(item['channel'] == '/disconnect' for item in proxy.connections) == control_calls
+        result['checks'].append(dict(case='browser_crash_quarantines_pending_input_without_http_disconnect'))
+    finally:
+        os.kill(exporter, signal.SIGCONT)
+
+    fenced = wait(lambda: state if (state := desk.owner())['phase'] == 'fenced' else None,
+                  'the resumed exporter publishes the same lease terminal')
+    assert fenced['lease_generation'] == lease['lease_generation']
+    assert fenced['terminal_count'] == lease['expected_terminal']
+    def current_transport():
+        path = desk.run/'remote-transport.json'
+        if path.exists():
+            state = json.loads(path.read_text())
+            if state['input']['remote_input']['lease_generation'] == lease['lease_generation']:
+                return state
+
+    transport = wait(current_transport, 'the transport report is written for the cancelled handshake')
+    assert transport['reason'] == 'peer_closed' and transport['retire_acknowledged']
+    result['transport_reason'] = transport['reason']
+    result['checks'].append(dict(case='exporter_resume_retires_the_crashed_browser_lease', terminal=fenced['terminal_count']))
+
+    fresh = desk.run/'reconnect-browser'
+    fresh.mkdir(mode=0o700)
+    new_browser = BrowserFixture(fresh, playwright, size=(520, 520))
+    try:
+        viewer = CLIPBOARD['Viewer'](new_browser.page, desk.run, desk.session, desk.control)
+        viewer.page.goto(link)
+        viewer.ready()
+        new_browser.focus()
+        current = viewer.window(APP)
+        assert (current['id'], current['pid']) == (original['id'], original['pid'])
+        viewer.click_window(APP, 100, 180)
+        viewer.page.keyboard.press('End')
+        viewer.page.keyboard.type(' and after')
+        wait(lambda: note.read_text() == 'before browser crash and after', 'the new browser edits the original Notes')
+        assert viewer.owner()['lease_generation'] > lease['lease_generation'] and not viewer.errors
+    finally:
+        new_browser.close()
+    result['checks'].append(dict(case='new_browser_reconnects_to_the_original_notes_after_the_crash'))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--firefox', action='store_true')
-    parser.add_argument('--paused-exporter', action='store_true',
-                        help='hold the exporter through cancellation before releasing its RFB banner')
+    cases = parser.add_mutually_exclusive_group()
+    cases.add_argument('--paused-exporter', action='store_true',
+                       help='hold the exporter through cancellation before releasing its RFB banner')
+    cases.add_argument('--browser-crash', action='store_true',
+                       help='kill the owned Chromium before the exporter can send its banner')
     args = parser.parse_args()
+    if args.browser_crash and args.firefox:
+        parser.error('--browser-crash requires the owned Chromium process')
     base = Path(tempfile.mkdtemp(prefix='remote-connect-cancel-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     home, run = base/'home', base/'session'
@@ -200,8 +289,11 @@ def main():
                 browser = BrowserFixture(run, playwright, size=(520, 520), firefox=args.firefox)
                 result['browser'] = browser.browser.version
                 desk = CLIPBOARD['Viewer'](browser.page, run, session, control)
-                exercise(desk, browser, proxy, proxy.url((run/'remote-url').read_text().strip()), result,
-                         paused_exporter=args.paused_exporter)
+                link = proxy.url((run/'remote-url').read_text().strip())
+                if args.browser_crash:
+                    crash_during_handshake(desk, browser, playwright, proxy, link, result)
+                else:
+                    exercise(desk, browser, proxy, link, result, paused_exporter=args.paused_exporter)
             finally:
                 if browser:
                     browser.close()
