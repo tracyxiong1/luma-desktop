@@ -30,7 +30,7 @@ DESKTOP = APP+'.desktop'
 SETTINGS = 'org.luma.Settings'
 
 
-def install_reader(base, profile, backend, *, product=ROOT, initially_maximized=None):
+def install_reader(base, profile, backend='wayland', *, product=ROOT, initially_maximized=None):
     reader = base/'reader.py'
     if backend == 'x11':
         reader.write_text('''import sys

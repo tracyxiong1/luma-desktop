@@ -194,6 +194,7 @@ def exercise(desk, preference, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     args = parser.parse_args()
     base = ROOT/'.local/verification'/f'search-locations-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, profile = base/'home', base/'profile'
@@ -224,7 +225,8 @@ def main():
     try:
         for stage in ('initial', 'reopened'):
             run = base/stage
-            with SESSION['launch'](run, home, profile, demo=False, remote=args.remote_input) as (proc, session):
+            with SESSION['launch'](run, home, profile, demo=False, remote=args.remote_input,
+                                   extra_args=('--profile', args.profile)) as (proc, session):
                 result['compositor_builds'].append(session['compositor_build']['sha256'])
                 if stage == 'initial':
                     DOCUMENTS['install_reader'](base, profile)

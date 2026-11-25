@@ -144,6 +144,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--orca-runtime', type=Path)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     args = parser.parse_args()
     if not args.orca_runtime and not args.remote_input:
         parser.error('select --orca-runtime or --remote-input')
@@ -174,7 +175,7 @@ def main():
     try:
         environment = {'QT_LINUX_ACCESSIBILITY_ALWAYS_ON':'1', 'GSETTINGS_BACKEND':'memory'}
         with SESSION['launch'](run, home, profile, demo=True, remote=args.remote_input,
-                               extra_env=environment) as (proc, session):
+                               extra_env=environment, extra_args=('--profile', args.profile)) as (proc, session):
             result['compositor_sha256'] = session['compositor_build']['sha256']
             DOCUMENTS['install_reader'](base, profile)
             actor = ACCESSIBILITY(session, run)

@@ -256,6 +256,7 @@ def exercise(desk, home, document, restricted, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     args = parser.parse_args()
     base = ROOT/'.local/verification'/f'file-search-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, profile, run = base/'home', base/'profile', base/'session'
@@ -295,7 +296,8 @@ def main():
         print(name, flush=True)
 
     try:
-        with SESSION['launch'](run, home, profile, demo=False, remote=args.remote_input) as (proc, session):
+        with SESSION['launch'](run, home, profile, demo=False, remote=args.remote_input,
+                               extra_args=('--profile', args.profile)) as (proc, session):
             result['compositor_sha256'] = session['compositor_build']['sha256']
             DOCUMENTS['install_reader'](base, profile)
             with ControlClient(session['runtime']) as control:
