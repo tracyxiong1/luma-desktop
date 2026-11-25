@@ -171,6 +171,8 @@ scripts/run-session.sh --with-demo
 
 装配期间按 Ctrl+C 或发送 SIGTERM 可以取消。正在执行的构建子命令先结束，随后工具回收尚未发布的暂存目录。同一个版本名可再次装配。[中断与重试验证](docs/verification/2026-11-20-m3-desktop-release-bundles.md#中断版本装配)
 
+若装配器被 SIGKILL 终止，下次 `stage` 会回收带有效标记且已没有进程持锁的暂存目录。仍在运行的构建和来源不明的目录会保留。[强制终止后的回收验证](docs/verification/2026-11-20-m3-desktop-release-bundles.md#强制终止后的暂存回收)
+
 每个 Luma 会话在自己的运行目录启动 D-Bus。服务发现使用会话的 XDG 数据目录，激活进程继承会话的 Wayland 显示。启用 XWayland 时，激活进程也可以连接本会话的 XWayland。[会话总线验证](docs/verification/2026-11-19-m0-session-dbus.md)
 
 在 Debian 12 x86_64 上，运行 `scripts/bootstrap-gtk3.sh` 后，新的工作区会话默认使用 Luma 构建的 GTK3。它修复了原生 Wayland 对话框无法主动撤销父窗的问题，适用于会话内样例、Launcher 和私有 D-Bus 激活的应用。尚未准备运行时的工作区会话，以及显式使用 `--gtk3 system` 的会话，使用系统 GTK3。
