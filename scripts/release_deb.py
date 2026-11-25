@@ -16,7 +16,7 @@ SYSTEM_ROOT = Path('/usr/lib/luma-desktop')
 LAUNCHER_PACKAGE = 'luma-desktop-launcher'
 LAUNCHER_VERSION = '0.1.0'
 HOST_RUNTIME = ('bash', 'coreutils', 'dbus-bin', 'dbus-daemon', 'libegl1', 'libgl1',
-                'libgl1-mesa-dri', 'libxkbcommon0', 'libxres1', 'util-linux',
+                'libgl1-mesa-dri', 'libxkbcommon0', 'libxkbcommon-x11-0', 'libxres1', 'util-linux',
                 'x11-xkb-utils', 'xauth', 'xdotool', 'xvfb')
 MEDIA_HOST_RUNTIME = ('libc6 (>= 2.34)', 'libglib2.0-0 (>= 2.70.0)')
 VIDEO_HOST_RUNTIME = ('libbrotli1', 'libdw1', 'libffi8',
