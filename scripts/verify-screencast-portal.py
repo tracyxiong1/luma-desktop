@@ -24,11 +24,11 @@ from capture import capture as capture_x11
 from control_client import ControlClient
 from portal_frontend_build import verify as verify_frontend
 from portal_runtime import verify as verify_bus
-from releasectl import Releases
 from screencast_runtime import ROOT, compile_client, digest, environment, extract_packages, verify
 from session_profile import SessionProfile
 from validation import wait
 from validation_remote import RemoteInput
+from validation_screencast import add_bundle_arguments, select_bundle
 
 sys.path.insert(0, str(verify_bus()))
 from dbus_next import Message, MessageType, Variant
@@ -760,25 +760,20 @@ async def exercise_window(desk, base, work, runtime, result, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
-    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    add_bundle_arguments(parser)
     scope = parser.add_mutually_exclusive_group()
     scope.add_argument('--dual-output', action='store_true')
     scope.add_argument('--window', action='store_true')
     scope.add_argument('--frontend-owner-fault', action='store_true',
                        help='withhold the D-Bus frontend owner notice from ScreenCast while testing frontend exit')
     options = parser.parse_args()
-    product_root, launcher, installed = ROOT, None, None
-    if options.installed_bundle:
-        store, name = options.installed_bundle
-        releases = Releases(Path(store))
-        product_root, installed = releases.validate(name)
+    product_root, launcher, installed = select_bundle(parser, options, ROOT)
+    if installed:
         runtime = Path(subprocess.check_output(
             ['/usr/bin/python3', '-EBs', str(product_root/'scripts/screencast_runtime.py'), '--check'],
             text=True).strip())
         assert runtime == product_root/'.local/screencast'/installed['screencast']['runtime']
         assert digest(runtime/'manifest.json') == installed['screencast']['manifest_sha256']
-        launcher = ['/usr/bin/python3', '-EBs', str(product_root/'scripts/releasectl.py'), '--store', str(releases.store),
-                    'launch', '--bundle', name, '--']
     else:
         runtime = verify()
     parent = ROOT/'.local/verification'

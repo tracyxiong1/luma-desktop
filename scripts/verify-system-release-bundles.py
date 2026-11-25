@@ -5,13 +5,15 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import platform
 import runpy
 import shutil
 import subprocess
+import sys
 import tempfile
 
 from control_client import ControlClient
-from releasectl import BUNDLE_SCHEMA, fingerprint
+from releasectl import BUNDLE_SCHEMA, Releases, fingerprint
 from validation import path_identity
 
 
@@ -28,18 +30,21 @@ def sha(path):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--packages', required=True, type=Path)
+    parser.add_argument('--screencast', action='store_true',
+                        help='check launcher-final and screencast through the installed launcher')
     args = parser.parse_args()
     package_dir = args.packages.resolve(strict=True)
-    packages = {name: json.loads((package_dir/(name+'.json')).read_bytes())
-                for name in ('launcher-final', 'before', 'after')}
-    assert packages['before']['package'] != packages['after']['package']
+    names = ('launcher-final', 'screencast') if args.screencast else ('launcher-final', 'before', 'after')
+    packages = {name: json.loads((package_dir/(name+'.json')).read_bytes()) for name in names}
+    assert len({package['package'] for package in packages.values()}) == len(packages)
     for metadata in packages.values():
         path = Path(metadata['archive'])
         assert sha(path) == metadata['sha256']
         observed = subprocess.check_output(['/usr/bin/dpkg-deb', '-f', str(path), 'Package'], text=True)
         assert observed.strip() == metadata['package']
 
-    base = Path(tempfile.mkdtemp(prefix='system-release-', dir=ROOT/'.local/verification'))
+    prefix = 'system-screencast-' if args.screencast else 'system-release-'
+    base = Path(tempfile.mkdtemp(prefix=prefix, dir=ROOT/'.local/verification'))
     layout, home = base/'root', base/'home'
     home.mkdir(mode=0o700)
     state = base/'state'
@@ -53,10 +58,14 @@ def main():
     before = [path_identity(path) for path in references]
     library = layout/'usr/lib/luma-desktop'
     launcher = layout/'usr/bin/luma-desktop'
+    environment = dict(os.environ, HOME=str(home), XDG_STATE_HOME=str(state))
     sources = ('scripts/releasectl.py', 'scripts/release_deb.py', 'scripts/release_archive.py',
                'scripts/verify-system-release-bundles.py', 'scripts/verify-release-bundle.py',
                'scripts/verify-remote-release-bundle.py', 'scripts/validation_remote.py')
-    result = dict(passed=False, checks=[], packages=packages,
+    if args.screencast:
+        sources += ('scripts/validation_screencast.py', 'scripts/verify-screencast-portal.py',
+                    'scripts/verify-screencast-browser.py')
+    result = dict(passed=False, checks=[], packages=packages, host=platform.freedesktop_os_release()['PRETTY_NAME'],
                   source_sha256={name: sha(ROOT/name) for name in sources})
 
     def record(name, **details):
@@ -75,7 +84,6 @@ def main():
         return query.returncode == 0 and query.stdout == 'install ok installed'
 
     def cli(*values, failure=''):
-        environment = dict(os.environ, HOME=str(home), XDG_STATE_HOME=str(state))
         output = subprocess.run([str(launcher), *values], env=environment, capture_output=True, text=True, timeout=20)
         if failure:
             assert output.returncode == 1 and failure in output.stderr, output
@@ -89,7 +97,54 @@ def main():
         path = library/'versions'/ref.removeprefix('system:')
         return ref, path, json.loads((path/'bundle.json').read_bytes())
 
+    def check_host():
+        assert [path_identity(path) for path in references] == before and sha(host_status) == system_status
+        record('the host package database and reference display retain their original identities')
+
+    def verify_screencast():
+        package = packages['screencast']
+        deps = subprocess.check_output(['/usr/bin/dpkg-deb', '-f', package['archive'], 'Depends'], text=True)
+        dependencies = deps.strip().split(', ')
+        assert {'libc6 (>= 2.34)', 'libglib2.0-0 (>= 2.70.0)', 'libsystemd0'} <= set(dependencies)
+        assert len(dependencies) == len(set(dependencies))
+        record('the ScreenCast package declares its host ABI dependencies', depends=dependencies)
+
+        dpkg('--install', packages['launcher-final']['archive'], package['archive'])
+        assert installed('launcher-final') and installed('screencast')
+        assert cli('status')['active'] is None
+        assert sha(library/'launcher/releasectl.py') == sha(ROOT/'scripts/releasectl.py')
+        ref, path, manifest = release('screencast')
+        assert manifest['screencast']
+        assert cli('activate', ref)['active'] == ref
+        result['bundle'] = manifest
+        record('dpkg installs the launcher and the sealed package and the user activates the system version')
+
+        for script, flag in (('verify-screencast-portal.py', '--remote-input'),
+                             ('verify-screencast-browser.py', '--window')):
+            log = base/(Path(script).stem+'.log')
+            with log.open('wb') as stream:
+                subprocess.run([sys.executable, str(ROOT/'scripts'/script), flag,
+                                '--installed-bundle', str(store), ref, '--system-launcher', str(launcher)],
+                               env=environment, check=True, stdout=stream, stderr=subprocess.STDOUT, timeout=180)
+            output = log.read_text().splitlines()
+            report = Path(output[0])/'result.json'
+            observed = json.loads(report.read_bytes())
+            assert observed['passed'] and observed['installed_bundle'] == manifest
+            record('the shared launcher runs the active system bundle with ScreenCast', verifier=script,
+                   report=str(report.relative_to(ROOT)), report_sha256=sha(report), checks=observed['checks'])
+
+        assert Releases(store, library).validate(ref) == (path, manifest)
+        dpkg('--remove', package['package'], packages['launcher-final']['package'])
+        assert not installed('screencast') and not installed('launcher-final')
+        assert not path.exists() and not launcher.exists()
+        record('dpkg removes the tested version and launcher after validating the sealed payload')
+
     try:
+        if args.screencast:
+            verify_screencast()
+            check_host()
+            result['passed'] = True
+            return
         rejected_store = base/'rejected'
         risky = rejected_store/'versions/guard'
         executable = risky/'target/debug/luma-compositor'
@@ -163,8 +218,7 @@ def main():
                     REMOTE['appearance'](client, control, run, restored, old, 'dark')
         record('dpkg removes only the newer version and the previous installed version restores the saved profile',
                identity=old_again)
-        assert [path_identity(path) for path in references] == before and sha(host_status) == system_status
-        record('the host package database and reference display retain their original identities')
+        check_host()
         result['passed'] = True
     except Exception as error:
         result['error'] = repr(error)

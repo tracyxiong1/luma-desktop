@@ -16,11 +16,11 @@ from playwright.sync_api import sync_playwright
 from application_model import install_fixture_entry
 from capture import capture as capture_x11
 from control_client import ControlClient
-from releasectl import Releases
 from screencast_runtime import ROOT, digest, verify
 from session_profile import SessionProfile
 from validation import wait
 from validation_remote import RemoteInput
+from validation_screencast import add_bundle_arguments, select_bundle
 
 HELPERS = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 HTML = ROOT/'tests/clients/screencast_browser.html'
@@ -215,16 +215,10 @@ def main():
     parser.add_argument('--chrome', type=Path, default=Path('/usr/bin/google-chrome-stable'))
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--window', action='store_true')
-    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    add_bundle_arguments(parser)
     options = parser.parse_args()
     chrome = options.chrome.resolve(strict=True)
-    product_root, launcher, installed = ROOT, None, None
-    if options.installed_bundle:
-        store, name = options.installed_bundle
-        releases = Releases(Path(store))
-        product_root, installed = releases.validate(name)
-        launcher = ['/usr/bin/python3', '-EBs', str(product_root/'scripts/releasectl.py'), '--store', str(releases.store),
-                    'launch', '--bundle', name, '--']
+    product_root, launcher, installed = select_bundle(parser, options, ROOT)
     base = Path(tempfile.mkdtemp(prefix='screencast-chrome-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     result = dict(passed=False, checks=[], window=options.window,
