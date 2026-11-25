@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     args = parser.parse_args()
     run = ROOT / '.local/verification' / f'window-tiling-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     result = {'mode': 'RFB' if args.remote_input else 'native XTEST', 'checks': [], 'actions': []}
@@ -42,17 +43,22 @@ def main():
     session = remote = process = None
     try:
         flags = ['--with-remote'] if args.remote_input else ['--max-output-size', '3200x2400']
-        process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-demo',
+        process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-demo', '--profile', args.profile,
                                     *flags, '--output-dir', str(run)], start_new_session=True,
                                    env=dict(os.environ, WAYLAND_DEBUG='client'))
 
         def ready():
             if process.poll() is not None:
                 raise RuntimeError(f'Supervisor exited with {process.returncode}')
-            return (run / 'session.json').exists()
+            manifest = run / 'session.json'
+            shell_state = run / 'shell-state.json'
+            if manifest.is_file() and shell_state.is_file():
+                state = json.loads(manifest.read_text())
+                if state.get('shell_status') == 'running' and state.get('shell_ready_ns'):
+                    return state
+            return None
 
-        wait(ready, 'independent session', 40)
-        session = json.loads((run / 'session.json').read_text())
+        session = wait(ready, 'independent session and interactive Shell', 40)
         result['compositor_build'], result['qt_build'] = session['compositor_build'], session['qt_build']
         result['running_core_sha256'] = digest(Path(f'/proc/{session["compositor_pid"]}/exe'))
         assert result['running_core_sha256'] == session['compositor_build']['sha256']
@@ -389,11 +395,12 @@ def main():
             layout('right', destinations[1][2])
 
             small = configure(640, 480, 1.5)
+            sx, sy, sw, sh = rect(small['work_area'])
             restored = layout(None)
-            assert rect(restored)[2:] == floating[2:] and restored['id'] == original['id'], restored
+            assert rect(restored)[2:] == [min(floating[2], sw), min(floating[3], sh)]
+            assert restored['id'] == original['id'], restored
             record('output shrink restores a tile that no longer fits application limits', restored=rect(restored))
 
-            sx, sy, sw, sh = rect(small['work_area'])
             begin_drag()
             denied = offer('left', (3, 200), [sx, sy, sw // 2, sh], 'minimum_size')
             sample = pixel('minimum-refused', denied, refused=True)

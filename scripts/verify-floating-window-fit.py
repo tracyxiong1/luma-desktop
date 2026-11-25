@@ -144,12 +144,45 @@ def exercise(desk, remote, home, browser, live_output, result):
         wait(lambda: desk.window(CHROME)['active'], 'Chrome receives focus after reselection')
     else:
         chrome = open_fitted('Google Chrome', CHROME, CHROME_DESKTOP)
+    if live_output:
+        output = configure(1280, 900)
+        fitted_windows(output['work_area'], result.setdefault('before_layout_switch', {}))
+        activate_window_menu(desk.control, desk.run, terminal['id'], desk.send, operation='maximize')
+        wait(lambda: desk.window(TERMINAL)['maximized'], 'Terminal is maximized on the wide output')
+        activate_window_menu(desk.control, desk.run, chrome['id'], desk.send)
+        desk.send('key', 'F11')
+        full = {name: output[name] for name in ('x', 'y', 'width', 'height')}
+        wait(lambda: observe(CHROME, chrome, full, fullscreen=True), 'Chrome is fullscreen on the wide output')
+        output = configure(640, 480)
+        full = {name: output[name] for name in ('x', 'y', 'width', 'height')}
+        wait(lambda: observe(CHROME, chrome, full, fullscreen=True), 'Chrome follows the narrow fullscreen output')
+        desk.send('key', 'F11')
+        result['chrome_unfullscreen_first'] = wait(
+            lambda: w if (w := desk.window(CHROME)) and not w['fullscreen'] else None, 'Chrome exits fullscreen')
+        result['chrome_unfullscreen_narrow'] = wait(lambda: observe(CHROME, chrome, area),
+                                                    'Chrome exits fullscreen into the narrow work area', 4)
+        activate_window_menu(desk.control, desk.run, terminal['id'], desk.send, operation='unmaximize')
+        fitted_windows(area, result.setdefault('after_layout_restore', {}))
+        result['checks'].append('leaving_fullscreen_and_maximize_restores_floating_windows_within_the_work_area')
+
+        output = configure(1280, 900)
+        fitted_windows(output['work_area'], result.setdefault('after_layout_restore_expanded', {}))
+        result['checks'].append('both_restored_windows_recover_their_original_size_after_expansion')
+        output = configure(640, 480)
+        fitted_windows(area, result.setdefault('before_narrow_fullscreen', {}))
+        activate_window_menu(desk.control, desk.run, chrome['id'], desk.send)
+
     desk.send('key', 'F11')
     full = {name: output[name] for name in ('x', 'y', 'width', 'height')}
     result['chrome_fullscreen'] = wait(lambda: observe(CHROME, chrome, full, fullscreen=True), 'Chrome enters full output')
     desk.send('key', 'F11')
     result['chrome_restored'] = wait(lambda: observe(CHROME, chrome, area), 'Chrome returns to the same floating geometry')
     result['checks'].append('chrome_f11_restores_the_fitted_floating_window')
+
+    if live_output:
+        output = configure(1280, 900)
+        fitted_windows(output['work_area'], result.setdefault('expanded_after_narrow_fullscreen', {}))
+        result['checks'].append('fullscreen_while_already_fitted_keeps_the_original_size')
 
 
 def main():
@@ -163,6 +196,7 @@ def main():
     paths = ('crates/luma-compositor/src/handlers/compositor.rs', 'crates/luma-compositor/src/focus.rs',
              'crates/luma-compositor/src/handlers/scaling.rs', 'crates/luma-compositor/src/handlers/xdg_shell.rs',
              'crates/luma-compositor/src/window_layout.rs', 'crates/luma-compositor/src/window_state.rs',
+             'crates/luma-compositor/src/window_placement.rs',
              'crates/luma-compositor/src/grabs/resize_grab.rs', 'scripts/validation_dock.py',
              'scripts/verify-floating-window-fit.py')
     result = dict(passed=False, remote=args.remote_input, live_output=args.live_output,

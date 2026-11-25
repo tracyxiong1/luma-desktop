@@ -247,13 +247,14 @@ def main():
             ev('key','F11');mode(True,False,narrow_fill)
             click_title(2)
             work_x, work_y, work_width, work_height = narrow_fill
-            restored = [max(work_x, min(original_rect[0], work_x + work_width - original_rect[2])),
-                        max(work_y, min(original_rect[1], work_y + work_height - original_rect[3])),
-                        *original_rect[2:]]
+            width, height = min(original_rect[2], work_width), min(original_rect[3], work_height)
+            restored = [max(work_x, min(original_rect[0], work_x + work_width - width)),
+                        max(work_y, min(original_rect[1], work_y + work_height - height)),
+                        width, height]
             mode(False,False,restored)
             capture(session['display'],session['xauthority'],run/'restored-2x.png',session['host_window'])
             assert note()['id']==original['id'] and note()['pid']==original['pid']
-            record('output shrink reconfigures fullscreen/fill at 2x and restores reachable original size and editable content',restored=restored)
+            record('output shrink reconfigures fullscreen/fill at 2x and restores a fitted floating window with editable content',restored=restored)
             command('maximize',pointer=True);mode(True,False,narrow_fill)
             command('unmaximize',pointer=True);mode(False,False,restored)
             text('-menu2x','geometry-fill-full-serial-2x-menu2x',2)

@@ -899,7 +899,7 @@ impl Luma {
             base,
             fullscreen: layout.fullscreen,
         };
-        if saved.is_floating() {
+        if saved.is_floating() && layout.configured_floating_fit.is_none() {
             self.save_profile_geometry(window, None, saved);
         } else if let Some(floating) = layout.floating {
             self.save_profile_geometry(window, Some(floating), saved);
