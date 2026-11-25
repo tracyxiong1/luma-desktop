@@ -8,6 +8,7 @@ from pathlib import Path
 import platform
 import runpy
 import shutil
+import stat
 import subprocess
 import sys
 import tempfile
@@ -95,6 +96,11 @@ def main():
         ref = packages[name]['bundle']
         assert ref.startswith('system:')
         path = library/'versions'/ref.removeprefix('system:')
+        for entry in (path, *path.rglob('*')):
+            mode = entry.lstat().st_mode
+            if not stat.S_ISLNK(mode):
+                sealed_mode = 0o555 if stat.S_ISDIR(mode) or mode & 0o111 else 0o444
+                assert stat.S_IMODE(mode) == sealed_mode, entry
         return ref, path, json.loads((path/'bundle.json').read_bytes())
 
     def check_host():
@@ -105,7 +111,8 @@ def main():
         package = packages['screencast']
         deps = subprocess.check_output(['/usr/bin/dpkg-deb', '-f', package['archive'], 'Depends'], text=True)
         dependencies = deps.strip().split(', ')
-        assert {'libc6 (>= 2.34)', 'libglib2.0-0 (>= 2.70.0)', 'libsystemd0'} <= set(dependencies)
+        assert {'libc6 (>= 2.34)', 'libglib2.0-0 (>= 2.70.0)', 'libsystemd0',
+                'libxkbcommon-x11-0', 'liblzo2-2', 'libsasl2-2', 'x11-xserver-utils'} <= set(dependencies)
         assert len(dependencies) == len(set(dependencies))
         record('the ScreenCast package declares its host ABI dependencies', depends=dependencies)
 
