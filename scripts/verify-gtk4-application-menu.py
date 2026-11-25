@@ -208,6 +208,29 @@ bus.call_sync(sys.argv[1], sys.argv[2], 'org.gtk.Actions', sys.argv[3],
         fixture_call('Activate', f"('command-enabled', [<('{index}', {state})>], @a{{sv}} {{}})")
 
     first = focused_command('Command 01')
+    desk.send('key', 'c', 'c')
+    focused_command('Command 03')
+    desk.send('key', 'Home', 'u', 'n')
+    focused_command('Command 01')
+    original_title = title()
+    desk.send('keydown', 'Return')
+    try:
+        wait(lambda: desk.control.request('metrics')['system_keys']['physical_keys'] == 1,
+             'Return is held before searching the menu')
+        desk.send('key', 'Shift_L+c', 'o', 'm', 'm', 'a', 'n', 'd', 'space', '1', '6')
+        found = focused_command('Command 16')
+    finally:
+        desk.send('keyup', 'Return')
+    wait(lambda: desk.control.request('metrics')['system_keys']['physical_keys'] == 0,
+         'Return releases after searching the menu')
+    assert title() == original_title and menu()['opened']
+    area = a11y.node('Commands', 'list')['rect']
+    assert area[1] <= found['rect'][1] and found['rect'][1] + found['rect'][3] <= area[1] + area[3], (found, area)
+    record('typing menu labels cycles enabled commands and selects a full name without submitting',
+           matched='Command 16', bounds=found['rect'])
+    desk.send('key', 'Home')
+    first = focused_command('Command 01')
+
     viewport = a11y.node('Commands', 'list')['rect']
     page_rows = viewport[3] // first['rect'][3]
     page_target = rows['Command 01'] + page_rows

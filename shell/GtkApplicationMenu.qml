@@ -12,6 +12,7 @@ Popup {
     property string originalTopology: ""
     property var path: []
     property var pending: null
+    property string labelPrefix: ""
     readonly property bool preparing: pending !== null
     property bool showLoading: false
     readonly property var page: {
@@ -37,6 +38,11 @@ Popup {
     height: Math.min(rowCount * rowHeight + (depth ? 38 : 0) + (showLoading ? 24 : 0) + padding * 2, 330)
     padding: theme.tokens.space.sm
     Component.onCompleted: bridge.registerPopup(menu)
+    Timer {
+        id: labelPrefixTimeout
+        interval: 850
+        onTriggered: menu.labelPrefix = ""
+    }
 
     function openPair(press, release) {
         if (bridge.beginPopupInput(menu, 0, press, release)) open()
@@ -47,13 +53,46 @@ Popup {
     function openAccessible() {
         if (bridge.beginPopupAccessible(menu)) open()
     }
+    function isSelectable(row) {
+        return row.kind === "submenu" || (row.kind === "action" && row.enabled)
+    }
     function selectableRow(start, direction) {
         for (let index = start; index >= 0 && index < rowCount; index += direction) {
-            const row = page.rows[index]
-            if (row.kind === "submenu" || (row.kind === "action" && row.enabled))
-                return index
+            if (isSelectable(page.rows[index])) return index
         }
         return -1
+    }
+    function clearLabelPrefix() {
+        labelPrefix = ""
+        labelPrefixTimeout.stop()
+    }
+    function findLabelPrefix(prefix, includeCurrent) {
+        const start = Math.max(0, list.currentIndex + (includeCurrent ? 0 : 1))
+        for (let offset = 0; offset < rowCount; offset++) {
+            const index = (start + offset) % rowCount
+            const row = page.rows[index]
+            if (isSelectable(row) && row.label.toLowerCase().startsWith(prefix)) return index
+        }
+        return -1
+    }
+    function jumpToLabel(event) {
+        if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return false
+        if (/[\x00-\x1f\x7f-\x9f]/.test(event.text)) return false
+        if (!event.text.trim() && !(event.key === Qt.Key_Space && labelPrefix)) return false
+        if (event.isAutoRepeat) return true
+        const key = event.text.toLowerCase()
+        let prefix = labelPrefix + key
+        let index = findLabelPrefix(prefix, labelPrefix !== "")
+        if (index < 0 && labelPrefix === key) {
+            prefix = key
+            index = findLabelPrefix(prefix, false)
+        }
+        if (index >= 0) {
+            labelPrefix = prefix
+            if (index !== list.currentIndex) focusRow(index)
+        }
+        if (labelPrefix) labelPrefixTimeout.restart()
+        return true
     }
     function focusRow(index) {
         if (!visible) return
@@ -63,10 +102,12 @@ Popup {
     }
     function focusFirst() { focusRow(selectableRow(0, 1)) }
     function moveSelection(start, direction) {
+        clearLabelPrefix()
         const index = selectableRow(start, direction)
         if (index >= 0) focusRow(index)
     }
     function movePage(direction) {
+        clearLabelPrefix()
         const rowsPerPage = Math.max(1, Math.floor(list.height / rowHeight))
         const current = list.currentIndex
         const start = current < 0 ? (direction > 0 ? 0 : rowCount - 1)
@@ -118,7 +159,11 @@ Popup {
         beginPreparation(-1, 0)
         focusFirst()
     }
-    onClosed: pending = null
+    onPathChanged: clearLabelPrefix()
+    onClosed: {
+        pending = null
+        clearLabelPrefix()
+    }
     onPreparingChanged: if (!preparing) showLoading = false
     Connections {
         target: menu.source
@@ -204,7 +249,7 @@ Popup {
                 else if (event.key === Qt.Key_End) menu.moveSelection(count - 1, -1)
                 else if (event.key === Qt.Key_PageUp) menu.movePage(-1)
                 else if (event.key === Qt.Key_PageDown) menu.movePage(1)
-                else return
+                else if (!menu.jumpToLabel(event)) return
                 event.accepted = true
             }
             delegate: ItemDelegate {
@@ -281,6 +326,10 @@ Popup {
                 onEntryChanged: cancel()
                 onActiveFocusChanged: if (!activeFocus) cancel()
                 Keys.onPressed: function(event) {
+                    if (event.key === Qt.Key_Space && menu.jumpToLabel(event)) {
+                        event.accepted = true
+                        return
+                    }
                     if (event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter && event.key !== Qt.Key_Right)
                         return
                     if (event.key === Qt.Key_Right && !submenu) return
