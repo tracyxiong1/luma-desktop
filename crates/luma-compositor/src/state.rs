@@ -386,7 +386,7 @@ impl Luma {
         self.window_under(pos)
             .filter(|(window, _)| self.modal_target(window) == **window)
             .and_then(|(window, location)| {
-                let fit = self.fullscreen_fit(window);
+                let fit = self.presentation_fit(window);
                 let client_point = fit.map_or(pos, |fit| fit.unproject(pos));
                 let (surface, relative) = window
                     .surface_under(client_point - location.to_f64(), WindowSurfaceType::ALL)?;

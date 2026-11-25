@@ -7,13 +7,13 @@ use smithay::{
     utils::{IsAlive, Logical, Point, SERIAL_COUNTER},
 };
 
-use crate::{pointer_focus::PointerFocus, window_layout::FullscreenFit, Luma};
+use crate::{pointer_focus::PointerFocus, window_layout::WindowFit, Luma};
 
 struct TouchTarget {
     window: Window,
     focus: PointerFocus,
     origin: Point<f64, Logical>,
-    fit: Option<FullscreenFit>,
+    fit: Option<WindowFit>,
 }
 
 impl TouchTarget {
@@ -36,7 +36,7 @@ impl Luma {
             !target.focus.alive()
                 || !self.window_is_presented(&target.window)
                 || self.modal_target(&target.window) != target.window
-                || self.fullscreen_fit(&target.window) != target.fit
+                || self.presentation_fit(&target.window) != target.fit
                 || self.overview.scene.is_some()
                 || self.popup_grab.is_some()
         }) {
@@ -89,7 +89,7 @@ impl Luma {
                 }
                 focus = Some((target.surface.clone(), origin));
                 self.touch_sequence.target = Some(TouchTarget {
-                    fit: self.fullscreen_fit(&window),
+                    fit: self.presentation_fit(&window),
                     window,
                     focus: target,
                     origin,

@@ -204,7 +204,7 @@ def exercise(desk, remote, home, browser, live_output, result):
         result['checks'].append('fullscreen_while_already_fitted_keeps_the_original_size')
 
 
-def exercise_compact_minimum(desk, home, browser, result):
+def exercise_compact_minimum(desk, home, browser, result, fill_work_area=False):
     def resize(width, height):
         subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), str(width), str(height)],
                        env=desk.env, check=True, timeout=5)
@@ -212,7 +212,7 @@ def exercise_compact_minimum(desk, home, browser, result):
                     and (outputs[0]['width'], outputs[0]['height']) == (width // 2, height) else None,
                     'the private host presents the requested primary output')
 
-    def observe(label, area, size):
+    def observe(label, area, size, *, require_active=True):
         def ready():
             window = desk.window(CHROME)
             if window is None:
@@ -220,7 +220,8 @@ def exercise_compact_minimum(desk, home, browser, result):
             assert (window['id'], window['pid']) == (original['id'], original['pid']) and window['backend'] == 'wayland'
             result['observed'][label] = {name: window[name] for name in
                                         ('id', 'pid', 'x', 'y', 'width', 'height', 'buffer', 'title', 'active')}
-            if ((window['width'], window['height']) != size or window['layout_pending'] or not window['active']
+            if ((window['width'], window['height']) != size or window['layout_pending']
+                    or (require_active and not window['active'])
                     or window['maximized'] or window['fullscreen']):
                 return None
             if any(not area[axis] <= window[axis] <= area[axis]+max(0, area[extent]-window[extent])
@@ -256,7 +257,7 @@ const hits = { left: 0, right: 0 };
 let start = 0;
 let drag = 0;
 function report() {
-    document.title = `Luma Chrome fit ${innerWidth}x${innerHeight} edges=${hits.left},${hits.right} drag=${drag} ${field.value}`;
+    document.title = `Luma Chrome fit ${innerWidth}x${innerHeight} edges=${hits.left},${hits.right} drag=${drag} fragment=${location.hash.slice(1)} ${field.value}`;
 }
 for (const button of document.querySelectorAll('button')) {
     button.addEventListener('pointerdown', event => {
@@ -273,6 +274,7 @@ for (const button of document.querySelectorAll('button')) {
     });
 }
 window.addEventListener('resize', report);
+window.addEventListener('hashchange', report);
 field.addEventListener('pointerdown', () => { field.value = 'pointer '; report(); });
 field.addEventListener('input', report);
 report();
@@ -318,6 +320,98 @@ report();
         screenshot = desk.run/'compact-chrome.png'
         capture(desk.session['display'], desk.session['xauthority'], screenshot, desk.session['host_window'])
         result['compact_screenshot'] = str(screenshot.relative_to(ROOT))
+
+    if fill_work_area:
+        activate_window_menu(desk.control, desk.run, original['id'], desk.send, operation='maximize')
+
+        def maximized(bounds, width_limit=None):
+            def presented():
+                w = desk.window(CHROME)
+                if (w and w['maximized'] and not w['fullscreen'] and not w['layout_pending']
+                        and w['width'] >= bounds['width'] and w['height'] >= bounds['height']
+                        and (width_limit is None or w['width'] <= width_limit)
+                        and w['title'].startswith(f"Luma Chrome fit {w['width']}x")):
+                    return w
+            return wait(presented, 'Chrome presents the actual filled work-area window and matching viewport')
+
+        filled = maximized(area)
+        assert (filled['id'], filled['pid']) == (original['id'], original['pid'])
+        result['compact_maximized'] = {name: filled[name] for name in ('x', 'y', 'width', 'height', 'title', 'buffer')}
+        desk.send('mousemove', *overflow_point, 'sleep', .2)
+        result['maximized_secondary_target'] = desk.control.request('metrics')['pointer_window']
+        shot = desk.run/'compact-chrome-fill.png'
+        capture(desk.session['display'], desk.session['xauthority'], shot, desk.session['host_window'])
+        result['fill_screenshot'] = str(shot.relative_to(ROOT))
+        assert result['maximized_secondary_target'] != original['id'], result['compact_maximized']
+        result['checks'].append('filling the compact primary keeps the pointer target off the secondary')
+
+        def placement(w):
+            ratio = min(area['width']/w['width'], area['height']/w['height'])
+            return (ratio, area['x'] + (area['width']-w['width']*ratio)/2,
+                    area['y'] + (area['height']-w['height']*ratio)/2)
+
+        def placed(w, x, y):
+            ratio, left, top = placement(w)
+            return round(left+x*ratio), round(top+y*ratio)
+
+        def paint_edges(w):
+            image = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+            points = []
+            for x, color in ((24, (192, 52, 48)), (w['width']-24, (42, 174, 92))):
+                x = placed(w, x, 0)[0]
+                rows = [y for y in range(area['y'], area['y']+area['height']) if image.getpixel((x, y)) == color]
+                if not rows:
+                    return None
+                points.append((x, rows[len(rows)//2]))
+            return image, points
+
+        image, points = wait(lambda: paint_edges(filled), 'both page edges are drawn inside the filled primary')
+        image.save(shot)
+        result['fill_rendered_size'] = [round(filled[key]*placement(filled)[0]) for key in ('width', 'height')]
+        result['fill_edge_points'] = points
+        assert filled['width'] > area['width'] and all(0 <= x < area['width'] for x, _ in points)
+        assert any(w['shell_panel'] == 'dock' and w['visible'] for w in desk.state()['windows'])
+        for point, hits in zip(points, ('1,0', '1,1')):
+            desk.send('mousemove', *point, 'click', 1)
+            wait(lambda: f'edges={hits} ' in desk.window(CHROME)['title'], 'the fitted edge receives the real click')
+        result['checks'].append('the primary contains both painted edges, their pointer targets and the visible Dock')
+
+        active = maximized(area)
+        desk.send('mousemove', *placed(active, 235, 64), 'click', 1, 'key', 'ctrl+a',
+                  'type', '--clearmodifiers', '--', page.as_uri()+'#address')
+        desk.send('key', 'Return')
+        wait(lambda: 'edges=1,1 drag=0 fragment=address pointer overflow' in desk.window(CHROME)['title'],
+             'the actual fitted Chrome address bar navigates a local fragment')
+        result['checks'].append('the real address bar uses corrected pointer coordinates and retains the page contents')
+
+        expanded_area = resize(2560, 900)['work_area']
+        expanded = maximized(expanded_area)
+        assert all(expanded[key] == expanded_area[key] for key in ('x', 'y', 'width', 'height'))
+        assert expanded['id'] == original['id'] and 'fragment=address' in expanded['title']
+        resize(640, 480)
+        fitted_again = maximized(area, expanded['width']-1)
+        assert fitted_again['id'] == original['id'] and 'fragment=address' in fitted_again['title']
+        refreshed, _ = wait(lambda: paint_edges(fitted_again), 'both edges repaint after the maximized output shrinks again')
+        refreshed.save(shot)
+        result['refitted_maximized'] = {key: fitted_again[key] for key in ('x', 'y', 'width', 'height', 'title')}
+        result['refitted_rendered_size'] = [round(fitted_again[key]*placement(fitted_again)[0]) for key in ('width', 'height')]
+        result['checks'].append('the maximized browser follows both live output sizes in the same window')
+
+        desk.send('mousemove', *placed(fitted_again, fitted_again['width']-23, 64), 'click', 1)
+        wait(lambda: desk.window(CHROME)['popup_count'] > 0, 'the visible right-hand Chrome menu actually opens')
+        desk.send('key', 'Escape')
+        wait(lambda: desk.window(CHROME)['popup_count'] == 0, 'the original Chrome menu closes')
+        result['checks'].append('the visible right-hand Chrome browser menu opens and closes in the fitted window')
+
+        activate_window_menu(desk.control, desk.run, original['id'], desk.send, operation='unmaximize')
+        floating = observe('after_fill', area, compact_size, require_active=False)
+        desk.send('mousemove', floating['x']+120, floating['y']+20, 'click', 1)
+        restored = observe('after_fill', area, compact_size)
+        assert restored['title'].endswith('fragment=address pointer overflow - Google Chrome')
+        resize(2560, 900)
+        observe('expanded_after_fill', wide_area, start)
+        result['checks'].append('the original window and page survive leaving the filled layout')
+        return
 
     def fullscreen_on(output):
         width = max(output['width'], minimum[0])
@@ -421,6 +515,7 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--live-output', action='store_true', help='change the output with both windows already open')
     modes.add_argument('--compact-minimum', action='store_true', help='shrink a dual output below the Chrome window minimum')
+    modes.add_argument('--compact-fill', action='store_true', help='fill a primary work area below the Chrome minimum size')
     args = parser.parse_args()
     base = ROOT/'.local/verification'
     report = Path(tempfile.mkdtemp(prefix='floating-window-fit-', dir=base))
@@ -435,14 +530,15 @@ def main():
              'crates/luma-compositor/src/pointer_focus.rs', 'scripts/validation_dock.py', 'scripts/capture.py',
              'scripts/verify-floating-window-fit.py')
     result = dict(passed=False, remote=args.remote_input, live_output=args.live_output,
-                  compact_minimum=args.compact_minimum, checks=[], windows={}, first_mapped={}, after_change={}, observed={},
+                  compact_minimum=args.compact_minimum, compact_fill=args.compact_fill,
+                  checks=[], windows={}, first_mapped={}, after_change={}, observed={},
                   sources={name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in paths})
     try:
         browser = shutil.which('google-chrome-stable')
         assert browser, 'Install Google Chrome for the private Wayland test'
         result['browser'] = subprocess.check_output([browser, '--version'], text=True, timeout=5).strip()
         flags = ('--profile', 'release')
-        if args.compact_minimum:
+        if args.compact_minimum or args.compact_fill:
             flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
         if not args.remote_input:
             flags += ('--max-output-size', '3200x2400')
@@ -457,8 +553,8 @@ def main():
                     remote = RemoteInput(session, run, control) if args.remote_input else None
                     try:
                         desk = SESSION['Desktop'](run, session, control, remote)
-                        if args.compact_minimum:
-                            exercise_compact_minimum(desk, home, browser, result)
+                        if args.compact_minimum or args.compact_fill:
+                            exercise_compact_minimum(desk, home, browser, result, args.compact_fill)
                         else:
                             exercise(desk, remote, home, browser, args.live_output, result)
                     finally:

@@ -151,6 +151,35 @@ pub(crate) fn fit_wayland_size(
     within_maximum(size, max).then_some(size)
 }
 
+/// Request the work area's aspect ratio when the client needs more logical
+/// pixels. Respect its maximum hints and the session's configured size limit.
+pub(crate) fn maximize_wayland_size(
+    window: &Window,
+    bounds: Size<i32, Logical>,
+    limit: Size<i32, Logical>,
+) -> Size<i32, Logical> {
+    let Some((min, max)) = wayland_size_limits(window) else {
+        return bounds;
+    };
+    if min.w <= bounds.w && min.h <= bounds.h {
+        return bounds;
+    }
+    let grow = (f64::from(min.w) / f64::from(bounds.w)).max(f64::from(min.h) / f64::from(bounds.h));
+    let ceiling = |required, advertised, capacity| {
+        let advertised = if advertised > 0 { advertised } else { i32::MAX };
+        advertised.min(capacity).max(required)
+    };
+    let upper = (
+        ceiling(min.w, max.w, limit.w),
+        ceiling(min.h, max.h, limit.h),
+    );
+    bounds
+        .to_f64()
+        .upscale(grow)
+        .to_i32_ceil()
+        .clamp(min, upper)
+}
+
 pub fn size_refusal(window: &Window, size: Size<i32, Logical>) -> Option<&'static str> {
     if let Some(x11) = window.x11_surface() {
         return crate::x11_layout::x11_size_refusal(x11, size);

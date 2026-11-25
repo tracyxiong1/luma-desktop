@@ -447,10 +447,10 @@ impl Luma {
         // The target geometry for the positioner should be relative to its parent's geometry, so
         // we will compute that here.
         let mut target = output_geo;
-        if let Some(fit) = self.fullscreen_fit(window) {
+        if let Some(fit) = self.presentation_fit(window) {
             target = Rectangle::from_extremities(
-                fit.unproject(output_geo.loc.to_f64()).to_i32_ceil(),
-                fit.unproject((output_geo.loc + output_geo.size.to_point()).to_f64())
+                fit.unproject(fit.bounds.loc.to_f64()).to_i32_ceil(),
+                fit.unproject((fit.bounds.loc + fit.bounds.size.to_point()).to_f64())
                     .to_i32_floor(),
             );
         }

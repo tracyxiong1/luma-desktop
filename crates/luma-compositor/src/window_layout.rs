@@ -18,7 +18,7 @@ use smithay::{
 };
 
 use crate::{
-    tiling::{fit_wayland_size, size_refusal, Tile, TileDrag},
+    tiling::{fit_wayland_size, maximize_wayland_size, size_refusal, Tile, TileDrag},
     Luma,
 };
 
@@ -28,23 +28,25 @@ pub const DOCK_MARGIN: i32 = 16;
 const TILE_BUFFER_GRACE: Duration = Duration::from_secs(1);
 
 #[derive(Clone, Copy, PartialEq)]
-pub(crate) struct FullscreenFit {
+pub(crate) struct WindowFit {
     pub(crate) scale: f64,
+    pub(crate) bounds: Rectangle<i32, Logical>,
     translation: Point<f64, Logical>,
 }
 
-impl FullscreenFit {
-    fn new(window: Rectangle<i32, Logical>, output: Rectangle<i32, Logical>) -> Option<Self> {
-        if window.size.is_empty() || output.size.is_empty() {
+impl WindowFit {
+    fn new(window: Rectangle<i32, Logical>, bounds: Rectangle<i32, Logical>) -> Option<Self> {
+        if window.size.is_empty() || bounds.size.is_empty() {
             return None;
         }
         let window = window.to_f64();
-        let output = output.to_f64();
+        let output = bounds.to_f64();
         let scale = (output.size.w / window.size.w).min(output.size.h / window.size.h);
         (scale < 1.0).then(|| {
             let center = |rect: Rectangle<f64, Logical>| rect.loc + (rect.size / 2.0).to_point();
             Self {
                 scale,
+                bounds,
                 translation: center(output) - center(window).upscale(scale),
             }
         })
@@ -240,17 +242,18 @@ impl Luma {
         self.output_work_area(self.window_output(window)?)
     }
 
-    /// Present an oversized native fullscreen surface without changing the
-    /// client geometry, configure state, or saved floating rectangle.
-    pub(crate) fn fullscreen_fit(&self, window: &Window) -> Option<FullscreenFit> {
+    /// Present an oversized native window within the area reserved by its
+    /// committed layout. Keep client coordinates and saved geometry separate.
+    pub(crate) fn presentation_fit(&self, window: &Window) -> Option<WindowFit> {
         window.toplevel()?;
-        if !self.window_is_fullscreen(window) {
+        let bounds = if self.window_is_fullscreen(window) {
+            self.window_output_rect(window)?
+        } else if self.window_is_maximized(window) {
+            self.window_work_area(window)?
+        } else {
             return None;
-        }
-        FullscreenFit::new(
-            self.space.element_geometry(window)?,
-            self.window_output_rect(window)?,
-        )
+        };
+        WindowFit::new(self.space.element_geometry(window)?, bounds)
     }
 
     /// Resize an ordinary mapped window when its output changes. Remember the
@@ -569,7 +572,14 @@ impl Luma {
         let rect = if layout.fullscreen {
             self.window_output_rect(window)
         } else if layout.maximized == (true, true) {
-            self.window_work_area(window)
+            self.window_work_area(window).map(|mut area| {
+                let limit = Size::<i32, Logical>::from(self.output_max_size)
+                    .to_f64()
+                    .downscale(self.window_scale(window))
+                    .to_i32_floor();
+                area.size = maximize_wayland_size(window, area.size, limit);
+                area
+            })
         } else {
             if let Some(tile) = layout.tile.filter(|_| layout.drag_restore.is_none()) {
                 configured_tile = self
@@ -904,6 +914,9 @@ impl Luma {
             && self
                 .fullscreen_ancestor(window)
                 .is_none_or(|full| self.window_output(full) == Some(output))
+            && self
+                .presentation_fit(window)
+                .is_none_or(|_| self.window_output(window) == Some(output))
             && (!self.desktop_items_revealed_on(output)
                 || (self.is_shell(window)
                     && (!self.is_content_dialog(window) || self.is_desktop_content_dialog(window))))
@@ -968,9 +981,11 @@ impl Luma {
                 continue;
             };
             let location = origin - window.geometry().loc;
-            let client_point = self
-                .fullscreen_fit(window)
-                .map_or(pos, |fit| fit.unproject(pos));
+            let fit = self.presentation_fit(window);
+            if fit.is_some_and(|fit| !fit.bounds.to_f64().contains(pos)) {
+                continue;
+            }
+            let client_point = fit.map_or(pos, |fit| fit.unproject(pos));
             if bounds.to_f64().contains(client_point)
                 && window.is_in_input_region(&(client_point - location.to_f64()))
             {

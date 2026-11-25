@@ -744,14 +744,19 @@ fn append_window(
     elements: &mut Vec<CropRenderElement<DesktopElement>>,
 ) {
     let origin = state.space.element_location(window).unwrap() - window.geometry().loc;
-    if let Some(fit) = state.fullscreen_fit(window) {
+    if let Some(fit) = state.presentation_fit(window) {
+        let Some(fit_clip) =
+            output_pixels(fit.bounds, logical.loc, clip.loc, scale).intersection(clip)
+        else {
+            return;
+        };
         let offset =
             (fit.project(origin.to_f64()) - logical.loc.to_f64()).to_physical_precise_round(scale);
         let surfaces = window.render_elements(renderer, (0, 0).into(), 1.0.into(), 1.0);
         append_surfaces_at(
             surfaces,
             scale * fit.scale,
-            clip,
+            fit_clip,
             clip.loc + offset,
             elements,
         );

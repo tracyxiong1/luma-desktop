@@ -78,13 +78,13 @@ impl Luma {
         window.toplevel()?;
         let origin = surface.displayed_origin(offset);
         let mut bounds = self.space.element_bbox(window)?;
-        if let Some(fit) = self.fullscreen_fit(window) {
+        if let Some(fit) = self.presentation_fit(window) {
             bounds = Rectangle::from_extremities(
                 fit.project(bounds.loc.to_f64()).to_i32_round(),
                 fit.project((bounds.loc + bounds.size.to_point()).to_f64())
                     .to_i32_round(),
             )
-            .intersection(self.window_output_rect(window)?)?;
+            .intersection(fit.bounds)?;
         }
         Some((
             XdndImportTarget {
