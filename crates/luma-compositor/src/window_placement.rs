@@ -990,10 +990,15 @@ impl Luma {
         let Some(workspace) = self.window_workspace(window) else {
             return;
         };
+        let origin = self
+            .floating_position_offsets
+            .get(window)
+            .and_then(|offset| self.window_work_area(window).map(|area| area.loc + *offset))
+            .unwrap_or(rect.loc);
         let placement = Placement {
             workspace,
-            x: rect.loc.x,
-            y: rect.loc.y,
+            x: origin.x,
+            y: origin.y,
             width: rect.size.w,
             height: rect.size.h,
             layout,

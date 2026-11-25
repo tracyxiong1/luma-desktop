@@ -285,6 +285,14 @@ def main():
                                   'GTK restores its saved size within the narrow work area')
                     result['narrow_reopen'] = fixture.applied(MAX, (False, False), rect=narrow)
                     identity = fixture.window(MAX)['id'], fixture.window(MAX)['pid']
+                    desk = HELPERS.Desktop(base/'reopened-narrow', manifest, control)
+                    activate(desk, fixture, MAX, 'ctrl+m')
+                    fixture.applied(MAX, (True, True), rect=PLACEMENT.rect(narrow_area))
+                    checkpoint(fixture, MAX, {'base':'maximized', 'fullscreen':False}, saved)
+                    activate(desk, fixture, MAX, 'ctrl+u')
+                    fixture.applied(MAX, (False, False), rect=narrow)
+                    checkpoint(fixture, MAX, None, saved)
+                    record('GTK layout mode changes on the narrow output checkpoint the full saved rectangle')
                     horizontal_narrow = fixture.applied(HORIZONTAL, (True, False))
                     assert horizontal_narrow[2:] == [narrow_area['width'], narrow_area['height']]
                     configure(control, desktop[2], desktop[3])

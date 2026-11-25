@@ -774,6 +774,7 @@ impl Luma {
             return;
         }
         if keep_floating {
+            self.floating_position_offsets.remove(window);
             drag.released = true;
             layout.tile = None;
             if layout.is_pending() {

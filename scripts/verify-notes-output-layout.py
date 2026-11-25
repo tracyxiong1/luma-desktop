@@ -11,6 +11,7 @@ import traceback
 
 from control_client import ControlClient
 from validation import wait
+from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -175,6 +176,33 @@ def exercise(desk, remote, managed, hold, result):
         original = open_note('reopened_narrow', narrow)
         assert (original['id'], original['pid']) != (previous['id'], previous['pid'])
         assert (original['x'], original['y']) != tuple(expected[:2]) and saved_origin()
+
+        def checkpoint(label, layout):
+            value = wait(lambda: row if (row := SESSION.read(profile).get('windows', {}).get('notes'))
+                         and row.get('layout') == layout
+                         and desk.state()['window_placement_storage']['status'] == 'saved' else None,
+                         'the committed Notes layout is written')
+            result.setdefault('narrow_layout_checkpoints', {})[label] = value
+            assert [value[k] for k in ('x', 'y', 'width', 'height')] == expected, value
+
+        activate_window_menu(desk.control, desk.run, original['id'], desk.send, operation='maximize')
+        checkpoint('fill', {'base': 'maximized', 'fullscreen': False})
+        activate_window_menu(desk.control, desk.run, original['id'], desk.send, operation='unmaximize')
+        checkpoint('floating_after_fill', None)
+
+        activate_window_menu(desk.control, desk.run, original['id'], desk.send)
+        wait(lambda: (s := desk.window(APP)) and s['active'], 'the original Notes has keyboard focus')
+        desk.send('key', 'F11')
+        checkpoint('fullscreen', {'base': 'floating', 'fullscreen': True})
+        desk.send('key', 'F11')
+        checkpoint('floating_after_fullscreen', None)
+        result['checks'].append('committing_a_narrow_layout_keeps_the_original_rectangle_in_the_profile')
+
+        previous = wait(lambda: s if (s := observe(original, 'narrow_after_layout_changes')) and fits(s, narrow)
+                        else None, 'Notes is floating again before the second reopen')
+        close(previous)
+        original = open_note('reopened_after_layout_changes', narrow)
+        assert (original['id'], original['pid']) != (previous['id'], previous['pid']) and saved_origin()
         assert configure(960, 720) == wide
         observe(original, 'first_after_reopen_expansion')
         recovered = wait(lambda: s if (s := observe(original, 'reopened_expanded')) and fits(s, wide) else None,
