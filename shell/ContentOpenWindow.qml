@@ -14,18 +14,20 @@ Window {
     transientParent: null
     flags: Qt.Window | Qt.FramelessWindowHint
     width: 600
-    height: 500
+    height: controller.revealingItem ? 252 : 500
     color: theme.tokens.colors.panel
     property bool initialRevealFocusPending: false
     function focusInitialReveal() {
         if (!visible || !active || !initialRevealFocusPending || !openButton.enabled) return
         initialRevealFocusPending = false
-        if (applications.activeFocus) openButton.forceActiveFocus(Qt.OtherFocusReason)
+        if (itemPath.activeFocus) openButton.forceActiveFocus(Qt.OtherFocusReason)
     }
     Component.onCompleted: controller.bindWindow(root)
     onVisibleChanged: {
         initialRevealFocusPending = visible && controller.revealingItem
-        if (visible && (controller.searchResult || initialRevealFocusPending))
+        if (initialRevealFocusPending)
+            itemPath.forceActiveFocus(Qt.OtherFocusReason)
+        else if (visible && controller.searchResult)
             applications.forceActiveFocus(Qt.OtherFocusReason)
         focusInitialReveal()
     }
@@ -59,6 +61,7 @@ Window {
             Layout.preferredHeight: 84
             clip: true
             TextArea {
+                id: itemPath
                 text: root.controller.files
                 readOnly: true
                 textFormat: TextEdit.PlainText
@@ -69,6 +72,7 @@ Window {
         }
         ListView {
             id: applications
+            visible: !root.controller.revealingItem
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
@@ -123,6 +127,7 @@ Window {
         Label { Layout.fillWidth: true; text: root.controller.message; textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: theme.tokens.colors.text }
         Label {
             Layout.fillWidth: true
+            visible: !root.controller.revealingItem
             text: root.controller.defaultApplications.fileTypes ? "Default for: " + root.controller.defaultApplications.fileTypes : ""
             textFormat: Text.PlainText
             elide: Text.ElideRight
@@ -131,10 +136,10 @@ Window {
             HoverHandler { id: typeHover }
             color: theme.tokens.colors.text
         }
-        Label { Layout.fillWidth: true; visible: text.length > 0; text: root.controller.defaultApplications.message; textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: theme.tokens.colors.text }
+        Label { Layout.fillWidth: true; visible: !root.controller.revealingItem && text.length > 0; text: root.controller.defaultApplications.message; textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: theme.tokens.colors.text }
         RowLayout {
             Layout.alignment: Qt.AlignRight
-            Button { id: defaultButton; text: "Set as Default"; visible: !root.controller.dockAppName; enabled: visible && root.controller.ready && !root.controller.busy && !root.controller.target.default && root.controller.defaultApplications.canSave; onClicked: root.controller.defaultApplications.save() }
+            Button { id: defaultButton; text: "Set as Default"; visible: !root.controller.revealingItem && !root.controller.dockAppName; enabled: visible && root.controller.ready && !root.controller.busy && !root.controller.target.default && root.controller.defaultApplications.canSave; onClicked: root.controller.defaultApplications.save() }
             Button { id: cancelButton; text: "Cancel"; onClicked: root.controller.cancel() }
             Button {
                 id: openButton

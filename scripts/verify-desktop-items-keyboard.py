@@ -72,6 +72,15 @@ def reveal_entry_state(desk):
 
 
 def exercise_reveal_entry(desk, actor, folder, document, record, result):
+    width, height = 640, 480
+    if desk.remote:
+        desk.remote.configure_output(width, height, 1)
+    else:
+        desk.send('windowsize', '--sync', desk.session['host_window'], width, height)
+    wait(lambda: (surface := desktop_items.panel(desk, 'desktop_items'))
+         and not surface['layout_pending'] and (surface['width'], surface['height']) == (width, height),
+         'the desktop grid is presented at the minimum output size')
+
     def menu(path):
         desk.send('key', 'Super_L+F3')
         wait(lambda: pane(desk)['panel'] == 'desktop_items' and grid(desk)['native_focused'],
@@ -102,6 +111,32 @@ def exercise_reveal_entry(desk, actor, folder, document, record, result):
         actor.node('Show in Files', 'push button', focused=True)
         assert first['files'] is None
         record('opening the menu confirmation focuses its action without reusing the menu Return')
+
+        visible = {(item['name'], item['role']) for item in actor.snapshot()
+                   if {'showing', 'visible'}.issubset(item.get('states', ()))}
+        assert ('Set as Default', 'push button') not in visible, visible
+        assert ('Applications that can open the selection', 'list') not in visible, visible
+        assert any(name == 'Selected item' for name, _ in visible), visible
+        window = first['chooser']
+        assert 0 <= window['x'] <= width - window['width'], window
+        assert 0 <= window['y'] <= height - window['height'] and window['height'] <= 260, window
+        record('the compact confirmation fits the minimum desktop and shows only the selected item and actions',
+               output=[width, height], dialog=[window['width'], window['height']])
+
+        desk.send('keydown', 'Return')
+        try:
+            wait(lambda: reveal_entry_state(desk)['actions']['presses'] == 1,
+                 'the primary action is armed before leaving it')
+            desk.send('key', 'shift+Tab')
+            actor.node('Cancel', 'push button', focused=True)
+            wait(lambda: reveal_entry_state(desk)['actions']['presses'] == 0,
+                 'moving to Cancel clears the held primary action')
+        finally:
+            desk.send('keyup', 'Return')
+        actor.node('Cancel', 'push button', focused=True)
+        assert desk.window('org.luma.Files') is None and desktop_items.presented_chooser(desk)
+        record('moving to Cancel while holding Return withdraws the primary action')
+
         desk.send('key', 'Escape')
         wait(lambda: not desktop_items.presented_chooser(desk) and focused(desk, document.name),
              'Escape returns to the original desktop item without launching Files')
