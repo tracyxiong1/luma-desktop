@@ -510,7 +510,7 @@ impl Luma {
         .then_some(parent)
     }
 
-    pub(crate) fn supports_floating_fit(&self, window: &Window) -> bool {
+    fn supports_floating_fit(&self, window: &Window) -> bool {
         if let Some(x11) = window.x11_surface() {
             return crate::x11_layout::x11_can_fit(x11);
         }
@@ -518,6 +518,16 @@ impl Luma {
             && !self.is_shell(window)
             && !self.is_trusted_portal_window(window)
             && !self.window_parents.contains_key(window)
+    }
+
+    pub(crate) fn has_saved_floating_position(
+        &self,
+        window: &Window,
+        layout: &WindowLayout,
+    ) -> bool {
+        layout.before_output_fit.is_none()
+            && layout.drag_restore.is_none()
+            && self.supports_floating_fit(window)
     }
 
     pub(crate) fn can_restore_floating_position(&self, window: &Window) -> bool {

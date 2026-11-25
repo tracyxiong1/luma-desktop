@@ -1,4 +1,7 @@
-use std::{collections::HashSet, time::Duration};
+use std::{
+    collections::{HashMap, HashSet},
+    time::Duration,
+};
 
 use smithay::{
     desktop::Window,
@@ -110,16 +113,22 @@ impl Luma {
             .map(|(window, &id)| (window.clone(), id))
             .collect();
         let affected_ids: HashSet<_> = affected.iter().map(|(_, id)| *id).collect();
-        let floating: HashSet<_> = self
+        let floating: HashMap<_, _> = self
             .window_layouts
             .iter()
             .filter_map(|(window, layout)| {
                 let rect = layout.floating?;
                 let id = *self.window_ids.get(window)?;
+                let saved = self.has_saved_floating_position(window, layout);
+                let from = if saved {
+                    self.window_output(window)
+                } else {
+                    self.output_for_window_rect(window, rect)
+                };
                 right
                     .as_ref()
-                    .is_none_or(|output| self.output_for_window_rect(window, rect) == Some(output))
-                    .then_some(id)
+                    .is_none_or(|output| from == Some(output))
+                    .then_some((id, saved))
             })
             .collect();
         for (window, _) in &affected {
@@ -153,6 +162,7 @@ impl Luma {
             secondary.global = Some(global);
         }
         let work_area = self.output_work_area(&primary).unwrap();
+        let work_area_shift = work_area.loc - previous_work_origin;
         let fit = |mut rect: Rectangle<_, _>| {
             rect.loc -= Point::from((origin, 0));
             fit_window_origin(rect, work_area)
@@ -160,7 +170,7 @@ impl Luma {
         let fit_window = |state: &mut Self, window: &Window, position| {
             let mut rect = Rectangle::new(position, window.geometry().size);
             if state.can_restore_floating_position(window) {
-                rect.loc += work_area.loc - previous_work_origin;
+                rect.loc += work_area_shift;
                 state.restore_floating_position(window, rect, work_area)
             } else {
                 fit(rect)
@@ -204,8 +214,12 @@ impl Luma {
                 layout.fullscreen &= layout.transfer_output.as_ref() == Some(&primary);
                 layout.drag_restore = None;
             }
-            if let Some(rect) = layout.floating.as_mut().filter(|_| floating.contains(id)) {
-                rect.loc = fit(*rect);
+            if let (Some(rect), Some(&saved)) = (layout.floating.as_mut(), floating.get(id)) {
+                rect.loc = if saved {
+                    rect.loc + work_area_shift
+                } else {
+                    fit(*rect)
+                };
             }
         }
         self.output_request_serial = serial;

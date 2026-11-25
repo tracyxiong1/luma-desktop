@@ -540,6 +540,17 @@ def exercise_transfer_position(desk, result, left, right, windows, state_of, cap
             assert not restored['fullscreen'] and (restored['x']-area['x'], restored['y']-area['y']) == changed
             result['checks'].append(name)
 
+        activate_window_menu(desk.control, desk.run, original['id'], desk.send, operation='fullscreen')
+        full = capture(f'{label}_before_fullscreen_disconnect', original, wide_right,
+                       (wide_right['width'], wide_right['height']))
+        assert full['fullscreen']
+        primary, = hotplug(False)
+        restored = capture(f'{label}_fullscreen_disconnected', original, primary, size)
+        assert not restored['fullscreen'] and (restored['x'], restored['y']-primary['work_area']['y']) == changed
+        result['checks'].append(label+'_migrates_saved_floating_position_when_fullscreen_output_is_removed')
+        left, right = hotplug(True)
+        transfer(original, right, f'{label}_returned_after_fullscreen_disconnect', changed)
+
         minimize(original)
         primary, = hotplug(False)
         restore_after_hotplug(original)
@@ -576,6 +587,24 @@ def exercise_transfer_position(desk, result, left, right, windows, state_of, cap
         restored = capture(f'{label}_visible_after_hotplug_roundtrip', original, primary, size)
         assert (restored['x'], restored['y']-primary['work_area']['y']) == preferred
         result['checks'].append(label+'_preserves_its_primary_offset_through_hotplug_while_visible')
+
+        activate_window_menu(desk.control, desk.run, original['id'], desk.send, operation='maximize')
+        area = primary['work_area']
+        filled = capture(f'{label}_filled_before_reconnect', original, primary, (area['width'], area['height']))
+        assert filled['maximized']
+        minimize(original)
+        left, _ = hotplug(True)
+        restore_after_hotplug(original)
+        area = left['work_area']
+        filled = capture(f'{label}_unminimized_fill_after_reconnect', original, left, (area['width'], area['height']))
+        assert filled['maximized']
+        activate_window_menu(desk.control, desk.run, original['id'], desk.send, operation='unmaximize')
+        narrow_window = capture(f'{label}_unfilled_after_reconnect', original, left, size)
+        assert not narrow_window['maximized'] and narrow_window['x'] == area['width']-size[0]
+        primary, = hotplug(False)
+        restored = capture(f'{label}_expanded_after_reconnect_fill_exit', original, primary, size)
+        assert (restored['x'], restored['y']-primary['work_area']['y']) == preferred
+        result['checks'].append(label+'_keeps_saved_origin_when_reconnect_narrows_a_minimized_filled_window')
         left, right = hotplug(True)
 
         assert title_drag(original, left, offset) == offset

@@ -516,9 +516,7 @@ impl Luma {
                 let rect = layout.floating?;
                 // A constrained window's saved rectangle describes where it
                 // should return. Only its live geometry needs to fit the mode.
-                let saved = layout.before_output_fit.is_none()
-                    && layout.drag_restore.is_none()
-                    && self.supports_floating_fit(window);
+                let saved = self.has_saved_floating_position(window, layout);
                 let output = if saved {
                     self.window_output(window)
                 } else {
