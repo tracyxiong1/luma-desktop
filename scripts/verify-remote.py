@@ -703,6 +703,52 @@ try:
             record('compact preview fits the desktop and scrolls to keyboard-focused toolbar actions',
                    view=follow_layout(), toolbar=toolbar)
 
+            result['stage'] = 'short-landscape-preview'
+            original = window()
+            active_lease = leases[-1]
+            page.locator('#fit').focus()
+            samples = []
+            for width, height in ((640, 180), (960, 240)):
+                page.set_viewport_size({'width': width, 'height': height})
+                view = follow_layout()
+                result['short_landscape'] = dict(viewport=[width, height], view=view)
+                assert view['area'][1] >= height - 90, view
+                assert view['fitted'][1] <= view['area'][1], view
+
+                def fitted_to_short_viewport():
+                    current = preview_geometry()
+                    if not current or current['state'] != 'connected':
+                        return None
+                    area_width, area_height = current['area']
+                    pixel_width, pixel_height = current['pixels']
+                    expected_height = min(pixel_height, area_height, area_width * pixel_height / pixel_width)
+                    return current if abs(current['fitted'][1] - expected_height) <= 1 else None
+
+                view = wait(fitted_to_short_viewport, 'the fitted canvas uses the available short viewport height')
+                assert all(0 < rendered <= available
+                           for rendered, available in zip(view['fitted'], view['area'])), view
+                controls = page.evaluate("""() => {
+                  const bounds = (selector) => document.querySelector(selector).getBoundingClientRect();
+                  const tools = bounds('.actions');
+                  const fullscreen = bounds('#preview-fullscreen');
+                  const resize = bounds('#resize');
+                  return { rowsOverlap: fullscreen.top < tools.bottom && tools.top < fullscreen.bottom,
+                           resizeVisible: resize.left >= tools.left && resize.right <= tools.right,
+                           documentSize: [document.body.scrollWidth, document.body.scrollHeight] };
+                }""")
+                assert controls == dict(rowsOverlap=True, resizeVisible=True,
+                                        documentSize=[width, height]), controls
+                samples.append(dict(viewport=[width, height], view=view, controls=controls))
+            editor()
+            page.keyboard.type('short')
+            wait(lambda: client_state().get('text') == 'short', 'input in fitted short landscape preview')
+            page.keyboard.press('Control+a')
+            page.keyboard.press('Backspace')
+            wait(lambda: client_state().get('text') == '', 'clear short landscape fixture input')
+            assert leases[-1] == active_lease and window()['id'] == original['id']
+            record('short landscape preview leaves room for the desktop and keeps its toolbar and input usable',
+                   samples=samples)
+
             result['stage'] = 'resize-preserves-viewer-toolbar-focus'
             fit = page.locator('#fit')
             fit.focus()

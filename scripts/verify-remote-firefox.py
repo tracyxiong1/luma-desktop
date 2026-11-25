@@ -195,6 +195,20 @@ def exercise_firefox(desk, browser, run, browser_home, record):
     }""")
     assert fitted['pixels'] == [1920, 1200] and fitted['css'][0] < 1280
     assert all(css <= area + 1 for css, area in zip(fitted['css'], fitted['area'])), fitted
+    page.set_viewport_size({'width': 640, 'height': 180})
+    short = page.wait_for_function("""() => {
+        const bounds = (selector) => document.querySelector(selector).getBoundingClientRect();
+        const desktop = bounds('#desktop');
+        const canvas = bounds('canvas');
+        if (canvas.height <= 0 || canvas.height > desktop.height || canvas.width > desktop.width) return;
+        const tools = bounds('.actions');
+        const fullscreen = bounds('#preview-fullscreen');
+        return { area: [desktop.width, desktop.height], css: [canvas.width, canvas.height],
+                 rowsOverlap: fullscreen.top < tools.bottom && tools.top < fullscreen.bottom };
+    }""").json_value()
+    assert short['area'][1] >= 90 and short['rowsOverlap'], short
+    assert display_state(desk, 1280, 800, DPR)['configuration_id'] == fixed['configuration_id']
+    record('Firefox fits the fixed desktop below a single toolbar row in a short landscape preview', view=short)
     page.set_viewport_size(initial_viewport)
     assert display_state(desk, 1280, 800, DPR)['configuration_id'] == fixed['configuration_id']
     record('Firefox fits the entire fractional-DPR desktop by default without changing the fixed output', view=fitted)
