@@ -535,7 +535,7 @@ Dock 现按应用实例显示，主按钮激活最近使用的窗口；数量按
 Orca 可读出启动器入口、选中结果、空结果和具体启动失败原因。条目修复后可以从当前查询直接重试。[Orca 播报与失败恢复](docs/verification/2026-11-19-m1-launcher-orca.md)
 [键盘与无障碍验证](docs/verification/2026-11-06-m1-shell-accessibility.md)包含实际 AT-SPI 操作、
 1.5×/2×、关闭后中文输入、原生嵌套弹窗、40 轮快速关闭重开及相关回归。
-按 **Super+F6** 可从应用进入 Dock，用 Tab/Shift+Tab 或左右键导航，Space 操作当前项。
+按 **Super+F6** 可从应用进入 Dock，用 Tab/Shift+Tab 或左右键导航，Space 操作当前项。窗口缩窄时，Dock 会滚动到当前聚焦的应用，并在空间不足时缩小应用按钮。[窄屏 Dock 验证](docs/verification/2026-11-21-m1-dock-scroll-settle.md#缩窄时保留-dock-键盘焦点)
 根窗口 Escape 返回原应用；从 Dock 打开的弹窗先 Escape 回 Dock，再 Escape 返回应用。
 Dock 的 **D1/D2…** 按钮打开工作区菜单，可创建、切换桌面，将当前应用窗口及其模态子窗口移到指定桌面，或关闭当前桌面。关闭后窗口迁移到左邻桌面；关闭第一个桌面时迁移到右邻，最后一个桌面不能关闭。当前上限为 16 个桌面，编号在会话内单调增加。
 **Super+←/→** 循环切换桌面，**Super+Shift+←/→** 移动活动窗口的完整模态树并留在原桌面。Dock 和应用切换器激活其他桌面的窗口时会进入目标桌面；全屏时可先按 Super+F6 进入 Dock。
