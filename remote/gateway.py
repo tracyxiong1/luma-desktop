@@ -34,6 +34,7 @@ from remote_audio import (AUDIO_FORMAT, AUDIO_PROFILES, VOICE_AUDIO_FORMAT, MICR
 from remote_files import (CAPABILITY, MAX_BATCH_BYTES, MAX_DIRECTORY_MANIFEST_BYTES, MAX_FILE_BYTES,
                           MAX_NAME_BYTES, FileError, FileTransfer, blocks, check_name, check_offer,
                           check_upload_offer, read_directory_manifest)
+from remote_origin import https_origin
 from transport import BoundedWebSocket, BROWSER_LIMITS, Expired, LIMITS, proxy
 from remote_video import MAX_OFFER, RemoteVideo, TurnRelay
 
@@ -129,7 +130,20 @@ class Handler(ProxyRequestHandler):
         # Never put URLs, cookies, tokens or desktop input into logs.
         pass
 
+    @property
+    def proxy_origin(self):
+        if self.headers.get('Host', '') == self.server.https_host:
+            return self.server.https_origin
+        return None
+
+    @property
+    def session_cookie_name(self):
+        name = self.server.cookie_name
+        return '__Host-' + name if self.proxy_origin else name
+
     def allowed_origin(self):
+        if self.proxy_origin:
+            return self.headers.get('Origin') == self.proxy_origin
         host = self.headers.get('Host', '')
         try:
             local = urlsplit('http://' + host).hostname in ('127.0.0.1', 'localhost', '::1')
@@ -140,7 +154,7 @@ class Handler(ProxyRequestHandler):
     def authenticated(self):
         try:
             cookies = SimpleCookie(self.headers.get('Cookie', ''))
-            value = cookies[self.server.cookie_name].value
+            value = cookies[self.session_cookie_name].value
             return value.isascii() and hmac.compare_digest(value, self.server.secret)
         except (KeyError, ValueError, CookieError):
             return False
@@ -165,7 +179,10 @@ class Handler(ProxyRequestHandler):
         self.send_header('Cache-Control', 'private, no-cache' if viewer else 'no-store')
         self.send_header('Referrer-Policy', 'no-referrer')
         self.send_header('X-Content-Type-Options', 'nosniff')
-        self.send_header('Content-Security-Policy', "default-src 'self'; connect-src 'self'; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
+        connect_sources = "'self'"
+        if self.proxy_origin:
+            connect_sources += ' wss://' + self.server.https_host
+        self.send_header('Content-Security-Policy', f"default-src 'self'; connect-src {connect_sources}; img-src 'self' data: blob:; style-src 'self' 'unsafe-inline'; frame-ancestors 'none'")
         super().end_headers()
 
     def lease_connection(self, browser_lease):
@@ -264,8 +281,10 @@ class Handler(ProxyRequestHandler):
             token = data.get('token', '')
             if not isinstance(token, str) or not token.isascii() or not hmac.compare_digest(token, self.server.secret):
                 return self.json_response(403, {'error': 'authentication'})
-            return self.json_response(200, {'authenticated': True},
-                self.server.cookie_name + '=' + self.server.secret + '; HttpOnly; SameSite=Strict; Path=/')
+            cookie = self.session_cookie_name + '=' + self.server.secret + '; HttpOnly; SameSite=Strict; Path=/'
+            if self.proxy_origin:
+                cookie += '; Secure'
+            return self.json_response(200, {'authenticated': True}, cookie)
         if self.path in ('/release', '/disconnect') and self.authenticated():
             with self.server.state_lock:
                 connection = self.server.connection
@@ -865,6 +884,7 @@ def main():
     parser.add_argument('--source-epoch', required=True)
     parser.add_argument('--exporter-pid', type=int, required=True)
     parser.add_argument('--exporter-start-ticks', required=True)
+    parser.add_argument('--https-origin', type=https_origin)
     parser.add_argument('--follow-window', action='store_true')
     parser.add_argument('--ime', action='store_true')
     parser.add_argument('--clipboard', action='store_true')
@@ -896,6 +916,8 @@ def main():
     server.daemon_threads = True
     server.secret = secrets.token_urlsafe(32)
     server.cookie_name = 'luma_session_' + str(server.server_address[1])
+    server.https_origin = args.https_origin
+    server.https_host = args.https_origin.removeprefix('https://') if args.https_origin else None
     server.connection_lock = threading.Lock()
     server.state_lock = threading.Lock()
     server.connection = None
@@ -960,6 +982,8 @@ def main():
                 'source_epoch': args.source_epoch, 'exporter_pid': args.exporter_pid,
                 'exporter_start_ticks': args.exporter_start_ticks,
                 **server.input_owner.status()}
+    if args.https_origin:
+        metadata['https_origin'] = args.https_origin
     temporary = args.run / 'remote.json.tmp'
     temporary.write_text(json.dumps(metadata, indent=2) + '\n')
     temporary.replace(args.run / 'remote.json')

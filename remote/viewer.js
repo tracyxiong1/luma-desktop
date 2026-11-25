@@ -539,7 +539,10 @@ async function connect() {
     const connectionLease = lease;
     const parameters = new URLSearchParams({lease});
     if (session.transport.browser.receipt_window_bytes) parameters.set('receipt', '1');
-    const socket = new WebSocket(`ws://${location.host}/websocket?${parameters}`);
+    const socketUrl = new URL('/websocket', location.href);
+    socketUrl.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
+    socketUrl.search = parameters;
+    const socket = new WebSocket(socketUrl);
     let client;
     let slowProbes = 0;
     const health = new ConnectionHealth(socket, session.transport.browser,

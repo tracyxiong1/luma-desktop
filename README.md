@@ -376,6 +376,14 @@ ssh -N -L 127.0.0.1:18080:127.0.0.1:<remote.json 中的 port> <devbox 的 SSH �
 认证后页面会移除地址栏中的 token。不要把该链接写入公开日志或提交到仓库。
 devbox 上的独立 Chromium 和 Firefox 已实测认证、无损画面、分数缩放、远端 Fcitx 输入和浏览器间交接。个人电脑上的 SSH 转发、客户端输入法或跨显示器切换仍待验证。[Firefox 与 Chromium 验证](docs/verification/2026-11-20-m0-remote-firefox.md)
 
+若使用已有的 HTTPS 反向代理，启动 Luma 时显式指定浏览器访问的来源。
+
+```bash
+scripts/run-session.sh --with-demo --with-remote --remote-https-origin https://127.0.0.1:18443
+```
+
+代理使用浏览器信任的证书，将站点根路径和 WebSocket 转发到 `remote.json` 中的回环地址与端口。保留浏览器发送的 `Host`、`Origin` 和 WebSocket 升级信息，以及网关的 `Set-Cookie`。打开连接时，将 `remote-url` 的协议和主机替换为配置的 HTTPS 来源，保留认证片段。HTTPS 入口使用独立的安全 Cookie，Luma 网关仍只监听回环地址。[HTTPS 代理验证](docs/verification/2026-11-06-m0-remote.md#https-反向代理)
+
 默认保持 1280×800 逻辑桌面，根据浏览器 DPR 选择 1/1.25/1.5/2× 原生分辨率，最高 2×。
 勾选“桌面随窗口调整”会改变远端逻辑与物理输出。“适应窗口”只缩放显示比例。
 跟随窗口时，首选倍率超出物理上限会改用能容纳可用宽高的最高倍率。尺寸允许时会自动恢复首选倍率。
