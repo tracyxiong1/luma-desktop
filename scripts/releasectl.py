@@ -234,6 +234,29 @@ def prepare_video(candidate):
     return dict(package_lock_sha256=hashlib.sha256(lock).hexdigest())
 
 
+def prepare_screencast(candidate):
+    python = ['/usr/bin/python3', '-EBs']
+    env = bundle_environment()
+    scripts = candidate/'scripts'
+    destination = Path(subprocess.check_output(
+        [*python, '-c', 'from screencast_runtime import inputs, location; print(location(inputs()))'],
+        cwd=scripts, env=env, text=True).strip())
+    if (destination.parent != candidate/'.local/screencast'
+            or not re.fullmatch(r'[0-9a-f]{64}', destination.name)):
+        raise ValueError('Invalid ScreenCast runtime directory in the selected revision')
+    source = ROOT/'.local/screencast'/destination.name
+    if not source.is_dir():
+        raise ValueError('Prepare the selected revision with python3 scripts/screencast_runtime.py before staging')
+    shutil.copytree(source, destination, symlinks=True)
+    if any(path.is_symlink() for path in destination.rglob('*')):
+        raise ValueError('The ScreenCast runtime must contain only bundled files')
+    for checker in ('portal_runtime.py', 'portal_frontend.py', 'screencast_runtime.py'):
+        subprocess.run([*python, str(scripts/checker), '--check'], cwd=candidate, env=env,
+                       check=True, stdout=subprocess.DEVNULL)
+    return dict(runtime=destination.name,
+                manifest_sha256=hashlib.sha256((destination/'manifest.json').read_bytes()).hexdigest())
+
+
 def build(candidate, profile):
     env = dict(bundle_environment(), CARGO_TARGET_DIR=str(candidate/'target'))
     for name in ('CARGO_BUILD_TARGET', 'RUSTFLAGS', 'CARGO_ENCODED_RUSTFLAGS'):
@@ -331,7 +354,8 @@ class Releases:
                 release_reference(value[name])
         return value
 
-    def stage(self, name, revision, profile, *, with_remote=False, with_remote_video=False, without_gtk3=False):
+    def stage(self, name, revision, profile, *, with_remote=False, with_remote_video=False,
+              with_screen_cast=False, without_gtk3=False):
         if with_remote_video and not with_remote:
             raise ValueError('--with-remote-video requires --with-remote')
         target = self.versions/name
@@ -345,6 +369,7 @@ class Releases:
             remote = prepare_remote(candidate) if with_remote else None
             if with_remote_video:
                 remote['video'] = prepare_video(candidate)
+            screencast = prepare_screencast(candidate) if with_screen_cast else None
             build(candidate, profile)
             payload = fingerprint(candidate, seal=True)
             manifest = dict(schema=BUNDLE_SCHEMA, name=name, commit=commit, profile=profile, payload=payload)
@@ -352,6 +377,8 @@ class Releases:
                 manifest['gtk3'] = gtk3
             if remote is not None:
                 manifest['remote'] = remote
+            if screencast is not None:
+                manifest['screencast'] = screencast
             with (candidate/MANIFEST).open('x') as file:
                 json.dump(manifest, file, indent=2)
                 file.write('\n')
@@ -460,6 +487,8 @@ class Releases:
         video_requested = any(option.split('=', 1)[0] == '--remote-video-address' for option in arguments)
         if video_requested and 'video' not in manifest.get('remote', {}):
             raise ValueError('Stage this version with --with-remote-video before enabling remote video')
+        if '--with-screen-cast' in arguments and 'screencast' not in manifest:
+            raise ValueError('Stage this version with --with-screen-cast before enabling screen sharing')
         if '--with-remote' in arguments:
             if 'remote' not in manifest:
                 raise ValueError('Stage this version with --with-remote before launching a remote session')
@@ -485,6 +514,7 @@ def main():
     stage.add_argument('--profile', choices=('release', 'debug'), default='release')
     stage.add_argument('--with-remote', action='store_true', help='include the checked exporter and browser packages')
     stage.add_argument('--with-remote-video', action='store_true', help='include the pinned direct video runtime')
+    stage.add_argument('--with-screen-cast', action='store_true', help='include the pinned screen sharing runtime')
     stage.add_argument('--without-gtk3', action='store_true', help='keep the system GTK3 runtime in this release')
     export = commands.add_parser('export', help='write a checked bundle archive and its SHA-256')
     export.add_argument('name', type=release_reference)
@@ -511,7 +541,8 @@ def main():
         releases = Releases(args.store, args.system_root)
         if args.command == 'stage':
             result = releases.stage(args.name, args.revision, args.profile, with_remote=args.with_remote,
-                                    with_remote_video=args.with_remote_video, without_gtk3=args.without_gtk3)
+                                    with_remote_video=args.with_remote_video, with_screen_cast=args.with_screen_cast,
+                                    without_gtk3=args.without_gtk3)
         elif args.command == 'export':
             result = releases.export(args.name, args.archive)
         elif args.command == 'install':
