@@ -373,6 +373,7 @@ const secondaryDisplay = document.querySelector('#secondary-display');
 const secondaryOrientation = document.querySelector('#secondary-orientation');
 const secondaryRotation = document.querySelector('#secondary-rotation');
 const desktop = document.querySelector('#desktop');
+const desktopSize = document.querySelector('#desktop-size');
 const renderScale = document.querySelector('#render-scale');
 const inputHint = document.querySelector('#input-hint');
 const video = new RemoteVideo(desktop, document.querySelector('#video-mode'), document.querySelector('#video-status'));
@@ -444,6 +445,10 @@ function state(name, text, canCancelConnect = false) {
   document.body.dataset.state = name;
   status.textContent = text;
   connected = name === 'connected';
+  if (!connected && name !== 'resizing') {
+    desktopSize.textContent = '';
+    renderScale.textContent = '';
+  }
   if (!connected) video.update(videoConfig);
   const activeLease = connected || name === 'resizing' ? lease : null;
   disconnect.disabled = activeLease === null && !canCancelConnect;
@@ -606,9 +611,8 @@ async function connect(waitForRelease = false) {
     videoConfig = session.video;
     clipboardOpen.title = clipboardMax ? '手动传输文本' : '此会话未启用剪贴板传输';
     clipboardSequence = 0;
-    renderScale.textContent = '';
     inputHint.textContent = imeEnabled
-      ? '中文请点击“中 / 英”后输入拼音。'
+      ? '中文输入请点“中 / 英”。'
       : '此会话未启用中文输入法。';
     lease = crypto.randomUUID();
     outputSequence = 0;
@@ -796,6 +800,8 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
         secondaryDisplay.textContent = secondary ? '断开副屏' : '连接副屏';
         secondaryOrientation.hidden = !secondary || !right;
         if (right) secondaryRotation.value = String(right.rotation);
+        desktopSize.textContent = `桌面 ${output.width}×${output.height}`;
+        renderScale.textContent = `${output.scale}×`;
         state('connected', '已连接');
         video.update(videoConfig, connectionLease, output.configuration_id);
         reconnect.disabled = false;
@@ -809,7 +815,6 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
           }
         }
         if (!client.scaleViewport) client.restorePreviewScroll(nativePreviewScroll);
-        renderScale.textContent = `渲染倍率 ${scale}×`;
         return;
       }
       await new Promise(resolve => setTimeout(resolve, 100));

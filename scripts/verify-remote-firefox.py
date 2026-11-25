@@ -50,7 +50,10 @@ def display_state(desk, width, height, scale):
           const canvas = document.querySelector("canvas");
           return {state: document.body.dataset.state, size: canvas && [canvas.width, canvas.height]};
         }''')
-        return canvas if browser == {'state':'connected','size':physical} else None
+        if browser != {'state':'connected','size':physical}:
+            return None
+        assert page.locator('#desktop-size').inner_text() == f'桌面 {width}×{height}'
+        return canvas
 
     return wait(ready,'actual Firefox and compositor geometry',20)
 

@@ -511,8 +511,10 @@ try:
             current = control.state()['state']['outputs'][0]
             assert current['configuration_id'] == output['configuration_id']
             assert (current['width'], current['height'], current['scale']) == (1280, 800, 1)
+            resolution = page.locator('#desktop-size').inner_text(timeout=1000)
+            assert resolution == '桌面 1280×800', resolution
             record('first connection fits the whole fixed desktop in narrow views and keeps native size in a wide view',
-                   views=views)
+                   views=views, resolution=resolution)
 
             result['stage'] = 'manual-fit-opt-out'
             page.set_viewport_size({'width': 900, 'height': 700})
@@ -610,6 +612,8 @@ try:
                         return None
                     if [output['width'], output['height'], output['scale']] != [*size, scale]:
                         return None
+                    view['resolution'] = page.locator('#desktop-size').inner_text()
+                    assert view['resolution'] == f'桌面 {size[0]}×{size[1]}', view
                     return view
                 return wait(observe, 'browser and compositor settle on the requested preview layout', 15)
 
@@ -891,7 +895,7 @@ try:
                     assert view['area'] == [310, height], view
                     requests = output_requests[start:]
                     assert [(r['width'], r['height'], r['scale']) for r in requests] == [(640, height, scale)], requests
-                    assert page.locator('#render-scale').inner_text() == f'渲染倍率 {scale}×'
+                    assert page.locator('#render-scale').inner_text() == f'{scale}×'
                     samples.append(dict(view=view, scale=scale))
                 record('narrow preview crosses the render scale limit without repeated resizing', samples=samples)
             finally:
@@ -1626,8 +1630,10 @@ try:
                 trace = result['disconnect_during_resize'] = dict(configuration=output['configuration_id'],
                     inert=page.locator('#desktop').evaluate('node => node.inert'),
                     disconnect_enabled=disconnect.is_enabled(), delivered_bytes=connection['sent_down'] - sent_before,
-                    old_pixels=page.locator('canvas').evaluate('canvas => [canvas.width, canvas.height]'))
+                    old_pixels=page.locator('canvas').evaluate('canvas => [canvas.width, canvas.height]'),
+                    old_resolution=page.locator('#desktop-size').inner_text())
                 assert trace['inert'] and trace['disconnect_enabled'] and trace['old_pixels'] == [1280, 800], trace
+                assert trace['old_resolution'] == '桌面 1280×800', trace
                 assert trace['delivered_bytes'] == 0, trace
                 disconnect.focus()
                 page.keyboard.press('Enter')
@@ -1639,9 +1645,13 @@ try:
                 connection['downstream_limit'] = None
             assert page.locator('body').get_attribute('data-state') == 'disconnected'
             assert page.locator('canvas').count() == 0
+            assert page.locator('#desktop-size').text_content() == ''
+            assert page.locator('#render-scale').text_content() == ''
             page.keyboard.press('Enter')
             page.locator('body[data-state="connected"]').wait_for()
             details = settled(1, dynamic=True)
+            trace['reconnected_resolution'] = page.locator('#desktop-size').inner_text()
+            assert trace['reconnected_resolution'] == f"桌面 1000×{details['output']['height']}", trace
             assert leases[-1] != former and http('/output?lease=' + former, cookie=cookie)[0] == 409
             assert details['output']['width'] == 1000 and (window()['id'], window()['pid']) == identity
             assert client_state()['text'] == expected

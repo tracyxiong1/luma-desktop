@@ -107,6 +107,7 @@ def wait_mode(desk, width, height, primary_scale, secondary_scale, rotation=0, *
                 or left['configuration_id'] != canvas['configuration_id']
                 or not canvas['configuration_id']):
             return None
+        assert desk.page.locator('#desktop-size').inner_text() == f'桌面 {width}×{height}'
         left_px = extent[0] // 2
         right_px = extent[0] - left_px
         assert dual.rect(left) == [0, 0, math.ceil(left_px / primary_scale), height]
