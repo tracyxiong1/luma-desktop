@@ -347,6 +347,7 @@ const microphone = new RemoteMicrophone(document.querySelector('#microphone'), d
 const files = new RemoteFiles();
 const fit = document.querySelector('#fit');
 const resizeDesktop = document.querySelector('#resize');
+const toolbar = document.querySelector('.actions');
 const displayOptionsKey = 'luma.viewer.display';
 let initialDisplayOptionsApplied = false;
 const bandwidthSaving = document.querySelector('#bandwidth-saving');
@@ -1071,6 +1072,19 @@ if (document.fullscreenEnabled) {
     }
   });
 }
+toolbar.addEventListener('focusin', ({ target }) => {
+  if (!target.matches(':focus-visible')) return;
+  const margin = 4;
+  const visible = toolbar.getBoundingClientRect();
+  const action = target.closest('label') ?? target;
+  let bounds = action.getBoundingClientRect();
+  if (bounds.width + 2 * margin > visible.width) bounds = target.getBoundingClientRect();
+  if (bounds.left < visible.left + margin) {
+    toolbar.scrollLeft += Math.floor(bounds.left - visible.left - margin);
+  } else if (bounds.right > visible.right - margin) {
+    toolbar.scrollLeft += Math.ceil(bounds.right - visible.right + margin);
+  }
+});
 fit.addEventListener('change', () => {
   saveDisplayOptions();
   if (rfb) rfb.scaleViewport = fit.checked;

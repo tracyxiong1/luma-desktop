@@ -707,23 +707,21 @@ try:
             original = window()
             active_lease = leases[-1]
             page.locator('#fit').focus()
+
+            def fitted_to_short_viewport():
+                view = preview_geometry()
+                if not view or view['state'] != 'connected':
+                    return None
+                factor = min(1, *(space / extent for space, extent in zip(view['area'], view['pixels'])))
+                if all(abs(actual - extent * factor) <= 1 for actual, extent in zip(view['fitted'], view['pixels'])):
+                    return view
+
             samples = []
             for width, height in ((640, 180), (960, 240)):
                 page.set_viewport_size({'width': width, 'height': height})
                 view = follow_layout()
                 result['short_landscape'] = dict(viewport=[width, height], view=view)
                 assert view['area'][1] >= height - 90, view
-                assert view['fitted'][1] <= view['area'][1], view
-
-                def fitted_to_short_viewport():
-                    current = preview_geometry()
-                    if not current or current['state'] != 'connected':
-                        return None
-                    area_width, area_height = current['area']
-                    pixel_width, pixel_height = current['pixels']
-                    expected_height = min(pixel_height, area_height, area_width * pixel_height / pixel_width)
-                    return current if abs(current['fitted'][1] - expected_height) <= 1 else None
-
                 view = wait(fitted_to_short_viewport, 'the fitted canvas uses the available short viewport height')
                 assert all(0 < rendered <= available
                            for rendered, available in zip(view['fitted'], view['area'])), view
@@ -747,6 +745,45 @@ try:
             wait(lambda: client_state().get('text') == '', 'clear short landscape fixture input')
             assert leases[-1] == active_lease and window()['id'] == original['id']
             record('short landscape preview leaves room for the desktop and keeps its toolbar and input usable',
+                   samples=samples)
+
+            result['stage'] = 'short-narrow-preview'
+            samples = []
+            for width, height in ((360, 150), (320, 180)):
+                page.set_viewport_size({'width': width, 'height': height})
+                view = follow_layout()
+                result['short_narrow'] = dict(viewport=[width, height], view=view)
+                assert view['area'][1] >= height - 100, view
+                view = wait(fitted_to_short_viewport, 'the fitted canvas uses the narrow viewport height')
+                page.locator('#fit').focus()
+                page.keyboard.press('Tab')
+                controls = page.evaluate("""() => {
+                  const bounds = selector => document.querySelector(selector).getBoundingClientRect();
+                  const toolbar = bounds('.actions');
+                  const fullscreen = bounds('#preview-fullscreen');
+                  const resize = document.querySelector('#resize').closest('label').getBoundingClientRect();
+                  return { focused: document.activeElement.id,
+                           oneRow: toolbar.top < fullscreen.bottom && fullscreen.top < toolbar.bottom,
+                           resizeVisible: resize.left >= toolbar.left && resize.right <= toolbar.right,
+                           documentSize: [document.body.scrollWidth, document.body.scrollHeight] };
+                }""")
+                assert controls == dict(focused='resize', oneRow=True, resizeVisible=True,
+                                        documentSize=[width, height]), controls
+                samples.append(dict(viewport=[width, height], view=view, controls=controls))
+            page.keyboard.press('Space')
+            follow_layout(follow=False)
+            assert not page.locator('#resize').is_checked()
+            page.keyboard.press('Space')
+            follow_layout()
+            assert page.locator('#resize').is_checked()
+            editor()
+            page.keyboard.type('narrow')
+            wait(lambda: client_state().get('text') == 'narrow', 'input after toggling output in a short narrow viewport')
+            page.keyboard.press('Control+a')
+            page.keyboard.press('Backspace')
+            wait(lambda: client_state().get('text') == '', 'clear short narrow fixture input')
+            assert leases[-1] == active_lease and window()['id'] == original['id']
+            record('short narrow preview fits the desktop and keeps keyboard resize controls and Notes input usable',
                    samples=samples)
 
             result['stage'] = 'resize-preserves-viewer-toolbar-focus'
