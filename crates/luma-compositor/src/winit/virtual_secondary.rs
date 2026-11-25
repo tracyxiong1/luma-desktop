@@ -179,9 +179,16 @@ impl Luma {
             let Some(id) = self.window_ids.get(window) else {
                 continue;
             };
+            if right
+                .as_ref()
+                .is_some_and(|disconnected| layout.transfer_output.as_ref() == Some(disconnected))
+            {
+                layout.transfer_output = None;
+            }
             if right.is_some() && affected_ids.contains(id) {
                 layout.output = layout.before_output_fit.is_none().then(|| primary.clone());
-                layout.fullscreen = false;
+                // Preserve a user's explicit fullscreen transfer to the surviving output.
+                layout.fullscreen &= layout.transfer_output.as_ref() == Some(&primary);
                 layout.drag_restore = None;
             }
             if let Some(rect) = layout.floating.as_mut().filter(|_| floating.contains(id)) {

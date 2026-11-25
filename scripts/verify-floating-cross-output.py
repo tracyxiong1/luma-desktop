@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import re
 import runpy
+import signal
 import subprocess
 import tempfile
 import traceback
@@ -94,13 +95,13 @@ def exercise(desk, remote, result):
                      'the real title drag reaches the target output')
         result.setdefault('after_title_drag', {})[original['backend']] = [moved[key] for key in RECT]
 
-    def hotplug(connected):
+    def hotplug(connected, *, await_frame=True):
         reply = (remote.set_secondary_connected(connected) if remote else
                  desk.control.request('set_virtual_secondary_connected', connected=connected))
         assert reply['status'] == 'accepted', reply
+        field = 'presented_configuration_id' if await_frame else 'configuration_id'
         return wait(lambda: outputs if len(outputs := desk.state()['outputs']) == (2 if connected else 1)
-                    and outputs[0]['presented_configuration_id'] == reply['configuration_id'] else None,
-                    'the connector topology is presented')
+                    and outputs[0][field] == reply['configuration_id'] else None, 'the connector topology changes')
 
     output(800)
     notes = wait(lambda: window('org.luma.Probe'), 'real Notes is visible')
@@ -269,7 +270,55 @@ def exercise(desk, remote, result):
     result['windows']['notes_menu_tiled_secondary'] = dict(rect=[tiled[k] for k in RECT])
     result['checks'].append('dock_preserves_the_tiled_side_after_moving')
 
-    hotplug(False)
+    def fullscreen_on(target):
+        def ready():
+            w = state_of(notes)
+            if w and w['fullscreen'] and not w['layout_pending'] and all(w[k] == target[k] for k in RECT):
+                return w
+            if w:
+                result['last_fullscreen_state'] = {
+                    k: w[k] for k in (*RECT, 'id', 'pid', 'fullscreen', 'layout_pending')
+                }
+            return None
+        return wait(ready, 'the original Notes commits fullscreen on the expected output')
+
+    def disconnect_during_transfer(label):
+        before = state_of(notes)
+        pidfd = os.pidfd_open(notes['pid'])
+        try:
+            signal.pidfd_send_signal(pidfd, signal.SIGSTOP)
+            action(notes, 'move_to_other_display')
+            pending = wait(lambda: w if (w := state_of(notes)) and w['layout_pending'] else None,
+                           'the paused Notes still has a pending transfer')
+            assert pending['fullscreen'] and all(pending[k] == before[k] for k in RECT)
+            primary, = hotplug(False, await_frame=False)
+        finally:
+            try:
+                signal.pidfd_send_signal(pidfd, signal.SIGCONT)
+            finally:
+                os.close(pidfd)
+        after = fullscreen_on(primary)
+        assert (after['id'], after['pid']) == (notes['id'], notes['pid'])
+        wait(lambda: desk.state()['outputs'][0]['presented_configuration_id'] == primary['configuration_id'],
+             'a frame of the surviving display is presented after the client resumes')
+        result.setdefault('pending_transfers', {})[label] = {
+            stage: [w[k] for k in RECT] for stage, w in (('before', before), ('pending', pending), ('after', after))
+        }
+
+    action(notes, 'fullscreen')
+    fullscreen_on(right)
+    disconnect_during_transfer('source_removed')
+    result['checks'].append('disconnecting_the_source_preserves_the_explicit_transfer_and_full_screen')
+
+    left, right = hotplug(True)
+    fullscreen_on(left)
+    disconnect_during_transfer('destination_removed')
+    result['checks'].append('disconnecting_the_destination_keeps_the_window_full_screen_on_the_source')
+    desk.send('mousemove', 300, 200, 'click', 1, 'type', '--clearmodifiers', '--', 'After display transfer')
+    wait(lambda: SESSION['read'](desk.run/'qt-ime.json')['text'] == 'After display transfer',
+         'the same fullscreen Notes accepts real input after the transfers')
+    result['checks'].append('the_original_full_screen_window_accepts_keyboard_input_after_hotplug')
+
     wait(lambda: len(shell()['state']['outputs']) == 1 and not state_of(notes)['layout_pending'],
          'Shell has adopted the surviving display and Notes has settled')
     desk.send('mousemove', 100, 100)

@@ -189,6 +189,9 @@ def open_window_menu(control, run, window_id, send_input):
         return menus[0] if len(menus) == 1 else None
     try:
         opened = wait(menu, 'actual original window menu opens')
+        opening = opened['opening']
+        wait(lambda: (current := menu()) and current['opening']==opening and current['native_focused'],
+             'original popup QWindow receives native keyboard focus')
     except AssertionError as error:
         try:
             diagnostic = shell_state()
@@ -207,9 +210,6 @@ def open_window_menu(control, run, window_id, send_input):
         except Exception as diagnostic_error:
             error.add_note(f'Could not capture live Dock diagnostics: {diagnostic_error}')
         raise
-    opening = opened['opening']
-    wait(lambda: (current := menu()) and current['opening']==opening and current['native_focused'],
-         'original popup QWindow receives native keyboard focus')
     return menu, opened, visited
 
 
