@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import signal
 import time
 
 from application_model import install_fixture_entry
@@ -17,13 +18,14 @@ ROOT = Path(__file__).resolve().parents[1]
 IDENTITY = 'nested-live.desktop'
 APP_ID = 'org.luma.LauncherProbe'
 QUERY = 'Livecatalog Sentinel'
+CHANGED_FEEDBACK = 'The application list changed. Choose from the updated results.'
 
 spec = importlib.util.spec_from_file_location('session_validation', ROOT/'scripts/verify-session-profile.py')
 helpers = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(helpers)
 
 
-def exercise(desk, external, record):
+def exercise(desk, process, external, record, evidence):
     run = desk.run
     system_entry = external/'applications/nested/live.desktop'
     user_entry = run/'data/applications'/IDENTITY
@@ -98,18 +100,50 @@ def exercise(desk, external, record):
          'in-place metadata change arrives while the search is open')
     record('directory replacement and in-place file edits both update the same popup')
 
+    visible, = result([QUERY + ' Returned'], 'the current entry is visible before replacement')
+    # Keep Shell and real input running while preventing the private session's
+    # application service from publishing the replacement before Enter.
+    process.send_signal(signal.SIGSTOP)
+    try:
+        status = Path('/proc', str(process.pid), 'stat')
+        wait(lambda: status.read_text().rsplit(') ', 1)[1].split()[0] == 'T',
+             'the private application service is paused', 3)
+        install(system_entry, QUERY + ' Updated', 'after-retry')
+        desk.send('key', 'Return')
+        def preparing():
+            state = shell()
+            action = state['launch_actions']
+            if action['preparing'] == 1 and action['last']['desktop_id'] == IDENTITY:
+                return state['filtered_catalog'][0]['entry_fingerprint']
+        evidence['selected_fingerprint'] = wait(preparing, 'Enter prepares the old visible entry', 3)
+        assert evidence['selected_fingerprint'] == visible['entry_fingerprint']
+    finally:
+        process.send_signal(signal.SIGCONT)
+
+    updated, = result([QUERY + ' Updated'], 'the changed entry is published without reopening')
+    evidence['updated_fingerprint'] = updated['entry_fingerprint']
+    assert evidence['updated_fingerprint'] != evidence['selected_fingerprint']
+    evidence['feedback'] = wait(lambda: shell()['switcher_ui']['catalog_actions']['error'],
+                                'visible feedback for the stale Enter')
+    evidence['launches_before_retry'] = len(helpers.read(run/'application-service-state.json')['launches'])
+    assert evidence['launches_before_retry'] == 0
+    assert evidence['feedback'] == CHANGED_FEEDBACK, evidence
+    record('a stale Enter shows how to retry without launching either entry')
+
     desk.send('key', 'Return')
     window = wait(lambda: desk.window(APP_ID), 'a fresh Enter launches the currently listed application')
     launch, = helpers.read(run/'application-service-state.json')['launches']
     assert launch['desktop_id'] == IDENTITY and window['pid'] == launch['pid']
     probe = run/'applications'/launch['instance']/'probe.json'
-    assert helpers.read(probe)['argv'] == ['new-directory']
+    assert helpers.read(probe)['argv'] == ['after-retry']
+    evidence['fresh_launch_window'] = window['id']
     record('fresh input launches only the current result after empty-to-populated recovery')
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     args = parser.parse_args()
     base = ROOT/'.local/verification'/f'launcher-catalog-live-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
@@ -120,7 +154,8 @@ def main():
     source_paths = (str(Path(__file__).relative_to(ROOT)), 'scripts/application_catalog_watch.py',
                     'scripts/desktop_catalog.py', 'scripts/application_service.py', 'shell/Shell.qml',
                     'shell/main.py', 'scripts/verify-session-profile.py', 'scripts/validation_remote.py')
-    output = dict(passed=False, checks=[], input_mode='authenticated RFB' if args.remote_input else 'native XTEST',
+    output = dict(passed=False, checks=[], stale_activation={},
+                  input_mode='authenticated RFB' if args.remote_input else 'native XTEST',
                   source_sha256={name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest()
                                  for name in source_paths if (ROOT/name).is_file()})
 
@@ -130,12 +165,14 @@ def main():
 
     try:
         with helpers.launch(run, home, None, remote=args.remote_input, demo=False,
-                            extra_env={'XDG_DATA_DIRS': str(external)}) as (_, session):
+                            extra_env={'XDG_DATA_DIRS': str(external)},
+                            extra_args=('--profile', args.profile)) as (process, session):
             output['running_core_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
-                    exercise(helpers.Desktop(run, session, control, remote), external, record)
+                    exercise(helpers.Desktop(run, session, control, remote), process, external, record,
+                             output['stale_activation'])
                 finally:
                     if remote:
                         remote.close(control)

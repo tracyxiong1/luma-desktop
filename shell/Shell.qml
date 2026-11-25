@@ -468,6 +468,17 @@ ApplicationWindow {
                         return desktop.directory.fileMode ? "Could not select this file. Try again."
                             : desktop.directory.systemMode ? "Desktop action could not be applied." : "Could not open this application."
                     }
+                    function launchFailureMessage(reason) {
+                        switch (reason) {
+                        case "launch_model_changed":
+                        case "This application entry changed; choose it again":
+                        case "This application is no longer in the application directory":
+                            return qsTr("The application list changed. Choose from the updated results.")
+                        default:
+                            return reason.startsWith("D-Bus ") || reason.startsWith("This desktop action")
+                                ? reason : failureMessage()
+                        }
+                    }
                     Component.onCompleted: desktop.registerPopup(applicationDirectory)
                     function openPair(press, release, query) {
                         if (!desktop.beginPopupInput(applicationDirectory, 0, press, release)) return
@@ -508,8 +519,7 @@ ApplicationWindow {
                         function onLaunchActionFinished(actionId, accepted, reason) {
                             if (applicationDirectory.pendingAction !== actionId) return
                             applicationDirectory.pendingAction = ""
-                            applicationDirectory.actionError = accepted ? "" : (reason.startsWith("D-Bus ") || reason.startsWith("This desktop action"))
-                                ? reason : "Could not open this application."
+                            applicationDirectory.actionError = accepted ? "" : applicationDirectory.launchFailureMessage(reason)
                             // Desktop closes only the original item/opening after
                             // an exact core action/plan acceptance and commit.
                         }
@@ -807,9 +817,9 @@ ApplicationWindow {
                                     activationHandle = ""
                                     activationKey = 0
                                 }
-                                function invalidate() {
+                                function invalidate(entryChanged) {
                                     cancelActivation()
-                                    desktop.invalidateLaunchItem(applicationResult)
+                                    desktop.invalidateLaunchItem(applicationResult, entryChanged === true)
                                 }
                                 function beginActivation(key) {
                                     if (!enabled || !applicationDirectory.opened || applicationDirectory.pendingAction.length) return
@@ -848,9 +858,9 @@ ApplicationWindow {
                                     if (activeFocus) applicationList.currentIndex = index
                                     else invalidate()
                                 }
-                                onLaunchTargetChanged: invalidate()
-                                onLaunchFingerprintChanged: invalidate()
-                                onLaunchOwnerKeyChanged: invalidate()
+                                onLaunchTargetChanged: invalidate(true)
+                                onLaunchFingerprintChanged: invalidate(true)
+                                onLaunchOwnerKeyChanged: invalidate(true)
                                 onVisibleChanged: if (!visible) invalidate()
                                 onEnabledChanged: if (!enabled) invalidate()
                                 Component.onDestruction: invalidate()

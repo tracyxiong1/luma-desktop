@@ -1590,8 +1590,8 @@ class Desktop(QObject):
         self.cancel_launches(lambda owner: (owner.popup, str(owner.generation)) ==
                              (popup, generation), 'launch_opening_closed')
 
-    def launch_item_invalidated(self, identity):
-        self.cancel_launches(lambda owner: owner.item == identity, 'launch_item_removed')
+    def launch_item_invalidated(self, identity, reason='launch_item_removed'):
+        self.cancel_launches(lambda owner: owner.item == identity, reason)
 
     def launch_service_lost(self):
         self.cancel_launches(lambda owner: True, 'application_service_unavailable')
@@ -1608,11 +1608,13 @@ class Desktop(QObject):
             self.record_state()
 
     @Slot(QObject)
-    def invalidateLaunchItem(self, item):
+    @Slot(QObject, bool)
+    def invalidateLaunchItem(self, item, catalog_changed=False):
         if isinstance(item, QObject) and shiboken6.isValid(item):
             identity = item.property(LAUNCH_ITEM_ID)
             if identity:
-                self.launch_item_invalidated(identity)
+                reason = 'launch_model_changed' if catalog_changed else 'launch_item_removed'
+                self.launch_item_invalidated(identity, reason)
 
     @Slot(str)
     def cancelLaunchAction(self, action_id):
