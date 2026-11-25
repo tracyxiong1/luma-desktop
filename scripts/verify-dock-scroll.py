@@ -6,9 +6,11 @@ import hashlib
 import json
 from pathlib import Path
 import runpy
+import subprocess
 import tempfile
 import time
 
+from capture import capture
 from control_client import ControlClient
 from validation import path_identity, wait
 from validation_dock import activate_window
@@ -117,10 +119,99 @@ def exercise(desk, record, result):
     record('horizontal wheel events still reach the Flickable')
 
 
+def exercise_keyboard_resize(desk, record, result):
+    def view():
+        return SESSION['read'](desk.run/'shell-state.json').get('switcher_ui', {})
+
+    def dock_state():
+        return next((window for window in desk.state()['windows'] if window['shell_panel'] == 'dock'
+                     and window['visible'] and window['buffer']), None)
+
+    def resize(width, height):
+        # Resize the private host window. The browser's dual-output sizing API
+        # has a larger minimum; RFB still supplies all keyboard input here.
+        subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), str(width), str(height)],
+                       env=desk.env, check=True, timeout=5)
+        def applied():
+            outputs = desk.state()['outputs']
+            return (len(outputs) == 2 and outputs[0]['width'] == width // 2 and outputs[0]['height'] == height
+                    and outputs[1]['scale'] == 1.25)
+        wait(applied, 'the two real output modes apply')
+        dock_width = min(520, width // 2 - 32)
+        wait(lambda: (dock := dock_state()) and dock['width'] == dock_width and dock['buffer']['width'] == dock_width,
+             'the original Dock renders at the new width')
+
+    def control(key):
+        return next((row for row in view().get('dock_controls', []) if row['key'] == key), None)
+
+    ui = wait(lambda: state if len((state := view()).get('dock_buttons', [])) == 4 else None,
+              'four original apps are on the Dock')
+    target = ui['dock_buttons'][2]
+    window = next(window for window in desk.state()['windows'] if window['role'] == 'application'
+                  and window['application'] == target['application'])
+    dock_id = dock_state()['id']
+    focus = target['key']
+
+    def focus_app():
+        desk.send('key', 'Super_L+F6')
+        wait(lambda: view().get('dock_focus') == 'launcher', 'keyboard enters the real Dock')
+        selected = 'launcher'
+        for _ in range(len(ui['dock_controls'])):
+            if selected == focus:
+                break
+            desk.send('key', 'Tab')
+            selected = wait(lambda: value if (value := view().get('dock_focus')) and value != selected else None,
+                            'Tab moves to the next Dock control')
+        assert selected == focus
+
+    def activate():
+        desk.send('key', 'space')
+        def activated():
+            state = desk.state()
+            return not state['dock_keyboard']['active'] and any(
+                current['id'] == window['id'] and current['active'] for current in state['windows'])
+        wait(activated, 'Space returns focus to the same original application')
+
+    focus_app()
+    original = wait(lambda: row if (row := control(focus)) and row['focused'] and row['in_view'] else None,
+                    'the original app has fully visible keyboard focus')
+    generation = desk.state()['dock_keyboard']['generation']
+
+    for width, height in ((832, 600), (640, 480), (1280, 800)):
+        resize(width, height)
+        def visible():
+            row = control(focus)
+            state = view()
+            result['last_resize'] = dict(canvas=[width, height], control=row, viewport=state.get('dock_area'),
+                                         scroll=state.get('dock_scroll'))
+            if row and row['focused'] and row['in_view']:
+                app = next(item['geometry'] for item in state['dock_buttons'] if item['key'] == focus)
+                area = state['dock_area']
+                return (row['name'] == original['name'] and app['x'] >= area['x']
+                        and app['x'] + app['width'] <= area['x'] + area['width'])
+        wait(visible, 'the same Dock app fits the resized strip and keeps visible focus', 5)
+        assert dock_state()['id'] == dock_id and desk.state()['dock_keyboard']['generation'] == generation
+        record('the original focused Dock app remains visible after resizing', **result['last_resize'])
+        if width == 640:
+            if not desk.remote:
+                image = desk.run/'compact-dock.png'
+                capture(desk.session['display'], desk.session['xauthority'], image, desk.session['host_window'])
+                result['compact_screenshot'] = str(image.relative_to(ROOT))
+            activate()
+            record('Space activates the original application at the minimum host viewport', window=window['id'])
+            focus_app()
+            generation = desk.state()['dock_keyboard']['generation']
+
+    assert control(focus)['geometry']['width'] == original['geometry']['width']
+    activate()
+    record('Space activates the original application after the layout roundtrip', window=window['id'])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--keyboard-resize', action='store_true', help='verify the focused Dock while resizing a dual output')
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='dock-scroll-', dir=ROOT / '.local/verification'))
     print(base, flush=True)
@@ -129,7 +220,7 @@ def main():
     refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in refs]
     files = [Path(__file__), *(ROOT/path for path in ('shell/Shell.qml', 'shell/main.py',
-             'scripts/validation_dock.py', 'scripts/validation_remote.py', 'scripts/run-session.py'))]
+             'scripts/capture.py', 'scripts/validation_dock.py', 'scripts/validation_remote.py', 'scripts/run-session.py'))]
     result = dict(passed=False, remote_input=args.remote_input, checks=[],
                   source_sha256={str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
                                  for path in files})
@@ -139,6 +230,8 @@ def main():
         result['checks'].append(dict(name=name, **details))
 
     flags = ('--with-gtk', '--with-x11', '--with-chromium', '--profile', args.profile)
+    if args.keyboard_resize:
+        flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
     try:
         with SESSION['launch'](run, home, None, remote=args.remote_input, extra_args=flags) as (process, session):
             result['compositor_build'] = session['compositor_build']
@@ -147,7 +240,11 @@ def main():
                 if args.remote_input:
                     remote = RemoteInput(session, run, control)
                     stack.callback(remote.close, control)
-                exercise(SESSION['Desktop'](run, session, control, remote), record, result)
+                desk = SESSION['Desktop'](run, session, control, remote)
+                if args.keyboard_resize:
+                    exercise_keyboard_resize(desk, record, result)
+                else:
+                    exercise(desk, record, result)
         assert process.returncode == 0 and [path_identity(path) for path in refs] == before
         record('the private session stops with the reference display intact')
         result['passed'] = True

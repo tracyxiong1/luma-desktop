@@ -28,6 +28,7 @@ ApplicationWindow {
     height: 88
     title: "Luma"
     color: theme.tokens.colors.transparent
+    readonly property int dockHorizontalSpacing: width < 400 ? theme.tokens.space.md : theme.tokens.space.section
     readonly property var switcherState: desktop.switcher
     readonly property int selectedIndex: {
         for (let i = 0; i < switcherState.entries.length; ++i) {
@@ -61,6 +62,20 @@ ApplicationWindow {
             }
         }
     }
+    function revealDockEntry(control) {
+        if (!control || !control.dockEntry || dockApplications.width <= 0) return
+        const entry = control.parent
+        const x = entry.mapToItem(dockApplications.contentItem, 0, 0).x
+        const current = dockApplications.contentX
+        const position = x < current ? x : Math.max(current, x + entry.width - dockApplications.width)
+        if (position === current) return
+        dockApplications.cancelFlick()
+        dockApplications.scrollTo(position)
+    }
+    function revealFocusedDockEntry() {
+        if (desktop.rootFocused && !switcherState.active)
+            revealDockEntry(dockControls().find(control => control.activeFocus))
+    }
     function moveDockFocus(current, direction) {
         if (!desktop.rootFocused || switcherState.active) return false
         const controls = dockControls()
@@ -69,14 +84,7 @@ ApplicationWindow {
         const next = index < 0 ? (direction < 0 ? controls.length - 1 : 0)
             : (index + direction + controls.length) % controls.length
         const control = controls[next]
-        if (control.dockEntry) {
-            const point = control.mapToItem(dockApplications.contentItem, 0, 0)
-            const right = point.x + control.width
-            let position = dockApplications.contentX
-            if (point.x < position) position = point.x
-            else if (right > position + dockApplications.width) position = right - dockApplications.width
-            dockApplications.scrollTo(position)
-        }
+        revealDockEntry(control)
         control.forceActiveFocus(direction < 0 ? Qt.BacktabFocusReason : Qt.TabFocusReason)
         desktop.recordDockKeyboardFocus(control.activeFocus ? control.dockKey : "", true)
         return true
@@ -287,7 +295,9 @@ ApplicationWindow {
         RowLayout {
             anchors.fill: parent
             anchors.margins: theme.tokens.space.section
-            spacing: theme.tokens.space.section
+            anchors.leftMargin: shellWindow.dockHorizontalSpacing
+            anchors.rightMargin: shellWindow.dockHorizontalSpacing
+            spacing: shellWindow.dockHorizontalSpacing
             DockButton {
                 id: launcherButton
                 dockKey: "launcher"
@@ -1111,6 +1121,8 @@ ApplicationWindow {
                 contentWidth: apps.width
                 contentHeight: height
                 clip: true
+                onWidthChanged: Qt.callLater(shellWindow.revealFocusedDockEntry)
+                onContentWidthChanged: Qt.callLater(shellWindow.revealFocusedDockEntry)
                 function scrollTo(position) {
                     contentX = Math.max(0, Math.min(position, contentWidth - width))
                 }
@@ -1151,7 +1163,7 @@ ApplicationWindow {
                             readonly property var desktopActions: applicationInfo.desktop_actions || []
                             readonly property bool hasMenu: applicationInfo.window_count > 0 || desktopActions.length > 0
                             height: 54
-                            width: 120
+                            width: Math.min(120, dockApplications.width)
                             function menuSnapshot() {
                                 const items = []
                                 for (let i = 0; i < windowItems.count; ++i) {
