@@ -260,6 +260,7 @@ Popup {
                 readonly property bool heading: entry.kind === "heading"
                 readonly property bool radio: entry.indicator === "radio"
                 readonly property bool hasIndicator: radio || entry.indicator === "check"
+                readonly property string shortcut: entry.shortcut ?? ""
                 width: ListView.view.width
                 height: menu.rowHeight
                 text: entry.label ?? ""
@@ -267,6 +268,7 @@ Popup {
                 checked: entry.checked === true
                 highlighted: ListView.isCurrentItem && !heading
                 Accessible.name: submenu ? qsTr("%1, submenu").arg(text) : text
+                Accessible.description: shortcut ? qsTr("Shortcut: %1").arg(shortcut) : ""
                 Accessible.role: {
                     if (heading) return Accessible.Heading
                     if (radio) return Accessible.RadioButton
@@ -312,6 +314,14 @@ Popup {
                         textFormat: Text.PlainText
                         elide: Text.ElideRight
                         font.bold: row.heading
+                        Accessible.ignored: true
+                    }
+                    Label {
+                        visible: row.shortcut.length > 0
+                        Layout.maximumWidth: row.width * 0.45
+                        text: row.shortcut
+                        textFormat: Text.PlainText
+                        elide: Text.ElideRight
                         Accessible.ignored: true
                     }
                     Label {

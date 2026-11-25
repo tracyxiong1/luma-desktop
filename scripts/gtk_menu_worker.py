@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Read one verified GTK window's Gio menu and actions."""
+from functools import cache
 import json
 import re
 import sys
@@ -18,6 +19,28 @@ STRING = GLib.VariantType.new('s')
 def attribute(model, index, name):
     value = model.get_item_attribute_value(index, name, STRING)
     return value.get_string() if value is not None else ''
+
+
+@cache
+def accelerator_api():
+    # GTK 4 can parse and label an accelerator without a display connection.
+    try:
+        import gi
+        gi.require_version('Gtk', '4.0')
+        from gi.repository import Gtk
+    except (ImportError, ValueError):
+        return None
+    return Gtk
+
+
+def shortcut_label(accelerator):
+    if not accelerator or len(accelerator) > 128 or not accelerator.isprintable():
+        return ''
+    gtk = accelerator_api()
+    if gtk is None:
+        return ''
+    valid, key, modifiers = gtk.accelerator_parse(accelerator)
+    return gtk.accelerator_get_label(key, modifiers) if valid and key else ''
 
 
 class Menu:
@@ -91,6 +114,8 @@ class Menu:
                     or hidden_when == 'action-disabled' and not enabled):
                 continue
             row = dict(kind='action', label=label, enabled=enabled, action=len(actions))
+            if shortcut := shortcut_label(attribute(model, index, 'accel')):
+                row['shortcut'] = shortcut
             if valid and info.state is not None:
                 if target is not None:
                     row.update(indicator='radio', checked=info.state.equal(target))

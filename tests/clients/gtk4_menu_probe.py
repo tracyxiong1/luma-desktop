@@ -16,7 +16,9 @@ class MenuProbe(Gtk.Application):
         self.add_action(self.layout)
         view, tools, menu = Gio.Menu(), Gio.Menu(), Gio.Menu()
         grid = Gio.Menu()
-        grid.append('Show grid', 'grid')
+        grid_item = Gio.MenuItem.new('Show grid', 'grid')
+        grid_item.set_attribute_value('accel', GLib.Variant('s', '<Primary><Shift>m'))
+        grid.append_item(grid_item)
         grid_section = Gio.MenuItem.new_section(None, grid)
         grid_section.set_attribute_value('action-namespace', GLib.Variant('s', 'win'))
         view.append_item(grid_section)
@@ -36,7 +38,9 @@ class MenuProbe(Gtk.Application):
         tools.append_submenu('View', view)
         menu.append_submenu('Tools', tools)
         commands, items = Gio.Menu(), Gio.Menu()
-        commands.append('Unavailable first', 'win.disabled-command')
+        invalid_hint = Gio.MenuItem.new('Unavailable first', 'win.disabled-command')
+        invalid_hint.set_attribute_value('accel', GLib.Variant('s', '<Unrecognized>m'))
+        commands.append_item(invalid_hint)
         for index in range(1, 17):
             if index == 2:
                 items.append('Unavailable between commands', 'win.disabled-command')

@@ -13,11 +13,32 @@ from gtk_menu_worker import verified_exporter
 INTERFACE = 'com.canonical.dbusmenu'
 REGISTRAR_INTERFACE = 'com.canonical.AppMenu.Registrar'
 REGISTRAR_PATH = '/com/canonical/AppMenu/Registrar'
-PROPERTIES = ('label', 'type', 'enabled', 'visible', 'children-display', 'toggle-type', 'toggle-state')
+PROPERTIES = ('label', 'type', 'enabled', 'visible', 'children-display', 'toggle-type', 'toggle-state', 'shortcut')
+SHORTCUT_MODIFIERS = {'Control': 'Ctrl', 'Alt': 'Alt', 'Shift': 'Shift', 'Super': 'Super', 'Num': 'Num'}
+SHORTCUT_KEYS = {'plus': '+', 'minus': '-'}
 MAX_DEPTH = 5
 MAX_ROWS = 96
 MAX_LAYOUT = 128 * 1024
 PREPARATION_TIMEOUT_MS = 3000
+
+
+def shortcut_label(sequence):
+    if not isinstance(sequence, list) or not 1 <= len(sequence) <= 4:
+        return ''
+    steps = []
+    for step in sequence:
+        if not isinstance(step, list) or not 1 <= len(step) <= len(SHORTCUT_MODIFIERS) + 1:
+            return ''
+        if not all(isinstance(token, str) for token in step):
+            return ''
+        *modifiers, key = step
+        if len(key) > 32 or not key.isprintable() or not key.strip():
+            return ''
+        if any(modifier not in SHORTCUT_MODIFIERS for modifier in modifiers):
+            return ''
+        steps.append('+'.join([*(SHORTCUT_MODIFIERS[modifier] for modifier in modifiers),
+                               SHORTCUT_KEYS.get(key, key)]))
+    return ', '.join(steps)
 
 
 def read_rows(children, commands, submenus, seen, depth=0):
@@ -45,6 +66,8 @@ def read_rows(children, commands, submenus, seen, depth=0):
             continue
         enabled = attributes.get('enabled') is not False
         row = dict(kind='action', label=label, enabled=enabled, action=identity)
+        if shortcut := shortcut_label(attributes.get('shortcut')):
+            row['shortcut'] = shortcut
         indicator = {'checkmark': 'check', 'radio': 'radio'}.get(attributes.get('toggle-type'))
         if indicator:
             row.update(indicator=indicator, checked=attributes.get('toggle-state') == 1)

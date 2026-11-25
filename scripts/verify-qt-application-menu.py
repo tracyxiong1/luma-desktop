@@ -142,6 +142,8 @@ def exercise(desk, record, xwayland, local_only, orca):
         assert rows()[0]['indicator'] == 'check' and not rows()[0]['checked']
         assert rows()[1]['children'][0]['enabled'] is False
         record('an actual Qt QMenuBar publishes the hierarchy, disabled action and unchecked state')
+        assert rows()[0].get('shortcut') == 'Ctrl+Shift+M', rows()[0]
+        assert rows()[1]['children'][0].get('shortcut') == 'Ctrl+K, Ctrl+L', rows()[1]
 
         checkpoint = orca.checkpoint() if orca else None
         open_menu(keyboard=bool(orca))
@@ -172,6 +174,9 @@ def exercise(desk, record, xwayland, local_only, orca):
         wait(lambda: window(identity).get('title') == 'Qt grid on' and not menu().get('opened'),
              'the original QAction receives the click event')
         wait(lambda: rows()[0]['checked'] and rows()[1]['children'][0]['enabled'], 'Qt publishes its updated states')
+        wait(lambda: rows()[0].get('shortcut') == 'Ctrl+Alt+M', 'the real QAction exports the edited shortcut')
+        record('Qt exports the original single shortcut, multi-step shortcut and live replacement',
+               updated=rows()[0]['shortcut'], multi_step=rows()[1]['children'][0]['shortcut'])
         if orca:
             open_menu()
             checkpoint = orca.checkpoint()

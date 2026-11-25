@@ -5,7 +5,7 @@ import sys
 import time
 
 from PySide6.QtCore import QEventLoop, QTimer
-from PySide6.QtGui import QAction
+from PySide6.QtGui import QAction, QKeySequence
 from PySide6.QtWidgets import QApplication, QLineEdit, QMainWindow
 
 
@@ -23,9 +23,11 @@ def main():
         menubar.setNativeMenuBar(False)
     tools = menubar.addMenu('&Tools')
     grid = tools.addAction('Show grid')
+    grid.setShortcut(QKeySequence('Ctrl+Shift+M'))
     grid.setCheckable(True)
     details = tools.addMenu('Details')
     finish = details.addAction('Finish sample')
+    finish.setShortcut(QKeySequence('Ctrl+K, Ctrl+L'))
     finish.setEnabled(False)
     recent = tools.addMenu('Recent')
     delayed = tools.addMenu('Delayed')
@@ -34,6 +36,7 @@ def main():
 
     def toggle(checked):
         window.setWindowTitle('Qt grid ' + ('on' if checked else 'off'))
+        grid.setShortcut(QKeySequence('Ctrl+Alt+M' if checked else 'Ctrl+Shift+M'))
         finish.setEnabled(checked)
 
     def complete():

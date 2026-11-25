@@ -104,6 +104,12 @@ def exercise(desk, a11y, orca, record, xwayland):
     initial = {name: wait(lambda: checked(name, state), name+' reports its original AT-SPI check state')
                for name, state in (('Show grid', False), ('Wide layout', True), ('Compact layout', False))}
     record('GTK 4 window check and application radio rows expose their initial state', atspi=initial)
+    description = initial['Show grid']['description']
+    assert description == 'Shortcut: Shift+Ctrl+M', description
+    assert not initial['Wide layout']['description']
+    assert 'shortcut' not in menu()['entries'][1]['children'][0]
+    record('the GTK accelerator is exposed as an accessible description and invalid metadata is ignored',
+           description=description)
 
     if not orca:
         desk.send('key', 'Down', 'Down')
