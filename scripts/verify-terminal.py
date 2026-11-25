@@ -135,6 +135,7 @@ def exercise(desk, home, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     args = parser.parse_args()
     base = ROOT/'.local/verification'/f'terminal-application-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
@@ -160,7 +161,8 @@ def main():
 
     try:
         assert FOOT.is_file(), 'Prepare the patched foot runtime before testing'
-        with helpers['launch'](run, home, None, demo=False, remote=args.remote_input, extra_args=('--with-ime',),
+        with helpers['launch'](run, home, None, demo=False, remote=args.remote_input,
+                               extra_args=('--profile', args.profile, '--with-ime'),
                                extra_env={'SHELL': '/bin/bash', 'XDG_DATA_DIRS': str(base/'empty')}) as (proc, session):
             result['running_core_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:

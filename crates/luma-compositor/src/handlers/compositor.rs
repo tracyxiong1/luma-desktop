@@ -62,10 +62,15 @@ impl CompositorHandler for Luma {
                 .cloned();
             if let Some(window) = window {
                 window.on_commit();
-                if window.toplevel().is_some_and(|top| {
-                    top.wl_surface() == surface && !top.is_initial_configure_sent()
-                }) {
+                if let Some(top) = window
+                    .toplevel()
+                    .filter(|top| top.wl_surface() == surface && !top.is_initial_configure_sent())
+                {
                     self.prepare_window_placement(&window);
+                    if !self.is_shell(&window) {
+                        let bounds = self.window_work_area(&window).map(|area| area.size);
+                        top.with_pending_state(|state| state.bounds = bounds);
+                    }
                 }
                 if window.toplevel().is_some()
                     && self.mapped_windows.contains(&window)
