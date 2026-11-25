@@ -1683,6 +1683,18 @@ Popup {
             Accessible.role: Accessible.Heading
         }
         ReceiptButton {
+            visible: targetRevision.length > 0
+            Layout.fillWidth: true
+            text: qsTr("Stop sharing")
+            Accessible.name: qsTr("Stop screen sharing")
+            targetRevision: controls.bridge.screenSharingGeneration
+            onSubmit: {
+                if (!visible || !controls.opened || !controls.bridge.windowMenuFocused(controls)) return
+                controls.bridge.stopScreenSharing(targetRevision)
+                controls.close()
+            }
+        }
+        ReceiptButton {
             id: lockButton
             visible: controls.bridge.sessionLockAvailable
             enabled: !controls.lockRequest.length

@@ -2,7 +2,7 @@
 """Exercise a real application's ScreenCast session through the standard portal."""
 import argparse
 import asyncio
-from contextlib import ExitStack
+from contextlib import ExitStack, closing
 from hashlib import sha256
 import json
 import os
@@ -36,6 +36,7 @@ from dbus_next.aio import MessageBus
 
 SCREENSHOT = runpy.run_path(str(ROOT/'scripts/verify-screenshot-portal.py'))
 TRANSPORT = runpy.run_path(str(ROOT/'scripts/verify-screencast-transport.py'))
+Accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
 FRONTEND, BACKEND, OBJECT, REQUEST = (SCREENSHOT[key] for key in ('FRONTEND', 'BACKEND', 'OBJECT', 'REQUEST'))
 SESSION = 'org.freedesktop.portal.Session'
 INTERFACE = 'org.freedesktop.portal.ScreenCast'
@@ -48,6 +49,18 @@ WINDOW_COVER_TITLE = 'Quarterly planning and budget review archive meeting — d
 WINDOW_START_COLOR = '#a62359'
 WINDOW_UPDATED_COLOR = '#2bb865'
 WINDOW_COVER_COLOR = '#294dcc'
+
+
+def open_sharing_controls(desk):
+    def panel():
+        return SCREENSHOT['HELPERS']['read'](desk.run/'shell-state.json').get('top_panel', {})
+
+    desk.send('key', 'Super_L+F2')
+    wait(lambda: panel().get('native_focused') and panel().get('desktop_focused'), 'the top bar receives keyboard focus')
+    desk.send('key', 'Right', 'Right')
+    wait(lambda: panel().get('control_button', {}).get('focused'), 'Controls receives keyboard focus')
+    desk.send('key', 'Down')
+    wait(lambda: panel().get('control_center', {}).get('native_focused'), 'the Controls popup is focused')
 
 
 def choose_share_source(desk, index):
@@ -333,10 +346,27 @@ async def exercise(desktop, base, work, runtime, result, record):
             assert desktop.window('org.luma.Probe')['fullscreen']
         finally:
             os.close(descriptor)
+        record('the visible fullscreen indicator lets the user stop sharing and disconnects the media descriptor')
+
+        share, _ = await approved(client)
+        with os.fdopen(await client.remote(share, allowed=True), 'rb') as granted, \
+                closing(Accessibility(session, desktop.run)) as a11y:
+            wait(visible_indicator, 'the new fullscreen share is visible')
+            open_sharing_controls(desktop)
+            desktop.send('key', 'Tab')
+            a11y.node('Stop screen sharing', 'push button', focused=True)
+            desktop.send('key', 'space')
+            await client.wait_closed(share)
+            await retire_fd(granted.fileno())
+            retired()
+        desktop.send('key', 'Escape')
+        wait(lambda: (notes := desktop.window('org.luma.Probe')) and notes['fullscreen'] and notes['active'],
+             'keyboard Stop returns focus to the original fullscreen window')
+        record('keyboard Controls stops the active share from fullscreen and returns focus to the original app')
+
         desktop.send('key', 'F11')
         wait(lambda: (notes := desktop.window('org.luma.Probe')) and not notes['fullscreen'],
              'Notes exits fullscreen')
-        record('the visible fullscreen indicator lets the user stop sharing and disconnects the media descriptor')
 
         share, _ = await approved(client)
         descriptor = await client.remote(share, allowed=True)
@@ -627,10 +657,17 @@ async def exercise_displays(desk, base, work, runtime, result, record):
 
         layout_change(640, 480)
         share, _ = await approve(1, compact=True)
-        with os.fdopen(await client.remote(share, allowed=True), 'rb') as granted:
-            await client.call(FRONTEND, share, SESSION, 'Close')
-            await revoked(share, granted.fileno(), expect_closed=False)
         record('a 320-pixel primary displays full-size consent controls and approves the selected secondary')
+        with os.fdopen(await client.remote(share, allowed=True), 'rb') as granted, \
+                closing(Accessibility(session, desk.run)) as a11y:
+            open_sharing_controls(desk)
+            a11y.node('Stop screen sharing', 'push button')
+            image('compact-controls-stop.png')
+            a11y.press('Stop screen sharing', 'push button')
+            await revoked(share, granted.fileno())
+            assert not a11y.find('Stop screen sharing', 'push button')
+        desk.send('key', 'Escape')
+        record('assistive technology stops the secondary share from Controls on the 320-pixel primary')
     finally:
         bus.disconnect()
         await bus.wait_for_disconnect()
@@ -819,7 +856,8 @@ def main():
     result = dict(passed=False, checks=[], remote_input=options.remote_input, dual_output=options.dual_output,
                   window=options.window, frontend_owner_fault=options.frontend_owner_fault,
                   compositor_sha256=digest(compositor),
-                  runtime=runtime.name, consent_sha256=digest(product_root/'portal/ScreenshotConsent.qml'))
+                  runtime=runtime.name, consent_sha256=digest(product_root/'portal/ScreenshotConsent.qml'),
+                  controls_sha256=digest(product_root/'shell/ControlCenter.qml'))
     if installed:
         result['installed_bundle'] = installed
     helpers, lock = SCREENSHOT['HELPERS'], SCREENSHOT['LOCK']
@@ -864,8 +902,9 @@ def main():
             with helpers['launch'](live, home, profile, remote=options.remote_input,
                                    demo=not options.window, extra_args=flags,
                                    session_root=product_root, launcher=launcher,
-                                   extra_env=withhold_frontend_owner_notice(base)
-                                   if options.frontend_owner_fault else None) as (_, session):
+                                   extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1',
+                                              **(withhold_frontend_owner_notice(base)
+                                                 if options.frontend_owner_fault else {})}) as (_, session):
                 if installed:
                     frontend = product_root/verify_frontend().relative_to(ROOT)
                     assert Path(f"/proc/{session['compositor_pid']}/exe").resolve(strict=True) == compositor
