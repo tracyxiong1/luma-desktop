@@ -1994,7 +1994,9 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 ev('key', copy_path_key)
                 wait(lambda: files()['task_message'] == error, 'plain path rejects the mixed raw and newline selection')
                 verify_urls([raw])
-                list_focus()
+                wait(lambda: files()['ui']['nativeFocused'] and files()['ui']['listingFocused'],
+                     'the original list regains keyboard focus after switching back from Notes')
+                assert selected_names() == set(paths), 'the clipboard round trip preserves the selection'
                 ev('key', copy_url_key)
                 wait(lambda: files()['task_message'] == 'Copied 4 URLs.', 'the URL shortcut copies the full selection')
                 verify_urls([paths[name] for name in displayed])
