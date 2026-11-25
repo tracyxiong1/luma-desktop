@@ -34,9 +34,21 @@ def exercise(desk, remote, home, browser, live_output, result):
     area = result['work_area'] = output['work_area']
     data = desk.run/'data'
     terminal_desktop = TERMINAL+'.desktop'
-    terminal = read_entry(terminal_desktop, data/'applications'/terminal_desktop, {}).argv({})
-    install_fixture_entry(data, terminal_desktop, 'Luma Terminal',
-                          [terminal[0], 'WAYLAND_DEBUG=client', *terminal[1:]], visible=True, app_ids=[TERMINAL])
+    if not live_output:
+        # Only the startup check needs the client's Wayland trace. The live
+        # resize check launches the session's ordinary Terminal entry.
+        def terminal_fingerprint():
+            shell = SESSION['read'](desk.run/'shell-state.json')
+            return next((row['entry_fingerprint'] for row in shell.get('application_catalog', [])
+                         if row['desktop_id'] == terminal_desktop and not row['launch_blocked']), None)
+
+        original = wait(terminal_fingerprint, 'the actual Launcher sees the ordinary Terminal entry')
+        argv = read_entry(terminal_desktop, data/'applications'/terminal_desktop, {}).argv({})
+        install_fixture_entry(data, terminal_desktop, 'Luma Terminal',
+                              [argv[0], 'WAYLAND_DEBUG=client', *argv[1:]], visible=True, app_ids=[TERMINAL])
+        traced = wait(lambda: fingerprint if (fingerprint := terminal_fingerprint()) and fingerprint != original else None,
+                      'the actual Launcher sees the trace-enabled entry before selection')
+        result['terminal_entry_fingerprints'] = dict(original=original, traced=traced)
     install_fixture_entry(data, CHROME_DESKTOP, 'Google Chrome', [
         '/usr/bin/env', 'WAYLAND_DEBUG=client', browser, '--ozone-platform=wayland', '--disable-gpu',
         '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
