@@ -362,6 +362,17 @@ def exercise_firefox(desk, browser, run, browser_home, record):
     page.locator('#files-panel').get_by_role('button',name='关闭').click()
     record('Firefox file picker and download preserve a real binary file and Unicode filename',
            downloaded_sha256=hashlib.sha256(binary).hexdigest())
+
+    old_lease = desk.leases[-1]
+    page.locator('#fit').check()
+    assert not page.locator('#resize').is_checked()
+    page.reload(wait_until='domcontentloaded')
+    desk.ready()
+    display_state(desk, 1280, 800, DPR)
+    assert page.locator('#fit').is_checked() and not page.locator('#resize').is_checked()
+    assert desk.leases[-1] != old_lease and desk.window(APP)['id'] == first_window
+    assert notes().get('text') == transferred
+    record('Firefox reload keeps its separate display options and reconnects to the same Notes')
     return first_window
 
 

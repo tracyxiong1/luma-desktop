@@ -347,6 +347,7 @@ const microphone = new RemoteMicrophone(document.querySelector('#microphone'), d
 const files = new RemoteFiles();
 const fit = document.querySelector('#fit');
 const resizeDesktop = document.querySelector('#resize');
+const displayOptionsKey = 'luma.viewer.display';
 let initialDisplayOptionsApplied = false;
 const bandwidthSaving = document.querySelector('#bandwidth-saving');
 let bandwidthPreference = bandwidthSaving.checked ? true : null;
@@ -394,6 +395,22 @@ let clipboardEdit = null;
 let clipboardAbort = null;
 let textInputCapability = null;
 const textInput = new TextInputPanel(release, () => rfb?.focus(), () => rfb?.health.check());
+
+function restoreDisplayOptions(followWindow) {
+  let saved;
+  try {
+    saved = JSON.parse(sessionStorage.getItem(displayOptionsKey));
+  } catch { /* Storage can be blocked by the browser. */ }
+  const follow = followWindow === true;
+  fit.checked = typeof saved?.fit === 'boolean' ? saved.fit : follow;
+  resizeDesktop.checked = typeof saved?.resize === 'boolean' ? saved.resize : follow;
+}
+
+function saveDisplayOptions() {
+  try {
+    sessionStorage.setItem(displayOptionsKey, JSON.stringify({ fit: fit.checked, resize: resizeDesktop.checked }));
+  } catch { /* The current page can still use the choices. */ }
+}
 
 function state(name, text) {
   document.body.dataset.state = name;
@@ -478,7 +495,7 @@ function cancelLinkValidation() {
   linkStatus.textContent = '';
 }
 
-async function connect() {
+async function connect(waitForRelease = false) {
   cancelLinkValidation();
   const generation = ++connectGeneration;
   connectAbort?.abort();
@@ -511,7 +528,7 @@ async function connect() {
       document.body.dataset.inputState = session.input_state || 'unavailable';
       document.body.dataset.inputReady = String(session.input_ready === true);
       if (!session.authenticated || ['blocked', 'unavailable'].includes(session.input_state) ||
-          (!session.busy && session.input_ready) || (session.busy && !previousLease)) break;
+          (!session.busy && session.input_ready) || (session.busy && !previousLease && !waitForRelease)) break;
       state('draining', '正在结束上一次连接，确认完成后才能继续操作…');
       await new Promise(resolve => setTimeout(resolve, 100));
       if (!current()) return;
@@ -539,7 +556,7 @@ async function connect() {
       return;
     }
     if (!initialDisplayOptionsApplied) {
-      fit.checked = resizeDesktop.checked = session.follow_window === true;
+      restoreDisplayOptions(session.follow_window);
       fit.disabled = resizeDesktop.disabled = false;
       initialDisplayOptionsApplied = true;
     }
@@ -1050,8 +1067,14 @@ if (document.fullscreenEnabled) {
     }
   });
 }
-fit.addEventListener('change', () => { if (rfb) rfb.scaleViewport = fit.checked; });
-resizeDesktop.addEventListener('change', () => scheduleOutput(true));
+fit.addEventListener('change', () => {
+  saveDisplayOptions();
+  if (rfb) rfb.scaleViewport = fit.checked;
+});
+resizeDesktop.addEventListener('change', () => {
+  saveDisplayOptions();
+  scheduleOutput(true);
+});
 bandwidthSaving.addEventListener('change', () => {
   bandwidthPreference = bandwidthSaving.checked;
   if (!rfb) return;
@@ -1107,8 +1130,11 @@ window.addEventListener('pagehide', () => {
 
 async function connectFromLink(event) {
   const token = new URLSearchParams(location.hash.slice(1)).get('token');
+  // Reloading replaces the page before the old WebSocket finishes retiring.
+  // Wait for the gateway to free it and still let the gateway grant a new lease.
+  const waitForRelease = !event && performance.getEntriesByType('navigation')[0]?.type === 'reload';
   if (token === null) {
-    if (!event) await connect();
+    if (!event) await connect(waitForRelease);
     return;
   }
   history.replaceState(history.state, '', location.pathname + location.search);
@@ -1123,7 +1149,7 @@ async function connectFromLink(event) {
   if (linkAbort !== controller) return;
   linkAbort = null;
   if (response?.ok) {
-    await connect();
+    await connect(waitForRelease);
     return;
   }
   const rejected = response?.status === 403;

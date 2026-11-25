@@ -740,6 +740,82 @@ try:
             assert not page.locator('#resize').is_checked() and not page.locator('#fit').is_checked()
             record('manual display choices survive reconnect in the same viewer', view=follow_layout(follow=False))
 
+            result['stage'] = 'reload-viewer-display-preferences'
+            original = window()
+            fit.check()
+            old_lease = leases[-1]
+            page.reload(wait_until='domcontentloaded')
+            page.locator('body:is([data-state="connected"], [data-state="busy"])').wait_for(timeout=15000)
+            preserved = dict(state=page.locator('body').get_attribute('data-state'), fit=fit.is_checked(),
+                             follow=page.locator('#resize').is_checked())
+            result['reload_display_preferences'] = preserved
+            assert preserved == dict(state='connected', fit=True, follow=False), preserved
+            assert leases[-1] != old_lease
+            assert (window()['id'], window()['pid']) == (original['id'], original['pid'])
+            record('reloading the viewer preserves independent display preferences and the original Notes window',
+                   view=follow_layout(follow=False))
+
+            result['stage'] = 'reload-before-old-browser-release'
+            fit.uncheck()
+            page.locator('#resize').check()
+            follow_layout()
+            old_lease = leases[-1]
+            status, _, busy_reply = http('/session', cookie=cookie)
+            busy_sample = json.loads(busy_reply)
+            assert status == 200 and busy_sample['busy'] and busy_sample['input_state'] == 'active'
+            # The first status may have been observed while the previous page's
+            # disconnect was still in flight. Every subsequent request is live.
+            page.route('**/session', lambda route: route.fulfill(status=200, content_type='application/json',
+                                                                body=busy_reply), times=1)
+            page.reload(wait_until='domcontentloaded')
+            page.locator('body:is([data-state="connected"], [data-state="busy"])').wait_for(timeout=15000)
+            reloaded = dict(state=page.locator('body').get_attribute('data-state'), fit=fit.is_checked(),
+                            follow=page.locator('#resize').is_checked(), new_lease=leases[-1] != old_lease)
+            result['reload_previous_busy'] = reloaded
+            assert reloaded == dict(state='connected', fit=False, follow=True, new_lease=True), reloaded
+            assert http('/output?lease=' + old_lease, cookie=cookie)[0] == 409
+            assert (window()['id'], window()['pid']) == (original['id'], original['pid'])
+            record('a reloading viewer waits out an initially busy status and only takes a new lease after release',
+                   view=follow_layout())
+
+            result['stage'] = 'reload-then-open-separate-tab'
+            peer = context.new_page()
+            active_lease = leases[-1]
+            try:
+                peer.goto(base)
+                peer.locator('body[data-state="busy"]').wait_for(timeout=10000)
+                assert http('/output?lease=' + active_lease, cookie=cookie)[0] == 200
+                page.bring_to_front()
+                page.locator('#disconnect').click()
+
+                def available():
+                    state = json.loads(http('/session', cookie=cookie)[2])
+                    return state['input_ready'] and not state['busy']
+
+                wait(available, 'the viewer explicitly releases its lease before handing the desktop to the new tab')
+                peer.bring_to_front()
+                peer.locator('#reconnect').click()
+                peer.locator('body[data-state="connected"]').wait_for()
+                assert peer.locator('#fit').is_checked() and peer.locator('#resize').is_checked()
+                peer.locator('#disconnect').click()
+                wait(available, 'the fresh tab releases its own lease')
+            finally:
+                peer.close()
+            page.bring_to_front()
+            page.locator('#reconnect').click()
+            follow_layout()
+            assert not fit.is_checked() and page.locator('#resize').is_checked()
+            focus_browser('Luma Desktop')
+            editor()
+            page.keyboard.type('reload', delay=30)
+            wait(lambda: client_state().get('text') == 'reload', 'fresh input reaches original Notes after reload')
+            page.keyboard.press('Control+a')
+            page.keyboard.press('Backspace')
+            wait(lambda: client_state().get('text') == '', 'clear the reload input fixture')
+            record('a separate tab respects the active lease and uses defaults when explicitly connected')
+            page.locator('#resize').uncheck()
+            follow_layout(follow=False)
+
         @contextmanager
         def trace_pinyin(name):
             result['stage'] = name
