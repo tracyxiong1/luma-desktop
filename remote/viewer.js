@@ -19,6 +19,13 @@ const modifierFlags = new Map([
 const mouseButtonBits = [1, 4, 2];
 const SLOW_RFB_ROUND_TRIP_MS = 120;
 const NARROW_DOWNLOAD_BITS_PER_SECOND = 3_000_000;
+const CONNECTION_END_MESSAGES = {
+  graphics_timeout: '桌面画面停止响应，已暂停操作。请重新连接。',
+  transport_closed: '桌面连接中断，已暂停操作。请重新连接。',
+  handshake_closed: '桌面连接未建立，请重新连接。',
+  authentication: '桌面认证失败，请使用当前会话的连接链接。',
+  peer_closed: '远程连接已关闭，可以重新连接。',
+};
 const isNarrowDownload = bitsPerSecond =>
   bitsPerSecond !== null && bitsPerSecond < NARROW_DOWNLOAD_BITS_PER_SECOND;
 
@@ -406,7 +413,7 @@ function stopClient(client) {
   client.viewOnly = true;
   client.releaseInput();
   if (rfb === client) rfb = null;
-  client.disconnect();
+  if (client._rfbConnectionState !== 'disconnected') client.disconnect();
 }
 
 function showBandwidthSelection(client) {
@@ -435,9 +442,8 @@ function connectionLost(client, connectionLease, reason, details) {
   stopClient(client);
   document.body.dataset.healthReason = reason;
   if (details) document.body.dataset.healthDetails = JSON.stringify(details);
-  state('lost', reason === 'graphics_timeout'
-    ? '桌面画面停止响应，已暂停操作。请重新连接。'
-    : '连接已失去响应，已暂停操作。请重新连接。');
+  state(reason === 'peer_closed' ? 'disconnected' : 'lost',
+    CONNECTION_END_MESSAGES[reason] ?? '连接已失去响应，已暂停操作。请重新连接。');
   reconnect.disabled = false;
   // Closing a browser WebSocket may flush bytes it already queued. Revoke
   // only this lease when the independent control request can still arrive.
@@ -543,6 +549,12 @@ async function connect() {
     socketUrl.protocol = location.protocol === 'https:' ? 'wss:' : 'ws:';
     socketUrl.search = parameters;
     const socket = new WebSocket(socketUrl);
+    let closeDetails;
+    // noVNC reports server-side closes as clean after its RFB handshake.
+    // Keep the WebSocket status before noVNC publishes its disconnect event.
+    socket.addEventListener('close', event => {
+      closeDetails = { closeCode: event.code, cleanClose: event.wasClean };
+    }, { once: true });
     let client;
     let slowProbes = 0;
     const health = new ConnectionHealth(socket, session.transport.browser,
@@ -570,17 +582,11 @@ async function connect() {
       health.start(() => client.requestHealthFrame());
       updateOutput(client, connectionLease);
     });
-    client.addEventListener('disconnect', () => {
-      health.stop();
+    client.addEventListener('disconnect', event => {
       if (rfb !== client) return;
-      client.transportConnected = false;
-      outputGeneration++;
-      outputAbort?.abort();
-      clearTimeout(outputTimer);
-      outputTimer = null;
-      state('disconnected', '已断开，桌面应用继续运行。');
-      reconnect.disabled = false;
-      rfb = null;
+      const clean = event.detail.clean && closeDetails?.cleanClose && closeDetails.closeCode === 1000;
+      const reason = !client.transportConnected ? 'handshake_closed' : clean ? 'peer_closed' : 'transport_closed';
+      connectionLost(client, connectionLease, reason, closeDetails);
     });
     client.addEventListener('securityfailure', () => {
       if (rfb === client) connectionLost(client, connectionLease, 'authentication');

@@ -1875,6 +1875,16 @@ try:
         old_gateway = manifest()['remote']['pid']
         result['stage'] = 'gateway-crash'
         os.kill(old_gateway, signal.SIGKILL)
+        page.locator('body[data-state="lost"], body[data-state="disconnected"]').wait_for(timeout=5000)
+        loss = page.evaluate("""() => ({
+          state: document.body.dataset.state, reason: document.body.dataset.healthReason ?? null,
+          details: JSON.parse(document.body.dataset.healthDetails || 'null'),
+          inert: document.querySelector('#desktop').inert,
+          reconnect: !document.querySelector('#reconnect').disabled
+        })""")
+        result['gateway_browser_loss'] = loss
+        assert loss == dict(state='lost', reason='transport_closed', details={'closeCode':1006, 'cleanClose':False},
+                            inert=True, reconnect=True), loss
         fresh = wait(lambda: (m if (m := manifest())['remote']['pid'] != old_gateway else None), 'gateway supervised restart')
         assert fresh['remote_exporter'] == exporter_identity
         assert (window()['id'], window()['pid']) == identity and client_state()['text'] == expected
@@ -1894,7 +1904,7 @@ try:
         expected += '-transport'
         wait(lambda: client_state()['text'] == expected, 'input after transport restart')
         assert not errors, errors
-        record('gateway crash restarts transport with new token and preserves application')
+        record('gateway crash reports transport loss and reconnects the original application', browser_loss=loss)
         browser.close()
         browser = None
     result['passed'] = True
