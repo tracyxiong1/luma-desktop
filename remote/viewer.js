@@ -433,6 +433,16 @@ async function retireLease(connectionLease) {
   } catch { /* The transport's own deadline remains in force when HTTP also fails. */ }
 }
 
+function offerReconnect() {
+  reconnect.disabled = false;
+  const active = document.activeElement;
+  if (document.hasFocus() && !document.querySelector('dialog[open]') &&
+      (!active || active === document.body || active.matches(':disabled'))) {
+    // Let focus scroll the button into view in a narrow toolbar.
+    reconnect.focus();
+  }
+}
+
 function connectionLost(client, connectionLease, reason, details) {
   if (rfb !== client) return;
   outputGeneration++;
@@ -444,7 +454,7 @@ function connectionLost(client, connectionLease, reason, details) {
   if (details) document.body.dataset.healthDetails = JSON.stringify(details);
   state(reason === 'peer_closed' ? 'disconnected' : 'lost',
     CONNECTION_END_MESSAGES[reason] ?? '连接已失去响应，已暂停操作。请重新连接。');
-  reconnect.disabled = false;
+  offerReconnect();
   // Closing a browser WebSocket may flush bytes it already queued. Revoke
   // only this lease when the independent control request can still arrive.
   void retireLease(connectionLease);
@@ -496,24 +506,24 @@ async function connect() {
     }
     if (!session.authenticated) {
       state('unauthorized', '请使用当前会话的连接链接。');
-      reconnect.disabled = false;
+      offerReconnect();
       return;
     }
     if (session.input_state === 'blocked' || session.input_state === 'unavailable') {
       state('blocked', session.input_state === 'blocked'
         ? '远程输入已关闭，当前桌面不能重新接受远程操作。应用仍在运行。'
         : '远程输入控制不可用，操作已暂停。应用仍在运行。');
-      reconnect.disabled = false;
+      offerReconnect();
       return;
     }
     if (session.busy) {
       state('busy', '此桌面已在另一个窗口连接，请先断开。');
-      reconnect.disabled = false;
+      offerReconnect();
       return;
     }
     if (!session.input_ready) {
       state('draining', '旧连接尚未结束，操作仍已暂停。请稍后重新连接。');
-      reconnect.disabled = false;
+      offerReconnect();
       return;
     }
     if (!initialDisplayOptionsApplied) {
@@ -594,7 +604,7 @@ async function connect() {
   } catch {
     if (!current()) return;
     state('failed', '无法连接，请检查会话是否仍在运行。');
-    reconnect.disabled = false;
+    offerReconnect();
   }
 }
 
@@ -741,7 +751,7 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
     outputTimer = null;
     stopClient(client);
     state('failed', '无法调整桌面，请重新连接。');
-    reconnect.disabled = false;
+    offerReconnect();
     void retireLease(connectionLease);
   } finally {
     if (secondaryChange) {
@@ -998,7 +1008,7 @@ disconnect.addEventListener('click', () => {
   clearTimeout(outputTimer);
   outputTimer = null;
   state('disconnected', '已断开，桌面应用继续运行。');
-  reconnect.disabled = false;
+  offerReconnect();
   void retireLease(lease);
 });
 const fullscreenButton = document.querySelector('#preview-fullscreen');
@@ -1104,6 +1114,7 @@ async function connectFromLink(event) {
     linkStatus.textContent = message;
   } else {
     state(rejected ? 'unauthorized' : 'failed', message);
+    offerReconnect();
   }
 }
 // A restarted gateway can keep the same SSH forwarding/browser address.

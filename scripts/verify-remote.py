@@ -1658,6 +1658,7 @@ try:
             record('real navigation retires the old lease and browser back reconnects to the same application',
                    bfcache_restored=restored, bfcache_miss_reasons=sorted(cache_reasons))
 
+            editor()
             input_diagnostics['frames'].clear()
             input_diagnostics['active'] = True
             page.evaluate('window.__lumaTestSockets.at(-1).send(new Uint8Array(65537))')
@@ -1667,9 +1668,10 @@ try:
             assert all(len(frame['hex']) < 65537 * 2 for frame in input_diagnostics['frames'])
             wait(lambda: not json.loads(http('/session', cookie=cookie)[2])['busy'], 'oversized send retires lease')
             assert (window()['id'], window()['pid']) == identity and client_state()['text'] == expected
-            page.locator('#reconnect').click()
+            assert page.evaluate('document.activeElement?.id') == 'reconnect'
+            page.keyboard.press('Enter')
             page.locator('body[data-state="connected"]').wait_for()
-            record('browser rejects a 65537-byte send before transport and reconnects with the same application')
+            record('browser rejects an oversized send and reconnects to the same application by keyboard')
 
             for directions, http_blackhole in ((('up', 'down'), False), (('up',), False),
                                                 (('down',), False), (('up', 'down'), True)):
@@ -1872,6 +1874,8 @@ try:
         wait(lambda: client_state()['text'] == expected, 'fresh browser input')
         record('abrupt browser death releases keys/buttons; fresh browser resumes same app')
 
+        focus_browser('Luma Desktop')
+        assert page.evaluate('document.hasFocus() && document.activeElement?.tagName === "CANVAS"')
         old_gateway = manifest()['remote']['pid']
         result['stage'] = 'gateway-crash'
         os.kill(old_gateway, signal.SIGKILL)
@@ -1880,11 +1884,12 @@ try:
           state: document.body.dataset.state, reason: document.body.dataset.healthReason ?? null,
           details: JSON.parse(document.body.dataset.healthDetails || 'null'),
           inert: document.querySelector('#desktop').inert,
-          reconnect: !document.querySelector('#reconnect').disabled
+          reconnect: !document.querySelector('#reconnect').disabled,
+          focus: document.activeElement?.id
         })""")
         result['gateway_browser_loss'] = loss
         assert loss == dict(state='lost', reason='transport_closed', details={'closeCode':1006, 'cleanClose':False},
-                            inert=True, reconnect=True), loss
+                            inert=True, reconnect=True, focus='reconnect'), loss
         fresh = wait(lambda: (m if (m := manifest())['remote']['pid'] != old_gateway else None), 'gateway supervised restart')
         assert fresh['remote_exporter'] == exporter_identity
         assert (window()['id'], window()['pid']) == identity and client_state()['text'] == expected
