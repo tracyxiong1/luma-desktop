@@ -14,7 +14,18 @@ use crate::{ime_gate::KeyEvent, Luma};
 
 const PRIMARY_BUTTON: u32 = 0x110;
 const DRAG_DISTANCE: f64 = 8.0;
-pub(crate) const STATUS_HEIGHT: i32 = 62;
+const STATUS_HEIGHT: i32 = 62;
+const WORKSPACE_BUTTON_PITCH: i32 = 32;
+
+fn status_layout(output_width: i32, workspaces: usize) -> ((i32, i32), i32) {
+    let width = (output_width - 32).clamp(1, 560);
+    let columns = ((width - 32) / WORKSPACE_BUTTON_PITCH).max(1);
+    let rows = workspaces.div_ceil(columns as usize) as i32;
+    (
+        (width, STATUS_HEIGHT + rows * WORKSPACE_BUTTON_PITCH),
+        columns,
+    )
+}
 
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 pub(crate) enum Scope {
@@ -144,7 +155,8 @@ impl Board {
     fn grid_area(&self, mut area: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
         let strip = self.strip_height(area);
         let status = if self.viewport.primary {
-            STATUS_HEIGHT + crate::window_layout::DOCK_MARGIN
+            let ((_, height), _) = status_layout(area.size.w, self.targets.len());
+            height + crate::window_layout::DOCK_MARGIN
         } else {
             0
         };
@@ -372,9 +384,19 @@ pub(crate) enum OverviewAction {
     Next,
     Activate,
     Cancel,
+    SwitchWorkspace(u64),
 }
 
 impl Luma {
+    pub(crate) fn overview_status_size(&self, output_width: i32) -> (i32, i32) {
+        let count = self
+            .overview
+            .scene
+            .as_ref()
+            .map_or(0, |scene| scene.workspace_ids.len());
+        status_layout(output_width, count).0
+    }
+
     fn overview_viewports(&self) -> impl Iterator<Item = (&Output, Viewport)> {
         self.space
             .outputs()
@@ -540,6 +562,7 @@ impl Luma {
             scope,
             press: None,
         });
+        self.layout_shell();
         self.refresh_modal_pointer();
         self.needs_redraw = true;
         true
@@ -684,21 +707,30 @@ impl Luma {
             OverviewAction::Previous | OverviewAction::Next if count < 2 => {
                 Err("target_unavailable")
             }
+            OverviewAction::SwitchWorkspace(id)
+                if id == self.workspaces.active
+                    || !scene.workspace_ids.contains(&id)
+                    || !self.workspaces.contains(id) =>
+            {
+                Err("workspace_unavailable")
+            }
             _ => Ok(None),
         }
     }
 
-    pub(crate) fn overview_panel_action(&mut self, operation: OverviewAction) {
+    pub(crate) fn overview_panel_action(&mut self, operation: OverviewAction) -> bool {
         match operation {
             OverviewAction::Previous | OverviewAction::Next => {
                 self.step_overview(23, operation == OverviewAction::Previous);
             }
             OverviewAction::Cancel => self.cancel_overview(),
+            OverviewAction::SwitchWorkspace(id) => return self.select_workspace(id),
             OverviewAction::Activate => {
                 unreachable!("activation uses the common focus authority path")
             }
         }
         self.refresh_modal_pointer();
+        true
     }
 
     fn step_overview(&mut self, code: u32, backwards: bool) {
@@ -925,6 +957,15 @@ impl Luma {
 
     pub(crate) fn overview_summary(&self, windows: &[Value]) -> Option<Value> {
         let scene = self.overview.scene.as_ref()?;
+        let (_, columns) = status_layout(
+            scene.boards.first()?.area().size.w,
+            scene.workspace_ids.len(),
+        );
+        let workspace_ids: Vec<_> = scene
+            .workspace_ids
+            .iter()
+            .map(ToString::to_string)
+            .collect();
         let live = scene.slots.iter().flatten();
         let count = live.clone().count();
         let selection = scene
@@ -959,6 +1000,8 @@ impl Luma {
         Some(
             json!({"scope":if scene.scope == Scope::Workspace {"workspace"} else {"application"},
             "revision": self.overview.revision.to_string(),
+            "workspaces":workspace_ids, "active_workspace":self.workspaces.active.to_string(),
+            "workspace_columns":columns,
             "windows":count, "displays":scene.boards.len(), "selection":selection}),
         )
     }

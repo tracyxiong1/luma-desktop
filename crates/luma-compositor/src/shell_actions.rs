@@ -364,14 +364,21 @@ impl Request {
             }
             Some("overview") => {
                 let action = &value["action"];
-                fields(action, &["type", "revision", "operation"])?;
                 let operation = match action["operation"].as_str() {
                     Some("previous") => OverviewAction::Previous,
                     Some("next") => OverviewAction::Next,
                     Some("activate") => OverviewAction::Activate,
                     Some("cancel") => OverviewAction::Cancel,
+                    Some("switch_workspace") => {
+                        OverviewAction::SwitchWorkspace(decimal(&action["workspace"])?)
+                    }
                     _ => return Err("unsupported_overview_operation"),
                 };
+                if matches!(operation, OverviewAction::SwitchWorkspace(_)) {
+                    fields(action, &["type", "revision", "operation", "workspace"])?;
+                } else {
+                    fields(action, &["type", "revision", "operation"])?;
+                }
                 Action::Overview {
                     revision: decimal(&action["revision"])?,
                     operation,
@@ -1057,15 +1064,22 @@ impl Luma {
         }
         if let Action::Overview { operation, .. } = &request.action {
             if *operation != OverviewAction::Activate {
-                self.overview_panel_action(*operation);
+                if matches!(operation, OverviewAction::SwitchWorkspace(_)) {
+                    self.note_focus_choice_without_receipt();
+                }
+                let state = if self.overview_panel_action(*operation) {
+                    ActionState::Applied
+                } else {
+                    ActionState::Failed
+                };
                 let id = request.id.clone();
                 self.shell_actions.results.push_back(ResultEntry {
                     request,
                     origin,
                     accepted: Instant::now(),
-                    state: ActionState::Applied,
+                    state,
                 });
-                return Ok((id, ActionState::Applied, false));
+                return Ok((id, state, false));
             }
             self.cancel_overview();
             self.discard_pending_ime_keys();

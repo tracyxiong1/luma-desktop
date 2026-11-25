@@ -1415,10 +1415,7 @@ impl Luma {
             } else if keyboard {
                 self.screen_keyboard.panel_size(geometry.size)
             } else if overview {
-                (
-                    (geometry.size.w - 32).clamp(1, 560),
-                    crate::overview::STATUS_HEIGHT,
-                )
+                self.overview_status_size(geometry.size.w)
             } else {
                 (
                     520.min(geometry.size.w - 32).max(1),

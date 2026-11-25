@@ -2077,10 +2077,10 @@ class Desktop(QObject):
             self.record_state()
             return False
 
-    @Slot(str, str, str, result=str)
-    def beginOverviewAction(self, operation, revision, receipt):
+    @Slot(str, str, str, str, result=str)
+    def beginOverviewAction(self, operation, revision, workspace, receipt):
         try:
-            spec = overview_operation(self.overview, operation, revision)
+            spec = overview_operation(self.overview, operation, revision, workspace)
             handle = self._preview_actions.begin_operation(spec, receipt)
         except ActionError as error:
             self._preview_actions.reject(error)
@@ -2097,10 +2097,10 @@ class Desktop(QObject):
             self.record_state()
             return False
 
-    @Slot(str, str, result=bool)
-    def overviewAccessible(self, operation, revision):
+    @Slot(str, str, str, result=bool)
+    def overviewAccessible(self, operation, revision, workspace):
         try:
-            spec = overview_operation(self.overview, operation, revision)
+            spec = overview_operation(self.overview, operation, revision, workspace)
             return self.send_preview_action(self._preview_actions.accessible_operation(spec))
         except ActionError as error:
             self._preview_actions.reject(error)

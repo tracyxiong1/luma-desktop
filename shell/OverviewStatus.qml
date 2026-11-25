@@ -34,6 +34,7 @@ Window {
     property string publishedName: ""
     property string publishedAnnouncement: ""
     property string publishedRevision: ""
+    property var workspaceIds: []
 
     function publishNotification() {
         if (!visible || !presented) return
@@ -54,7 +55,16 @@ Window {
         Qt.callLater(publishNotification)
     }
     onAnnouncementChanged: refreshNotification()
-    onModelChanged: Qt.callLater(refreshNotification)
+    function refreshWorkspaceIds() {
+        const ids = model.workspaces || []
+        if (workspaceIds.length !== ids.length || workspaceIds.some((id, index) => id !== ids[index]))
+            workspaceIds = ids
+    }
+    onModelChanged: {
+        refreshWorkspaceIds()
+        Qt.callLater(refreshNotification)
+    }
+    Component.onCompleted: refreshWorkspaceIds()
     onVisibleChanged: if (!visible) {
         presented = false
         notificationVisible = false
@@ -70,6 +80,7 @@ Window {
 
     component OverviewButton: Button {
         required property string operation
+        property string workspaceId: ""
         property string handle: ""
         focusPolicy: Qt.NoFocus
         Layout.preferredWidth: operation === "activate" ? 54 : 34
@@ -80,7 +91,7 @@ Window {
         }
         onPressed: {
             cancelPress()
-            handle = status.bridge.beginOverviewAction(operation, status.publishedRevision,
+            handle = status.bridge.beginOverviewAction(operation, status.publishedRevision, workspaceId,
                                                        status.bridge.captureInput())
         }
         onClicked: {
@@ -92,7 +103,7 @@ Window {
         onEnabledChanged: if (!enabled) cancelPress()
         onVisibleChanged: if (!visible) cancelPress()
         Component.onDestruction: cancelPress()
-        Accessible.onPressAction: status.bridge.overviewAccessible(operation, status.publishedRevision)
+        Accessible.onPressAction: status.bridge.overviewAccessible(operation, status.publishedRevision, workspaceId)
     }
 
     Rectangle {
@@ -100,62 +111,94 @@ Window {
         radius: theme.tokens.radius.panel
         color: theme.tokens.colors.panel
         border.color: theme.tokens.colors.border
-        RowLayout {
+        ColumnLayout {
             anchors.fill: parent
             anchors.leftMargin: theme.tokens.space.lg
             anchors.rightMargin: theme.tokens.space.lg
             anchors.topMargin: theme.tokens.space.xs
             anchors.bottomMargin: theme.tokens.space.xs
             spacing: theme.tokens.space.xs
-            ColumnLayout {
+            RowLayout {
                 Layout.fillWidth: true
-                Layout.minimumWidth: 0
-                spacing: 0
-                Label {
+                Layout.fillHeight: true
+                spacing: theme.tokens.space.xs
+                ColumnLayout {
                     Layout.fillWidth: true
-                    text: status.details ? status.scopeName + " · " + status.details : status.scopeName
-                    textFormat: Text.PlainText
-                    color: theme.tokens.colors.muted
-                    font.pixelSize: theme.tokens.font.caption
-                    elide: Text.ElideRight
-                    Accessible.ignored: true
+                    Layout.minimumWidth: 0
+                    spacing: 0
+                    Label {
+                        Layout.fillWidth: true
+                        text: status.details ? status.scopeName + " · " + status.details : status.scopeName
+                        textFormat: Text.PlainText
+                        color: theme.tokens.colors.muted
+                        font.pixelSize: theme.tokens.font.caption
+                        elide: Text.ElideRight
+                        Accessible.ignored: true
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        visible: status.notificationVisible
+                        text: status.publishedName
+                        textFormat: Text.PlainText
+                        color: theme.tokens.colors.text
+                        font.pixelSize: theme.tokens.font.subtitle
+                        elide: Text.ElideRight
+                        Accessible.name: status.publishedAnnouncement
+                        Accessible.role: Accessible.Notification
+                        Accessible.focusable: false
+                    }
                 }
-                Label {
-                    Layout.fillWidth: true
-                    visible: status.notificationVisible
-                    text: status.publishedName
-                    textFormat: Text.PlainText
-                    color: theme.tokens.colors.text
-                    font.pixelSize: theme.tokens.font.subtitle
-                    elide: Text.ElideRight
-                    Accessible.name: status.publishedAnnouncement
-                    Accessible.role: Accessible.Notification
-                    Accessible.focusable: false
+                OverviewButton {
+                    text: "‹"
+                    operation: "previous"
+                    enabled: status.publishedRevision.length > 0 && status.model.windows > 1
+                    Accessible.name: qsTr("Previous overview window")
+                }
+                OverviewButton {
+                    text: "›"
+                    operation: "next"
+                    enabled: status.publishedRevision.length > 0 && status.model.windows > 1
+                    Accessible.name: qsTr("Next overview window")
+                }
+                OverviewButton {
+                    text: qsTr("Open")
+                    operation: "activate"
+                    enabled: status.publishedRevision.length > 0 && !!status.selection
+                    Accessible.name: qsTr("Activate selected overview window")
+                }
+                OverviewButton {
+                    text: "×"
+                    operation: "cancel"
+                    enabled: status.publishedRevision.length > 0
+                    Accessible.name: qsTr("Close overview")
                 }
             }
-            OverviewButton {
-                text: "‹"
-                operation: "previous"
-                enabled: status.publishedRevision.length > 0 && status.model.windows > 1
-                Accessible.name: qsTr("Previous overview window")
-            }
-            OverviewButton {
-                text: "›"
-                operation: "next"
-                enabled: status.publishedRevision.length > 0 && status.model.windows > 1
-                Accessible.name: qsTr("Next overview window")
-            }
-            OverviewButton {
-                text: qsTr("Open")
-                operation: "activate"
-                enabled: status.publishedRevision.length > 0 && !!status.selection
-                Accessible.name: qsTr("Activate selected overview window")
-            }
-            OverviewButton {
-                text: "×"
-                operation: "cancel"
-                enabled: status.publishedRevision.length > 0
-                Accessible.name: qsTr("Close overview")
+            GridLayout {
+                visible: workspaceButtons.count > 0
+                Layout.alignment: Qt.AlignHCenter
+                columns: status.model.workspace_columns || 1
+                columnSpacing: 4
+                rowSpacing: 4
+                Repeater {
+                    id: workspaceButtons
+                    model: status.workspaceIds
+                    delegate: OverviewButton {
+                        required property string modelData
+                        workspaceId: modelData
+                        operation: "switch_workspace"
+                        text: modelData
+                        clip: true
+                        font.pixelSize: theme.tokens.font.caption
+                        Layout.preferredWidth: 28
+                        Layout.preferredHeight: 28
+                        Layout.minimumWidth: 28
+                        Layout.maximumWidth: 28
+                        readonly property bool current: status.model.active_workspace === workspaceId
+                        enabled: status.publishedRevision.length > 0 && !current
+                        Accessible.name: current ? qsTr("Current workspace %1").arg(workspaceId)
+                                                 : qsTr("Switch to workspace %1").arg(workspaceId)
+                    }
+                }
             }
         }
     }

@@ -6,9 +6,12 @@ import json
 import os
 from pathlib import Path
 import runpy
+import subprocess
 import time
 
+from capture import capture
 from control_client import ControlClient
+from session_profile import SessionProfile
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
@@ -24,6 +27,18 @@ NEXT = 'Next overview window'
 PREVIOUS = 'Previous overview window'
 ACTIVATE = 'Activate selected overview window'
 CLOSE = 'Close overview'
+
+
+def overview_button_point(desk, a11y, name):
+    frame = a11y.node('Luma Overview', 'frame')
+    item = a11y.node(name, 'push button')
+    state = desk.state()
+    panel = next(row for row in state['windows'] if row.get('shell_panel') == 'overview' and row['visible'])
+    x, y, width, height = item['rect']
+    frame_x, frame_y, *_ = frame['rect']
+    scale = state['outputs'][0]['scale']
+    return (round((panel['x']+x-frame_x+width/2)*scale),
+            round((panel['y']+y-frame_y+height/2)*scale))
 
 
 def exercise(desk, a11y, record):
@@ -60,14 +75,49 @@ def exercise(desk, a11y, record):
         return a11y.node(NEXT, 'push button')
 
     def point(name):
-        frame = a11y.node('Luma Overview', 'frame')
-        item = a11y.node(name, 'push button')
-        panel = next(row for row in state()['windows'] if row.get('shell_panel') == 'overview' and row['visible'])
-        x, y, width, height = item['rect']
-        frame_x, frame_y, *_ = frame['rect']
-        scale = state()['outputs'][0]['scale']
-        return (round((panel['x']+x-frame_x+width/2)*scale),
-                round((panel['y']+y-frame_y+height/2)*scale))
+        return overview_button_point(desk, a11y, name)
+
+    def exercise_workspaces():
+        before = active()
+        overview_helpers.create_workspace(desk)
+        send('key', 'Super_L+F9')
+        wait(lambda: (view := model()) and view['scope'] == 'workspace' and not view['selection'],
+             'workspace overview opens on the empty destination')
+        workspace_one = 'Switch to workspace 1'
+        a11y.node(workspace_one, 'push button')
+        a11y.press(workspace_one, 'push button')
+        if desk.remote:
+            wait(lambda: reply().get('reason') == 'native_accessibility_unavailable',
+                 'the remote session refuses the native AT actor for workspace selection')
+            assert model() and state()['workspaces']['active'] == '2'
+            send('mousemove', *point(workspace_one), 'click', 1)
+        wait(lambda: model() is None and state()['workspaces']['active'] == '1' and active() == before,
+             'selecting workspace 1 from the overview restores the original window focus')
+        actor = 'input' if desk.remote else 'native_accessibility'
+        receipt = accepted('switch_workspace', actor)
+        assert receipt['action']['workspace'] == '1' and receipt['action_state'] == 'applied'
+        record('workspace controls select an exact desktop from an empty overview with destination focus restored',
+               receipt=receipt)
+
+        send('key', 'Super_L+F9')
+        revision = wait(model, 'overview opens on the first workspace')['revision']
+        target = 'Switch to workspace 2'
+        send('mousemove', *point(target), 'mousedown', 1)
+        wait(lambda: helpers.read(run/'shell-state.json').get('preview_actions', {}).get('pending') == 1,
+             'overview captures the original workspace press')
+        send('key', 'Tab')
+        wait(lambda: model()['revision'] != revision, 'the selection changes before releasing the press')
+        send('mouseup', 1)
+        wait(lambda: reply().get('reason') == 'overview_changed', 'the old workspace gesture is rejected')
+        assert model() and state()['workspaces']['active'] == '1' and active() == before
+        if desk.remote:
+            send('mousemove', *point(target), 'click', 1)
+        else:
+            a11y.press(target, 'push button')
+        wait(lambda: model() is None and state()['workspaces']['active'] == '2',
+             'fresh workspace selection switches to workspace 2')
+        assert accepted('switch_workspace', actor)['action']['workspace'] == '2'
+        record('a stale workspace press cannot switch desktops and a fresh selection succeeds')
 
     activate_window_menu(desk.control, run, second, send, operation='minimize')
     wait(minimized, 'real original second window is minimized')
@@ -88,6 +138,7 @@ def exercise(desk, a11y, record):
              'authenticated pointer restores the exact window')
         record('authenticated pointer controls work and the remote session denies the native AT actor',
                receipt=receipt, activation=accepted('activate', 'input'))
+        exercise_workspaces()
         return
 
     a11y.press(NEXT, 'push button')
@@ -122,11 +173,66 @@ def exercise(desk, a11y, record):
     a11y.press(CLOSE, 'push button')
     wait(lambda: model() is None and active() == second, 'AT closes overview while the original remains active')
     record('native AT-SPI closes overview with focus preserved', closure=accepted('cancel', 'native_accessibility'))
+    exercise_workspaces()
+
+
+def exercise_compact(desk, a11y, limit, record):
+    def resize(width, height):
+        # The private host can shrink below the browser's minimum dual-output canvas.
+        subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']),
+                        str(width), str(height)], env=desk.env, check=True, timeout=5)
+        def presented():
+            state = desk.state()
+            canvas = state['output_canvas']
+            return (len(state['outputs']) == 2 and state['outputs'][0]['width'] == width//2
+                    and canvas['configuration_id'] == canvas['presented_configuration_id'])
+        wait(presented, 'the isolated dual-output host presents the requested primary width')
+
+    resize(640, 480)
+    desk.send('key', 'Super_L+F9')
+    wait(lambda: (view := desk.state().get('overview')) and len(view['workspaces']) == limit,
+         'the actual profile loads the full workspace strip')
+    first = 'Current workspace 1'
+    last = f'Switch to workspace {limit}'
+    names = [first, *(f'Switch to workspace {index}' for index in range(2, limit+1))]
+
+    def grid(rows):
+        nodes = a11y.snapshot()
+        frame = next((node for node in nodes if node.get('name') == 'Luma Overview' and node.get('role') == 'frame'), None)
+        buttons = {node.get('name'): node for node in nodes if node.get('role') == 'push button'}
+        if not frame or not all(name in buttons for name in names):
+            return None
+        x, y, w, h = frame['rect']
+        boxes = [buttons[name]['rect'] for name in names]
+        if (len({box[1] for box in boxes}) != rows
+                or not all(x <= bx and bx+bw <= x+w and y <= by and by+bh <= y+h
+                           and bw > 0 and bh > 0 for bx, by, bw, bh in boxes)):
+            return None
+        assert 'enabled' not in buttons[first]['states'] and 'enabled' in buttons[last]['states']
+        return dict(panel=frame['rect'], buttons=boxes)
+
+    wait(lambda: grid(2), '16 workspace buttons fit into two rows on the compact primary')
+    resize(1280, 800)
+    wide = wait(lambda: grid(1), 'all buttons reflow into a single row while overview remains open')
+    resize(640, 480)
+    compact = wait(lambda: grid(2), 'all buttons reflow back into two rows')
+    capture(desk.session['display'], desk.session['xauthority'], desk.run/'compact-workspaces.png',
+            desk.session['host_window'])
+    if desk.remote:
+        desk.send('mousemove', *overview_button_point(desk, a11y, last), 'click', 1)
+    else:
+        a11y.press(last, 'push button')
+    wait(lambda: not desk.state().get('overview') and desk.state()['workspaces']['active'] == str(limit),
+         'the final workspace control switches to the exact destination')
+    record('the full workspace control grid wraps inside the compact panel and its last item is operable',
+           narrow=compact, wide=wide)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--compact-workspaces', action='store_true')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     args = parser.parse_args()
     base = ROOT/'.local/verification'/f'overview-actions-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
@@ -135,7 +241,7 @@ def main():
                *[ROOT/'scripts'/name for name in ('verify-overview-accessibility.py', 'verify-window-overview.py',
                  'verify-session-profile.py', 'verify-shell-accessibility.py', 'validation_remote.py')],
                ROOT/'tests/clients/atspi_probe.py', *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
-    result = dict(passed=False, checks=[], remote=args.remote_input, source_sha256={
+    result = dict(passed=False, checks=[], remote=args.remote_input, compact=args.compact_workspaces, source_sha256={
         str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in sources})
 
     def record(name, **details):
@@ -144,8 +250,17 @@ def main():
 
     references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     original = [path_identity(path) for path in references]
+    profile = base/'profile'
+    flags = ('--profile', args.profile)
+    if args.compact_workspaces:
+        limit = 16
+        journal = profile/'state/workspaces.json'
+        SessionProfile(profile).close()
+        journal.write_text(json.dumps(dict(version=1, ids=list(range(1, limit+1)), active=1, next=limit+1)))
+        journal.chmod(0o600)
+        flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
     try:
-        with helpers.launch(run, home, base/'profile', remote=args.remote_input,
+        with helpers.launch(run, home, profile, remote=args.remote_input, extra_args=flags, demo=not args.compact_workspaces,
                             extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (process, session):
             result['running_core_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
@@ -154,7 +269,10 @@ def main():
                 a11y = Accessibility(session, run)
                 try:
                     wait(lambda: a11y.request('locate'), 'native Qt AT-SPI registration')
-                    exercise(desk, a11y, record)
+                    if args.compact_workspaces:
+                        exercise_compact(desk, a11y, limit, record)
+                    else:
+                        exercise(desk, a11y, record)
                 finally:
                     a11y.close()
                     if remote:
