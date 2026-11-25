@@ -828,8 +828,18 @@ impl Luma {
         if let Some(id) = self.window_ids.get(window) {
             self.workspaces.assign(*id, placement.workspace);
         }
-        let location =
-            (!self.window_is_constrained(window)).then_some((placement.x, placement.y).into());
+        let location = (!self.window_is_constrained(window)).then(|| {
+            let rect = Rectangle::new((placement.x, placement.y).into(), window.geometry().size);
+            let area = self
+                .output_for_window_rect(window, rect)
+                .and_then(|output| self.output_work_area(output));
+            match area {
+                Some(area) if self.can_restore_floating_position(window) => {
+                    self.restore_floating_position(window, rect, area)
+                }
+                _ => rect.loc,
+            }
+        });
         Some((
             location,
             placement.minimized && self.restores_window_layout(window),

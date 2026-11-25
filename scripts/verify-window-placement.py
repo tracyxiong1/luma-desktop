@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Move, resize and reopen a managed Wayland window across a Core failure."""
+import argparse
 import hashlib
 import importlib.util
 import json
@@ -85,6 +86,9 @@ def unmanaged_files(desk, home):
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    flags = ('--profile', parser.parse_args().profile)
     base = ROOT/'.local/verification'/f'window-placement-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     base.mkdir(parents=True)
     home = base/'home'
@@ -101,11 +105,12 @@ def main():
 
     try:
         run = base/'original'
-        with helpers.launch(run, home, profile) as (process, session):
+        with helpers.launch(run, home, profile, extra_args=flags) as (process, session):
             result['builds'].append(session['compositor_build']['sha256'])
             with ControlClient(session['runtime']) as control:
                 epoch = control.epoch
                 desk = helpers.Desktop(run, session, control)
+                original_output = desk.state()['outputs'][0]
                 original = desk.open_app('Files', APP)
                 activate_window_menu(control, run, original['id'], desk.send)
                 title = wait(lambda: diagnostic(desk).get('chrome', {}).get('drag'), 'real Files titlebar')
@@ -145,7 +150,7 @@ def main():
             assert helpers.read(path)['windows']['files'] == placement
 
         run = base/'reopened'
-        with helpers.launch(run, home, profile, remote=True) as (_, session):
+        with helpers.launch(run, home, profile, remote=True, extra_args=flags) as (_, session):
             result['builds'].append(session['compositor_build']['sha256'])
             with ControlClient(session['runtime']) as control:
                 assert control.epoch != epoch
@@ -178,7 +183,7 @@ def main():
                     client.close(control)
 
         run = base/'smaller'
-        with helpers.launch(run, home, profile, remote=True) as (_, session):
+        with helpers.launch(run, home, profile, remote=True, extra_args=flags) as (_, session):
             result['builds'].append(session['compositor_build']['sha256'])
             with ControlClient(session['runtime']) as control:
                 client = RemoteInput(session, run, control)
@@ -199,6 +204,15 @@ def main():
                     assert helpers.read(path)['windows']['files'] == placement
                     record('smaller fractional output clamps the rectangle and a closed workspace uses the current one',
                            rect=rect(new), scale=1.25)
+                    assert (x, y) != (placement['x'], placement['y'])
+                    dimensions = {name: original_output[name] for name in ('width', 'height', 'scale')}
+                    changed = client.configure_output(**dimensions)
+                    wait(lambda: desk.state()['outputs'][0]['presented_configuration_id'] == changed['configuration_id'],
+                         'the original full-size output is presented')
+                    restored = wait(lambda: w if (w := current(desk, new['pid'])) and rect(w) == rect(old)
+                                    and not w['layout_pending'] else None, 'the same Files window recovers the full saved rectangle')
+                    assert restored['id'] == new['id'] and helpers.read(path)['windows']['files'] == placement
+                    record('the same Files window returns to the saved rectangle after the display grows', rect=rect(restored))
                 finally:
                     client.close(control)
 

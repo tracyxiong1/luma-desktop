@@ -289,12 +289,12 @@ def main():
                     assert horizontal_narrow[2:] == [narrow_area['width'], narrow_area['height']]
                     configure(control, desktop[2], desktop[3])
                     result['first_after_reopen_expansion'] = PLACEMENT.rect(fixture.window(MAX))
-                    expanded = fixture.applied(MAX, (False, False), rect=[*narrow[:2], *saved[2:]])
+                    expanded = fixture.applied(MAX, (False, False), rect=saved)
                     assert narrow[1] == narrow_area['y']
                     assert (fixture.window(MAX)['id'], fixture.window(MAX)['pid']) == identity
                     persisted = DOCUMENTS['record_placement'](layouts, keys[MAX].fingerprint)
                     assert PLACEMENT.rect(persisted) == saved and persisted.get('layout') is None, persisted
-                    record('recovered GTK document expands to its saved size on the same new X11 window',
+                    record('recovered GTK document expands to its saved rectangle on the same new X11 window',
                            saved=saved, narrow=narrow, expanded=expanded)
                     horizontal_expanded = fixture.applied(HORIZONTAL, (True, False))
                     assert horizontal_expanded[2:] == [work[2], horizontal_base[3]]

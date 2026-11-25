@@ -157,18 +157,32 @@ def exercise(desk, remote, managed, hold, result):
     assert editor_contains('Before after')
     result['checks'].append('moving_the_fitted_window_keeps_its_original_size_and_new_position')
     if managed:
+        _, diagnostic = NOTES['diagnostic'](desk.run, enlarged)
+        title = diagnostic['chrome']['chrome']['drag']
+        NOTES['application'].placement.drag(desk, title, 200-enlarged['x'], 150-enlarged['y'], window=enlarged)
+        preferred = wait(lambda: s if (s := observe(original, 'preferred_before_reopen'))
+                         and abs(s['x']-200) <= 1 and abs(s['y']-150) <= 1 else None,
+                         'the original title drag chooses a position outside the narrow bounds')
+        expected = [preferred[k] for k in ('x', 'y', 'width', 'height')]
+        def saved_origin():
+            value = SESSION.read(profile).get('windows', {}).get('notes')
+            return value and [value[k] for k in ('x', 'y', 'width', 'height')] == expected
+        wait(saved_origin, 'the profile records the full wide rectangle')
         assert configure(640, 480) == narrow
         previous = wait(lambda: s if (s := observe(original, 'narrow_before_close')) and fits(s, narrow) else None,
                         'Notes fits the current output before closing')
         close(previous, discard=True)
         original = open_note('reopened_narrow', narrow)
         assert (original['id'], original['pid']) != (previous['id'], previous['pid'])
+        assert (original['x'], original['y']) != tuple(expected[:2]) and saved_origin()
         assert configure(960, 720) == wide
         observe(original, 'first_after_reopen_expansion')
         recovered = wait(lambda: s if (s := observe(original, 'reopened_expanded')) and fits(s, wide) else None,
                          'the reopened Notes window recovers its saved size')
         assert (recovered['id'], recovered['pid']) == (original['id'], original['pid'])
-        result['checks'].append('reopening_on_a_short_output_keeps_the_saved_size_for_expansion')
+        assert [recovered[k] for k in ('x', 'y', 'width', 'height')] == expected
+        assert saved_origin()
+        result['checks'].append('reopening_on_a_short_output_keeps_the_saved_rectangle_for_expansion')
         enter('Before after')
         wait(lambda: editor_contains('Before after'), 'the reopened Notes window accepts input')
     assert configure(640, 480) == narrow
@@ -210,6 +224,7 @@ def main():
     pythonpath = os.pathsep.join(filter(None, (str(report), os.environ.get('PYTHONPATH'))))
     paths = ('shell/main.py', 'shell/Probe.qml', 'shell/notes_windows.py', 'scripts/output_observer.py',
              'crates/luma-compositor/src/window_layout.rs', 'crates/luma-compositor/src/handlers/xdg_shell.rs',
+             'crates/luma-compositor/src/focus.rs',
              'crates/luma-compositor/src/window_placement.rs', 'crates/luma-compositor/src/grabs/move_grab.rs',
              'scripts/verify-notes-output-layout.py')
     result = dict(passed=False, remote=args.remote_input, managed=args.managed, checks=[],
