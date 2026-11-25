@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Real pointer access to clipped Dock applications at three output scales."""
+import argparse
 import hashlib
 import json
 import os
@@ -17,6 +18,9 @@ ROOT = Path(__file__).resolve().parents[1]
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    args = parser.parse_args()
     run = ROOT / '.local/verification' / f'dock-overflow-native-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     sources = [Path(__file__), ROOT/'scripts/validation_dock.py', ROOT/'scripts/control_client.py',
                ROOT/'scripts/validation.py', ROOT/'scripts/capture.py', ROOT/'shell/Shell.qml',
@@ -31,7 +35,7 @@ def main():
                   source_sha256={str(p.relative_to(ROOT)): digest(p) for p in sources})
     process = session = None
     try:
-        process = subprocess.Popen([str(ROOT/'scripts/run-session.sh'), '--with-demo', '--with-gtk',
+        process = subprocess.Popen([str(ROOT/'scripts/run-session.sh'), '--profile', args.profile, '--with-demo', '--with-gtk',
             '--with-chromium', '--with-x11', '--max-output-size', '3200x2400', '--output-dir', str(run)],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
         def ready():

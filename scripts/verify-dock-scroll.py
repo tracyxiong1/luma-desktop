@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check that real Dock drags publish their final geometry after release."""
+"""Check real Dock drag, wheel, and application activation."""
 import argparse
 from contextlib import ExitStack
 import hashlib
@@ -74,6 +74,47 @@ def exercise(desk, record, result):
     action = activate_window(desk.control, desk.run, selected['id'], desk.send)
     assert not action['drags']
     record('the exposed Dock hitbox activates its original application with one click', window=selected['id'])
+
+    def wheel_position(expected, button):
+        area = view()['dock_area']
+        x = round(dock['x'] + area['x'] + area['width'] / 2)
+        y = round(dock['y'] + area['y'] + area['height'] / 2)
+        desk.send('mousemove', x, y)
+        wait(lambda: desk.control.request('metrics')['pointer_window'] == dock['id'], 'wheel targets the real Dock')
+        for _ in range(6):
+            before = view()['dock_scroll']['position']
+            desk.send('click', button)
+            if before == expected:
+                time.sleep(.15)
+                current = view()
+                assert current['dock_scroll']['position'] == expected
+                return current
+            wait(lambda: view()['dock_scroll']['position'] != before, 'Dock presents each wheel step')
+        raise AssertionError(f'Dock wheel did not stop at position {expected}')
+
+    left = wheel_position(0, 4)
+    rightmost = max(left['dock_buttons'], key=lambda row: row['geometry']['x'])
+    assert rightmost['geometry']['x'] >= left['dock_area']['x'] + left['dock_area']['width']
+    last_window = next(w for w in desk.state()['windows'] if w['application'] == rightmost['application']
+                       and w['role'] == 'application')
+    scroll = left['dock_scroll']
+    extent = scroll['content_width'] - scroll['viewport_width']
+    right = wheel_position(extent, 5)
+    assert [w['id'] for w in desk.state()['windows'] if w['role'] == 'application' and w['active']] == [selected['id']]
+    exposed = next(row['geometry'] for row in right['dock_buttons'] if row['application'] == rightmost['application'])
+    assert exposed['x'] >= right['dock_area']['x']
+    assert exposed['x'] + exposed['width'] <= right['dock_area']['x'] + right['dock_area']['width']
+    record('vertical wheel reaches the far edge without activating a window', extent=extent)
+
+    action = activate_window(desk.control, desk.run, last_window['id'], desk.send)
+    assert not action['drags'] and action['clicks'] == 1
+    record('a single click activates the original window revealed by the wheel', window=last_window['id'])
+
+    wheel_position(0, 4)
+    record('reverse vertical wheel reaches the start of the strip')
+    desk.send('click', 7)
+    wait(lambda: view()['dock_scroll']['position'] > 0, 'horizontal wheel still scrolls the Dock')
+    record('horizontal wheel events still reach the Flickable')
 
 
 def main():

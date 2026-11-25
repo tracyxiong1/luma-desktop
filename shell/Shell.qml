@@ -75,8 +75,7 @@ ApplicationWindow {
             let position = dockApplications.contentX
             if (point.x < position) position = point.x
             else if (right > position + dockApplications.width) position = right - dockApplications.width
-            dockApplications.contentX = Math.max(0, Math.min(position,
-                Math.max(0, dockApplications.contentWidth - dockApplications.width)))
+            dockApplications.scrollTo(position)
         }
         control.forceActiveFocus(direction < 0 ? Qt.BacktabFocusReason : Qt.TabFocusReason)
         desktop.recordDockKeyboardFocus(control.activeFocus ? control.dockKey : "", true)
@@ -1102,8 +1101,29 @@ ApplicationWindow {
                 contentWidth: apps.width
                 contentHeight: height
                 clip: true
+                function scrollTo(position) {
+                    contentX = Math.max(0, Math.min(position, contentWidth - width))
+                }
                 // A stationary release can finish scrolling without another frame swap.
                 onMovementEnded: Qt.callLater(shellWindow.recordSwitcherUi)
+                MouseArea {
+                    anchors.fill: parent
+                    z: theme.tokens.layer.overlay
+                    acceptedButtons: Qt.NoButton
+                    scrollGestureEnabled: false
+                    enabled: !dockApplications.dragging && dockApplications.contentWidth > dockApplications.width
+                    onWheel: event => {
+                        if (event.buttons !== Qt.NoButton || event.modifiers !== Qt.NoModifier
+                                || event.angleDelta.x || event.pixelDelta.x) {
+                            event.accepted = false
+                            return
+                        }
+                        // Match the distance of an ordinary horizontal wheel step.
+                        const distance = event.pixelDelta.y || event.angleDelta.y * (72 / 120)
+                        dockApplications.cancelFlick()
+                        dockApplications.scrollTo(dockApplications.contentX - distance)
+                    }
+                }
                 Row {
                     id: apps
                     height: parent.height
