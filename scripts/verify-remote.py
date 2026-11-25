@@ -631,6 +631,27 @@ try:
             wait(lambda: client_state().get('text') == '', 'clear restored canvas input')
             record('browser resize returns focus to the previously active canvas', view=view)
 
+            result['stage'] = 'wide-toolbar-stable-layout'
+            page.evaluate("""() => {
+              const desktop = document.querySelector('#desktop');
+              const heights = [];
+              const observer = new MutationObserver(() => {
+                heights.push({ state: document.body.dataset.state, height: desktop.clientHeight });
+              });
+              observer.observe(document.body, { attributeFilter: ['data-state'] });
+              window.stopToolbarTrace = () => { observer.disconnect(); return heights; };
+            }""")
+            request_count = len(output_requests)
+            page.set_viewport_size({'width': 1152, 'height': 760})
+            view = follow_layout()
+            page.wait_for_timeout(450)
+            heights = page.evaluate('window.stopToolbarTrace()')
+            assert {entry['state'] for entry in heights} == {'connected', 'resizing'}, heights
+            assert all(entry['height'] == view['area'][1] for entry in heights), heights
+            assert len(output_requests) == request_count + 1, output_requests[request_count:]
+            record('wide preview status changes preserve desktop height and send one output request',
+                   view=view, transitions=heights)
+
             page.set_viewport_size({'width': 1440, 'height': 1040})
             page.locator('#resize').uncheck()
             page.locator('#fit').uncheck()

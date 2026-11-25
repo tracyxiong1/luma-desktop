@@ -1,12 +1,16 @@
 :root { color-scheme: light; font: 14px system-ui, sans-serif; color: #263047; background: #eef1f7; }
 * { box-sizing: border-box; }
 body { margin: 0; height: 100vh; height: 100dvh; display: flex; flex-direction: column; }
-header { display: flex; align-items: center; gap: 24px; min-height: 64px; padding: 12px 24px; background: #fafbfe; border-bottom: 1px solid #dce1ea; }
+header { display: grid; grid-template-columns: max-content 10rem minmax(0, 1fr); align-items: center;
+  gap: 24px; min-height: 64px; padding: 8px 24px; background: #fafbfe; border-bottom: 1px solid #dce1ea; }
 strong { display: flex; gap: 9px; align-items: center; font-size: 20px; }
 .mark { background: #5364e8; color: white; border-radius: 10px; width: 34px; height: 34px; text-align: center; line-height: 34px; }
-#status { color: #526079; }
+#status { color: #526079; overflow-wrap: anywhere; }
 body[data-state="lost"] #status, body[data-state="failed"] #status { color: #a33225; }
-.actions { margin-left: auto; display: flex; align-items: center; gap: 12px; flex-wrap: wrap; justify-content: flex-end; }
+.actions { justify-self: end; max-width: 100%; min-width: 0; position: relative;
+  display: flex; align-items: center; gap: 12px; padding: 4px; white-space: nowrap;
+  overflow-x: auto; overflow-y: hidden; overscroll-behavior-x: contain; }
+.actions > * { flex: none; }
 button, select { font: inherit; background: white; border: 1px solid #cdd4e0; border-radius: 7px; padding: 7px 12px; cursor: pointer; }
 button:disabled, select:disabled { opacity: .4; cursor: default; }
 #microphone[aria-pressed="true"] { background: #5364e8; color: white; border-color: #5364e8; }
@@ -18,23 +22,8 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 footer { padding: 7px 24px; color: #657087; font-size: 12px; }
 @media (max-width: 1080px) {
   /* Keep the toolbar row independent of the connection status width. */
-  header { display: grid; grid-template-columns: max-content minmax(0, 1fr); gap: 8px; padding: 10px; }
-  #status { overflow-wrap: anywhere; }
-  .actions {
-    grid-column: 1 / -1;
-    position: relative;
-    min-width: 0;
-    margin-left: 0;
-    padding: 4px;
-    justify-content: flex-start;
-    flex-wrap: nowrap;
-    gap: 8px;
-    white-space: nowrap;
-    overflow-x: auto;
-    overflow-y: hidden;
-    overscroll-behavior-x: contain;
-  }
-  .actions > * { flex: none; }
+  header { grid-template-columns: max-content minmax(0, 1fr); gap: 8px; padding: 10px; }
+  .actions { grid-column: 1 / -1; justify-self: stretch; gap: 8px; }
   footer { padding: 7px 10px; }
 }
 
