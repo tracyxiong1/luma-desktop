@@ -46,6 +46,7 @@ mod shell_gestures;
 mod shell_identity;
 mod shell_input;
 mod shell_tap;
+mod startup_fit;
 mod state;
 mod switcher;
 mod switcher_input;

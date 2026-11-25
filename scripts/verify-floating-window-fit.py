@@ -39,18 +39,21 @@ def exercise(desk, remote, home, browser, result):
         '--disable-component-update', f'--user-data-dir={home/"chrome"}', '--window-size=1100,760', 'about:blank',
     ], visible=True, app_ids=[CHROME])
 
-    def observe(app, original, rect, *, fullscreen=False):
-        window = desk.window(app)
-        if not window or (window['id'], window['pid']) != (original['id'], original['pid']):
-            return None
+    def matches(window, rect, *, fullscreen=False):
         if (window['maximized'] or window['fullscreen'] != fullscreen
                 or any(window[name] != value for name, value in rect.items())):
-            return None
+            return False
         buffer = window['buffer']
         scale = max(buffer['scale'], output['scale'])
         # Window geometry may change before the old buffer is replaced. Allow
         # client-side decoration and shadow extents when checking buffer size.
-        if any(abs(buffer[axis] / scale - rect[axis]) > 64 for axis in ('width', 'height')):
+        return all(abs(buffer[axis] / scale - rect[axis]) <= 64 for axis in ('width', 'height'))
+
+    def observe(app, original, rect, *, fullscreen=False):
+        window = desk.window(app)
+        if not window or (window['id'], window['pid']) != (original['id'], original['pid']):
+            return None
+        if not matches(window, rect, fullscreen=fullscreen):
             return None
         if window['id'] not in desk.control.request('metrics')['presented_windows']:
             return None
@@ -58,6 +61,8 @@ def exercise(desk, remote, home, browser, result):
 
     def open_fitted(title, app, desktop):
         window = desk.open_app(title, app, desktop_id=desktop)
+        result['first_mapped'][app] = {name: window[name] for name in ('id', 'width', 'height', 'buffer')}
+        assert matches(window, area), result['first_mapped'][app]
         result['windows'][app] = wait(lambda: observe(app, window, area), 'original floating '+title+' fits')
         launches = desk.run/'application-service-state.json'
         launch = wait(lambda: next((row for row in SESSION['read'](launches).get('launches', [])
@@ -98,7 +103,7 @@ def main():
     print(report, flush=True)
     paths = ('crates/luma-compositor/src/handlers/compositor.rs', 'crates/luma-compositor/src/focus.rs',
              'crates/luma-compositor/src/window_layout.rs', 'scripts/verify-floating-window-fit.py')
-    result = dict(passed=False, remote=args.remote_input, checks=[], windows={},
+    result = dict(passed=False, remote=args.remote_input, checks=[], windows={}, first_mapped={},
                   sources={name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in paths})
     try:
         browser = shutil.which('google-chrome-stable')

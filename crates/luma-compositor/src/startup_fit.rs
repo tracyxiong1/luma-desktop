@@ -1,0 +1,134 @@
+//! Bound the delay before presenting an oversized native Wayland window.
+use std::time::{Duration, Instant};
+
+use smithay::{
+    desktop::Window,
+    reexports::calloop::{
+        timer::{TimeoutAction, Timer},
+        RegistrationToken,
+    },
+    utils::{Logical, Serial, Size},
+    wayland::{compositor::with_states, shell::xdg::XdgToplevelSurfaceData},
+};
+
+use crate::{tiling::size_refusal, Luma};
+
+const FIT_GRACE: Duration = Duration::from_millis(250);
+const FRAME_INTERVAL: Duration = Duration::from_millis(16);
+
+pub(crate) struct StartupFit {
+    serial: Serial,
+    target: Size<i32, Logical>,
+    max_extent: Size<i32, Logical>,
+    timer: RegistrationToken,
+}
+
+impl Luma {
+    /// Keep an oversized window outside Space until the resize is drawn or times out.
+    pub(crate) fn defer_startup_fit(&mut self, window: &Window) -> bool {
+        let Some(top) = window.toplevel() else {
+            return false;
+        };
+        if !self.unmapped_windows.contains_key(window) || !self.window_has_buffer(window) {
+            return false;
+        }
+        let other_layout = top.parent().is_some() || self.window_layouts.contains_key(window);
+        if let Some(fit) = self.startup_fits.get(window) {
+            let committed_serial = with_states(top.wl_surface(), |states| {
+                states
+                    .data_map
+                    .get::<XdgToplevelSurfaceData>()
+                    .unwrap()
+                    .lock()
+                    .unwrap()
+                    .current_serial
+            });
+            let geometry = window.geometry().size;
+            let extent = window.bbox().size;
+            // An ack can commit a smaller geometry without replacing the old buffer.
+            let ready = committed_serial.is_some_and(|serial| serial >= fit.serial)
+                && within(geometry, fit.target)
+                && within(extent, fit.max_extent);
+            if !other_layout && !ready {
+                return true;
+            }
+            self.cancel_startup_fit(window);
+            return false;
+        }
+        if other_layout
+            || self.is_shell(window)
+            || self.is_trusted_portal_window(window)
+            || self.window_is_constrained(window)
+            || self.has_initial_window_placement(window)
+        {
+            return false;
+        }
+        let Some(area) = self.window_work_area(window) else {
+            return false;
+        };
+        let requested = window.geometry().size;
+        let target = (requested.w.min(area.size.w), requested.h.min(area.size.h)).into();
+        if target == requested || size_refusal(window, target).is_some() {
+            return false;
+        }
+        let extent = window.bbox().size;
+        let max_extent = (
+            extent.w - (requested.w - target.w),
+            extent.h - (requested.h - target.h),
+        )
+            .into();
+        let waiting = window.clone();
+        let deadline = Instant::now() + FIT_GRACE;
+        let Ok(timer) = self
+            .loop_handle
+            .insert_source(Timer::immediate(), move |_, _, state| {
+                if !state.startup_fits.contains_key(&waiting) {
+                    return TimeoutAction::Drop;
+                }
+                let now = Instant::now();
+                if now < deadline {
+                    // Some clients advance past multiple stale buffers using frame callbacks.
+                    if let Some(output) = state.window_output(&waiting) {
+                        waiting.send_frame(
+                            output,
+                            state.start_time.elapsed(),
+                            Some(Duration::ZERO),
+                            |_, _| Some(output.clone()),
+                        );
+                    }
+                    return TimeoutAction::ToInstant((now + FRAME_INTERVAL).min(deadline));
+                }
+                state.startup_fits.remove(&waiting);
+                state.handle_first_map(&waiting);
+                state.apply_window_layout(&waiting);
+                state.needs_redraw = true;
+                TimeoutAction::Drop
+            })
+        else {
+            return false;
+        };
+
+        top.with_pending_state(|state| state.size = Some(target));
+        let serial = crate::gtk_shell::send_configure(top);
+        self.startup_fits.insert(
+            window.clone(),
+            StartupFit {
+                serial,
+                target,
+                max_extent,
+                timer,
+            },
+        );
+        true
+    }
+
+    pub(crate) fn cancel_startup_fit(&mut self, window: &Window) {
+        if let Some(fit) = self.startup_fits.remove(window) {
+            self.loop_handle.remove(fit.timer);
+        }
+    }
+}
+
+fn within(size: Size<i32, Logical>, limit: Size<i32, Logical>) -> bool {
+    size.w <= limit.w && size.h <= limit.h
+}

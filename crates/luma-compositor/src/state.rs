@@ -74,6 +74,7 @@ pub struct Luma {
     pub mapped_windows: HashSet<Window>,
     /// Retain roles and IDs across native unmap, outside the visible Space.
     pub unmapped_windows: HashMap<Window, Point<i32, Logical>>,
+    pub(crate) startup_fits: HashMap<Window, crate::startup_fit::StartupFit>,
     pub window_layouts: HashMap<Window, crate::window_layout::WindowLayout>,
     pub tile_preview: Option<crate::tiling::TilePreview>,
     pub minimized_windows: HashMap<Window, Point<i32, Logical>>,
@@ -234,6 +235,7 @@ impl Luma {
             remote_return_target: None,
             mapped_windows: HashSet::new(),
             unmapped_windows: HashMap::new(),
+            startup_fits: HashMap::new(),
             minimized_windows: HashMap::new(),
             window_layouts: HashMap::new(),
             tile_preview: None,

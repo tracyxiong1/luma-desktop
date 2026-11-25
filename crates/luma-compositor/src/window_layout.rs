@@ -157,34 +157,6 @@ impl Luma {
         self.output_work_area(self.window_output(window)?)
     }
 
-    pub(crate) fn fit_new_floating_window(&mut self, window: &Window) {
-        if window.toplevel().is_none()
-            || self.window_layouts.contains_key(window)
-            || self.window_is_constrained(window)
-        {
-            return;
-        }
-        let (Some(area), Some(rect)) = (
-            self.window_work_area(window),
-            self.retained_geometry(window),
-        ) else {
-            return;
-        };
-        let size = (rect.size.w.min(area.size.w), rect.size.h.min(area.size.h)).into();
-        if size == rect.size || size_refusal(window, size).is_some() {
-            return;
-        }
-        self.window_layouts.insert(
-            window.clone(),
-            WindowLayout {
-                floating: Some(Rectangle::new(rect.loc, size)),
-                save_on_commit: true,
-                ..Default::default()
-            },
-        );
-        self.configure_window_layout(window);
-    }
-
     pub fn window_is_maximized(&self, window: &Window) -> bool {
         window.toplevel().is_some_and(|top| {
             top.current_state()

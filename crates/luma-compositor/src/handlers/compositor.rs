@@ -73,15 +73,18 @@ impl CompositorHandler for Luma {
                     }
                 }
                 if window.toplevel().is_some()
-                    && self.mapped_windows.contains(&window)
+                    && (self.mapped_windows.contains(&window)
+                        || self.startup_fits.contains_key(&window))
                     && !self.window_has_buffer(&window)
                 {
                     self.unmap_window(&window);
                     // Reinitialization starts on the client's next empty commit.
                     return;
                 }
-                self.handle_first_map(&window);
-                self.apply_window_layout(&window);
+                if !self.defer_startup_fit(&window) {
+                    self.handle_first_map(&window);
+                    self.apply_window_layout(&window);
+                }
             }
         };
 

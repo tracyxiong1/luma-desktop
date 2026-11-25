@@ -461,8 +461,7 @@ impl Luma {
         let (launch_foreground, launch_authority) = self.launch_first_map(window);
         let parent = self.refresh_window_parent(window);
         if parent.is_none() {
-            let restored = self.apply_window_placement(window);
-            let (location, minimized) = restored.unwrap_or_default();
+            let (location, minimized) = self.apply_window_placement(window).unwrap_or_default();
             let location = location.or_else(|| self.space.element_location(window));
             if let Some(location) = location {
                 // The first committed buffer supplies the actual window size.
@@ -470,9 +469,6 @@ impl Luma {
                 // raising a newly mapped background window here.
                 let position = self.clamp_window_location(window, location);
                 self.relocate_window(window, position);
-            }
-            if restored.is_none() {
-                self.fit_new_floating_window(window);
             }
             if minimized && self.minimize_window_state(window) && !launch_foreground {
                 self.layout_shell();
@@ -560,6 +556,7 @@ impl Luma {
 
     /// Remove focus, stacking and interactive operations for unmap or destruction.
     fn withdraw_window(&mut self, window: &Window) {
+        self.cancel_startup_fit(window);
         let desktop_return = self.desktop_items_return_on_withdrawal(window);
         self.retire_selected_screenshot_window(window);
         self.withdraw_screencast_window(window);

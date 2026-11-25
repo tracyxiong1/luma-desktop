@@ -137,6 +137,10 @@ class Desktop:
                   round((window['y']-offset['y']+box['y']+box['height']/2)*scale), 'click', 1)
 
     def open_app(self, name, app_id, *, desktop_id=None):
+        self.request_app(desktop_id or app_id+'.desktop')
+        return wait(lambda: self.window(app_id), name+' mapped')
+
+    def request_app(self, desktop_id):
         def shell():
             return read(self.run/'shell-state.json')
         ui = wait(lambda: shell().get('switcher_ui', {}).get('buttons', {}).get('launcher'), 'Launcher geometry')
@@ -146,12 +150,10 @@ class Desktop:
         self.click(dock, ui)
         wait(lambda: shell().get('switcher_ui', {}).get('catalog_popup_native_focused'), 'Launcher focus')
         self.send('key', 'ctrl+a')
-        desktop_id = desktop_id or app_id+'.desktop'
         self.send('type', '--clearmodifiers', '--', desktop_id)
         wait(lambda: len(shell().get('filtered_catalog', [])) == 1
              and shell()['filtered_catalog'][0]['desktop_id'] == desktop_id, 'actual catalog entry')
         self.send('key', 'Return')
-        return wait(lambda: self.window(app_id), name+' mapped')
 
     def control_click(self, path, app_id, name):
         def target():

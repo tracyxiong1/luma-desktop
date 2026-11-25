@@ -806,6 +806,11 @@ impl Luma {
         ))
     }
 
+    pub(crate) fn has_initial_window_placement(&self, window: &Window) -> bool {
+        self.placement_key(window)
+            .is_some_and(|(key, _)| self.window_placements.first_map.contains_key(&key))
+    }
+
     pub(crate) fn save_window_placement(&mut self, window: &Window) {
         if !self.window_is_constrained(window)
             && !self
