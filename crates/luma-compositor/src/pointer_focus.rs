@@ -13,71 +13,156 @@ use smithay::{
         Seat,
     },
     reexports::wayland_server::protocol::wl_surface::WlSurface,
-    utils::{IsAlive, Serial},
+    utils::{IsAlive, Logical, Point, Serial},
     wayland::seat::WaylandFocus,
 };
 
 use crate::{focus::KeyboardFocus, Luma};
 
-#[derive(Clone, Debug, PartialEq, Eq)]
-pub struct PointerFocus(pub WlSurface);
+#[derive(Clone, Debug)]
+pub struct PointerFocus {
+    pub(crate) surface: WlSurface,
+    projection: Option<SurfaceProjection>,
+}
+
+#[derive(Clone, Debug)]
+struct SurfaceProjection {
+    origin: Point<f64, Logical>,
+    delta: Point<f64, Logical>,
+    scale: f64,
+}
+
+impl PartialEq for PointerFocus {
+    fn eq(&self, other: &Self) -> bool {
+        self.surface == other.surface
+    }
+}
+
+impl Eq for PointerFocus {}
+
+impl PointerFocus {
+    /// Supply an origin that also works for Smithay's data-device drag path,
+    /// which translates each event by its current hit-test origin.
+    pub(crate) fn fitted(
+        surface: WlSurface,
+        point: Point<f64, Logical>,
+        origin: Point<f64, Logical>,
+        scale: f64,
+    ) -> (Self, Point<f64, Logical>) {
+        let event_origin = point - (point - origin).downscale(scale);
+        (
+            Self {
+                surface,
+                projection: Some(SurfaceProjection {
+                    origin,
+                    delta: origin - event_origin,
+                    scale,
+                }),
+            },
+            event_origin,
+        )
+    }
+
+    pub(crate) fn displayed_origin(
+        &self,
+        event_origin: Point<f64, Logical>,
+    ) -> Point<f64, Logical> {
+        self.projection
+            .as_ref()
+            .map_or(event_origin, |fit| fit.origin)
+    }
+
+    pub(crate) fn touch_position(
+        &self,
+        point: Point<f64, Logical>,
+        event_origin: Point<f64, Logical>,
+    ) -> Point<f64, Logical> {
+        self.projection.as_ref().map_or(point, |fit| {
+            event_origin + (point - fit.origin).downscale(fit.scale)
+        })
+    }
+
+    fn local_motion(&self, event: &MotionEvent) -> MotionEvent {
+        // An implicit click grab retains its initial origin on later motions.
+        MotionEvent {
+            location: self.projection.as_ref().map_or(event.location, |fit| {
+                (event.location - fit.delta).downscale(fit.scale)
+            }),
+            ..event.clone()
+        }
+    }
+}
 
 impl IsAlive for PointerFocus {
     fn alive(&self) -> bool {
-        self.0.alive()
+        self.surface.alive()
     }
 }
 
 impl WaylandFocus for PointerFocus {
     fn wl_surface(&self) -> Option<Cow<'_, WlSurface>> {
-        Some(Cow::Borrowed(&self.0))
+        Some(Cow::Borrowed(&self.surface))
     }
 }
 
 impl From<WlSurface> for PointerFocus {
     fn from(surface: WlSurface) -> Self {
-        Self(surface)
+        Self {
+            surface,
+            projection: None,
+        }
     }
 }
 
 impl From<KeyboardFocus> for PointerFocus {
     fn from(focus: KeyboardFocus) -> Self {
-        Self(focus.into())
+        WlSurface::from(focus).into()
     }
 }
 
 impl From<PopupKind> for PointerFocus {
     fn from(popup: PopupKind) -> Self {
-        Self(popup.wl_surface().clone())
+        popup.wl_surface().clone().into()
     }
 }
 
 impl PointerTarget<Luma> for PointerFocus {
     fn enter(&self, seat: &Seat<Luma>, data: &mut Luma, event: &MotionEvent) {
-        PointerTarget::<Luma>::enter(&self.0, seat, data, event);
+        PointerTarget::<Luma>::enter(&self.surface, seat, data, &self.local_motion(event));
     }
 
     fn motion(&self, seat: &Seat<Luma>, data: &mut Luma, event: &MotionEvent) {
-        PointerTarget::<Luma>::motion(&self.0, seat, data, event);
+        PointerTarget::<Luma>::motion(&self.surface, seat, data, &self.local_motion(event));
     }
 
     fn relative_motion(&self, seat: &Seat<Luma>, data: &mut Luma, event: &RelativeMotionEvent) {
-        PointerTarget::<Luma>::relative_motion(&self.0, seat, data, event);
+        PointerTarget::<Luma>::relative_motion(
+            &self.surface,
+            seat,
+            data,
+            &RelativeMotionEvent {
+                delta: self
+                    .projection
+                    .as_ref()
+                    .map_or(event.delta, |fit| event.delta.downscale(fit.scale)),
+                ..event.clone()
+            },
+        );
     }
 
     fn button(&self, seat: &Seat<Luma>, data: &mut Luma, event: &ButtonEvent) {
         // PointerTarget runs under Smithay's pointer lock. The receipt callback
         // must only inspect its captured origin and external resource metadata.
-        data.issue_shell_button(seat, &self.0, event);
-        PointerTarget::<Luma>::button(&self.0, seat, data, event);
+        data.issue_shell_button(seat, &self.surface, event);
+        PointerTarget::<Luma>::button(&self.surface, seat, data, event);
     }
 
     fn axis(&self, seat: &Seat<Luma>, data: &mut Luma, frame: AxisFrame) {
-        PointerTarget::<Luma>::axis(&self.0, seat, data, frame);
+        PointerTarget::<Luma>::axis(&self.surface, seat, data, frame);
     }
 
     fn frame(&self, seat: &Seat<Luma>, data: &mut Luma) {
-        PointerTarget::<Luma>::frame(&self.0, seat, data);
+        PointerTarget::<Luma>::frame(&self.surface, seat, data);
     }
 
     fn gesture_swipe_begin(
@@ -86,7 +171,7 @@ impl PointerTarget<Luma> for PointerFocus {
         data: &mut Luma,
         event: &GestureSwipeBeginEvent,
     ) {
-        PointerTarget::<Luma>::gesture_swipe_begin(&self.0, seat, data, event);
+        PointerTarget::<Luma>::gesture_swipe_begin(&self.surface, seat, data, event);
     }
 
     fn gesture_swipe_update(
@@ -95,11 +180,11 @@ impl PointerTarget<Luma> for PointerFocus {
         data: &mut Luma,
         event: &GestureSwipeUpdateEvent,
     ) {
-        PointerTarget::<Luma>::gesture_swipe_update(&self.0, seat, data, event);
+        PointerTarget::<Luma>::gesture_swipe_update(&self.surface, seat, data, event);
     }
 
     fn gesture_swipe_end(&self, seat: &Seat<Luma>, data: &mut Luma, event: &GestureSwipeEndEvent) {
-        PointerTarget::<Luma>::gesture_swipe_end(&self.0, seat, data, event);
+        PointerTarget::<Luma>::gesture_swipe_end(&self.surface, seat, data, event);
     }
 
     fn gesture_pinch_begin(
@@ -108,7 +193,7 @@ impl PointerTarget<Luma> for PointerFocus {
         data: &mut Luma,
         event: &GesturePinchBeginEvent,
     ) {
-        PointerTarget::<Luma>::gesture_pinch_begin(&self.0, seat, data, event);
+        PointerTarget::<Luma>::gesture_pinch_begin(&self.surface, seat, data, event);
     }
 
     fn gesture_pinch_update(
@@ -117,11 +202,11 @@ impl PointerTarget<Luma> for PointerFocus {
         data: &mut Luma,
         event: &GesturePinchUpdateEvent,
     ) {
-        PointerTarget::<Luma>::gesture_pinch_update(&self.0, seat, data, event);
+        PointerTarget::<Luma>::gesture_pinch_update(&self.surface, seat, data, event);
     }
 
     fn gesture_pinch_end(&self, seat: &Seat<Luma>, data: &mut Luma, event: &GesturePinchEndEvent) {
-        PointerTarget::<Luma>::gesture_pinch_end(&self.0, seat, data, event);
+        PointerTarget::<Luma>::gesture_pinch_end(&self.surface, seat, data, event);
     }
 
     fn gesture_hold_begin(
@@ -130,15 +215,15 @@ impl PointerTarget<Luma> for PointerFocus {
         data: &mut Luma,
         event: &GestureHoldBeginEvent,
     ) {
-        PointerTarget::<Luma>::gesture_hold_begin(&self.0, seat, data, event);
+        PointerTarget::<Luma>::gesture_hold_begin(&self.surface, seat, data, event);
     }
 
     fn gesture_hold_end(&self, seat: &Seat<Luma>, data: &mut Luma, event: &GestureHoldEndEvent) {
-        PointerTarget::<Luma>::gesture_hold_end(&self.0, seat, data, event);
+        PointerTarget::<Luma>::gesture_hold_end(&self.surface, seat, data, event);
     }
 
     fn leave(&self, seat: &Seat<Luma>, data: &mut Luma, serial: Serial, time: u32) {
-        PointerTarget::<Luma>::leave(&self.0, seat, data, serial, time);
+        PointerTarget::<Luma>::leave(&self.surface, seat, data, serial, time);
     }
 
     fn replace(
@@ -148,6 +233,12 @@ impl PointerTarget<Luma> for PointerFocus {
         data: &mut Luma,
         event: &MotionEvent,
     ) {
-        PointerTarget::<Luma>::replace(&self.0, replaced, seat, data, event);
+        PointerTarget::<Luma>::replace(
+            &self.surface,
+            replaced,
+            seat,
+            data,
+            &self.local_motion(event),
+        );
     }
 }

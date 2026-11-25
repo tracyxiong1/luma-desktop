@@ -27,6 +27,38 @@ pub const DOCK_HEIGHT: i32 = 88;
 pub const DOCK_MARGIN: i32 = 16;
 const TILE_BUFFER_GRACE: Duration = Duration::from_secs(1);
 
+#[derive(Clone, Copy, PartialEq)]
+pub(crate) struct FullscreenFit {
+    pub(crate) scale: f64,
+    translation: Point<f64, Logical>,
+}
+
+impl FullscreenFit {
+    fn new(window: Rectangle<i32, Logical>, output: Rectangle<i32, Logical>) -> Option<Self> {
+        if window.size.is_empty() || output.size.is_empty() {
+            return None;
+        }
+        let window = window.to_f64();
+        let output = output.to_f64();
+        let scale = (output.size.w / window.size.w).min(output.size.h / window.size.h);
+        (scale < 1.0).then(|| {
+            let center = |rect: Rectangle<f64, Logical>| rect.loc + (rect.size / 2.0).to_point();
+            Self {
+                scale,
+                translation: center(output) - center(window).upscale(scale),
+            }
+        })
+    }
+
+    pub(crate) fn project(self, point: Point<f64, Logical>) -> Point<f64, Logical> {
+        point.upscale(self.scale) + self.translation
+    }
+
+    pub(crate) fn unproject(self, point: Point<f64, Logical>) -> Point<f64, Logical> {
+        (point - self.translation).downscale(self.scale)
+    }
+}
+
 fn has_tiled_edge(top: &ToplevelSurface) -> bool {
     let states = top.current_state().states;
     states.contains(xdg_toplevel::State::TiledLeft)
@@ -206,6 +238,19 @@ impl Luma {
 
     pub(crate) fn window_work_area(&self, window: &Window) -> Option<Rectangle<i32, Logical>> {
         self.output_work_area(self.window_output(window)?)
+    }
+
+    /// Present an oversized native fullscreen surface without changing the
+    /// client geometry, configure state, or saved floating rectangle.
+    pub(crate) fn fullscreen_fit(&self, window: &Window) -> Option<FullscreenFit> {
+        window.toplevel()?;
+        if !self.window_is_fullscreen(window) {
+            return None;
+        }
+        FullscreenFit::new(
+            self.space.element_geometry(window)?,
+            self.window_output_rect(window)?,
+        )
     }
 
     /// Resize an ordinary mapped window when its output changes. Remember the
@@ -923,8 +968,11 @@ impl Luma {
                 continue;
             };
             let location = origin - window.geometry().loc;
-            if bounds.to_f64().contains(pos)
-                && window.is_in_input_region(&(pos - location.to_f64()))
+            let client_point = self
+                .fullscreen_fit(window)
+                .map_or(pos, |fit| fit.unproject(pos));
+            if bounds.to_f64().contains(client_point)
+                && window.is_in_input_region(&(client_point - location.to_f64()))
             {
                 if self.is_desktop_items(window) {
                     desktop_items = Some((window, location));

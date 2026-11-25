@@ -4,34 +4,42 @@ use smithay::{
     backend::input::TouchSlot,
     desktop::Window,
     input::touch::{DownEvent, MotionEvent, UpEvent},
-    reexports::wayland_server::{protocol::wl_surface::WlSurface, Resource},
-    utils::{Logical, Point, SERIAL_COUNTER},
+    utils::{IsAlive, Logical, Point, SERIAL_COUNTER},
 };
 
-use crate::Luma;
+use crate::{pointer_focus::PointerFocus, window_layout::FullscreenFit, Luma};
+
+struct TouchTarget {
+    window: Window,
+    focus: PointerFocus,
+    origin: Point<f64, Logical>,
+    fit: Option<FullscreenFit>,
+}
+
+impl TouchTarget {
+    fn event_position(&self, position: Point<f64, Logical>) -> Point<f64, Logical> {
+        self.focus.touch_position(position, self.origin)
+    }
+}
 
 #[derive(Default)]
 pub(crate) struct TouchSequence {
     slots: HashSet<TouchSlot>,
-    target: Option<(Window, WlSurface)>,
+    target: Option<TouchTarget>,
     pub(crate) shell_tap: Option<crate::shell_tap::ShellTap>,
     pub(crate) workspace_swipe: Option<crate::touch_workspace::TouchWorkspaceSwipe>,
 }
 
 impl Luma {
     fn validate_touch_target(&mut self) {
-        if self
-            .touch_sequence
-            .target
-            .as_ref()
-            .is_some_and(|(window, surface)| {
-                !surface.is_alive()
-                    || !self.window_is_presented(window)
-                    || self.modal_target(window) != *window
-                    || self.overview.scene.is_some()
-                    || self.popup_grab.is_some()
-            })
-        {
+        if self.touch_sequence.target.as_ref().is_some_and(|target| {
+            !target.focus.alive()
+                || !self.window_is_presented(&target.window)
+                || self.modal_target(&target.window) != target.window
+                || self.fullscreen_fit(&target.window) != target.fit
+                || self.overview.scene.is_some()
+                || self.popup_grab.is_some()
+        }) {
             self.cancel_touch_sequence();
         }
     }
@@ -79,11 +87,17 @@ impl Luma {
                     self.note_focus_choice_without_receipt();
                     self.activate(&window);
                 }
-                self.touch_sequence.target = Some((window, target.0.clone()));
-                focus = Some((target.0, origin));
+                focus = Some((target.surface.clone(), origin));
+                self.touch_sequence.target = Some(TouchTarget {
+                    fit: self.fullscreen_fit(&window),
+                    window,
+                    focus: target,
+                    origin,
+                });
             }
         }
-        if self.touch_sequence.target.is_some() {
+        if let Some(target) = self.touch_sequence.target.as_ref() {
+            let location = target.event_position(location);
             let touch = self.seat.get_touch().unwrap();
             // The implicit touch grab keeps later contacts on the original surface.
             touch.down(
@@ -113,10 +127,8 @@ impl Luma {
         }
         self.track_shell_tap(position);
         self.update_touch_workspace(slot, position);
-        if self.touch_sequence.target.is_none() {
-            return;
-        }
-        if let Some(location) = position {
+        if let Some((location, target)) = position.zip(self.touch_sequence.target.as_ref()) {
+            let location = target.event_position(location);
             let touch = self.seat.get_touch().unwrap();
             touch.motion(
                 self,
@@ -171,7 +183,7 @@ impl Luma {
             .touch_sequence
             .target
             .as_ref()
-            .is_some_and(|(target, _)| target == window)
+            .is_some_and(|target| &target.window == window)
         {
             self.cancel_touch_sequence();
         }

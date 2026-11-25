@@ -402,7 +402,7 @@ impl Luma {
             self.release_xwayland_file_drag(pointer.current_location());
             let physical = self
                 .surface_under(pointer.current_location())
-                .map(|(focus, _)| focus.0);
+                .map(|(focus, _)| focus.surface);
             gesture.is_some_and(|edge| self.observe_menu_primary_release(edge, physical))
         } else {
             false

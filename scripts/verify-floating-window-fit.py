@@ -240,13 +240,37 @@ def exercise_compact_minimum(desk, home, browser, result):
 <title>Luma Chrome fit</title>
 <style>
 textarea { position: fixed; inset: 12px; font-size: 20px; }
-@media (min-height: 400px) { textarea { background: rgb(240,168,36); } }
+button { display: none; position: fixed; top: 120px; width: 72px; height: 44px; border: 0; }
+#left { left: 12px; background: rgb(192, 52, 48); }
+#right { right: 12px; background: rgb(42, 174, 92); }
+@media (min-height: 400px) {
+    textarea { background: rgb(240,168,36); }
+    button { display: block; }
+}
 </style>
 <textarea aria-label="Resize input" placeholder="Resize input"></textarea>
+<button id="left">Left</button><button id="right">Right</button>
 <script>
 const field = document.querySelector('textarea');
+const hits = { left: 0, right: 0 };
+let start = 0;
+let drag = 0;
 function report() {
-    document.title = 'Luma Chrome fit ' + innerWidth + 'x' + innerHeight + ' ' + field.value;
+    document.title = `Luma Chrome fit ${innerWidth}x${innerHeight} edges=${hits.left},${hits.right} drag=${drag} ${field.value}`;
+}
+for (const button of document.querySelectorAll('button')) {
+    button.addEventListener('pointerdown', event => {
+        hits[button.id]++;
+        start = event.clientX;
+        button.setPointerCapture(event.pointerId);
+        report();
+    });
+    button.addEventListener('pointermove', event => {
+        if (event.buttons && button.id === 'right') {
+            drag = start - event.clientX;
+            report();
+        }
+    });
 }
 window.addEventListener('resize', report);
 field.addEventListener('pointerdown', () => { field.value = 'pointer '; report(); });
@@ -295,11 +319,18 @@ report();
         capture(desk.session['display'], desk.session['xauthority'], screenshot, desk.session['host_window'])
         result['compact_screenshot'] = str(screenshot.relative_to(ROOT))
 
+    def fullscreen_on(output):
+        width = max(output['width'], minimum[0])
+        height = output['height']
+        window = wait(lambda: w if (w := desk.window(CHROME)) and w['fullscreen']
+                      and not w['layout_pending'] and (w['width'], w['height']) == (width, height)
+                      and w['title'].startswith(f'Luma Chrome fit {width}x{height} ')
+                      else None, 'the fullscreen Chrome surface and viewport follow the live output')
+        assert (window['id'], window['pid']) == (original['id'], original['pid'])
+        return window
+
     desk.send('key', 'F11')
-    fullscreen = wait(lambda: window if (window := desk.window(CHROME))['fullscreen']
-                      and not window['layout_pending'] and window['height'] == compact_output['height']
-                      and window['title'].startswith(f"Luma Chrome fit {window['width']}x{window['height']} ")
-                      else None, 'Chrome presents a matching fullscreen surface and viewport on the compact output')
+    fullscreen = fullscreen_on(compact_output)
     result['compact_fullscreen'] = {name: fullscreen[name] for name in ('x', 'y', 'width', 'height')}
 
     def painted():
@@ -321,6 +352,47 @@ report();
     assert result['fullscreen_scope']['secondary_rgb'] != (240, 168, 36), result['fullscreen_scope']
     assert result['fullscreen_scope']['secondary_pointer_window'] != fullscreen['id'], result['fullscreen_scope']
     result['checks'].append('the fullscreen browser paints and receives pointer input only on its assigned output')
+
+    ratio = min(compact_output['width']/fullscreen['width'], compact_output['height']/fullscreen['height'])
+    left = compact_output['x'] + (compact_output['width']-fullscreen['width']*ratio)/2
+    top = compact_output['y'] + (compact_output['height']-fullscreen['height']*ratio)/2
+    def display_point(x, y):
+        return round(left + x*ratio), round(top + y*ratio)
+
+    left_pixel = display_point(24, 128)
+    right_pixel = display_point(fullscreen['width']-24, 128)
+    result['fitted_pixels'] = {'left': shot.getpixel(left_pixel), 'right': shot.getpixel(right_pixel),
+                               'letterbox': shot.getpixel((160, 36))}
+    assert result['fitted_pixels'] == {'left': (192, 52, 48), 'right': (42, 174, 92),
+                                       'letterbox': (0, 0, 0)}, result['fitted_pixels']
+    result['checks'].append('both opposite fullscreen edges paint at their fitted positions with black letterboxing')
+
+    desk.send('mousemove', *display_point(40, 144), 'click', 1)
+    wait(lambda: 'edges=1,0' in desk.window(CHROME)['title'], 'the fitted left button receives the primary click')
+    start_x = fullscreen['width']-40
+    desk.send('mousemove', *display_point(start_x, 144), 'mousedown', 1)
+    try:
+        wait(lambda: 'edges=1,1' in desk.window(CHROME)['title'], 'the fitted right button receives the held press')
+        desk.send('mousemove', *display_point(start_x-50, 144))
+        title = wait(lambda: title if (title := desk.window(CHROME)['title'])
+                     and re.search(r'drag=(49|50|51) ', title) else None,
+                     'a held pointer moves the original browser event by the matching 50 client pixels')
+        result['fitted_pointer_title'] = title
+    finally:
+        desk.send('mouseup', 1)
+    result['checks'].append('both fitted edge controls receive real pointer input and the held drag follows client coordinates')
+
+    expanded_fullscreen = fullscreen_on(resize(2560, 900))
+    assert (expanded_fullscreen['x'], expanded_fullscreen['y']) == (wide['x'], wide['y'])
+    assert 'edges=1,1 drag=50' in expanded_fullscreen['title']
+    result['expanded_fullscreen'] = {key: expanded_fullscreen[key] for key in ('x', 'y', 'width', 'height')}
+    shrunk_fullscreen = fullscreen_on(resize(640, 480))
+    assert 'edges=1,1 drag=50' in shrunk_fullscreen['title']
+    def refitted():
+        image = painted()
+        return image is not None and image.getpixel(left_pixel) == (192, 52, 48) and image.getpixel(right_pixel) == (42, 174, 92)
+    wait(refitted, 'both fitted edges are repainted after live fullscreen shrink')
+    result['checks'].append('the same fullscreen window expands to the full output and refits on live shrink')
 
     desk.send('key', 'F11')
     observe('after_fullscreen', area, compact_size)
@@ -359,7 +431,8 @@ def main():
              'crates/luma-compositor/src/window_placement.rs', 'crates/luma-compositor/src/tiling.rs',
              'crates/luma-compositor/src/startup_fit.rs', 'crates/luma-compositor/src/grabs/move_grab.rs',
              'crates/luma-compositor/src/grabs/resize_grab.rs', 'crates/luma-compositor/src/winit/render.rs',
-             'crates/luma-compositor/src/control.rs', 'scripts/validation_dock.py', 'scripts/capture.py',
+             'crates/luma-compositor/src/control.rs', 'crates/luma-compositor/src/state.rs',
+             'crates/luma-compositor/src/pointer_focus.rs', 'scripts/validation_dock.py', 'scripts/capture.py',
              'scripts/verify-floating-window-fit.py')
     result = dict(passed=False, remote=args.remote_input, live_output=args.live_output,
                   compact_minimum=args.compact_minimum, checks=[], windows={}, first_mapped={}, after_change={}, observed={},

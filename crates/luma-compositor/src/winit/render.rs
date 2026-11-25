@@ -743,8 +743,21 @@ fn append_window(
     renderer: &mut GlesRenderer,
     elements: &mut Vec<CropRenderElement<DesktopElement>>,
 ) {
-    let location =
-        state.space.element_location(window).unwrap() - window.geometry().loc - logical.loc;
+    let origin = state.space.element_location(window).unwrap() - window.geometry().loc;
+    if let Some(fit) = state.fullscreen_fit(window) {
+        let offset =
+            (fit.project(origin.to_f64()) - logical.loc.to_f64()).to_physical_precise_round(scale);
+        let surfaces = window.render_elements(renderer, (0, 0).into(), 1.0.into(), 1.0);
+        append_surfaces_at(
+            surfaces,
+            scale * fit.scale,
+            clip,
+            clip.loc + offset,
+            elements,
+        );
+        return;
+    }
+    let location = origin - logical.loc;
     let surfaces = window.render_elements(renderer, location.to_physical(1), 1.0.into(), 1.0);
     append_surfaces(surfaces, scale, clip, elements);
 }
@@ -755,9 +768,19 @@ fn append_surfaces(
     clip: Rectangle<i32, Physical>,
     elements: &mut Vec<CropRenderElement<DesktopElement>>,
 ) {
+    append_surfaces_at(surfaces, scale, clip, clip.loc, elements);
+}
+
+fn append_surfaces_at(
+    surfaces: Vec<WaylandSurfaceRenderElement<GlesRenderer>>,
+    scale: f64,
+    clip: Rectangle<i32, Physical>,
+    origin: Point<i32, Physical>,
+    elements: &mut Vec<CropRenderElement<DesktopElement>>,
+) {
     elements.extend(surfaces.into_iter().filter_map(|surface| {
         let scaled = RescaleRenderElement::from_element(surface, (0, 0).into(), scale);
-        let translated = RelocateRenderElement::from_element(scaled, clip.loc, Relocate::Relative);
+        let translated = RelocateRenderElement::from_element(scaled, origin, Relocate::Relative);
         CropRenderElement::from_element(DesktopElement::Surface(translated), 1.0, clip)
     }));
 }

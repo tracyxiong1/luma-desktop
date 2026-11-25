@@ -386,9 +386,21 @@ impl Luma {
         self.window_under(pos)
             .filter(|(window, _)| self.modal_target(window) == **window)
             .and_then(|(window, location)| {
-                window
-                    .surface_under(pos - location.to_f64(), WindowSurfaceType::ALL)
-                    .map(|(s, p)| (s.into(), (p + location).to_f64()))
+                let fit = self.fullscreen_fit(window);
+                let client_point = fit.map_or(pos, |fit| fit.unproject(pos));
+                let (surface, relative) = window
+                    .surface_under(client_point - location.to_f64(), WindowSurfaceType::ALL)?;
+                let origin = (relative + location).to_f64();
+                Some(if let Some(fit) = fit {
+                    crate::pointer_focus::PointerFocus::fitted(
+                        surface,
+                        pos,
+                        fit.project(origin),
+                        fit.scale,
+                    )
+                } else {
+                    (surface.into(), origin)
+                })
             })
     }
 }

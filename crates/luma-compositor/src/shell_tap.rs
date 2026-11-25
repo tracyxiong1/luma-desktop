@@ -51,7 +51,8 @@ impl Luma {
             .is_some_and(|(window, _)| self.is_shell(window))
         {
             let (surface, offset) = self.surface_under(at)?;
-            let commit = with_renderer_surface_state(&surface.0, |state| state.current_commit())?;
+            let commit =
+                with_renderer_surface_state(&surface.surface, |state| state.current_commit())?;
             return Some(Target::Surface(surface, offset, commit));
         }
         popup.map(|grab| Target::OutsidePopup(grab.serial()))

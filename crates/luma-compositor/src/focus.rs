@@ -705,7 +705,7 @@ impl Luma {
                     .start_data()
                     .focus
                     .as_ref()
-                    .is_some_and(|(s, _)| belongs(&s.0))
+                    .is_some_and(|(s, _)| belongs(&s.surface))
                     || grab
                         .downcast_ref::<MoveSurfaceGrab>()
                         .is_some_and(|g| g.window.as_ref() == Some(window))

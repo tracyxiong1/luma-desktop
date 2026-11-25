@@ -556,6 +556,45 @@ def main():
                     wait(lambda: state()['active'] == target, 'touch fixture changes to desktop '+target)
                 exercise_touch(send, clients, host_target, switch_desktop, record)
 
+                fullscreen_log = run/'fullscreen-touch.log'
+                child = launch(stack, fullscreen_log, [probe, '--fullscreen-touch'],
+                               dict(env, WAYLAND_DISPLAY=guest_socket, WAYLAND_DEBUG='0'))
+                mapped = inner_windows.window(child.pid, 'Gesture Probe')
+                window = wait(lambda: next((w for w in guest_control.state()['state']['windows']
+                                             if w['id'] == mapped['id'] and w['fullscreen']
+                                             and not w['layout_pending'] and w['buffer']), None),
+                              'the oversized raw Wayland client is fullscreen')
+                output = guest_control.state()['state']['outputs'][0]
+                ratio = min(output['width']/window['width'], output['height']/window['height'])
+                assert ratio < 1
+                left = output['x'] + (output['width'] - window['width'] * ratio)/2
+                top = output['y'] + (output['height'] - window['height'] * ratio)/2
+                host_offset = host_target['geometry_offset']
+
+                def fitted_contact(operation, ident, x, y):
+                    send(operation, id=ident, x=host_target['x']-host_offset['x']+left+x*ratio,
+                         y=host_target['y']-host_offset['y']+top+y*ratio)
+
+                def expect_contact(operation, ident, x, y):
+                    prefix = f'touch {operation} {ident} '
+                    line = wait(lambda: next((line for line in fullscreen_log.read_text().splitlines()
+                                              if line.startswith(prefix)), None), prefix)
+                    px, py = map(float, line.removeprefix(prefix).split())
+                    assert abs(px-x) < .05 and abs(py-y) < .05, (line, x, y)
+
+                right = window['width']-24
+                fitted_contact('touch_down', 75, 24, 120)
+                expect_contact('down', 75, 24, 120)
+                fitted_contact('touch_down', 76, right, 120)
+                expect_contact('down', 76, right, 120)
+                fitted_contact('touch_motion', 76, right-50, 160)
+                expect_contact('motion', 76, right-50, 160)
+                send('touch_up', id=76)
+                send('touch_up', id=75)
+                wait(lambda: 'touch up 75' in fullscreen_log.read_text(), 'fitted contacts release normally')
+                stop(child)
+                record('both fullscreen edges and held multi-touch motion map to the original client coordinate space')
+
             stop(inner)
             profile = run/'profile'
             lease_profile = SessionProfile(profile)

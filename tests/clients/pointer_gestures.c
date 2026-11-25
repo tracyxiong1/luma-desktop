@@ -206,28 +206,28 @@ static const struct xdg_wm_base_listener shell_listener = { .ping = ping };
 
 static void configure(void *data, struct xdg_surface *xdg, uint32_t serial)
 {
-    (void)data;
+    const int *dimensions = data;
+    const int width = dimensions[0], height = dimensions[1], length = width * height * 4;
     xdg_surface_ack_configure(xdg, serial);
     static int drawn;
     if (drawn++)
         return;
-    enum { WIDTH = 400, HEIGHT = 250, LENGTH = WIDTH * HEIGHT * 4 };
     int fd = memfd_create("gesture-probe", MFD_CLOEXEC);
-    if (fd < 0 || ftruncate(fd, LENGTH))
+    if (fd < 0 || ftruncate(fd, length))
         abort();
-    uint32_t *pixels = mmap(NULL, LENGTH, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
+    uint32_t *pixels = mmap(NULL, length, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     if (pixels == MAP_FAILED)
         abort();
-    for (int index = 0; index < LENGTH / 4; index++)
+    for (int index = 0; index < length / 4; index++)
         pixels[index] = 0xff4278cf;
-    struct wl_shm_pool *pool = wl_shm_create_pool(shm, fd, LENGTH);
-    struct wl_buffer *buffer = wl_shm_pool_create_buffer(pool, 0, WIDTH, HEIGHT, WIDTH * 4,
+    struct wl_shm_pool *pool = wl_shm_create_pool(shm, fd, length);
+    struct wl_buffer *buffer = wl_shm_pool_create_buffer(pool, 0, width, height, width * 4,
                                                           WL_SHM_FORMAT_XRGB8888);
     wl_shm_pool_destroy(pool);
-    munmap(pixels, LENGTH);
+    munmap(pixels, length);
     close(fd);
     wl_surface_attach(surface, buffer, 0, 0);
-    wl_surface_damage(surface, 0, 0, WIDTH, HEIGHT);
+    wl_surface_damage(surface, 0, 0, width, height);
     wl_surface_commit(surface);
 }
 
@@ -262,6 +262,8 @@ int main(int argc, char **argv)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);
     record_scroll = argc == 2 && !strcmp(argv[1], "--scroll");
+    int fullscreen = argc == 2 && !strcmp(argv[1], "--fullscreen-touch");
+    int dimensions[2] = { fullscreen ? 2800 : 400, fullscreen ? 480 : 250 };
     struct wl_display *display = wl_display_connect(NULL);
     if (!display)
         return 1;
@@ -269,7 +271,7 @@ int main(int argc, char **argv)
     wl_registry_add_listener(registry, &registry_listener, NULL);
     if (wl_display_roundtrip(display) < 0 || !compositor || !shm || !seat || !shell || !manager)
         return 2;
-    if (argc == 2 && !strcmp(argv[1], "--touch")) {
+    if (fullscreen || (argc == 2 && !strcmp(argv[1], "--touch"))) {
         if (wl_display_roundtrip(display) < 0 || !(capabilities & WL_SEAT_CAPABILITY_TOUCH)) {
             fputs("seat did not advertise touch\n", stderr);
             return 3;
@@ -295,7 +297,9 @@ int main(int argc, char **argv)
     struct xdg_toplevel *window = xdg_surface_get_toplevel(xdg);
     xdg_toplevel_set_title(window, "Gesture Probe");
     xdg_toplevel_set_app_id(window, "org.luma.GestureProbe");
-    xdg_surface_add_listener(xdg, &surface_listener, NULL);
+    if (fullscreen)
+        xdg_toplevel_set_fullscreen(window, NULL);
+    xdg_surface_add_listener(xdg, &surface_listener, dimensions);
     wl_surface_commit(surface);
     while (wl_display_dispatch(display) >= 0)
         ;

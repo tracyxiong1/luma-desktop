@@ -364,7 +364,7 @@ fn check_grab(
 
     let (focus, _) = start_data.focus.as_ref()?;
     // If the focus was for a different surface, ignore the request.
-    if !focus.0.id().same_client_as(&surface.id()) {
+    if !focus.surface.id().same_client_as(&surface.id()) {
         return None;
     }
 
@@ -447,6 +447,13 @@ impl Luma {
         // The target geometry for the positioner should be relative to its parent's geometry, so
         // we will compute that here.
         let mut target = output_geo;
+        if let Some(fit) = self.fullscreen_fit(window) {
+            target = Rectangle::from_extremities(
+                fit.unproject(output_geo.loc.to_f64()).to_i32_ceil(),
+                fit.unproject((output_geo.loc + output_geo.size.to_point()).to_f64())
+                    .to_i32_floor(),
+            );
+        }
         target.loc -= get_popup_toplevel_coords(&PopupKind::Xdg(popup.clone()));
         target.loc -= window_geo.loc;
 

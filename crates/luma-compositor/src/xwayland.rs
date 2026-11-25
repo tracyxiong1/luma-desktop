@@ -69,15 +69,31 @@ impl XWaylandShellHandler for Luma {
 delegate_xwayland_shell!(Luma);
 
 impl Luma {
-    fn xwayland_drop_site(&self, location: Point<f64, Logical>) -> Option<XdndImportTarget> {
+    fn xwayland_drop_site(
+        &self,
+        location: Point<f64, Logical>,
+    ) -> Option<(XdndImportTarget, Point<f64, Logical>)> {
         let (surface, offset) = self.surface_under(location)?;
         let (window, _) = self.window_under(location)?;
         window.toplevel()?;
-        Some(XdndImportTarget {
-            surface: surface.0,
-            offset,
-            bounds: self.space.element_bbox(window)?,
-        })
+        let origin = surface.displayed_origin(offset);
+        let mut bounds = self.space.element_bbox(window)?;
+        if let Some(fit) = self.fullscreen_fit(window) {
+            bounds = Rectangle::from_extremities(
+                fit.project(bounds.loc.to_f64()).to_i32_round(),
+                fit.project((bounds.loc + bounds.size.to_point()).to_f64())
+                    .to_i32_round(),
+            )
+            .intersection(self.window_output_rect(window)?)?;
+        }
+        Some((
+            XdndImportTarget {
+                surface: surface.surface,
+                offset: origin,
+                bounds,
+            },
+            origin + (location - offset),
+        ))
     }
 
     fn xwayland_drag_origin(&self) -> Option<(X11Surface, Serial, Point<f64, Logical>)> {
@@ -95,7 +111,7 @@ impl Luma {
         self.mapped_windows
             .iter()
             .filter_map(Window::x11_surface)
-            .find(|x11| x11.wl_surface().as_ref() == Some(&focus.0))
+            .find(|x11| x11.wl_surface().as_ref() == Some(&focus.surface))
             .map(|x11| (x11.clone(), grab, pointer.current_location()))
     }
 
@@ -119,19 +135,20 @@ impl Luma {
         if !self.xwayland_file_drag_has_grab() {
             return;
         }
-        let site = self.xwayland_drop_site(location);
+        let target = self.xwayland_drop_site(location);
+        let site = target.as_ref().map(|(site, _)| site);
         let wm = self.xwm.as_mut().unwrap();
-        if let Err(error) = wm.move_xdnd_import(site.clone()) {
+        if let Err(error) = wm.move_xdnd_import(site.cloned()) {
             tracing::warn!(%error, "failed to position the XWayland drop site");
             self.cancel_xwayland_file_drag();
             return;
         }
-        let current = site.and_then(|site| wm.xdnd_import_offer(&site));
+        let current = site.and_then(|site| wm.xdnd_import_offer(site));
         if let Some(offer) = self.xwayland_file_offer.as_mut() {
-            if current == Some(offer.id) {
+            if let Some((_, point)) = target.filter(|_| current == Some(offer.id)) {
                 offer.drag.external_motion(
                     (offer.target.surface.clone(), offer.target.offset),
-                    location,
+                    point,
                     serial,
                     time,
                 );
@@ -143,7 +160,7 @@ impl Luma {
 
     pub(crate) fn release_xwayland_file_drag(&mut self, location: Point<f64, Logical>) {
         if self.xwayland_file_drag_has_grab() {
-            let target = self.xwayland_drop_site(location);
+            let target = self.xwayland_drop_site(location).map(|(site, _)| site);
             let wm = self.xwm.as_mut().unwrap();
             wm.release_xdnd_import(target.as_ref(), &self.loop_handle);
             if !wm.xdnd_import_pending() {
@@ -197,12 +214,13 @@ impl Luma {
         let pointer = self.seat.get_pointer().filter(|_| grabbed);
         let over_native_target = pointer.as_ref().is_some_and(|pointer| {
             self.xwayland_file_offer.as_ref().is_some_and(|offer| {
-                self.xwayland_drop_site(pointer.current_location()).as_ref() == Some(&offer.target)
+                self.xwayland_drop_site(pointer.current_location())
+                    .is_some_and(|(site, _)| site == offer.target)
             })
         });
         let origin = pointer
             .and_then(|pointer| pointer.grab_start_data())
-            .and_then(|start| start.focus.map(|(focus, _)| focus.0));
+            .and_then(|start| start.focus.map(|(focus, _)| focus.surface));
         self.cancel_xwayland_file_drag();
 
         // The X11 toolkit also holds an input grab. Cancel it while the original
@@ -267,7 +285,7 @@ impl Luma {
         let pointer = self.seat.get_pointer()?;
         let grab = pointer.grab_start_data()?;
         // Require the actual pointer grab to belong to this window, not another X11 client.
-        if grab.focus.as_ref().map(|(s, _)| &s.0) != surface.wl_surface().as_ref() {
+        if grab.focus.as_ref().map(|(s, _)| &s.surface) != surface.wl_surface().as_ref() {
             return None;
         }
         Some((window, grab))
@@ -323,6 +341,12 @@ impl XwmHandler for Luma {
                 if !self.xwayland_file_drag_has_grab() {
                     return;
                 }
+                let Some((_, point)) = self
+                    .xwayland_drop_site(location)
+                    .filter(|(site, _)| site == &target)
+                else {
+                    return;
+                };
                 self.withdraw_xwayland_file_offer();
                 let metadata = data_device::SourceMetadata {
                     mime_types: vec!["text/uri-list".to_owned()],
@@ -336,7 +360,7 @@ impl XwmHandler for Luma {
                 );
                 drag.external_motion(
                     (target.surface.clone(), target.offset),
-                    location,
+                    point,
                     SERIAL_COUNTER.next_serial(),
                     self.start_time.elapsed().as_millis() as u32,
                 );
