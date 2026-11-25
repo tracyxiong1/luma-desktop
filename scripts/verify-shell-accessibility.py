@@ -96,16 +96,20 @@ def source_hashes(with_orca=False):
 
 
 def qt_mapping(pid, build):
-    maps = Path(f'/proc/{pid}/maps').read_text().splitlines()
     expected = {'/libQt6WaylandClient.so.': build['library_sha256'],
                 '/libQt6Gui.so.': build['gui_library_sha256'],
                 '/wayland-shell-integration/libxdg-shell.so': build['xdg_shell_plugin_sha256']}
+
+    def mapped():
+        lines = Path(f'/proc/{pid}/maps').read_text().splitlines()
+        paths = {name: {line.split(maxsplit=5)[-1] for line in lines if name in line} for name in expected}
+        return paths if all(paths.values()) else None
+
     values = {}
-    for name, checksum in expected.items():
-        paths = {line.split(maxsplit=5)[-1] for line in maps if name in line}
-        assert paths and not any(path.endswith(' (deleted)') for path in paths), (name, paths)
+    for name, paths in wait(mapped, 'the session process has loaded Qt Wayland and its shell plugin').items():
+        assert not any(path.endswith(' (deleted)') for path in paths), (name, paths)
         hashes = {path: digest(Path(path)) for path in paths}
-        assert all(value == checksum for value in hashes.values()), hashes
+        assert all(value == expected[name] for value in hashes.values()), hashes
         values.update(hashes)
     return dict(pid=pid, library_sha256=values)
 
@@ -171,16 +175,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output-dir', type=Path)
     parser.add_argument('--expected-compositor-sha256')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--with-ime', action='store_true', help='also verify fresh Fcitx preedit/commit after popup close')
-    parser.add_argument('--orca-runtime', type=Path, help='also verify speech in the native AT-SPI entry suite')
+    parser.add_argument('--orca-runtime', type=Path, help='also verify speech in an entry suite')
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--rapid-reopen-only', type=int, metavar='COUNT',
                         help='only exercise 1–100 immediate Escape/reopen cycles and final editor input')
     modes.add_argument('--accessible-entry-only', action='store_true')
     modes.add_argument('--remote-entry-gate-only', action='store_true')
     args = parser.parse_args()
-    if args.orca_runtime and not args.accessible_entry_only:
-        parser.error('--orca-runtime requires --accessible-entry-only')
+    if args.orca_runtime and not (args.accessible_entry_only or args.remote_entry_gate_only):
+        parser.error('--orca-runtime requires --accessible-entry-only or --remote-entry-gate-only')
     if args.rapid_reopen_only is not None and not 1 <= args.rapid_reopen_only <= 100:
         parser.error('--rapid-reopen-only must be between 1 and 100')
     run = (args.output_dir or ROOT/'.local/verification'/
@@ -250,6 +255,34 @@ def main():
     def launcher_result():
         return next((row for row in diagnostic().get('filtered_catalog', []) if row['desktop_id'] == fixture_id), None)
 
+    def catalog_event_mark():
+        events = accessibility.request('events')
+        return events[-1]['sequence'] if events else 0
+
+    def catalog_feedback(name, after):
+        standard = any(value.casefold().rstrip(':') == 'object:announcement'
+                       for value in accessibility.request('registered_event_types'))
+        if standard:
+            announcements = [event for event in accessibility.request('events', after=after)
+                             if event['member'] == 'Announcement' and event['args'][3] == name]
+            assert len(announcements) == 1 and announcements[0]['args'][1:3] == [1, 0], announcements
+            event = announcements[0]
+            node = wait(lambda: next((item for item in accessibility.snapshot()
+                                      if item.get('name') == name and item.get('role') == 'label'
+                                      and item.get('service') == event['sender'] and item.get('path') == event['path']
+                                      and 'showing' in item.get('states', [])), None),
+                        'the visible label that sent the announcement')
+            assert not accessibility.find(name, 'notification')
+        else:
+            node = accessibility.node(name, 'notification')
+            events = [event for event in accessibility.request('events', after=after)
+                      if event['sender'] == node['service'] and event['path'] == node['path']]
+            announcements = [event for event in events if event['member'] == 'Announcement']
+            assert not announcements and any(event['member'] == 'StateChanged'
+                                             and event['args'][:2] == ['showing', 1] for event in events), events
+        assert 'focused' not in node['states']
+        return dict(role=node['role'], standard=standard, events=announcements)
+
     def probe():
         row = launch()
         return read(session_dir/'applications'/row['instance']/'probe.json') if row else {}
@@ -258,10 +291,24 @@ def main():
         row = launch()
         return next((w for w in state()['windows'] if row and w['pid'] == row['pid'] and w['mapped']), None)
 
+    def visible_point(rect, blocked):
+        x, y, width, height = rect
+        return next(((px, py) for py in range(y + 8, y + height - 8, 8)
+                     for px in range(x + 8, x + width - 8, 8)
+                     if not any(bx <= px < bx + bw and by <= py < by + bh for bx, by, bw, bh in blocked)), None)
+
+    def covering_rects(windows, editor_id):
+        return [[w['x'], w['y'], w['width'], w['height']] for w in windows
+                if w['id'] != editor_id and w['visible'] and w['role'] != 'background']
+
     def click_note(suffix):
         editor = note()
-        scale = state()['outputs'][0]['scale']
-        ev('mousemove', round((editor['x']+100)*scale), round((editor['y']+200)*scale), 'click', 1)
+        current = state()
+        rect = [editor['x']+24, editor['y']+84, editor['width']-48, editor['height']-108]
+        point = visible_point(rect, covering_rects(current['windows'], editor['id']))
+        assert point, 'No exposed Notes editor after closing the popup'
+        scale = current['outputs'][0]['scale']
+        ev('mousemove', *(round(axis*scale) for axis in point), 'click', 1)
         returned(suffix)
 
     def open_directory():
@@ -304,6 +351,71 @@ def main():
         ev('type', '--clearmodifiers', '--', suffix)
         expected_text += suffix
         wait(lambda: note_text() == expected_text, 'actual original editor input after close')
+
+    def exercise_orca_catalog_feedback():
+        nonlocal stage
+        stage = 'Orca reports empty results and an unavailable launch without losing search focus'
+        checkpoint = orca.checkpoint()
+        event_mark = catalog_event_mark()
+        search('Private fixture with no application match')
+        wait(lambda: not diagnostic()['filtered_catalog'], 'actual empty search')
+        empty = orca.hear(checkpoint, 'No applications found')
+        empty_event = catalog_feedback('No applications found', event_mark)
+        accessibility.node('Search applications', 'text', focused=True)
+        search('A11y Retry')
+        failed = wait(lambda: (row := launcher_result()) and row.get('launch_blocked') and row,
+                      'application preflight reports a missing executable')
+        checkpoint = orca.checkpoint()
+        event_mark = catalog_event_mark()
+        ev('key', 'Return')
+        failure = 'A11y Retry. Unavailable. '+failed['detail']
+        unavailable = orca.hear(checkpoint, failed['detail'])
+        failure_event = catalog_feedback(failure, event_mark)
+        assert launch() is None
+        accessibility.node('Search applications', 'text', focused=True)
+        record('Orca speaks no-results and failed launch status while the query remains editable',
+               empty=empty, unavailable=unavailable, empty_event=empty_event, failure_event=failure_event)
+
+        stage = 'Orca repeats the unavailable reason when the focused result is retried'
+        checkpoint = orca.checkpoint()
+        ev('key', 'Down')
+        accessibility.node('A11y Retry', 'list item', focused=True, selected=True)
+        orca.hear(checkpoint, 'A11y Retry')
+        attempts = []
+        for _ in range(2):
+            checkpoint = orca.checkpoint()
+            event_mark = catalog_event_mark()
+            ev('key', 'Return')
+            speech = orca.hear(checkpoint, failed['detail'])
+            attempts.append(dict(speech=speech, feedback=catalog_feedback(failure, event_mark)))
+            accessibility.node('A11y Retry', 'list item', focused=True, selected=True)
+            assert launch() is None
+        record('Orca repeats the reason for each attempt without moving result focus', attempts=attempts)
+        ev('key', 'Up')
+        accessibility.node('Search applications', 'text', focused=True)
+
+        stage = 'live repair withdraws the failure and a fresh keyboard action runs the original entry'
+        install_fixture_entry(run/'catalog', fixture_id, 'A11y Retry',
+            [str(ROOT/'.local/venv/bin/python'), str(ROOT/'tests/clients/launcher_probe.py')],
+            visible=True, app_ids=['org.luma.LauncherProbe'])
+        wait(lambda: (row := launcher_result()) and not row['launch_blocked'], 'the open query receives the repaired entry')
+        wait(lambda: accessibility.find(failure) is None, 'stale failure feedback is withdrawn')
+        assert accessibility.node('Search applications', 'text', focused=True)['text'] == 'A11y Retry'
+        checkpoint = orca.checkpoint()
+        ev('key', 'Down')
+        accessibility.node('A11y Retry', 'list item', focused=True, selected=True)
+        spoken = orca.hear(checkpoint, 'A11y Retry')
+        ev('key', 'Return')
+        client = wait(lambda: (window := fixture_window()) and window['active'] and window['buffer'] and window,
+                      'the repaired desktop ID maps a real window and receives focus')
+        own(client['pid'])
+        wait(lambda: not diagnostic().get('catalog_popup_visible'), 'a successful launch closes the directory')
+        ev('type', '--clearmodifiers', '--', 'orca-keyboard-retry')
+        wait(lambda: probe().get('windows') and probe()['windows'][0]['text'] == 'orca-keyboard-retry',
+             'real keyboard input reaches the launched client')
+        assert note_text() == expected_text
+        record('The repaired result is spoken and launches from the same query by keyboard',
+               result=spoken, window=client['id'])
 
     def rapid_reopen(count):
         nonlocal stage
@@ -355,7 +467,8 @@ def main():
                                   f'A11y Result {index:02}', ['/bin/true'], visible=True)
         install_fixture_entry(run/'catalog', fixture_id, 'A11y Retry', [str(run/'missing-executable')],
                               visible=True, app_ids=['org.luma.LauncherProbe'])
-        command = [str(ROOT/'scripts/run-session.sh'), '--with-demo', '--output-dir', str(session_dir)]
+        command = [str(ROOT/'scripts/run-session.sh'), '--with-demo', '--output-dir', str(session_dir),
+                   '--profile', args.profile]
         command += ['--with-remote'] if args.remote_entry_gate_only else ['--max-output-size', '3200x2400']
         if args.with_ime:
             command.append('--with-ime')
@@ -421,6 +534,18 @@ def main():
             returned('-remote-escape')
             assert note()['id'] == origin['id']
             record('authenticated keyboard closure returns input to the original Notes window')
+            if args.orca_runtime:
+                orca = OrcaSpeech(args.orca_runtime, session, run)
+                record('Orca starts actual eSpeak NG speech', speech=orca.start())
+                ev('key', 'Super_L+F6')
+                wait(lambda: diagnostic().get('switcher_ui', {}).get('dock_focus') == 'launcher',
+                     'authenticated keyboard focuses the Launcher button')
+                accessibility.node('Applications', 'push button', focused=True)
+                ev('key', 'space')
+                search_field = accessibility.node('Search applications', 'text', focused=True)
+                record('authenticated RFB reaches the editable search field in the active screen-reader session',
+                       search=search_field)
+                exercise_orca_catalog_feedback()
         elif args.accessible_entry_only:
             if args.orca_runtime:
                 stage = 'private screen reader starts while Notes is focused'
@@ -514,7 +639,7 @@ def main():
                 ev('key', 'Super_L+F6')
                 wait(lambda: diagnostic().get('switcher_ui', {}).get('dock_focus') == 'launcher', 'actual Dock entry')
                 accessibility.node('Applications', 'push button', focused=True)
-                spoken_entry = orca.hear(checkpoint, 'Applications push button')
+                spoken_entry = orca.hear(checkpoint, 'Applications')
                 checkpoint = orca.checkpoint()
                 ev('key', 'space')
                 accessibility.node('Search applications', 'text', focused=True)
@@ -522,48 +647,7 @@ def main():
                 record('Orca speaks the keyboard Launcher entry and the focused search field',
                        entry=spoken_entry, search=spoken_search)
 
-                stage = 'Orca reports empty results and an unavailable launch without losing search focus'
-                checkpoint = orca.checkpoint()
-                search('Private fixture with no application match')
-                wait(lambda: not diagnostic()['filtered_catalog'], 'actual empty search')
-                accessibility.node('No applications found', 'notification')
-                empty = orca.hear(checkpoint, 'No applications found')
-                accessibility.node('Search applications', 'text', focused=True)
-                search('A11y Retry')
-                failed = wait(lambda: (row := launcher_result()) and row.get('launch_blocked') and row,
-                              'application preflight reports a missing executable')
-                checkpoint = orca.checkpoint()
-                ev('key', 'Return')
-                failure = 'A11y Retry. Unavailable. '+failed['detail']
-                accessibility.node(failure, 'notification')
-                unavailable = orca.hear(checkpoint, failed['detail'])
-                assert launch() is None
-                accessibility.node('Search applications', 'text', focused=True)
-                record('Orca speaks no-results and failed launch status while the query remains editable',
-                       empty=empty, unavailable=unavailable)
-
-                stage = 'live repair withdraws the failure and a fresh keyboard action runs the original entry'
-                install_fixture_entry(run/'catalog', fixture_id, 'A11y Retry',
-                    [str(ROOT/'.local/venv/bin/python'), str(ROOT/'tests/clients/launcher_probe.py')],
-                    visible=True, app_ids=['org.luma.LauncherProbe'])
-                wait(lambda: (row := launcher_result()) and not row['launch_blocked'], 'the open query receives the repaired entry')
-                wait(lambda: accessibility.find(failure, 'notification') is None, 'stale failure notification is withdrawn')
-                assert accessibility.node('Search applications', 'text', focused=True)['text'] == 'A11y Retry'
-                checkpoint = orca.checkpoint()
-                ev('key', 'Down')
-                accessibility.node('A11y Retry', 'list item', focused=True, selected=True)
-                spoken = orca.hear(checkpoint, 'A11y Retry')
-                ev('key', 'Return')
-                client = wait(lambda: (window := fixture_window()) and window['active'] and window['buffer'] and window,
-                              'the repaired desktop ID maps a real window and receives focus')
-                own(client['pid'])
-                wait(lambda: not diagnostic().get('catalog_popup_visible'), 'a successful launch closes the directory')
-                ev('type', '--clearmodifiers', '--', 'orca-keyboard-retry')
-                wait(lambda: probe().get('windows') and probe()['windows'][0]['text'] == 'orca-keyboard-retry',
-                     'real keyboard input reaches the launched client')
-                assert note_text() == expected_text
-                record('The repaired result is spoken and launches from the same query by keyboard',
-                       result=spoken, window=client['id'])
+                exercise_orca_catalog_feedback()
         elif args.rapid_reopen_only:
             rapid_reopen(args.rapid_reopen_only)
         else:
@@ -616,17 +700,18 @@ def main():
             failed = wait(lambda: (row := launcher_result()) and row.get('launch_blocked') and row,
                           'application preflight reports a missing executable')
             ev('key', 'Down')
+            event_mark = catalog_event_mark()
             ev('key', 'Return')
             row = accessibility.node('A11y Retry', 'list item', focused=True, selected=True)
             assert 'Unavailable' in row['description'] and 'executable' in row['description']
             assert any(a[0] == 'Press' for a in row['actions'])
-            wait(lambda: any(e['member'] == 'Announcement' and e['args'][3] == 'A11y Retry. Unavailable. '+failed['detail']
-                             for e in accessibility.request('events')), 'actual failure announcement event')
+            feedback = catalog_feedback('A11y Retry. Unavailable. '+failed['detail'], event_mark)
             assert launch() is None
             snapshot('retryable-failure')
             ev('key', 'Escape')
             returned('-escape')
-            record('unavailable launch announces its reason through AT-SPI, preserves its Press action and Escape restores editable text', text=expected_text)
+            record('unavailable launch announces its reason through AT-SPI, preserves its Press action and Escape restores editable text',
+                   text=expected_text, feedback=feedback)
 
             stage = 'AT-SPI retry starts a real editable application'
             open_directory()
@@ -685,14 +770,9 @@ def main():
                 return [window['x'] + x - fx, window['y'] + y - fy, width, height]
 
             text_rect = global_rect(text_node, note_frame, editor)
-            blocked = [[w['x'], w['y'], w['width'], w['height']] for w in hit_state['windows']
-                       if w['id'] != editor['id'] and w['visible']]
+            blocked = covering_rects(hit_state['windows'], editor['id'])
             blocked.append(global_rect(popup, shell_frame, shell))
-            left, top, width, height = text_rect
-            point = next(((x, y) for y in range(top + 8, top + height - 8, 8)
-                          for x in range(left + 8, left + width - 8, 8)
-                          if not any(bx <= x < bx + bw and by <= y < by + bh
-                                     for bx, by, bw, bh in blocked)), None)
+            point = visible_point(text_rect, blocked)
             result['outside_click'] = dict(state=hit_state, text_rect=text_rect,
                 blocked_rects=blocked, point=point, text_node=text_node, note_frame=note_frame,
                 popup=popup, shell_frame=shell_frame)

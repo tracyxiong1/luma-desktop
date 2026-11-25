@@ -51,7 +51,9 @@ def exercise(desk, home, atspi, orca, record):
     search_view(desk, ALL, [])
     empty = hear(mark, 'No files found')
     atspi.node('Search filenames', 'text', focused=True)
-    atspi.node('Search filenames. No files found', 'notification')
+    standard = any(value.casefold().rstrip(':') == 'object:announcement'
+                   for value in atspi.request('registered_event_types'))
+    atspi.node('Search filenames. No files found', 'label' if standard else 'notification')
     record('filename search exposes its mode and reports settled empty results without moving focus', speech=empty)
 
     mark = checkpoint()
@@ -113,7 +115,7 @@ def exercise(desk, home, atspi, orca, record):
         assert not desk.window(DOCUMENTS['APP'])
     finally:
         desk.send('keyup', 'Return')
-    confirm_speech = hear(mark, 'Open push button')
+    confirm_speech = hear(mark, 'Open button' if standard else 'Open push button')
     atspi.node('Open', 'push button', focused=True)
     assert not desk.window(DOCUMENTS['APP'])
     desk.send('key', 'Return')

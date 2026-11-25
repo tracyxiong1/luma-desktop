@@ -380,6 +380,17 @@ ApplicationWindow {
                     property string openingKey: ""
                     property string pendingAction: ""
                     property string actionError: ""
+                    property string unavailableTarget: ""
+                    readonly property var unavailableItem: {
+                        const item = unavailableTarget && applicationList.currentItem
+                        return item && item.launchOwnerKey === unavailableTarget && item.launchError
+                            ? item : null
+                    }
+                    function clearUnavailableTarget() {
+                        if (!unavailableItem) unavailableTarget = ""
+                    }
+                    onUnavailableItemChanged: if (!unavailableItem && unavailableTarget.length)
+                        Qt.callLater(clearUnavailableTarget)
                     property string keyboardHandle: ""
                     property int keyboardKey: 0
                     readonly property string searchMode: desktop.directory.fileMode ? "file" : desktop.directory.systemMode ? "system" : "app"
@@ -461,10 +472,8 @@ ApplicationWindow {
                     function allowLaunch(item) {
                         if (!item.launchError.length) return true
                         actionError = ""
-                        if (applicationSearch.activeFocus)
-                            applicationSearch.unavailableTarget = item.launchTarget
-                        else
-                            item.announceLaunchError()
+                        unavailableTarget = item.launchOwnerKey
+                        catalogFeedbackSpeech.queue()
                         desktop.directory.refresh()
                         return false
                     }
@@ -529,9 +538,12 @@ ApplicationWindow {
                         desktop.directory.popup(true)
                         desktop.directory.refresh()
                         applicationSearch.forceActiveFocus()
+                        catalogFeedbackSpeech.queue()
                     }
                     onAboutToHide: {
                         cancelAttempt()
+                        unavailableTarget = ""
+                        catalogFeedbackSpeech.visible = false
                         desktop.cancelLaunchMenu(applicationDirectory)
                         openingKey = ""
                     }
@@ -609,21 +621,13 @@ ApplicationWindow {
                                 : desktop.directory.fileMode ? applicationDirectory.fileSearchName : "Search applications"
                             Accessible.description: applicationDirectory.automationMode ? "Edit the instructions to update the preview."
                                 : "Type two greater-than signs for automation, one for desktop actions, one question mark for filenames, or two for document text."
-                            readonly property var unavailableItem: {
-                                const item = applicationList.currentItem
-                                return unavailableTarget && item && item.launchTarget === unavailableTarget && item.launchError
-                                    ? item : null
-                            }
-                            onUnavailableItemChanged: if (!unavailableItem) unavailableTarget = ""
                             readonly property bool emptyResults: applicationDirectory.opened && !applicationDirectory.automationMode
                                 && !desktop.directory.fileMode
                                 && (desktop.directory.systemMode ? desktop.ready : desktop.directory.ready)
                                 && desktop.directory.count === 0
                             property bool settledEmpty: false
-                            property string unavailableTarget: ""
                             Timer {
                                 id: emptySearchDelay
-                                interval: 250
                                 onTriggered: applicationSearch.settledEmpty = true
                             }
                             function updateEmptyFeedback() {
@@ -631,6 +635,8 @@ ApplicationWindow {
                                     emptySearchDelay.stop()
                                     settledEmpty = false
                                 } else if (!settledEmpty) {
+                                    // Legacy notifications can be interrupted by queued keyboard input.
+                                    emptySearchDelay.interval = desktop.hasAnnouncementListener() ? 250 : 1200
                                     emptySearchDelay.restart()
                                 }
                             }
@@ -639,7 +645,7 @@ ApplicationWindow {
                             onTextChanged: {
                                 applicationDirectory.cancelAttempt()
                                 applicationDirectory.actionError = ""
-                                unavailableTarget = ""
+                                applicationDirectory.unavailableTarget = ""
                                 desktop.directory.search(text)
                                 applicationList.currentIndex = applicationList.count > 0 ? 0 : -1
                                 updateEmptyFeedback()
@@ -648,7 +654,7 @@ ApplicationWindow {
                             onActiveFocusChanged: {
                                 Qt.callLater(shellWindow.recordSwitcherUi)
                                 if (!activeFocus) {
-                                    unavailableTarget = ""
+                                    applicationDirectory.unavailableTarget = ""
                                     applicationDirectory.cancelKeyboard()
                                 }
                             }
@@ -734,6 +740,7 @@ ApplicationWindow {
                             clip: true
                             spacing: theme.tokens.space.xs
                             currentIndex: -1
+                            onCurrentIndexChanged: applicationDirectory.unavailableTarget = ""
                             onCountChanged: {
                                 if (count === 0) {
                                     const returnToSearch = activeFocus && desktop.directory.fileMode && applicationDirectory.opened
@@ -850,9 +857,6 @@ ApplicationWindow {
                                 readonly property string launchOwnerKey: "catalog:" + catalogInfo.id + ":" + launchTarget
                                 property string activationHandle: ""
                                 property int activationKey: 0
-                                function announceLaunchError() {
-                                    Accessible.announce(launchErrorMessage, Accessible.Polite)
-                                }
                                 function cancelActivation() {
                                     if (activationHandle.length) desktop.cancelLaunchAction(activationHandle)
                                     activationHandle = ""
@@ -1024,17 +1028,39 @@ ApplicationWindow {
                                     id: catalogFeedback
                                     width: parent.width
                                     visible: text.length > 0
-                                    text: applicationDirectory.actionError || (applicationSearch.unavailableItem ? applicationSearch.unavailableItem.launchErrorMessage
+                                    text: applicationDirectory.actionError || (applicationDirectory.unavailableItem ? applicationDirectory.unavailableItem.launchErrorMessage
                                         : applicationDirectory.fileNotice.length ? desktop.directory.fileFeedback
                                         : applicationSearch.settledEmpty ? applicationDirectory.emptyMessage : "")
+                                    readonly property string speechText: applicationDirectory.actionError || (applicationDirectory.unavailableItem
+                                        ? text : applicationDirectory.fileNotice || text)
+                                    onSpeechTextChanged: catalogFeedbackSpeech.queue()
                                     textFormat: Text.PlainText
                                     wrapMode: Text.Wrap
-                                    color: applicationDirectory.actionError.length || applicationSearch.unavailableItem
+                                    color: applicationDirectory.actionError.length || applicationDirectory.unavailableItem
                                         ? theme.tokens.colors.error : theme.tokens.colors.muted
                                     font.pixelSize: theme.tokens.font.small
-                                    Accessible.role: Accessible.Notification
-                                    Accessible.name: applicationDirectory.actionError || applicationDirectory.fileNotice || text
+                                    Accessible.ignored: true
+                                }
+                                Item {
+                                    id: catalogFeedbackSpeech
+                                    anchors.fill: catalogFeedback
+                                    visible: false
+                                    property bool standardAnnouncement: false
+                                    Accessible.role: standardAnnouncement ? Accessible.StaticText : Accessible.Notification
+                                    Accessible.name: catalogFeedback.speechText
                                     Accessible.focusable: false
+                                    function queue() {
+                                        visible = false
+                                        if (applicationDirectory.opened && catalogFeedback.speechText.length)
+                                            Qt.callLater(publish)
+                                    }
+                                    function publish() {
+                                        if (!applicationDirectory.opened || !catalogFeedback.speechText.length || visible) return
+                                        standardAnnouncement = desktop.hasAnnouncementListener()
+                                        visible = true
+                                        if (standardAnnouncement)
+                                            Accessible.announce(catalogFeedback.speechText, Accessible.Polite)
+                                    }
                                 }
                             }
                             ToolButton {
