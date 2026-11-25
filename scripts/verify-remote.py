@@ -727,7 +727,9 @@ try:
                 metrics.send('Emulation.setDeviceMetricsOverride', {'width': width, 'height': height,
                              'deviceScaleFactor': dpr, 'mobile': False})
 
-            def settled(dpr, dynamic=False):
+            def settled(dpr, dynamic=False, render_scale=None):
+                scale = dpr if render_scale is None else render_scale
+
                 def check():
                     state = control.state()['state']
                     output = state['outputs'][0]
@@ -741,18 +743,18 @@ try:
                     }''')
                     width, height = (max(640, int(view['width']) // 4 * 4),
                                      max(480, int(view['height']) // 4 * 4)) if dynamic else (1280, 800)
-                    width = min(width, int(3200 / dpr) // 4 * 4)
-                    height = min(height, int(2400 / dpr) // 4 * 4)
-                    physical = [int(width * dpr), int(height * dpr)]
+                    width = min(width, int(3200 / scale) // 4 * 4)
+                    height = min(height, int(2400 / scale) // 4 * 4)
+                    physical = [int(width * scale), int(height * scale)]
                     result['last_display_observation'] = {'output': output, 'browser': view,
                                                           'qt_buffer': app.get('buffer'),
                                                           'expected_physical': physical}
                     if (view['dpr'] != dpr or view['state'] != 'connected' or output['pending_configuration_id'] is not None
-                        or [output['width'], output['height'], output['scale']] != [width, height, dpr]
+                        or [output['width'], output['height'], output['scale']] != [width, height, scale]
                         or [output['physical_width'], output['physical_height']] != physical
                         or view['pixels'] != physical or not app.get('buffer')):
                         return None
-                    if [app['buffer']['width'], app['buffer']['height']] != [round(app['width'] * dpr), round(app['height'] * dpr)]:
+                    if [app['buffer']['width'], app['buffer']['height']] != [round(app['width'] * scale), round(app['height'] * scale)]:
                         return None
                     assert all(abs(a - b) < 1 for a, b in zip(view['css'], [width, height])), view
                     shell = next(w for w in state['windows'] if w['role'] == 'shell')
@@ -762,6 +764,9 @@ try:
                     return {'output': output, 'browser': view, 'qt_buffer': app['buffer'],
                             'shell_position': [shell['x'], shell['y']]}
                 return wait(check, 'negotiated native output and browser pixels', 15)
+
+            def toolbar_height():
+                return round(page.evaluate("innerHeight - document.querySelector('#desktop').getBoundingClientRect().height"))
 
             if args.max_layout:
                 result['stage'] = 'paced-max-same-extent'
@@ -787,7 +792,7 @@ try:
                 input_diagnostics['frames'].clear()
                 input_diagnostics['active'] = True
                 begin = time.monotonic()
-                device(1604, 1400, 2)
+                device(1600, 1200 + toolbar_height(), 2)
                 try:
                     def layout_finished():
                         states = page.evaluate('maxLayoutTrace')
@@ -829,9 +834,6 @@ try:
                 settled(1)
 
             result['stage'] = 'queued-old-layout-frame'
-            def toolbar_height():
-                return round(page.evaluate("innerHeight - document.querySelector('#desktop').getBoundingClientRect().height"))
-
             device(640, 680, 1.25)
             settled(1.25)
             narrow_toolbar = toolbar_height()
@@ -1089,10 +1091,13 @@ try:
             input_diagnostics['active'] = False
 
             page.locator('#resize').check()
-            for width, height, dpr in ((1100, 900, 2), (900, 740, 1.5), (1440, 1040, 1.25),
-                                       (1000, 780, 1), (1600, 1200, 2)):
+            for width, height, dpr, scale in ((1100, 900, 2, 2), (900, 740, 1.5, 1.5),
+                                               (1440, 1040, 1.25, 1.25), (1000, 780, 1, 1),
+                                               (1920, 1080, 2, 1.5), (1000, 1660, 2, 1.5),
+                                               (2300, 1000, 2, 1.25), (1600, 1200, 2, 2)):
+                result['stage'] = f'follow-viewport-{width}x{height}-{dpr}'
                 device(width, height, dpr)
-                details = settled(dpr, dynamic=True)
+                details = settled(dpr, dynamic=True, render_scale=scale)
                 editor()
                 page.keyboard.press('Control+End')
                 text = f'-size{width}-{dpr}'

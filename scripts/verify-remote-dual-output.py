@@ -80,8 +80,9 @@ class Viewer(helpers.Desktop):
         )
 
 
-def wait_mode(desk, width, height, primary_scale, secondary_scale, rotation=0):
+def wait_mode(desk, width, height, primary_scale, secondary_scale, rotation=0, *, browser_dpr=None):
     extent = [round(width * primary_scale), round(height * primary_scale)]
+    dpr = primary_scale if browser_dpr is None else browser_dpr
 
     def matched():
         state = desk.state()
@@ -94,7 +95,7 @@ def wait_mode(desk, width, height, primary_scale, secondary_scale, rotation=0):
           return {state: document.body.dataset.state, dpr: devicePixelRatio,
                   pixels: canvas && [canvas.width, canvas.height]};
         }''')
-        if (view != dict(state='connected', dpr=primary_scale, pixels=extent)
+        if (view != dict(state='connected', dpr=dpr, pixels=extent)
                 or [canvas['width'], canvas['height'], canvas['scale']] != [width, height, primary_scale]
                 or [canvas['physical_width'], canvas['physical_height']] != extent
                 or [left['scale'], right['scale']] != [primary_scale, secondary_scale]
@@ -380,6 +381,23 @@ def exercise(desk, report, secondary_scale, record, hotplug=False):
          'left Notes accepts actual browser typing while right remains fullscreen')
     assert desk.window(dual.APP)['fullscreen']
     record('left browser input remains usable alongside right fullscreen')
+
+    viewport(1920, 1060, 2)
+    wide_area = page.locator('#desktop').bounding_box()
+    wide_height = int(wide_area['height']) // 4 * 4
+    wide, wide_left, wide_right = wait_mode(desk, 1920, wide_height, 1.5, secondary_scale or 1.5,
+                                           browser_dpr=2)
+    frame = desk.canvas.bounding_box()
+    assert [frame['width'], frame['height']] == [1920, wide_height]
+    wait(lambda: (w := desk.window(dual.APP)) and w['id'] == original['id'] and w['fullscreen']
+         and not w['layout_pending'] and dual.rect(w) == dual.rect(wide_right), 'right fullscreen on the wide canvas')
+    wait(lambda: desk.pixels((65, 65), (wide['physical_width'] - 60, 65)) == samples,
+         'both decoded outputs fill the wide high-DPR viewport')
+    position = click_probe(wide_right, 87, 94)
+    record('the high-DPR canvas uses the full width and preserves secondary scale and pointer mapping',
+           canvas=wide, outputs=[dual.rect(wide_left), dual.rect(wide_right)], click=position)
+    viewport(1132, 825, 1.5)
+    _, after_left, after_right = wait_mode(desk, 1280, new_height, 1.5, secondary_scale or 1.5)
 
     page.locator('#disconnect').click()
     page.wait_for_selector('body[data-state=disconnected]', state='attached')

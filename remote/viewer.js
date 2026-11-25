@@ -620,16 +620,24 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
     const path = `/output?lease=${connectionLease}`;
     const capabilities = await request(path);
     const target = capabilities.canvas ?? capabilities.output;
-    const scale = secondaryChange ? target.scale
-      : (capabilities.scales.find(value => value >= devicePixelRatio) ?? capabilities.scales.at(-1));
-    const maximum = target.max_physical_size;
-    const bounds = desktop.getBoundingClientRect();
-    const width = secondaryChange ? target.width
-      : Math.min(Math.max(target.min_width ?? 640, Math.floor((resizeDesktop.checked ? bounds.width : 1280) / 4) * 4),
-          Math.floor(maximum[0] / scale / 4) * 4);
-    const height = secondaryChange ? target.height
-      : Math.min(Math.max(480, Math.floor((resizeDesktop.checked ? bounds.height : 800) / 4) * 4),
-          Math.floor(maximum[1] / scale / 4) * 4);
+    let { width, height, scale } = target;
+    if (!secondaryChange) {
+      const scales = capabilities.scales;
+      const following = resizeDesktop.checked;
+      const bounds = following ? desktop.getBoundingClientRect() : { width: 1280, height: 800 };
+      const align = size => Math.floor(size / 4) * 4;
+      width = Math.max(target.min_width ?? 640, align(bounds.width));
+      height = Math.max(480, align(bounds.height));
+      const [maxWidth, maxHeight] = target.max_physical_size;
+      scale = scales.find(value => value >= devicePixelRatio) ?? scales.at(-1);
+      if (following) {
+        // Keep the logical viewport when a lower render scale can fit it.
+        scale = scales.findLast(value => value <= scale && width * value <= maxWidth &&
+          height * value <= maxHeight) ?? scales[0];
+      }
+      width = Math.min(width, align(maxWidth / scale));
+      height = Math.min(height, align(maxHeight / scale));
+    }
     client.framebufferScale = scale;
     client._updateScale();
     const rotating = secondaryChange && 'rotation' in secondaryChange;
@@ -696,7 +704,7 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
           }
         }
         document.querySelector('footer').textContent =
-          (devicePixelRatio > scale ? `此会话最高支持 ${scale} 倍清晰度。` : '清晰模式。') +
+          (devicePixelRatio > scale ? `当前窗口使用 ${scale} 倍清晰度。` : '清晰模式。') +
           (imeEnabled ? '中文请点击“中 / 英”后输入拼音。' : '此会话未启用中文输入法。');
         return;
       }
