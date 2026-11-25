@@ -45,9 +45,10 @@ function startupDownloadRate() {
 const SUPPORTED_MESSAGES = -131071; // LibVNCServer's 0xfffe0001 pseudo-encoding.
 
 class BrowserGestures extends GestureHandler {
-  constructor(interrupt, discarding = false) {
+  constructor(interrupt, finish, discarding = false) {
     super();
     this.interrupt = interrupt;
+    this.finish = finish;
     this.discarding = discarding;
     this.contactsRemain = discarding;
   }
@@ -62,6 +63,7 @@ class BrowserGestures extends GestureHandler {
       return;
     }
     super._eventHandler(event);
+    if (event.type === 'touchend' && !this.contactsRemain) this.finish();
   }
 }
 
@@ -69,7 +71,7 @@ class BrowserGestures extends GestureHandler {
 // Tight lossless when the client omits JPEG quality settings.
 class ClearRFB extends RFB {
   _connect() {
-    this._gestures = new BrowserGestures(() => this.cancelTouchInput());
+    this._gestures = new BrowserGestures(() => this.cancelTouchInput(), () => this.resumeViewportResize());
     this.touchButtonMask = 0;
     super._connect();
   }
@@ -80,7 +82,8 @@ class ClearRFB extends RFB {
     // A fresh recognizer discards timers, tracked fingers and partial gestures.
     // Fingers still down must all lift before the next gesture can begin.
     gestures.detach();
-    this._gestures = new BrowserGestures(() => this.cancelTouchInput(), gestures.contactsRemain);
+    this._gestures = new BrowserGestures(
+      () => this.cancelTouchInput(), () => this.resumeViewportResize(), gestures.contactsRemain);
     if (target) this._gestures.attach(target);
     this._gestureLastTapTime = null;
   }
@@ -225,8 +228,12 @@ class ClearRFB extends RFB {
       this.resumeViewportResize();
     }
   }
+  get pointerInProgress() {
+    return Boolean(this._mouseButtonMask & 7) ||
+      (this._gestures.contactsRemain && !this._gestures.discarding);
+  }
   resumeViewportResize() {
-    if (this.resizeAfterPointer && !(this._mouseButtonMask & 7) && rfb === this && this.inputConnected()) {
+    if (this.resizeAfterPointer && !this.pointerInProgress && rfb === this && this.inputConnected()) {
       this.resizeAfterPointer = false;
       scheduleOutput(true);
     }
@@ -696,9 +703,9 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
       client._updateScale();
       return;
     }
-    // Only switch the remote coordinate system once the current pointer
-    // sequence has sent its release. The local fit remains responsive.
-    if (connected && !secondaryChange && (client._mouseButtonMask & 7)) {
+    // A touch may still be waiting to be recognized as a tap or drag.
+    // Keep the remote coordinates until the pointer sequence ends.
+    if (connected && !secondaryChange && client.pointerInProgress) {
       client.resizeAfterPointer = true;
       return;
     }

@@ -126,6 +126,65 @@ def exercise(desk, browser, uri, args, result, record):
             wait(lambda: not gtk(WAYLAND)['dialog_open'], 'real dialog closes before drag tests')
             record('the next real touch still opens the target application dialog')
 
+            viewport = page.viewport_size
+            resize = page.locator('#resize')
+            output_posts = []
+
+            def is_output(request):
+                return urlsplit(request.url).path == '/output'
+
+            def observe_output(request):
+                if request.method == 'POST' and is_output(request):
+                    output_posts.append(request.post_data_json)
+
+            def output_state():
+                return control.state()['state']['outputs'][0]
+
+            def settled_output(width):
+                wait(lambda: (output := output_state())['width'] == width and
+                             output['pending_configuration_id'] is None,
+                     'the compositor commits the new browser width')
+                desk.ready()
+
+            resize.check()
+            settled_output(viewport['width'])
+            page.on('request', observe_output)
+            for action, width in (('touchEnd', viewport['width'] + 24), ('touchCancel', viewport['width'])):
+                before = output_state()
+                pointer_start = len(packets)
+                output_posts.clear()
+                touch.send('touchStart', point(WAYLAND, 'dialog_button'))
+                with page.expect_response(lambda reply: reply.request.method == 'GET' and
+                                          is_output(reply.request)) as pending:
+                    page.set_viewport_size({'width':width, 'height':viewport['height']})
+                assert pending.value.ok
+                page.wait_for_timeout(100)
+                held = dict(action=action, configuration_before=before['configuration_id'],
+                            configuration_held=output_state()['configuration_id'],
+                            output_posts=len(output_posts),
+                            held_pointer_packets=[packet for packet in packets[pointer_start:]
+                                                  if packet.get('pointer', 0)])
+                result.setdefault('resize_while_touching', []).append(held)
+                assert not held['output_posts'] and not held['held_pointer_packets'], held
+                assert held['configuration_before'] == held['configuration_held'], held
+                touch.send(action)
+                if action == 'touchEnd':
+                    wait(lambda: gtk(WAYLAND)['dialog_open'], 'the released touch opens the original GTK dialog')
+                settled_output(width)
+                assert bool(gtk(WAYLAND)['dialog_open']) == (action == 'touchEnd')
+                held.update(configuration_after=output_state()['configuration_id'],
+                            applied_width=width, output_posts_after_release=len(output_posts))
+                assert held['output_posts_after_release'] == 1 and metrics()['pointer_buttons_pressed'] == 0, held
+                if action == 'touchEnd':
+                    page.keyboard.press('Escape')
+                    wait(lambda: not gtk(WAYLAND)['dialog_open'], 'the resized desktop accepts Escape in the original dialog')
+            page.remove_listener('request', observe_output)
+            resize.uncheck()
+            settled_output(1280)
+            target = point(WAYLAND, 'dialog_button')
+            record('viewport resize waits for the pending touch and resumes after release or cancellation',
+                   transitions=result['resize_while_touching'])
+
             offset = len(packets)
             touch.send('touchStart', target)
             page.wait_for_timeout(1100)
