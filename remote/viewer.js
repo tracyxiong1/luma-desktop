@@ -468,8 +468,8 @@ function state(name, text, canCancelConnect = false) {
     desktopSize.textContent = '';
     renderScale.textContent = '';
   }
-  if (!connected) video.update(videoConfig);
   const activeLease = connected || name === 'resizing' ? lease : null;
+  if (!connected) video.update(videoConfig, activeLease);
   disconnect.disabled = activeLease === null && !canCancelConnect;
   disconnect.textContent = canCancelConnect ? '取消连接' : '断开';
   ime.disabled = !connected || !imeEnabled;

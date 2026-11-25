@@ -242,14 +242,17 @@ class RemoteVideo:
         self.lock = threading.Lock()
         self.job = None
 
-    def checked_layout(self, connection, sequence, revision):
-        if type(revision) is not int:
+    def checked_layout(self, connection, sequence, revision, lock_generation=None):
+        if (type(revision) is not int
+                or (lock_generation is not None and (type(lock_generation) is not int or lock_generation < 0))):
             raise OwnerError('video_request', 400)
         if sequence <= connection.video_sequence:
             raise OwnerError('stale_video', 409)
         if self.job and not self.job.done.is_set():
             raise OwnerError('video_busy', 409)
         stamp = self.owner.video_state(connection.lease)
+        if lock_generation is not None and lock_generation != stamp[0]:
+            raise OwnerError('video_lock_changed', 409)
         topology = self.owner.output(connection.lease)
         output = topology['canvas'] or topology['output']
         if revision != stamp[1] or output['configuration_id'] != revision or connection.stop.is_set():
@@ -261,7 +264,7 @@ class RemoteVideo:
             raise OwnerError('video_turn_disabled', 403)
         _, sequence = request_identity(data)
         with self.lock:
-            self.checked_layout(connection, sequence, data.get('configuration_id'))
+            self.checked_layout(connection, sequence, data.get('configuration_id'), data.get('lock_generation'))
             return {'ice_server': self.turn.ice_server(connection.browser_lease)}
 
     def start(self, connection, data):
@@ -272,7 +275,7 @@ class RemoteVideo:
         offer = check_offer(data.get('offer'), self.turn.address if self.turn else self.client_address,
                             self.turn.ports if self.turn else None)
         with self.lock:
-            stamp, output = self.checked_layout(connection, sequence, revision)
+            stamp, output = self.checked_layout(connection, sequence, revision, data.get('lock_generation'))
             config = {'offer': offer, 'display': self.display, 'window': self.window,
                       'size': [output['physical_width'], output['physical_height']],
                       'ice_address': self.address, 'retransmission': True, 'parent_pid': os.getpid()}
@@ -290,7 +293,7 @@ class RemoteVideo:
             if job is not self.job or not job.still_active():
                 job.cancel.set()
                 raise OwnerError('stale_connection', 409)
-            return {'answer': job.answer, 'configuration_id': revision}
+            return {'answer': job.answer, 'configuration_id': revision, 'lock_generation': stamp[0]}
 
     def stop(self, connection):
         with self.lock:

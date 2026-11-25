@@ -379,9 +379,10 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
 
         workers = []
 
-        def start():
+        def start(automatic=False):
             response_count = len(offer_responses)
-            button.click()
+            if not automatic:
+                button.click()
             try:
                 wait(lambda: button.get_attribute('aria-pressed') == 'true', 'visible WebRTC video', 12)
             except AssertionError as error:
@@ -446,9 +447,12 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
                 network_report.setdefault('selected_paths', []).append(path)
             workers.append(worker)
 
-        def stopped(worker):
+        def reaped(worker):
             wait(lambda: not Path(f'/proc/{worker}').exists()
                  and any(event['pid'] == worker for event in events('video_stopped')), 'video worker reaped')
+
+        def stopped(worker):
+            reaped(worker)
             wait(lambda: not page.locator('video').count(), 'browser withdraws the video plane')
 
         def key(sequence, with_video):
@@ -507,17 +511,56 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
         key(3, True)
 
         page.set_viewport_size({'width': 1120, 'height': 920})
+        old_video = page.locator('video').element_handle()
+        old_worker = workers[-1]
         page.locator('#resize').check()
-        stopped(workers[-1])
         wait(lambda: canvas.count() == 1 and canvas.evaluate('node => node.width') == 1120
              and button.is_visible(), 'real remote output resize')
-        key(4, False)
-        start()
+        assert not old_video.evaluate('video => video.isConnected')
+        start(automatic=True)
+        reaped(old_worker)
         assert page.locator('video').evaluate('node => node.videoWidth') == 1120
+        key(4, True)
         key(5, True)
         assert (get_geometry()['id'], get_geometry()['pid']) == (original['id'], original['pid'])
         assert len(leases) == 1
         page.screenshot(path=str(output / '02-resized-direct-video.png'))
+        resumed = offers[-1]
+        assert resumed['lease'] == initial['lease']
+        assert resumed['configuration_id'] != initial['configuration_id']
+        assert type(resumed.get('lock_generation')) is int
+
+        pending_output = []
+
+        def defer_output(route):
+            if route.request.method == 'POST':
+                pending_output.append(route)
+            else:
+                route.continue_()
+
+        offers_before_cancel = len(offers)
+        page.route('**/output', defer_output)
+        try:
+            page.set_viewport_size({'width': 1144, 'height': 920})
+            wait(lambda: page.locator('body').get_attribute('data-state') == 'resizing' and pending_output,
+                 'viewer waits for the intercepted output request')
+            assert not page.locator('video').count()
+            assert button.inner_text() == '停止实时画面'
+            button.click(timeout=1500)
+            assert button.is_disabled()
+        finally:
+            for route in pending_output:
+                route.continue_()
+            page.unroute('**/output', defer_output)
+        wait(lambda: canvas.count() == 1 and canvas.evaluate('node => node.width') == 1144,
+             'output settles after the user cancels video resumption')
+        stopped(workers[-1])
+        assert len(offers) == offers_before_cancel and button.inner_text() == '实时画面'
+        page.set_viewport_size({'width': 1120, 'height': 920})
+        wait(lambda: canvas.count() == 1 and canvas.evaluate('node => node.width') == 1120,
+             'viewer returns to the original resized output')
+        assert len(offers) == offers_before_cancel and len(leases) == 1
+        start()
 
         canvas.focus()
         locked_at = time.monotonic()
@@ -543,6 +586,13 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
         page.keyboard.press('Enter')
         wait(lambda: (commands / 'unlocked').exists(), 'actual locker authorizes unlock')
         assert len(events('video_started')) == len(workers)
+        old_generation = {**resumed, 'id': str(uuid4()), 'sequence': offers[-1]['sequence'] + 1}
+        rejection = post('/video/offer', old_generation)
+        assert rejection.status == 409 and rejection.json()['error'] == 'video_lock_changed'
+        if turn_fixture:
+            payload = {key: old_generation[key] for key in ('lease', 'id', 'sequence', 'configuration_id', 'lock_generation')}
+            rejection = post('/video/prepare', payload)
+            assert rejection.status == 409 and rejection.json()['error'] == 'video_lock_changed'
         start()
         key(6, True)
 
@@ -704,6 +754,8 @@ def verify_gateway(playwright, env, run, output, get_geometry, commands, runtime
         assert (get_geometry()['id'], get_geometry()['pid']) == (original['id'], original['pid'])
         outcome = {'browser': browser.version, 'wire_signaling': {'workers_started': len(workers),
                 'worker_exit_after_stop_resize_and_disconnect': True, 'one_rfb_websocket': True,
+                'automatic_video_resume_after_resize': True, 'resume_after_lock_generation_change_rejected': True,
+                'pending_video_resume_can_be_canceled': True,
                 'trusted_input_markers': list(range(1, last_marker + 1)), 'resized_width': 1120,
                 'lock_reaps_worker_and_blocks_offers': True,
                 'lock_notice_to_rfb_ms': lock_notice_ms,

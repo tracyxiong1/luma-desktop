@@ -12,21 +12,33 @@ export class RemoteVideo {
     this.sequence = 0;
     this.session = null;
     this.attempt = null;
-    button.addEventListener('click', () => this.attempt ? this.stop() : void this.start());
+    this.pendingResume = null;
+    button.addEventListener('click', () => this.attempt || this.pendingResume ? this.stop() : void this.start());
   }
 
   update(config, lease, revision) {
-    this.stop();
+    const resume = this.attempt?.resume ?? this.pendingResume;
     const available = config?.address && typeof RTCPeerConnection === 'function' &&
       typeof HTMLVideoElement.prototype.requestVideoFrameCallback === 'function';
-    this.session = available && lease && { config, lease, revision };
+    this.session = available && lease && Number.isSafeInteger(revision) && { config, lease, revision };
+    this.stop();
     this.button.hidden = !available;
-    this.button.disabled = !this.session;
+    if (!available || !lease || resume?.lease !== lease) return;
+    if (this.session) {
+      void this.start(resume.lockGeneration);
+    } else {
+      this.pendingResume = resume;
+      this.button.disabled = false;
+      this.button.textContent = '停止实时画面';
+      this.status.textContent = '桌面调整完成后恢复实时画面。';
+    }
   }
 
   stop(message = '') {
     const attempt = this.attempt;
     this.attempt = null;
+    this.pendingResume = null;
+    this.button.disabled = !this.session;
     this.button.setAttribute('aria-pressed', 'false');
     this.button.textContent = '实时画面';
     this.button.title = message;
@@ -46,7 +58,7 @@ export class RemoteVideo {
     }
   }
 
-  async start() {
+  async start(lockGeneration) {
     const session = this.session;
     const canvas = this.desktop.querySelector('canvas');
     if (!session || !canvas || this.desktop.inert) return;
@@ -67,6 +79,7 @@ export class RemoteVideo {
       peer: null, video, controller,
       identity: { lease: session.lease, id: crypto.randomUUID(), sequence: ++this.sequence },
       sent: false, lastFrame: null,
+      resume: lockGeneration === undefined ? null : { lease: session.lease, lockGeneration },
     };
     this.attempt = attempt;
     const active = () => this.attempt === attempt && canvas.isConnected && !this.desktop.inert;
@@ -105,11 +118,13 @@ export class RemoteVideo {
 
     try {
       const { config } = session;
+      const request = { ...attempt.identity, configuration_id: session.revision };
+      if (lockGeneration !== undefined) request.lock_generation = lockGeneration;
       const options = { iceServers: [] };
       if (config.turn) {
         const response = await fetch('/video/prepare', {
           method: 'POST', headers: { 'Content-Type': 'application/json' },
-          body: JSON.stringify({ ...attempt.identity, configuration_id: session.revision }),
+          body: JSON.stringify(request),
           signal: AbortSignal.any([controller.signal, AbortSignal.timeout(5000)]),
         });
         if (!response.ok) throw new Error('TURN credentials unavailable');
@@ -135,13 +150,16 @@ export class RemoteVideo {
       attempt.sent = true;
       const response = await fetch('/video/offer', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
-        body: JSON.stringify({ ...attempt.identity, configuration_id: session.revision, offer }),
+        body: JSON.stringify({ ...request, offer }),
         signal: AbortSignal.any([controller.signal, AbortSignal.timeout(12000)]),
       });
       if (!response.ok) throw new Error('Video negotiation rejected');
       const reply = await response.json();
       if (!active()) return;
       if (reply.configuration_id !== session.revision) throw new Error('Superseded video configuration');
+      if (Number.isSafeInteger(reply.lock_generation)) {
+        attempt.resume = { lease: session.lease, lockGeneration: reply.lock_generation };
+      }
       await peer.setRemoteDescription({ type: 'answer', sdp: reply.answer });
       if (!active()) return;
       const ended = () => {

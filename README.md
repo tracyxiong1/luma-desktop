@@ -516,6 +516,8 @@ scripts/run-session.sh --profile release --with-remote \
 
 实时画面暂时停更且 RTP 仍在到达时，页面先显示无损画布，待新帧到达后可恢复同一条视频连接。断流继续自动回退。[视频停滞复测](docs/verification/2026-11-23-m0-webrtc-presentation-recovery.md)
 
+实时画面已连接后，预览发起桌面尺寸调整时会临时显示无损画面，并在新输出绘制完成后自动恢复实时画面。调整期间可点击「停止实时画面」取消恢复。锁屏或断线结束播放，解锁或重连后可手动开启。
+
 Firefox 157.0 已实测 VP8 直连及 TURN UDP、TCP 和 TLS。Firefox 使用 TURN TLS 时，在 `browser` 填写由私网解析且证书覆盖的完整域名与端口，例如 `turn.home.arpa:5349`。Chromium 也可继续使用 IPv4 端点。[Firefox 验证](docs/verification/2026-11-23-m0-webrtc-firefox.md)
 
 离线编码实验使用同一原生 Qt 场景比较 H.264 4:2:0、VP9 4:2:0 与 VP9 4:4:4，
