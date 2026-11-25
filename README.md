@@ -531,6 +531,7 @@ X11 还支持独立方向的最大化和初始布局提示，详见 [原生验�
 Dock 现按应用实例显示，主按钮激活最近使用的窗口；数量按钮或右键打开逐窗菜单，菜单可还原最小化窗口。
 应用按钮放不下时，把指针移到应用条上，向下滚动鼠标滚轮可查看右侧应用，向上滚动可返回左侧。[Dock 滚轮验证](docs/verification/2026-11-21-m1-dock-scroll-settle.md#用普通鼠标滚轮浏览溢出的应用)
 窗口菜单支持方向键、Enter 和 Escape；Dock 的完整键盘导航与无障碍仍未验收。
+窄屏上的逐窗菜单保持在主屏的 Dock 上方。窗口列表可以滚动，按方向键会把当前窗口滚入视野。空间足够时显示所选窗口的预览。[窄屏逐窗菜单验证](docs/verification/2026-11-06-m1-dock-applications.md#窄屏逐窗菜单)
 对声明桌面动作的应用，右键 Dock 按钮或用键盘打开应用菜单，再选择 **Actions**。有窗口时可从最后一个窗口项按 ↓ 到达 **Actions**，进入后按 ← 或选 **Back** 返回原窗口列表。仍在运行但没有窗口的应用会直接显示动作。[Dock 桌面动作验证](docs/verification/2026-11-19-m1-dock-desktop-actions.md)
 逐窗菜单选择原父窗口，再由合成器把焦点交给其模态窗口。新对话框晚于首帧取得 Wayland 窗口归属时，也会重新检查焦点。原生与认证 RFB 的 Qt 模态专项各通过 14 项，包括后台对话框和 Dock 期间的归属变化。`python3 scripts/verify-modal.py` 与附加 `--remote-input` 分别运行相同矩阵。[模态焦点验证](docs/verification/2026-11-19-m1-native-modal-admission.md)
 [Dock 验证](docs/verification/2026-11-06-m1-dock-applications.md)包含登记期间点击、成员销毁、Shell 重启和原生菜单缩放。
