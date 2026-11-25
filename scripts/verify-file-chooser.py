@@ -1248,8 +1248,13 @@ asyncio.run(probe())
                     child, parent = window(), qt_window()
                     if (child and parent and child['active'] and child['modal_hint']
                             and child['parent'] == parent['id']
-                            and parent['blocked_by'] == child['id']):
-                        return dict(parent=parent['id'], child=child['id'], modal=child['modal_hint'])
+                            and parent['blocked_by'] == child['id'] and not child['layout_pending']):
+                        work = state()['outputs'][0]['work_area']
+                        frame = {axis:child[axis] for axis in ('x','y','width','height')}
+                        assert work['x'] <= frame['x'] and frame['x'] + frame['width'] <= work['x'] + work['width'], frame
+                        assert work['y'] <= frame['y'] and frame['y'] + frame['height'] <= work['y'] + work['height'], frame
+                        return dict(parent=parent['id'], child=child['id'], modal=child['modal_hint'],
+                                    child_frame=frame, work_area=work)
 
                 return wait(attached, 'the Qt caller owns a focused modal chooser', 15)
 

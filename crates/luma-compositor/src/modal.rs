@@ -218,6 +218,7 @@ impl Luma {
                     (parent_rect.size.w - size.w) / 2,
                     (parent_rect.size.h - size.h) / 2,
                 ));
+            let location = self.clamp_window_location(window, location);
             if let Some(x11) = window.x11_surface() {
                 let _ = x11.configure(smithay::utils::Rectangle::new(location, size));
             }
