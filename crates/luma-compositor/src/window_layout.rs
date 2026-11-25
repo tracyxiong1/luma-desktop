@@ -432,6 +432,7 @@ impl Luma {
             .take()
             .filter(|output| self.space.output_geometry(output).is_some())
         {
+            self.window_placements.cancel_secondary_restore(window);
             if let Some(target) = target {
                 layout.floating = Some(target.rect);
                 self.remember_floating_position(window, target.clamped_offset);
@@ -483,12 +484,21 @@ impl Luma {
         let mut layout = self.window_layouts.get(window).cloned().unwrap_or_default();
         layout.retain_floating_preference(Some(current));
         layout.floating.get_or_insert(current);
-        layout.transfer_output = Some(destination);
         layout.save_on_commit = true;
         self.cancel_window_interactions(window);
+        self.begin_display_transfer(window, layout, destination);
+        true
+    }
+
+    pub(crate) fn begin_display_transfer(
+        &mut self,
+        window: &Window,
+        mut layout: WindowLayout,
+        destination: Output,
+    ) {
+        layout.transfer_output = Some(destination);
         self.window_layouts.insert(window.clone(), layout);
         self.configure_window_layout(window);
-        true
     }
 
     fn x11_popup_presentation_parent(&self, window: &Window) -> Option<&Window> {

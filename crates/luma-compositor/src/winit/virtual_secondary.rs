@@ -225,6 +225,9 @@ impl Luma {
         self.output_request_serial = serial;
         self.output_applied_serial = serial;
         self.refresh_output_surfaces();
+        if connected {
+            self.restore_reopened_secondary_windows();
+        }
         self.restore_pointer_at_host_position(host_position);
         self.remember_virtual_display(serial);
         Some(serial)

@@ -731,6 +731,7 @@ impl XwmHandler for Luma {
         if self.window_is_constrained(&window) && tile_drag.is_none() {
             return;
         }
+        self.window_placements.cancel_secondary_restore(&window);
         let presentation_anchor = self
             .presentation_fit(&window)
             .map(|fit| fit.unproject(start_data.location) - initial_window_rect.loc.to_f64());
@@ -759,6 +760,7 @@ impl XwmHandler for Luma {
         if self.window_is_constrained(&window) {
             return;
         }
+        self.window_placements.cancel_secondary_restore(&window);
         self.floating_position_offsets.remove(&window);
         self.cancel_output_fit(&window);
         let edges = match edge {

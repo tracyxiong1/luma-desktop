@@ -641,6 +641,7 @@ pub(crate) struct WindowPlacements {
     writer: Option<Writer<Document>>,
     owners: BTreeMap<Key, Window>,
     first_map: HashMap<Window, Placement>,
+    awaiting_secondary: HashMap<Window, Placement>,
     revision: u64,
 }
 
@@ -690,6 +691,11 @@ impl WindowPlacements {
             self.owners.remove(&key);
         }
         self.first_map.remove(window);
+        self.cancel_secondary_restore(window);
+    }
+
+    pub(crate) fn cancel_secondary_restore(&mut self, window: &Window) {
+        self.awaiting_secondary.remove(window);
     }
 
     pub(crate) fn model(&self) -> Value {
@@ -713,6 +719,76 @@ impl WindowPlacements {
 }
 
 impl Luma {
+    fn defer_secondary_restore(&mut self, window: &Window, placement: Placement) {
+        if placement.secondary_offset.is_some()
+            && self
+                .virtual_secondary
+                .as_ref()
+                .is_some_and(|output| !output.connected())
+        {
+            self.window_placements
+                .awaiting_secondary
+                .insert(window.clone(), placement);
+        }
+    }
+
+    pub(crate) fn restore_reopened_secondary_windows(&mut self) {
+        let windows: Vec<_> = self
+            .window_placements
+            .awaiting_secondary
+            .keys()
+            .cloned()
+            .collect();
+        for window in windows {
+            self.restore_reopened_secondary_window(&window);
+        }
+    }
+
+    pub(crate) fn restore_reopened_secondary_window(&mut self, window: &Window) {
+        let Some(placement) = self
+            .window_placements
+            .awaiting_secondary
+            .get(window)
+            .copied()
+        else {
+            return;
+        };
+        if self.space.element_location(window).is_none()
+            || !self.window_has_buffer(window)
+            || self.window_parents.iter().any(|(child, parent)| {
+                parent == window && self.space.element_location(child).is_some()
+            })
+        {
+            return;
+        }
+        let mut layout = self.window_layouts.get(window).cloned().unwrap_or_default();
+        if layout.save_on_commit || layout.drag_restore.is_some() {
+            self.window_placements.cancel_secondary_restore(window);
+            return;
+        }
+        let Some(destination) = self
+            .space
+            .outputs()
+            .find(|output| output.name() == SECONDARY_NAME)
+            .cloned()
+        else {
+            return;
+        };
+        if layout.transfer_output.is_some() {
+            return;
+        }
+        // The fallback configure may still be in flight. Use the saved size
+        // and run the usual acknowledgment path against the reconnected output.
+        layout.retain_floating_preference(None);
+        layout.floating = Some(placement.floating_rect());
+        let [x, y] = placement
+            .secondary_offset
+            .expect("deferred placement on the secondary");
+        self.floating_position_offsets
+            .insert(window.clone(), (x, y).into());
+        self.begin_display_transfer(window, layout, destination);
+    }
+
     fn saved_placement_output(&self, window: &Window, placement: Placement) -> Option<&Output> {
         if placement.secondary_offset.is_some() {
             if let Some(output) = self
@@ -796,6 +872,7 @@ impl Luma {
             }
             return;
         };
+        self.defer_secondary_restore(window, placement);
         self.relocate_window_group(window, placement.workspace);
         let Some(output) = self.saved_placement_output(window, placement).cloned() else {
             return;
@@ -977,6 +1054,7 @@ impl Luma {
         if self.window_placements.owners.get(&key) != Some(window) {
             return None;
         }
+        self.defer_secondary_restore(window, placement);
         if let Some(id) = self.window_ids.get(window) {
             self.workspaces.assign(*id, placement.workspace);
         }
@@ -1020,6 +1098,7 @@ impl Luma {
     }
 
     pub(crate) fn save_moved_window_placement(&mut self, window: &Window) {
+        self.window_placements.cancel_secondary_restore(window);
         self.floating_position_offsets.remove(window);
         if let Some(layout) = self
             .window_layouts
@@ -1130,6 +1209,7 @@ impl Luma {
         {
             return;
         }
+        self.window_placements.cancel_secondary_restore(window);
         let Some(rect) = floating.or_else(|| {
             self.space
                 .element_location(window)

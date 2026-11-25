@@ -557,6 +557,7 @@ impl Luma {
     /// Remove focus, stacking and interactive operations for unmap or destruction.
     fn withdraw_window(&mut self, window: &Window) {
         self.cancel_startup_fit(window);
+        self.window_placements.cancel_secondary_restore(window);
         self.floating_position_offsets.remove(window);
         let desktop_return = self.desktop_items_return_on_withdrawal(window);
         self.retire_selected_screenshot_window(window);
@@ -635,6 +636,9 @@ impl Luma {
             }
         }
         self.cancel_window_interactions(window);
+        if let Some(parent) = parent.as_ref() {
+            self.restore_reopened_secondary_window(parent);
+        }
         if let Some(target) = desktop_return {
             self.system_keys.claim_dock_exit();
             self.restore_dock_keyboard_focus(target, self.start_time.elapsed().as_millis() as u32);

@@ -90,11 +90,14 @@ def main():
                         help='restore a large saved document after starting a narrower session')
     parser.add_argument('--secondary-reopen', action='store_true',
                         help='restore saved document layouts on a mixed-scale secondary')
-    parser.add_argument('--shift-secondary', action='store_true',
+    topology = parser.add_mutually_exclusive_group()
+    topology.add_argument('--shift-secondary', action='store_true',
                         help='restart the mixed-scale session with a different screen split')
+    topology.add_argument('--reconnect-secondary', action='store_true',
+                          help='reattach the secondary after document layouts recover on the primary')
     args = parser.parse_args()
-    if args.shift_secondary and not args.secondary_reopen:
-        parser.error('--shift-secondary requires --secondary-reopen')
+    if (args.shift_secondary or args.reconnect_secondary) and not args.secondary_reopen:
+        parser.error('topology options require --secondary-reopen')
     options, bundle = session_options(args.installed_bundle, args.profile)
     base = Path(tempfile.mkdtemp(prefix='x11-document-ewmh-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
@@ -148,6 +151,13 @@ def main():
         assert reply['status'] == 'accepted', reply
         return wait(lambda: o if (o := control.state()['state']['outputs'][0])['presented_configuration_id']
                     == reply['configuration_id'] else None, 'the requested work area is presented')['work_area']
+
+    def hotplug(control, connected):
+        reply = control.request('set_virtual_secondary_connected', connected=connected)
+        assert reply['status'] == 'accepted', reply
+        return wait(lambda: outputs if len(outputs := control.state()['state']['outputs']) == (2 if connected else 1)
+                    and outputs[0]['presented_configuration_id'] == reply['configuration_id'] else None,
+                    'the display change has been presented')
 
     def prepare_narrow_reopen(desk, fixture):
         large = [780, 510]
@@ -217,14 +227,29 @@ def main():
                     pids = {title:fixture.window(title)['pid'] for title in titles}
                     record('three original X11 documents save secondary positions in floating, filled and fullscreen layouts',
                            visible=floats, saved=preferred)
+                    if args.reconnect_secondary:
+                        hotplug(control, False)
+                        wait(lambda: HELPERS.read(profile/'config/display-virtual.json').get('mode', {}).get('connected') is False,
+                             'the disconnected display state is saved')
                     RECOVERY.stop_core(process, manifest)
 
             run = base/'reopened-secondary'
-            with HELPERS.launch(run, home, profile, remote=True, **options) as (_, manifest):
+            with HELPERS.launch(run, home, profile, remote=not args.reconnect_secondary, **options) as (_, manifest):
                 result['core_builds'].append(build(manifest, options, bundle))
                 with ControlClient(manifest['runtime']) as control:
                     fixture = Fixture(control, manifest)
-                    _, target = control.state()['state']['outputs']
+                    if args.reconnect_secondary:
+                        primary, = control.state()['state']['outputs']
+                        fallback = {MAX:fixture.applied(MAX, (True, True), rect=PLACEMENT.rect(primary['work_area'])),
+                                    HORIZONTAL:fixture.applied(HORIZONTAL, (False, False), fullscreen=True,
+                                                               rect=PLACEMENT.rect(primary)),
+                                    VERTICAL:fixture.applied(VERTICAL, (False, False))}
+                        pids_in_fallback = {title:fixture.window(title)['pid'] for title in titles}
+                        assert all(pids_in_fallback[title] != pids[title] for title in titles)
+                        record('the restarted GTK windows first recover on the available primary', visible=fallback)
+                        _, target = hotplug(control, True)
+                    else:
+                        _, target = control.state()['state']['outputs']
                     delta = target['x'] - right['x']
                     assert (delta != 0) == args.shift_secondary, (right, target)
                     target_area = target['work_area']
@@ -245,17 +270,20 @@ def main():
                                                   'expected':expected, 'observed':observed}
                     assert observed == expected, result['secondary_reopen']
                     assert all(fixture.window(title)['pid'] != pids[title] for title in titles)
+                    if args.reconnect_secondary:
+                        assert {title:fixture.window(title)['pid'] for title in titles} == pids_in_fallback
                     record('Core restart restores the three layouts on the saved secondary with matching X server geometry')
-                    remote = RemoteInput(manifest, run, control)
+                    remote = None if args.reconnect_secondary else RemoteInput(manifest, run, control)
                     try:
                         desk = HELPERS.Desktop(run, manifest, control, remote)
                         for title, key in ((MAX, 'ctrl+u'), (HORIZONTAL, 'F11')):
                             activate(desk, fixture, title, key)
                             fixture.applied(title, (False, False), rect=visible(title))
                             checkpoint(fixture, title, None, target_preferred[title])
-                        record('actual RFB input exits both layouts to the original saved secondary positions')
+                        record(f"actual {'RFB' if remote else 'native'} input exits both layouts to the saved secondary positions")
                     finally:
-                        remote.close(control)
+                        if remote:
+                            remote.close(control)
             assert len(set(result['core_builds'])) == 1
             result['passed'] = True
             return

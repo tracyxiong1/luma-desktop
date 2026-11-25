@@ -184,6 +184,7 @@ impl XdgShellHandler for Luma {
 
             // A late commit from the previous resize must not undo this move.
             resize_grab::cancel(wl_surface);
+            self.window_placements.cancel_secondary_restore(&window);
 
             let presentation_anchor = self
                 .presentation_fit(&window)
@@ -238,6 +239,7 @@ impl XdgShellHandler for Luma {
             };
             let initial_window_location = self.space.element_location(&window).unwrap();
             let initial_window_size = window.geometry().size;
+            self.window_placements.cancel_secondary_restore(&window);
             self.floating_position_offsets.remove(&window);
             let canceled_fit = self.cancel_output_fit(&window);
 

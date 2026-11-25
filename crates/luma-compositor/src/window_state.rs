@@ -192,6 +192,7 @@ impl Luma {
         }
         if was_minimized && !self.minimized_windows.contains_key(&root) {
             self.save_window_minimization(&root);
+            self.restore_reopened_secondary_window(&root);
         }
     }
 
@@ -206,6 +207,7 @@ impl Luma {
             if let Some(surface) = window.wl_surface() {
                 self.send_scale(&surface);
             }
+            self.restore_reopened_secondary_window(window);
             self.complete_pending_activation();
             if let Some(active) = self.active_window.clone() {
                 self.raise_window_ancestors(&active);

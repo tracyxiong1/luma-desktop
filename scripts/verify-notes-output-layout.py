@@ -255,7 +255,7 @@ def configure_secondary_canvas(desk, remote, height, width=1920):
                 else None, 'the mixed-scale virtual outputs are presented')
 
 
-def exercise_secondary_reopen(desk, remote, result):
+def exercise_secondary_reopen(desk, remote, result, *, reconnect=False):
 
     def close(window, target):
         button = wait(lambda: NOTES['diagnostic'](desk.run, window)[1].get('chrome', {}).get('chrome', {}).get('close'),
@@ -291,6 +291,72 @@ def exercise_secondary_reopen(desk, remote, result):
 
     checkpoint(None)
     close(moved, right)
+    if reconnect:
+        def hotplug(connected):
+            reply = (remote.set_secondary_connected(connected) if remote else
+                     desk.control.request('set_virtual_secondary_connected', connected=connected))
+            assert reply['status'] == 'accepted', reply
+            return wait(lambda: outputs if len(outputs := desk.state()['outputs']) == (2 if connected else 1)
+                        and outputs[0]['presented_configuration_id'] == reply['configuration_id'] else None,
+                        'the display connector change is presented')
+
+        primary, = hotplug(False)
+        reopened = desk.open_app('Luma Notes', APP, desktop_id=DESKTOP)
+        first = capture('reopened_without_secondary', reopened)
+        assert 0 <= first['x'] < primary['width']
+        assert [first['buffer'][axis] for axis in ('width', 'height')] == rect(first)[2:]
+        checkpoint(None)
+        _, target = hotplug(True)
+        expected = [saved[0]+target['x']-right['x'], *saved[1:]]
+        result['expected_after_reconnect'] = expected
+
+        def settled():
+            window = desk.window(APP)
+            if not window:
+                return None
+            result['last_after_reconnect'] = {key: window[key] for key in ('x','y','width','height','buffer')}
+            if rect(window) == expected and not window['layout_pending'] and [
+                window['buffer'][axis] for axis in ('width','height')
+            ] == [round(axis*target['scale']) for axis in expected[2:]]:
+                return window
+
+        returned = wait(settled, 'the same Notes window returns to the present secondary and updates its buffer', 8)
+        capture('returned_after_reconnect', returned)
+        assert (returned['id'], returned['pid']) == (first['id'], first['pid'])
+        result['checks'].append('a_window_reopened_on_primary_returns_to_its_saved_output_when_it_reconnects')
+
+        close(returned, target)
+        hotplug(False)
+        reopened = desk.open_app('Luma Notes', APP, desktop_id=DESKTOP)
+        activate_window_menu(desk.control, desk.run, reopened['id'], desk.send, operation='minimize')
+        def minimized():
+            return any(w['id'] == reopened['id'] and w['minimized'] and not w['visible']
+                       for w in desk.state()['windows'])
+        wait(minimized, 'the reopened Notes is minimized while the secondary is absent')
+        _, target = hotplug(True)
+        assert minimized()
+        activate_window_menu(desk.control, desk.run, reopened['id'], desk.send)
+        restored = wait(settled, 'restoring a minimized Notes uses the reconnected secondary', 8)
+        capture('restored_after_reconnect', restored)
+        assert (restored['id'], restored['pid']) == (reopened['id'], reopened['pid'])
+        result['checks'].append('a_minimized_window_stays_hidden_and_returns_to_its_display_when_restored')
+
+        close(restored, target)
+        hotplug(False)
+        reopened = desk.open_app('Luma Notes', APP, desktop_id=DESKTOP)
+        title = wait(lambda: NOTES['diagnostic'](desk.run, reopened)[1].get('chrome', {}).get('chrome', {}).get('drag'),
+                     'the reopened Notes title bar')
+        NOTES['application'].placement.drag(desk, title, 100-reopened['x'], 110-reopened['y'], window=reopened)
+        new_position = wait(lambda: w if (w := desk.window(APP)) and rect(w)[:2] == [100,110] else None,
+                            'the user moves Notes within the temporary primary')
+        saved[:] = rect(new_position)
+        checkpoint(None)
+        left, _ = hotplug(True)
+        assert saved[0]+saved[2] <= left['work_area']['width']
+        retained = capture('manually_moved_after_reconnect', new_position)
+        assert rect(retained) == saved and [retained['buffer'][axis] for axis in ('width', 'height')] == saved[2:]
+        result['checks'].append('a_real_primary_title_drag_supersedes_the_deferred_display_restore')
+        return
     _, wide = configure_secondary_canvas(desk, remote, 800, width=2800)
     assert saved[0] + saved[2]/2 < wide['x'], (saved, wide)
     reopened = desk.open_app('Luma Notes', APP, desktop_id=DESKTOP)
@@ -357,7 +423,11 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--managed', action='store_true')
     parser.add_argument('--secondary-reopen', action='store_true', help='restore managed Notes on a mixed-scale secondary output')
+    parser.add_argument('--secondary-reconnect', action='store_true',
+                        help='reopen while the secondary is disconnected and verify the return to it')
     args = parser.parse_args()
+    if args.secondary_reconnect and not args.secondary_reopen:
+        parser.error('--secondary-reconnect requires --secondary-reopen')
     report = Path(tempfile.mkdtemp(prefix='notes-output-layout-', dir=ROOT/'.local/verification'))
     print(report, flush=True)
     run, home, profile = report/'live', report/'home', report/'profile'
@@ -385,15 +455,15 @@ def main():
                 try:
                     desk = SESSION.Desktop(run, session, control, remote)
                     if args.secondary_reopen:
-                        exercise_secondary_reopen(desk, remote, result)
+                        exercise_secondary_reopen(desk, remote, result, reconnect=args.secondary_reconnect)
                     else:
                         exercise(desk, remote, args.managed, hold, result)
                 finally:
                     if remote:
                         remote.close(control)
-            if args.secondary_reopen:
+            if args.secondary_reopen and not args.secondary_reconnect:
                 NOTES['application'].stop_core(process, session)
-        if args.secondary_reopen:
+        if args.secondary_reopen and not args.secondary_reconnect:
             restored = report/'restored'
             with SESSION.launch(restored, home, profile, remote=args.remote_input, demo=False,
                                 restore_apps=True, extra_args=flags) as (_, session):
