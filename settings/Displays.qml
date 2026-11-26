@@ -68,19 +68,9 @@ ApplicationWindow {
         control.forceActiveFocus(Qt.TabFocusReason)
         if (theme.mode !== mode || theme.error.length > 0) theme.choose(mode)
     }
-    function fitToOutput() {
-        if (!displayState.ready || visibility !== Window.Windowed) return
-        const area = displayState.output.work_area
-        if (!area) return
-        // Floating windows are not globally resized by an output change.
-        // Keep this application's controls reachable on a smaller desktop.
-        width = Math.min(width, Math.max(minimumWidth, area.width))
-        height = Math.min(height, Math.max(minimumHeight, area.height))
-    }
     Connections {
         target: displays
         function onChanged() {
-            window.fitToOutput()
             if (window.displayState.confirming && !confirmDisplay.visible) confirmDisplay.open()
             else if (!window.displayState.confirming && confirmDisplay.visible) confirmDisplay.close()
         }

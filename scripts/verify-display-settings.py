@@ -161,6 +161,27 @@ def main():
                 assert not settings()['events']
                 click('reset');wait(lambda:not settings()['model']['dirty'],'reset invalid draft')
                 record('unsupported pixel steps explain the error and send no display mutation')
+                if temporary:
+                    def settings_rect():
+                        window = app()
+                        if window and not window['layout_pending']:
+                            return tuple(window[key] for key in ('x', 'y', 'width', 'height'))
+
+                    previous = wait(settings_rect, 'initial Settings floating rectangle')
+                    assert previous[2] > 640 and previous[3] > 332, previous
+                    number('width', 640);number('height', 480);click('apply')
+                    wait(lambda:settings()['ui']['confirmation_visible'], 'small preview opens confirmation')
+                    fitted = wait(settings_rect, 'Settings floating rectangle on the small output')
+                    assert fitted[2] <= 640 and fitted[3] <= 332, fitted
+                    ev('key', 'Escape')
+                    wait(lambda: state()['outputs'][0]['width'] == 1280 and not settings()['ui']['confirmation_visible'],
+                         'Escape restores the large output')
+                    try:
+                        wait(lambda: settings_rect() == previous, 'Settings restores its original floating rectangle')
+                    finally:
+                        result['preview_window_rects'] = dict(before=previous, fitted=fitted, restored=settings_rect())
+                    record('reverting the small display preview restores the original Settings window rectangle')
+                previous_events = len(settings()['events'])
                 cases = ([(800,520,1.5),(1024,720,1.0),(640,480,1.25),(1280,800,1.0)]
                     if args.default_output_limit else [(1120,720,1.25),(1280,800,2.0),(960,640,1.5),(1280,800,1.0)])
                 for width,height,scale in cases:
@@ -185,7 +206,7 @@ def main():
                          'settings fits the actual current work area')
                     wait(lambda:app()['buffer']['width']==round(app()['width']*scale),'settings has actual native scaled buffers')
                     record('real settings apply resizes output, commits layouts and retains the original window',output=output)
-                events=settings()['events']
+                events=settings()['events'][previous_events:]
                 assert len([e for e in events if e['event']=='queued'])==4
                 assert len([e for e in events if e['event']=='reply'and e['reply']['status']=='accepted'])==4
                 record('each real Apply presents a single output request and Keep confirms it')

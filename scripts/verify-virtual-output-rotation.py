@@ -266,6 +266,41 @@ def exercise(desk, report, record, profile):
     saved_mode(1.0)
     record('disconnecting during a trial saves the previous secondary mode and replug uses it')
 
+    desk.send('windowsize', '--sync', desk.session['host_window'], 1920, 1200)
+    _, right = wait(lambda: modes(desk, 1920, 1200, 0, 1), 'large upright host canvas')
+    assert control.request('configure_virtual_output', output=right['name'], rotation=90,
+                           scale=1)['status'] == 'accepted'
+    wait(lambda: modes(desk, 1920, 1200, 90, 1), 'wide rotated secondary')
+    activate_window_menu(control, run, settings['id'], desk.send, operation='move_to_other_display')
+
+    def floating_settings():
+        window = desk.window(live.SETTINGS)
+        mode = desk.state()['outputs'][1]
+        if window and window['x'] >= mode['x'] and not window['layout_pending']:
+            assert (window['id'], window['pid']) == (settings['id'], settings['pid'])
+            return window
+
+    original = wait(floating_settings, 'original floating Settings moves to the rotated secondary')
+    original_size = original['width'], original['height']
+    sizes = []
+    for width, height, expected_size in ((1280, 1200, original_size),
+                                         (1920, 600, (600, original_size[1])),
+                                         (1920, 1200, original_size)):
+        desk.send('windowsize', '--sync', desk.session['host_window'], width, height)
+        left, right = wait(lambda: modes(desk, width, height, 90, 1), 'resized rotated host canvas')
+        wait(lambda: (output := live.settings(desk)['model']['output'])['width'] == left['width']
+             and output['height'] == left['height'], 'Settings observes both host dimensions')
+        wait(lambda: ((window := floating_settings()) and
+                      (window['width'], window['height']) == expected_size),
+             'Settings fits the secondary work area')
+        # Also observe the settled buffer after Settings consumes the new output snapshot.
+        time.sleep(0.35)
+        window = wait(floating_settings, 'stable floating Settings buffer on the secondary')
+        assert (window['width'], window['height']) == expected_size, (window, left, right)
+        assert (window['buffer']['width'], window['buffer']['height']) == expected_size, window['buffer']
+        sizes.append(dict(primary=left['work_area'], secondary=right['work_area'], window=dual.rect(window)))
+    record('floating Settings uses its own rotated output while the primary narrows or shortens', sizes=sizes)
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)

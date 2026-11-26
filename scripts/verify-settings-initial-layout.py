@@ -233,7 +233,14 @@ def exercise_compact(desk, result, record):
                            and inside(shown[name], shown['viewport']) else None, f'{name} is focused in the viewport')
             result[name] = focused[name]
             desk.send('key', 'space')
+            if name == 'apply':
+                confirmation = wait(lambda: state if (state := ui())['confirmation_visible'] else None,
+                                    'the display preview opens in the compact window')
+                assert inside(confirmation['keep_display'], client)
+                assert inside(confirmation['revert_display'], client)
+                click('keep_display')
             wait(lambda: not view()['model']['dirty'] and not view()['model']['busy']
+                 and not view()['model']['confirming']
                  and desk.state()['outputs'][1]['scale'] == expected, 'the real command finishes at the expected scale')
             if name == 'reset':
                 select_scale()
