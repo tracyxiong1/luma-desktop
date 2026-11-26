@@ -272,6 +272,8 @@ PID 解析所属的 logind 会话，只接收该会话的 Lock 信号。绑定�
 
 会话运行时可在 **System Settings → Displays** 用 **Primary display scale** 和 **Secondary display scale** 分别选取 100%、125%、150% 或 200%，再点击一次 **Apply** 试用。副屏断开时仍可调整主屏缩放。新画面呈现后有 15 秒选择 **Keep**，也可以按 Esc 恢复。两侧物理像素尺寸由宿主窗口决定。[实时缩放验证](docs/verification/2026-11-19-m1-live-virtual-output-scale.md)
 
+双屏连接时，**Displays** 按实际逻辑尺寸和相对位置绘制布局图。原生会话可点选屏幕并跳到对应的缩放控件。远程会话可查看当前布局。
+
 **Secondary display rotation** 可选顺时针 0°、90°、180° 和 270°。旋转和两屏缩放可以一起试用，副屏重连后恢复上次保留的角度和缩放。[副屏旋转验证](docs/verification/2026-11-19-m1-virtual-output-rotation.md)
 
 旋转后，命名缩放指针按实际屏幕方向显示。按住窗口边缘跨屏拖动时，指针会随鼠标当前所在的屏幕更新。[旋转指针验证](docs/verification/2026-11-20-m2-rotated-cursor.md)
