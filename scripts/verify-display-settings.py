@@ -216,13 +216,19 @@ def main():
                      and json.loads(saved.read_bytes())['mode']['height']==800,'confirmed output is saved')
                 previous=saved.read_bytes()
 
-                def preview():
-                    number('width',1120);number('height',720);click('apply')
+                def preview(width=1120, height=720, scale=1.0):
+                    if settings()['model']['draft']['scale'] != scale:
+                        click('scale')
+                        ev('key', 'Home', *['Down'] * [1.0, 1.25, 1.5, 2.0].index(scale), 'Return')
+                        wait(lambda: settings()['model']['draft']['scale'] == scale, 'select the trial scale')
+                    number('width', width)
+                    number('height', height)
+                    click('apply')
                     wait(lambda:settings()['ui']['confirmation_visible'] and settings()['ui']['revert_display']['focused'],
                          'real preview with keyboard focus on Revert')
                     actual=state()
                     changed=actual['outputs'][0]
-                    assert [changed['width'],changed['height']]==[1120,720]
+                    assert (changed['width'], changed['height'], changed['scale']) == (width, height, scale)
                     assert actual['display_preview']['configuration_id']==changed['configuration_id']
                     assert 0 < actual['display_preview']['seconds'] <= 15
                     assert saved.read_bytes()==previous
@@ -241,6 +247,26 @@ def main():
                 wait(lambda:restored(trial) and not settings()['ui']['confirmation_visible'],'Escape restores the previous mode')
                 assert saved.read_bytes()==previous
                 record('Escape reverts a visible preview and leaves the confirmed profile intact')
+
+                trial = preview(896, 576, 1.25)
+                ev('windowsize', '--sync', session['host_window'], 1040, 680)
+                resized = wait(lambda: output if
+                               (output := state()['outputs'][0])['physical_width'] == 1040
+                               and output['physical_height'] == 680
+                               and not settings()['ui']['confirmation_visible'] else None,
+                               'the host resize replaces the trial and closes confirmation')
+                result['host_resize_during_preview'] = resized
+                assert (resized['width'], resized['height'], resized['scale']) == (1040, 680, 1.0), resized
+                wait(lambda: (view := settings()['model'])['draft']['width'] == 1040
+                     and view['draft']['height'] == 680 and view['draft']['scale'] == 1.0,
+                     'Settings shows the new host dimensions and restored scale')
+                assert state()['display_preview'] is None and saved.read_bytes() == previous
+                assert control.request('confirm_output_preview', configuration_id=trial)['reason'] == 'stale_output_preview'
+                ev('windowsize', '--sync', session['host_window'], 1280, 800)
+                wait(lambda: state()['outputs'][0]['width'] == 1280, 'the host returns to the confirmed canvas')
+                record('an external host resize retains its new dimensions and restores the pre-trial scale',
+                       output=resized)
+
                 trial=preview()
                 wait(lambda:restored(trial) and not settings()['ui']['confirmation_visible'],'the compositor expires the real preview',20)
                 assert saved.read_bytes()==previous

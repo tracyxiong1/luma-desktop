@@ -466,16 +466,26 @@ impl Luma {
         let Some(output) = self.space.outputs().next().cloned() else {
             return;
         };
+        let mut scale = self.pending_output.map_or_else(
+            || output.current_scale().fractional_scale(),
+            |request| request.scale,
+        );
         if self.pending_output.is_none()
             && self.virtual_secondary.is_none()
             && output.current_mode().is_some_and(|mode| mode.size != size)
         {
-            self.output_preview = None;
+            // The host chose a new physical size, but did not confirm the trial scale.
+            if let Some(OutputPreview {
+                previous:
+                    PreviewMode::Single {
+                        scale: previous, ..
+                    },
+                ..
+            }) = self.output_preview.take()
+            {
+                scale = previous;
+            }
         }
-        let scale = self.pending_output.map_or_else(
-            || output.current_scale().fractional_scale(),
-            |request| request.scale,
-        );
         // Preserve the stationary host cursor without injecting motion into
         // an active drag or changing the target of a press/release pair.
         let position = self
