@@ -431,6 +431,7 @@ try:
         page.on('pageerror', lambda error: errors.append(str(error)))
         encodings = []
         leases = []
+        rfb_sockets = []
         health_frames = {'sent': 0, 'received': 0, 'requests': 0}
         output_requests = []
         input_diagnostics = {'active': False, 'frames': [], 'requests': []}
@@ -446,6 +447,7 @@ try:
             if url.path != '/websocket':
                 return
             leases.append(parse_qs(url.query)['lease'][0])
+            rfb_sockets.append(ws)
             def sent(frame):
                 if isinstance(frame, str) and frame.startswith('luma-health:'):
                     health_frames['sent'] += 1
@@ -903,8 +905,13 @@ try:
                 wheel = scroll_toolbar_with_wheel(page)
                 assert not wheel_packets()
                 page.locator('canvas').hover()
-                page.mouse.wheel(0, 120)
-                canvas_packets = wait(wheel_packets, 'one RFB wheel-down step over the remote canvas')
+                # Wheel dispatch can finish after mouse.wheel() returns. Keep processing
+                # browser events while waiting for the actual outgoing input packet.
+                with rfb_sockets[-1].expect_event(
+                        'framesent', lambda frame: isinstance(frame, bytes) and
+                        len(frame) == 6 and frame.startswith(b'\x05\x10'), timeout=3000) as sent:
+                    page.mouse.wheel(0, 120)
+                canvas_packets = [sent.value.hex()]
             finally:
                 input_diagnostics['active'] = False
             assert control.state()['state']['outputs'][0]['configuration_id'] == original_output
