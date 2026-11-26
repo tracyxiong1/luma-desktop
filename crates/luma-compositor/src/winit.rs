@@ -362,7 +362,8 @@ impl Luma {
     }
 
     fn can_preview_output(&self) -> bool {
-        !self.remote_input.enabled()
+        !self.session_locked()
+            && !self.remote_input.enabled()
             && self.output_preview.is_none()
             && self.pending_output.is_none()
             && self.output_presented_serial == self.output_applied_serial
@@ -421,7 +422,7 @@ impl Luma {
         }
     }
 
-    fn restore_output_preview(&mut self) -> Option<u64> {
+    pub(crate) fn restore_output_preview(&mut self) -> Option<u64> {
         let preview = self.output_preview.take()?;
         match preview.previous {
             PreviewMode::Single { size, scale } => {

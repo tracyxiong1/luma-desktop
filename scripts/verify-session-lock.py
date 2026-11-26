@@ -15,6 +15,7 @@ import time
 from capture import capture
 from control_client import ControlClient
 from releasectl import Releases
+from session_profile import SessionProfile
 from validation import path_identity, wait
 from validation_remote import RemoteInput
 
@@ -47,7 +48,7 @@ def digest(path):
 
 
 def exercise(base, binary, *, remote_input, dual, record, result, options, premature=False, startup_timeout=False,
-             manual_retry=False, launcher_entry=False, profile='debug'):
+             manual_retry=False, launcher_entry=False, display_preview=False, profile='debug'):
     home, run, commands = base/'home', base/'live', base/'commands'
     home.mkdir(0o700, parents=True)
     commands.mkdir(0o700)
@@ -61,9 +62,21 @@ def exercise(base, binary, *, remote_input, dual, record, result, options, prema
         extra += ['--profile', profile]
     if dual:
         extra += ['--with-virtual-dual-output', '--virtual-secondary-scale', '1.25']
+    selected = base/'profile' if display_preview else None
+    saved_mode = None
+    if selected:
+        lease = SessionProfile(selected)
+        saved_mode = selected/'config'/('display-virtual.json' if dual else 'display-single.json')
+        mode = (dict(topology='virtual', connected=True, scale=1.25, rotation=0) if dual
+                else dict(topology='single', width=1280, height=800, scale=1.0))
+        saved_mode.write_text(json.dumps(dict(version=1, mode=mode))+'\n')
+        saved_mode.chmod(0o600)
+        lease.close()
+        if dual:
+            extra += ['--max-output-size', '3200x2400']
 
     environment = {'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'} if launcher_entry and not remote_input else None
-    with HELPERS['launch'](run, home, None, remote=remote_input, extra_args=extra,
+    with HELPERS['launch'](run, home, selected, remote=remote_input, extra_args=extra,
                            extra_env=environment, **options) as (_, session):
         assert session['display'] != ':1'
         exe = Path(f"/proc/{session['compositor_pid']}/exe")
@@ -80,7 +93,9 @@ def exercise(base, binary, *, remote_input, dual, record, result, options, prema
             remote = RemoteInput(session, run, control) if remote_input else None
             try:
                 desktop = HELPERS['Desktop'](run, session, control, remote)
-                if launcher_entry:
+                if display_preview:
+                    verify_display_preview_lock(desktop, commands, saved_mode, record, result)
+                elif launcher_entry:
                     verify_launcher_lock(desktop, commands, record, result)
                 else:
                     verify_lock(desktop, run, commands, binary, dual, record, result, premature, startup_timeout,
@@ -88,6 +103,84 @@ def exercise(base, binary, *, remote_input, dual, record, result, options, prema
             finally:
                 if remote:
                     remote.close(control)
+
+
+def verify_display_preview_lock(desktop, commands, saved_mode, record, result):
+    display = runpy.run_path(str(ROOT/'scripts/verify-display-profile.py'))
+    control, run, session = desktop.control, desktop.run, desktop.session
+    dual = result['dual_output']
+    if dual:
+        desktop.send('windowsize', '--sync', session['host_window'], 1920, 960)
+        wait(lambda: desktop.state()['outputs'][0]['physical_width'] == 960, 'the two real outputs are ready')
+    assert desktop.state()['display_profile']['startup'] == 'loaded'
+    previous = saved_mode.read_bytes()
+
+    def modes():
+        return [{name: output[name] for name in ('width', 'height', 'physical_width',
+                                                  'physical_height', 'scale', 'rotation')}
+                for output in desktop.state()['outputs']]
+
+    before = modes()
+    display['open_settings'](desktop)
+    window = desktop.window(display['APP'])
+
+    def preview():
+        if dual:
+            display['choose_primary_scale'](desktop, 1.25)
+            display['SCALE']['choose'](desktop, 1.5)
+            display['ROTATION']['choose'](desktop, 90)
+            display['click'](desktop, 'apply')
+        else:
+            display['edit_single'](desktop)
+        wait(lambda: display['settings'](desktop)['ui'].get('confirmation_visible'),
+             'Settings shows confirmation for the changed output')
+        state = desktop.state()['display_preview']
+        assert state['presented'] and modes() != before and saved_mode.read_bytes() == previous
+        return state['configuration_id']
+
+    first = preview()
+    result['before_lock'] = modes()
+    desktop.send('keydown', 'Super_L', 'key', 'l', 'keyup', 'Super_L')
+    wait(lambda: control.request('metrics')['session_lock'] == 'locked', 'the real locker confirms')
+    result['at_lock'] = dict(modes=modes(), preview=desktop.state()['display_preview'])
+    try:
+        wait(lambda: modes() == before and desktop.state()['display_preview'] is None
+             and not display['settings'](desktop)['ui'].get('confirmation_visible'),
+             'locking promptly cancels the dialog and restores the original layout', timeout=4)
+    finally:
+        result['after_lock'] = dict(modes=modes(), preview=desktop.state()['display_preview'])
+    output = desktop.state()['outputs'][0]
+    assert output['configuration_id'] > first and saved_mode.read_bytes() == previous
+    assert not control.request('metrics')['presented_windows']
+    assert control.request('confirm_output_preview', configuration_id=first)['status'] == 'rejected'
+    record('locking restores the confirmed output and withdraws the original preview')
+
+    if dual:
+        command = dict(output=desktop.state()['outputs'][1]['name'], scale=1.5, rotation=90)
+        rejection = control.request('preview_virtual_output', **command)
+    else:
+        rejection = control.request('preview_output', width=960, height=592, scale=1.25)
+    assert rejection['status'] == 'rejected' and modes() == before
+    assert saved_mode.read_bytes() == previous
+    record('display previews remain unavailable while the locker owns the session')
+
+    (commands/'draw').touch()
+    target = tuple((component, component) for component in LOCK_COLOR)
+    wait(lambda: capture(session['display'], session['xauthority'], run/'locked-output.png',
+                         session['host_window']).getextrema() == target,
+         'the painted locker fills the restored physical canvas')
+    desktop.send('key', 'a', 'Return')
+    wait(lambda: control.request('metrics')['session_lock'] == 'unlocked'
+         and (current := desktop.window(display['APP'])) and current['active']
+         and (current['id'], current['pid']) == (window['id'], window['pid']),
+         'the original Settings window regains focus')
+    assert modes() == before and saved_mode.read_bytes() == previous
+    assert preview() > first
+    desktop.send('key', 'Escape')
+    wait(lambda: modes() == before and desktop.state()['display_preview'] is None,
+         'a new preview can be started and reverted after unlock')
+    assert saved_mode.read_bytes() == previous
+    record('unlock returns to the same Settings window and a fresh trial can start')
 
 
 def verify_launcher_lock(desktop, commands, record, result):
@@ -446,11 +539,14 @@ def main():
     scenario.add_argument('--startup-timeout', action='store_true')
     scenario.add_argument('--manual-retry', action='store_true')
     scenario.add_argument('--launcher', action='store_true')
+    scenario.add_argument('--display-preview', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     if args.launcher and args.dual_output:
         parser.error('--launcher validates a single output')
+    if args.display_preview and args.remote_input:
+        parser.error('--display-preview validates the native Settings controls')
     options, bundle = {}, {}
     if args.installed_bundle:
         store, name = args.installed_bundle
@@ -474,7 +570,11 @@ def main():
         files.extend(ROOT/name for name in ('shell/Shell.qml', 'shell/main.py', 'shell/system_actions.py',
                                            'crates/luma-compositor/src/shell_actions.rs',
                                            'crates/luma-compositor/src/shell_input/popup.rs'))
-    result = dict(passed=False, remote_input=args.remote_input, dual_output=args.dual_output,
+    if args.display_preview:
+        files.extend(ROOT/name for name in ('settings/Displays.qml', 'settings/main.py',
+                                           'scripts/verify-display-profile.py', 'scripts/verify-virtual-output-rotation.py',
+                                           'scripts/verify-live-output-scale.py'))
+    result = dict(passed=False, remote_input=args.remote_input, dual_output=args.dual_output, display_preview=args.display_preview,
                   startup_timeout=args.startup_timeout, manual_retry=args.manual_retry,
                   launcher=args.launcher, profile=bundle.get('profile', args.profile),
                   compositor_builds=[], checks=[], bundle_commit=bundle.get('commit'),
@@ -493,8 +593,8 @@ def main():
         result['protocol_sha256'] = digest(protocol)
         exercise(base, binary, remote_input=args.remote_input, dual=args.dual_output, record=record,
                  result=result, options=options, startup_timeout=args.startup_timeout, manual_retry=args.manual_retry,
-                 launcher_entry=args.launcher, profile=args.profile)
-        if not (args.remote_input or args.dual_output or args.startup_timeout or args.launcher):
+                 launcher_entry=args.launcher, display_preview=args.display_preview, profile=args.profile)
+        if not (args.remote_input or args.dual_output or args.startup_timeout or args.launcher or args.display_preview):
             exercise(base/'premature', binary, remote_input=False, dual=False, record=record,
                      result=result, options=options, premature=True, profile=args.profile)
         assert original == tuple(map(path_identity, reference))
