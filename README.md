@@ -268,11 +268,11 @@ PID 解析所属的 logind 会话，只接收该会话的 Lock 信号。绑定�
 
 原生隔离会话可用 `--with-virtual-dual-output` 在一个宿主窗口中运行左右两个 Wayland 输出。两个输出共享工作区，窗口可横跨输出拖动，并在所在输出填满、全屏或平铺。**System Settings → Displays** 显示两个输出的尺寸。改变宿主窗口大小会重新划分输出。[双输出验证](docs/verification/2026-11-19-m1-virtual-dual-output.md)
 
-原生虚拟双屏还可用 `--virtual-secondary-scale 1.25`、`1.5` 或 `2` 设置右屏缩放。左屏保持 1×。跨屏拖动会更新窗口的首选缩放，壁纸和指针按各自输出的坐标呈现和命中。[混合 DPI 验证](docs/verification/2026-11-19-m1-virtual-mixed-dpi.md)
+原生虚拟双屏还可用 `--virtual-secondary-scale 1.25`、`1.5` 或 `2` 指定右屏的启动缩放。新会话从 100% 主屏缩放开始，已有会话配置时恢复上次保留的主屏缩放。跨屏拖动会更新窗口的首选缩放，壁纸和指针按各自输出的坐标呈现和命中。[混合 DPI 验证](docs/verification/2026-11-19-m1-virtual-mixed-dpi.md)
 
-会话运行时可在 **System Settings → Displays → Secondary display scale** 选取 100%、125%、150% 或 200%，再点击 **Apply** 试用。新画面呈现后有 15 秒选择 **Keep**，也可以按 Esc 恢复。两侧像素尺寸由宿主窗口决定。[实时缩放验证](docs/verification/2026-11-19-m1-live-virtual-output-scale.md)
+会话运行时可在 **System Settings → Displays** 用 **Primary display scale** 和 **Secondary display scale** 分别选取 100%、125%、150% 或 200%，再点击一次 **Apply** 试用。副屏断开时仍可调整主屏缩放。新画面呈现后有 15 秒选择 **Keep**，也可以按 Esc 恢复。两侧物理像素尺寸由宿主窗口决定。[实时缩放验证](docs/verification/2026-11-19-m1-live-virtual-output-scale.md)
 
-**Secondary display rotation** 可选顺时针 0°、90°、180° 和 270°。旋转和缩放可以一起试用，副屏重连后恢复上次保留的角度和缩放。[副屏旋转验证](docs/verification/2026-11-19-m1-virtual-output-rotation.md)
+**Secondary display rotation** 可选顺时针 0°、90°、180° 和 270°。旋转和两屏缩放可以一起试用，副屏重连后恢复上次保留的角度和缩放。[副屏旋转验证](docs/verification/2026-11-19-m1-virtual-output-rotation.md)
 
 旋转后，命名缩放指针按实际屏幕方向显示。按住窗口边缘跨屏拖动时，指针会随鼠标当前所在的屏幕更新。[旋转指针验证](docs/verification/2026-11-20-m2-rotated-cursor.md)
 
