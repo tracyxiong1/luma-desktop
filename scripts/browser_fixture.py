@@ -23,6 +23,39 @@ def dialog_action_layout(action):
     }""")
 
 
+def scroll_toolbar_with_wheel(page):
+    toolbar = page.locator('header .actions')
+    toolbar.evaluate('element => element.scrollLeft = 0')
+    viewport = page.locator('#desktop').bounding_box()
+    focus = 'document.activeElement.id || document.activeElement.tagName'
+    focused = page.evaluate(focus)
+    box = toolbar.bounding_box()
+    page.mouse.move(box['x'] + box['width'] / 2, box['y'] + box['height'] / 2)
+    def scroll_left():
+        return toolbar.evaluate('element => element.scrollLeft')
+
+    page.mouse.wheel(0, 120)
+    wait(lambda: scroll_left() > 0, 'vertical wheel scrolls the local toolbar', 2)
+
+    def disconnect_visible():
+        return toolbar.evaluate("""toolbar => {
+            const area = toolbar.getBoundingClientRect();
+            const button = toolbar.querySelector('#disconnect');
+            const box = button.getBoundingClientRect();
+            const hit = document.elementFromPoint(box.left + box.width / 2, box.top + box.height / 2);
+            if (box.left < area.left || box.right > area.right || !button.contains(hit)) return null;
+            return toolbar.scrollLeft;
+        }""")
+
+    page.mouse.wheel(0, 4096)
+    end = wait(disconnect_visible, 'Disconnect is reachable by the real pointer', 2)
+    page.mouse.wheel(0, -4096)
+    wait(lambda: scroll_left() == 0, 'reverse wheel returns the toolbar to its first control', 2)
+    assert page.locator('#desktop').bounding_box() == viewport
+    assert page.evaluate(focus) == focused
+    return {'scroll_end': end, 'desktop': viewport}
+
+
 class BrowserFixture:
     def __init__(self, run, playwright, size=(1440, 1040), *, environment=None,
                  firefox=False, firefox_executable=None, firefox_prefs=None, device_scale_factor=1):

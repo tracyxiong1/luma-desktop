@@ -1197,6 +1197,18 @@ function revealToolbarFocus(target) {
 }
 toolbar.addEventListener('focusin', ({ target }) => revealToolbarFocus(target));
 new ResizeObserver(() => revealToolbarFocus(document.activeElement)).observe(toolbar);
+toolbar.addEventListener('wheel', event => {
+  // Leave native horizontal scrolling and modified browser gestures alone.
+  if (!event.cancelable || event.defaultPrevented || event.ctrlKey || event.metaKey ||
+      event.altKey || event.shiftKey) return;
+  const mode = event.deltaMode;
+  if (event.deltaX || !event.deltaY) return;
+  const unit = mode === WheelEvent.DOM_DELTA_PAGE ? toolbar.clientWidth :
+    mode === WheelEvent.DOM_DELTA_LINE ? parseFloat(getComputedStyle(toolbar).fontSize) : 1;
+  const before = toolbar.scrollLeft;
+  toolbar.scrollLeft += event.deltaY * unit;
+  if (toolbar.scrollLeft !== before) event.preventDefault();
+}, { passive: false });
 fit.addEventListener('change', () => {
   if (rfb?.inputConnected()) rememberNativeScroll(rfb);
   saveDisplayOptions();

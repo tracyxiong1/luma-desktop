@@ -27,6 +27,7 @@ import uuid
 from PIL import Image, ImageChops
 from playwright.sync_api import Error as PlaywrightError, sync_playwright
 
+from browser_fixture import scroll_toolbar_with_wheel
 from capture import capture
 from control_client import ControlClient
 from releasectl import Releases
@@ -75,6 +76,7 @@ result['reference_processes'] = _transport.reference_processes()
 result['remote_directory_files'] = sorted(path.name for path in (product_root/'remote').iterdir() if path.is_file())
 source_paths = [*sorted((ROOT / 'remote').glob('*.py')), *sorted((ROOT / 'remote').glob('*.js')),
                 ROOT / 'remote/index.html', ROOT / 'remote/style.css', Path(__file__),
+                ROOT / 'scripts/browser_fixture.py',
                 ROOT / 'scripts/network_fault.py', ROOT / 'scripts/verify-transport.py',
                 ROOT / 'scripts/validation_remote.py', ROOT / 'scripts/verify-remote-input-integration.py',
                 ROOT / 'scripts/verify-x11vnc-reconnect.py',
@@ -891,6 +893,23 @@ try:
               const frame = document.querySelector('canvas')?.getBoundingClientRect();
               return frame && frame.height > 0 && frame.width <= area.width && frame.height <= area.height;
             }""")
+            original_output = control.state()['state']['outputs'][0]['configuration_id']
+            input_diagnostics['frames'].clear()
+            input_diagnostics['active'] = True
+            def wheel_packets():
+                return [frame['hex'] for frame in input_diagnostics['frames']
+                        if len(frame['hex']) == 12 and frame['hex'].startswith('0510')]
+            try:
+                wheel = scroll_toolbar_with_wheel(page)
+                assert not wheel_packets()
+                page.locator('canvas').hover()
+                page.mouse.wheel(0, 120)
+                canvas_packets = wait(wheel_packets, 'one RFB wheel-down step over the remote canvas')
+            finally:
+                input_diagnostics['active'] = False
+            assert control.state()['state']['outputs'][0]['configuration_id'] == original_output
+            record('the pointer wheel scrolls to the local Disconnect button and still sends wheel input over the canvas',
+                   toolbar=wheel, canvas_wheel_packets=canvas_packets)
             page.locator('#fit').focus()
             for _ in range(page.locator('header .actions :enabled').count()):
                 page.keyboard.press('Tab')

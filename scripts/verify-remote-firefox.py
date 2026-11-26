@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 from PIL import Image, ImageChops
 from playwright.sync_api import expect, sync_playwright
 
-from browser_fixture import BrowserFixture, dialog_action_layout
+from browser_fixture import BrowserFixture, dialog_action_layout, scroll_toolbar_with_wheel
 from capture import capture
 from control_client import ControlClient
 from releasectl import Releases
@@ -226,6 +226,10 @@ def exercise_firefox(desk, browser, run, browser_home, record):
         short_views.append(short)
     record('Firefox fits the fixed desktop below a single toolbar row in short wide and narrow previews',
            views=short_views)
+    page.set_viewport_size({'width': 320, 'height': 240})
+    wheel = scroll_toolbar_with_wheel(page)
+    assert display_state(desk, 1280, 800, DPR)['configuration_id'] == fixed['configuration_id']
+    record('Firefox scrolls to the Disconnect button with a vertical wheel and preserves the fixed desktop', toolbar=wheel)
     page.set_viewport_size(initial_viewport)
     assert display_state(desk, 1280, 800, DPR)['configuration_id'] == fixed['configuration_id']
     record('Firefox fits the entire fractional-DPR desktop by default without changing the fixed output', view=fitted)
@@ -667,6 +671,7 @@ def main():
         result['installed_bundle'] = dict(name=bundle_name, commit=bundle['commit'], profile=bundle['profile'])
     result['viewer_sha256'] = hashlib.sha256((product_root/'remote/viewer.js').read_bytes()).hexdigest()
     result['verifier_sha256'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    result['browser_fixture_sha256'] = hashlib.sha256((ROOT/'scripts/browser_fixture.py').read_bytes()).hexdigest()
 
     def record(name,**values):
         result['checks'].append(dict(name=name,**values))
