@@ -106,22 +106,34 @@ impl Luma {
         let Some(output) = self.window_output_rect(window) else {
             return;
         };
-        // The candidate is rendered with its parent, including any projection.
-        let bounds = self
-            .presentation_fit(window)
-            .map_or(output, |fit| fit.source_bounds());
         // Text-input rectangles use parent surface coordinates (including CSD),
         // whereas Space locations refer to the window geometry, excluding CSD.
-        let origin = location - window.geometry().loc;
+        let geometry = window.geometry();
+        let origin = location - geometry.loc;
         let cursor = popup.text_input_rectangle();
+        let caret = origin + cursor.loc;
+        let bounds = if let Some(fit) = self.presentation_fit(window) {
+            // Projected windows render their candidate inside the same clip.
+            fit.source_bounds()
+        } else if let Some(fullscreen) = self.fullscreen_ancestor(window) {
+            self.window_output_rect(fullscreen).unwrap_or(output)
+        } else if !output.contains(caret) && Rectangle::new(location, geometry.size).contains(caret)
+        {
+            // An ordinary window can span outputs, for example during a move.
+            self.output_at(caret.to_f64())
+                .and_then(|output| self.space.output_geometry(output))
+                .unwrap_or(output)
+        } else {
+            output
+        };
         let size = bbox_from_surface_tree(popup.wl_surface(), (0, 0)).size;
-        let x = (origin.x + cursor.loc.x).clamp(
+        let x = caret.x.clamp(
             bounds.loc.x,
             (bounds.loc.x + bounds.size.w - size.w).max(bounds.loc.x),
         );
-        let mut y = origin.y + cursor.loc.y + cursor.size.h;
+        let mut y = caret.y + cursor.size.h;
         if y + size.h > bounds.loc.y + bounds.size.h {
-            y = origin.y + cursor.loc.y - size.h;
+            y = caret.y - size.h;
         }
         y = y.clamp(
             bounds.loc.y,
