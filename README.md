@@ -345,7 +345,7 @@ scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-x11
 Files 窗口窄于 540 像素时，**Places** 收纳侧栏，**Actions** 收纳文件操作，**Queue** 保留在工具栏。窗口宽度支持缩至 320 像素。[窄屏实测](docs/verification/2026-11-16-m2-files-browser.md#窄屏文件浏览与文件任务)
 
 启动后可从 Launcher 搜索 **System Settings** 打开原生显示设置，调整当前会话的桌面尺寸与缩放。
-原生单屏在 **Apply** 后会先试用新尺寸。画面和应用布局就绪后有 15 秒选择 **Keep** 或 **Revert**。按 Esc、倒计时结束或设置窗口退出都会恢复上一档。
+原生单屏在 **Apply** 后会先试用新尺寸和缩放。画面和应用布局就绪后有 15 秒选择 **Keep** 或 **Revert**。按 Esc、倒计时结束或设置窗口退出都会恢复上一档。确认框出现后，调整宿主窗口也会结束试用，采用新的物理尺寸和试用前的倍率。
 编辑后点击 Apply；Reset 放弃尚未应用的草稿。可选范围由当前输出上限决定；需要更大画布时，
 启动时使用 `--max-output-size 3200x2400`。远程会话的设置页只读，尺寸仍通过浏览器显示选项调整。
 使用会话配置时，只有确认保留的单屏尺寸和缩放才会写入。这里设置的是 Luma 会话输出。[显示设置与真实验证](docs/verification/2026-11-16-m1-display-settings.md)
