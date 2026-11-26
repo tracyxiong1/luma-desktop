@@ -81,6 +81,12 @@ dialog::backdrop { background: rgb(24 29 44 / 55%); }
 .dialog-heading { flex: none; justify-content: space-between; margin-bottom: 14px; }
 .dialog-heading h2 { margin: 0; font-size: 18px; }
 .dialog-body { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 5px; margin: -5px; }
+#fixed-size-form { display: flex; flex-direction: column; min-height: 0; }
+#fixed-size-help { margin-block-start: 0; color: #526079; }
+.fixed-size-fields { display: flex; flex-wrap: wrap; gap: 12px; }
+.fixed-size-fields label { flex: 1 1 120px; }
+.fixed-size-fields input { display: block; width: 100%; margin-top: 4px; padding: 7px;
+  font: inherit; border: 1px solid #cdd4e0; border-radius: 7px; }
 #clipboard-text, #local-text { display: block; width: 100%; margin-top: 5px; padding: 9px;
   font: inherit; border: 1px solid #cdd4e0; border-radius: 7px; resize: vertical; }
 #clipboard-limit, #clipboard-status, #local-text-count, #local-text-status { color: #526079; font-size: 13px; }

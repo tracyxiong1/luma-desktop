@@ -670,6 +670,72 @@ try:
             fit.check()
             page.set_viewport_size({'width': 1440, 'height': 1040})
             wait(fixed_fit, 're-enabled fit is stable in the wide browser view')
+
+            result['stage'] = 'custom-fixed-desktop-size'
+            opener = page.get_by_role('button', name='桌面尺寸')
+            panel = page.get_by_role('dialog', name='固定桌面尺寸')
+            width, height = panel.get_by_label('宽度'), panel.get_by_label('高度')
+            apply = panel.get_by_role('button', name='应用')
+            resize = page.locator('#resize')
+            request_count, active_lease = len(output_requests), leases[-1]
+
+            def output_ready(extent):
+                view = preview_geometry()
+                output = control.state()['state']['outputs'][0]
+                if (view['state'] == 'connected' and view['pixels'] == extent and
+                        output['pending_configuration_id'] is None and
+                        [output['width'], output['height'], output['scale']] == [*extent, 1] and
+                        page.locator('#desktop-size').inner_text() == f'桌面 {extent[0]}×{extent[1]}'):
+                    return view
+
+            opener.click()
+            assert [width.input_value(), height.input_value()] == ['1280', '800']
+            assert [width.get_attribute(key) for key in ('min', 'max', 'step')] == ['640', '3200', '4']
+            assert [height.get_attribute(key) for key in ('min', 'max')] == ['480', '2400']
+            width.fill('1601')
+            apply.click()
+            assert panel.is_visible() and not width.evaluate('node => node.checkValidity()')
+            assert len(output_requests) == request_count
+            width.fill('1600')
+            page.keyboard.press('Escape')
+            assert panel.is_hidden() and len(output_requests) == request_count
+
+            opener.click()
+            assert width.input_value() == '1280'
+            width.fill('1600')
+            height.fill('920')
+            height.press('Enter')
+            custom = [1600, 920]
+            view = wait(lambda: output_ready(custom), 'the custom desktop and rendered canvas settle')
+            assert panel.is_hidden() and fit.is_checked() and not resize.is_checked()
+            assert len(output_requests) == request_count + 1 and leases[-1] == active_lease
+            assert all(visible <= area for visible, area in zip(view['fitted'], view['area']))
+            resize.check()
+            follow_extent = [int(axis)//4*4 for axis in view['area']]
+            wait(lambda: output_ready(follow_extent), 'the preview can still follow the browser')
+            resize.uncheck()
+            wait(lambda: output_ready(custom), 'fixed mode retains the custom dimensions')
+            assert leases[-1] == active_lease
+
+            page.reload(wait_until='domcontentloaded')
+            page.locator('body[data-state="connected"]').wait_for(timeout=15000)
+            wait(lambda: output_ready(custom), 'reloading remembers the custom dimensions')
+            assert leases[-1] != active_lease and window()['id'] == original_window
+            assert not resize.is_checked() and fit.is_checked()
+            focus_browser('Luma Desktop')
+            editor()
+            page.keyboard.type('custom')
+            wait(lambda: client_state().get('text') == 'custom', 'the original Notes still accepts remote input')
+            page.keyboard.press('Control+a')
+            page.keyboard.press('Backspace')
+            wait(lambda: client_state().get('text') == '', 'clear custom-size fixture input')
+            opener.click()
+            assert [width.input_value(), height.input_value()] == ['1600', '920']
+            panel.get_by_role('button', name='恢复默认').click()
+            apply.click()
+            wait(lambda: output_ready([1280, 800]), 'restore the default fixed desktop')
+            record('manual fixed size validates drafts, survives follow mode and reload, and keeps original Notes',
+                   custom=custom, followed=follow_extent, restored=[1280, 800])
         assert page.locator('#fit').is_checked()
 
         if args.follow_window:

@@ -473,6 +473,23 @@ def exercise_firefox(desk, browser, run, browser_home, record):
     record('Firefox keeps native scroll after resizing and reloading while clamped, with the original Notes', scroll=scroll)
     record('Firefox pans the native preview with local arrows and returns to the canvas on Escape',
            initial=scroll,panned=panned)
+
+    page.locator('#fit').check()
+    opener = page.get_by_role('button', name='桌面尺寸')
+    panel = page.get_by_role('dialog', name='固定桌面尺寸')
+    opener.click()
+    panel.get_by_label('宽度').fill('2240')
+    panel.get_by_label('高度').fill('1760')
+    panel.get_by_role('button', name='应用').click()
+    custom = display_state(desk, 2240, 1760, 1.25)
+    assert page.locator('#desktop-size').inner_text() == '桌面 2240×1760'
+    assert page.locator('#render-scale').inner_text() == '1.25×'
+    assert desk.window(APP)['id'] == first_window and notes().get('text') == transferred
+    opener.click()
+    panel.get_by_role('button', name='恢复默认').click()
+    panel.get_by_role('button', name='应用').click()
+    display_state(desk, 1280, 800, DPR)
+    record('Firefox keeps the selected logical size at a render scale within the server limits', output=custom)
     return first_window
 
 

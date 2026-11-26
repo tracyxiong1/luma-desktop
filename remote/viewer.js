@@ -367,6 +367,14 @@ const microphone = new RemoteMicrophone(document.querySelector('#microphone'), d
 const files = new RemoteFiles();
 const fit = document.querySelector('#fit');
 const resizeDesktop = document.querySelector('#resize');
+const fixedSizeOpen = document.querySelector('#fixed-size-open');
+const fixedSizePanel = document.querySelector('#fixed-size-panel');
+const fixedSizeForm = document.querySelector('#fixed-size-form');
+const fixedSizeApply = document.querySelector('#fixed-size-apply');
+const fixedWidth = document.querySelector('#fixed-width');
+const fixedHeight = document.querySelector('#fixed-height');
+const defaultFixedSize = { width: 1280, height: 800 };
+let fixedSize = defaultFixedSize;
 const previewPan = document.querySelector('#preview-pan');
 const toolbar = document.querySelector('.actions');
 const displayOptionsKey = 'luma.viewer.display';
@@ -428,6 +436,10 @@ function restoreDisplayOptions(followWindow) {
   const follow = followWindow === true;
   fit.checked = saved?.fit !== false;
   resizeDesktop.checked = typeof saved?.resize === 'boolean' ? saved.resize : follow;
+  const size = saved?.fixedSize;
+  if ([size?.width, size?.height].every(axis => Number.isSafeInteger(axis) && axis > 0 && axis % 4 === 0)) {
+    fixedSize = { width: size.width, height: size.height };
+  }
   if (Array.isArray(saved?.nativeScroll) && saved.nativeScroll.length === 2 &&
       saved.nativeScroll.every(value => Number.isFinite(value) && value >= 0)) {
     nativePreviewScroll = saved.nativeScroll;
@@ -449,7 +461,7 @@ function rememberNativeScroll(client) {
 function saveDisplayOptions() {
   try {
     sessionStorage.setItem(displayOptionsKey, JSON.stringify({
-      fit: fit.checked, resize: resizeDesktop.checked, nativeScroll: nativePreviewScroll,
+      fit: fit.checked, resize: resizeDesktop.checked, nativeScroll: nativePreviewScroll, fixedSize,
     }));
   } catch { /* The current page can still use the choices. */ }
 }
@@ -469,6 +481,8 @@ function state(name, text, canCancelConnect = false) {
     renderScale.textContent = '';
   }
   const activeLease = connected || name === 'resizing' ? lease : null;
+  fixedSizeOpen.disabled = fixedSizeApply.disabled = !connected;
+  if (!activeLease && fixedSizePanel.open) fixedSizePanel.close();
   if (!connected) video.update(videoConfig, activeLease);
   disconnect.disabled = activeLease === null && !canCancelConnect;
   disconnect.textContent = canCancelConnect ? '取消连接' : '断开';
@@ -759,17 +773,15 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
     if (!secondaryChange) {
       const scales = capabilities.scales;
       const following = resizeDesktop.checked;
-      const bounds = following ? desktop.getBoundingClientRect() : { width: 1280, height: 800 };
+      const bounds = following ? desktop.getBoundingClientRect() : fixedSize;
       const align = size => Math.floor(size / 4) * 4;
       width = Math.max(target.min_width ?? 640, align(bounds.width));
       height = Math.max(480, align(bounds.height));
       const [maxWidth, maxHeight] = target.max_physical_size;
       scale = scales.find(value => value >= devicePixelRatio) ?? scales.at(-1);
-      if (following) {
-        // Keep the logical viewport when a lower render scale can fit it.
-        scale = scales.findLast(value => value <= scale && width * value <= maxWidth &&
-          height * value <= maxHeight) ?? scales[0];
-      }
+      // Keep the logical dimensions when a lower render scale can fit them.
+      scale = scales.findLast(value => value <= scale && width * value <= maxWidth &&
+        height * value <= maxHeight) ?? scales[0];
       width = Math.min(width, align(maxWidth / scale));
       height = Math.min(height, align(maxHeight / scale));
     }
@@ -854,6 +866,9 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
         secondaryDisplay.textContent = secondary ? '断开副屏' : '连接副屏';
         secondaryOrientation.hidden = !secondary || !right;
         if (right) secondaryRotation.value = String(right.rotation);
+        fixedWidth.min = output.min_width ?? 640;
+        fixedHeight.min = 480;
+        [fixedWidth.max, fixedHeight.max] = output.max_physical_size;
         desktopSize.textContent = `桌面 ${output.width}×${output.height}`;
         renderScale.textContent = `${output.scale}×`;
         state('connected', '已连接');
@@ -1192,6 +1207,27 @@ fit.addEventListener('change', () => {
 });
 previewPan.addEventListener('click', () => {
   if (rfb?.inputConnected() && !rfb.scaleViewport) rfb._screen.focus({ preventScroll: true });
+});
+function showFixedSize(size) {
+  for (const [input, axis] of [[fixedWidth, 'width'], [fixedHeight, 'height']]) {
+    input.value = Math.max(Number(input.min), Math.min(Number(input.max), size[axis]));
+  }
+}
+fixedSizeOpen.addEventListener('click', () => {
+  if (!connected) return;
+  showFixedSize(fixedSize);
+  fixedSizePanel.showModal();
+});
+document.querySelector('#fixed-size-reset').addEventListener('click', () => showFixedSize(defaultFixedSize));
+document.querySelector('#fixed-size-cancel').addEventListener('click', () => fixedSizePanel.close());
+fixedSizeForm.addEventListener('submit', event => {
+  event.preventDefault();
+  if (!connected) return;
+  fixedSize = { width: fixedWidth.valueAsNumber, height: fixedHeight.valueAsNumber };
+  resizeDesktop.checked = false;
+  saveDisplayOptions();
+  fixedSizePanel.close();
+  scheduleOutput(true);
 });
 resizeDesktop.addEventListener('change', () => {
   saveDisplayOptions();
