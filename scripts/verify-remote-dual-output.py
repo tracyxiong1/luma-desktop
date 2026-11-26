@@ -254,18 +254,29 @@ def exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_sca
             assert pending['output_canvas']['presented_configuration_id'] < pending['output_canvas']['configuration_id']
             assert pending['outputs'][1]['scale'] == (secondary_scale or 1.25)
             viewport(1480, 900, 1.5)
-            box = page.locator('#desktop').bounding_box()
-            width, height = (int(box[key]) // 4 * 4 for key in ('width', 'height'))
             page.wait_for_timeout(300)  # Allow the viewer's resize debounce to expire while replug is pending.
             assert [path for path, _ in requests[count:]] == ['/output/secondary']
         finally:
             signal.pidfd_send_signal(process, signal.SIGCONT)
     finally:
         os.close(process)
+    # The attached rotation control takes space in the toolbar. Measure the
+    # reconnected viewer, after the queued viewport request finishes.
+    def attached_viewport():
+        canvas = desk.state()['output_canvas']
+        return (canvas['presented_configuration_id'] > pending['output_canvas']['configuration_id']
+                and page.locator('body').get_attribute('data-state') == 'connected')
+
+    wait(attached_viewport, 'the queued viewport finishes after replug')
+    box = page.locator('#desktop').bounding_box()
+    width, height = (int(box[key]) // 4 * 4 for key in ('width', 'height'))
     final, left, right = wait_mode(desk, width, height, 1.5, secondary_scale or 1.5)
     assert fullscreen(left)['id'] == original['id']
     assert final['configuration_id'] > pending['output_canvas']['configuration_id']
     assert [path for path, _ in requests[count:]] == ['/output/secondary', '/output']
+    assert {key: requests[count + 1][1][key] for key in ('width', 'height', 'scale')} == {
+        'width': width, 'height': height, 'scale': 1.5,
+    }
     assert toggle.inner_text() == '断开副屏'
     assert toggle.evaluate('(element) => document.activeElement === element')
     replugged_screens = qt_output_geometry(report, left, right)['screens']
