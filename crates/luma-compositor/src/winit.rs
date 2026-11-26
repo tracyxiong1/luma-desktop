@@ -476,6 +476,13 @@ impl Luma {
             || output.current_scale().fractional_scale(),
             |request| request.scale,
         );
+        // Preserve the stationary host cursor without injecting motion into
+        // an active drag or changing the target of a press/release pair.
+        let position = self
+            .seat
+            .get_pointer()
+            .filter(|pointer| self.cursor.inside && !pointer.is_grabbed())
+            .and_then(|_| self.pointer_host_position());
         // Publish physical mode and scale together, then reposition surfaces
         // against the resulting logical geometry exactly once.
         self.cancel_touch_sequence();
@@ -501,6 +508,7 @@ impl Luma {
             self.output_applied_serial = request.serial;
         }
         self.refresh_output_surfaces();
+        self.restore_pointer_at_host_position(position);
     }
     pub(crate) fn can_configure_virtual_scale(&self, output: &Output) -> bool {
         !self.remote_input.enabled() && self.space.outputs().nth(1) == Some(output)
