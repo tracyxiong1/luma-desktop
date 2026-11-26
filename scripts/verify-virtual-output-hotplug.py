@@ -48,7 +48,9 @@ def exercise(desk, report, wallpaper_paths, record):
 
     def settle(connected):
         return wait(lambda: d if (d := live.settings(desk))['model']['virtual_secondary_connected'] is connected
-                    and not d['model']['busy'] and not d['model']['error'] else None,
+                    and not d['model']['busy'] and not d['model']['error']
+                    and d['ui']['display_arrangement']['visible'] is connected
+                    and len(d['ui']['display_arrangement']['cells']) == (2 if connected else 0) else None,
                     'actual Displays waits for the matching topology and application layouts')
 
     note = wait(lambda: desk.window('org.luma.Probe'), 'original Notes is visible')
@@ -189,7 +191,8 @@ def main():
     paths = ('scripts/verify-virtual-output-hotplug.py', 'scripts/verify-live-output-scale.py',
              'scripts/verify-mixed-dpi.py', 'scripts/verify-dual-output.py', 'scripts/verify-dual-wallpaper.py',
              'scripts/verify-wallpaper.py', 'scripts/wallpaper.py', 'scripts/capture.py',
-             'settings/Displays.qml', 'settings/main.py', 'shell/Probe.qml', 'shell/WallpaperWindow.qml')
+             'settings/Displays.qml', 'settings/DisplayArrangement.qml', 'settings/main.py',
+             'shell/Probe.qml', 'shell/WallpaperWindow.qml')
     sources.update({name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in paths})
     result = dict(passed=False, checks=[], source_sha256=sources)
 

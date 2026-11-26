@@ -146,7 +146,8 @@ ApplicationWindow {
                 : section === "mouse" ? mousePage.focusControls
                 : section === "widgets" ? widgetsPage.focusControls()
                 : section === "usage" ? usagePage.focusControls
-                : [desktopWidth, desktopHeight, scaleChoice, virtualPrimaryScale, secondaryToggle, virtualScaleChoice, rotationChoice, resetButton, applyButton])
+                : [...outputArrangement.screenItems(), desktopWidth, desktopHeight, scaleChoice, virtualPrimaryScale,
+                   secondaryToggle, virtualScaleChoice, rotationChoice, resetButton, applyButton])
         const control = controls.find(candidate => {
             let item = window.activeFocusItem
             while (item && item !== candidate) item = item.parent
@@ -175,6 +176,9 @@ ApplicationWindow {
                 outputBoxes.push(box(label))
             }
         }
+        const arrangementCells = outputArrangement.visible ? outputArrangement.screenItems().map(item =>
+            ({name: item.modelData.name, rect: box(item), details: item.details,
+              label: item.shortName, label_visible: item.contentItem.visible})) : []
         displays.recordUi({width: box(desktopWidth), height: box(desktopHeight),
             scale: box(scaleChoice), apply: box(applyButton), reset: box(resetButton),
             confirmation_visible: confirmDisplay.opened, keep_display: box(keepDisplay), revert_display: box(revertDisplay),
@@ -209,6 +213,8 @@ ApplicationWindow {
             sections_button: compactWidth ? box(finder.sectionsButton) : ({}),
             displays_navigation: box(displayNavigation), sections_viewport: box(sidebar),
             display_output_lines: outputLines, display_output_boxes: outputBoxes,
+            display_arrangement: {visible: outputArrangement.visible, bounds: box(outputArrangement),
+                scale: outputArrangement.diagramScale, cells: arrangementCells},
             display_status: {text: displayStatus.text, geometry: box(displayStatus)},
             focus_item: window.activeFocusItem ? window.activeFocusItem.toString() : ""})
     }
@@ -796,7 +802,7 @@ ApplicationWindow {
             clip: true
             ColumnLayout {
                 width: page.availableWidth
-                spacing: theme.tokens.space.panel
+                spacing: window.compactWidth ? theme.tokens.space.md : theme.tokens.space.control
                 Item { Layout.preferredHeight: 4 }
                 Label { text: "Displays"; font.pixelSize: theme.tokens.font.page; font.bold: true; Layout.leftMargin: theme.tokens.space.page }
                 Rectangle {
@@ -838,6 +844,23 @@ ApplicationWindow {
                             color: theme.tokens.colors.muted
                             font.pixelSize: theme.tokens.font.small
                         }
+                    }
+                }
+                DisplayArrangement {
+                    id: outputArrangement
+                    appearance: theme
+                    outputs: window.displayState.ready && window.displayState.multiple_outputs
+                        ? window.displayState.outputs : []
+                    canNavigate: window.displayState.can_edit_virtual_primary
+                    visible: outputs.length > 1
+                    Layout.fillWidth: true
+                    Layout.leftMargin: theme.tokens.space.page
+                    Layout.rightMargin: theme.tokens.space.page
+                    implicitHeight: window.compactWidth ? 64 : 96
+                    onRevealScale: primary => {
+                        const control = primary ? virtualPrimaryScale : virtualScaleChoice
+                        control.forceActiveFocus(Qt.TabFocusReason)
+                        window.revealControl(control)
                     }
                 }
                 Repeater {

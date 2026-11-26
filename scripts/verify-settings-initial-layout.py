@@ -182,6 +182,47 @@ def exercise_compact(desk, result, record):
         result['screenshot'] = str(shot.relative_to(ROOT))
     record('both live mode summaries and the search field fit the full-width Displays page')
 
+    arrangement = shown['display_arrangement']
+    left, right = arrangement['cells']
+    assert arrangement['visible'] and inside(arrangement['bounds'], shown['viewport'])
+    assert all(inside(cell['rect'], arrangement['bounds']) for cell in (left, right))
+    assert left['label'] == 'Primary' and right['label'] == 'Secondary'
+    factor = arrangement['scale']
+    assert factor > 0
+    for cell, output in zip((left, right), desk.state()['outputs'], strict=True):
+        assert cell['name'] == output['name']
+        assert abs(cell['rect']['width'] - output['width'] * factor) < 0.5
+        assert abs(cell['rect']['height'] - output['height'] * factor) < 0.5
+    assert abs(right['rect']['x'] - left['rect']['x'] - left['rect']['width']) < 0.5
+    assert abs(right['rect']['y'] - left['rect']['y']) < 0.5
+    result['display_arrangement'] = arrangement
+    record('the physical Settings window shows both displays at their relative logical positions and sizes')
+
+    events = view()['events']
+    if desk.remote:
+        assert all(not cell['rect']['focus_policy'] for cell in (left, right))
+        desk.click(window, right['rect'])
+        assert not ui()['virtual_scale']['focused'] and view()['events'] == events
+        record('the remote arrangement is visible and its tiles remain read-only')
+    else:
+        desk.click(window, right['rect'])
+        wait(lambda: ui()['virtual_scale']['focused'] and inside(ui()['virtual_scale'], ui()['viewport']),
+             'clicking the secondary tile reveals the right scale control')
+        for _ in range(8):
+            if ui()['display_arrangement']['cells'][0]['rect']['focused']:
+                break
+            last = ui()['focus_item']
+            desk.send('key', 'Shift+Tab')
+            wait(lambda: ui()['focus_item'] != last, 'keyboard focus moves towards the primary tile')
+        wait(lambda: ui()['display_arrangement']['cells'][0]['rect']['focused'],
+             'the primary display tile is keyboard focusable')
+        desk.send('key', 'Return')
+        wait(lambda: ui()['virtual_primary_scale']['focused']
+             and inside(ui()['virtual_primary_scale'], ui()['viewport']),
+             'activating the primary tile reveals the left scale control')
+        assert view()['events'] == events
+        record('pointer and keyboard shortcuts from the arrangement focus the matching scale controls')
+
     opened = open_sections()
     assert inside(opened['appearance'], opened['sections_viewport'])
     wait(lambda: ui()['displays_navigation']['focused'], 'the active category receives drawer focus')
@@ -269,7 +310,8 @@ def main():
     run = report/'live'
     home = report/'home'
     home.mkdir()
-    paths = ('settings/main.py', 'settings/Displays.qml', 'settings/SettingsFinder.qml', 'scripts/output_observer.py', 'scripts/capture.py',
+    paths = ('settings/main.py', 'settings/Displays.qml', 'settings/DisplayArrangement.qml',
+             'settings/SettingsFinder.qml', 'scripts/output_observer.py', 'scripts/capture.py',
              'scripts/verify-settings-initial-layout.py')
     result = dict(passed=False, remote=args.remote_input, compact_primary=args.compact_primary, checks=[],
                   sources={path:hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths})

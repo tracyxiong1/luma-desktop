@@ -115,12 +115,28 @@ def exercise(desk, report, record, profile):
     wait(lambda: (w := desk.window(dual.APP)) and w['fullscreen'] and not w['layout_pending']
          and dual.rect(w) == dual.rect(right), 'right window is fullscreen before rotation')
     settings = desk.open_app('System Settings', live.SETTINGS)
+
+    def arrangement(outputs):
+        diagram = live.settings(desk).get('ui', {}).get('display_arrangement', {})
+        if not diagram.get('visible') or len(diagram['cells']) != len(outputs):
+            return None
+        for cell, output in zip(diagram['cells'], outputs, strict=True):
+            size = cell['rect']
+            details = f"{output['width']} × {output['height']} · {round(output['scale'] * 100)}% · {output['rotation']}°"
+            if (cell['name'] != output['name'] or cell['details'] != details
+                    or abs(size['width'] - output['width'] * diagram['scale']) >= 0.5
+                    or abs(size['height'] - output['height'] * diagram['scale']) >= 0.5):
+                return None
+        return diagram
+
+    upright_arrangement = wait(lambda: arrangement((left, right)), 'the arrangement shows both upright output modes')
     for output, rotation in ((left['name'], 90), (right['name'], 45), (right['name'], '90')):
         reply = control.request('configure_virtual_output', output=output, scale=1, rotation=rotation)
         assert reply['status'] == 'rejected'
     choose(desk, 90)
     assert live.settings(desk)['model']['dirty']
     assert modes(desk, 1920, 800, 0, 1)
+    assert arrangement((left, right))
     desk.control_click('display-settings.json', live.SETTINGS, 'reset')
     assert not settled(desk, 0, 1)['events']
     record('upright pixels and modes are unchanged by invalid requests and Reset', pixels=colors)
@@ -141,6 +157,8 @@ def exercise(desk, report, record, profile):
     finally:
         os.close(process)
     wait(lambda: live.settings(desk)['ui'].get('confirmation_visible'), 'the resumed client presents the trial')
+    rotated_arrangement = wait(lambda: arrangement((left, right)), 'the diagram shows the presented rotated mode')
+    assert all(cell['label_visible'] for cell in rotated_arrangement['cells'])
     first_preview = desk.state()['display_preview']
     assert first_preview['presented'] and 0 < first_preview['seconds'] <= 15
     assert control.request('confirm_output_preview',
@@ -157,6 +175,9 @@ def exercise(desk, report, record, profile):
     colors = mixed.sample(desk, 'reverted-fullscreen', [(65, 65), (1855, 735)], [mixed.LEFT, dual.COLOR])
     assert desk.state()['display_preview'] is None and not saved.exists()
     record('Escape restores the upright secondary and the original fullscreen window without saving', pixels=colors)
+    wait(lambda: arrangement(original), 'the arrangement follows the output rollback')
+    record('the diagram follows applied rotation and rollback while ignoring unsubmitted drafts',
+           upright=upright_arrangement, rotated=rotated_arrangement)
 
     live.choose(desk, 1.25)
     choose(desk, 90)
@@ -164,6 +185,8 @@ def exercise(desk, report, record, profile):
     left, right = wait(lambda: modes(desk, 1920, 800, 90, 1.25), 'the same explicit edit applies again')
     settled(desk, 90, 1.25)
     report_modes(report, (left, right))
+    capture(desk.session['display'], desk.session['xauthority'], run/'display-arrangement-rotated.png',
+            desk.session['host_window'])
     rotated = desk.window(dual.APP)
     assert rotated['id'] == floating['id'] and rotated['fullscreen'] and dual.rect(rotated) == dual.rect(right)
     expected_buffer = (right['physical_height'], right['physical_width'])
@@ -320,7 +343,7 @@ def main():
     paths = ('scripts/verify-virtual-output-rotation.py', 'scripts/verify-live-output-scale.py',
              'scripts/verify-mixed-dpi.py', 'scripts/verify-dual-output.py', 'scripts/verify-dual-wallpaper.py',
              'scripts/verify-wallpaper.py', 'scripts/wallpaper.py', 'scripts/capture.py',
-             'settings/Displays.qml', 'settings/main.py', 'shell/WallpaperWindow.qml')
+             'settings/Displays.qml', 'settings/DisplayArrangement.qml', 'settings/main.py', 'shell/WallpaperWindow.qml')
     sources.update({name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in paths})
     result = dict(passed=False, checks=[], source_sha256=sources)
 
