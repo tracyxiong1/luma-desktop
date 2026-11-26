@@ -154,6 +154,7 @@ async def verify_desktop(run, work, runtime, report):
         token.write_text(secrets.token_hex(32))
         core_env = dict(env, LUMA_SCREENCAST_FD=str(inherited.fileno()),
                         LUMA_LOGIND_LOCK_FD=str(inherited_lock.fileno()), LUMA_SESSION_LOCKER=str(lock_command),
+                        LUMA_PRIVATE_SHM_PRESENT='1',
                         LUMA_CONTROL_TOKEN=token.read_text(), LUMA_APPLICATION_WORKER_PID=str(os.getpid()),
                         LUMA_APPLICATION_WORKER_CAPABILITY=secrets.token_hex(32))
         core = launch('compositor', [COMPOSITOR], core_env,
@@ -312,6 +313,10 @@ async def verify_desktop(run, work, runtime, report):
         assert green_hash != red_hash
         report['received'].append(await received(stream, green_hash))
         record('the PipeWire consumer receives both real color states byte for byte')
+        wait(lambda: capture_x11(display, auth, None, host).getpixel((point[0]+35, point[1])) == (46, 154, 129),
+             'the retained host publishes the new application pixels during cursor-free capture')
+        assert host_cursor_visible()
+        record('the host displays the new application pixels alongside its local cursor during capture')
         grant.close()
         await retired(stream, grant, owner_closed=True)
         record('closing the grant removes the node and rejects further capture')

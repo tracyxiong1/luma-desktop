@@ -1240,7 +1240,9 @@ pub fn init_winit(
                             render::HostFrame {
                                 trace: trace.is_some(),
                                 copy_to_egl: screenshot.is_some(),
-                                force_upload,
+                                // The cursor-free capture pass may have updated the retained scene
+                                // without publishing any of those pixels to the host.
+                                force_upload: force_upload || capture.is_some(),
                                 draw_cursor: true,
                             },
                         );
