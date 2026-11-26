@@ -540,6 +540,8 @@ scripts/bootstrap-video.sh
 结果与端点限制见 [输入到画布测量](docs/verification/2026-11-06-m0-latency.md)。
 这项测量不覆盖物理显示，不能替代完整 input-to-photon 验收。
 
+混合缩放双屏可用 `--background-load --mixed-dpi-dual-output`。测量从主屏的 Qt 窗口收集按键响应，同时核对两个输出在采样期间的动画像素。加 `--host-timing` 可记录 Qt 帧入队、Xvfb 画面、RFB 解码和浏览器画布采样。[双屏实测](docs/verification/2026-11-26-m0-mixed-dpi-browser-latency.md)
+
 原生 Wayland 与受管 X11 窗口可最小化后从 Dock 还原；Notes 标题栏右侧的减号可直接操作。
 [验证记录](docs/verification/2026-11-06-m1-minimize.md)覆盖内容/矩形保留、父子窗口、Shell 重启和 2× 输出变化；
 X11 恢复等待实际 buffer，支持 GTK 自身 deiconify；隐藏期间退出/崩溃会清理条目。
