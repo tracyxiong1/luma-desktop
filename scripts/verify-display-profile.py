@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 import traceback
 
+from capture import capture
 from control_client import ControlClient
 from releasectl import Releases
 from session_profile import SessionProfile
@@ -89,6 +90,94 @@ def confirm_if_preview(desk):
         desk.control_click(MODEL, APP, 'keep_display')
 
 
+def choose_primary_scale(desk, scale):
+    wait(lambda: settings(desk)['model']['can_edit_virtual_primary'], 'primary scale can be edited')
+    click(desk, 'virtual_primary_scale')
+    wait(lambda: settings(desk)['ui']['virtual_primary_popup'], 'the actual primary scale menu opens')
+    scales = settings(desk)['model']['supported_scales']
+    desk.send('key', 'Home', *['Down'] * scales.index(scale), 'Return')
+    wait(lambda: settings(desk)['model']['draft']['primary_scale'] == scale
+         and not settings(desk)['ui']['virtual_primary_popup'], 'the primary scale draft changes')
+
+
+def dual_scales(desk, left_scale, right_scale, rotation):
+    outputs = desk.state()['outputs']
+    if len(outputs) == 2:
+        left, right = outputs
+        if (left['scale'], right['scale'], right['rotation']) == (left_scale, right_scale, rotation):
+            assert right['x'] == left['width'], outputs
+            return outputs
+
+
+def exercise_primary_preview(desk, path, retained, record):
+    desk.send('windowsize', '--sync', desk.session['host_window'], 1920, 960)
+    wait(lambda: desk.state()['outputs'][0]['physical_width'] == 960, 'large mixed-DPI host canvas')
+    note = wait(lambda: desk.window('org.luma.Probe'), 'original native Qt Notes')
+    activate_window_menu(desk.control, desk.run, note['id'], desk.send, operation='maximize')
+    open_settings(desk)
+    previous = path.read_bytes()
+    updated = dict(retained, primary_scale=1.5, scale=2.0, rotation=0)
+    _, secondary = dual_scales(desk, 1.25, 1.5, 90)
+    for invalid in (1.3, '1.5'):
+        assert desk.control.request('preview_virtual_output', output=secondary['name'], scale=2.0,
+                                    rotation=0, primary_scale=invalid)['status'] == 'rejected'
+
+    def note_fits(scale, output):
+        window = desk.window('org.luma.Probe')
+        area = output['work_area']
+        return (window and window['id'] == note['id'] and window['pid'] == note['pid']
+                and not window['layout_pending'] and window['maximized']
+                and all(window[key] == area[key] for key in ('x', 'y', 'width', 'height'))
+                and window['buffer']['width'] == round(window['width'] * scale))
+
+    def new_preview():
+        choose_primary_scale(desk, 1.5)
+        SCALE['choose'](desk, 2.0)
+        ROTATION['choose'](desk, 0)
+        assert dual_scales(desk, 1.25, 1.5, 90)
+        click(desk, 'apply')
+        wait(lambda: settings(desk)['ui']['confirmation_visible'] and settings(desk)['model']['can_decide'],
+             'mixed-DPI settings are presented for confirmation')
+        outputs = dual_scales(desk, 1.5, 2.0, 0)
+        assert outputs and [physical(output) for output in outputs] == [(960,960,1.5), (960,960,2.0)]
+        assert outputs[0]['width'] == 640 and outputs[1]['width'] == 480
+        assert note_fits(1.5, outputs[0]) and path.read_bytes() == previous
+        return outputs
+
+    outputs = new_preview()
+    capture(desk.session['display'], desk.session['xauthority'], desk.run/'primary-scale-preview.png',
+            desk.session['host_window'])
+    desk.send('key', 'Escape')
+    wait(lambda: (restored := dual_scales(desk, 1.25, 1.5, 90)) and note_fits(1.25, restored[0])
+         and not settings(desk)['ui']['confirmation_visible'], 'Escape restores both output modes and original Notes')
+    assert path.read_bytes() == previous
+    record('real Displays previews both scales together and Escape restores the original Qt layout', outputs=outputs)
+
+    new_preview()
+    assert desk.control.request('set_virtual_secondary_connected', connected=False)['status'] == 'accepted'
+    saved(desk, path, dict(retained, connected=False))
+    assert physical(desk.state()['outputs'][0]) == (1920,960,1.25)
+    assert desk.state()['display_preview'] is None
+    assert desk.control.request('set_virtual_secondary_connected', connected=True)['status'] == 'accepted'
+    saved(desk, path, retained)
+    wait(lambda: not settings(desk)['ui']['confirmation_visible'], 'topology change clears the preview')
+    record('disconnecting in a mixed-DPI trial restores the retained primary scale and secondary mode')
+
+    new_preview()
+    confirm_if_preview(desk)
+    saved(desk, path, updated)
+    record('Keep writes both independent scales and the secondary orientation in one profile update')
+    activate_window_menu(desk.control, desk.run, note['id'], desk.send)
+    window = desk.window('org.luma.Probe')
+    desk.send('mousemove', round((window['x'] + 100) * 1.5), round((window['y'] + 180) * 1.5),
+              'click', 1, 'type', '--clearmodifiers', 'mixed-scale-input')
+    typed = desk.run/'input.txt'
+    wait(lambda: typed.is_file() and typed.read_text() == 'mixed-scale-input',
+         'real pointer positions and keyboard reach the original Notes on the scaled primary')
+    record('pointer and keyboard still edit the original native client after confirming mixed DPI')
+    return updated
+
+
 def saved(desk, path, mode):
     def check():
         state = desk.state()
@@ -117,6 +206,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--profile', choices=('debug','release'), default='debug')
+    parser.add_argument('--virtual-primary-scale', action='store_true')
     args = parser.parse_args()
     root = Path(tempfile.mkdtemp(prefix='display-profile-', dir=ROOT/'.local/verification'))
     home, profile = root/'home', root/'profile'
@@ -211,13 +301,22 @@ def main():
             saved(desk, virtual, dict(VIRTUAL, connected=False))
             crash(process, desk.session, desk.run)
 
+        virtual_mode = VIRTUAL
         with session('reopened-virtual', dual=True) as (desk, _):
             state = desk.state()
             assert state['display_profile']['startup'] == 'loaded'
             assert not state['virtual_secondary_connected'] and len(state['outputs']) == 1
             open_settings(desk)
+            if args.virtual_primary_scale:
+                assert state['outputs'][0]['scale'] == 1 and 'primary_scale' not in SESSION['read'](virtual)['mode']
+                choose_primary_scale(desk, 1.25)
+                click(desk, 'apply')
+                confirm_if_preview(desk)
+                virtual_mode = dict(VIRTUAL, primary_scale=1.25)
+                saved(desk, virtual, dict(virtual_mode, connected=False))
+                record('the legacy virtual profile opens at 100 percent and can save primary scale while disconnected')
             click(desk, 'secondary_toggle')
-            saved(desk, virtual, VIRTUAL)
+            saved(desk, virtual, virtual_mode)
             secondary = desk.state()['outputs'][1]
             assert secondary['scale'] == 1.5 and secondary['rotation'] == 90
             record('a disconnected virtual secondary persists across a crash and reconnects with its prior mode')
@@ -227,6 +326,9 @@ def main():
             assert state['virtual_secondary_connected'] and state['outputs'][1]['scale'] == 1.5
             assert state['outputs'][1]['rotation'] == 90
             record('a connected virtual secondary starts in its saved rotated fractional mode')
+            if args.virtual_primary_scale:
+                assert state['outputs'][0]['scale'] == 1.25
+                virtual_mode = exercise_primary_preview(desk, virtual, virtual_mode, record)
 
         checkpoint = root/'checkpoint'
         subprocess.run(['/usr/bin/python3', str(product/'scripts/profilectl.py'), 'checkpoint',
@@ -238,6 +340,13 @@ def main():
             assert physical(desk.state()['outputs'][0]) == (1200,740,1.25)
             assert desk.state()['display_profile']['startup'] == 'loaded'
         record('an offline configuration checkpoint restores the selected mode in a fresh profile')
+        if args.virtual_primary_scale:
+            with session('checkpoint-virtual', dual=True, selected=checkpoint) as (desk, _):
+                state = desk.state()
+                assert state['display_profile']['startup'] == 'loaded'
+                assert dual_scales(desk, virtual_mode['primary_scale'], virtual_mode['scale'], virtual_mode['rotation'])
+                assert state['outputs'][0]['configuration_id'] == 0
+            record('a fresh dual-output session starts at the two independently retained scales')
 
         broken = root/'broken-profile'
         owned = SessionProfile(broken)

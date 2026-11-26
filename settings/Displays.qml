@@ -146,7 +146,7 @@ ApplicationWindow {
                 : section === "mouse" ? mousePage.focusControls
                 : section === "widgets" ? widgetsPage.focusControls()
                 : section === "usage" ? usagePage.focusControls
-                : [desktopWidth, desktopHeight, scaleChoice, secondaryToggle, virtualScaleChoice, rotationChoice, resetButton, applyButton])
+                : [desktopWidth, desktopHeight, scaleChoice, virtualPrimaryScale, secondaryToggle, virtualScaleChoice, rotationChoice, resetButton, applyButton])
         const control = controls.find(candidate => {
             let item = window.activeFocusItem
             while (item && item !== candidate) item = item.parent
@@ -178,6 +178,7 @@ ApplicationWindow {
         displays.recordUi({width: box(desktopWidth), height: box(desktopHeight),
             scale: box(scaleChoice), apply: box(applyButton), reset: box(resetButton),
             confirmation_visible: confirmDisplay.opened, keep_display: box(keepDisplay), revert_display: box(revertDisplay),
+            virtual_primary_scale: box(virtualPrimaryScale), virtual_primary_popup: virtualPrimaryScale.popup.visible,
             virtual_scale: box(virtualScaleChoice), virtual_scale_popup: virtualScaleChoice.popup.visible,
             rotation: box(rotationChoice), rotation_popup: rotationChoice.popup.visible,
             secondary_toggle: box(secondaryToggle),
@@ -394,7 +395,11 @@ ApplicationWindow {
                 {title: "Displays", section: "displays", navigation: displayNavigation,
                     keywords: "monitor output screen resolution sdr srgb 显示器 显示 分辨率"},
                 {title: "Display scale", section: "displays", navigation: displayNavigation, destination: scaleChoice,
+                    available: !window.displayState.virtual_secondary_available && !window.displayState.multiple_outputs,
                     keywords: "dpi hidpi pixels magnification 缩放 比例"},
+                {title: "Primary display scale", section: "displays", navigation: displayNavigation, destination: virtualPrimaryScale,
+                    available: window.displayState.virtual_secondary_available,
+                    keywords: "monitor output dpi hidpi magnification 主屏 缩放 比例"},
                 {title: "Secondary display", section: "displays", navigation: displayNavigation, destination: secondaryToggle,
                     available: window.displayState.virtual_secondary_available,
                     keywords: "monitor output connect disconnect 副屏 双屏"},
@@ -898,6 +903,24 @@ ApplicationWindow {
                         onActivated: displays.edit(window.displayState.draft.width, window.displayState.draft.height, window.displayState.supported_scales[index])
                     }
                 }
+                RowLayout {
+                    visible: window.displayState.virtual_secondary_available
+                    Layout.fillWidth: true
+                    Layout.leftMargin: theme.tokens.space.page
+                    Layout.rightMargin: theme.tokens.space.page
+                    Label { text: qsTr("Primary display scale"); Layout.fillWidth: window.compactWidth; wrapMode: Text.WordWrap }
+                    ComboBox {
+                        id: virtualPrimaryScale
+                        Layout.fillWidth: !window.compactWidth
+                        Layout.preferredWidth: window.compactWidth ? 96 : implicitWidth
+                        model: window.displayState.supported_scales.map(value => Math.round(value * 100) + "%")
+                        currentIndex: window.displayState.supported_scales.indexOf(window.displayState.draft.primary_scale)
+                        enabled: window.displayState.can_edit_virtual_primary
+                        Accessible.name: qsTr("Primary display scale")
+                        Accessible.onPressAction: if (enabled) popup.open()
+                        onActivated: displays.edit_virtual_primary(window.displayState.supported_scales[index])
+                    }
+                }
                 Button {
                     id: secondaryToggle
                     visible: window.displayState.virtual_secondary_available
@@ -962,8 +985,8 @@ ApplicationWindow {
                     Accessible.role: Accessible.AlertMessage
                 }
                 RowLayout {
-                    visible: window.displayState.busy || window.displayState.virtual_scale_supported
-                        || (!window.displayState.multiple_outputs && !window.displayState.virtual_secondary_available)
+                    visible: window.displayState.busy || window.displayState.virtual_secondary_available
+                        || !window.displayState.multiple_outputs
                     Layout.fillWidth: true
                     Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
                     Item { Layout.fillWidth: true }
@@ -971,7 +994,6 @@ ApplicationWindow {
                     Button {
                         id: resetButton
                         text: "Reset"
-                        visible: !window.displayState.virtual_secondary_available || window.displayState.virtual_scale_supported
                         enabled: window.displayState.can_reset
                         onClicked: displays.reset()
                     }
@@ -979,7 +1001,6 @@ ApplicationWindow {
                         id: applyButton
                         text: "Apply"
                         highlighted: true
-                        visible: !window.displayState.virtual_secondary_available || window.displayState.virtual_scale_supported
                         enabled: window.displayState.can_apply
                         onClicked: displays.apply()
                     }

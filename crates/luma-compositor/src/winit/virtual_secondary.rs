@@ -12,7 +12,7 @@ use smithay::{
     utils::{Physical, Point, Rectangle, Size, Transform},
 };
 
-use super::{create_output, secondary_transform, update_mode, SECONDARY_NAME};
+use super::{create_output, update_mode, virtual_output_seam, SECONDARY_NAME};
 use crate::{window_state::fit_window_origin, Luma};
 
 const OUTPUT_GLOBAL_GRACE: Duration = Duration::from_secs(5);
@@ -50,7 +50,7 @@ impl Luma {
         if self.pending_output.is_some() {
             return None;
         }
-        let previous_preview = self.secondary_before_preview();
+        let previous_preview = self.virtual_before_preview();
         let serial = self.output_request_serial.checked_add(1)?;
         if secondary.connected() == connected {
             if previous_preview.is_some() {
@@ -63,7 +63,10 @@ impl Luma {
             return Some(serial);
         }
         let primary = self.space.outputs().next()?.clone();
-        let primary_scale = primary.current_scale().fractional_scale();
+        let primary_scale = previous_preview.map_or_else(
+            || primary.current_scale().fractional_scale(),
+            |mode| mode.primary_scale,
+        );
         let right = self.space.outputs().nth(1).cloned();
         let size = self.host_canvas_size()?.to_physical(1);
         let host_position = self.pointer_host_position();
@@ -145,7 +148,7 @@ impl Luma {
         if let Some((right, global)) = right.as_ref().zip(retiring) {
             secondary.global = None;
             let (scale, transform) = previous_preview
-                .and_then(|(scale, rotation)| Some((scale, secondary_transform(rotation)?)))
+                .and_then(|mode| mode.secondary)
                 .unwrap_or_else(|| {
                     (
                         right.current_scale().fractional_scale(),
@@ -161,7 +164,7 @@ impl Luma {
         } else {
             let half = size.w / 2;
             let left: Size<i32, Physical> = (half, size.h).into();
-            let seam = left.to_f64().to_logical(primary_scale).to_i32_ceil().w;
+            let seam = virtual_output_seam(left, primary_scale);
             update_mode(&primary, left, primary_scale, 0, Transform::Normal);
             let (output, global) = create_output(
                 &self.display_handle,

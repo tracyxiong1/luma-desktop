@@ -244,7 +244,7 @@ class Displays(QObject):
         if self.pending.get('rollback') or 'connected' in self.pending:
             keys = ()
         elif 'output' in self.pending:
-            target = self.virtual_scale_output
+            target = self.output if self.output['name'] == self.pending['output'] else self.virtual_scale_output
             keys = ('scale', 'rotation') if 'rotation' in self.pending else ('scale',)
             if target.get('name') != self.pending['output']:
                 self.fail_change('The selected display is no longer available.')
@@ -259,6 +259,8 @@ class Displays(QObject):
         if 'connected' in self.pending and self.virtual_secondary_connected is not self.pending['connected']:
             return
         if any(target[key] != self.pending[key] for key in keys):
+            return
+        if 'primary_scale' in self.pending and self.output['scale'] != self.pending['primary_scale']:
             return
         if target.get('presented_configuration_id', actual) < expected:
             return
@@ -283,6 +285,8 @@ class Displays(QObject):
         output = self.virtual_scale_output or self.output
         if output:
             self.draft = {key: output[key] for key in ('width', 'height', 'scale')}
+            if self.virtual_secondary_connected is not None:
+                self.draft['primary_scale'] = self.output['scale']
             if self.virtual_scale_output:
                 self.draft['rotation'] = output['rotation']
 
@@ -307,6 +311,7 @@ class Displays(QObject):
                           and self.output.get('pending_configuration_id') is None)
         virtual_secondary_available = self.remote is False and self.virtual_secondary_connected is not None
         can_edit = controls_ready and not multiple and not virtual_secondary_available
+        can_edit_virtual_primary = controls_ready and virtual_secondary_available
         can_edit_virtual_scale = controls_ready and bool(self.virtual_scale_output)
         message = self.message or ('Resize the host window to change the virtual displays’ pixel dimensions.'
                                    if self.ready and (multiple or virtual_secondary_available) else '')
@@ -331,17 +336,18 @@ class Displays(QObject):
                     can_decide=self.confirmation is not None and self.display_decision is None,
                     confirmation_seconds=(self.display_preview or {}).get('seconds', 0),
                     can_edit=can_edit,
+                    can_edit_virtual_primary=can_edit_virtual_primary,
                     can_edit_virtual_scale=can_edit_virtual_scale,
                     virtual_secondary_available=virtual_secondary_available,
                     virtual_secondary_connected=self.virtual_secondary_connected is True,
                     can_toggle_secondary=controls_ready and virtual_secondary_available and not self.dirty,
                     virtual_scale_supported=bool(self.virtual_scale_output),
-                    can_reset=(can_edit or can_edit_virtual_scale) and (self.dirty or self.error),
+                    can_reset=(can_edit or can_edit_virtual_primary) and (self.dirty or self.error),
                     can_apply=(self.dirty or retry_save) and ((can_edit and valid)
-                                                            or (can_edit_virtual_scale and scale in SCALES)),
+                                                            or can_edit_virtual_primary),
                     max_width=maximum_width, max_height=maximum_height,
                     supported_rotations=list(ROTATIONS),
-                    supported_scales=list(SCALES) if self.virtual_scale_output else
+                    supported_scales=list(SCALES) if virtual_secondary_available else
                         [s for s in SCALES if 640*s <= maximum[0] and 480*s <= maximum[1]],
                     message=profile_warning or message, error=self.error or bool(profile_warning))
 
@@ -377,6 +383,11 @@ class Displays(QObject):
         self.publish()
 
     @Slot(float)
+    def edit_virtual_primary(self, scale):
+        if self.model['can_edit_virtual_primary'] and scale in SCALES:
+            self.edit_virtual(primary_scale=scale)
+
+    @Slot(float)
     def edit_virtual_scale(self, scale):
         if self.model['can_edit_virtual_scale'] and scale in SCALES:
             self.edit_virtual(scale=scale)
@@ -388,7 +399,9 @@ class Displays(QObject):
 
     def edit_virtual(self, **change):
         self.draft = dict(self.draft, **change)
-        self.dirty = any(self.draft[key] != self.virtual_scale_output[key] for key in ('scale', 'rotation'))
+        self.dirty = (self.draft['primary_scale'] != self.output['scale']
+                      or (bool(self.virtual_scale_output) and any(
+                          self.draft[key] != self.virtual_scale_output[key] for key in ('scale', 'rotation'))))
         self.message = self.change_error
         self.error = bool(self.change_error)
         self.publish()
@@ -404,6 +417,11 @@ class Displays(QObject):
             if self.dirty:
                 command = 'preview_virtual_output'
                 values['rotation'] = self.draft['rotation']
+                if self.draft['primary_scale'] != self.output['scale']:
+                    values['primary_scale'] = self.draft['primary_scale']
+        elif self.model['virtual_secondary_available']:
+            command = 'preview_virtual_output' if self.dirty else 'configure_virtual_output_scale'
+            values = dict(output=self.output['name'], scale=self.draft['primary_scale'])
         else:
             command = 'preview_output' if self.dirty else 'configure_output'
             values = self.draft

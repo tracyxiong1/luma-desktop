@@ -16,9 +16,19 @@ pub(super) enum DisplayMode {
     },
     Virtual {
         connected: bool,
+        #[serde(default = "default_scale", skip_serializing_if = "is_default_scale")]
+        primary_scale: f64,
         scale: f64,
         rotation: u64,
     },
+}
+
+fn default_scale() -> f64 {
+    1.0
+}
+
+fn is_default_scale(scale: &f64) -> bool {
+    *scale == default_scale()
 }
 
 #[derive(Deserialize, Serialize)]
@@ -56,9 +66,13 @@ impl DisplayProfile {
                         scale,
                     } => !dual && checked_output_size(width, height, scale, 640, maximum).is_some(),
                     DisplayMode::Virtual {
-                        scale, rotation, ..
+                        primary_scale,
+                        scale,
+                        rotation,
+                        ..
                     } => {
-                        dual && [1.0, 1.25, 1.5, 2.0].contains(&scale)
+                        dual && super::OUTPUT_SCALES.contains(&primary_scale)
+                            && super::OUTPUT_SCALES.contains(&scale)
                             && matches!(rotation, 0 | 90 | 180 | 270)
                     }
                 } =>

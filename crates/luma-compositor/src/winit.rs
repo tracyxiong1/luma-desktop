@@ -38,6 +38,7 @@ pub(crate) use display_profile::DisplayProfile;
 pub(crate) use virtual_secondary::VirtualSecondary;
 
 pub(crate) const MIN_DUAL_CANVAS_WIDTH: i32 = 1280;
+const OUTPUT_SCALES: [f64; 4] = [1.0, 1.25, 1.5, 2.0];
 pub(crate) const SECONDARY_NAME: &str = "winit-right";
 const MAX_RETAINED_THUMBNAILS: usize = 32;
 const FRAME_INTERVAL: Duration = Duration::from_millis(16);
@@ -57,10 +58,13 @@ enum PreviewMode {
         size: Size<i32, Physical>,
         scale: f64,
     },
-    Secondary {
-        scale: f64,
-        rotation: u64,
-    },
+    Virtual(VirtualOutputMode),
+}
+
+#[derive(Clone, Copy)]
+struct VirtualOutputMode {
+    primary_scale: f64,
+    secondary: Option<(f64, Transform)>,
 }
 
 struct RedrawScheduler {
@@ -167,7 +171,7 @@ fn checked_output_size(
     maximum: (i32, i32),
 ) -> Option<Size<i32, Physical>> {
     // Four logical pixels keep all supported quarter scales integral.
-    if ![1.0, 1.25, 1.5, 2.0].contains(&scale)
+    if !OUTPUT_SCALES.contains(&scale)
         || !(min_width..=3200).contains(&width)
         || !(480..=2400).contains(&height)
         || width % 4 != 0
@@ -192,6 +196,14 @@ fn secondary_transform(rotation: u64) -> Option<Transform> {
         270 => Some(Transform::_90),
         _ => None,
     }
+}
+
+fn virtual_output_seam(primary_size: Size<i32, Physical>, primary_scale: f64) -> i32 {
+    primary_size
+        .to_f64()
+        .to_logical(primary_scale)
+        .to_i32_ceil()
+        .w
 }
 
 impl Luma {
@@ -417,16 +429,13 @@ impl Luma {
                 let force_submit = self.pending_output.is_some_and(|request| request.submitted);
                 self.queue_output(size, scale, force_submit)
             }
-            PreviewMode::Secondary { scale, rotation } => {
-                let right = self.space.outputs().nth(1)?.clone();
-                self.apply_secondary_mode(&right, scale, Some(rotation))
-            }
+            PreviewMode::Virtual(mode) => self.apply_virtual_output_mode(mode),
         }
     }
 
-    fn secondary_before_preview(&self) -> Option<(f64, u64)> {
+    fn virtual_before_preview(&self) -> Option<VirtualOutputMode> {
         match self.output_preview.as_ref()?.previous {
-            PreviewMode::Secondary { scale, rotation } => Some((scale, rotation)),
+            PreviewMode::Virtual(mode) => Some(mode),
             PreviewMode::Single { .. } => None,
         }
     }
@@ -503,15 +512,14 @@ impl Luma {
         scale: f64,
         rotation: Option<u64>,
     ) -> Option<u64> {
-        let right = self.space.outputs().nth(1)?.clone();
-        if name != right.name() || !self.can_configure_virtual_scale(&right) {
+        if self.remote_input.enabled() {
             return None;
         }
-        let rotation = rotation.or_else(|| {
-            self.secondary_before_preview()
-                .map(|(_, rotation)| rotation)
-        });
-        let serial = self.apply_secondary_mode(&right, scale, rotation)?;
+        let old = self
+            .virtual_before_preview()
+            .or_else(|| self.virtual_output_mode())?;
+        let mode = self.changed_virtual_output_mode(old, name, scale, rotation, None)?;
+        let serial = self.apply_virtual_output_mode(mode)?;
         self.output_preview = None;
         self.remember_virtual_display(serial);
         Some(serial)
@@ -522,66 +530,97 @@ impl Luma {
         peer: u64,
         name: &str,
         scale: f64,
-        rotation: u64,
+        rotation: Option<u64>,
+        primary_scale: Option<f64>,
     ) -> Option<u64> {
-        if !self.can_preview_output() {
+        if !self.can_preview_output()
+            || (self.space.outputs().nth(1).is_some() && rotation.is_none())
+        {
             return None;
         }
-        let right = self.space.outputs().nth(1)?.clone();
-        if name != right.name() || !self.can_configure_virtual_scale(&right) {
-            return None;
-        }
-        let previous = PreviewMode::Secondary {
-            scale: right.current_scale().fractional_scale(),
-            rotation: u64::from(right.current_transform().invert().degrees()),
-        };
-        let serial = self.apply_secondary_mode(&right, scale, Some(rotation))?;
-        self.begin_output_preview(peer, serial, previous);
+        let previous = self.virtual_output_mode()?;
+        let mode =
+            self.changed_virtual_output_mode(previous, name, scale, rotation, primary_scale)?;
+        let serial = self.apply_virtual_output_mode(mode)?;
+        self.begin_output_preview(peer, serial, PreviewMode::Virtual(previous));
         Some(serial)
     }
 
-    pub(crate) fn set_virtual_secondary_rotation(&mut self, rotation: u64) -> Option<u64> {
-        if !self.remote_input.enabled() || self.virtual_secondary.is_none() {
-            return None;
-        }
-        let right = self.space.outputs().nth(1)?.clone();
-        self.apply_secondary_mode(
-            &right,
-            right.current_scale().fractional_scale(),
-            Some(rotation),
-        )
-    }
-
-    fn apply_secondary_mode(
-        &mut self,
-        right: &Output,
+    fn changed_virtual_output_mode(
+        &self,
+        mut mode: VirtualOutputMode,
+        name: &str,
         scale: f64,
         rotation: Option<u64>,
-    ) -> Option<u64> {
-        if ![1.0, 1.25, 1.5, 2.0].contains(&scale) || self.pending_output.is_some() {
+        primary_scale: Option<f64>,
+    ) -> Option<VirtualOutputMode> {
+        if let Some(right) = self.space.outputs().nth(1) {
+            if name != right.name() {
+                return None;
+            }
+            let (_, previous) = mode.secondary?;
+            mode.primary_scale = primary_scale.unwrap_or(mode.primary_scale);
+            mode.secondary = Some((scale, rotation.map_or(Some(previous), secondary_transform)?));
+        } else {
+            if name != self.space.outputs().next()?.name()
+                || rotation.is_some()
+                || primary_scale.is_some()
+            {
+                return None;
+            }
+            mode.primary_scale = scale;
+        }
+        Some(mode)
+    }
+
+    pub(crate) fn set_virtual_secondary_rotation(&mut self, rotation: u64) -> Option<u64> {
+        if !self.remote_input.enabled() {
             return None;
         }
-        let transform = match rotation {
-            None => right.current_transform(),
-            Some(rotation) => secondary_transform(rotation)?,
-        };
-        let left = self.space.outputs().next()?.clone();
-        let mut size = left.current_mode()?.size;
-        size.w += right.current_mode()?.size.w;
-        let serial = self.output_request_serial.checked_add(1)?;
-        if right.current_scale().fractional_scale() != scale
-            || right.current_transform() != transform
+        let mut mode = self.virtual_output_mode()?;
+        let (scale, _) = mode.secondary?;
+        mode.secondary = Some((scale, secondary_transform(rotation)?));
+        self.apply_virtual_output_mode(mode)
+    }
+
+    fn virtual_output_mode(&self) -> Option<VirtualOutputMode> {
+        self.virtual_secondary.as_ref()?;
+        let mut outputs = self.space.outputs();
+        let primary_scale = outputs.next()?.current_scale().fractional_scale();
+        let secondary = outputs.next().map(|output| {
+            (
+                output.current_scale().fractional_scale(),
+                output.current_transform(),
+            )
+        });
+        Some(VirtualOutputMode {
+            primary_scale,
+            secondary,
+        })
+    }
+
+    fn apply_virtual_output_mode(&mut self, mode: VirtualOutputMode) -> Option<u64> {
+        if !OUTPUT_SCALES.contains(&mode.primary_scale)
+            || mode
+                .secondary
+                .is_some_and(|(scale, _)| !OUTPUT_SCALES.contains(&scale))
+            || self.pending_output.is_some()
         {
+            return None;
+        }
+        let previous = self.virtual_output_mode()?;
+        let left = self.space.outputs().next()?.clone();
+        let serial = self.output_request_serial.checked_add(1)?;
+        if mode.primary_scale != previous.primary_scale || mode.secondary != previous.secondary {
+            let size = self.host_canvas_size()?.to_physical(1);
             self.cancel_touch_sequence();
             let position = self.pointer_host_position();
-            self.apply_virtual_modes(
-                &left,
-                right,
-                size,
-                left.current_scale().fractional_scale(),
-                scale,
-                transform,
-            );
+            if let Some((scale, transform)) = mode.secondary {
+                let right = self.space.outputs().nth(1)?.clone();
+                self.apply_virtual_modes(&left, &right, size, mode.primary_scale, scale, transform);
+            } else {
+                update_mode(&left, size, mode.primary_scale, 0, Transform::Normal);
+            }
             self.refresh_output_surfaces();
             self.restore_pointer_at_host_position(position);
         }
@@ -599,17 +638,13 @@ impl Luma {
 
     fn current_display_mode(&self) -> Option<DisplayMode> {
         if let Some(secondary) = &self.virtual_secondary {
-            let (scale, transform) = self.space.outputs().nth(1).map_or_else(
-                || secondary.remembered_mode(),
-                |output| {
-                    (
-                        output.current_scale().fractional_scale(),
-                        output.current_transform(),
-                    )
-                },
-            );
+            let mode = self.virtual_output_mode()?;
+            let (scale, transform) = mode
+                .secondary
+                .unwrap_or_else(|| secondary.remembered_mode());
             Some(DisplayMode::Virtual {
                 connected: secondary.connected(),
+                primary_scale: mode.primary_scale,
                 scale,
                 rotation: u64::from(transform.invert().degrees()),
             })
@@ -639,7 +674,7 @@ impl Luma {
     ) {
         let left_width = size.w / 2;
         let left_size: Size<i32, Physical> = (left_width, size.h).into();
-        let new_x = left_size.to_f64().to_logical(left_scale).to_i32_ceil().w;
+        let new_x = virtual_output_seam(left_size, left_scale);
         let old_x = self.space.output_geometry(right).unwrap().loc.x;
         let shift = new_x - old_x;
         let left_scale_changed = left.current_scale().fractional_scale() != left_scale;
@@ -652,7 +687,9 @@ impl Luma {
         let remote = self.remote_input.enabled();
         let track_output = |output: Option<&Output>| match output {
             Some(output) if output == right => Some(true),
-            Some(output) if output == left && remote && left_changed => Some(false),
+            Some(output) if output == left && (left_scale_changed || (remote && left_changed)) => {
+                Some(false)
+            }
             _ => None,
         };
         let relocate = self
@@ -861,9 +898,9 @@ pub fn init_winit(
         .ok()
         .map(|value| value.parse::<f64>())
         .transpose()?;
-    if secondary_scale.is_some_and(|scale| {
-        ![1.0, 1.25, 1.5, 2.0].contains(&scale) || (!dual_output && scale != 1.0)
-    }) {
+    if secondary_scale
+        .is_some_and(|scale| !OUTPUT_SCALES.contains(&scale) || (!dual_output && scale != 1.0))
+    {
         return Err("Invalid virtual secondary output scale".into());
     }
     if state.remote_input.enabled() {
@@ -899,10 +936,12 @@ pub fn init_winit(
         }
         Some(DisplayMode::Virtual {
             connected,
+            primary_scale: saved_primary_scale,
             scale,
             rotation: degrees,
         }) => {
             secondary_connected = connected;
+            primary_scale = saved_primary_scale;
             saved_secondary_scale = scale;
             rotation = secondary_transform(degrees).unwrap();
         }
@@ -956,10 +995,11 @@ pub fn init_winit(
     } else {
         size.w
     };
+    let primary_size = (split, size.h).into();
     let (primary, _) = create_output(
         &display_handle,
         "winit",
-        (split, size.h).into(),
+        primary_size,
         primary_scale,
         0,
         Transform::Normal,
@@ -968,15 +1008,16 @@ pub fn init_winit(
     if dual_output {
         let scale = secondary_scale.unwrap_or(saved_secondary_scale);
         let global = secondary_connected.then(|| {
+            let seam = virtual_output_seam(primary_size, primary_scale);
             let (output, global) = create_output(
                 &display_handle,
                 SECONDARY_NAME,
                 (size.w - split, size.h).into(),
                 scale,
-                split,
+                seam,
                 rotation,
             );
-            state.space.map_output(&output, (split, 0));
+            state.space.map_output(&output, (seam, 0));
             global
         });
         state.virtual_secondary = Some(VirtualSecondary::new(global, scale, rotation));

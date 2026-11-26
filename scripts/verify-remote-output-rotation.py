@@ -211,6 +211,7 @@ def exercise(desk, report, fixed_scale, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--fixed-secondary-scale', type=float, choices=(1.0, 1.25, 1.5, 2.0))
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     args = parser.parse_args()
     base = ROOT/'.local/verification'/f'remote-output-rotation-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, profile, run = base/'home', base/'profile', base/'session'
@@ -234,7 +235,7 @@ def main():
         result['checks'].append(dict(name=name, passed=True, **details))
         print(name, flush=True)
 
-    flags = ['--with-virtual-dual-output']
+    flags = ['--with-virtual-dual-output', '--profile', args.profile]
     if args.fixed_secondary_scale is not None:
         flags += ['--virtual-secondary-scale', str(args.fixed_secondary_scale)]
     try:

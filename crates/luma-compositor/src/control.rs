@@ -1015,11 +1015,20 @@ impl Control {
                             let serial = match command {
                                 "preview_virtual_output" => {
                                     request["scale"].as_f64().and_then(|scale| {
+                                        let rotation = match request.get("rotation") {
+                                            Some(value) => Some(value.as_u64()?),
+                                            None => None,
+                                        };
+                                        let primary_scale = match request.get("primary_scale") {
+                                            Some(value) => Some(value.as_f64()?),
+                                            None => None,
+                                        };
                                         state.preview_virtual_output(
                                             peer.id,
                                             request["output"].as_str()?,
                                             scale,
-                                            request["rotation"].as_u64()?,
+                                            rotation,
+                                            primary_scale,
                                         )
                                     })
                                 }
