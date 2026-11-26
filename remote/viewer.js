@@ -746,8 +746,10 @@ async function connect(waitForRelease = false) {
 async function updateOutput(client, connectionLease, secondaryChange = null) {
   if (rfb !== client || !client.transportConnected) return;
   if (secondaryChange) {
+    // A viewport update can be awaiting capabilities while the toolbar is still usable.
+    const interruptedResize = !client.changingSecondary && outputAbort?.signal.aborted === false;
+    client.resizeAfterSecondary ||= interruptedResize || outputTimer !== null || client.resizeAfterPointer;
     client.changingSecondary = true;
-    client.resizeAfterSecondary = outputTimer !== null || client.resizeAfterPointer;
     clearTimeout(outputTimer);
     outputTimer = null;
   }
@@ -898,9 +900,11 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
     offerReconnect();
     void retireLease(connectionLease);
   } finally {
-    if (secondaryChange) {
+    if (outputAbort === controller) outputAbort = null;
+    if (secondaryChange && current()) {
       client.changingSecondary = false;
-      if (current() && connected && client.resizeAfterSecondary) scheduleOutput(true);
+      if (connected && client.resizeAfterSecondary) scheduleOutput(true);
+      client.resizeAfterSecondary = false;
     }
   }
 }

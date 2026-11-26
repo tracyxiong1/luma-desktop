@@ -207,6 +207,36 @@ def exercise(desk, report, fixed_scale, record):
     assert not errors, errors
     record('selecting zero restores upright decoded pixels without changing the left output', pixels=colors)
 
+    assert page.locator('#resize').is_checked()
+    active_lease = leases[-1]
+    count = len(requests)
+    intercepted = []
+    page.route(lambda url: urlsplit(url).path == '/output', lambda route: intercepted.append(route), times=1)
+    with page.expect_request(lambda request: request.method == 'GET' and urlsplit(request.url).path == '/output'):
+        viewport(1360, 824, 1.5)
+    assert page.evaluate('document.body.dataset.state') == 'connected'
+    assert len(intercepted) == 1 and len(requests) == count
+    record('viewport reconciliation can be interrupted while its capability request is still in flight',
+           prior_output=[canvas['width'], canvas['height']], viewport=[1360, 824])
+    with page.expect_request(lambda request: request.method == 'POST' and urlsplit(request.url).path == '/output',
+                             timeout=8000) as resumed:
+        serial = choose(90)
+        intercepted[0].abort()
+    bounds = page.locator('#desktop').bounding_box()
+    width, height = (int(bounds[key]) // 4 * 4 for key in ('width', 'height'))
+    expected = resumed.value.post_data_json
+    assert (expected['width'], expected['height'], expected['scale']) == (width, height, 1.5)
+    canvas, left, right = remote.wait_mode(desk, width, height, 1.5, fixed_scale or 1.5, 90)
+    screen_modes((left, right))
+    assert canvas['configuration_id'] > serial and leases[-1] == active_lease
+    assert [path for path, _ in requests[count:]] == [ROTATE, '/output']
+    assert desk.window(dual.APP)['id'] == original['id']
+    assert helpers.read(report)['window']['name'] == left['name']
+    point = click_probe(left, 82, 110)
+    assert not errors, errors
+    record('rotation resumes an in-flight viewport negotiation before it submitted a resize',
+           before_rotation_resize_posts=0, canvas=canvas, click=point)
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
