@@ -29,7 +29,10 @@ use crate::{
 };
 use std::{ops::Range, sync::LazyLock};
 
-use super::{shm_present::Presenter, RetainedDockThumbnail};
+use super::{
+    shm_present::{upload_regions, Presenter},
+    RetainedDockThumbnail,
+};
 
 mod backdrop;
 use backdrop::{Backdrop, BackdropKind, BackdropShape};
@@ -293,7 +296,11 @@ impl Canvas {
             && state.tile_preview.is_none()
             && state.dock_thumbnail.is_none();
         if retain {
-            match self.render_retained_host(renderer, framebuffer, &elements, size, host) {
+            let split = state
+                .host_output_regions()
+                .nth(1)
+                .map(|(_, region)| region.loc.x);
+            match self.render_retained_host(renderer, framebuffer, &elements, size, host, split) {
                 Ok((retained_host_damage, host_shm_pixels)) => {
                     return FrameRender {
                         rotated_damage,
@@ -340,6 +347,7 @@ impl Canvas {
         elements: &[CropRenderElement<DesktopElement>],
         size: Size<i32, Physical>,
         host: HostFrame,
+        split: Option<i32>,
     ) -> Result<(Option<DamagePixels>, Option<u64>), DamageError<GlesError>> {
         if self
             .retained_host
@@ -371,28 +379,14 @@ impl Canvas {
                 .sum(),
         });
         if let Some(shm) = self.presenter.as_mut().filter(|_| !host.copy_to_egl) {
-            let region = if host.force_upload {
-                Some(Rectangle::from_size(size))
-            } else {
-                result
-                    .damage
-                    .into_iter()
-                    .flatten()
-                    .copied()
-                    .reduce(Rectangle::merge)
-            };
-            if let Some(region) = region {
-                match shm.present(renderer, &target, region, size) {
-                    Ok(()) => {
-                        return Ok((traced, Some(region.size.w as u64 * region.size.h as u64)))
-                    }
-                    Err(error) => {
-                        tracing::warn!(%error, "Xvfb SHM presentation failed, using EGL");
-                        self.presenter = None;
-                    }
+            let changed = result.damage.map_or(&[][..], Vec::as_slice);
+            let regions = upload_regions(size, split, changed, host.force_upload);
+            match shm.present(renderer, &target, regions, size) {
+                Ok(pixels) => return Ok((traced, Some(pixels))),
+                Err(error) => {
+                    tracing::warn!(%error, "Xvfb SHM presentation failed, using EGL");
+                    self.presenter = None;
                 }
-            } else {
-                return Ok((traced, Some(0)));
             }
         }
         // The host swapchain has unknown buffer age. Install a fresh full

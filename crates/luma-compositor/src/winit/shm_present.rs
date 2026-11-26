@@ -28,6 +28,51 @@ use x11rb::{
 };
 
 const BUFFER_BYTES: usize = 3200 * 2400 * 4;
+type Region = Rectangle<i32, Physical>;
+
+pub(super) fn upload_regions(
+    pixels: Size<i32, Physical>,
+    split: Option<i32>,
+    damage: &[Region],
+    full: bool,
+) -> [Option<Region>; 2] {
+    let canvas = Rectangle::from_size(pixels);
+    if full {
+        return [Some(canvas), None];
+    }
+    let bounding = |region| {
+        damage
+            .iter()
+            .filter_map(|rect| rect.intersection(region))
+            .reduce(Rectangle::merge)
+    };
+    let Some(split) = split.filter(|x| (1..pixels.w).contains(x)) else {
+        return [bounding(canvas), None];
+    };
+    let left = bounding(Rectangle::from_size((split, pixels.h).into()));
+    let right = bounding(Rectangle::new(
+        (split, 0).into(),
+        (pixels.w - split, pixels.h).into(),
+    ));
+    if let (Some(left), Some(right)) = (left, right) {
+        // Adjacent rectangles with equal heights can share one request.
+        if left.loc.x + left.size.w == right.loc.x
+            && left.loc.y == right.loc.y
+            && left.size.h == right.size.h
+        {
+            return [Some(left.merge(right)), None];
+        }
+    }
+    [left, right]
+}
+
+struct Upload {
+    width: u16,
+    height: u16,
+    x: i16,
+    y: i16,
+    offset: u32,
+}
 
 struct Mapping(NonNull<u8>);
 
@@ -119,16 +164,70 @@ impl Presenter {
         &mut self,
         renderer: &mut GlesRenderer,
         target: &GlesTarget<'_>,
-        region: Rectangle<i32, Physical>,
+        regions: [Option<Region>; 2],
         canvas: Size<i32, Physical>,
-    ) -> Result<(), Box<dyn Error>> {
+    ) -> Result<u64, Box<dyn Error>> {
+        if regions == [None, None] {
+            return Ok(0);
+        }
+        let mut offset = 0;
+        let mut uploads = Vec::with_capacity(regions.len());
+        for region in regions.into_iter().flatten() {
+            let (upload, len) = self.prepare_upload(renderer, target, region, canvas, offset)?;
+            uploads.push(upload);
+            offset += len;
+        }
+        let requests = uploads
+            .into_iter()
+            .map(|upload| {
+                self.connection.shm_put_image(
+                    self.window,
+                    self.gc,
+                    upload.width,
+                    upload.height,
+                    0,
+                    0,
+                    upload.width,
+                    upload.height,
+                    upload.x,
+                    upload.y,
+                    24,
+                    u8::from(ImageFormat::Z_PIXMAP),
+                    false,
+                    self.segment,
+                    upload.offset,
+                )
+            })
+            .collect::<Result<Vec<_>, _>>()?;
+        // Checking the latest request first fences the entire batch. The
+        // earlier checks still collect individual errors before reuse.
+        for request in requests.into_iter().rev() {
+            request.check()?;
+        }
+        Ok(offset as u64 / 4)
+    }
+
+    fn prepare_upload(
+        &mut self,
+        renderer: &mut GlesRenderer,
+        target: &GlesTarget<'_>,
+        region: Region,
+        canvas: Size<i32, Physical>,
+        offset: usize,
+    ) -> Result<(Upload, usize), Box<dyn Error>> {
         if region.intersection(Rectangle::from_size(canvas)) != Some(region) {
             return Err("SHM readback extends beyond the retained scene".into());
         }
-        let width = u16::try_from(region.size.w)?;
-        let height = u16::try_from(region.size.h)?;
-        let len = usize::from(width) * usize::from(height) * 4;
-        if len == 0 || len > BUFFER_BYTES {
+        let upload = Upload {
+            width: u16::try_from(region.size.w)?,
+            height: u16::try_from(region.size.h)?,
+            x: i16::try_from(region.loc.x)?,
+            y: i16::try_from(region.loc.y)?,
+            offset: u32::try_from(offset)?,
+        };
+        let row_bytes = usize::from(upload.width) * 4;
+        let len = row_bytes * usize::from(upload.height);
+        if len == 0 || len > BUFFER_BYTES - offset {
             return Err("invalid shared readback extent".into());
         }
         // ReadPixels starts at the bottom of the retained GLES target.
@@ -144,35 +243,52 @@ impl Presenter {
         if pixels.len() != len {
             return Err("invalid renderer buffer length".into());
         }
-        // Only the compositor writes the mapping. The previous request was
-        // consumed before this function returned.
-        let mapped = unsafe { std::slice::from_raw_parts_mut(self.mapping.0.as_ptr(), len) };
-        let row_bytes = usize::from(width) * 4;
+        // Requests are sent after all copies finish. The previous batch has
+        // been consumed and the new regions use disjoint mapping ranges.
+        let mapped =
+            unsafe { std::slice::from_raw_parts_mut(self.mapping.0.as_ptr().add(offset), len) };
         for (out, row) in mapped
             .chunks_exact_mut(row_bytes)
             .zip(pixels.chunks_exact(row_bytes).rev())
         {
             out.copy_from_slice(row);
         }
-        self.connection
-            .shm_put_image(
-                self.window,
-                self.gc,
-                width,
-                height,
-                0,
-                0,
-                width,
-                height,
-                i16::try_from(region.loc.x)?,
-                i16::try_from(region.loc.y)?,
-                24,
-                u8::from(ImageFormat::Z_PIXMAP),
-                false,
-                self.segment,
-                0,
-            )?
-            .check()?;
-        Ok(())
+        Ok((upload, len))
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+
+    #[test]
+    fn a_gap_between_outputs_is_not_uploaded() {
+        let size = (2400, 1000).into();
+        let left = Rectangle::new((60, 70).into(), (160, 40).into());
+        let right = Rectangle::new((2000, 80).into(), (240, 80).into());
+        let damage = [left, right];
+        assert_eq!(
+            upload_regions(size, Some(1200), &damage, false),
+            [Some(left), Some(right)]
+        );
+        assert_eq!(
+            upload_regions(size, None, &damage, false),
+            [Some(left.merge(right)), None]
+        );
+    }
+
+    #[test]
+    fn consecutive_pixels_and_forced_refreshes_use_one_request() {
+        let size = (2400, 1000).into();
+        let across = Rectangle::new((1150, 90).into(), (110, 80).into());
+        assert_eq!(
+            upload_regions(size, Some(1200), &[across], false),
+            [Some(across), None]
+        );
+        assert_eq!(upload_regions(size, Some(1200), &[], false), [None, None]);
+        assert_eq!(
+            upload_regions(size, Some(1200), &[], true),
+            [Some(Rectangle::from_size(size)), None]
+        );
     }
 }

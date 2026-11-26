@@ -21,6 +21,9 @@ engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name('RenderProbe.qml')))
 if not engine.rootObjects():
     raise SystemExit(1)
 window = engine.rootObjects()[0]
+if fixture_size := os.environ.get('LUMA_FRAME_FIXTURE_SIZE'):
+    width, height = map(int, fixture_size.split('x'))
+    window.resize(width, height)
 timer = QTimer()
 timer.setInterval(16)
 sequence = 0
