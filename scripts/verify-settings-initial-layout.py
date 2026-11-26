@@ -113,7 +113,13 @@ def exercise(desk, remote, result, record):
     record('the normal Settings launch presents the actual work-area dimensions and closes normally')
 
 
-def exercise_compact(desk, result, record):
+def output_description(output):
+    percent = round(output['scale'] * 100)
+    return (f"Logical size {output['width']} by {output['height']} pixels. "
+            f"Scale {percent} percent. Rotation {output['rotation']} degrees.")
+
+
+def exercise_compact(desk, result, record, accessibility=None):
     def resize(width, height):
         subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']),
                         str(width * 2), str(height)], env=desk.env, check=True, timeout=5)
@@ -223,6 +229,28 @@ def exercise_compact(desk, result, record):
         assert view()['events'] == events
         record('pointer and keyboard shortcuts from the arrangement focus the matching scale controls')
 
+    if accessibility:
+        wait(lambda: accessibility.request('retarget', pid=window['pid']), 'the original Settings AT-SPI application')
+        names = ('Primary display', 'Secondary display')
+        nodes = [accessibility.node(name) for name in names]
+        result['arrangement_atspi'] = nodes
+        for node, output in zip(nodes, desk.state()['outputs'], strict=True):
+            action_names = [action[0].casefold() for action in node.get('actions', [])]
+            if desk.remote:
+                assert node['role'] in ('image', 'graphic') and not action_names, node
+                assert 'focusable' not in node['states'], node
+            else:
+                assert node['role'] == 'push button' and action_names.count('press') == 1, node
+                assert 'focusable' in node['states'], node
+            assert node['description'] == output_description(output), node
+        if not desk.remote:
+            for node, key, label in zip(nodes, ('virtual_primary_scale', 'virtual_scale'), names, strict=True):
+                assert accessibility.request('press', path=node['path']) is True
+                wait(lambda: ui()[key]['focused'] and inside(ui()[key], ui()['viewport']),
+                     f'AT-SPI activates {label} and reveals its scale control')
+        assert view()['events'] == events
+        record('AT-SPI exposes both output modes and activates only the native scale shortcuts')
+
     opened = open_sections()
     assert inside(opened['appearance'], opened['sections_viewport'])
     wait(lambda: ui()['displays_navigation']['focused'], 'the active category receives drawer focus')
@@ -298,13 +326,30 @@ def exercise_compact(desk, result, record):
     assert inside(ui()['appearance'], ui()['sections_viewport'])
     result['expanded'] = {key: expanded[key] for key in (*geometry, 'id', 'pid', 'buffer')}
     record('the original wide layout returns with the same Settings process and selected page')
+    if accessibility:
+        updated = []
+        for node, output in zip(nodes, desk.state()['outputs'], strict=True):
+            description = output_description(output)
+
+            def reported_mode():
+                candidate = accessibility.find(node['name'])
+                return candidate if candidate and candidate['description'] == description else None
+
+            current = wait(reported_mode, 'the accessible display text follows the presented geometry')
+            assert current['path'] == node['path'] and current['description'] != node['description']
+            updated.append(current)
+        result['resized_arrangement_atspi'] = updated
+        record('the same AT-SPI objects report the new display modes after host expansion')
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--compact-primary', action='store_true')
+    parser.add_argument('--arrangement-atspi', action='store_true')
     args = parser.parse_args()
+    if args.arrangement_atspi and not args.compact_primary:
+        parser.error('--arrangement-atspi requires --compact-primary')
     report = Path(tempfile.mkdtemp(prefix='settings-initial-layout-', dir=ROOT/'.local/verification'))
     print(report, flush=True)
     run = report/'live'
@@ -312,8 +357,10 @@ def main():
     home.mkdir()
     paths = ('settings/main.py', 'settings/Displays.qml', 'settings/DisplayArrangement.qml',
              'settings/SettingsFinder.qml', 'scripts/output_observer.py', 'scripts/capture.py',
-             'scripts/verify-settings-initial-layout.py')
-    result = dict(passed=False, remote=args.remote_input, compact_primary=args.compact_primary, checks=[],
+             'scripts/verify-settings-initial-layout.py', 'scripts/verify-shell-accessibility.py',
+             'tests/clients/atspi_probe.py')
+    result = dict(passed=False, remote=args.remote_input, compact_primary=args.compact_primary,
+                  atspi=args.arrangement_atspi, checks=[],
                   sources={path:hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths})
 
     def record(name):
@@ -324,20 +371,31 @@ def main():
         flags = ('--profile','release') if args.remote_input else ('--profile','release','--max-output-size','3200x2400')
         if args.compact_primary:
             flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
-        with SESSION['launch'](run, home, None, remote=args.remote_input, demo=False, extra_args=flags) as (process, session):
+        environment = {'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'} if args.arrangement_atspi else None
+        with SESSION['launch'](run, home, None, remote=args.remote_input, demo=False,
+                               extra_args=flags, extra_env=environment) as (process, session):
             result['core'] = session['compositor_build']
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
+                accessibility = None
                 try:
                     desk = SESSION['Desktop'](run, session, control, remote)
+                    if args.arrangement_atspi:
+                        client = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+                        accessibility = client(session, run)
                     if args.compact_primary:
-                        exercise_compact(desk, result, record)
+                        exercise_compact(desk, result, record, accessibility)
                     else:
                         exercise(desk, remote, result, record)
                 finally:
+                    if accessibility:
+                        accessibility.close()
+                        result['atspi_exit'] = accessibility.process.returncode
                     if remote:
                         remote.close(control)
         assert process.returncode == 0
+        if args.arrangement_atspi:
+            assert result['atspi_exit'] == 0
         result['passed'] = True
     except Exception:
         result['error'] = traceback.format_exc()

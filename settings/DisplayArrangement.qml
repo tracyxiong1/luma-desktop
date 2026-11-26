@@ -52,9 +52,10 @@ Rectangle {
                 name: "", primary: false, x: 0, y: 0, width: 0, height: 0, scale: 1, rotation: 0
             })
             readonly property string shortName: modelData.primary ? qsTr("Primary") : qsTr("Secondary")
+            readonly property int scalePercent: Math.round(modelData.scale * 100)
             readonly property string details: qsTr("%1 × %2 · %3% · %4°")
                 .arg(modelData.width).arg(modelData.height)
-                .arg(Math.round(modelData.scale * 100)).arg(modelData.rotation)
+                .arg(scalePercent).arg(modelData.rotation)
             x: arrangement.leftEdge + (modelData.x - arrangement.logicalBounds.x) * arrangement.diagramScale
             y: arrangement.topEdge + (modelData.y - arrangement.logicalBounds.y) * arrangement.diagramScale
             width: modelData.width * arrangement.diagramScale
@@ -64,8 +65,8 @@ Rectangle {
             focusPolicy: arrangement.canNavigate ? Qt.StrongFocus : Qt.NoFocus
             Accessible.role: arrangement.canNavigate ? Accessible.Button : Accessible.Graphic
             Accessible.name: modelData.primary ? qsTr("Primary display") : qsTr("Secondary display")
-            Accessible.description: details
-            Accessible.onPressAction: if (arrangement.canNavigate) arrangement.revealScale(modelData.primary)
+            Accessible.description: qsTr("Logical size %1 by %2 pixels. Scale %3 percent. Rotation %4 degrees.")
+                .arg(modelData.width).arg(modelData.height).arg(scalePercent).arg(modelData.rotation)
             onClicked: if (arrangement.canNavigate) arrangement.revealScale(modelData.primary)
             Keys.onReturnPressed: if (arrangement.canNavigate) arrangement.revealScale(modelData.primary)
             ToolTip.visible: hovered
