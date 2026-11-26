@@ -345,9 +345,10 @@ scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-x11
 Files 窗口窄于 540 像素时，**Places** 收纳侧栏，**Actions** 收纳文件操作，**Queue** 保留在工具栏。窗口宽度支持缩至 320 像素。[窄屏实测](docs/verification/2026-11-16-m2-files-browser.md#窄屏文件浏览与文件任务)
 
 启动后可从 Launcher 搜索 **System Settings** 打开原生显示设置，调整当前会话的桌面尺寸与缩放。
+原生单屏在 **Apply** 后会先试用新尺寸。画面和应用布局就绪后有 15 秒选择 **Keep** 或 **Revert**。按 Esc、倒计时结束或设置窗口退出都会恢复上一档。
 编辑后点击 Apply；Reset 放弃尚未应用的草稿。可选范围由当前输出上限决定；需要更大画布时，
 启动时使用 `--max-output-size 3200x2400`。远程会话的设置页只读，尺寸仍通过浏览器显示选项调整。
-目前不保存跨会话偏好，不代表物理显示器模式管理。详见[显示设置与真实验证](docs/verification/2026-11-16-m1-display-settings.md)。
+使用会话配置时，只有确认保留的单屏尺寸和缩放才会写入。这里设置的是 Luma 会话输出。[显示设置与真实验证](docs/verification/2026-11-16-m1-display-settings.md)
 
 System Settings 的 **Appearance** 页可选择 Light、Dark 或 Auto，并独立设置 **Accent color** 和 **Increase contrast**。Auto 默认 07:00 开始浅色、19:00 开始深色。可编辑两项本地时间后选择 **Save schedule**。Dock、菜单、Notes、Files、设置和标准文件选择器共用配色。偏好保存在本次会话的配置目录，Shell 重启后继续使用。可用 Tab 和 Space 操作选项，左右方向键切换外观模式。[强调色验证](docs/verification/2026-11-19-m1-accent-colors.md) · [自动明暗验证](docs/verification/2026-11-19-m1-automatic-appearance.md) · [高对比度验证](docs/verification/2026-11-19-m1-high-contrast.md)
 

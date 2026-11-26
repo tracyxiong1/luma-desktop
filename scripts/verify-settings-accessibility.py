@@ -42,6 +42,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--atspi-actions', action='store_true')
+    parser.add_argument('--profile', choices=('debug','release'), default='debug')
     args = parser.parse_args()
     run = ROOT/'.local/verification'/f'settings-accessibility-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     sources = [Path(__file__), ROOT/'scripts/appearance.py', ROOT/'ui/tokens.json', ROOT/'tests/clients/atspi_probe.py',
@@ -65,7 +66,7 @@ def main():
                      'AT_SPI_BUS_ADDRESS','SESSION_MANAGER','NO_AT_BRIDGE'):
             environment.pop(name,None)
         flags = ['--with-remote'] if args.remote_input else ['--max-output-size','3200x2400']
-        process = subprocess.Popen([str(ROOT/'scripts/run-session.sh'),'--with-demo',*flags,'--output-dir',str(run)],
+        process = subprocess.Popen([str(ROOT/'scripts/run-session.sh'),'--profile',args.profile,'--with-demo',*flags,'--output-dir',str(run)],
             env=environment,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
         def ready():
             if process.poll()is not None:raise RuntimeError(process.communicate())
@@ -157,13 +158,13 @@ def main():
                         def visible_focus():
                             current=settings()['ui'];box=current[name]
                             return (current['native_focused']and box['focused']and
-                                (name=='close'or(not current['scrolling']and box['y']>=current['viewport']['y']and box['y']+box['height']<=current['viewport']['y']+current['viewport']['height'])))
+                                (name in ('close','keep_display')or(not current['scrolling']and box['y']>=current['viewport']['y']and box['y']+box['height']<=current['viewport']['y']+current['viewport']['height'])))
                         wait(visible_focus,'actual focused Settings control scrolls inside the viewport: '+name,4)
                         return
                     ev('key','Tab');time.sleep(.06)
                 raise AssertionError('keyboard Tab never reaches '+name)
-            names={'width':'Desktop width','height':'Desktop height','scale':'Display scale','reset':'Reset','apply':'Apply','close':'Close System Settings'}
-            roles={'width':'spin box','height':'spin box','scale':'combo box','reset':'push button','apply':'push button','close':'push button'}
+            names={'width':'Desktop width','height':'Desktop height','scale':'Display scale','reset':'Reset','apply':'Apply','close':'Close System Settings','keep_display':'Keep'}
+            roles={'width':'spin box','height':'spin box','scale':'combo box','reset':'push button','apply':'push button','close':'push button','keep_display':'push button'}
             def number(name,value):
                 if args.atspi_actions:
                     node=accessibility.node(names[name],roles[name])
@@ -224,10 +225,15 @@ def main():
                 wait(lambda:not settings()['model']['dirty'],'user Reset discards draft')
                 assert queued()==0;record('user Reset restores actual dimensions without a configuration request')
                 number('width',640);number('height',480);scale(1.25);button('apply')
+                wait(lambda:settings()['ui']['confirmation_visible'],'the real Keep or Revert dialog opens')
+                accessibility.node('Revert','push button')
+                button('keep_display')
                 wait(lambda:settings()['model']['message']=='Display settings applied.','explicit user Apply finishes actual 640x480 configuration')
                 assert queued()==1;snapshot('small-output')
                 record('explicit Apply configures and settles actual small output exactly once')
                 number('width',1280);number('height',800);scale(1.0);button('apply')
+                wait(lambda:settings()['ui']['confirmation_visible'],'restore requires a fresh confirmation')
+                button('keep_display')
                 wait(lambda:settings()['model']['message']=='Display settings applied.','user restores original output from small Settings')
                 assert queued()==2;snapshot('restored')
                 record('user reaches controls at small size and restores original output')

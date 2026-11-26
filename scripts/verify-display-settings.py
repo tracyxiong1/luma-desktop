@@ -8,6 +8,7 @@ from pathlib import Path
 import signal
 import socket
 import subprocess
+import tempfile
 import time
 import traceback
 
@@ -27,11 +28,14 @@ def main():
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--default-output-limit', action='store_true')
     parser.add_argument('--background-updates', action='store_true')
+    parser.add_argument('--preview-recovery', action='store_true')
     args = parser.parse_args()
     if args.remote_input and args.default_output_limit:
         parser.error('remote sessions reserve their own output size')
     if args.remote_input and args.background_updates:
         parser.error('background update coverage uses the native input path')
+    if args.preview_recovery and args.remote_input:
+        parser.error('output preview recovery uses the native input path')
     run = ROOT/'.local/verification'/f'display-settings-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     sources = [Path(__file__), ROOT/'scripts/appearance.py', ROOT/'ui/tokens.json', ROOT/'tests/clients/title_updates.py', ROOT/'tests/clients/qt_bootstrap.py', *sorted((ROOT/'settings').glob('*.*')),
         *sorted((ROOT/'ui/Luma').glob('*')),
@@ -45,8 +49,12 @@ def main():
         input_mode='RFB' if args.remote_input else 'Native XTEST', checks=[],
         source_sha256={str(p.relative_to(ROOT)):digest(p) for p in sources})
     process = session = remote = app_pid = noise = None
+    temporary = tempfile.TemporaryDirectory(prefix='luma-display-preview.') if args.preview_recovery else None
     try:
         flags = ['--with-remote'] if args.remote_input else ([] if args.default_output_limit else ['--max-output-size','3200x2400'])
+        if temporary:
+            profile = Path(temporary.name)/'profile'
+            flags += ['--session-profile',str(profile)]
         process = subprocess.Popen([str(ROOT/'scripts/run-session.sh'),'--profile',args.profile,'--with-demo',*flags,'--output-dir',str(run)],
             stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
         def ready():
@@ -116,7 +124,7 @@ def main():
                 for _ in range(16):
                     wait(lambda:not settings()['ui']['scrolling'], 'actual settings scroll stops')
                     diagnostic=settings();box=diagnostic['ui'][name];viewport=diagnostic['ui']['viewport'];w=app()
-                    if name=='close' or (box['y']>=viewport['y']and box['y']+box['height']<=diagnostic['ui']['window_height']):break
+                    if name in ('close','keep_display','revert_display') or (box['y']>=viewport['y']and box['y']+box['height']<=diagnostic['ui']['window_height']):break
                     direction=5 if box['y']+box['height']>diagnostic['ui']['window_height']else 4
                     scale=state()['outputs'][0]['scale']
                     ev('mousemove',round((w['x']+viewport['x']+viewport['width']/2)*scale),round((w['y']+viewport['y']+viewport['height']/2)*scale),'click','--repeat',3,direction)
@@ -163,6 +171,11 @@ def main():
                     wait(lambda:settings()['model']['draft']['scale']==scale,'user selects actual scale')
                     number('width',width);number('height',height)
                     serial=state()['outputs'][0]['configuration_id'];click('apply')
+                    wait(lambda:settings()['ui']['confirmation_visible'],'the actual confirmation dialog opens')
+                    if temporary:
+                        trial=state()['display_preview']['configuration_id']
+                        assert control.request('confirm_output_preview',configuration_id=trial)['reason']=='stale_output_preview'
+                    click('keep_display')
                     wait(lambda:settings()['model']['message']=='Display settings applied.'and not settings()['model']['busy'],'display and actual layouts finish')
                     current=state();output=current['outputs'][0]
                     assert output['configuration_id']>serial and output['width']==width and output['height']==height and output['scale']==scale
@@ -175,7 +188,48 @@ def main():
                 events=settings()['events']
                 assert len([e for e in events if e['event']=='queued'])==4
                 assert len([e for e in events if e['event']=='reply'and e['reply']['status']=='accepted'])==4
-                record('each real Apply produces exactly one accepted native output request')
+                record('each real Apply presents a single output request and Keep confirms it')
+            if temporary:
+                saved=profile/'config/display-single.json'
+                wait(lambda:saved.exists() and json.loads(saved.read_bytes())['mode']['width']==1280
+                     and json.loads(saved.read_bytes())['mode']['height']==800,'confirmed output is saved')
+                previous=saved.read_bytes()
+
+                def preview():
+                    number('width',1120);number('height',720);click('apply')
+                    wait(lambda:settings()['ui']['confirmation_visible'] and settings()['ui']['revert_display']['focused'],
+                         'real preview with keyboard focus on Revert')
+                    actual=state()
+                    changed=actual['outputs'][0]
+                    assert [changed['width'],changed['height']]==[1120,720]
+                    assert actual['display_preview']['configuration_id']==changed['configuration_id']
+                    assert 0 < actual['display_preview']['seconds'] <= 15
+                    assert saved.read_bytes()==previous
+                    return changed['configuration_id']
+
+                def restored(trial):
+                    actual=state()
+                    output=actual['outputs'][0]
+                    return (actual['display_preview'] is None and output['configuration_id']>trial
+                            and output['configuration_id']==output['presented_configuration_id']
+                            and [output['width'],output['height'],output['scale']]==[1280,800,1.0])
+
+                trial=preview()
+                capture(session['display'],session['xauthority'],run/'confirmation.png',session['host_window'])
+                ev('key','Escape')
+                wait(lambda:restored(trial) and not settings()['ui']['confirmation_visible'],'Escape restores the previous mode')
+                assert saved.read_bytes()==previous
+                record('Escape reverts a visible preview and leaves the confirmed profile intact')
+                trial=preview()
+                wait(lambda:restored(trial) and not settings()['ui']['confirmation_visible'],'the compositor expires the real preview',20)
+                assert saved.read_bytes()==previous
+                record('an untouched preview times out and restores the previous output without saving')
+                trial=preview()
+                assert app()['pid']==app_pid
+                os.kill(app_pid,signal.SIGKILL)
+                wait(lambda:restored(trial) and app() is None,'settings process exits and the compositor reverts',10)
+                assert saved.read_bytes()==previous
+                record('losing the original Settings process restores the confirmed output and profile')
             capture(session['display'],session['xauthority'],run/'settings.png',session['host_window'])
             result['final_settings']=settings()
             if noise:
@@ -184,10 +238,11 @@ def main():
                 record('slow real typing survives unrelated mapped-client title updates')
                 noise.terminate();noise.wait(timeout=5)
             # Standard client close, then actual application worker observes exit.
-            click('close')
-            wait(lambda:not any(w['pid']==app_pid for w in state()['windows']),'real settings close removes its window')
-            wait(lambda:any(item['desktop_id']=='org.luma.Settings.desktop'and item.get('pid')==app_pid and item.get('exit_code')==0 for item in json.loads((run/'application-service-state.json').read_text())['launches']),'worker observes original settings exit0')
-            record('standard settings Close exits its original worker-owned process normally')
+            if not temporary:
+                click('close')
+                wait(lambda:not any(w['pid']==app_pid for w in state()['windows']),'real settings close removes its window')
+                wait(lambda:any(item['desktop_id']=='org.luma.Settings.desktop'and item.get('pid')==app_pid and item.get('exit_code')==0 for item in json.loads((run/'application-service-state.json').read_text())['launches']),'worker observes original settings exit0')
+                record('standard settings Close exits its original worker-owned process normally')
             note=next(w for w in state()['windows']if w['title']=='Luma Notes')
             activate_window_menu(control,run,note['id'],ev)
             scale=state()['outputs'][0]['scale']
@@ -219,6 +274,8 @@ def main():
             n=session['display'][1:].split('.')[0]
             result['cleanup']=process.returncode==0 and not Path(session['runtime']).exists()and all(not Path('/proc',str(pid)).exists()for pid in pids)and port and not Path('/tmp/.X11-unix/X'+n).exists()and not Path('/tmp/.X'+n+'-lock').exists()
             result['checks'].append(dict(name='owned session processes, runtime, display and remote port cleanup',passed=result['cleanup']))
+        if temporary:
+            temporary.cleanup()
         result['sources_unchanged']=all(digest(p)==result['source_sha256'][str(p.relative_to(ROOT))]for p in sources)
         result['passed']=result.get('passed',False)and result.get('cleanup',False)and result['sources_unchanged']
         run.mkdir(parents=True,exist_ok=True);(run/'result.json').write_text(json.dumps(result,indent=2)+'\n');print(run,flush=True)

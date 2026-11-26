@@ -79,7 +79,47 @@ ApplicationWindow {
     }
     Connections {
         target: displays
-        function onChanged() { window.fitToOutput() }
+        function onChanged() {
+            window.fitToOutput()
+            if (window.displayState.confirming && !confirmDisplay.visible) confirmDisplay.open()
+            else if (!window.displayState.confirming && confirmDisplay.visible) confirmDisplay.close()
+        }
+    }
+    Dialog {
+        id: confirmDisplay
+        parent: Overlay.overlay
+        anchors.centerIn: parent
+        width: Math.min(400, parent.width - 24)
+        title: "Keep these display settings?"
+        modal: true
+        closePolicy: Popup.NoAutoClose
+        onOpened: revertDisplay.forceActiveFocus(Qt.TabFocusReason)
+        Shortcut {
+            sequence: "Escape"
+            enabled: confirmDisplay.visible && window.displayState.can_decide
+            onActivated: displays.decideDisplay(false)
+        }
+        contentItem: Label {
+            wrapMode: Text.WordWrap
+            text: "The previous display settings will return in %1 seconds.".arg(window.displayState.confirmation_seconds)
+        }
+        footer: DialogButtonBox {
+            Button {
+                id: revertDisplay
+                text: "Revert"
+                enabled: window.displayState.can_decide
+                onClicked: displays.decideDisplay(false)
+                DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
+            }
+            Button {
+                id: keepDisplay
+                text: "Keep"
+                highlighted: true
+                enabled: window.displayState.can_decide
+                onClicked: displays.decideDisplay(true)
+                DialogButtonBox.buttonRole: DialogButtonBox.ActionRole
+            }
+        }
     }
     function box(item) {
         const p = item.mapToItem(window.contentItem, 0, 0)
@@ -147,6 +187,7 @@ ApplicationWindow {
         }
         displays.recordUi({width: box(desktopWidth), height: box(desktopHeight),
             scale: box(scaleChoice), apply: box(applyButton), reset: box(resetButton),
+            confirmation_visible: confirmDisplay.opened, keep_display: box(keepDisplay), revert_display: box(revertDisplay),
             virtual_scale: box(virtualScaleChoice), virtual_scale_popup: virtualScaleChoice.popup.visible,
             rotation: box(rotationChoice), rotation_popup: rotationChoice.popup.visible,
             secondary_toggle: box(secondaryToggle),

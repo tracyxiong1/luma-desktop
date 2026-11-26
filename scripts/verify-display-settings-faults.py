@@ -66,6 +66,7 @@ def prepare_private(prepared):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--baseline', action='store_true', help='retain an old UI outcome failure without changing its result')
+    parser.add_argument('--profile', choices=('debug','release'), default='debug')
     args = parser.parse_args()
     run = ROOT/'.local/verification'/f'display-settings-faults-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     prepared = run.with_name(run.name+'-source')
@@ -83,7 +84,7 @@ def main():
     process = session = app_pid = held_fd = watchdog = None
     try:
         flags = ['--max-output-size','3200x2400']
-        process = subprocess.Popen([str(ROOT/'scripts/run-session.sh'),'--with-demo',*flags,'--output-dir',str(run)],
+        process = subprocess.Popen([str(ROOT/'scripts/run-session.sh'),'--profile',args.profile,'--with-demo',*flags,'--output-dir',str(run)],
             stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
         def ready():
             if process.poll() is not None: raise RuntimeError(process.communicate())
@@ -144,7 +145,7 @@ def main():
                 for _ in range(16):
                     wait(lambda:not settings()['ui']['scrolling'], 'actual settings scroll stops')
                     diagnostic=settings();box=diagnostic['ui'][name];viewport=diagnostic['ui']['viewport'];w=app()
-                    if name=='close' or (box['y']>=viewport['y']and box['y']+box['height']<=diagnostic['ui']['window_height']):break
+                    if name in ('close','keep_display') or (box['y']>=viewport['y']and box['y']+box['height']<=diagnostic['ui']['window_height']):break
                     direction=5 if box['y']+box['height']>diagnostic['ui']['window_height']else 4
                     scale=state()['outputs'][0]['scale']
                     ev('mousemove',round((w['x']+viewport['x']+viewport['width']/2)*scale),round((w['y']+viewport['y']+viewport['height']/2)*scale),'click','--repeat',3,direction)
@@ -207,6 +208,8 @@ def main():
             record('actual ten second timeout does not report success or replay the accepted request')
             resume()
             assert queued()==1 and settings()['model']['message']!='Display settings applied.'
+            wait(lambda:state()['display_preview'] is None and state()['outputs'][0]['width']==1280
+                 and state()['outputs'][0]['pending_configuration_id'] is None,'Core restores the output after an unpresented preview')
             click('reset');wait(lambda:not settings()['model']['dirty'],'user resets timed-out draft against actual output')
             record('late original Qt commit clears real layout without changing the timed-out result')
 
@@ -225,27 +228,31 @@ def main():
             dropped=json.loads((gate/'disconnected.json').read_text())
             assert not dropped.get('precondition_error')and dropped['pid']==app_pid and dropped['socket_after']==0
             wait(lambda:settings()['model']['ready'],'same settings process reconnects to original Core')
+            wait(lambda:state()['outputs'][0]['configuration_id']>third['configuration_id']
+                 and state()['outputs'][0]['width']==1184,'Core restores the previous output after Settings EOF')
             after=snapshot('eof-reconnected');model=after['settings']['model']
-            assert queued()==3 and after['state']['outputs'][0]['configuration_id']==third['configuration_id']and note_window()['layout_pending']
+            assert queued()==3 and after['state']['display_preview'] is None
             safe=model['error']and bool(model['message'])and model['message']!='Display settings applied.'and not model['busy']
             result['checks'].append(dict(name='actual EOF preserves a visible uncertain outcome after reconnect until user review',passed=bool(safe),model=model,dropped=dropped))
             if not args.baseline:assert safe,'reconnect erased the incomplete request outcome'
             resume()
             assert queued()==3
             if not args.baseline:
-                number('width',1212);number('width',1216)
+                number('width',1212);number('width',1184);number('height',752)
                 assert not settings()['model']['dirty']and settings()['model']['error']
                 wait(lambda:settings()['ui']['reset']['enabled'],'Reset remains available for a reviewed incomplete outcome')
             click('reset');wait(lambda:not settings()['model']['dirty']and not settings()['model']['error'],'explicit user Reset reconciles with actual display')
             for iteration in range(12):
                 number('width' if iteration % 2 == 0 else 'height',1220 if iteration % 2 == 0 else 772)
                 click('reset')
-                wait(lambda:not settings()['model']['dirty']and settings()['model']['draft']['width']==1216,
+                wait(lambda:not settings()['model']['dirty']and settings()['model']['draft']['width']==1184,
                      'actual repeated user edit and Reset after connection recovery')
             assert queued()==3
             record('twelve focused user edits and Resets preserve the reviewed output without sending mutations')
             fourth=state()['outputs'][0]['configuration_id']
             number('width',1280);number('height',800);click('apply')
+            wait(lambda:settings()['ui']['confirmation_visible'],'new request presents a real confirmation')
+            click('keep_display')
             wait(lambda:settings()['model']['message']=='Display settings applied.','new explicit user request completes after actual connection recovery')
             assert queued()==4 and state()['outputs'][0]['configuration_id']>fourth and not note_window()['layout_pending']
             snapshot('fresh-success')

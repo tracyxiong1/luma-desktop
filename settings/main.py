@@ -32,8 +32,9 @@ from PySide6.QtQuick import QQuickItem, QQuickWindow
 
 SCALES = (1.0, 1.25, 1.5, 2.0)
 ROTATIONS = (0, 90, 180, 270)
-DISPLAY_CHANGES = ('configure_output', 'configure_virtual_output_scale', 'configure_virtual_output',
+DISPLAY_CHANGES = ('configure_output', 'preview_output', 'configure_virtual_output_scale', 'configure_virtual_output',
                    'set_virtual_secondary_connected')
+DISPLAY_DECISIONS = ('confirm_output_preview', 'revert_output_preview')
 AUDIO_INPUT_EVENTS = (QEvent.MouseButtonPress, QEvent.MouseButtonRelease, QEvent.KeyPress, QEvent.KeyRelease)
 
 
@@ -78,6 +79,9 @@ class Displays(QObject):
         self.outputs = []
         self.scrolling = {}
         self.display_profile = {}
+        self.display_preview = None
+        self.confirmation = None
+        self.display_decision = None
         self.scroll_request = None
         self.scroll_error = ''
         self.virtual_scale_output = {}
@@ -123,11 +127,12 @@ class Displays(QObject):
             self.socket.abort()
 
     def disconnected(self):
-        if self.pending is not None:
+        if self.pending is not None or self.confirmation is not None:
             self.fail_change('Connection was lost during the change. Check the current display before applying again.')
         self.ready = False
         self.remote = None
         self.scroll_request = None
+        self.display_preview = self.confirmation = self.display_decision = None
         self.requests.clear()
         self.pending = self.deadline = None
         self.message = self.change_error or 'Reconnecting to your desktop…'
@@ -165,6 +170,7 @@ class Displays(QObject):
             self.outputs = state['outputs']
             self.scrolling = state.get('scrolling', {})
             self.display_profile = state.get('display_profile', {})
+            self.display_preview = state.get('display_preview')
             self.output = self.outputs[0] if self.outputs else {}
             previous_scale_target = self.virtual_scale_output.get('name')
             self.virtual_scale_output = next((o for o in self.outputs if o.get('virtual_scale_editable')), {})
@@ -175,6 +181,10 @@ class Displays(QObject):
             if not self.dirty and self.pending is None:
                 self.sync_draft()
             self.settle()
+            if (self.confirmation is not None and self.display_decision is None
+                    and self.confirmation != (self.display_preview or {}).get('configuration_id')):
+                self.confirmation = None
+                self.message = 'Display preview ended. The current size is shown above.'
             self.publish()
             return
         if value.get('event') != 'reply':
@@ -200,6 +210,18 @@ class Displays(QObject):
                 self.scroll_request = None
                 self.scroll_error = '' if value.get('status') == 'accepted' else 'Could not apply scrolling preference.'
                 self.publish()
+        elif command in DISPLAY_DECISIONS and value.get('id') == self.display_decision:
+            self.confirmation = self.display_decision = None
+            if value.get('status') != 'accepted':
+                self.fail_change('The display preview is no longer available. Check the current display.')
+            elif command == 'confirm_output_preview':
+                self.message = 'Display settings applied.'
+            else:
+                self.pending = dict(rollback=True, request=value['id'], configuration_id=value['configuration_id'])
+                self.deadline = time.monotonic() + 10
+                self.message = 'Restoring the previous display…'
+                self.settle()
+            self.publish()
         elif command in DISPLAY_CHANGES:
             self.audit(dict(event='reply', reply={key: value.get(key) for key in
                 ('id', 'status', 'reason', 'configuration_id')}))
@@ -218,7 +240,7 @@ class Displays(QObject):
             return
         target = self.output
         keys = ('width', 'height', 'scale')
-        if 'connected' in self.pending:
+        if self.pending.get('rollback') or 'connected' in self.pending:
             keys = ()
         elif 'output' in self.pending:
             target = self.virtual_scale_output
@@ -241,11 +263,20 @@ class Displays(QObject):
             return
         if any(window['layout_pending'] for window in self.windows if window['mapped'] and not window['minimized']):
             return
+        preview = self.pending.get('preview')
+        rollback = self.pending.get('rollback')
         self.pending = self.deadline = None
         self.dirty = False
         self.error = False
         self.sync_draft()
-        self.message = 'Display settings applied.'
+        if preview:
+            if expected == (self.display_preview or {}).get('configuration_id'):
+                self.confirmation = expected
+                self.message = 'Confirm the new display settings.'
+            else:
+                self.message = 'Display preview ended. The current size is shown above.'
+        else:
+            self.message = 'Previous display settings restored.' if rollback else 'Display settings applied.'
 
     def sync_draft(self):
         output = self.virtual_scale_output or self.output
@@ -270,7 +301,9 @@ class Displays(QObject):
         valid = (640 <= self.draft['width'] <= maximum_width and self.draft['width'] % 4 == 0
                  and 480 <= self.draft['height'] <= maximum_height and self.draft['height'] % 4 == 0)
         multiple = len(self.outputs) > 1
-        controls_ready = self.ready and self.remote is False and self.pending is None
+        controls_ready = (self.ready and self.remote is False and self.pending is None
+                          and self.confirmation is None and self.display_preview is None
+                          and self.output.get('pending_configuration_id') is None)
         virtual_secondary_available = self.remote is False and self.virtual_secondary_connected is not None
         can_edit = controls_ready and not multiple and not virtual_secondary_available
         can_edit_virtual_scale = controls_ready and bool(self.virtual_scale_output)
@@ -293,6 +326,9 @@ class Displays(QObject):
                     display_profile=storage,
                     outputs=self.outputs, multiple_outputs=multiple,
                     draft=self.draft, dirty=self.dirty, busy=self.pending is not None,
+                    confirming=self.confirmation is not None,
+                    can_decide=self.confirmation is not None and self.display_decision is None,
+                    confirmation_seconds=(self.display_preview or {}).get('seconds', 0),
                     can_edit=can_edit,
                     can_edit_virtual_scale=can_edit_virtual_scale,
                     virtual_secondary_available=virtual_secondary_available,
@@ -368,7 +404,7 @@ class Displays(QObject):
                 command = 'configure_virtual_output'
                 values['rotation'] = self.draft['rotation']
         else:
-            command = 'configure_output'
+            command = 'preview_output' if self.dirty else 'configure_output'
             values = self.draft
         self.request_change(command, values)
 
@@ -380,6 +416,8 @@ class Displays(QObject):
 
     def request_change(self, command, values):
         self.pending = dict(values, request=self.sequence + 1)
+        if command == 'preview_output':
+            self.pending['preview'] = True
         self.deadline = time.monotonic() + 10
         self.message = 'Requesting display change…'
         self.error = False
@@ -387,6 +425,15 @@ class Displays(QObject):
         # Set the pending identity before write: an immediate socket error may
         # synchronously clear it. Never recreate pending after such an EOF.
         self.send(command, **values)
+        self.publish()
+
+    @Slot(bool)
+    def decideDisplay(self, keep):
+        if not self.model['can_decide']:
+            return
+        self.display_decision = self.sequence + 1
+        self.send('confirm_output_preview' if keep else 'revert_output_preview',
+                  configuration_id=self.confirmation)
         self.publish()
 
     @Slot('QVariantMap')

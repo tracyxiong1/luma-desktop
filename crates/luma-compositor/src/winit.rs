@@ -41,6 +41,17 @@ pub(crate) const MIN_DUAL_CANVAS_WIDTH: i32 = 1280;
 pub(crate) const SECONDARY_NAME: &str = "winit-right";
 const MAX_RETAINED_THUMBNAILS: usize = 32;
 const FRAME_INTERVAL: Duration = Duration::from_millis(16);
+const OUTPUT_PREVIEW_START_TIMEOUT: Duration = Duration::from_secs(10);
+const OUTPUT_PREVIEW_CONFIRM_TIMEOUT: Duration = Duration::from_secs(15);
+
+pub(crate) struct OutputPreview {
+    peer: u64,
+    serial: u64,
+    previous_size: Size<i32, Physical>,
+    previous_scale: f64,
+    deadline: Instant,
+    presented: bool,
+}
 
 struct RedrawScheduler {
     backend: Rc<RefCell<winit::WinitGraphicsBackend<GlesRenderer>>>,
@@ -135,6 +146,7 @@ pub struct OutputRequest {
     pub scale: f64,
     pub serial: u64,
     pub submitted: bool,
+    force_submit: bool,
 }
 
 fn checked_output_size(
@@ -276,22 +288,129 @@ impl Luma {
             640
         };
         let size = checked_output_size(width, height, scale, min_width, self.output_max_size)?;
-        self.output_request_serial = self.output_request_serial.checked_add(1)?;
-        self.pending_output = Some(OutputRequest {
-            size,
-            scale,
-            serial: self.output_request_serial,
-            submitted: false,
-        });
+        let serial = self.queue_output(size, scale, false)?;
+        self.output_preview = None;
         self.display_profile.prepare(
-            self.output_request_serial,
+            serial,
             DisplayMode::Single {
                 width,
                 height,
                 scale,
             },
         );
+        Some(serial)
+    }
+
+    fn queue_output(
+        &mut self,
+        size: Size<i32, Physical>,
+        scale: f64,
+        force_submit: bool,
+    ) -> Option<u64> {
+        self.output_request_serial = self.output_request_serial.checked_add(1)?;
+        self.pending_output = Some(OutputRequest {
+            size,
+            scale,
+            serial: self.output_request_serial,
+            submitted: false,
+            force_submit,
+        });
         Some(self.output_request_serial)
+    }
+
+    pub(crate) fn preview_output(
+        &mut self,
+        peer: u64,
+        width: i64,
+        height: i64,
+        scale: f64,
+    ) -> Option<u64> {
+        if self.remote_input.enabled()
+            || self.virtual_secondary.is_some()
+            || self.output_preview.is_some()
+            || self.pending_output.is_some()
+            || self.output_presented_serial != self.output_applied_serial
+        {
+            return None;
+        }
+        let size = checked_output_size(width, height, scale, 640, self.output_max_size)?;
+        let output = self.space.outputs().next()?;
+        let previous_size = output.current_mode()?.size;
+        let previous_scale = output.current_scale().fractional_scale();
+        let serial = self.queue_output(size, scale, false)?;
+        self.output_preview = Some(OutputPreview {
+            peer,
+            serial,
+            previous_size,
+            previous_scale,
+            deadline: Instant::now() + OUTPUT_PREVIEW_START_TIMEOUT,
+            presented: false,
+        });
+        Some(serial)
+    }
+
+    pub(crate) fn confirm_output_preview(&mut self, peer: u64, serial: u64) -> bool {
+        self.expire_output_preview();
+        if !self.output_preview.as_ref().is_some_and(|preview| {
+            preview.peer == peer && preview.serial == serial && preview.presented
+        }) {
+            return false;
+        }
+        let Some(mode) = self.current_display_mode() else {
+            return false;
+        };
+        self.output_preview = None;
+        self.display_profile.prepare(serial, mode);
+        self.display_profile.presented(serial, Some(mode));
+        true
+    }
+
+    pub(crate) fn revert_output_preview(&mut self, peer: u64, serial: u64) -> Option<u64> {
+        self.output_preview
+            .as_ref()
+            .filter(|preview| preview.peer == peer && preview.serial == serial)?;
+        self.restore_output_preview()
+    }
+
+    pub(crate) fn output_preview_peer_closed(&mut self, peer: u64) {
+        if self
+            .output_preview
+            .as_ref()
+            .is_some_and(|preview| preview.peer == peer)
+        {
+            self.restore_output_preview();
+        }
+    }
+
+    fn expire_output_preview(&mut self) {
+        if self
+            .output_preview
+            .as_ref()
+            .is_some_and(|preview| Instant::now() >= preview.deadline)
+        {
+            self.restore_output_preview();
+        }
+    }
+
+    fn restore_output_preview(&mut self) -> Option<u64> {
+        let preview = self.output_preview.take()?;
+        // A preview resize may already be queued by the host. Order the
+        // restoration after that request even if the cached mode is unchanged.
+        let force_submit = self.pending_output.is_some_and(|request| request.submitted);
+        self.queue_output(preview.previous_size, preview.previous_scale, force_submit)
+    }
+
+    pub(crate) fn output_preview_model(&self) -> serde_json::Value {
+        self.output_preview
+            .as_ref()
+            .map_or(serde_json::Value::Null, |preview| {
+                let remaining = preview.deadline.saturating_duration_since(Instant::now());
+                serde_json::json!({
+                    "configuration_id": preview.serial,
+                    "presented": preview.presented,
+                    "seconds": remaining.as_millis().div_ceil(1000) as u64,
+                })
+            })
     }
 
     fn apply_output_size(&mut self, size: Size<i32, Physical>) {
@@ -299,15 +418,19 @@ impl Luma {
             return;
         }
         // Coalesced host resize events may describe a superseded request.
-        if self
-            .pending_output
-            .is_some_and(|request| request.size != size)
-        {
+        if self.pending_output.is_some_and(|request| {
+            request.size != size || (request.force_submit && !request.submitted)
+        }) {
             return;
         }
         let Some(output) = self.space.outputs().next().cloned() else {
             return;
         };
+        if self.pending_output.is_none()
+            && output.current_mode().is_some_and(|mode| mode.size != size)
+        {
+            self.output_preview = None;
+        }
         let scale = self.pending_output.map_or_else(
             || output.current_scale().fractional_scale(),
             |request| request.scale,
@@ -832,6 +955,7 @@ pub fn init_winit(
         move |_, _, data| {
             data.refresh_session_lock();
             data.refresh_screencast();
+            data.expire_output_preview();
             data.refresh_dock_thumbnail();
             if let Some(xwm) = data.xwm.as_mut() {
                 xwm.expire_xdnd(&data.loop_handle);
@@ -840,9 +964,9 @@ pub fn init_winit(
             data.expire_xwayland_file_drag();
             if let Some(request) = data.pending_output {
                 let backend = frame_backend.borrow();
-                if backend.window_size() == request.size {
-                    data.apply_output_size(request.size);
-                } else if !request.submitted {
+                if !request.submitted
+                    && (request.force_submit || backend.window_size() != request.size)
+                {
                     data.pending_output.as_mut().unwrap().submitted = true;
                     let _ = backend.window().request_inner_size(
                         smithay::reexports::winit::dpi::PhysicalSize::new(
@@ -850,6 +974,8 @@ pub fn init_winit(
                             request.size.h as u32,
                         ),
                     );
+                } else if backend.window_size() == request.size {
+                    data.apply_output_size(request.size);
                 }
             }
             if !schedule_after_dispatch && data.needs_redraw {
@@ -1035,6 +1161,14 @@ pub fn init_winit(
                         })
                     {
                         state.output_presented_serial = state.output_applied_serial;
+                        if let Some(preview) = state
+                            .output_preview
+                            .as_mut()
+                            .filter(|preview| preview.serial == state.output_presented_serial)
+                        {
+                            preview.presented = true;
+                            preview.deadline = Instant::now() + OUTPUT_PREVIEW_CONFIRM_TIMEOUT;
+                        }
                         let mode = state.current_display_mode();
                         state
                             .display_profile

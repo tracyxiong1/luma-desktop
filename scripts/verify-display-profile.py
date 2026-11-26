@@ -78,6 +78,12 @@ def edit_single(desk):
         desk.send('key', 'Tab')
         wait(lambda: settings(desk)['model']['draft'][name] == SINGLE[name], 'actual '+name+' edit')
     click(desk, 'apply')
+    wait(lambda: settings(desk)['ui'].get('confirmation_visible')
+         or settings(desk)['model']['message'] in ('Display settings applied.',
+            'Display settings applied. Could not save them to this session profile.'),
+         'Settings presents the mode for confirmation')
+    if settings(desk)['ui'].get('confirmation_visible'):
+        desk.control_click(MODEL, APP, 'keep_display')
 
 
 def saved(desk, path, mode):
@@ -107,6 +113,7 @@ def crash(process, session, run):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--profile', choices=('debug','release'), default='debug')
     args = parser.parse_args()
     root = Path(tempfile.mkdtemp(prefix='display-profile-', dir=ROOT/'.local/verification'))
     home, profile = root/'home', root/'profile'
@@ -137,6 +144,8 @@ def main():
         def session(name, *, remote=False, dual=False, selected=profile):
             run = root/name
             flags = ['--with-virtual-dual-output', '--max-output-size', '3200x2400'] if dual else []
+            if not launcher:
+                flags += ['--profile',args.profile]
             with SESSION['launch'](run, home, selected, remote=remote, extra_args=flags,
                                    launcher=launcher) as (process, manifest):
                 result['runs'][name] = manifest['compositor_build']

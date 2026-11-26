@@ -536,6 +536,9 @@ impl Control {
                 let output_command = matches!(
                     command,
                     "configure_output"
+                        | "preview_output"
+                        | "confirm_output_preview"
+                        | "revert_output_preview"
                         | "set_scale"
                         | "configure_virtual_output_scale"
                         | "configure_virtual_output"
@@ -980,12 +983,42 @@ impl Control {
                                 reply["reason"] = json!("unsupported_scale");
                             }
                         }
+                        "confirm_output_preview" => {
+                            if request["configuration_id"]
+                                .as_u64()
+                                .is_some_and(|serial| state.confirm_output_preview(peer.id, serial))
+                            {
+                                reply["status"] = json!("accepted");
+                            } else {
+                                reply["reason"] = json!("stale_output_preview");
+                            }
+                        }
+                        "revert_output_preview" => {
+                            if let Some(serial) = request["configuration_id"]
+                                .as_u64()
+                                .and_then(|serial| state.revert_output_preview(peer.id, serial))
+                            {
+                                reply["status"] = json!("accepted");
+                                reply["configuration_id"] = json!(serial);
+                            } else {
+                                reply["reason"] = json!("stale_output_preview");
+                            }
+                        }
                         "configure_output"
+                        | "preview_output"
                         | "configure_virtual_output_scale"
                         | "configure_virtual_output"
                         | "set_virtual_secondary_rotation"
                         | "set_virtual_secondary_connected" => {
                             let serial = match command {
+                                "preview_output" => request["scale"].as_f64().and_then(|scale| {
+                                    state.preview_output(
+                                        peer.id,
+                                        request["width"].as_i64()?,
+                                        request["height"].as_i64()?,
+                                        scale,
+                                    )
+                                }),
                                 "set_virtual_secondary_connected" => {
                                     request["connected"].as_bool().and_then(|connected| {
                                         state.set_virtual_secondary_connected(connected)
@@ -1057,6 +1090,7 @@ impl Control {
                 state.needs_redraw = true;
             }
             if peer.closed {
+                state.output_preview_peer_closed(peer.id);
                 state.window_owner_peer_closed(peer.id);
                 state.launch_intents.peer_closed(peer.id);
             }
@@ -1646,6 +1680,7 @@ impl Luma {
             "screencast_generation": self.screencast.active_generation().map(|generation| generation.to_string()),
             "screencast_window": self.screencast.sharing_window(),
             "display_profile":self.display_profile.model(),
+            "display_preview":self.output_preview_model(),
             "virtual_secondary_connected":self.virtual_secondary.as_ref().map(crate::winit::VirtualSecondary::connected),
             "launch_intents":self.launch_intents.snapshot(),
             "x11_startup_feedback":self.external_startups.feedback(),

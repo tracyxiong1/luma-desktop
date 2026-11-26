@@ -117,6 +117,7 @@ impl Luma {
         let Some(output) = self.space.outputs().next().cloned() else {
             return false;
         };
+        self.output_preview = None;
         output.change_current_state(None, None, Some(Scale::Fractional(scale)), None);
         self.refresh_output_surfaces();
         true
