@@ -106,22 +106,26 @@ impl Luma {
         let Some(output) = self.window_output_rect(window) else {
             return;
         };
+        // The candidate is rendered with its parent, including any projection.
+        let bounds = self
+            .presentation_fit(window)
+            .map_or(output, |fit| fit.source_bounds());
         // Text-input rectangles use parent surface coordinates (including CSD),
         // whereas Space locations refer to the window geometry, excluding CSD.
         let origin = location - window.geometry().loc;
         let cursor = popup.text_input_rectangle();
         let size = bbox_from_surface_tree(popup.wl_surface(), (0, 0)).size;
         let x = (origin.x + cursor.loc.x).clamp(
-            output.loc.x,
-            (output.loc.x + output.size.w - size.w).max(output.loc.x),
+            bounds.loc.x,
+            (bounds.loc.x + bounds.size.w - size.w).max(bounds.loc.x),
         );
         let mut y = origin.y + cursor.loc.y + cursor.size.h;
-        if y + size.h > output.loc.y + output.size.h {
+        if y + size.h > bounds.loc.y + bounds.size.h {
             y = origin.y + cursor.loc.y - size.h;
         }
         y = y.clamp(
-            output.loc.y,
-            (output.loc.y + output.size.h - size.h).max(output.loc.y),
+            bounds.loc.y,
+            (bounds.loc.y + bounds.size.h - size.h).max(bounds.loc.y),
         );
         popup.set_location((x - origin.x, y - origin.y).into());
     }

@@ -94,6 +94,14 @@ impl WindowFit {
         (point - self.translation).downscale(self.scale)
     }
 
+    pub(crate) fn source_bounds(self) -> Rectangle<i32, Logical> {
+        Rectangle::from_extremities(
+            self.unproject(self.bounds.loc.to_f64()).to_i32_ceil(),
+            self.unproject((self.bounds.loc + self.bounds.size.to_point()).to_f64())
+                .to_i32_floor(),
+        )
+    }
+
     fn clamp_origin(
         point: Point<f64, Logical>,
         origin: Point<f64, Logical>,

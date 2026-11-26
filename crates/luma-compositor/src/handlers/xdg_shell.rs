@@ -455,14 +455,9 @@ impl Luma {
 
         // The target geometry for the positioner should be relative to its parent's geometry, so
         // we will compute that here.
-        let mut target = output_geo;
-        if let Some(fit) = self.presentation_fit(window) {
-            target = Rectangle::from_extremities(
-                fit.unproject(fit.bounds.loc.to_f64()).to_i32_ceil(),
-                fit.unproject((fit.bounds.loc + fit.bounds.size.to_point()).to_f64())
-                    .to_i32_floor(),
-            );
-        }
+        let mut target = self
+            .presentation_fit(window)
+            .map_or(output_geo, |fit| fit.source_bounds());
         target.loc -= get_popup_toplevel_coords(&PopupKind::Xdg(popup.clone()));
         target.loc -= window_geo.loc;
 
