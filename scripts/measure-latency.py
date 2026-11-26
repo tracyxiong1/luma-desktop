@@ -15,9 +15,10 @@ import socket
 import subprocess
 import threading
 import time
+import traceback
 import urllib.request
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 from browser_fixture import BrowserFixture
 from capture import capture
@@ -25,12 +26,15 @@ from control_client import ControlClient
 from network_fault import FaultProxy
 from qt_runtime import prepare
 from validation import wait
+from validation_dock import activate_window_menu
 from validation_remote import wait_for_frame_encoding
 
 ROOT = Path(__file__).resolve().parents[1]
 CLOCK_GUARD_NS = 1_000_000
 LOAD_TITLES = ('Luma Notes', 'Luma GTK Probe', 'Luma Chromium Probe', 'Luma X11 Probe',
                'Luma Render Probe', 'Latency load motion A', 'Latency load motion B', 'Latency load static')
+DUAL_SIZE = (2400, 1000)
+SECONDARY_SCALE = 1.25
 
 
 def calibrate(rate, delay):
@@ -87,7 +91,7 @@ def calibrate(rate, delay):
         worker.join(3)
 
 
-OBSERVER = """async ({x, y, scale, sequence, rfbTiming}) => {
+OBSERVER = """async ({x, y, scale, sequence, rfbTiming, motionPoints}) => {
   if (window.latency) window.latency.stop();
   const canvas = document.querySelector('#desktop canvas');
   const ctx = canvas.getContext('2d');
@@ -167,6 +171,10 @@ OBSERVER = """async ({x, y, scale, sequence, rfbTiming}) => {
           state.error = `No matching RFB update for frame ${value}`;
           return;
         }
+        if (motionPoints.length) {
+          pending.motion_colors = motionPoints.map(([x, y]) =>
+            Array.from(ctx.getImageData(x, y, 1, 1).data.slice(0, 3)).join(','));
+        }
         state.samples.push({...pending, observed_ms: now, latency_ms: now - pending.start_ms,
           observation_window_ms: now - pending.last_missing_ms});
         pending = null;
@@ -198,12 +206,27 @@ def workload_windows(control):
         return {title: windows[title] for title in LOAD_TITLES}
 
 
-def move_workload_window(page, control, canvas, output, window, handle, destination):
+def canvas_position(outputs, x, y):
+    # This workload uses side-by-side, unrotated displays. Logical and
+    # physical positions diverge at the seam when their scales differ.
+    physical_left = 0
+    for output in outputs:
+        if x < output['x'] + output['width']:
+            assert output['rotation'] == 0 and x >= output['x'] and y >= output['y']
+            scale = output['scale']
+            return (physical_left + (x - output['x']) * scale, (y - output['y']) * scale)
+        physical_left += output['physical_width']
+    raise AssertionError(f'Logical point ({x}, {y}) is outside the benchmark outputs')
+
+
+def move_workload_window(page, control, canvas, outputs, window, handle, destination, session):
     box = canvas.bounding_box()
+    width = sum(output['physical_width'] for output in outputs)
+    height = outputs[0]['physical_height']
 
     def browser_point(x, y):
-        return (box['x'] + x * box['width'] / output['width'],
-                box['y'] + y * box['height'] / output['height'])
+        px, py = canvas_position(outputs, x, y)
+        return box['x'] + px * box['width'] / width, box['y'] + py * box['height'] / height
 
     x, y = destination
     dx, dy = handle
@@ -213,8 +236,18 @@ def move_workload_window(page, control, canvas, output, window, handle, destinat
         return next(((w['x'], w['y']) for w in control.state()['state']['windows']
                      if w['id'] == window['id']), None)
 
-    page.mouse.move(*browser_point(window['x'] + dx, window['y'] + dy))
-    wait(lambda: control.request('metrics')['pointer_window'] == window['id'], f'picking up {title}')
+    pickup = browser_point(window['x'] + dx, window['y'] + dy)
+    page.mouse.move(*pickup, steps=3)
+    try:
+        wait(lambda: control.request('metrics')['pointer_window'] == window['id'], f'picking up {title}', 3)
+    except AssertionError as error:
+        hit = control.request('metrics')['pointer_window']
+        owner = next((w['title'] for w in control.state()['state']['windows'] if w['id'] == hit), None)
+        target = page.evaluate('([x,y]) => document.elementFromPoint(x,y)?.tagName', pickup)
+        env = dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority'])
+        pointer = subprocess.check_output(['xdotool', 'getmouselocation'], env=env, text=True, timeout=3).strip()
+        raise AssertionError(f'{title} at {(window["x"], window["y"])} could not take the pointer; '
+                             f'browser point {pickup} hit {target}, remote hit {owner!r}, X11 pointer {pointer}') from error
     page.mouse.down()
     try:
         wait(lambda: control.request('metrics')['pointer_grabbed'], f'{title} started moving')
@@ -229,7 +262,7 @@ def move_workload_window(page, control, canvas, output, window, handle, destinat
     wait(lambda: not control.request('metrics')['pointer_grabbed'], f'{title} released')
 
 
-def observe_workload(page, control, scale, expected, run, session):
+def observe_workload(page, control, outputs, expected, run, session):
     windows = wait(lambda: (w := workload_windows(control)) and all(not row['layout_pending']
                    for row in w.values()) and w, 'all eight workload windows settled')
     identity = {title: [w[k] for k in ('id', 'pid', 'window_generation', 'backend')]
@@ -238,7 +271,11 @@ def observe_workload(page, control, scale, expected, run, session):
         assert identity == expected
     panels = [windows[title] for title in LOAD_TITLES[-3:-1]]
     assert {w['id'] for w in panels} <= set(control.request('metrics')['presented_windows'])
-    points = [[round((w['x'] + 20) * scale), round((w['y'] + 56) * scale)] for w in panels]
+    # Check the entire animated window is on its intended display, not just the sampled pixel.
+    for window, output in zip(panels, (outputs[0], outputs[-1]), strict=True):
+        assert output['x'] <= window['x'] and window['x'] + window['width'] <= output['x'] + output['width']
+        assert output['y'] <= window['y'] and window['y'] + window['height'] <= output['y'] + output['height']
+    points = [list(map(round, canvas_position(outputs, w['x'] + 20, w['y'] + 56))) for w in panels]
     observed = page.evaluate("""async points => {
       const context = document.querySelector('#desktop canvas').getContext('2d');
       const palette = new Set(['206,34,34', '31,158,65', '40,65,198', '202,129,32']);
@@ -262,6 +299,14 @@ def observe_workload(page, control, scale, expected, run, session):
             time.sleep(.23)
         raise AssertionError(dict(browser=observed, points=points, native_pixels=pixels))
     return identity, dict(points=points, **observed)
+
+
+def set_fixed_viewer_size(page, width, height):
+    page.locator('#fixed-size-open').click()
+    page.locator('#fixed-width').fill(str(width))
+    page.locator('#fixed-height').fill(str(height))
+    page.locator('#fixed-size-apply').click()
+    expect(page.locator('#desktop-size')).to_have_text(f'桌面 {width}×{height}', timeout=15000)
 
 
 def summarize(values):
@@ -364,6 +409,8 @@ def main():
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--background-load', action='store_true',
                         help='include eight mapped windows, two with visible continuous updates')
+    parser.add_argument('--mixed-dpi-dual-output', action='store_true',
+                        help='place one moving load window on each output of a 1×/1.25× virtual desktop')
     parser.add_argument('--bandwidth-saving', action='store_true',
                         help='enable the viewer’s lossless bandwidth-saving option')
     parser.add_argument('--rfb-timing', action='store_true',
@@ -377,9 +424,12 @@ def main():
     run = ROOT / '.local/verification' / f"latency-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     if len(set(args.scales)) != len(args.scales):
         parser.error('each scale may only be selected once')
+    if args.mixed_dpi_dual_output and (not args.background_load or args.scales != [1]):
+        parser.error('--mixed-dpi-dual-output requires --background-load and primary scale 1')
     result = {'scope': 'trusted CDP browser keydown through RFB/native Qt to canvas pixel observation',
               'input_to_photon': False, 'gpu_validation': False, 'cases': [], 'warmup_count': 10,
               'background_load': args.background_load,
+              'mixed_dpi_dual_output': args.mixed_dpi_dual_output,
               'bandwidth_saving': args.bandwidth_saving,
               'rfb_timing': args.rfb_timing, 'host_timing': args.host_timing,
               'requested_profile': args.profile,
@@ -390,7 +440,7 @@ def main():
               'source_sha256': {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in (
                   'scripts/measure-latency.py', 'scripts/network_fault.py', 'scripts/browser_fixture.py',
                   'scripts/display_lease.py', 'scripts/control_client.py', 'scripts/run-session.py',
-                  'scripts/validation_remote.py',
+                  'scripts/validation_dock.py', 'scripts/validation_remote.py',
                   'scripts/qt_runtime.py', 'scripts/remote_exporter.py', 'dependencies/remote-exporter/source.json',
                   'remote/index.html', 'remote/style.css', 'remote/viewer.js', 'remote/connection-health.js',
                   'remote/gateway.py', 'remote/transport.py',
@@ -405,6 +455,8 @@ def main():
         result['calibration'] = [calibrate(50_000_000, .01), calibrate(5_000_000, .04)]
         print('relay calibration passed', flush=True)
         flags = ['--with-demo', '--with-gtk', '--with-chromium', '--with-x11'] if args.background_load else []
+        if args.mixed_dpi_dual_output:
+            flags.extend(('--with-virtual-dual-output', '--virtual-secondary-scale', str(SECONDARY_SCALE)))
         process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-remote', '--output-dir', str(run),
                                     '--profile', args.profile, *flags],
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
@@ -426,10 +478,7 @@ def main():
             QT_QPA_PLATFORM='wayland', QT_QUICK_BACKEND='software', QT_WAYLAND_DISABLE_WINDOWDECORATION='1',
             QT_IM_MODULE='none', XDG_CONFIG_HOME=str(run / 'fixture-config'), XDG_CACHE_HOME=str(run / 'fixture-cache'),
             LUMA_RENDER_PROBE_TIMING=str(timing_path)), 'luma')
-        with (run / 'render-probe.log').open('wb') as log:
-            probe = [str(ROOT / '.local/venv/bin/python'), str(ROOT / 'tests/clients/render_probe.py')]
-            fixture = subprocess.Popen(probe,
-                                       env=qt_env, stdin=subprocess.PIPE, stdout=log, stderr=log, start_new_session=True)
+        probe = [str(ROOT / '.local/venv/bin/python'), str(ROOT / 'tests/clients/render_probe.py')]
         with sync_playwright() as playwright, ControlClient(session['runtime']) as control:
             browser = BrowserFixture(run, playwright)
             browser_pids = [p.pid for p in browser.children]
@@ -457,33 +506,49 @@ def main():
                 export_offset = exporter_log.stat().st_size
                 page.goto(link)
                 page.locator('body[data-state="connected"]').wait_for()
+                width, height = DUAL_SIZE if args.mixed_dpi_dual_output else (1280, 800)
+                if args.mixed_dpi_dual_output:
+                    set_fixed_viewer_size(page, width, height)
                 bandwidth = page.locator('#bandwidth-saving')
-                if args.bandwidth_saving:
-                    export_offset = exporter_log.stat().st_size
-                    bandwidth.check()
-                else:
-                    assert not bandwidth.is_checked()
+                switch_offset = exporter_log.stat().st_size
+                changed = bandwidth.evaluate('''(input, requested) => {
+                    const changed = input.checked !== requested;
+                    input.checked = requested;
+                    input.dispatchEvent(new Event('change', {bubbles: true}));
+                    return changed;
+                }''', args.bandwidth_saving)
+                assert bandwidth.get_attribute('data-mode') == 'manual'
                 encoding = 'tight' if args.bandwidth_saving else 'hextile'
-                wait_for_frame_encoding(exporter_log, encoding, export_offset)
+                wait_for_frame_encoding(exporter_log, encoding, switch_offset if changed else export_offset)
                 browser.focus()
+                if fixture is None:
+                    with (run / 'render-probe.log').open('wb') as log:
+                        fixture = subprocess.Popen(probe, env=qt_env, stdin=subprocess.PIPE, stdout=log,
+                                                   stderr=log, start_new_session=True)
                 def settled(focused=False):
                     desktop = control.state()['state']
-                    output = desktop['outputs'][0]
+                    outputs = desktop['outputs']
+                    canvas_output = desktop['output_canvas'] if args.mixed_dpi_dual_output else outputs[0]
                     window = next((w for w in desktop['windows'] if w['pid'] == fixture.pid and w['mapped'] and w['buffer']), None)
                     if not window or (focused and not window['active']) or window['layout_pending']:
                         return None
-                    if (output['scale'] != scale or output['pending_configuration_id'] is not None
-                            or output['width'] != 1280 or output['height'] != 800):
+                    if ([canvas_output['width'], canvas_output['height'], canvas_output['scale']] != [width, height, scale]
+                            or any(output['pending_configuration_id'] is not None for output in outputs)):
                         return None
                     if [window['buffer']['width'], window['buffer']['height']] != [
                             round(window['width'] * scale), round(window['height'] * scale)]:
                         return None
-                    return window, output
+                    return window, canvas_output, outputs
 
-                geom, output = wait(settled, 'native fixture buffer and output at the negotiated scale')
+                geom, output, outputs = wait(settled, 'native fixture buffer and output at the negotiated scale')
+                assert [screen['scale'] for screen in outputs] == (
+                    [scale, SECONDARY_SCALE] if args.mixed_dpi_dual_output else [scale])
                 canvas = page.locator('#desktop canvas')
                 view = canvas.evaluate('(canvas) => ({width:canvas.width,height:canvas.height,dpr:devicePixelRatio})')
                 assert view == dict(width=output['physical_width'], height=output['physical_height'], dpr=scale), view
+                if original_window is None:
+                    move_workload_window(page, control, canvas, outputs, geom, (660, 16), (70, 90), session)
+                    geom, output, outputs = wait(settled, 'measured window after initial placement')
                 if args.background_load and load is None:
                     load_env = dict(qt_env)
                     del load_env['LUMA_RENDER_PROBE_TIMING']
@@ -491,24 +556,32 @@ def main():
                         load = subprocess.Popen([*probe, '--background-load'], env=load_env,
                                                  stdin=subprocess.DEVNULL, stdout=log, stderr=log,
                                                  start_new_session=True)
-                    for title, y in zip(reversed(LOAD_TITLES[-3:]), (500, 322, 100)):
+                    second = outputs[-1]['x'] + 240
+                    destinations = ((second, 500), (second, 322), (975, 100)) if args.mixed_dpi_dual_output else (
+                        (1010, 500), (1010, 322), (1010, 100))
+                    host_env = dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority'])
+
+                    def send_host_input(*keys):
+                        subprocess.run(['xdotool', *map(str, keys)], env=host_env, check=True, timeout=5)
+
+                    send_host_input('windowfocus', '--sync', session['host_window'])
+                    for title, destination in zip(reversed(LOAD_TITLES[-3:]), destinations, strict=True):
                         panel = wait(lambda: (w := workload_windows(control)) and w[title], 'all workload windows')
-                        move_workload_window(page, control, canvas, output, panel, (110, 16), (1010, y))
-                if original_window is None:
-                    move_workload_window(page, control, canvas, output, geom, (660, 16), (70, 90))
-                    geom, output = wait(settled, 'measured window after initial placement')
+                        activate_window_menu(control, run, panel['id'], send_host_input)
+                        move_workload_window(page, control, canvas, outputs, panel, (110, 16), destination, session)
                 box = page.locator('#desktop canvas').bounding_box()
                 page.mouse.click(box['x'] + (geom['x'] + 400) * box['width'] / output['width'],
                                  box['y'] + (geom['y'] + 60) * box['height'] / output['height'])
-                geom, output = wait(lambda: settled(focused=True), 'actual browser pointer activates the measured window')
+                geom, output, outputs = wait(lambda: settled(focused=True), 'actual browser pointer activates the measured window')
                 assert geom['geometry_offset'] == dict(x=0, y=0), geom
+                assert 0 <= geom['x'] and geom['x'] + geom['width'] <= outputs[0]['width'], geom
                 identity = (geom['id'], geom['pid'], geom['window_generation'])
                 if original_window is None:
                     original_window = identity
                 assert identity == original_window
                 assert page.evaluate('document.hasFocus()')
                 if args.background_load:
-                    workload_identity, load_before = observe_workload(page, control, scale, workload_identity, run, session)
+                    workload_identity, load_before = observe_workload(page, control, outputs, workload_identity, run, session)
                     result['workload_windows'] = workload_identity
                 if args.host_timing:
                     host_path = run / f'host-{scale:g}-{name}.jsonl'
@@ -517,7 +590,8 @@ def main():
                     wait_for_host_marker(host_probe, host_path, sequence)
                 stage = clock_anchors(page)
                 initial = page.evaluate(OBSERVER, dict(x=geom['x'], y=geom['y'], scale=scale,
-                                                       sequence=sequence, rfbTiming=args.rfb_timing))
+                                                       sequence=sequence, rfbTiming=args.rfb_timing,
+                                                       motionPoints=load_before['points'] if args.mixed_dpi_dual_output else []))
                 assert initial == sequence, (initial, sequence)
                 relay_before = proxy.latest().copy() if proxy else None
                 spacing = []
@@ -557,8 +631,7 @@ def main():
                 assert all(s['trusted'] for s in state['samples'])
                 assert [s['sequence'] for s in state['samples']] == list(range(sequence + 1, sequence + args.samples + 11))
                 sequence = state['sequence']
-                final_geometry, final_output = wait(lambda: settled(focused=True), 'focus and output stay valid through the case')
-                assert final_geometry == geom and final_output == output
+                assert wait(lambda: settled(focused=True), 'focus and output stay valid through the case') == (geom, output, outputs)
                 measured = state['samples'][10:]
                 relay = proxy.latest() if proxy else None
                 segments = {}
@@ -587,8 +660,15 @@ def main():
                             for direction in ('up', 'down')} if relay_after else None,
                         'geometry': geom, 'viewport': page.evaluate('({width:innerWidth,height:innerHeight,dpr:devicePixelRatio})')}
                 if args.background_load:
-                    _, load_after = observe_workload(page, control, scale, workload_identity, run, session)
+                    _, load_after = observe_workload(page, control, outputs, workload_identity, run, session)
                     case['workload_animation'] = dict(before=load_before, after=load_after)
+                if args.mixed_dpi_dual_output:
+                    case['outputs'] = outputs
+                    colors = [sorted({s['motion_colors'][i] for s in measured}) for i in range(len(outputs))]
+                    for index, observed in enumerate(colors):
+                        reference = set(load_before['colors'][index]) | set(load_after['colors'][index])
+                        assert len(reference.intersection(observed)) >= 3, (colors, reference)
+                    case['workload_animation']['measured_colors'] = colors
                 result['cases'].append(case)
                 (run / 'partial-result.json').write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n')
                 print(scale, name, case['summary'], flush=True)
@@ -606,7 +686,11 @@ def main():
             browser = None
         result['passed'] = True
     except Exception as error:
-        result.update(passed=False, error=str(error).replace(link.split('#token=')[-1], '<redacted>') if link else str(error))
+        token = link.partition('#token=')[2]
+        message = str(error) or type(error).__name__
+        detail = traceback.format_exc()
+        result.update(passed=False, error=message.replace(token, '<redacted>') if token else message,
+                      error_traceback=detail.replace(token, '<redacted>') if token else detail)
     finally:
         if proxy:
             proxy.close()
