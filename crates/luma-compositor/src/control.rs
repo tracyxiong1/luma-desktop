@@ -537,6 +537,7 @@ impl Control {
                     command,
                     "configure_output"
                         | "preview_output"
+                        | "preview_virtual_output"
                         | "confirm_output_preview"
                         | "revert_output_preview"
                         | "set_scale"
@@ -1006,11 +1007,22 @@ impl Control {
                         }
                         "configure_output"
                         | "preview_output"
+                        | "preview_virtual_output"
                         | "configure_virtual_output_scale"
                         | "configure_virtual_output"
                         | "set_virtual_secondary_rotation"
                         | "set_virtual_secondary_connected" => {
                             let serial = match command {
+                                "preview_virtual_output" => {
+                                    request["scale"].as_f64().and_then(|scale| {
+                                        state.preview_virtual_output(
+                                            peer.id,
+                                            request["output"].as_str()?,
+                                            scale,
+                                            request["rotation"].as_u64()?,
+                                        )
+                                    })
+                                }
                                 "preview_output" => request["scale"].as_f64().and_then(|scale| {
                                     state.preview_output(
                                         peer.id,

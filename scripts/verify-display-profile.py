@@ -78,6 +78,9 @@ def edit_single(desk):
         desk.send('key', 'Tab')
         wait(lambda: settings(desk)['model']['draft'][name] == SINGLE[name], 'actual '+name+' edit')
     click(desk, 'apply')
+
+
+def confirm_if_preview(desk):
     wait(lambda: settings(desk)['ui'].get('confirmation_visible')
          or settings(desk)['model']['message'] in ('Display settings applied.',
             'Display settings applied. Could not save them to this session profile.'),
@@ -163,6 +166,7 @@ def main():
             assert desk.state()['display_profile']['startup'] == 'missing'
             open_settings(desk)
             edit_single(desk)
+            confirm_if_preview(desk)
             saved(desk, single, SINGLE)
             assert physical(desk.state()['outputs'][0]) == (1200,740,1.25)
             record('real Settings applies and saves its presented native size and scale')
@@ -199,6 +203,7 @@ def main():
             SCALE['choose'](desk, 1.5)
             ROTATION['choose'](desk, 90)
             click(desk, 'apply')
+            confirm_if_preview(desk)
             saved(desk, virtual, VIRTUAL)
             assert single.read_bytes() == content
             record('real Displays saves the secondary rotation and scale in the independent virtual profile')
@@ -246,6 +251,7 @@ def main():
             open_settings(desk)
             wait(lambda: 'could not be restored' in settings(desk)['model']['message'], 'Settings explains startup fallback')
             edit_single(desk)
+            confirm_if_preview(desk)
             wait(lambda: 'Could not save' in settings(desk)['model']['message'], 'Settings reports actual writer failure')
             assert physical(desk.state()['outputs'][0]) == (1200,740,1.25)
             invalid.rmdir()

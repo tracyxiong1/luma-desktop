@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Exercise live secondary scale transactions through native System Settings."""
+import argparse
 import hashlib
 import importlib.util
 import json
@@ -51,10 +52,27 @@ def settled(desk, scale):
         model = data.get('model', {})
         if not model.get('busy') and not model.get('dirty', True) and model['draft']['scale'] == scale:
             return data
-    return wait(ready, 'Settings sees the selected scale and confirmed layouts')
+    data = wait(ready, 'Settings sees the selected scale and presented layouts')
+    if data['model'].get('confirming'):
+        keep_preview(desk)
+        data = wait(ready, 'Settings retains the selected scale')
+    return data
+
+
+def keep_preview(desk):
+    wait(lambda: settings(desk)['ui'].get('confirmation_visible'), 'the display confirmation is visible')
+    desk.control_click('display-settings.json', SETTINGS, 'keep_display')
+    def confirmed():
+        data = settings(desk)
+        if not data['model']['confirming'] and data['model']['message'].startswith('Display settings applied.'):
+            return data
+    return wait(confirmed, 'the user keeps the displayed mode')
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    args = parser.parse_args()
     base = ROOT/'.local/verification'/f'live-output-scale-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, profile = base/'home', base/'profile'
     home.mkdir(parents=True, mode=0o700)
@@ -78,7 +96,8 @@ def main():
 
     try:
         run = base/'native'
-        with helpers.launch(run, home, profile, demo=False, extra_args=wallpaper.DUAL) as (_, session):
+        with helpers.launch(run, home, profile, demo=False,
+                            extra_args=[*wallpaper.DUAL, '--profile', args.profile]) as (_, session):
             result['running_core_sha256'] = session['compositor_build']['sha256']
             report = dual.install_probe(base, profile, run)
             with ControlClient(session['runtime']) as control:

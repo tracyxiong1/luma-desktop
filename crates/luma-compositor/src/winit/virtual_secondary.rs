@@ -12,7 +12,7 @@ use smithay::{
     utils::{Physical, Point, Rectangle, Size, Transform},
 };
 
-use super::{create_output, update_mode, SECONDARY_NAME};
+use super::{create_output, secondary_transform, update_mode, SECONDARY_NAME};
 use crate::{window_state::fit_window_origin, Luma};
 
 const OUTPUT_GLOBAL_GRACE: Duration = Duration::from_secs(5);
@@ -50,8 +50,12 @@ impl Luma {
         if self.pending_output.is_some() {
             return None;
         }
+        let previous_preview = self.secondary_before_preview();
         let serial = self.output_request_serial.checked_add(1)?;
         if secondary.connected() == connected {
+            if previous_preview.is_some() {
+                return Some(self.output_applied_serial);
+            }
             self.output_request_serial = serial;
             self.output_applied_serial = serial;
             self.needs_redraw = true;
@@ -136,11 +140,20 @@ impl Luma {
         }
 
         self.cancel_touch_sequence();
+        self.output_preview = None;
         let secondary = self.virtual_secondary.as_mut().unwrap();
         if let Some((right, global)) = right.as_ref().zip(retiring) {
             secondary.global = None;
-            secondary.scale = right.current_scale().fractional_scale();
-            secondary.transform = right.current_transform();
+            let (scale, transform) = previous_preview
+                .and_then(|(scale, rotation)| Some((scale, secondary_transform(rotation)?)))
+                .unwrap_or_else(|| {
+                    (
+                        right.current_scale().fractional_scale(),
+                        right.current_transform(),
+                    )
+                });
+            secondary.scale = scale;
+            secondary.transform = transform;
             secondary.retired += 1;
             self.space.unmap_output(right);
             update_mode(&primary, size, primary_scale, 0, Transform::Normal);

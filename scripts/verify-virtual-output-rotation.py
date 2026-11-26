@@ -1,5 +1,6 @@
 #!/usr/bin/env python3
 """Rotate the native virtual secondary through the real Displays page."""
+import argparse
 import hashlib
 import importlib.util
 import json
@@ -11,6 +12,7 @@ import time
 
 from PIL import Image
 
+from capture import capture
 from control_client import ControlClient
 from session_profile import SessionProfile
 from validation import wait
@@ -74,7 +76,11 @@ def settled(desk, rotation, scale):
         model = payload['model']
         return payload if (model['draft'].get('rotation') == rotation and model['draft']['scale'] == scale
                            and not model['busy'] and not model['dirty'] and not model['error']) else None
-    return wait(ready, 'actual Settings settles after the rotated layout commits')
+    data = wait(ready, 'actual Settings sees the presented rotated layout')
+    if data['model'].get('confirming'):
+        live.keep_preview(desk)
+        data = wait(ready, 'Settings retains the chosen rotation')
+    return data
 
 
 def report_modes(report, outputs):
@@ -96,7 +102,7 @@ def click_probe(desk, report, right, x, y):
                 f'physical click reaches the expected logical coordinate at {right["rotation"]} degrees')
 
 
-def exercise(desk, report, record):
+def exercise(desk, report, record, profile):
     control, run = desk.control, desk.run
     desk.send('windowsize', '--sync', desk.session['host_window'], 1920, 800)
     left, right = wait(lambda: modes(desk, 1920, 800, 0, 1), 'two upright output modes')
@@ -134,6 +140,28 @@ def exercise(desk, report, record):
             signal.pidfd_send_signal(process, signal.SIGCONT)
     finally:
         os.close(process)
+    wait(lambda: live.settings(desk)['ui'].get('confirmation_visible'), 'the resumed client presents the trial')
+    first_preview = desk.state()['display_preview']
+    assert first_preview['presented'] and 0 < first_preview['seconds'] <= 15
+    assert control.request('confirm_output_preview',
+                           configuration_id=first_preview['configuration_id'])['reason'] == 'stale_output_preview'
+    saved = profile/'config/display-virtual.json'
+    assert not saved.exists()
+    capture(desk.session['display'],desk.session['xauthority'],run/'rotation-preview.png',desk.session['host_window'])
+    desk.send('key', 'Escape')
+    original = wait(lambda: modes(desk, 1920, 800, 0, 1), 'Escape restores both prior secondary settings')
+    report_modes(report, original)
+    wait(lambda: (w := desk.window(dual.APP)) and w['id'] == floating['id'] and w['fullscreen']
+         and not w['layout_pending'] and dual.rect(w) == dual.rect(original[1]),
+         'the original fullscreen client commits the reverted layout')
+    colors = mixed.sample(desk, 'reverted-fullscreen', [(65, 65), (1855, 735)], [mixed.LEFT, dual.COLOR])
+    assert desk.state()['display_preview'] is None and not saved.exists()
+    record('Escape restores the upright secondary and the original fullscreen window without saving', pixels=colors)
+
+    live.choose(desk, 1.25)
+    choose(desk, 90)
+    desk.control_click('display-settings.json', live.SETTINGS, 'apply')
+    left, right = wait(lambda: modes(desk, 1920, 800, 90, 1.25), 'the same explicit edit applies again')
     settled(desk, 90, 1.25)
     report_modes(report, (left, right))
     rotated = desk.window(dual.APP)
@@ -188,14 +216,61 @@ def exercise(desk, report, record):
     colors = wallpaper_pixels(desk, 2080, 900, 0, 'upright-after')
     final = settled(desk, 0, 1.25)
     queued = [a['request'] for a in final['events'] if 'rotation' in a.get('request', {})]
-    assert [a['rotation'] for a in queued] == [90, 180, 270, 0]
+    assert [a['rotation'] for a in queued] == [90, 90, 180, 270, 0]
     assert all(a['scale'] == 1.25 and a['output'] == mixed.SECONDARY for a in queued)
     assert len({a['reply']['configuration_id'] for a in final['events']
-                if a.get('reply', {}).get('status') == 'accepted'}) == 6
+                if a.get('reply', {}).get('status') == 'accepted'}) == 7
     record('returning to upright releases the rotated presentation and preserves primary pixels', pixels=colors)
+
+    def preview(rotation, scale):
+        activate_window_menu(control, run, settings['id'], desk.send)
+        live.choose(desk, scale)
+        choose(desk, rotation)
+        desk.control_click('display-settings.json', live.SETTINGS, 'apply')
+        wait(lambda: live.settings(desk)['ui'].get('confirmation_visible'), 'the actual secondary preview is visible')
+        info = desk.state()['display_preview']
+        assert info['presented']
+        return info['configuration_id']
+
+    def saved_mode(scale, connected=True):
+        expected = dict(topology='virtual', connected=connected, scale=scale, rotation=0)
+        wait(lambda: helpers.read(saved).get('mode') == expected, 'the intended virtual mode is the only saved mode')
+        return saved.read_bytes()
+
+    confirmed = saved_mode(1.25)
+    serial = preview(270, 2.0)
+    desk.send('windowsize', '--sync', desk.session['host_window'], 1920, 840)
+    wait(lambda: modes(desk, 1920, 840, 270, 2.0), 'trial survives an actual host resize')
+    assert desk.state()['display_preview']['configuration_id'] == serial
+    after = wait(lambda: modes(desk, 1920, 840, 0, 1.25), 'the untouched preview expires after host resize', 20)
+    report_modes(report, after)
+    assert saved.read_bytes() == confirmed
+    record('timeout restores the prior scale and orientation on the latest host canvas')
+
+    preview(90, 2.0)
+    reply = control.request('configure_virtual_output_scale', output=mixed.SECONDARY, scale=1.0)
+    assert reply['status'] == 'accepted'
+    wait(lambda: modes(desk, 1920, 840, 0, 1.0), 'an explicit scale-only update does not retain a trial rotation')
+    saved_mode(1.0)
+    assert desk.state()['display_preview'] is None
+    record('a scale-only update replaces the trial and does not save its rotation')
+
+    preview(90, 1.5)
+    assert control.request('set_virtual_secondary_connected', connected=False)['status'] == 'accepted'
+    wait(lambda: not desk.state()['virtual_secondary_connected'], 'the secondary actually disconnects during the trial')
+    assert desk.state()['display_preview'] is None
+    saved_mode(1.0, connected=False)
+    assert control.request('set_virtual_secondary_connected', connected=True)['status'] == 'accepted'
+    restored = wait(lambda: modes(desk, 1920, 840, 0, 1.0), 'replug uses the last confirmed orientation and scale')
+    report_modes(report, restored)
+    saved_mode(1.0)
+    record('disconnecting during a trial saves the previous secondary mode and replug uses it')
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    args = parser.parse_args()
     base = ROOT/'.local/verification'/f'virtual-output-rotation-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, profile, run = base/'home', base/'profile', base/'native'
     home.mkdir(parents=True, mode=0o700)
@@ -219,11 +294,12 @@ def main():
         print(name, flush=True)
 
     try:
-        with helpers.launch(run, home, profile, demo=False, extra_args=mixed.wallpaper.DUAL) as (_, session):
+        with helpers.launch(run, home, profile, demo=False,
+                            extra_args=[*mixed.wallpaper.DUAL, '--profile', args.profile]) as (_, session):
             report = dual.install_probe(base, profile, run)
             result['running_core_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
-                exercise(helpers.Desktop(run, session, control), report, record)
+                exercise(helpers.Desktop(run, session, control), report, record, profile)
         result['passed'] = True
     finally:
         (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')

@@ -32,7 +32,8 @@ from PySide6.QtQuick import QQuickItem, QQuickWindow
 
 SCALES = (1.0, 1.25, 1.5, 2.0)
 ROTATIONS = (0, 90, 180, 270)
-DISPLAY_CHANGES = ('configure_output', 'preview_output', 'configure_virtual_output_scale', 'configure_virtual_output',
+DISPLAY_PREVIEWS = ('preview_output', 'preview_virtual_output')
+DISPLAY_CHANGES = (*DISPLAY_PREVIEWS, 'configure_output', 'configure_virtual_output_scale', 'configure_virtual_output',
                    'set_virtual_secondary_connected')
 DISPLAY_DECISIONS = ('confirm_output_preview', 'revert_output_preview')
 AUDIO_INPUT_EVENTS = (QEvent.MouseButtonPress, QEvent.MouseButtonRelease, QEvent.KeyPress, QEvent.KeyRelease)
@@ -400,8 +401,8 @@ class Displays(QObject):
         if self.virtual_scale_output:
             command = 'configure_virtual_output_scale'
             values = dict(output=self.virtual_scale_output['name'], scale=self.draft['scale'])
-            if self.draft['rotation'] != self.virtual_scale_output['rotation']:
-                command = 'configure_virtual_output'
+            if self.dirty:
+                command = 'preview_virtual_output'
                 values['rotation'] = self.draft['rotation']
         else:
             command = 'preview_output' if self.dirty else 'configure_output'
@@ -416,7 +417,7 @@ class Displays(QObject):
 
     def request_change(self, command, values):
         self.pending = dict(values, request=self.sequence + 1)
-        if command == 'preview_output':
+        if command in DISPLAY_PREVIEWS:
             self.pending['preview'] = True
         self.deadline = time.monotonic() + 10
         self.message = 'Requesting display change…'

@@ -47,10 +47,20 @@ const OUTPUT_PREVIEW_CONFIRM_TIMEOUT: Duration = Duration::from_secs(15);
 pub(crate) struct OutputPreview {
     peer: u64,
     serial: u64,
-    previous_size: Size<i32, Physical>,
-    previous_scale: f64,
+    previous: PreviewMode,
     deadline: Instant,
     presented: bool,
+}
+
+enum PreviewMode {
+    Single {
+        size: Size<i32, Physical>,
+        scale: f64,
+    },
+    Secondary {
+        scale: f64,
+        rotation: u64,
+    },
 }
 
 struct RedrawScheduler {
@@ -325,28 +335,35 @@ impl Luma {
         height: i64,
         scale: f64,
     ) -> Option<u64> {
-        if self.remote_input.enabled()
-            || self.virtual_secondary.is_some()
-            || self.output_preview.is_some()
-            || self.pending_output.is_some()
-            || self.output_presented_serial != self.output_applied_serial
-        {
+        if self.virtual_secondary.is_some() || !self.can_preview_output() {
             return None;
         }
         let size = checked_output_size(width, height, scale, 640, self.output_max_size)?;
         let output = self.space.outputs().next()?;
-        let previous_size = output.current_mode()?.size;
-        let previous_scale = output.current_scale().fractional_scale();
+        let previous = PreviewMode::Single {
+            size: output.current_mode()?.size,
+            scale: output.current_scale().fractional_scale(),
+        };
         let serial = self.queue_output(size, scale, false)?;
+        self.begin_output_preview(peer, serial, previous);
+        Some(serial)
+    }
+
+    fn can_preview_output(&self) -> bool {
+        !self.remote_input.enabled()
+            && self.output_preview.is_none()
+            && self.pending_output.is_none()
+            && self.output_presented_serial == self.output_applied_serial
+    }
+
+    fn begin_output_preview(&mut self, peer: u64, serial: u64, previous: PreviewMode) {
         self.output_preview = Some(OutputPreview {
             peer,
             serial,
-            previous_size,
-            previous_scale,
+            previous,
             deadline: Instant::now() + OUTPUT_PREVIEW_START_TIMEOUT,
             presented: false,
         });
-        Some(serial)
     }
 
     pub(crate) fn confirm_output_preview(&mut self, peer: u64, serial: u64) -> bool {
@@ -394,10 +411,24 @@ impl Luma {
 
     fn restore_output_preview(&mut self) -> Option<u64> {
         let preview = self.output_preview.take()?;
-        // A preview resize may already be queued by the host. Order the
-        // restoration after that request even if the cached mode is unchanged.
-        let force_submit = self.pending_output.is_some_and(|request| request.submitted);
-        self.queue_output(preview.previous_size, preview.previous_scale, force_submit)
+        match preview.previous {
+            PreviewMode::Single { size, scale } => {
+                // Order restoration after a resize already queued by the host.
+                let force_submit = self.pending_output.is_some_and(|request| request.submitted);
+                self.queue_output(size, scale, force_submit)
+            }
+            PreviewMode::Secondary { scale, rotation } => {
+                let right = self.space.outputs().nth(1)?.clone();
+                self.apply_secondary_mode(&right, scale, Some(rotation))
+            }
+        }
+    }
+
+    fn secondary_before_preview(&self) -> Option<(f64, u64)> {
+        match self.output_preview.as_ref()?.previous {
+            PreviewMode::Secondary { scale, rotation } => Some((scale, rotation)),
+            PreviewMode::Single { .. } => None,
+        }
     }
 
     pub(crate) fn output_preview_model(&self) -> serde_json::Value {
@@ -427,6 +458,7 @@ impl Luma {
             return;
         };
         if self.pending_output.is_none()
+            && self.virtual_secondary.is_none()
             && output.current_mode().is_some_and(|mode| mode.size != size)
         {
             self.output_preview = None;
@@ -475,8 +507,36 @@ impl Luma {
         if name != right.name() || !self.can_configure_virtual_scale(&right) {
             return None;
         }
+        let rotation = rotation.or_else(|| {
+            self.secondary_before_preview()
+                .map(|(_, rotation)| rotation)
+        });
         let serial = self.apply_secondary_mode(&right, scale, rotation)?;
+        self.output_preview = None;
         self.remember_virtual_display(serial);
+        Some(serial)
+    }
+
+    pub(crate) fn preview_virtual_output(
+        &mut self,
+        peer: u64,
+        name: &str,
+        scale: f64,
+        rotation: u64,
+    ) -> Option<u64> {
+        if !self.can_preview_output() {
+            return None;
+        }
+        let right = self.space.outputs().nth(1)?.clone();
+        if name != right.name() || !self.can_configure_virtual_scale(&right) {
+            return None;
+        }
+        let previous = PreviewMode::Secondary {
+            scale: right.current_scale().fractional_scale(),
+            rotation: u64::from(right.current_transform().invert().degrees()),
+        };
+        let serial = self.apply_secondary_mode(&right, scale, Some(rotation))?;
+        self.begin_output_preview(peer, serial, previous);
         Some(serial)
     }
 
