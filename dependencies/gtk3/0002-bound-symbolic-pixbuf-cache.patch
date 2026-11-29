@@ -1,0 +1,171 @@
+--- a/gtk/gtkicontheme.c
++++ b/gtk/gtkicontheme.c
+@@ -205,6 +205,9 @@
+   gint scale;
+   GtkIconLookupFlags flags;
+ } IconInfoKey;
++
++/* CSS transitions can produce a new symbolic palette for each frame. */
++#define SYMBOLIC_PIXBUF_CACHE_MAX 32
+ 
+ typedef struct _SymbolicPixbufCache SymbolicPixbufCache;
+ 
+@@ -1620,21 +1623,28 @@
+ }
+ 
+ static SymbolicPixbufCache *
+-symbolic_pixbuf_cache_matches (SymbolicPixbufCache *cache,
+-                               const GdkRGBA       *fg,
+-                               const GdkRGBA       *success_color,
+-                               const GdkRGBA       *warning_color,
+-                               const GdkRGBA       *error_color)
+-{
+-  while (cache != NULL)
+-    {
++symbolic_pixbuf_cache_matches (SymbolicPixbufCache **head,
++                               const GdkRGBA        *fg,
++                               const GdkRGBA        *success_color,
++                               const GdkRGBA        *warning_color,
++                               const GdkRGBA        *error_color)
++{
++  SymbolicPixbufCache **link;
++
++  for (link = head; *link != NULL; link = &(*link)->next)
++    {
++      SymbolicPixbufCache *cache = *link;
++
+       if (rgba_matches (fg, &cache->fg) &&
+           rgba_matches (success_color, &cache->success_color) &&
+           rgba_matches (warning_color, &cache->warning_color) &&
+           rgba_matches (error_color, &cache->error_color))
+-        return cache;
+-
+-      cache = cache->next;
++        {
++          *link = cache->next;
++          cache->next = *head;
++          *head = cache;
++          return cache;
++        }
+     }
+ 
+   return NULL;
+@@ -1653,6 +1663,46 @@
+ 
+       cache = next;
+     }
++}
++
++static SymbolicPixbufCache *
++symbolic_pixbuf_cache_add (GtkIconInfo   *icon_info,
++                           GdkPixbuf     *pixbuf,
++                           const GdkRGBA *fg,
++                           const GdkRGBA *success_color,
++                           const GdkRGBA *warning_color,
++                           const GdkRGBA *error_color)
++{
++  SymbolicPixbufCache **head = &icon_info->symbolic_pixbuf_cache;
++  SymbolicPixbufCache **link;
++  SymbolicPixbufCache **oldest_unused = NULL;
++  guint size = 0;
++
++  for (link = head; *link != NULL; link = &(*link)->next)
++    {
++      size++;
++      if ((*link)->proxy_pixbuf == NULL)
++        oldest_unused = link;
++    }
++
++  if (size >= SYMBOLIC_PIXBUF_CACHE_MAX)
++    {
++      SymbolicPixbufCache *victim;
++
++      /* A live proxy borrows the cache entry's pixels and looks the entry up
++       * again on destruction. Leave those entries linked until it retires. */
++      if (oldest_unused == NULL)
++        return NULL;
++
++      victim = *oldest_unused;
++      *oldest_unused = victim->next;
++      victim->next = NULL;
++      symbolic_pixbuf_cache_free (victim);
++    }
++
++  *head = symbolic_pixbuf_cache_new (pixbuf, fg, success_color, warning_color,
++                                     error_color, *head);
++  return *head;
+ }
+ 
+ static gboolean
+@@ -4640,7 +4690,7 @@
+ 
+   if (use_cache)
+     {
+-      symbolic_cache = symbolic_pixbuf_cache_matches (icon_info->symbolic_pixbuf_cache,
++      symbolic_cache = symbolic_pixbuf_cache_matches (&icon_info->symbolic_pixbuf_cache,
+ 						      fg, success_color, warning_color, error_color);
+       if (symbolic_cache)
+ 	return symbolic_cache_get_proxy (symbolic_cache, icon_info);
+@@ -4672,14 +4722,15 @@
+ 
+       if (use_cache)
+         {
+-          icon_info->symbolic_pixbuf_cache =
+-            symbolic_pixbuf_cache_new (pixbuf, fg, success_color, warning_color, error_color,
+-                                       icon_info->symbolic_pixbuf_cache);
+-          g_object_unref (pixbuf);
+-          return symbolic_cache_get_proxy (icon_info->symbolic_pixbuf_cache, icon_info);
+-        }
+-      else
+-        return pixbuf;
++          symbolic_cache = symbolic_pixbuf_cache_add (icon_info, pixbuf, fg,
++                                                      success_color, warning_color, error_color);
++          if (symbolic_cache != NULL)
++            {
++              g_object_unref (pixbuf);
++              return symbolic_cache_get_proxy (symbolic_cache, icon_info);
++            }
++        }
++      return pixbuf;
+     }
+ 
+   return NULL;
+@@ -4961,7 +5012,7 @@
+     }
+   else
+     {
+-      symbolic_cache = symbolic_pixbuf_cache_matches (icon_info->symbolic_pixbuf_cache,
++      symbolic_cache = symbolic_pixbuf_cache_matches (&icon_info->symbolic_pixbuf_cache,
+                                                       fg, success_color, warning_color, error_color);
+       if (symbolic_cache)
+         {
+@@ -5040,7 +5091,7 @@
+ 
+       g_assert (pixbuf != NULL); /* we checked for !had_error above */
+ 
+-      symbolic_cache = symbolic_pixbuf_cache_matches (icon_info->symbolic_pixbuf_cache,
++      symbolic_cache = symbolic_pixbuf_cache_matches (&icon_info->symbolic_pixbuf_cache,
+                                                       data->fg_set ? &data->fg : NULL,
+                                                       data->success_color_set ? &data->success_color : NULL,
+                                                       data->warning_color_set ? &data->warning_color : NULL,
+@@ -5048,13 +5099,13 @@
+ 
+       if (symbolic_cache == NULL)
+         {
+-          symbolic_cache = icon_info->symbolic_pixbuf_cache =
+-            symbolic_pixbuf_cache_new (pixbuf,
+-                                       data->fg_set ? &data->fg : NULL,
+-                                       data->success_color_set ? &data->success_color : NULL,
+-                                       data->warning_color_set ? &data->warning_color : NULL,
+-                                       data->error_color_set ? &data->error_color : NULL,
+-                                       icon_info->symbolic_pixbuf_cache);
++          symbolic_cache = symbolic_pixbuf_cache_add (icon_info, pixbuf,
++                                                      data->fg_set ? &data->fg : NULL,
++                                                      data->success_color_set ? &data->success_color : NULL,
++                                                      data->warning_color_set ? &data->warning_color : NULL,
++                                                      data->error_color_set ? &data->error_color : NULL);
++          if (symbolic_cache == NULL)
++            return pixbuf;
+         }
+ 
+       g_object_unref (pixbuf);

@@ -42,6 +42,7 @@ if [[ ! -e "$gtk_bundle" ]]; then
             patch --batch --fuzz=0 -p1 -i "debian/patches/$patch_name"
         done < debian/patches/series
         patch --batch --fuzz=0 -p1 -i "$gtk_lock/0001-wayland-clear-transient-parent.patch"
+        patch --batch --fuzz=0 -p1 -i "$gtk_lock/0002-bound-symbolic-pixbuf-cache.patch"
     )
     while read -r _ package; do
         dpkg-deb -x "$package" "$gtk_deps"

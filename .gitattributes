@@ -1,4 +1,5 @@
 # Unified-diff context uses a single space for an empty source line.
+/dependencies/gtk3/*.patch -whitespace
 /dependencies/portal/*.patch -whitespace
 /dependencies/qt-wayland/*.patch -whitespace
 /dependencies/remote-exporter/patches/*.patch -whitespace
