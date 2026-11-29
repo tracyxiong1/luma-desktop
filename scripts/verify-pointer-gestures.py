@@ -10,6 +10,7 @@ import runpy
 import secrets
 import shlex
 import subprocess
+import sys
 import tempfile
 import time
 from xml.etree import ElementTree
@@ -18,6 +19,7 @@ from application_model import process_start
 from control_client import ControlClient
 from display_lease import DisplayLease, cleanup_xserver_paths, snapshot_xserver_paths, wait_xserver
 from profile_record import write_private_json
+from releasectl import Releases
 from session_profile import SessionProfile
 from validation import path_identity, wait
 
@@ -481,6 +483,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--host', type=Path, required=True, help='compositor built with gesture-test-host')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--scroll', action='store_true', help='also observe the host Wayland scroll frames')
     parser.add_argument('--touch', action='store_true', help='also exercise direct touch through the nested host')
     parser.add_argument('--screen-keyboard', action='store_true', help='also tap the screen keyboard in the real session')
@@ -490,35 +493,51 @@ def main():
     parser.add_argument('--workspace-touch-dual', action='store_true',
                         help='exercise raw workspace touch with a mixed-scale secondary output')
     args = parser.parse_args()
-    core = ROOT/'target'/args.profile/'luma-compositor'
     args.workspace_touch |= args.workspace_touch_dual
     args.touch |= args.screen_keyboard or args.shell_touch or args.workspace_touch or args.modal_touch
     if args.scroll and args.touch:
         parser.error('run scroll and direct touch probes separately')
+    if args.installed_bundle:
+        store, name = args.installed_bundle
+        releases = Releases(Path(store))
+        with releases.use_bundle(name) as (_, product, bundle, _):
+            launcher = [sys.executable, str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
+                        'launch', '--bundle', name, '--']
+            verify(args, product, launcher, bundle['profile'], bundle)
+    else:
+        verify(args, ROOT, [ROOT/'scripts/run-session.sh', '--profile', args.profile], args.profile)
+
+
+def verify(args, product, launcher, build_profile, bundle=None):
+    core = product/'target'/build_profile/'luma-compositor'
     run = Path(tempfile.mkdtemp(prefix='pointer-gestures-', dir=ROOT/'.local/verification'))
     print(run, flush=True)
     probe = build_probe(run)
-    sources = [Path(__file__).resolve(), ROOT/'tests/clients/pointer_gestures.c',
-               ROOT/'scripts/run-session.py', ROOT/'scripts/bootstrap-smithay.py', ROOT/'Cargo.lock',
+    fixtures = [Path(__file__).resolve(), ROOT/'tests/clients/pointer_gestures.c']
+    sources = [ROOT/'scripts/run-session.py', ROOT/'scripts/bootstrap-smithay.py', ROOT/'Cargo.lock',
                ROOT/'Cargo.toml', ROOT/'crates/luma-compositor/Cargo.toml']
     sources.extend(sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs')))
     for name in ('smithay-client-toolkit', 'winit', 'smithay'):
         directory = ROOT/'dependencies'/name
         sources.extend((directory/'source.json', *sorted(directory.glob('*.patch'))))
     if args.touch:
-        sources.extend((ROOT/'scripts/verify-session-lock.py', ROOT/'tests/clients/session-lock.c'))
+        fixtures.extend((ROOT/'scripts/verify-session-lock.py', ROOT/'tests/clients/session-lock.c'))
     if args.modal_touch:
-        sources.extend(ROOT/'tests/clients'/name for name in ('gtk_modal_probe.py', 'gtk_probe.py'))
+        fixtures.extend(ROOT/'tests/clients'/name for name in ('gtk_modal_probe.py', 'gtk_probe.py'))
     if args.screen_keyboard:
         sources.extend(ROOT/path for path in ('shell/Shell.qml', 'shell/main.py', 'shell/ScreenKeyboard.qml'))
     if args.shell_touch:
         sources.extend(ROOT/path for path in ('shell/Shell.qml', 'shell/TopPanel.qml', 'shell/main.py', 'shell/ControlCenter.qml')
                        if ROOT/path not in sources)
+    source_files = {str(path.relative_to(ROOT)): product/path.relative_to(ROOT) for path in sources}
+    source_files.update((str(path.relative_to(ROOT)), path) for path in fixtures)
     result = dict(passed=False, gpu_validation=False, scroll=args.scroll, direct_touch=args.touch, shell_touch=args.shell_touch,
                   workspace_touch=args.workspace_touch, mixed_output=args.workspace_touch_dual, checks=[],
-                  source_sha256={str(path.relative_to(ROOT)): digest(path) for path in sources},
+                  source_sha256={name: digest(path) for name, path in source_files.items()},
                   binaries={name: digest(path) for name, path in
                             [('outer_fixture', args.host), ('product_core', core), ('probe', probe)]})
+    if bundle:
+        result['installed_bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile', 'payload')}
     reference = (Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock'))
     before = [path_identity(path) for path in reference]
     result['reference_before'] = before
@@ -750,9 +769,9 @@ def main():
                 options.append('--with-screen-keyboard')
             if args.workspace_touch_dual:
                 options.extend(('--with-virtual-dual-output', '--virtual-secondary-scale', '1.5'))
-            session = launch(stack, session_log, [ROOT/'scripts/run-session.sh', '--host-wayland',
+            session = launch(stack, session_log, [*launcher, '--host-wayland',
                              host_socket, '--with-demo', '--session-profile', profile,
-                             '--output-dir', session_path, '--profile', args.profile, *options], session_env)
+                             '--output-dir', session_path, *options], session_env)
 
             def manifest():
                 if session.poll() is not None:
@@ -995,7 +1014,7 @@ def main():
 
         result['reference_after'] = [path_identity(path) for path in reference]
         assert before == result['reference_after'], 'reference display paths changed during the isolated run'
-        assert all(digest(ROOT/name) == value for name, value in result['source_sha256'].items())
+        assert all(digest(path) == result['source_sha256'][name] for name, path in source_files.items())
         result['passed'] = True
     except Exception as error:
         result['error'] = str(error)
