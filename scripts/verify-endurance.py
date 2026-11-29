@@ -232,6 +232,36 @@ def require_memory_budget(memory):
                              f"against a budget of {memory['growth_budget_kib']:g} KiB")
 
 
+def memory_trends(samples):
+    window_seconds = 6 * 3600
+    windows = []
+    rising_roles = []
+    if samples:
+        full_windows = int(samples[-1]['elapsed_seconds'] // window_seconds)
+        buckets = {}
+        for row in samples:
+            index = int(row['elapsed_seconds'] // window_seconds)
+            if index < full_windows:
+                buckets.setdefault(index, []).append(row)
+
+        def complete_median(values):
+            return statistics.median(values) if all(type(value) is int and value > 0 for value in values) else None
+
+        roles = sorted(samples[0]['roots'])
+        for index, rows in buckets.items():
+            windows.append(dict(
+                start_seconds=index * window_seconds, samples=len(rows),
+                total_median_kib=complete_median([row['pss_kib'] for row in rows]),
+                root_medians_kib={role: complete_median([row['roots'][role].get('pss_kib') for row in rows])
+                                  for role in roles}))
+        if len(windows) == full_windows and full_windows >= 3:
+            for role in roles:
+                values = [window['root_medians_kib'][role] for window in windows]
+                if None not in values and all(a < b for a, b in zip(values, values[1:])):
+                    rising_roles.append(role)
+    return dict(window_seconds=window_seconds, windows=windows, rising_roles=rising_roles)
+
+
 def audit_samples(data, *, input_mode, warmup_cycles, running):
     partial = bool(data) and not data.endswith(b'\n')
     if partial and not running:
@@ -336,7 +366,7 @@ def audit_report(directory):
     audit = dict(status=driver_status, driver_status=driver_status, input=input_mode,
                  requested_seconds=requested, steady_cycles=len(steady),
                  first_sampled_seconds=times[0] if times else None,
-                 sampled_seconds=times[-1] if times else None, memory=memory,
+                 sampled_seconds=times[-1] if times else None, memory=memory, memory_trends=memory_trends(steady),
                  max_sample_interval_seconds=round(max(gaps), 3) if gaps else None,
                  trailing_partial_record=partial, result_sha256=hashlib.sha256(result_data).hexdigest(),
                  samples_sha256=hashlib.sha256(sample_data).hexdigest())

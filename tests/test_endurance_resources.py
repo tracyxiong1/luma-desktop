@@ -93,7 +93,25 @@ class EnduranceAuditTests(unittest.TestCase):
         self.assertEqual(audit['first_sampled_seconds'], 60)
         self.assertEqual(audit['sampled_seconds'], elapsed)
         self.assertEqual(audit['max_sample_interval_seconds'], 60)
+        self.assertEqual(audit['memory_trends']['rising_roles'], [])
+        self.assertIsNone(audit['memory_trends']['windows'][0]['root_medians_kib']['x11'])
         self.assertTrue(all(audit['checks'].values()))
+
+    def test_audit_exposes_a_rising_root_under_a_flat_session_total(self):
+        window = 6 * 3600
+        self.write_report(elapsed=3 * window, totals=(650_000,) * 7)
+        for i, row in enumerate(self.records[1:]):
+            row['elapsed_seconds'] = i * window // 2
+            row['roots']['x11']['pss_kib'] = 10_000 + 500 * i
+            row['roots']['chromium']['pss_kib'] = 80_000 - 500 * i
+        audit = self.audit()
+        self.assertTrue(audit['checks']['growth_budget'])
+        trends = audit['memory_trends']
+        self.assertEqual(trends['rising_roles'], ['x11'])
+        self.assertEqual([w['total_median_kib'] for w in trends['windows']], [650_000] * 3)
+        self.assertEqual([w['root_medians_kib']['x11'] for w in trends['windows']], [10_250, 11_250, 12_250])
+        self.records[3]['roots']['x11']['pss_kib'] = None
+        self.assertEqual(self.audit()['memory_trends']['rising_roles'], [])
 
     def test_reported_duration_cannot_extend_a_short_sample_log(self):
         self.write_report()
