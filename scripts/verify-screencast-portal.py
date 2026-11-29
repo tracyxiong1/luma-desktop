@@ -2,7 +2,7 @@
 """Exercise a real application's ScreenCast session through the standard portal."""
 import argparse
 import asyncio
-from contextlib import ExitStack, closing
+from contextlib import ExitStack, asynccontextmanager, closing, suppress
 from hashlib import sha256
 import json
 import os
@@ -175,6 +175,9 @@ async def exercise(desktop, base, work, runtime, result, record):
         share = await caller.create()
         assert await caller.select(share, types=Variant('u', 1), cursor_mode=Variant('u', 1)) == [0, {}]
         handle = await caller.start(share)
+        return share, await approve_started(caller, handle)
+
+    async def approve_started(caller, handle):
         wait(prompt, 'real consent was focused')
         assert not pipe.exists() and not indicator()
         desktop.send('key', 'Tab', 'space')
@@ -184,12 +187,85 @@ async def exercise(desktop, base, work, runtime, result, record):
         expected_size = [screen['width'], screen['height']]
         assert properties['source_type'] == Variant('u', 1)
         assert properties['size'] == Variant('(ii)', expected_size), properties
-        return share, node
+        return node
 
     async def retire_fd(descriptor):
         poller = select.poll()
         poller.register(descriptor, select.POLLHUP | select.POLLERR)
         assert any(flags & select.POLLHUP for _, flags in await asyncio.to_thread(poller.poll, 5000))
+
+    @asynccontextmanager
+    async def closing_with_publisher_held(share):
+        backend = Path('/proc', str(session['portal_backend_pid']))
+        children = (backend/'task'/backend.name/'children').read_text().split()
+        publisher, = (int(pid) for pid in children if (Path('/proc', pid, 'exe')).resolve() == runtime/'bin/publish')
+        descriptor = os.pidfd_open(publisher)
+        try:
+            signal.pidfd_send_signal(descriptor, signal.SIGSTOP)
+            closing_share = asyncio.create_task(client.call(FRONTEND, share, SESSION, 'Close'))
+            try:
+                await asyncio.to_thread(wait, lambda: not indicator(),
+                                        'closing share loses its indicator while the publisher is stopped', 1.5)
+                yield
+            finally:
+                with suppress(ProcessLookupError):
+                    signal.pidfd_send_signal(descriptor, signal.SIGCONT)
+                await closing_share
+        finally:
+            os.close(descriptor)
+
+    async def selected_share(caller):
+        share = await caller.create()
+        assert await caller.select(share) == [0, {}]
+        return share
+
+    async def assert_waiting_for_close(start, label):
+        await asyncio.sleep(.12)
+        value = client.replies[start][0] if start in client.replies else None
+        result.setdefault('handoff_response_during_close', {})[label] = value
+        assert value is None, client.replies.get(start)
+        assert not desktop.window(PROMPT), 'a follow-up consent appeared during teardown'
+
+    async def handoff():
+        share, _ = await approved(client)
+        with closing(os.fdopen(await client.remote(share, allowed=True), 'rb')) as previous:
+            competing = await selected_share(other)
+            competing_start = await other.start(competing)
+            assert (await other.response(competing_start))[0] == 2
+            assert indicator() and not desktop.window(PROMPT)
+            record('a live share keeps exclusive use of the media graph')
+
+            following = await selected_share(client)
+            competing = await selected_share(other)
+            async with closing_with_publisher_held(share):
+                next_start = await client.start(following)
+                await assert_waiting_for_close(next_start, 'following')
+                competing_start = await other.start(competing)
+                assert (await other.response(competing_start))[0] == 2
+                record('the portal reserves at most one follow-up Start during teardown')
+            await retire_fd(previous.fileno())
+            await client.remote(share, allowed=False)
+            await approve_started(client, next_start)
+            with closing(os.fdopen(await client.remote(following, allowed=True), 'rb')) as replacement:
+                await client.call(FRONTEND, following, SESSION, 'Close')
+                await retire_fd(replacement.fileno())
+            retired()
+            record('a follow-up Start waits for the previous media graph to close, then requires new consent')
+
+        share, _ = await approved(client)
+        following = await selected_share(client)
+        async with closing_with_publisher_held(share):
+            next_start = await client.start(following)
+            await assert_waiting_for_close(next_start, 'canceled')
+            await client.call(FRONTEND, next_start, REQUEST, 'Close')
+            assert not desktop.window(PROMPT)
+        await asyncio.sleep(.12)
+        retired()
+        await client.remote(following, allowed=False)
+        share, _ = await approved(client)
+        await client.call(FRONTEND, share, SESSION, 'Close')
+        retired()
+        record('closing a queued Request cancels its consent and allows a fresh Start')
 
     async def stop_frontend(frontend, key):
         evidence = result[key] = dict(pid=frontend, blocked_notice=result['frontend_owner_fault'])
@@ -235,6 +311,10 @@ async def exercise(desktop, base, work, runtime, result, record):
                           'oosa{sv}', [OBJECT+'/request/1_99/raw', OBJECT+'/session/1_99/raw', '', {}],
                           error='org.freedesktop.DBus.Error.AccessDenied')
         record('the public frontend advertises monitor sharing and rejects direct backend calls')
+
+        if result['handoff_only']:
+            await handoff()
+            return
 
         share = await client.create()
         await client.remote(share, allowed=False)
@@ -1005,6 +1085,7 @@ def main():
     scope.add_argument('--window', action='store_true')
     scope.add_argument('--frontend-owner-fault', action='store_true',
                        help='withhold the D-Bus frontend owner notice from ScreenCast while testing frontend exit')
+    scope.add_argument('--handoff', action='store_true', help='exercise a Start arriving during media teardown')
     options = parser.parse_args()
     product_root, launcher, installed = select_bundle(parser, options, ROOT)
     if installed:
@@ -1024,7 +1105,7 @@ def main():
     profile_name = installed['profile'] if installed else 'release'
     compositor = product_root/'target'/profile_name/'luma-compositor'
     result = dict(passed=False, checks=[], remote_input=options.remote_input, dual_output=options.dual_output,
-                  window=options.window, frontend_owner_fault=options.frontend_owner_fault,
+                  window=options.window, handoff_only=options.handoff, frontend_owner_fault=options.frontend_owner_fault,
                   compositor_sha256=digest(compositor),
                   runtime=runtime.name, consent_sha256=digest(product_root/'portal/ScreenshotConsent.qml'),
                   controls_sha256=digest(product_root/'shell/ControlCenter.qml'))

@@ -75,12 +75,17 @@ class ScreenCast:
         self.media_env = environment(backend.environment, self.runtime, directory)
         self.sessions = {}
         self.active = None
+        self.starting = None
 
     def response(self, message, status, result=None):
         self.backend.bus.send(Message.new_method_return(message, 'ua{sv}', [status, result or {}]))
 
     def owns_request(self, path):
-        return self.active is not None and self.active.request == path
+        return self.request_session(path) is not None
+
+    def request_session(self, path):
+        return next((session for session in (self.active, self.starting)
+                     if session is not None and not session.closing and session.request == path), None)
 
     def retire(self, session):
         self.forget(session)
@@ -94,16 +99,14 @@ class ScreenCast:
             del self.sessions[session.path]
 
     async def close_request(self, message):
-        session = self.active
-        if session is not None and session.request == message.path and session.sender == message.sender:
+        session = self.request_session(message.path)
+        if session is not None and session.sender == message.sender:
             self.retire(session)
             await self.wait_for_close(session)
 
     async def wait_for_close(self, session):
         if session.task is not None:
-            await asyncio.gather(session.task, return_exceptions=True)
-        if self.active is session:
-            self.active = None
+            await asyncio.gather(asyncio.shield(session.task), return_exceptions=True)
 
     def owner_gone(self, sender):
         for session in list(self.sessions.values()):
@@ -115,8 +118,9 @@ class ScreenCast:
     async def close(self):
         for session in list(self.sessions.values()):
             self.retire(session)
-        if self.active is not None:
-            await self.wait_for_close(self.active)
+        for session in (self.active, self.starting):
+            if session is not None:
+                await self.wait_for_close(session)
         self.capture.channel.close()
 
     def session_properties(self, message):
@@ -163,14 +167,22 @@ class ScreenCast:
             else:
                 session.source_types = supported
                 self.response(message, 0)
-        elif session.source_types and self.active is None:
-            self.active = session
+        elif session.source_types and self.starting is None and (
+                self.active is None or self.active.closing or self.active.finishing):
+            previous = self.active
+            if previous is None:
+                self.active = session
+            else:
+                self.starting = session
             session.request = request
-            session.task = asyncio.create_task(self.serve_session(session, message))
+            # Backend.request already owns a task for this D-Bus method. Enter
+            # serve_session before cancellation can arrive for its Request.
+            session.task = asyncio.current_task()
+            await self.serve_session(session, message, previous)
         else:
             self.response(message, 2)
 
-    async def serve_session(self, session, message):
+    async def serve_session(self, session, message, previous):
         grant = publisher = daemon = None
         frontend_fd = None
         loop = asyncio.get_running_loop()
@@ -178,6 +190,14 @@ class ScreenCast:
         status = 2
         binary = self.runtime/'bin/publish'
         try:
+            if previous is not None:
+                # Keep the old graph reserved until its child processes exit.
+                # Canceling the successor must leave that cleanup running.
+                await asyncio.shield(previous.task)
+                if self.backend.stopping or self.active is not None:
+                    return
+                self.starting = None
+                self.active = session
             pid = await self.backend.caller_pid(session.sender)
             if pid is None:
                 raise OSError('The frontend exited')
@@ -242,6 +262,8 @@ class ScreenCast:
             self.forget(session)
             if self.active is session:
                 self.active = None
+            if self.starting is session:
+                self.starting = None
             if not started:
                 self.response(message, status)
             elif not session.closing:

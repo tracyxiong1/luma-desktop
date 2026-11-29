@@ -169,18 +169,17 @@ def exercise(work, base, desk, url, record, result, window_fixture=None):
         def first_frame_or_confirmation():
             if presented_consent():
                 return 'reopen'
-            return page.evaluate('readSharedVideo', before)
+            frame = page.evaluate('readSharedVideo', before)
+            return frame if frame and frame['samples'] > 1200 else None
 
-        first = wait(first_frame_or_confirmation, 'Chrome reopens the source or decodes video', 12)
         result['system_confirmations'] = 1
-        if first == 'reopen':
-            # Chrome can create a second portal session to open the source
-            # chosen in its preview. Luma requires consent for each session.
-            approve()
-            result['system_confirmations'] += 1
-
         function = '(expected) => (frame => frame && frame.samples > 1200 && frame)(readSharedVideo(expected))'
         try:
+            if wait(first_frame_or_confirmation, 'Chrome reopens the source or decodes video', 12) == 'reopen':
+                # Chrome can create a second portal session to open the source
+                # chosen in its preview. Luma requires consent for each session.
+                approve()
+                result['system_confirmations'] += 1
             first = page.wait_for_function(function, arg=before, timeout=12000).json_value()
         except Exception:
             result['decoded_probe'] = page.evaluate('readSharedVideo', before)
