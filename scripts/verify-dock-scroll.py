@@ -240,12 +240,30 @@ def exercise_compact_switcher(desk, record, result):
     def active_application_window():
         return next((w['id'] for w in desk.state()['windows'] if w['role'] == 'application' and w['active']), None)
 
+    def choose_window(preview, window):
+        for _ in preview['entries']:
+            selected = next(entry for entry in preview['entries'] if entry['id'] == preview['selected'])
+            if selected['window'] == window:
+                return preview
+            click('next')
+            preview = wait(lambda: current if (current := switcher())['selected'] != selected['id'] else None,
+                           'Next selects another real application')
+        raise AssertionError(f'window {window} is absent from the switcher')
+
+    def application(window):
+        return next(row for row in desk.state()['applications'] if row['id'] == window['application'])
+
     wait(lambda: len(view().get('dock_buttons', [])) == 4, 'four real apps populate the Dock')
     notes = wait(lambda: desk.window('org.luma.Probe'), 'the original Notes window is mapped')
+    chromium = wait(lambda: next((w for w in desk.state()['windows'] if w['title'] == 'Luma Chromium Probe'
+                                     and w['visible'] and w['buffer']), None), 'the original Chromium window is mapped')
+    browser_application = application(chromium)
+    assert browser_application['identity_source'] == 'window' and browser_application['desktop_id'] is None
+    dock_key = next(row['key'] for row in view()['dock_buttons'] if row['application'] == chromium['application'])
     origin = notes['id']
     activate_window(desk.control, desk.run, origin, desk.send)
     wait(lambda: active_application_window() == origin, 'the original Notes window has focus')
-    original = start()
+    original = choose_window(start(), chromium['id'])
     dock = resize(320, 360)
     names = ('previous', 'next', 'confirm', 'cancel')
 
@@ -266,8 +284,11 @@ def exercise_compact_switcher(desk, record, result):
     shot = desk.run/'compact-switcher.png'
     try:
         wait(fit, 'the compact switcher has a readable status row and four visible actions', 5)
-    finally:
+        assert view()['name'] == browser_application['name'] == chromium['title'], (
+            view()['name'], browser_application['name'], chromium['title'])
+    except (AssertionError, KeyError):
         capture(desk.session['display'], desk.session['xauthority'], shot, desk.session['host_window'])
+        raise
     assert switcher()['selected'] == original['selected']
     record('the same switcher selection survives narrowing with a full-width status and four fitted actions',
            **result['compact_switcher'])
@@ -276,6 +297,8 @@ def exercise_compact_switcher(desk, record, result):
     wait(lambda: switcher()['selected'] != original['selected'], 'real Next advances the compact selection')
     click('previous')
     wait(lambda: switcher()['selected'] == original['selected'], 'real Previous restores the selection')
+    wait(lambda: view()['name'] == chromium['title'], 'the displayed browser label returns after Previous')
+    capture(desk.session['display'], desk.session['xauthority'], shot, desk.session['host_window'])
     click('cancel')
     wait(lambda: not switcher()['active'] and active_application_window() == origin,
          'real Cancel closes the compact preview and keeps the original window')
@@ -285,19 +308,37 @@ def exercise_compact_switcher(desk, record, result):
     wait(lambda: view().get('workspace_menu', {}).get('native_focused'), 'the original Desktops menu is reachable again')
     desk.send('key', 'Escape')
     wait(lambda: not view().get('workspace_menu', {}).get('visible'), 'Escape closes the Desktops menu')
-    preview = start()
+    preview = choose_window(start(), chromium['id'])
     selected = next(e for e in preview['entries'] if e['id'] == preview['selected'])
-    if selected['window'] == origin:
-        click('next')
-        preview = wait(lambda: current if (current := switcher())['selected'] != preview['selected'] else None,
-                       'choose another application')
-        selected = next(e for e in preview['entries'] if e['id'] == preview['selected'])
-    assert selected['window'] != origin
     click('confirm')
     wait(lambda: not switcher()['active'] and active_application_window() == selected['window'],
          'real Switch activates the compact preview target')
     record('normal Dock controls return and compact Switch activates the chosen original application',
            target=selected['window'])
+
+    resize(800, 600)
+    browser = next(w for w in desk.state()['windows'] if w['id'] == chromium['id'])
+    desk.click(browser, {'x': 110, 'y': 125, 'width': 20, 'height': 20})
+    desk.send('key', 'ctrl+a')
+    desk.send('type', '--clearmodifiers', '<b>Tag</b>')
+    title = 'Luma Chromium | <b>Tag</b>'
+    renamed = wait(lambda: next((w for w in desk.state()['windows']
+                                 if w['id'] == chromium['id'] and w['title'] == title), None),
+                   'real Chromium input updates the original window title')
+    assert renamed['app_id'] == chromium['app_id'] and renamed['application'] == chromium['application']
+    assert application(renamed)['name'] == title and application(renamed)['identity_source'] == 'window'
+    wait(lambda: any(row['key'] == dock_key and row['name'] == 'Activate ' + title
+                     for row in view()['dock_controls']), 'the same Dock button uses the current window title')
+    wait(lambda: SESSION['read'](desk.run/'shell-state.json').get('top_panel', {}).get('name') == title,
+         'the real menu bar presents the updated application label')
+    preview = choose_window(start(), chromium['id'])
+    wait(lambda: view()['generation'] == preview['generation'] and view()['name'] == title,
+         'the reopened switcher uses the literal updated label')
+    click('cancel')
+    wait(lambda: not switcher()['active'] and active_application_window() == chromium['id'],
+         'cancel keeps the renamed browser focused')
+    record('renaming an unregistered Chromium window updates the Shell labels without changing application identity',
+           title=title, application=chromium['application'])
 
 
 def main():

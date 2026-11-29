@@ -1964,8 +1964,7 @@ class Desktop(QObject):
             if dock_id not in self._window_models:
                 self._window_models[dock_id] = WindowModel(self)
             self._window_models[dock_id].update(members)
-            name = application['name'] if application['desktop_id'] else (members[0]['title'] or application['name'])
-            rows.append(dict(application, id=dock_id, application_id=application['id'], name=name,
+            rows.append(dict(application, id=dock_id, application_id=application['id'],
                              window_count=len(members), windowsModel=self._window_models[dock_id],
                              launch_instance_generation=generation,
                              launch_state=application.get('launch_state', 'running'), detail=application.get('detail', 'Running')))

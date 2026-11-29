@@ -2249,6 +2249,7 @@ ApplicationWindow {
                         font.bold: true
                         color: theme.tokens.colors.text
                         text: shellWindow.selectedEntry.name || "No window available"
+                        textFormat: Text.PlainText
                         Accessible.name: text
                         Accessible.description: switcherScope.text
                     }

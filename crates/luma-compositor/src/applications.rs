@@ -57,6 +57,23 @@ fn identifier(value: &Value, limit: usize) -> Option<String> {
     })
 }
 
+fn window_label(window: &Value) -> String {
+    for key in ["title", "app_id"] {
+        let Some(label) = window[key].as_str() else {
+            continue;
+        };
+        let label = label.trim();
+        let label: String = label[..label.floor_char_boundary(256)]
+            .chars()
+            .map(|ch| if ch.is_control() { ' ' } else { ch })
+            .collect();
+        if !label.trim().is_empty() {
+            return label;
+        }
+    }
+    "Application".to_owned()
+}
+
 impl Applications {
     /// Record every real activation, including multiple changes between snapshots.
     /// Shell focus and switcher previews do not change this order.
@@ -198,14 +215,7 @@ impl Applications {
                 id: application,
                 desktop_id: claim.as_ref().map(|c| c.desktop_id.clone()),
                 instance: claim.as_ref().map(|c| c.instance.clone()),
-                name: claim.as_ref().map(|c| c.name.clone()).unwrap_or_else(|| {
-                    let title = window["app_id"]
-                        .as_str()
-                        .filter(|s| !s.is_empty())
-                        .or_else(|| window["title"].as_str().filter(|s| !s.is_empty()))
-                        .unwrap_or("Application");
-                    title.to_owned()
-                }),
+                name: claim.as_ref().map(|c| c.name.clone()).unwrap_or_default(),
                 identity_source: if claim.is_some() {
                     "session_launch"
                 } else {
@@ -238,11 +248,62 @@ impl Applications {
                     })
                 })
                 .collect();
+            if group.identity_source == "window" {
+                let root = group
+                    .root_window_ids
+                    .first()
+                    .unwrap_or(&group.window_ids[0]);
+                group.name = window_label(by_id[root]);
+            }
             if group.mapped_window_ids.is_empty() {
                 group.minimized = false;
             }
         }
         self.identities.retain(|key, _| live_keys.contains(key));
         self.model = groups.into_values().collect();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use serde_json::json;
+
+    #[test]
+    fn window_labels_follow_titles_without_changing_application_identity() {
+        let mut applications = Applications::default();
+        let mut first = json!({
+            "id": 1, "role": "application", "backend": "wayland", "pid": 42,
+            "app_id": "browser-private-id", "title": "Browser window", "mapped": true,
+        });
+        let mut second = first.clone();
+        second["id"] = json!(2);
+        second["title"] = json!(" ");
+        applications.refresh(&[first.clone(), second.clone()]);
+        let first_id = applications.application_for(1).unwrap();
+        let second_id = applications.application_for(2).unwrap();
+        assert_ne!(first_id, second_id);
+        assert_eq!(applications.model[0].name, "Browser window");
+        assert_eq!(applications.model[1].name, "browser-private-id");
+
+        first["title"] = json!(format!(" <b>Literal</b>\n{} ", "📄".repeat(200)));
+        second["app_id"] = json!("");
+        applications.refresh(&[first.clone(), second.clone()]);
+        assert_eq!(applications.application_for(1), Some(first_id));
+        assert_eq!(applications.application_for(2), Some(second_id));
+        let edited = &applications.model[0].name;
+        assert!(edited.starts_with("<b>Literal</b> 📄"));
+        assert!(edited.len() <= 256);
+        assert_eq!(applications.model[1].name, "Application");
+
+        assert!(applications.bind(
+            &first,
+            &json!({
+                "desktop_id": "browser.desktop", "instance": "primary", "name": "Installed Browser",
+                "app_id": "browser-private-id", "backend": "wayland", "pid": 42,
+            })
+        ));
+        applications.refresh(&[first]);
+        assert_eq!(applications.model[0].name, "Installed Browser");
     }
 }
