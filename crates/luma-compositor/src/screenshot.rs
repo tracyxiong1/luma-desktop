@@ -363,7 +363,7 @@ impl Luma {
             .unzip()
     }
 
-    pub(crate) fn take_screenshot_request(&mut self, presented: &[Window]) -> Option<Request> {
+    pub(crate) fn take_screenshot_request(&mut self) -> Option<Request> {
         let mut request = self.screenshot.pending.take()?;
         if self.session_locked()
             || request.expires <= Instant::now()
@@ -378,8 +378,10 @@ impl Luma {
         }
 
         // The Qt confirmation process has exited. Its Wayland disconnect can
-        // be dispatched after the request arrives on the other socket.
-        if presented.iter().any(|window| {
+        // be dispatched after the request arrives on the other socket. Check
+        // mapped windows too: a filtered scene can expose a window previously
+        // suppressed by fullscreen.
+        if self.mapped_windows.iter().any(|window| {
             window
                 .wl_surface()
                 .and_then(|surface| surface.client())
@@ -481,19 +483,8 @@ impl Request {
         self.window.as_ref()
     }
 
-    pub(crate) fn filtered_scene(&self, presented: &[Window]) -> Option<Vec<Window>> {
-        (!self.omitted_clients.is_empty()).then(|| {
-            presented
-                .iter()
-                .filter(|window| {
-                    !window
-                        .wl_surface()
-                        .and_then(|surface| surface.client())
-                        .is_some_and(|client| self.omitted_clients.contains(&client.id()))
-                })
-                .cloned()
-                .collect()
-        })
+    pub(crate) fn omitted_clients(&self) -> &[ClientId] {
+        &self.omitted_clients
     }
 
     pub(crate) fn read(

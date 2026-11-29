@@ -1216,17 +1216,29 @@ impl Luma {
 
     /// Only the foreground application's fullscreen tree replaces the desktop.
     pub fn foreground_fullscreen_on(&self, output: &Output) -> Option<Window> {
+        self.foreground_fullscreen_omitting(output, |_| false)
+    }
+
+    pub(crate) fn foreground_fullscreen_omitting(
+        &self,
+        output: &Output,
+        omits: impl Fn(&Window) -> bool,
+    ) -> Option<Window> {
         if self.workspaces.desktop_shown || self.desktop_items_revealed_on(output) {
             return None;
         }
         let top = self.space.elements().rfind(|w| {
             !self.is_shell(w)
+                && !omits(w)
                 && self.window_workspace_admitted(w)
                 && self.on_current_workspace(w)
                 && self.grouped_work_contains(w)
-                && self.window_output(self.fullscreen_ancestor(w).unwrap_or(w)) == Some(output)
                 && !w.x11_surface().is_some_and(|x| x.is_override_redirect())
                 && self.mapped_windows.contains(*w)
+                && {
+                    let root = self.fullscreen_ancestor(w).unwrap_or(w);
+                    !omits(root) && self.window_output(root) == Some(output)
+                }
         })?;
         self.fullscreen_ancestor(top).cloned()
     }

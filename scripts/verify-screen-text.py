@@ -125,8 +125,9 @@ def exercise(desk, a11y, commands, report, record):
         retarget(pid)
         return picker
 
-    def result():
-        picker = choose()
+    def result(picker=None):
+        if picker is None:
+            picker = choose()
         select_area(desk, a11y, picker)
         wait(lambda: (current := window(desk, APP)) and current['id'] == app['id'] and current['active'],
              'the original window is active after capture', 18)
@@ -138,6 +139,37 @@ def exercise(desk, a11y, commands, report, record):
         rows = dock_rows()
         assert len(rows) == 1 and rows[0]['id'] == dock_id, rows
         return value
+
+    if report['fullscreen_requester']:
+        def top_panel():
+            return HELPERS['read'](desk.run/'shell-state.json').get('top_panel', {})
+
+        def click_box(box):
+            desk.send('mousemove', round(box['x']+box['width']/2), round(box['y']+box['height']/2), 'click', 1)
+
+        click_box(wait(lambda: top_panel().get('window_button'), 'the actual top-panel Window button'))
+
+        def fullscreen_action():
+            menu = top_panel().get('menu', {})
+            if menu.get('visible') and menu.get('native_focused') and menu.get('window') == str(app['id']):
+                return next((row['geometry'] for row in menu['actions']
+                             if row['name'] == 'Full Screen' and row['enabled'] and row['visible']), None)
+
+        click_box(wait(fullscreen_action, 'the real fullscreen action for the requesting window'))
+        original = wait(lambda: current if (current := window(desk, APP)) and current['fullscreen']
+                        and current['active'] and not current['layout_pending'] else None,
+                        'the original requester is fullscreen on the only output')
+        report['fullscreen_window'] = {key: original[key] for key in ('id', 'x', 'y', 'width', 'height', 'buffer')}
+        assert (original['width'], original['height']) == SIZE, original
+        shot(desk, 'fullscreen-requester')
+        picker = choose()
+        a11y.node('Screenshot preview')
+        wait(lambda: picker['id'] in desk.control.request('metrics')['presented_windows'], 'the picker was presented')
+        shot(desk, 'fullscreen-request-preview')
+        result(picker)
+        assert window(desk, APP)['fullscreen'] and window(desk, APP)['id'] == original['id']
+        record('the original fullscreen requester remains active while OCR reads the desktop covered by it')
+        return
 
     if report['compact']:
         def covers_marker():
@@ -284,7 +316,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
-    parser.add_argument('--compact', action='store_true')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--compact', action='store_true')
+    mode.add_argument('--fullscreen-requester', action='store_true')
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='screen-text-', dir=ROOT/'.local/verification'))
     commands = base/'commands'
@@ -306,6 +340,7 @@ def main():
         'portal/SelectRegion.qml', 'crates/luma-compositor/src/screenshot.rs',
         'shell/main.py', 'scripts/application_service.py'))]
     result = dict(passed=False, remote=args.remote_input, compact=args.compact, profile=args.profile,
+                  fullscreen_requester=args.fullscreen_requester,
                   checks=[], ocr_runtime_lock=verify()[1],
                   source_sha256={str(path.relative_to(ROOT)): sha256(path.read_bytes()).hexdigest()
                                  for path in source_files})

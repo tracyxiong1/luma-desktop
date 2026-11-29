@@ -1259,7 +1259,7 @@ pub fn init_winit(
                         .collect();
                     // Put the items behind regular windows and the wallpaper
                     // behind the items, regardless of when either mapped.
-                    presented.sort_by_cached_key(|window| {
+                    let scene_order = |state: &Luma, window: &Window| {
                         if state.is_screencast_indicator(window) {
                             4
                         } else if state.is_notification(window) {
@@ -1271,8 +1271,9 @@ pub fn init_winit(
                         } else {
                             2
                         }
-                    });
-                    let screenshot = state.take_screenshot_request(&presented);
+                    };
+                    presented.sort_by_cached_key(|window| scene_order(state, window));
+                    let screenshot = state.take_screenshot_request();
                     let mut screencast = screenshot
                         .is_none()
                         .then(|| state.take_screencast_frame(&presented, size))
@@ -1283,23 +1284,34 @@ pub fn init_winit(
                     };
                     let window_screenshot = window_screenshot
                         .or_else(|| screencast.take_if(|request| request.window().is_some()));
-                    let filtered = screenshot
-                        .as_ref()
-                        .and_then(|request| request.filtered_scene(&presented));
-                    let intermediate = if filtered.is_some() {
-                        screenshot.take()
-                    } else {
-                        screencast.take_if(|_| state.cursor.surface().is_some())
-                    };
+                    let intermediate = screenshot
+                        .take_if(|request| !request.omitted_clients().is_empty())
+                        .or_else(|| screencast.take_if(|_| state.cursor.surface().is_some()));
                     let (capture, frame_render) = {
                         let (renderer, mut framebuffer) = backend.bind().unwrap();
                         let mut capture = None;
                         if let Some(request) = intermediate {
                             // The capture can omit the pointer or the requester.
                             // Only the ordinary scene below reaches the host.
+                            let omitted_clients = request.omitted_clients();
+                            let mut capture_windows;
+                            let windows = if omitted_clients.is_empty() {
+                                presented.as_slice()
+                            } else {
+                                // Some candidates are suppressed only by the ordinary
+                                // fullscreen window. Evaluate each output during capture.
+                                capture_windows =
+                                    state.space.elements().cloned().collect::<Vec<_>>();
+                                capture_windows
+                                    .sort_by_cached_key(|window| scene_order(state, window));
+                                &capture_windows
+                            };
                             canvas.render(
                                 state,
-                                filtered.as_deref().unwrap_or(&presented),
+                                render::Scene {
+                                    windows,
+                                    omitted_clients,
+                                },
                                 renderer,
                                 &mut framebuffer,
                                 size,
@@ -1315,7 +1327,10 @@ pub fn init_winit(
                         let screenshot = screenshot.or(screencast);
                         let frame_render = canvas.render(
                             state,
-                            &presented,
+                            render::Scene {
+                                windows: &presented,
+                                omitted_clients: &[],
+                            },
                             renderer,
                             &mut framebuffer,
                             size,

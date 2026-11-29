@@ -19,6 +19,7 @@ use smithay::{
     desktop::{PopupManager, Window},
     input::pointer::CursorImageSurfaceData,
     output::Output,
+    reexports::wayland_server::{backend::ClientId, Resource},
     utils::{Logical, Physical, Point, Rectangle, Size, Transform},
     wayland::{compositor::with_states, seat::WaylandFocus},
 };
@@ -84,6 +85,22 @@ pub(super) struct HostFrame {
     pub draw_cursor: bool,
 }
 
+#[derive(Clone, Copy)]
+pub(super) struct Scene<'a> {
+    pub windows: &'a [Window],
+    pub omitted_clients: &'a [ClientId],
+}
+
+impl Scene<'_> {
+    fn omits(&self, window: &Window) -> bool {
+        !self.omitted_clients.is_empty()
+            && window
+                .wl_surface()
+                .and_then(|surface| surface.client())
+                .is_some_and(|client| self.omitted_clients.contains(&client.id()))
+    }
+}
+
 #[derive(Default)]
 pub(super) struct Canvas {
     host: Option<(Size<i32, Physical>, OutputDamageTracker)>,
@@ -110,7 +127,7 @@ impl Canvas {
     pub(super) fn render(
         &mut self,
         state: &Luma,
-        presented: &[Window],
+        scene: Scene<'_>,
         renderer: &mut GlesRenderer,
         framebuffer: &mut GlesTarget<'_>,
         size: Size<i32, Physical>,
@@ -168,7 +185,7 @@ impl Canvas {
             if transform == Transform::Normal {
                 let start = elements.len();
                 let materials =
-                    output_elements(state, output, region, presented, renderer, &mut elements);
+                    output_elements(state, output, region, scene, renderer, &mut elements);
                 self.compose_backdrops(
                     renderer,
                     (&mut elements, start),
@@ -183,7 +200,7 @@ impl Canvas {
             // buffer transforms. Rotate the completed texture into this host region.
             used_rotated_target = true;
             let extent = transform.transform_size(region.size);
-            let scene = RotatedScene {
+            let rotated_scene = RotatedScene {
                 output: output.clone(),
                 region,
                 scale,
@@ -193,13 +210,13 @@ impl Canvas {
             if self
                 .rotated
                 .as_ref()
-                .is_none_or(|current| current.scene != scene)
+                .is_none_or(|current| current.scene != rotated_scene)
             {
                 let texture = renderer
                     .create_buffer(Fourcc::Abgr8888, (extent.w, extent.h).into())
                     .unwrap();
                 self.rotated = Some(RotatedTarget {
-                    scene,
+                    scene: rotated_scene,
                     buffer: TextureRenderBuffer::from_texture(
                         renderer,
                         texture,
@@ -212,8 +229,7 @@ impl Canvas {
             }
             let offscreen = Rectangle::from_size(extent);
             let mut layer = Vec::new();
-            let materials =
-                output_elements(state, output, offscreen, presented, renderer, &mut layer);
+            let materials = output_elements(state, output, offscreen, scene, renderer, &mut layer);
             self.compose_backdrops(
                 renderer,
                 (&mut layer, 0),
@@ -444,7 +460,7 @@ fn output_elements(
     state: &Luma,
     output: &Output,
     clip: Rectangle<i32, Physical>,
-    presented: &[Window],
+    window_scene: Scene<'_>,
     renderer: &mut GlesRenderer,
     elements: &mut Vec<CropRenderElement<DesktopElement>>,
 ) -> Vec<(Range<usize>, BackdropShape)> {
@@ -466,7 +482,7 @@ fn output_elements(
     }
     if let Some(scene) = state.overview.scene.as_ref() {
         let primary = state.space.outputs().next() == Some(output);
-        for status in presented.iter().rev().filter(|window| {
+        for status in window_scene.windows.iter().rev().filter(|window| {
             (primary && (state.is_overview_status(window) || state.is_notification(window)))
                 || (state.is_screencast_indicator(window)
                     && state.window_is_presented_on(window, output, None))
@@ -474,11 +490,20 @@ fn output_elements(
             append_window(state, status, logical, scale, clip, renderer, elements);
         }
         if let Some(board) = scene.boards.iter().find(|board| &board.output == output) {
-            overview_elements(state, scene, board, scale, clip, renderer, elements);
+            overview_elements(
+                state,
+                scene,
+                board,
+                (scale, clip),
+                window_scene,
+                renderer,
+                elements,
+            );
         }
         return Vec::new();
     }
-    let fullscreen = state.foreground_fullscreen_on(output);
+    let fullscreen =
+        state.foreground_fullscreen_omitting(output, |window| window_scene.omits(window));
     let desktop_popup = state.desktop_items_popup_on(output, fullscreen.as_ref());
     if let Some((window, active)) = desktop_popup {
         let root = window.toplevel().unwrap().wl_surface();
@@ -501,7 +526,9 @@ fn output_elements(
             append_surfaces(surfaces, scale, clip, elements);
         }
     }
-    let thumbnail = state.dock_thumbnail_region();
+    let thumbnail = state
+        .dock_thumbnail_region()
+        .filter(|(_, target, _)| !window_scene.omits(target));
     let popup_material = state
         .popup_material_radius
         .filter(|_| state.space.outputs().next() == Some(output))
@@ -562,6 +589,9 @@ fn output_elements(
             }
         }
         for (index, card) in rail.cards.iter().enumerate() {
+            if window_scene.omits(&card.window) {
+                continue;
+            }
             let bounds = output_pixels(card.rect, logical.loc, clip.loc, scale);
             let inset = (scale * 5.0).round() as i32;
             let viewport = Rectangle::new(
@@ -596,11 +626,9 @@ fn output_elements(
         }
     }
     let mut materials = Vec::new();
-    for window in presented
-        .iter()
-        .rev()
-        .filter(|w| state.window_is_presented_on(w, output, fullscreen.as_ref()))
-    {
+    for window in window_scene.windows.iter().rev().filter(|w| {
+        !window_scene.omits(w) && state.window_is_presented_on(w, output, fullscreen.as_ref())
+    }) {
         let thumbnail = thumbnail.filter(|(dock, _, _)| *dock == window);
         let paint_thumbnail = |renderer: &mut GlesRenderer, elements: &mut Vec<_>| {
             if let Some((_, target, viewport)) = thumbnail {
@@ -811,8 +839,8 @@ fn overview_elements(
     state: &Luma,
     scene: &crate::overview::Scene,
     board: &crate::overview::Board,
-    scale: f64,
-    clip: Rectangle<i32, Physical>,
+    (scale, clip): (f64, Rectangle<i32, Physical>),
+    window_scene: Scene<'_>,
     renderer: &mut GlesRenderer,
     elements: &mut Vec<CropRenderElement<DesktopElement>>,
 ) {
@@ -844,7 +872,10 @@ fn overview_elements(
     };
     let drag = scene.drag_preview(board, state.workspaces.active);
     if let Some((slot, rect, _)) = drag {
-        if let Some(card) = scene.slots[slot].as_ref() {
+        if let Some(card) = scene.slots[slot]
+            .as_ref()
+            .filter(|card| !window_scene.omits(&card.window))
+        {
             let rect = physical(rect);
             let inner = inset(rect, (3.0 * scale).round() as i32);
             append_thumbnail(state, renderer, &card.window, inner, clip, elements);
@@ -887,7 +918,10 @@ fn overview_elements(
     }
     let dragged_slot = scene.dragged_slot();
     for (local, &slot) in board.slots.iter().enumerate() {
-        let Some(card) = &scene.slots[slot] else {
+        let Some(card) = scene.slots[slot]
+            .as_ref()
+            .filter(|card| !window_scene.omits(&card.window))
+        else {
             continue;
         };
         let rect = board.rect(local);
