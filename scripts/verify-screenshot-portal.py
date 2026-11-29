@@ -11,6 +11,7 @@ import runpy
 import shlex
 import shutil
 import stat
+import subprocess
 import sys
 import tempfile
 from urllib.parse import unquote, urlsplit
@@ -414,6 +415,17 @@ async def exercise_pick_color(desktop, directory, commands, result, record):
 async def exercise_region(desktop, directory, commands, result, record):
     session, control = desktop.session, desktop.control
     images = Path(session['runtime'])/'screenshots'
+    compact = result['compact_region']
+
+    def resize(size):
+        # Both input paths use a private Xvfb window. The viewer itself has a larger minimum.
+        subprocess.run(['xdotool', 'windowsize', '--sync', str(session['host_window']), *map(str, size)],
+                       env=desktop.env, check=True, timeout=5)
+        wait(lambda: any((output['width'], output['height']) == size for output in desktop.state()['outputs']),
+             'the resized private output')
+
+    if compact:
+        resize((320, 360))
     outputs = desktop.state()['outputs']
     target = directory/'config/wallpaper.png'
     right = target.with_name('wallpaper-output-'+hashlib.sha256(b'winit-right').hexdigest()+'.png')
@@ -485,11 +497,52 @@ async def exercise_region(desktop, directory, commands, result, record):
         w, h = original.size
         a11y.node(f'{w//4}, {h//4} · {w//2} × {h//2}')
         desktop.send('key', 'Right', 'Down', 'Shift_L+Right', 'Shift_L+Up')
-        a11y.node(f'{w//4+1}, {h//4+1} · {w//2+1} × {h//2-1}')
+        selection = f'{w//4+1}, {h//4+1} · {w//2+1} × {h//2-1}'
+        a11y.node(selection)
         record('the standard interactive request offers accessible, pixel-exact keyboard movement and resizing')
 
         bounds = a11y.node('Select Screenshot Area')['rect']
         preset = a11y.node('Select All')['rect']
+        capture_button = None
+        if compact:
+            frame('compact-region-controls')
+            area = outputs[0]['work_area']
+            evidence = result['compact_geometry'] = {
+                'work_area': area,
+                'window': {key: window[key] for key in ('x', 'y', 'width', 'height', 'buffer')},
+                'controls': {},
+            }
+            for axis, extent in (('x', 'width'), ('y', 'height')):
+                assert area[axis] <= window[axis] < window[axis]+window[extent] <= area[axis]+area[extent], evidence
+            for label in ('Screenshot preview', 'Select All', 'Cancel', 'Capture', selection):
+                x, y, width, height = a11y.node(label)['rect']
+                x, y = x-bounds[0], y-bounds[1]
+                box = evidence['controls'][label] = dict(x=x, y=y, width=width, height=height)
+                assert 0 <= x < x+width <= window['width'] and 0 <= y < y+height <= window['height'], evidence
+                if label == 'Capture':
+                    capture_button = box
+            controls = evidence['controls']
+            assert controls['Screenshot preview']['height'] >= 80, evidence
+            assert controls['Select All']['x']+controls['Select All']['width'] <= controls[selection]['x'], evidence
+            assert controls[selection]['y']+controls[selection]['height'] <= controls['Screenshot preview']['y'], evidence
+            record('the compact work area leaves the preview and every action fully visible')
+
+            def resized_window(width, height):
+                current = portal_window('Select Screenshot Area')
+                if current and not current['layout_pending'] and (current['width'], current['height']) == (width, height):
+                    assert current['id'] == window['id'], current
+                    return current
+
+            resize((640, 490))
+            larger = wait(lambda: resized_window(640, 342), 'same picker expands to the larger work area')
+            evidence['expanded_window'] = {key: larger[key] for key in ('x', 'y', 'width', 'height', 'buffer')}
+            a11y.node(selection)
+            resize((320, 360))
+            window = wait(lambda: resized_window(window['width'], window['height']), 'same picker returns to the compact work area')
+            bounds = a11y.node('Select Screenshot Area')['rect']
+            preset = a11y.node('Select All')['rect']
+            a11y.node(selection)
+            record('the original snapshot and pixel selection survive display expansion and return to compact size')
         desktop.click(window, dict(x=preset[0]-bounds[0], y=preset[1]-bounds[1], width=preset[2], height=preset[3]))
         a11y.node(f'0, 0 · {w} × {h}')
         assert not list(images.iterdir())
@@ -524,10 +577,13 @@ async def exercise_region(desktop, directory, commands, result, record):
         assert x < w//2 < x+width and y < h//2 < y+height
         expected = original.crop((x, y, x+width, y+height))
         # A raw RFB frame can include the host cursor. Leave it outside the comparison area.
-        desktop.send('mousemove', 20, 60)
         wallpaper(changed)
-        painted('03-desktop-changes', changed[0])
-        desktop.send('key', 'Return')
+        if capture_button:
+            desktop.click(window, capture_button)
+        else:
+            desktop.send('mousemove', 20, 60)
+            painted('03-desktop-changes', changed[0])
+            desktop.send('key', 'Return')
         response, values = await client.response(handle)
         assert response == 0 and set(values) == {'uri'}
         uri = urlsplit(values['uri'].value)
@@ -540,6 +596,7 @@ async def exercise_region(desktop, directory, commands, result, record):
         result['region'] = dict(x=x, y=y, width=width, height=height, png_sha256=sha(path))
         record('reverse dragging across the center produces exactly the original selected subset as a private PNG')
         if desktop.remote:
+            desktop.send('mousemove', 20, 60)
             wait(lambda: window['id'] not in control.request('metrics')['presented_windows'],
                  'the submitted desktop frame excludes the selector')
             def same_remote_pixels():
@@ -593,14 +650,15 @@ async def run(args, base, result, record):
     extra = ['--profile', args.profile, '--with-portal', '--session-locker', str(wrapper)]
     if args.dual_output:
         extra += ['--with-virtual-dual-output', '--virtual-secondary-scale', '1.25']
-    env = {'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'} if args.pick_color or args.region else None
+    region_mode = args.region or args.compact_region
+    env = {'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'} if args.pick_color or region_mode else None
     with HELPERS['launch'](directory, home, None, remote=args.remote_input, extra_args=extra, extra_env=env) as (_, session):
         with ControlClient(session['runtime']) as control:
             remote = RemoteInput(session, directory, control) if args.remote_input else None
             try:
                 desktop = HELPERS['Desktop'](directory, session, control, remote)
                 assert len(desktop.state()['outputs']) == (2 if args.dual_output else 1)
-                exercise_path = exercise_region if args.region else exercise_pick_color if args.pick_color else exercise
+                exercise_path = exercise_region if region_mode else exercise_pick_color if args.pick_color else exercise
                 await exercise_path(desktop, directory, commands, result, record)
             finally:
                 if remote:
@@ -616,12 +674,15 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--pick-color', action='store_true')
     mode.add_argument('--region', action='store_true')
+    mode.add_argument('--compact-region', action='store_true')
     args = parser.parse_args()
+    if args.compact_region and args.dual_output:
+        parser.error('--compact-region uses a single output')
     base = Path(tempfile.mkdtemp(prefix='screenshot-portal-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     inputs = [Path(__file__), LOCK['CLIENT'], *[ROOT/name for name in (
         'scripts/run-session.py', 'scripts/portal_backend.py', 'scripts/portal_screenshot.py',
-        'scripts/portal_screenshot_ui.py', 'portal/ScreenshotConsent.qml', 'portal/luma.portal',
+        'scripts/portal_screenshot_ui.py', 'scripts/output_observer.py', 'portal/ScreenshotConsent.qml', 'portal/luma.portal',
         'portal/ConsentButton.qml', 'portal/PickColor.qml', 'portal/SelectRegion.qml', 'scripts/verify-shell-accessibility.py',
         'tests/clients/atspi_probe.py', 'scripts/wallpaper.py',
         'dependencies/portal/frontend.json', 'dependencies/portal/source.json',
@@ -631,7 +692,8 @@ def main():
         'crates/luma-compositor/src/window_layout.rs', 'crates/luma-compositor/src/workspaces.rs',
         'crates/luma-compositor/src/screenshot.rs', 'crates/luma-compositor/src/state.rs',
         'crates/luma-compositor/src/winit.rs', 'crates/luma-compositor/src/winit/render.rs')]]
-    result = dict(passed=False, checks=[], remote_input=args.remote_input, dual_output=args.dual_output, pick_color=args.pick_color, region_mode=args.region,
+    result = dict(passed=False, checks=[], remote_input=args.remote_input, dual_output=args.dual_output, pick_color=args.pick_color, region_mode=args.region or args.compact_region,
+                  compact_region=args.compact_region,
                   profile=args.profile, compositor_sha256=sha(ROOT/'target'/args.profile/'luma-compositor'),
                   source_sha256={str(path.resolve().relative_to(ROOT)): sha(path) for path in inputs})
     reference = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]

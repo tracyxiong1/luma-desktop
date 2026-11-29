@@ -6,11 +6,15 @@ import "../ui/Luma" as Luma
 
 ApplicationWindow {
     id: root
-    visible: true
-    width: Math.min(860, Screen.width - 48)
-    height: Math.min(590, Screen.height - 72)
-    minimumWidth: 410
-    minimumHeight: 285
+    readonly property var workArea: (screen && outputs.workAreas[screen.name]) || outputs.workArea
+    readonly property bool showInstructions: height >= 300
+    readonly property bool compact: width < 410 || !showInstructions
+    readonly property string instructions: windowCapture ? qsTr("Read this window, or drag to select a smaller area within it.")
+        : qsTr("Drag to select an area. Use arrow keys to move it or Shift + arrow keys to resize.")
+    width: Math.min(860, workArea.width || 860)
+    height: Math.min(590, workArea.height || 590)
+    minimumWidth: 240
+    minimumHeight: 144
     title: windowCapture ? qsTr("Preview Window Text")
          : forTextRecognition ? qsTr("Select Screen Text Area") : qsTr("Select Screenshot Area")
     color: "transparent"
@@ -19,25 +23,36 @@ ApplicationWindow {
     header: Luma.WindowTitleBar {
         targetWindow: root
         appearance: theme
+        caption: root.width >= 410 ? root.title
+            : windowCapture ? qsTr("Window Text") : forTextRecognition ? qsTr("Screen Text") : qsTr("Screenshot")
         canMinimize: false
         canFullscreen: false
     }
     Shortcut { sequence: "Escape"; onActivated: picker.finish(false) }
 
-    ColumnLayout {
+    GridLayout {
         anchors.fill: parent
-        anchors.margins: 16
-        spacing: 10
+        anchors.margins: root.compact ? 6 : 16
+        columns: 4
+        columnSpacing: 8
+        rowSpacing: root.compact ? 4 : 10
 
         Label {
+            visible: root.showInstructions
+            Layout.row: 0
+            Layout.column: 0
+            Layout.columnSpan: 4
             Layout.fillWidth: true
-            text: windowCapture ? qsTr("Read this window, or drag to select a smaller area within it.")
-                : qsTr("Drag to select an area. Use arrow keys to move it or Shift + arrow keys to resize.")
+            text: root.instructions
             color: theme.tokens.colors.text
             wrapMode: Text.WordWrap
         }
         ComboBox {
             id: captureArea
+            Layout.row: 1
+            Layout.column: 0
+            Layout.columnSpan: root.compact ? 2 : 4
+            Layout.alignment: Qt.AlignLeft
             visible: forTextRecognition && captureDisplayCount > 0
             Accessible.name: qsTr("Capture area")
             model: {
@@ -55,6 +70,9 @@ ApplicationWindow {
         }
 
         Rectangle {
+            Layout.row: 2
+            Layout.column: 0
+            Layout.columnSpan: 4
             Layout.fillWidth: true
             Layout.fillHeight: true
             color: theme.tokens.colors.panel
@@ -72,6 +90,7 @@ ApplicationWindow {
                 activeFocusOnTab: true
                 Accessible.role: Accessible.Graphic
                 Accessible.name: qsTr("Screenshot preview")
+                Accessible.description: root.instructions
                 Component.onCompleted: forceActiveFocus()
                 onActiveFocusChanged: { if (!activeFocus) enterKey = 0 }
 
@@ -143,26 +162,47 @@ ApplicationWindow {
             }
         }
 
-        RowLayout {
+        ConsentButton {
+            visible: !captureArea.visible
+            Layout.row: root.compact ? 1 : 3
+            Layout.column: 0
+            Layout.columnSpan: root.compact ? 2 : 1
+            Layout.alignment: Qt.AlignLeft
+            Layout.preferredHeight: root.compact ? 30 : implicitHeight
+            label: windowCapture ? qsTr("Entire Window") : qsTr("Select All")
+            onActivated: picker.selectAll()
+        }
+        Label {
+            Layout.row: root.compact ? 1 : 3
+            Layout.column: root.compact ? 2 : 1
+            Layout.columnSpan: root.compact ? 2 : 1
             Layout.fillWidth: true
-            spacing: 8
-            ConsentButton {
-                visible: !captureArea.visible
-                label: windowCapture ? qsTr("Entire Window") : qsTr("Select All")
-                onActivated: picker.selectAll()
-            }
-            Label {
-                Layout.fillWidth: true
-                text: qsTr("%1, %2 · %3 × %4").arg(picker.bounds[0]).arg(picker.bounds[1])
-                                               .arg(picker.bounds[2]).arg(picker.bounds[3])
-                color: theme.tokens.colors.muted
-            }
-            ConsentButton { label: qsTr("Cancel"); onActivated: picker.finish(false) }
-            ConsentButton {
-                label: forTextRecognition ? qsTr("Read Text") : qsTr("Capture")
-                primary: true
-                onActivated: picker.finish(true)
-            }
+            horizontalAlignment: root.compact ? Text.AlignRight : Text.AlignLeft
+            text: qsTr("%1, %2 · %3 × %4").arg(picker.bounds[0]).arg(picker.bounds[1])
+                                           .arg(picker.bounds[2]).arg(picker.bounds[3])
+            color: theme.tokens.colors.muted
+        }
+        Item {
+            visible: root.compact
+            Layout.row: 3
+            Layout.column: 0
+            Layout.columnSpan: 2
+            Layout.fillWidth: true
+        }
+        ConsentButton {
+            Layout.row: 3
+            Layout.column: 2
+            Layout.preferredHeight: root.compact ? 30 : implicitHeight
+            label: qsTr("Cancel")
+            onActivated: picker.finish(false)
+        }
+        ConsentButton {
+            Layout.row: 3
+            Layout.column: 3
+            Layout.preferredHeight: root.compact ? 30 : implicitHeight
+            label: forTextRecognition ? qsTr("Read Text") : qsTr("Capture")
+            primary: true
+            onActivated: picker.finish(true)
         }
     }
 }

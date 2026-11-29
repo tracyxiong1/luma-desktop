@@ -209,9 +209,16 @@ def main():
         context.setContextProperty('captureMode', request['mode'])
         context.setContextProperty('sourceChoices', request.get('sources', []))
         qml = 'ScreenshotConsent.qml'
+    if qml == 'SelectRegion.qml':
+        from output_observer import OutputObserver
+
+        outputs = OutputObserver(app)
+        context.setContextProperty('outputs', outputs)
     engine.load(QUrl.fromLocalFile(str(Path(__file__).resolve().parents[1]/'portal'/qml)))
     if not engine.rootObjects():
         return 2
+    if qml == 'SelectRegion.qml':
+        outputs.show_fitted_window(engine.rootObjects()[0])
     try:
         app.exec()
     finally:
