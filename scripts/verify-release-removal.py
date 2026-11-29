@@ -1,0 +1,201 @@
+#!/usr/bin/env python3
+"""Verify version inventory and removal using real, isolated release sessions."""
+import argparse
+import fcntl
+import hashlib
+import json
+import os
+from pathlib import Path
+import runpy
+import signal
+import subprocess
+import tempfile
+
+from control_client import ControlClient
+from releasectl import MANIFEST, REMOVE_PREFIX, Releases, bundle_lock
+from validation import wait
+
+ROOT = Path(__file__).resolve().parents[1]
+BUNDLE = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
+SESSION = BUNDLE['SESSION']
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--source-store', type=Path, required=True)
+    parser.add_argument('--source-bundle', required=True)
+    args = parser.parse_args()
+    base = Path(tempfile.mkdtemp(prefix='release-removal-', dir=ROOT/'.local/verification'))
+    print(base, flush=True)
+    store = base/'store'
+    home = base/'home'
+    home.mkdir()
+    versions = Releases(store).versions
+    cli = BUNDLE['cli']
+    name = args.source_bundle
+    producer = Releases(args.source_store)
+    paths = ('scripts/releasectl.py', 'scripts/verify-release-removal.py',
+             'scripts/verify-release-bundle.py', 'scripts/verify-session-profile.py')
+    result = dict(passed=False, checks=[], source_sha256={
+        path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths})
+
+    def record(message, **details):
+        result['checks'].append(dict(name=message, **details))
+        print(message, flush=True)
+
+    def inventory():
+        value = cli(store, 'list')
+        return {row['name']: row for row in value['versions']}
+
+    def run_export_check():
+        output = base/'busy-export.tar.gz'
+        with subprocess.Popen(['/usr/bin/python3', '-B', str(ROOT/'scripts/releasectl.py'),
+                               '--store', str(store), 'export', 'unused', str(output)],
+                              stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True) as process:
+            try:
+                def leased():
+                    if process.poll() is not None:
+                        raise AssertionError(process.communicate())
+                    try:
+                        with bundle_lock(versions/'unused', fcntl.LOCK_EX | fcntl.LOCK_NB):
+                            return False
+                    except BlockingIOError:
+                        return True
+
+                wait(leased, 'the real exporter acquires a shared version lock', 25)
+                process.send_signal(signal.SIGSTOP)
+                cli(store, 'remove', 'unused', failure='Bundle is in use')
+            finally:
+                if process.poll() is None:
+                    process.terminate()
+                    process.send_signal(signal.SIGCONT)
+                _, error = process.communicate(timeout=15)
+            assert process.returncode == 143 and 'export cancelled' in error and not output.exists(), error
+        record('an active exporter prevents removal until its read lease is released')
+
+    try:
+        original, manifest = producer.validate(name)
+        result['source_bundle'] = manifest
+        # Copy the real release once, then hard-link the fixture payloads
+        # within the independent store. Each has its own name and manifest.
+        actual = versions/'preview'
+        subprocess.run(['cp', '-a', '--', str(original), str(actual)], check=True, timeout=120)
+        for version in ('preview', 'previous', 'current', 'unused'):
+            slot = versions/version
+            if version != 'preview':
+                subprocess.run(['cp', '-al', '--', str(actual), str(slot)], check=True, timeout=45)
+            slot.chmod(0o755)
+            (slot/MANIFEST).unlink()
+            (slot/MANIFEST).write_text(json.dumps(dict(manifest, name=version), indent=2)+'\n')
+            (slot/MANIFEST).chmod(0o444)
+            slot.chmod(0o555)
+        unknown = versions/'manual-note'
+        unknown.mkdir()
+        (unknown/'note.txt').write_text('independent directory')
+
+        cli(store, 'activate', 'previous')
+        selection = cli(store, 'activate', 'current')
+        initial = inventory()
+        assert initial['current']['protection'] == ['active'] and not initial['current']['removable']
+        assert initial['previous']['protection'] == ['previous'] and not initial['previous']['removable']
+        assert initial['unused']['removable'] and initial['preview']['removable']
+        assert initial['manual-note']['protection'] == ['invalid']
+        for selected in ('current', 'previous'):
+            cli(store, 'remove', selected, failure='selected or retained for rollback')
+        cli(store, 'remove', 'manual-note', failure='Invalid bundle manifest')
+        assert cli(store, 'status') == selection and (unknown/'note.txt').is_file()
+        record('inventory identifies active, rollback, unused and unmanaged versions and protects the required paths')
+
+        preview_run = base/'preview-session'
+        profile = base/'preview-profile'
+        with BUNDLE['launch'](store, preview_run, home, profile, bundle='preview') as session:
+            BUNDLE['verify_compositor'](session, actual, manifest)
+            try:
+                with bundle_lock(actual, fcntl.LOCK_EX | fcntl.LOCK_NB):
+                    raise AssertionError('the real exec chain lost its shared lock')
+            except BlockingIOError:
+                pass
+            assert inventory()['preview']['protection'] == ['in_use']
+            cli(store, 'remove', 'preview', failure='Bundle is in use')
+            with ControlClient(session['runtime']) as control:
+                desk = SESSION['Desktop'](preview_run, session, control)
+                notes = desk.open_app('Luma Notes', 'org.luma.Probe', desktop_id='org.luma.Notes.desktop')
+                assert notes['buffer'] and notes['visible']
+            record('a real named preview holds its version across exec and opens Notes after refused removal')
+
+        legacy_run = base/'legacy-session'
+        with SESSION['launch'](legacy_run, home, None, session_root=actual,
+                               extra_args=('--profile', manifest['profile'])) as (_, session):
+            BUNDLE['verify_compositor'](session, actual, manifest)
+            with bundle_lock(actual, fcntl.LOCK_EX | fcntl.LOCK_NB):
+                pass
+            cli(store, 'remove', 'preview', failure='Bundle is in use')
+            record('an existing session started directly from its release path is recognized without a lock')
+
+        run_export_check()
+
+        ready = base/'retired.json'
+        runner = base/'retire-gate.py'
+        runner.write_text(f"""
+import json
+from pathlib import Path
+import runpy
+import signal
+import sys
+
+script = {str(ROOT/'scripts/releasectl.py')!r}
+sys.path.insert(0, str(Path(script).parent))
+main = runpy.run_path(script)['main']
+remove = main.__globals__['remove_worktree']
+def blocked(path):
+    if path.is_dir() and path.name.startswith({REMOVE_PREFIX!r}):
+        Path({str(ready)!r}).write_text(json.dumps(str(path)))
+        while True:
+            signal.pause()
+    remove(path)
+main.__globals__['remove_worktree'] = blocked
+main()
+""")
+        process = subprocess.Popen(['/usr/bin/python3', '-B', str(runner), '--store', str(store), 'remove', 'unused'],
+                                   stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            def retired_path():
+                if process.poll() is not None:
+                    raise AssertionError(process.communicate())
+                try:
+                    return Path(json.loads(ready.read_text()))
+                except (FileNotFoundError, json.JSONDecodeError):
+                    return None
+
+            retired = wait(retired_path, 'the actual remove command renames the unused version', 25)
+            assert retired.parent == versions and retired.is_dir() and not (versions/'unused').exists()
+            assert retired.with_suffix('.lease').is_file()
+        finally:
+            if process.poll() is None:
+                process.kill()
+            process.communicate(timeout=10)
+        assert process.returncode == -signal.SIGKILL
+        assert cli(store, 'remove', 'unused') == {'name': 'unused', 'removed': False}
+        assert not retired.exists() and not retired.with_suffix('.lease').exists()
+        assert cli(store, 'remove', 'preview')['removed']
+        assert not actual.exists()
+        assert cli(store, 'status') == selection
+        record('retrying the same removal reclaims the orphan, and a former preview can be removed after exit')
+
+        final = cli(store, 'rollback')
+        assert final['active'] == 'previous' and final['previous'] == 'current'
+        with BUNDLE['launch'](store, base/'rollback-session', home, base/'rollback-profile') as session:
+            BUNDLE['verify_compositor'](session, versions/'previous', manifest)
+        assert producer.validate(name)[1] == manifest
+        assert set(inventory()) == {'current', 'previous', 'manual-note'}
+        record('rollback launches from the retained version with the original source bundle intact')
+        result['passed'] = True
+    except Exception as error:
+        result['error'] = repr(error)
+        raise
+    finally:
+        (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+
+
+if __name__ == '__main__':
+    main()

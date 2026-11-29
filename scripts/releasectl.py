@@ -36,6 +36,8 @@ STAGE_PREFIX = '.build-stage-'
 STAGE_LEASE = b'luma.release-stage.v1\n'
 INSTALL_PREFIX = '.install-'
 INSTALL_LEASE = b'luma.release-install.v1\n'
+REMOVE_PREFIX = '.retired-release-'
+REMOVE_LEASE = b'luma.release-remove.v1\n'
 
 
 def stage_identity(info):
@@ -192,6 +194,38 @@ def sync_directory(path):
         os.fsync(fd)
     finally:
         os.close(fd)
+
+
+@contextmanager
+def bundle_lock(directory, mode):
+    fd = os.open(directory, os.O_RDONLY | os.O_DIRECTORY | os.O_NOFOLLOW | os.O_CLOEXEC)
+    try:
+        fcntl.flock(fd, mode)
+        yield fd
+    finally:
+        os.close(fd)
+
+
+def running_bundles(versions):
+    """Recognize already running sessions from launchers predating bundle locks."""
+    active = set()
+    user = os.getuid()
+    for process in Path('/proc').iterdir():
+        if not process.name.isdecimal():
+            continue
+        try:
+            if process.stat().st_uid != user:
+                continue
+        except OSError:
+            continue
+        for entry in ('cwd', 'exe'):
+            try:
+                path = Path(os.readlink(process/entry))
+                if path != versions and path.is_relative_to(versions):
+                    active.add(path.relative_to(versions).parts[0])
+            except OSError:
+                continue
+    return active
 
 
 def manifest_digest(manifest):
@@ -611,25 +645,106 @@ class Releases:
         directory = self.versions/name
         return directory, self.validate_directory(directory, name)
 
+    @contextmanager
+    def use_bundle(self, selected):
+        # Acquire the bundle lock before releasing the store lock, so removal
+        # cannot race activation of a reader or a new session.
+        with ExitStack() as reader:
+            with self.locked():
+                name = selected or self.state()['active']
+                if name is None:
+                    raise ValueError('Activate a desktop bundle or select one with --bundle')
+                directory, manifest = self.validate(name)
+                lease = reader.enter_context(bundle_lock(directory, fcntl.LOCK_SH))
+            yield name, directory, manifest, lease
+
+    def inventory(self):
+        with self.locked():
+            state = self.state()
+            running = running_bundles(self.versions)
+            versions = []
+            for directory in sorted(self.versions.iterdir()):
+                try:
+                    name = version_name(directory.name)
+                except ValueError:
+                    continue
+                labels = []
+                if name == state['active']:
+                    labels.append('active')
+                if name == state['previous']:
+                    labels.append('previous')
+                try:
+                    _, manifest = self.validate(name)
+                    # A shared lock holder may still be starting and have
+                    # no child process referring to the bundle yet.
+                    busy = name in running
+                    try:
+                        with bundle_lock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB):
+                            pass
+                    except BlockingIOError:
+                        busy = True
+                    if busy:
+                        labels.append('in_use')
+                    versions.append(dict(name=name, commit=manifest['commit'], profile=manifest['profile'],
+                                         protection=labels, removable=not labels))
+                except (OSError, ValueError):
+                    versions.append(dict(name=name, protection=labels+['invalid'], removable=False))
+            return dict(selection=state, versions=versions)
+
+    def remove(self, name):
+        version_name(name)
+        with self.locked('.stage.lock'), self.locked('.install.lock'), self.locked():
+            BundleWork().recover(self.versions, REMOVE_PREFIX, REMOVE_LEASE)
+            state = self.state()
+            if name in (state['active'], state['previous']):
+                raise ValueError(f'Bundle is selected or retained for rollback: {name}')
+            if not os.path.lexists(self.versions/name):
+                return dict(name=name, removed=False)
+            directory, manifest = self.validate(name)
+            with ExitStack() as guard:
+                try:
+                    guard.enter_context(bundle_lock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB))
+                except BlockingIOError:
+                    raise ValueError(f'Bundle is in use: {name}') from None
+                if name in running_bundles(self.versions):
+                    raise ValueError(f'Bundle is in use: {name}')
+                # Record the original inode before moving it out of the
+                # selectable namespace. A later removal can finish cleanup.
+                with tempfile.NamedTemporaryFile(prefix=REMOVE_PREFIX, suffix='.lease', dir=self.versions,
+                                                 delete=False) as lease:
+                    fcntl.flock(lease, fcntl.LOCK_EX)
+                    marker = Path(lease.name)
+                    retired = marker.with_suffix('')
+                    lease.write(REMOVE_LEASE + stage_identity(directory.lstat()))
+                    lease.flush()
+                    os.fsync(lease.fileno())
+                    sync_directory(self.versions)
+                    directory.rename(retired)
+                    sync_directory(self.versions)
+                    remove_worktree(retired)
+                    marker.unlink()
+                    sync_directory(self.versions)
+            return dict(name=name, commit=manifest['commit'], removed=True)
+
     def export(self, name, output, *, work=None):
-        directory, manifest = self.validate(name)
-        output = output.expanduser().absolute()
-        if os.path.lexists(output):
-            raise FileExistsError(f'Archive already exists: {output}')
         work = work if work is not None else BundleWork()
-        with export_target(output) as (temporary, source, destination):
-            pack(directory, temporary)
-            temporary.flush()
-            os.fsync(temporary.fileno())
-            temporary.seek(0)
-            checksum = hashlib.file_digest(temporary, 'sha256').hexdigest()
-            with work.defer_interrupt():
-                work.check()
-                # A directory-relative target selects linkat, which can follow
-                # the /proc descriptor link for an unnamed output inode.
-                os.link(source, output.name, dst_dir_fd=destination, follow_symlinks=True)
-                os.fsync(destination)
-                work.published = True
+        with self.use_bundle(name) as (_, directory, manifest, _):
+            output = output.expanduser().absolute()
+            if os.path.lexists(output):
+                raise FileExistsError(f'Archive already exists: {output}')
+            with export_target(output) as (temporary, source, destination):
+                pack(directory, temporary)
+                temporary.flush()
+                os.fsync(temporary.fileno())
+                temporary.seek(0)
+                checksum = hashlib.file_digest(temporary, 'sha256').hexdigest()
+                with work.defer_interrupt():
+                    work.check()
+                    # A directory-relative target selects linkat, which can follow
+                    # the /proc descriptor link for an unnamed output inode.
+                    os.link(source, output.name, dst_dir_fd=destination, follow_symlinks=True)
+                    os.fsync(destination)
+                    work.published = True
         return dict(name=manifest['name'], archive=str(output), sha256=checksum)
 
     def install(self, archive, checksum, *, work=None):
@@ -715,10 +830,10 @@ class Releases:
             return state
 
     def launch(self, selected, arguments):
-        name = selected or self.state()['active']
-        if name is None:
-            raise ValueError('Activate a desktop bundle or select one with --bundle')
-        directory, manifest = self.validate(name)
+        with self.use_bundle(selected) as (name, directory, manifest, lease):
+            self.exec_session(name, directory, manifest, lease, arguments)
+
+    def exec_session(self, name, directory, manifest, lease, arguments):
         env = bundle_environment()
         env['LUMA_WEBRTC_RUNTIME'] = str(directory/'.local/webrtc')
         video_requested = any(option.split('=', 1)[0] == '--remote-video-address' for option in arguments)
@@ -736,6 +851,7 @@ class Releases:
         launch = directory/'scripts/run-session.sh'
         # Resolve the selected release once. All children and restarts use
         # the same physical path even when a new release becomes active.
+        os.set_inheritable(lease, True)
         os.execve('/usr/bin/bash', ['bash', str(launch), '--output-dir', str(run), *arguments,
                                    '--profile', manifest['profile']], env)
 
@@ -770,6 +886,9 @@ def main():
     activate.add_argument('name', type=release_reference)
     commands.add_parser('rollback', help='select the previous complete bundle')
     commands.add_parser('status', help='show the active and previous selections')
+    commands.add_parser('list', help='list local versions and their protection from removal')
+    remove = commands.add_parser('remove', help='remove one unused local version by name')
+    remove.add_argument('name', type=version_name)
     launch = commands.add_parser('launch', help='launch a bundle with normal session options')
     launch.add_argument('--bundle', type=release_reference)
     launch.add_argument('options', nargs=argparse.REMAINDER)
@@ -792,11 +911,16 @@ def main():
             with work.signals():
                 result = releases.install(args.archive, args.sha256, work=work)
         elif args.command == 'deb':
-            result = bundle_deb(*releases.validate(args.name), args.archive, args.version, fingerprint=fingerprint)
+            with releases.use_bundle(args.name) as (_, directory, manifest, _):
+                result = bundle_deb(directory, manifest, args.archive, args.version, fingerprint=fingerprint)
         elif args.command == 'deb-launcher':
             result = launcher_deb(args.archive, args.version)
         elif args.command == 'status':
             result = releases.state()
+        elif args.command == 'list':
+            result = releases.inventory()
+        elif args.command == 'remove':
+            result = releases.remove(args.name)
         elif args.command == 'launch':
             options = args.options[1:] if args.options[:1] == ['--'] else args.options
             releases.launch(args.bundle, options)
