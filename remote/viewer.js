@@ -241,13 +241,17 @@ class ClearRFB extends RFB {
       this.resumeViewportResize();
     }
   }
-  get pointerInProgress() {
-    return Boolean(this._mouseButtonMask & 7) ||
+  _handleKeyEvent(keysym, code, down) {
+    super._handleKeyEvent(keysym, code, down);
+    if (!down) this.resumeViewportResize();
+  }
+  get inputInProgress() {
+    return Object.keys(this._keyboard._keyDownList).length > 0 || Boolean(this._mouseButtonMask & 7) ||
       (this._gestures.contactsRemain && !this._gestures.discarding);
   }
   resumeViewportResize() {
-    if (this.resizeAfterPointer && !this.pointerInProgress && rfb === this && this.inputConnected()) {
-      this.resizeAfterPointer = false;
+    if (this.resizeAfterInput && rfb === this && this.inputConnected() && !this.inputInProgress) {
+      this.resizeAfterInput = false;
       scheduleOutput(true);
     }
   }
@@ -748,7 +752,7 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
   if (secondaryChange) {
     // A viewport update can be awaiting capabilities while the toolbar is still usable.
     const interruptedResize = !client.changingSecondary && outputAbort?.signal.aborted === false;
-    client.resizeAfterSecondary ||= interruptedResize || outputTimer !== null || client.resizeAfterPointer;
+    client.resizeAfterSecondary ||= interruptedResize || outputTimer !== null || client.resizeAfterInput;
     client.changingSecondary = true;
     clearTimeout(outputTimer);
     outputTimer = null;
@@ -799,13 +803,13 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
       client._updateScale();
       return;
     }
+    // Preserve pressed keys and pointer sequences in the old layout until release.
     // A touch may still be waiting to be recognized as a tap or drag.
-    // Keep the remote coordinates until the pointer sequence ends.
-    if (connected && !secondaryChange && client.pointerInProgress) {
-      client.resizeAfterPointer = true;
+    if (connected && !secondaryChange && client.inputInProgress) {
+      client.resizeAfterInput = true;
       return;
     }
-    client.resizeAfterPointer = false;
+    client.resizeAfterInput = false;
 
     // The inert canvas and temporarily disabled controls can lose focus.
     // Carry the original target across superseded requests until one settles.

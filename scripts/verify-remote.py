@@ -425,8 +425,9 @@ try:
             })();""")
         page = context.pages[0] if context.pages else context.wait_for_event('page', timeout=15000)
         verify_default_fit = not (args.follow_window or args.display or args.network)
-        page.set_viewport_size({'width': 900, 'height': 700} if verify_default_fit else
-                               {'width': 1440, 'height': 1040})
+        if not args.follow_window:
+            page.set_viewport_size({'width': 900, 'height': 700} if verify_default_fit else
+                                   {'width': 1440, 'height': 1040})
         errors = []
         page.on('pageerror', lambda error: errors.append(str(error)))
         encodings = []
@@ -810,6 +811,96 @@ try:
             page.bring_to_front()
             focus_browser('Luma Desktop')
             record('ordinary fragments keep the connection and a new page rejects an explicit stale credential')
+
+            result['stage'] = 'follow-window-with-keys-down'
+            # Use a real headed window and held keys. CDP viewport emulation can
+            # send a pointermove at its old emulated position without modifiers.
+            browser_window = subprocess.check_output(['xdotool', 'getwindowfocus'], env=browser_env, text=True).strip()
+
+            def resize_browser(width, height):
+                subprocess.run(['xdotool', 'windowsize', '--sync', browser_window, str(width), str(height)],
+                               env=browser_env, check=True, capture_output=True, timeout=5)
+                page.wait_for_function('size => innerWidth === size[0] && outerWidth === size[0] && outerHeight === size[1]',
+                                       arg=[width, height])
+
+            resize_browser(800, 700)
+            follow_layout()
+            original = (window()['id'], window()['pid'])
+            original_output = control.state()['state']['outputs'][0]['configuration_id']
+            request_count = len(output_requests)
+            trace = result['follow_window_held_keys'] = {}
+
+            def browser_input(*actions):
+                subprocess.run(['xdotool', *actions], env=browser_env, check=True, capture_output=True, timeout=5)
+
+            notes = window()
+            x, y = point(notes['x'] + 100, notes['y'] + 180)
+            left, top = page.evaluate('[screenX + (outerWidth - innerWidth) / 2, screenY + outerHeight - innerHeight]')
+            browser_input('mousemove', str(round(left + x)), str(round(top + y)), 'click', '1')
+            wait(lambda: client_state().get('focused'), 'the native browser click focuses Notes')
+            page.evaluate('''() => {
+              window.resizeKeyEvents = [];
+              window.resizeKeyProbe = new AbortController();
+              for (const type of ['focus', 'blur', 'keydown', 'keyup', 'pointermove']) {
+                window.addEventListener(type, event => resizeKeyEvents.push({
+                  type, target: event.target.tagName, key: event.code,
+                  ctrl: event.ctrlKey, alt: event.altKey, trusted: event.isTrusted,
+                  movement: type === 'pointermove' ? [event.movementX, event.movementY] : undefined,
+                }), {capture:true, signal:resizeKeyProbe.signal});
+              }
+            }''')
+            browser_input('keydown', 'Control_L')
+            control_held = wait(lambda: (keys if len(keys := held_input()['keys']) == 1 else None),
+                                'remote Ctrl is down')
+            browser_input('keydown', 'Alt_L')
+            try:
+                both_held = wait(lambda: (keys if len(keys := held_input()['keys']) == 2 else None),
+                                 'remote Ctrl and Alt are down')
+                resize_browser(820, 740)
+                page.wait_for_timeout(600)
+                trace['both'] = dict(keys=held_input()['keys'], posts=len(output_requests) - request_count,
+                                     output=control.state()['state']['outputs'][0]['configuration_id'])
+                assert trace['both'] == dict(keys=both_held, posts=0, output=original_output), trace
+                browser_input('keyup', 'Alt_L')
+                wait(lambda: held_input()['keys'] == control_held, 'Alt releases while Ctrl stays down')
+                resize_browser(900, 770)
+                page.wait_for_timeout(600)
+                trace['single'] = dict(keys=held_input()['keys'], posts=len(output_requests) - request_count,
+                                       output=control.state()['state']['outputs'][0]['configuration_id'])
+                assert trace['single'] == dict(keys=control_held, posts=0, output=original_output), trace
+            finally:
+                browser_input('keyup', 'Alt_L', 'Control_L')
+                trace['events'] = page.evaluate('() => { resizeKeyProbe.abort(); return resizeKeyEvents; }')
+            wait(lambda: not held_input()['keys'], 'the final modifier releases normally')
+            trace['settled'] = follow_layout()
+            assert len(output_requests) == request_count + 1 and trace['settled']['pixels'][0] == 900, trace
+            assert leases[-1] == active_lease and (window()['id'], window()['pid']) == original
+            assert page.locator('canvas').evaluate('canvas => document.activeElement === canvas')
+            trace['notes_focus_resumed'] = client_state().get('focused')
+            browser_input('type', '--delay', '25', 'afterresize')
+            wait(lambda: client_state().get('text') == 'afterresize', 'current Notes accepts input after the resize')
+            browser_input('key', 'ctrl+a', 'BackSpace')
+            wait(lambda: client_state().get('text') == '', 'clear deferred resize fixture input')
+            record('real viewport changes wait for the last held remote key and use the latest size', **trace)
+
+            result['stage'] = 'follow-window-after-keyboard-blur'
+            request_count = len(output_requests)
+            browser_input('keydown', 'Control_L')
+            try:
+                wait(lambda: held_input()['keys'] == control_held, 'Ctrl is down before focus leaves the canvas')
+                resize_browser(840, 740)
+                page.wait_for_timeout(600)
+                assert len(output_requests) == request_count and held_input()['keys'] == control_held
+                page.locator('#fit').focus()
+                wait(lambda: not held_input()['keys'], 'canvas blur releases Ctrl')
+                blurred = follow_layout()
+                assert len(output_requests) == request_count + 1 and blurred['pixels'][0] == 840, blurred
+                assert page.evaluate('document.activeElement.id') == 'fit'
+                assert leases[-1] == active_lease and (window()['id'], window()['pid']) == original
+            finally:
+                browser_input('keyup', 'Control_L')
+            record('canvas blur releases the held remote key and applies the queued size without taking toolbar focus',
+                   view=blurred)
 
             page.set_viewport_size({'width': 520, 'height': 520})
             narrow = follow_layout()

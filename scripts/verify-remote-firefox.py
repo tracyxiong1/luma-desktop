@@ -308,6 +308,29 @@ def exercise_firefox(desk, browser, run, browser_home, record):
 
     page.locator('#resize').check()
     before_resize = display_state(desk, *viewport_geometry(), DPR)
+    active_lease = desk.leases[-1]
+    editor()
+    page.keyboard.down('Control')
+    try:
+        wait(lambda: held() == [1, 0], 'compositor sees Ctrl with no pointer button')
+        with page.expect_response(lambda response: response.request.method == 'GET'
+                                  and urlsplit(response.url).path == '/output'):
+            page.set_viewport_size({'width': 984, 'height': 736})
+        page.wait_for_timeout(300)
+        state = control.state()['state']['outputs'][0]
+        assert state['configuration_id'] == before_resize['configuration_id'] and held() == [1, 0], state
+        assert page.locator('body').get_attribute('data-state') == 'connected'
+    finally:
+        page.keyboard.up('Control')
+    wait(lambda: held() == [0, 0], 'normal release of the Firefox key')
+    key_resize = display_state(desk, *viewport_geometry(), DPR)
+    assert key_resize['configuration_id'] > before_resize['configuration_id']
+    assert desk.leases[-1] == active_lease and desk.window(APP)['id'] == first_window
+    record('Firefox preserves a held key until release before applying a fractional viewport resize',
+           previous_configuration=before_resize['configuration_id'], configuration=key_resize['configuration_id'],
+           resized=[key_resize['width'], key_resize['height'], key_resize['physical_width'], key_resize['physical_height']])
+
+    before_resize = key_resize
     editor(240)
 
     def defer_resize():
