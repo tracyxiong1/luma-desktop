@@ -6,11 +6,14 @@ import "../ui/Luma" as Luma
 
 ApplicationWindow {
     id: root
-    visible: true
-    width: Math.min(760, Screen.width - 48)
-    height: Math.min(540, Screen.height - 72)
-    minimumWidth: 410
-    minimumHeight: 285
+    readonly property var workArea: (screen && outputs.workAreas[screen.name]) || outputs.workArea
+    readonly property bool shortWindow: height < 300
+    readonly property bool compact: width < 410 || shortWindow
+    readonly property bool sideBySide: height < 200
+    width: Math.min(760, workArea.width || 760)
+    height: Math.min(540, workArea.height || 540)
+    minimumWidth: 240
+    minimumHeight: 132
     title: qsTr("Pick a Color")
     color: "transparent"
     font: theme.uiFont
@@ -18,6 +21,7 @@ ApplicationWindow {
     header: Luma.WindowTitleBar {
         targetWindow: root
         appearance: theme
+        caption: root.width < 410 ? qsTr("Pick Color") : root.title
         canMinimize: false
         canFullscreen: false
     }
@@ -25,10 +29,11 @@ ApplicationWindow {
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: 16
-        spacing: 10
+        anchors.margins: root.compact ? 6 : 16
+        spacing: root.compact ? 4 : 10
 
         Label {
+            visible: !root.shortWindow
             Layout.fillWidth: true
             text: qsTr("Select a pixel in the snapshot. Arrow keys move one pixel at a time.")
             color: theme.tokens.colors.text
@@ -38,7 +43,7 @@ ApplicationWindow {
         RowLayout {
             Layout.fillWidth: true
             Layout.fillHeight: true
-            spacing: 12
+            spacing: root.compact ? 8 : 12
 
             Rectangle {
                 Layout.fillWidth: true
@@ -101,13 +106,17 @@ ApplicationWindow {
                 }
             }
 
-            ColumnLayout {
+            GridLayout {
                 Layout.alignment: Qt.AlignTop
-                spacing: 8
+                columns: root.sideBySide ? 2 : 1
+                rowSpacing: root.compact ? 4 : 8
+                columnSpacing: 6
 
                 Item {
                     id: loupe
-                    readonly property int cell: 10
+                    readonly property int cell: root.sideBySide ? 4 : root.compact ? 6 : 10
+                    Layout.row: 0
+                    Layout.column: 0
                     Layout.preferredWidth: 11 * cell
                     Layout.preferredHeight: 11 * cell
                     clip: true
@@ -139,18 +148,25 @@ ApplicationWindow {
                     }
                 }
 
-                RowLayout {
-                    Rectangle {
-                        Layout.preferredWidth: 20; Layout.preferredHeight: 20
-                        color: picker.hexColor
-                        border.color: theme.tokens.colors.border
-                        radius: 4
+                ColumnLayout {
+                    Layout.row: root.sideBySide ? 0 : 1
+                    Layout.column: root.sideBySide ? 1 : 0
+                    Layout.alignment: Qt.AlignTop | Qt.AlignLeft
+                    spacing: root.compact ? 4 : 8
+                    RowLayout {
+                        Rectangle {
+                            Layout.preferredWidth: root.compact ? 16 : 20
+                            Layout.preferredHeight: Layout.preferredWidth
+                            color: picker.hexColor
+                            border.color: theme.tokens.colors.border
+                            radius: 4
+                        }
+                        Label { text: picker.hexColor; color: theme.tokens.colors.text; font.bold: true }
                     }
-                    Label { text: picker.hexColor; color: theme.tokens.colors.text; font.bold: true }
-                }
-                Label {
-                    text: qsTr("%1, %2").arg(picker.x).arg(picker.y)
-                    color: theme.tokens.colors.muted
+                    Label {
+                        text: qsTr("%1, %2").arg(picker.x).arg(picker.y)
+                        color: theme.tokens.colors.muted
+                    }
                 }
             }
         }
@@ -158,8 +174,17 @@ ApplicationWindow {
         RowLayout {
             Layout.alignment: Qt.AlignRight
             spacing: 8
-            ConsentButton { label: qsTr("Cancel"); onActivated: picker.finish(false) }
-            ConsentButton { label: qsTr("Use Color"); primary: true; onActivated: picker.finish(true) }
+            ConsentButton {
+                Layout.preferredHeight: root.compact ? 30 : implicitHeight
+                label: qsTr("Cancel")
+                onActivated: picker.finish(false)
+            }
+            ConsentButton {
+                Layout.preferredHeight: root.compact ? 30 : implicitHeight
+                label: qsTr("Use Color")
+                primary: true
+                onActivated: picker.finish(true)
+            }
         }
     }
 }

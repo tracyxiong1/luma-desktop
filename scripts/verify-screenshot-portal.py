@@ -256,9 +256,20 @@ async def exercise(desktop, directory, commands, result, record):
         await bus.wait_for_disconnect()
 
 
+def resize_private_output(desktop, size):
+    # The viewer enforces a larger minimum. Both input paths use this private Xvfb window.
+    subprocess.run(['xdotool', 'windowsize', '--sync', str(desktop.session['host_window']), *map(str, size)],
+                   env=desktop.env, check=True, timeout=5)
+    wait(lambda: any((output['width'], output['height']) == size for output in desktop.state()['outputs']),
+         'the resized private output')
+
+
 async def exercise_pick_color(desktop, directory, commands, result, record):
     session, control = desktop.session, desktop.control
     images = Path(session['runtime'])/'screenshots'
+    compact = result['compact_color']
+    if compact:
+        resize_private_output(desktop, (320, 360))
     target = directory/'config/wallpaper.png'
     other_output = target.with_name('wallpaper-output-'+hashlib.sha256(b'winit-right').hexdigest()+'.png')
     left, right = (42, 141, 215), (223, 86, 39)
@@ -342,6 +353,14 @@ async def exercise_pick_color(desktop, directory, commands, result, record):
                        for area in areas), (picker, areas)
             return handle, picker
 
+        def inspect_picker(handle):
+            pid = wait(lambda: next((r['pid'] for r in requests() if r['handle'] == handle and r['pid']), None),
+                       'picker process belongs to the active portal request')
+            a11y.request('retarget', pid=pid)
+
+        def local_box(rect, bounds):
+            return dict(x=rect[0]-bounds[0], y=rect[1]-bounds[1], width=rect[2], height=rect[3])
+
         canceled = await client.request('PickColor')
         wait(lambda: active('Color Request'), 'rejectable color consent window')
         desktop.send('key', 'Return')
@@ -350,14 +369,58 @@ async def exercise_pick_color(desktop, directory, commands, result, record):
         record('the default confirmation action cancels before opening a snapshot')
 
         handle, picker = await open_picker()
-        pid = wait(lambda: next((r['pid'] for r in requests() if r['handle'] == handle and r['pid']), None),
-                   'picker process belongs to the active portal request')
-        a11y.request('retarget', pid=pid)
+        wait(lambda: picker['id'] in control.request('metrics')['presented_windows'], 'picker frame is presented')
+        frame('02-picker')
+        inspect_picker(handle)
         a11y.node(f'{center}, {y}')
         a11y.node('#%02X%02X%02X' % right)
         loupe = a11y.node('Magnified pixels')
-        frame('02-picker')
-        if desktop.remote:
+        confirm = None
+        if compact:
+            def geometry(window, label):
+                evidence = result.setdefault('compact_geometry', {})[label] = {
+                    'window': {key: window[key] for key in ('x', 'y', 'width', 'height', 'buffer')},
+                }
+                names = ('Desktop snapshot. Use the arrow keys to move the selection.', 'Magnified pixels',
+                         f'{center}, {y}', '#%02X%02X%02X' % right, 'Cancel', 'Use Color')
+
+                def laid_out():
+                    nodes = {node['name']: node['rect'] for node in a11y.snapshot()
+                             if not node.get('error') and 'showing' in node['states'] and 'rect' in node}
+                    if 'Pick a Color' not in nodes or any(name not in nodes for name in names):
+                        return None
+                    bounds = nodes['Pick a Color']
+                    controls = evidence['controls'] = {name: local_box(nodes[name], bounds) for name in names}
+                    for box in controls.values():
+                        x, top, width, height = (box[key] for key in ('x', 'y', 'width', 'height'))
+                        if not (0 <= x < x+width <= window['width'] and 0 <= top < top+height <= window['height']):
+                            return None
+                    return controls
+
+                return wait(laid_out, f'all controls and the original sample fit at {label} size')
+
+            geometry(picker, 'initial')
+            record('the compact window contains the overview, magnifier, sample and both actions')
+            for size, label in (((640, 490), 'expanded'), ((320, 360), 'restored'), ((320, 280), 'shortest')):
+                previous = picker
+                resize_private_output(desktop, size)
+
+                def fitted():
+                    if (current := active('Pick a Color')) and not current['layout_pending']:
+                        area = desktop.state()['outputs'][0]['work_area']
+                        if current['width'] == area['width'] and current['height'] == area['height']:
+                            assert current['id'] == previous['id'], current
+                            return current
+
+                picker = wait(fitted, 'the same picker follows the resized output')
+                controls = geometry(picker, label)
+            frame('compact-shortest')
+            record('the same picker preserves its original source pixel through width and height changes')
+            sample_box = controls['Magnified pixels']
+            cell = sample_box['width']/11
+            desktop.click(picker, dict(x=sample_box['x']+4.5*cell, y=sample_box['y']+5.5*cell, width=0, height=0))
+            confirm = controls['Use Color']
+        elif desktop.remote:
             bounds = a11y.node('Pick a Color')['rect']
             rect = loupe['rect']
             desktop.click(picker, dict(x=rect[0]-bounds[0]+45, y=rect[1]-bounds[1]+55, width=1, height=1))
@@ -365,21 +428,35 @@ async def exercise_pick_color(desktop, directory, commands, result, record):
             desktop.send('key', 'Left')
         a11y.node(f'{center-1}, {y}')
         a11y.node('#%02X%02X%02X' % left)
-        desktop.send('key', 'Right', 'Left')
+        desktop.send('key', 'Right')
+        a11y.node(f'{center}, {y}')
+        desktop.send('key', 'Left')
         a11y.node(f'{center-1}, {y}')
         frame('03-selected-adjacent-pixel')
         record('the magnifier and keyboard support selection of a single adjacent pixel')
 
         # Changes outside the picker must not change what an already reviewed coordinate means.
-        set_wallpaper(right, left)
-        wait(lambda: frame('04-changed-wallpaper').getpixel((45, y)) == right, 'wallpaper changes behind the picker')
-        desktop.send('key', 'Return')
+        if confirm:
+            desktop.click(picker, confirm)
+        else:
+            scale = desktop.state()['outputs'][0]['scale']
+            sample_x = 45
+            covers_sample_column = picker['x'] <= sample_x/scale < picker['x']+picker['width']
+            sample_y = next(row for row in range(32, original.height-105)
+                            if (not covers_sample_column or not picker['y'] <= row/scale < picker['y']+picker['height'])
+                            and original.getpixel((sample_x, row)) == left)
+            set_wallpaper(right, left)
+            wait(lambda: frame('04-changed-wallpaper').getpixel((sample_x, sample_y)) == right,
+                 'an exposed wallpaper pixel changes while the picker is open')
+            desktop.send('key', 'Return')
         response, values = await client.response(handle)
         assert response == 0 and set(values) == {'color'} and values['color'].signature == '(ddd)'
         assert values['color'].value == [channel/255 for channel in left]
         assert not list(images.iterdir())
         result['sample'] = dict(coordinate=[center-1, y], rgb=list(left), normalized=values['color'].value)
         record('the standard response contains only the selected snapshot RGB and creates no screenshot file')
+        if compact:
+            resize_private_output(desktop, (320, 360))
 
         handle, _ = await open_picker()
         await client.call(FRONTEND, handle, REQUEST, 'Close')
@@ -387,11 +464,34 @@ async def exercise_pick_color(desktop, directory, commands, result, record):
         wait(lambda: not requests(), 'closing the request retires the picker')
         record('Request.Close dismisses the picker without delivering its selection')
 
-        handle, _ = await open_picker()
-        desktop.send('key', 'Escape')
-        assert await client.response(handle) == [1, {}]
+        handle, picker = await open_picker()
+        if compact:
+            inspect_picker(handle)
+            bounds = a11y.node('Pick a Color')['rect']
+            preview = local_box(a11y.node('Desktop snapshot. Use the arrow keys to move the selection.')['rect'], bounds)
+            fraction = min(preview['width']/original.width, preview['height']/original.height)
+            projected = original.width * fraction
+            desktop.click(picker, dict(x=preview['x']+(preview['width']-projected)/2+projected/4,
+                                       y=preview['y']+preview['height']/2, width=0, height=0))
+
+            def selected_overview_pixel():
+                for node in a11y.snapshot():
+                    match = re.fullmatch(r'(\d+), (\d+)', node.get('name', ''))
+                    if match:
+                        column, row = map(int, match.groups())
+                        if abs(column-original.width/4) <= 1/fraction+1 and abs(row-y) <= 1/fraction+1:
+                            return column, row
+
+            column, row = wait(selected_overview_pixel, 'clicking the compact overview maps to the original canvas')
+            a11y.node('#%02X%02X%02X' % original.getpixel((column, row)))
+            result['overview_sample'] = [column, row]
+            desktop.click(picker, local_box(a11y.node('Cancel')['rect'], bounds))
+        else:
+            desktop.send('key', 'Escape')
+        assert await client.response(handle) == [1, {}] and not list(images.iterdir())
         no_portal_window()
-        record('Escape dismisses the picker and reports cancellation')
+        record('the compact overview supports point selection and Cancel without publishing' if compact
+               else 'Escape dismisses the picker and reports cancellation')
 
         handle, _ = await open_picker()
         desktop.send('keydown', 'Super_L', 'key', 'l', 'keyup', 'Super_L')
@@ -417,15 +517,8 @@ async def exercise_region(desktop, directory, commands, result, record):
     images = Path(session['runtime'])/'screenshots'
     compact = result['compact_region']
 
-    def resize(size):
-        # Both input paths use a private Xvfb window. The viewer itself has a larger minimum.
-        subprocess.run(['xdotool', 'windowsize', '--sync', str(session['host_window']), *map(str, size)],
-                       env=desktop.env, check=True, timeout=5)
-        wait(lambda: any((output['width'], output['height']) == size for output in desktop.state()['outputs']),
-             'the resized private output')
-
     if compact:
-        resize((320, 360))
+        resize_private_output(desktop, (320, 360))
     outputs = desktop.state()['outputs']
     target = directory/'config/wallpaper.png'
     right = target.with_name('wallpaper-output-'+hashlib.sha256(b'winit-right').hexdigest()+'.png')
@@ -533,11 +626,11 @@ async def exercise_region(desktop, directory, commands, result, record):
                     assert current['id'] == window['id'], current
                     return current
 
-            resize((640, 490))
+            resize_private_output(desktop, (640, 490))
             larger = wait(lambda: resized_window(640, 342), 'same picker expands to the larger work area')
             evidence['expanded_window'] = {key: larger[key] for key in ('x', 'y', 'width', 'height', 'buffer')}
             a11y.node(selection)
-            resize((320, 360))
+            resize_private_output(desktop, (320, 360))
             window = wait(lambda: resized_window(window['width'], window['height']), 'same picker returns to the compact work area')
             bounds = a11y.node('Select Screenshot Area')['rect']
             preset = a11y.node('Select All')['rect']
@@ -651,14 +744,15 @@ async def run(args, base, result, record):
     if args.dual_output:
         extra += ['--with-virtual-dual-output', '--virtual-secondary-scale', '1.25']
     region_mode = args.region or args.compact_region
-    env = {'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'} if args.pick_color or region_mode else None
+    color_mode = args.pick_color or args.compact_color
+    env = {'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'} if color_mode or region_mode else None
     with HELPERS['launch'](directory, home, None, remote=args.remote_input, extra_args=extra, extra_env=env) as (_, session):
         with ControlClient(session['runtime']) as control:
             remote = RemoteInput(session, directory, control) if args.remote_input else None
             try:
                 desktop = HELPERS['Desktop'](directory, session, control, remote)
                 assert len(desktop.state()['outputs']) == (2 if args.dual_output else 1)
-                exercise_path = exercise_region if region_mode else exercise_pick_color if args.pick_color else exercise
+                exercise_path = exercise_region if region_mode else exercise_pick_color if color_mode else exercise
                 await exercise_path(desktop, directory, commands, result, record)
             finally:
                 if remote:
@@ -673,11 +767,12 @@ def main():
     parser.add_argument('--dual-output', action='store_true')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--pick-color', action='store_true')
+    mode.add_argument('--compact-color', action='store_true')
     mode.add_argument('--region', action='store_true')
     mode.add_argument('--compact-region', action='store_true')
     args = parser.parse_args()
-    if args.compact_region and args.dual_output:
-        parser.error('--compact-region uses a single output')
+    if (args.compact_region or args.compact_color) and args.dual_output:
+        parser.error('compact tests use a single output')
     base = Path(tempfile.mkdtemp(prefix='screenshot-portal-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     inputs = [Path(__file__), LOCK['CLIENT'], *[ROOT/name for name in (
@@ -692,8 +787,9 @@ def main():
         'crates/luma-compositor/src/window_layout.rs', 'crates/luma-compositor/src/workspaces.rs',
         'crates/luma-compositor/src/screenshot.rs', 'crates/luma-compositor/src/state.rs',
         'crates/luma-compositor/src/winit.rs', 'crates/luma-compositor/src/winit/render.rs')]]
-    result = dict(passed=False, checks=[], remote_input=args.remote_input, dual_output=args.dual_output, pick_color=args.pick_color, region_mode=args.region or args.compact_region,
-                  compact_region=args.compact_region,
+    result = dict(passed=False, checks=[], remote_input=args.remote_input, dual_output=args.dual_output,
+                  pick_color=args.pick_color or args.compact_color, region_mode=args.region or args.compact_region,
+                  compact_region=args.compact_region, compact_color=args.compact_color,
                   profile=args.profile, compositor_sha256=sha(ROOT/'target'/args.profile/'luma-compositor'),
                   source_sha256={str(path.resolve().relative_to(ROOT)): sha(path) for path in inputs})
     reference = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
