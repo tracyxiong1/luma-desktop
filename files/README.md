@@ -86,7 +86,7 @@ python3 scripts/verify-files-reader.py
 
 Files 复制或剪切时记录选中项身份，粘贴时核对目标目录身份。外部应用提供的路径在入队时核对源文件身份。移动入队后消费该次剪切，取消冲突时原文件保留，可重新剪切。实际写入、进度、冲突和撤销使用下述文件任务队列。浏览器与宿主剪贴板同步仍待交付。
 
-拖动已选中的一行会一起提供当前选区。Files 可与支持 `text/uri-list` 的应用互相拖放文件，已验证原生 Wayland GTK 和 XWayland GTK。拖到高亮的可写子文件夹行或指向可写目录的链接行，会复制到对应目录。拖到列表空白或普通文件行，会复制到当前目录。只读目录、指向只读目录的链接和断开的链接拒绝投递。按 Escape 可取消拖动。[子文件夹及目录链接验证](../docs/verification/2026-11-23-m1-file-folder-row-drop.md)
+拖动已选中的一行会一起提供当前选区。Files 可与支持 `text/uri-list` 的应用互相拖放文件，已验证原生 Wayland GTK 和 XWayland GTK。也可拖到同一 Luma 会话中 Chrome 网页的文件上传框。拖到高亮的可写子文件夹行或指向可写目录的链接行，会复制到对应目录。拖到列表空白或普通文件行，会复制到当前目录。只读目录、指向只读目录的链接和断开的链接拒绝投递。按 Escape 可取消拖动。[子文件夹及目录链接验证](../docs/verification/2026-11-23-m1-file-folder-row-drop.md) [Chrome 拖放验证](../docs/verification/2026-11-30-m3-chrome-file-drop.md)
 
 按住 Shift 起拖可移动选区。也可以先按下鼠标，在指针达到起拖距离前按 Shift。拖动开始后可以松开 Shift。Files 内可移动的目标显示 **Move**，松手后使用文件任务队列。遇到同名文件可取消，完成后可逐项撤销。投递到外部应用时仍提供标准文件 URI 复制，源文件保留。[Shift 拖动验证](../docs/verification/2026-11-23-m1-file-folder-row-drop.md#shift-拖动移动)
 
