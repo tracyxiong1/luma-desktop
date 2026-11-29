@@ -236,6 +236,7 @@ def memory_trends(samples):
     window_seconds = 6 * 3600
     windows = []
     rising_roles = []
+    rising_anon_roles = []
     if samples:
         full_windows = int(samples[-1]['elapsed_seconds'] // window_seconds)
         buckets = {}
@@ -244,8 +245,10 @@ def memory_trends(samples):
             if index < full_windows:
                 buckets.setdefault(index, []).append(row)
 
-        def complete_median(values):
-            return statistics.median(values) if all(type(value) is int and value > 0 for value in values) else None
+        def complete_median(values, minimum=1):
+            if all(type(value) is int and value >= minimum for value in values):
+                return statistics.median(values)
+            return None
 
         roles = sorted(samples[0]['roots'])
         for index, rows in buckets.items():
@@ -253,13 +256,18 @@ def memory_trends(samples):
                 start_seconds=index * window_seconds, samples=len(rows),
                 total_median_kib=complete_median([row['pss_kib'] for row in rows]),
                 root_medians_kib={role: complete_median([row['roots'][role].get('pss_kib') for row in rows])
-                                  for role in roles}))
+                                  for role in roles},
+                root_anon_medians_kib={
+                    role: complete_median([row['roots'][role].get('pss_anon_kib') for row in rows], minimum=0)
+                    for role in roles}))
         if len(windows) == full_windows and full_windows >= 3:
-            for role in roles:
-                values = [window['root_medians_kib'][role] for window in windows]
-                if None not in values and all(a < b for a, b in zip(values, values[1:])):
-                    rising_roles.append(role)
-    return dict(window_seconds=window_seconds, windows=windows, rising_roles=rising_roles)
+            for key, rising in (('root_medians_kib', rising_roles), ('root_anon_medians_kib', rising_anon_roles)):
+                for role in roles:
+                    values = [window[key][role] for window in windows]
+                    if None not in values and all(a < b for a, b in zip(values, values[1:])):
+                        rising.append(role)
+    return dict(window_seconds=window_seconds, windows=windows, rising_roles=rising_roles,
+                rising_anon_roles=rising_anon_roles)
 
 
 def audit_samples(data, *, input_mode, warmup_cycles, running):

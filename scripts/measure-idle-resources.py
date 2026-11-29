@@ -44,6 +44,7 @@ def measure_tree(root, other_roots):
         previous = process_stat(pid)
         if previous is None:
             continue
+        pss = pss_anon = None
         try:
             for task in (proc / 'task').iterdir():
                 try:
@@ -52,11 +53,12 @@ def measure_tree(root, other_roots):
                     continue
             reading = (proc / 'smaps_rollup').read_text().splitlines()
             pss = next(int(line.split()[1]) for line in reading if line.startswith('Pss:'))
+            pss_anon = next((int(line.split()[1]) for line in reading if line.startswith('Pss_Anon:')), None)
         except (PermissionError, FileNotFoundError, ProcessLookupError):
-            pss = None
+            pass
         current = process_stat(pid)
         if current is not None and current[0] == previous[0]:
-            processes[pid] = dict(start_ticks=current[0], cpu_ticks=current[1], pss_kib=pss)
+            processes[pid] = dict(start_ticks=current[0], cpu_ticks=current[1], pss_kib=pss, pss_anon_kib=pss_anon)
     return processes
 
 

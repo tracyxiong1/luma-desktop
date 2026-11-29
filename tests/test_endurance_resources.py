@@ -95,6 +95,8 @@ class EnduranceAuditTests(unittest.TestCase):
         self.assertEqual(audit['max_sample_interval_seconds'], 60)
         self.assertEqual(audit['memory_trends']['rising_roles'], [])
         self.assertIsNone(audit['memory_trends']['windows'][0]['root_medians_kib']['x11'])
+        self.assertEqual(audit['memory_trends']['rising_anon_roles'], [])
+        self.assertIsNone(audit['memory_trends']['windows'][0]['root_anon_medians_kib']['x11'])
         self.assertTrue(all(audit['checks'].values()))
 
     def test_audit_exposes_a_rising_root_under_a_flat_session_total(self):
@@ -112,6 +114,23 @@ class EnduranceAuditTests(unittest.TestCase):
         self.assertEqual([w['root_medians_kib']['x11'] for w in trends['windows']], [10_250, 11_250, 12_250])
         self.records[3]['roots']['x11']['pss_kib'] = None
         self.assertEqual(self.audit()['memory_trends']['rising_roles'], [])
+
+    def test_audit_tracks_anonymous_pss_when_total_pss_is_flat(self):
+        window = 6 * 3600
+        self.write_report(elapsed=3 * window, totals=(650_000,) * 7)
+        for i, row in enumerate(self.records[1:]):
+            row['elapsed_seconds'] = i * window // 2
+            row['roots']['x11'].update(pss_kib=10_000, pss_anon_kib=500 * i)
+            row['roots']['gtk'].update(pss_kib=15_000, pss_anon_kib=0)
+        trends = self.audit()['memory_trends']
+        self.assertEqual(trends['rising_roles'], [])
+        self.assertEqual(trends['rising_anon_roles'], ['x11'])
+        self.assertEqual([w['root_anon_medians_kib']['x11'] for w in trends['windows']], [250, 1250, 2250])
+        self.assertEqual(trends['windows'][0]['root_anon_medians_kib']['gtk'], 0)
+        self.records[3]['roots']['x11']['pss_anon_kib'] = None
+        trends = self.audit()['memory_trends']
+        self.assertIsNone(trends['windows'][1]['root_anon_medians_kib']['x11'])
+        self.assertEqual(trends['rising_anon_roles'], [])
 
     def test_reported_duration_cannot_extend_a_short_sample_log(self):
         self.write_report()
