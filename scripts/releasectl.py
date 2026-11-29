@@ -34,6 +34,8 @@ REMOTE_PACKAGES = 'dependencies/remote-packages.sha256'
 VIDEO_PACKAGES = 'dependencies/webrtc-packages.sha256'
 STAGE_PREFIX = '.build-stage-'
 STAGE_LEASE = b'luma.release-stage.v1\n'
+INSTALL_PREFIX = '.install-'
+INSTALL_LEASE = b'luma.release-install.v1\n'
 
 
 def stage_identity(info):
@@ -52,13 +54,15 @@ def remove_worktree(directory):
         shutil.rmtree(directory)
 
 
-class StageCancelled(Exception):
+class BundleCancelled(Exception):
     def __init__(self, signum):
         self.signum = signum
 
 
-class StageWork:
-    def __init__(self):
+class BundleWork:
+    def __init__(self, prefix, lease_header):
+        self.prefix = prefix
+        self.lease_header = lease_header
         self.signum = None
         self.waiting = False
         self.published = False
@@ -71,7 +75,7 @@ class StageWork:
 
     def check(self):
         if self.signum is not None and not self.published:
-            raise StageCancelled(self.signum)
+            raise BundleCancelled(self.signum)
 
     def interrupt(self, signum, _frame):
         if self.signum is None:
@@ -116,12 +120,12 @@ class StageWork:
         marker = None
         try:
             with self.defer_interrupt():
-                directory = Path(tempfile.mkdtemp(prefix=STAGE_PREFIX, dir=parent))
+                directory = Path(tempfile.mkdtemp(prefix=self.prefix, dir=parent))
                 marker = directory.with_suffix('.lease')
                 self.lease_fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600)
                 fcntl.flock(self.lease_fd, fcntl.LOCK_EX)
                 with os.fdopen(self.lease_fd, 'wb', closefd=False) as lease:
-                    lease.write(STAGE_LEASE + stage_identity(directory.lstat()))
+                    lease.write(self.lease_header + stage_identity(directory.lstat()))
             yield directory
         finally:
             if directory is not None:
@@ -138,7 +142,7 @@ class StageWork:
                             self.lease_fd = None
 
     def recover(self, parent):
-        for marker in sorted(parent.glob(f'{STAGE_PREFIX}*.lease')):
+        for marker in sorted(parent.glob(f'{self.prefix}*.lease')):
             try:
                 fd = os.open(marker, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
             except OSError:
@@ -153,7 +157,7 @@ class StageWork:
                     # A subprocess still holds the same open file description.
                     continue
                 record = os.read(fd, 128)
-                identity = record.removeprefix(STAGE_LEASE)
+                identity = record.removeprefix(self.lease_header)
                 if identity == record or not re.fullmatch(rb'[0-9]+:[0-9]+\n', identity):
                     continue
                 directory = marker.with_suffix('')
@@ -506,7 +510,7 @@ class Releases:
               with_screen_cast=False, without_gtk3=False, work=None):
         if with_remote_video and not with_remote:
             raise ValueError('--with-remote-video requires --with-remote')
-        work = work if work is not None else StageWork()
+        work = work if work is not None else BundleWork(STAGE_PREFIX, STAGE_LEASE)
         target = self.versions/name
         commit = resolve_revision(revision, work)
 
@@ -624,10 +628,12 @@ class Releases:
             sync_directory(output.parent)
         return dict(name=manifest['name'], archive=str(output), sha256=checksum)
 
-    def install(self, archive, checksum):
+    def install(self, archive, checksum, *, work=None):
         archive_checksum(checksum)
         archive = archive.expanduser()
+        work = work if work is not None else BundleWork(INSTALL_PREFIX, INSTALL_LEASE)
         with self.locked('.install.lock'):
+            work.recover(self.versions)
             receipts = self.store/'.archive-receipts'
             receipts.mkdir(mode=0o700, exist_ok=True)
             info = receipts.lstat()
@@ -653,17 +659,19 @@ class Releases:
                 if record.get('manifest_sha256') == manifest_digest(installed):
                     return installed
 
-            with tempfile.TemporaryDirectory(prefix='.install-', dir=self.versions) as temporary:
-                candidate = Path(temporary)
+            with work.directory(self.versions) as candidate:
                 unpack(archive, checksum, candidate)
                 manifest = self.validate_directory(candidate, seal=True)
                 name = manifest['name']
                 try:
-                    self.publish(candidate, name)
+                    with work.defer_interrupt():
+                        self.publish(candidate, name, before_rename=work.check)
+                        work.published = True
                 except FileExistsError:
                     _, installed = self.validate(name)
                     if installed != manifest:
                         raise FileExistsError(f'Bundle already exists with different contents: {name}')
+                    work.published = True
 
             fd, temporary = tempfile.mkstemp(prefix='.receipt-', dir=receipts)
             try:
@@ -765,7 +773,7 @@ def main():
     try:
         releases = Releases(args.store, args.system_root)
         if args.command == 'stage':
-            work = StageWork()
+            work = BundleWork(STAGE_PREFIX, STAGE_LEASE)
             with work.signals():
                 result = releases.stage(args.name, args.revision, args.profile, with_remote=args.with_remote,
                                         with_remote_video=args.with_remote_video,
@@ -774,7 +782,9 @@ def main():
         elif args.command == 'export':
             result = releases.export(args.name, args.archive)
         elif args.command == 'install':
-            result = releases.install(args.archive, args.sha256)
+            work = BundleWork(INSTALL_PREFIX, INSTALL_LEASE)
+            with work.signals():
+                result = releases.install(args.archive, args.sha256, work=work)
         elif args.command == 'deb':
             result = bundle_deb(*releases.validate(args.name), args.archive, args.version, fingerprint=fingerprint)
         elif args.command == 'deb-launcher':
@@ -787,8 +797,9 @@ def main():
         else:
             result = releases.select(args.name if args.command == 'activate' else None)
         print(json.dumps(result, sort_keys=True))
-    except StageCancelled as error:
-        parser.exit(128 + error.signum, 'Bundle staging cancelled\n')
+    except BundleCancelled as error:
+        action = 'staging' if args.command == 'stage' else 'installation'
+        parser.exit(128 + error.signum, f'Bundle {action} cancelled\n')
     except (OSError, ValueError, RuntimeError, tarfile.TarError, EOFError, subprocess.CalledProcessError) as error:
         parser.exit(1, f'{error}\n')
 

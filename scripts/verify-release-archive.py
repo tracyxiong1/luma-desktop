@@ -1,13 +1,19 @@
 #!/usr/bin/env python3
 """Transfer sealed releases to an independent store through the public CLI."""
 import argparse
+from contextlib import ExitStack
+import fcntl
 import hashlib
 import io
 import json
+import os
 from pathlib import Path
+import signal
 import subprocess
 import tarfile
 import tempfile
+
+from validation import wait
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -18,9 +24,12 @@ def sha(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
+def argv(store, *arguments):
+    return ['/usr/bin/python3', '-B', str(ROOT/'scripts/releasectl.py'), '--store', str(store), *arguments]
+
+
 def command(store, *arguments, failure=''):
-    result = subprocess.run(['/usr/bin/python3', str(ROOT/'scripts/releasectl.py'), '--store', str(store), *arguments],
-                            capture_output=True, text=True, timeout=180)
+    result = subprocess.run(argv(store, *arguments), capture_output=True, text=True, timeout=180)
     if failure:
         assert result.returncode == 1 and failure in result.stderr, result
         return {}
@@ -43,10 +52,113 @@ def fixture(path, entries):
     return sha(path)
 
 
+def verify_install_recovery(archive):
+    base = Path(tempfile.mkdtemp(prefix='release-install-recovery-', dir=ROOT/'.local/verification'))
+    print(base, flush=True)
+    target = base/'installed'
+    checksum = sha(archive)
+    files = ('scripts/releasectl.py', 'scripts/release_archive.py', 'scripts/verify-release-archive.py')
+    result = dict(passed=False, checks=[], signals=[], archive_sha256=checksum,
+                  source_sha256={name: sha(ROOT/name) for name in files})
+
+    def record(name):
+        result['checks'].append(dict(name=name, passed=True))
+        print(name, flush=True)
+
+    def interrupt(signum, *, sealed=False):
+        installer = None
+        try:
+            with ExitStack() as blockers:
+                if sealed:
+                    guard = blockers.enter_context((target/'.lock').open('ab'))
+                    fcntl.flock(guard, fcntl.LOCK_EX)
+                installer = subprocess.Popen(argv(target, 'install', str(archive), '--sha256', checksum),
+                                             stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+
+                def unpacking():
+                    if installer.poll() is not None:
+                        raise AssertionError(f'installer exited before {signum.name}: {installer.communicate()}')
+                    for path in (target/'versions').glob('.install-*'):
+                        if not path.is_dir() or path == legacy:
+                            continue
+                        if sealed:
+                            if path.stat().st_mode & 0o222 == 0:
+                                return path
+                        elif any(item.is_file() for item in path.rglob('*')):
+                            return path
+                    return None
+
+                candidate = wait(unpacking, 'the actual installer reaches the interruption point', 160)
+                installer.send_signal(signum)
+            stdout, stderr = installer.communicate(timeout=60)
+            receipt = dict(signal=signum.name, sealed=sealed, exit=installer.returncode,
+                           stdout=stdout, stderr=stderr, payload_left=candidate.exists(),
+                           lease_left=candidate.with_suffix('.lease').exists())
+            result['signals'].append(receipt)
+            return candidate, receipt
+        finally:
+            if installer is not None and installer.poll() is None:
+                installer.kill()
+                installer.communicate(timeout=10)
+
+    try:
+        selection = command(target, 'status')
+        legacy = target/'versions/.install-legacy'
+        legacy.mkdir()
+        (legacy/'note').write_text('old unowned content')
+
+        for signum in (signal.SIGTERM, signal.SIGINT):
+            _, receipt = interrupt(signum)
+            assert receipt['exit'] == 128 + signum and 'installation cancelled' in receipt['stderr'], receipt
+            assert not receipt['payload_left'] and not receipt['lease_left'], receipt
+            assert command(target, 'status') == selection
+            assert set((target/'versions').iterdir()) == {legacy}
+            record(f'{signum.name} during real extraction removes the unfinished payload and leaves selection unchanged')
+
+        _, receipt = interrupt(signal.SIGTERM, sealed=True)
+        assert receipt['exit'] == 128 + signal.SIGTERM and 'installation cancelled' in receipt['stderr'], receipt
+        assert not receipt['payload_left'] and not receipt['lease_left'], receipt
+        assert set((target/'versions').iterdir()) == {legacy} and command(target, 'status') == selection
+        record('SIGTERM while waiting to publish removes the read-only candidate without selecting it')
+
+        abandoned, receipt = interrupt(signal.SIGKILL, sealed=True)
+        assert receipt['exit'] == -signal.SIGKILL and receipt['payload_left'] and receipt['lease_left'], receipt
+        assert command(target, 'status') == selection
+        assert set((target/'versions').iterdir()) == {legacy, abandoned, abandoned.with_suffix('.lease')}
+        record('SIGKILL after sealing leaves only the identified unpublished payload and its lease')
+
+        command(target, 'install', str(base/'missing.tar.gz'), '--sha256', checksum, failure='No such file')
+        assert set((target/'versions').iterdir()) == {legacy} and (legacy/'note').read_text() == 'old unowned content'
+        assert command(target, 'status') == selection
+        record('the next install reclaims the sealed orphan before archive I/O and preserves unowned directories')
+
+        manifest = command(target, 'install', str(archive), '--sha256', checksum)
+        name = manifest['name']
+        installed = target/'versions'/name
+        identity = installed.stat().st_ino
+        assert command(target, 'status') == selection
+        selected = command(target, 'activate', name)
+        assert command(target, 'install', str(archive), '--sha256', checksum) == manifest
+        assert installed.stat().st_ino == identity and command(target, 'status') == selected
+        assert set((target/'versions').iterdir()) == {legacy, installed}
+        result.update(passed=True, manifest=manifest, target=str(target))
+        record('the real archive installs and activates, and a retry reuses its sealed version without surplus payloads')
+    except Exception as error:
+        result['error'] = repr(error)
+        raise
+    finally:
+        (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--source-store', type=Path, required=True)
+    modes = parser.add_mutually_exclusive_group(required=True)
+    modes.add_argument('--source-store', type=Path)
+    modes.add_argument('--interrupt-install', type=Path, metavar='ARCHIVE', help='check cancel and retry using a real sealed archive')
     args = parser.parse_args()
+    if args.interrupt_install:
+        verify_install_recovery(args.interrupt_install.resolve(strict=True))
+        return
     source = args.source_store.resolve(strict=True)
     base = Path(tempfile.mkdtemp(prefix='release-archive-', dir=ROOT/'.local/verification'))
     target = base/'installed'
