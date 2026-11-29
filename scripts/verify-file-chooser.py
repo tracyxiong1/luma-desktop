@@ -66,6 +66,7 @@ def main():
     parser.add_argument('--selection-speech', type=Path, metavar='ORCA_RUNTIME',
                         help='verify spoken keyboard selection with an isolated Orca runtime')
     parser.add_argument('--initial-layout', action='store_true', help='exercise initial chooser placement with a delayed work-area observer')
+    parser.add_argument('--compact', action='store_true', help='exercise the real chooser at 320×360')
     parser.add_argument('--x11-parent', action='store_true', help='use a real Qt client on the session’s private XWayland')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
@@ -233,6 +234,133 @@ def main():
                 ev('key','Home')
                 for _ in range(index):ev('key','Down')
                 wait(lambda:ui()['selected']==index,'actual chooser row '+name)
+
+            if args.compact:
+                def primary_output():
+                    return state()['outputs'][0]
+
+                if remote:
+                    original_output = wait(lambda: output if (output := primary_output())['scale'] == 1.5
+                                           and not output['pending_configuration_id'] else None,
+                                           'the original private RFB output is stable')
+                    assert remote.configure_output(640, 480, 1)['status'] == 'accepted'
+                    wait(lambda: primary_output()['scale'] == 1, 'the actual private output has unit scale')
+                else:
+                    original_output = primary_output()
+
+                def resize(width, height):
+                    subprocess.run(['xdotool', 'windowsize', '--sync', str(session['host_window']), str(width), str(height)],
+                                   env=dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority']),
+                                   check=True, timeout=5)
+                    wait(lambda: (output := state()['outputs'][0])['physical_width'] == width
+                         and output['physical_height'] == height, 'the private output is resized')
+
+                def layout(label, controls):
+                    area = state()['outputs'][0]['work_area']
+                    capture(session['display'], session['xauthority'], run/f'{label}.png', session['host_window'])
+
+                    def ready():
+                        w = window()
+                        view = ui().get('ui', {})
+                        if not w or w['layout_pending'] or (w['width'], w['height']) != (view.get('width'), view.get('height')):
+                            return None
+                        evidence = result.setdefault('compact_layout', {})[label] = {
+                            'work_area': area,
+                            'window': {key: w[key] for key in ('id', 'x', 'y', 'width', 'height', 'buffer')},
+                            'controls': {key: view[key] for key in controls},
+                        }
+                        if any(not area[axis] <= w[axis] < w[axis]+w[size] <= area[axis]+area[size]
+                               for axis, size in (('x', 'width'), ('y', 'height'))):
+                            return None
+                        if any(not (0 <= b['x'] < b['x']+b['width'] <= w['width']
+                                    and 0 <= b['y'] < b['y']+b['height'] <= w['height'])
+                               for b in evidence['controls'].values()):
+                            return None
+                        return w
+
+                    value = wait(ready, f'the actual {label} chooser controls fit')
+                    capture(session['display'], session['xauthority'], run/f'{label}.png', session['host_window'])
+                    return value
+
+                hint = list(os.fsencode(folder)+b'\0')
+                resize(320, 360)
+                request(current_folder=hint)
+                settled(folder)
+                layout('compact-open', ('address', 'listing', 'cancel', 'accept'))
+                choose('02-other.txt')
+                click('accept')
+                assert response(0)['uris'] == [(folder/'02-other.txt').as_uri()]
+                record('the short Open File chooser keeps its list and actions visible and returns the selected original file')
+
+                resize(640, 490)
+                request('SaveFile', current_folder=hint, current_name='draft.txt',
+                        choices=[['flag', 'Keep metadata', [], 'true']])
+                settled(folder)
+                original_id = window()['id']
+                click('filename')
+                ev('key', 'ctrl+a'); ev('type', '--clearmodifiers', 'compact draft')
+                wait(lambda: ui()['file_name'] == 'compact draft', 'original save draft reached the focused editor')
+                resize(320, 360)
+                small = layout('compact-save', ('address', 'listing', 'filename', 'newFolder', 'cancel', 'accept'))
+                assert small['id'] == original_id and ui()['ui']['filename']['focused']
+                assert ui()['file_name'] == 'compact draft'
+                ev('type', '--clearmodifiers', '.txt')
+                wait(lambda: ui()['file_name'] == 'compact draft.txt', 'typing resumes in the same save draft')
+                click('options')
+                wait(lambda: ui()['ui']['optionsOpen'], 'the save options are open')
+                ev('key', 'ctrl+shift+n', 'space')
+                wait(lambda: ui()['choices'].get('flag') == 'false' and not ui()['ui']['newFolderOpen'],
+                     'the active save option handles input while the folder shortcut is suspended')
+                ev('key', 'Escape')
+                wait(lambda: not ui()['ui']['optionsOpen'], 'the save options close')
+                click('accept')
+                saved = response(0)
+                assert saved['uris'] == [(folder/'compact draft.txt').as_uri()]
+                assert dict(saved['choices'])['flag'] == 'false'
+                assert not (folder/'compact draft.txt').exists()
+                record('resizing a live Save File chooser retains the filename focus, draft and resulting URI')
+
+                request(directory=True, current_folder=hint)
+                settled(folder)
+                layout('compact-directory', ('address', 'listing', 'newFolder', 'currentFolder', 'cancel', 'accept'))
+                click('currentFolder')
+                assert response(0)['uris'] == [folder.as_uri()]
+                record('the narrow directory chooser exposes Use this folder and returns that exact folder')
+
+                image_filter = ['Image files', [[0, '*.png']]]
+                text_filter = ['Text files', [[0, '*.txt']]]
+                request(current_folder=hint, filters=[image_filter, text_filter],
+                        choices=[['flag','Read-only choice',[],'true']])
+                settled(folder)
+                layout('compact-options-entry', ('address', 'listing', 'places', 'options', 'cancel', 'accept'))
+                click('places')
+                wait(lambda: ui()['ui']['placesOpen'], 'the compact Places menu is open')
+                ev('key', 'Down', 'Return')
+                settled(home)
+                navigate(folder)
+                click('options')
+                wait(lambda: ui()['ui']['optionsOpen'], 'the compact Options popup is open')
+                click('filter')
+                wait(lambda: ui()['ui']['filterPopupOpen'], 'the real filter menu is open')
+                ev('key', 'Home', 'Down', 'Return')
+                wait(lambda: ui()['filter_index'] == 1 and not ui()['ui']['filterPopupOpen'], 'the selected filter is applied')
+                click('choice:flag')
+                ev('key', 'Escape')
+                wait(lambda: not ui()['ui']['optionsOpen'], 'Escape dismisses only the Options popup')
+                settled(folder)
+                choose('02-other.txt')
+                click('accept')
+                selected = response(0)
+                assert selected['uris'] == [(folder/'02-other.txt').as_uri()]
+                assert selected['current_filter'] == text_filter and dict(selected['choices'])['flag'] == 'false'
+                record('compact Places navigates home and compact Options returns the changed filter and choice')
+
+                if remote:
+                    assert remote.configure_output(original_output['width'], original_output['height'],
+                                                   original_output['scale'])['status'] == 'accepted'
+                    wait(lambda: state()['outputs'][0]['scale'] == original_output['scale'], 'the prior scale is restored')
+                else:
+                    resize(original_output['physical_width'], original_output['physical_height'])
 
             if args.initial_layout:
                 def configure_output(width, height, scale):

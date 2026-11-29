@@ -2,18 +2,26 @@ import QtQuick
 import QtQuick.Window
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQml.Models
 import "../ui/Luma" as Luma
 
 ApplicationWindow {
     id: root
     palette: Luma.ControlPalette { appearance: theme }
     width: 840; height: 600
-    minimumWidth: 540; minimumHeight: 320
+    minimumWidth: outputs.workArea.width ? 320 : 540
+    minimumHeight: outputs.workArea.height ? 200 : 320
+    readonly property bool compact: width < 540 || height < 300
+    readonly property bool hasOptions: filters.count > 0 || choiceRepeater.count > 0
     title: chooser.title + " — File Chooser"
     color: "transparent"
     background: Luma.WindowBackdrop { targetWindow: root; appearance: theme }
-    readonly property bool modalOpen: chooser.confirming || chooser.creatingFolder
-    header: Luma.WindowTitleBar { id: chrome; targetWindow: root; appearance: theme; canMinimize: false; canFullscreen: false; modalBlocked: root.modalOpen }
+    readonly property bool modalOpen: chooser.confirming || chooser.creatingFolder || placesMenu.visible || optionsPopup.visible
+    header: Luma.WindowTitleBar {
+        id: chrome; targetWindow: root; appearance: theme
+        canMinimize: false; canFullscreen: false; modalBlocked: root.modalOpen
+        caption: root.compact ? chooser.title : root.title
+    }
     font: theme.uiFont
     function fit() {
         let area = outputs.workArea;
@@ -21,6 +29,7 @@ ApplicationWindow {
     }
     Component.onCompleted: listing.forceActiveFocus()
     Connections { target: outputs; function onChanged() { if (root.visible) root.fit(); } }
+    onCompactChanged: if (!compact) { placesMenu.close(); optionsPopup.close(); }
     onClosing: event => { if (!chooser.closeReady) { event.accepted = false; chooser.cancel(); } }
     Shortcut { sequence: "Escape"; enabled: !root.modalOpen; onActivated: chooser.cancel() }
     Shortcut { sequence: "Ctrl+L"; enabled: !root.modalOpen; onActivated: { address.forceActiveFocus(); address.selectAll(); } }
@@ -28,7 +37,7 @@ ApplicationWindow {
     Shortcut { sequence: "Alt+Left"; enabled: back.enabled; onActivated: back.click() }
     Shortcut { sequence: "Alt+Right"; enabled: forward.enabled; onActivated: forward.click() }
     Shortcut { sequence: "Ctrl+H"; enabled: !root.modalOpen; onActivated: browser.setHidden(!browser.showHidden) }
-    Shortcut { sequence: "Ctrl+Shift+N"; enabled: chooser.canCreateFolder; onActivated: chooser.prepareFolder() }
+    Shortcut { sequence: "Ctrl+Shift+N"; enabled: !root.modalOpen && chooser.canCreateFolder; onActivated: chooser.prepareFolder() }
     Shortcut {
         sequence: "Ctrl+Space"
         enabled: chooser.multiple && listing.keyboardReady && browser.selectedRow >= 0
@@ -271,10 +280,29 @@ ApplicationWindow {
             if (chooser.creatingFolder) newFolder.open(); else newFolder.close();
         }
     }
+    Popup {
+        id: optionsPopup
+        anchors.centerIn: Overlay.overlay
+        width: Math.min(360, root.width - 20)
+        padding: 8
+        modal: true
+        focus: true
+        onOpened: {
+            if (filters.enabled && filters.visible) filters.forceActiveFocus()
+            else if (choiceRepeater.count) {
+                const option = choiceRepeater.itemAt(0)
+                if (option) (option.checkControl.visible ? option.checkControl : option.comboControl).forceActiveFocus()
+            }
+        }
+        onClosed: if (optionsButton.visible) optionsButton.forceActiveFocus()
+        contentItem: Item { id: popupOptions; implicitHeight: optionsControls.implicitHeight }
+    }
     ColumnLayout {
-        anchors.fill: parent; anchors.margins: 12; spacing: 8
+        anchors.fill: parent
+        anchors.margins: root.compact ? 6 : 12
+        spacing: root.compact ? 4 : 8
         enabled: !chooser.creatingFolder
-        Label { Layout.fillWidth: true; text: chooser.title; textFormat: Text.PlainText; font.bold: true; elide: Text.ElideRight; color: theme.tokens.colors.text }
+        Label { visible: !root.compact; Layout.fillWidth: true; text: chooser.title; textFormat: Text.PlainText; font.bold: true; elide: Text.ElideRight; color: theme.tokens.colors.text }
         Label { Layout.fillWidth: true; text: "Requested by " + chooser.application; textFormat: Text.PlainText; elide: Text.ElideRight; color: theme.tokens.colors.muted }
         Label {
             Layout.fillWidth: true; visible: chooser.modeName === "save-files"
@@ -283,6 +311,7 @@ ApplicationWindow {
         }
         RowLayout {
             Layout.fillWidth: true
+            spacing: root.compact ? 4 : 5
             ToolButton {
                 id: back
                 text: "‹"; Accessible.name: "Back"
@@ -296,13 +325,42 @@ ApplicationWindow {
                 onClicked: { browser.forward(); listing.forceActiveFocus(); }
             }
             ToolButton { id: up; text: "↑"; Accessible.name: "Parent folder"; onClicked: browser.up() }
-            FolderAddress { id: address; Layout.fillWidth: true; fileBrowser: browser; onSubmitted: listing.forceActiveFocus() }
+            FolderAddress { id: address; Layout.fillWidth: true; Layout.minimumWidth: 0; fileBrowser: browser; onSubmitted: listing.forceActiveFocus() }
             ToolButton { id: refresh; text: "↻"; Accessible.name: "Refresh"; onClicked: browser.refresh() }
+            ToolButton {
+                id: placesButton
+                visible: root.compact
+                text: qsTr("Places")
+                enabled: !chooser.busy && !browser.busy
+                onClicked: placesMenu.open()
+                Menu {
+                    id: placesMenu
+                    y: placesButton.height
+                    Instantiator {
+                        model: browser.places
+                        onObjectAdded: (index, item) => placesMenu.insertItem(index, item)
+                        onObjectRemoved: (index, item) => placesMenu.removeItem(item)
+                        delegate: MenuItem {
+                            required property int index
+                            required property var modelData
+                            text: modelData.label
+                            enabled: modelData.available
+                            onTriggered: { browser.place(index); Qt.callLater(listing.forceActiveFocus) }
+                        }
+                    }
+                }
+            }
+            ToolButton {
+                id: optionsButton
+                visible: root.compact && root.hasOptions
+                text: qsTr("Options…")
+                onClicked: optionsPopup.open()
+            }
         }
         RowLayout {
             Layout.fillWidth: true; Layout.fillHeight: true
             ListView {
-                id: places; Layout.preferredWidth: root.width < 650 ? 120 : 160; Layout.fillHeight: true; clip: true
+                id: places; visible: !root.compact; Layout.preferredWidth: root.width < 650 ? 120 : 160; Layout.fillHeight: true; clip: true
                 model: browser.places
                 delegate: ItemDelegate {
                     required property int index; required property var modelData
@@ -321,7 +379,7 @@ ApplicationWindow {
                     activeFocusOnTab: true
                     model: browser
                     currentIndex: browser.selectedRow
-                    readonly property int rowHeight: 36
+                    readonly property int rowHeight: root.compact ? 28 : 36
                     function navigateRows(distance, modifiers) {
                         const before = browser.selectedRow
                         chooser.stepSelection(distance, modifiers)
@@ -335,6 +393,13 @@ ApplicationWindow {
                     readonly property bool keyboardReady: interactionAllowed && activeFocus && !browser.busy && !chooser.busy
                     boundsBehavior: Flickable.StopAtBounds
                     onCurrentIndexChanged: if (currentIndex >= 0) positionViewAtIndex(currentIndex, ListView.Contain)
+                    onHeightChanged: Qt.callLater(revealSelection)
+                    function revealSelection() {
+                        if (currentIndex >= 0 && height > 0) {
+                            forceLayout();
+                            positionViewAtIndex(currentIndex, ListView.Contain);
+                        }
+                    }
                     FileNameJump {
                         id: nameJump
                         available: listing.keyboardReady
@@ -410,53 +475,74 @@ ApplicationWindow {
             Label { text: "File name"; color: theme.tokens.colors.text }
             TextField { id: filename; Layout.fillWidth: true; text: chooser.fileName; selectByMouse: true; Accessible.name: "Save file name"; onTextEdited: chooser.setFileName(text); onAccepted: chooser.accept(false) }
         }
-        ComboBox {
-            id: filters; visible: count > 0; enabled: count > 1; Layout.fillWidth: true; model: chooser.filterNames; currentIndex: chooser.filterIndex; onActivated: chooser.setFilter(currentIndex); Accessible.name: "File type filter"
-            contentItem: Label { text: filters.displayText; textFormat: Text.PlainText; elide: Text.ElideRight; verticalAlignment: Text.AlignVCenter }
-            delegate: ItemDelegate { required property string modelData; width: filters.width; contentItem: Label { text: modelData; textFormat: Text.PlainText; elide: Text.ElideRight } }
-        }
-        ScrollView {
-            id: choiceScroll
-            visible: choiceRepeater.count > 0
+        Item {
+            id: inlineOptions
+            visible: !root.compact && root.hasOptions
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(choiceColumn.implicitHeight, root.height / 4)
-            contentWidth: availableWidth; clip: true
-            ColumnLayout {
-                id: choiceColumn; width: choiceScroll.availableWidth
-                Repeater {
-                    id: choiceRepeater
-                    model: chooser.choiceOptions
-                    delegate: RowLayout {
-                        required property var modelData
-                        property alias checkControl: choiceCheck
-                        property alias comboControl: choiceCombo
-                        Layout.fillWidth: true
-                        Label { text: modelData.label; textFormat: Text.PlainText; color: theme.tokens.colors.text; Layout.fillWidth: true; elide: Text.ElideRight }
-                        CheckBox { id: choiceCheck; visible: modelData.options.length === 0; checked: modelData.selected === "true"; onToggled: chooser.setChoice(modelData.id, checked ? "true" : "false"); Accessible.name: modelData.label }
-                        ComboBox {
-                            id: choiceCombo; visible: modelData.options.length > 0; model: modelData.options; textRole: "label"; valueRole: "id"; Component.onCompleted: currentIndex = indexOfValue(modelData.selected); onActivated: chooser.setChoice(modelData.id, currentValue); Accessible.name: modelData.label
-                            contentItem: Label { text: choiceCombo.displayText; textFormat: Text.PlainText; elide: Text.ElideRight; verticalAlignment: Text.AlignVCenter }
-                            delegate: ItemDelegate { required property var modelData; width: choiceCombo.width; contentItem: Label { text: modelData.label; textFormat: Text.PlainText; elide: Text.ElideRight } }
+            Layout.preferredHeight: optionsControls.implicitHeight
+        }
+        ColumnLayout {
+            id: optionsControls
+            parent: root.compact ? popupOptions : inlineOptions
+            anchors.fill: parent
+            spacing: 8
+            ComboBox {
+                id: filters; visible: count > 0; enabled: count > 1; Layout.fillWidth: true; model: chooser.filterNames; currentIndex: chooser.filterIndex; onActivated: chooser.setFilter(currentIndex); Accessible.name: "File type filter"
+                contentItem: Label { text: filters.displayText; textFormat: Text.PlainText; elide: Text.ElideRight; verticalAlignment: Text.AlignVCenter }
+                delegate: ItemDelegate { required property string modelData; width: filters.width; contentItem: Label { text: modelData; textFormat: Text.PlainText; elide: Text.ElideRight } }
+            }
+            ScrollView {
+                id: choiceScroll
+                visible: choiceRepeater.count > 0
+                Layout.fillWidth: true
+                Layout.preferredHeight: Math.min(choiceColumn.implicitHeight, root.height / 4)
+                contentWidth: availableWidth; clip: true
+                ColumnLayout {
+                    id: choiceColumn; width: choiceScroll.availableWidth
+                    Repeater {
+                        id: choiceRepeater
+                        model: chooser.choiceOptions
+                        delegate: RowLayout {
+                            required property var modelData
+                            property alias checkControl: choiceCheck
+                            property alias comboControl: choiceCombo
+                            Layout.fillWidth: true
+                            Label { text: modelData.label; textFormat: Text.PlainText; color: theme.tokens.colors.text; Layout.fillWidth: true; elide: Text.ElideRight }
+                            CheckBox { id: choiceCheck; visible: modelData.options.length === 0; checked: modelData.selected === "true"; onToggled: chooser.setChoice(modelData.id, checked ? "true" : "false"); Accessible.name: modelData.label }
+                            ComboBox {
+                                id: choiceCombo; visible: modelData.options.length > 0; model: modelData.options; textRole: "label"; valueRole: "id"; Component.onCompleted: currentIndex = indexOfValue(modelData.selected); onActivated: chooser.setChoice(modelData.id, currentValue); Accessible.name: modelData.label
+                                contentItem: Label { text: choiceCombo.displayText; textFormat: Text.PlainText; elide: Text.ElideRight; verticalAlignment: Text.AlignVCenter }
+                                delegate: ItemDelegate { required property var modelData; width: choiceCombo.width; contentItem: Label { text: modelData.label; textFormat: Text.PlainText; elide: Text.ElideRight } }
+                            }
                         }
                     }
                 }
             }
         }
-        Label { Layout.fillWidth: true; text: (chooser.creatingFolder ? "" : chooser.message) || browser.error; textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: theme.tokens.colors.muted }
+        Label { visible: !root.compact || text.length > 0; Layout.fillWidth: true; text: (chooser.creatingFolder ? "" : chooser.message) || browser.error; textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: theme.tokens.colors.muted }
         RowLayout {
             Layout.fillWidth: true
-            Button {
+            spacing: root.compact ? 4 : 5
+            component FooterButton: Button {
+                horizontalPadding: root.compact ? 6 : padding + 2
+                Layout.preferredWidth: root.compact ? contentItem.implicitWidth + leftPadding + rightPadding : implicitWidth
+                Layout.preferredHeight: root.compact ? 28 : implicitHeight
+            }
+            FooterButton {
                 id: newFolderButton
                 visible: chooser.modeName !== "open"
-                text: "New Folder…"
+                text: root.compact ? qsTr("New…") : "New Folder…"
+                Accessible.name: "New Folder…"
                 enabled: chooser.canCreateFolder
                 onClicked: chooser.prepareFolder()
             }
-            Label { id: selectionCount; Layout.fillWidth: true; text: browser.selectedCount + " selected"; color: theme.tokens.colors.muted }
-            Button { id: currentFolder; visible: chooser.modeName === "directory" || chooser.modeName === "save-files"; text: "Use this folder"; enabled: !chooser.busy && !browser.busy; onClicked: chooser.accept(true) }
-            Button { id: cancel; text: "Cancel"; onClicked: chooser.cancel() }
-            Button {
+            Label { id: selectionCount; visible: !root.compact || chooser.multiple; Layout.fillWidth: true; text: browser.selectedCount + " selected"; color: theme.tokens.colors.muted }
+            Item { visible: !selectionCount.visible; Layout.fillWidth: true }
+            FooterButton { id: currentFolder; visible: chooser.modeName === "directory" || chooser.modeName === "save-files"; text: "Use this folder"; enabled: !chooser.busy && !browser.busy; onClicked: chooser.accept(true) }
+            FooterButton { id: cancel; text: "Cancel"; onClicked: chooser.cancel() }
+            FooterButton {
                 id: accept
+                Layout.maximumWidth: root.compact ? 120 : Infinity
                 enabled: !root.modalOpen && !chooser.busy && !browser.busy
                 Accessible.name: chooser.acceptLabel
                 contentItem: Label {
@@ -494,7 +580,7 @@ ApplicationWindow {
             for (let i = 0; i < reviewRepeater.count; ++i) { let item = reviewRepeater.itemAt(i); review.push({text:item.text,textFormat:item.textFormat,geometry:box(item)}); }
             chooser.recordUi({chrome:chrome.diagnostics(),resizeFrame:chrome.resizeFrame.diagnostics(),visible:root.visible,width:root.width,height:root.height,path:browser.path,generation:browser.generation,busy:browser.busy,choiceControls:controls,reviewLabels:review,review:box(reviewScroll),reviewFocused:reviewScope.activeFocus,reviewFocusPending:overwrite.reviewFocusPending,
                 active:root.active,showHidden:browser.showHidden,addressFocused:address.activeFocus,address:box(address),addressText:address.text,filename:box(filename),accept:box(accept),cancel:box(cancel),currentFolder:box(currentFolder),filter:box(filters),listing:box(listing),listingFocused:listing.activeFocus,
-                back:box(back),forward:box(forward),filterPopupOpen:filters.popup.opened,filterHighlighted:filters.highlightedIndex,
+                back:box(back),forward:box(forward),places:box(placesButton),placesOpen:placesMenu.opened,options:box(optionsButton),optionsOpen:optionsPopup.opened,filterPopupOpen:filters.popup.opened,filterHighlighted:filters.highlightedIndex,
                 overwriteVisible:overwrite.visible,overwriteReady:overwrite.opened,overwriteYes:box(overwrite.standardButton(Dialog.Yes)),overwriteNo:box(overwrite.standardButton(Dialog.No)),
                 newFolder:box(newFolderButton),newFolderOpen:newFolder.visible,folderName:box(folderName),createFolder:box(createFolder),rows:rows});
         }
