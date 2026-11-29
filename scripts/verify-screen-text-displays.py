@@ -123,6 +123,7 @@ def exercise(desk, a11y, secondary, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='screen-text-displays-', dir=ROOT/'.local/verification'))
     home, profile, run = base/'home', base/'profile', base/'live'
@@ -138,7 +139,7 @@ def main():
         'scripts/portal_screenshot_ui.py', 'portal/SelectRegion.qml', 'crates/luma-compositor/src/screenshot.rs',
         'crates/luma-compositor/src/winit.rs', 'crates/luma-compositor/src/winit/render.rs',
         'screen_text/main.py', 'screen_text/ScreenText.qml', 'shell/main.py', 'scripts/application_service.py'))]
-    result = dict(passed=False, remote=args.remote_input, checks=[], source_sha256={
+    result = dict(passed=False, remote=args.remote_input, profile=args.profile, checks=[], source_sha256={
         str(path.relative_to(ROOT)): sha256(path.read_bytes()).hexdigest() for path in paths})
 
     def record(name):
@@ -147,7 +148,7 @@ def main():
 
     reference = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     identity = [path_identity(path) for path in reference]
-    flags = ['--with-screen-text', '--with-virtual-dual-output', '--virtual-secondary-scale', '1.5']
+    flags = ['--with-screen-text', '--with-virtual-dual-output', '--virtual-secondary-scale', '1.5', '--profile', args.profile]
     if not args.remote_input:
         flags += ['--max-output-size', '3200x2400']
     try:

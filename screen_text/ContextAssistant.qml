@@ -14,7 +14,7 @@ ApplicationWindow {
     readonly property bool compact: width < 600
     readonly property bool shortWindow: height < 180
     property int compactSection: 0
-    visible: !reader.hiddenForCapture
+    visible: true
     color: "transparent"
     font: theme.uiFont
     palette: Luma.ControlPalette { appearance: theme }

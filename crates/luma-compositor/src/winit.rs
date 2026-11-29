@@ -1277,23 +1277,29 @@ pub fn init_winit(
                         .is_none()
                         .then(|| state.take_screencast_frame(&presented, size))
                         .flatten();
-                    let (window_screenshot, screenshot) = match screenshot {
+                    let (window_screenshot, mut screenshot) = match screenshot {
                         Some(request) if request.window().is_some() => (Some(request), None),
                         other => (None, other),
                     };
                     let window_screenshot = window_screenshot
                         .or_else(|| screencast.take_if(|request| request.window().is_some()));
+                    let filtered = screenshot
+                        .as_ref()
+                        .and_then(|request| request.filtered_scene(&presented));
+                    let intermediate = if filtered.is_some() {
+                        screenshot.take()
+                    } else {
+                        screencast.take_if(|_| state.cursor.surface().is_some())
+                    };
                     let (capture, frame_render) = {
                         let (renderer, mut framebuffer) = backend.bind().unwrap();
                         let mut capture = None;
-                        if let Some(request) =
-                            screencast.take_if(|_| state.cursor.surface().is_some())
-                        {
-                            // Read the cursor-free scene before painting the actual
-                            // host frame. The intermediate pass must never present.
+                        if let Some(request) = intermediate {
+                            // The capture can omit the pointer or the requester.
+                            // Only the ordinary scene below reaches the host.
                             canvas.render(
                                 state,
-                                &presented,
+                                filtered.as_deref().unwrap_or(&presented),
                                 renderer,
                                 &mut framebuffer,
                                 size,
@@ -1316,7 +1322,7 @@ pub fn init_winit(
                             render::HostFrame {
                                 trace: trace.is_some(),
                                 copy_to_egl: screenshot.is_some(),
-                                // The cursor-free capture pass may have updated the retained scene
+                                // The capture pass may have updated the retained scene
                                 // without publishing any of those pixels to the host.
                                 force_upload: force_upload || capture.is_some(),
                                 draw_cursor: true,

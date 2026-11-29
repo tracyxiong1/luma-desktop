@@ -79,7 +79,7 @@ struct Review {
 }
 
 enum ReviewKind {
-    Consent,
+    Consent { omitted_clients: Vec<ClientId> },
     Region,
     WindowList(Vec<Window>),
 }
@@ -98,6 +98,7 @@ pub(crate) struct Request {
     regions: Option<Vec<Rectangle<i32, Physical>>>,
     crop: Option<Rectangle<i32, Physical>>,
     window: Option<Window>,
+    omitted_clients: Vec<ClientId>,
 }
 
 pub(crate) struct Captured {
@@ -157,6 +158,21 @@ pub(crate) fn peer_waiting(peer: &OwnedFd) -> bool {
 }
 
 impl Luma {
+    fn screenshot_requester_clients(&self, pid: i32) -> Vec<ClientId> {
+        // Bind the private request to the caller's current Wayland connections
+        // when consent starts. Window titles and X11 PID properties are untrusted.
+        self.mapped_windows
+            .iter()
+            .filter_map(|window| window.toplevel()?.wl_surface().client())
+            .filter(|client| {
+                client
+                    .get_credentials(&self.display_handle)
+                    .is_ok_and(|credentials| credentials.pid == pid)
+            })
+            .map(|client| client.id())
+            .collect()
+    }
+
     fn retire_screenshot_backend(&mut self) {
         self.screenshot.invalidate();
         self.revoke_application_choosers();
@@ -208,7 +224,7 @@ impl Luma {
         if let Some(review) = self
             .screenshot
             .review
-            .take_if(|review| !matches!(review.kind, ReviewKind::Consent))
+            .take_if(|review| !matches!(review.kind, ReviewKind::Consent { .. }))
         {
             self.display_handle
                 .backend_handle()
@@ -435,6 +451,7 @@ impl Request {
             regions: None,
             crop: Some(crop),
             window: None,
+            omitted_clients: Vec::new(),
         }
     }
 
@@ -456,11 +473,27 @@ impl Request {
             regions: None,
             crop: None,
             window: Some(window),
+            omitted_clients: Vec::new(),
         }
     }
 
     pub(crate) fn window(&self) -> Option<&Window> {
         self.window.as_ref()
+    }
+
+    pub(crate) fn filtered_scene(&self, presented: &[Window]) -> Option<Vec<Window>> {
+        (!self.omitted_clients.is_empty()).then(|| {
+            presented
+                .iter()
+                .filter(|window| {
+                    !window
+                        .wl_surface()
+                        .and_then(|surface| surface.client())
+                        .is_some_and(|client| self.omitted_clients.contains(&client.id()))
+                })
+                .cloned()
+                .collect()
+        })
     }
 
     pub(crate) fn read(
@@ -667,8 +700,18 @@ pub(crate) fn install(
                         let _ = send(&peer, &[0; 8], SendFlags::DONTWAIT | SendFlags::NOSIGNAL);
                     }
                 }
-                ([b'P'], Some(review_socket), None) if state.screenshot.pending.is_none() => {
-                    if !state.attach_screenshot_review(review_socket, ReviewKind::Consent) {
+                ([b'P', requester @ ..], Some(review_socket), None)
+                    if matches!(requester.len(), 0 | 4) && state.screenshot.pending.is_none() =>
+                {
+                    let omitted_clients = requester
+                        .try_into()
+                        .ok()
+                        .map(i32::from_le_bytes)
+                        .map_or_else(Vec::new, |pid| state.screenshot_requester_clients(pid));
+                    if !state.attach_screenshot_review(
+                        review_socket,
+                        ReviewKind::Consent { omitted_clients },
+                    ) {
                         return Ok(PostAction::Continue);
                     }
                     state.screenshot.invalidate();
@@ -707,8 +750,11 @@ pub(crate) fn install(
                     if let Some(review) = state
                         .screenshot
                         .review
-                        .take_if(|review| matches!(review.kind, ReviewKind::Consent))
+                        .take_if(|review| matches!(review.kind, ReviewKind::Consent { .. }))
                     {
+                        let ReviewKind::Consent { omitted_clients } = review.kind else {
+                            unreachable!()
+                        };
                         tracing::info!(
                             epoch = state.screenshot.epoch,
                             "Queued a screenshot frame request"
@@ -721,6 +767,7 @@ pub(crate) fn install(
                             regions: (*opcode == b'T').then(Vec::new),
                             crop: None,
                             window: None,
+                            omitted_clients,
                         });
                         state.needs_redraw = true;
                     }

@@ -72,10 +72,11 @@ class Screenshot:
     async def exchange(self, packet, fd=None, *, timeout=FRAME_TIMEOUT, reply_sizes=(8,)):
         return await exchange_frame_request(self.channel, packet, fd, timeout=timeout, reply_sizes=reply_sizes)
 
-    async def start(self, review_socket, require_storage):
+    async def start(self, review_socket, require_storage, requester=None):
         if require_storage and sum(1 for _ in self.directory.iterdir()) >= MAX_SCREENSHOTS:
             raise OSError('Screenshot storage limit reached')
-        return await self.exchange(b'P', review_socket.fileno())
+        packet = b'P' if requester is None else b'P' + struct.pack('<i', requester)
+        return await self.exchange(packet, review_socket.fileno())
 
     async def start_window_list(self, review_socket, requester):
         reply = await self.exchange(b'L' + struct.pack('<i', requester), review_socket.fileno(),

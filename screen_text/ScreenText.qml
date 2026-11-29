@@ -11,7 +11,7 @@ ApplicationWindow {
     minimumWidth: 280
     minimumHeight: 132
     readonly property bool compact: width < 380 || height < 250
-    visible: !reader.hiddenForCapture
+    visible: true
     color: "transparent"
     font: theme.uiFont
     palette: Luma.ControlPalette { appearance: theme }

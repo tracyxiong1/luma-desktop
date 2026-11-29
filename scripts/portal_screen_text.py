@@ -141,9 +141,9 @@ class ScreenTextService:
         await send(writer, 'expired')
 
     async def read_text(self, value, pid, for_window):
-        request = {'app_id': 'Local session app', 'mode': 'region', 'purpose': 'screen-text'}
+        request = {'app_id': 'Local session app', 'mode': 'region', 'purpose': 'screen-text', 'requester': pid}
         if for_window:
-            consent = dict(request, mode='window-list', requester=pid)
+            consent = dict(request, mode='window-list')
         else:
             consent = request
         epoch, decision = await self.backend.screenshot_ui(value, consent)

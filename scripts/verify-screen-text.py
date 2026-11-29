@@ -112,7 +112,7 @@ def exercise(desk, a11y, commands, report, record):
         retarget(app_pid)
         click(desk, a11y, current, 'Screen Text', 'Read Screen…')
         prompt = target('Screen Text Request')
-        assert not window(desk, APP) and not list(images.iterdir())
+        assert window(desk, APP)['id'] == app['id'] and not list(images.iterdir())
         return prompt
 
     def choose():
@@ -128,7 +128,8 @@ def exercise(desk, a11y, commands, report, record):
     def result():
         picker = choose()
         select_area(desk, a11y, picker)
-        wait(lambda: window(desk, APP), 'result window is restored after capture', 18)
+        wait(lambda: (current := window(desk, APP)) and current['id'] == app['id'] and current['active'],
+             'the original window is active after capture', 18)
         retarget(app_pid)
         value = wait(lambda: node.get('text') if (node := a11y.find('Recognized text')) else None,
                      'OCR result reaches the actual accessible field', 12)
@@ -139,7 +140,19 @@ def exercise(desk, a11y, commands, report, record):
         return value
 
     if report['compact']:
+        def covers_marker():
+            current = window(desk, APP)
+            return (current and current['x'] <= 65 and current['y'] <= 195
+                    and current['x']+current['width'] >= 485 and current['y']+current['height'] >= 250)
+
+        if not covers_marker():
+            x, y = app['x']+160, app['y']+20
+            desk.send('mousemove', x, y, 'mousedown', 1, 'mousemove', x+16, y+16, 'sleep', '.12',
+                      'mousemove', 184, 80, 'sleep', '.12', 'mouseup', 1)
+        wait(covers_marker, 'the requester covers the source wallpaper before starting')
+        shot(desk, 'requester-visible')
         value = result()
+        record('the approved snapshot reveals the covered text without withdrawing the requesting window')
         result_window_id = window(desk, APP)['id']
 
         def resize(width, height):

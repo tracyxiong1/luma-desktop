@@ -150,7 +150,8 @@ class Backend:
                 request = dict(request, windows=windows)
             elif frame is None:
                 require_storage = request['mode'] != 'color' and request.get('purpose') != 'screen-text'
-                epoch = await self.screenshot.start(server, require_storage=require_storage)
+                epoch = await self.screenshot.start(server, require_storage=require_storage,
+                                                    requester=request.get('requester'))
             else:
                 await self.screenshot.attach_picker(epoch, server)
             if value['cancelled']:

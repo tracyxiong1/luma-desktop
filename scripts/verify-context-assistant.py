@@ -228,13 +228,11 @@ def compact_layout(desk, a11y, report, record):
             ui.click('Add Source…')
             ui.click(action)
             ui.portal(prompt)
+            assert desk.window(APP)['id'] == window_id
             desk.send('key', 'Escape')
-            wait(lambda: desk.window(APP) and not desk.window(PORTAL), 'the canceled compact capture retires')
-            current = ui.restore()
-            if not current['active']:
-                desk.send('keydown', 'Super_L', 'key', 'Tab', 'keyup', 'Super_L')
-                wait(lambda: (window := desk.window(APP)) and window['active'], 'the app switcher returns to the assistant')
-                report.setdefault('foreground_restored_via_switcher', []).append(action)
+            wait(lambda: (current := desk.window(APP)) and current['id'] == window_id and current['active']
+                 and not desk.window(PORTAL), 'canceling capture returns focus to the original assistant window')
+            ui.restore()
             a11y.node('Screen selection canceled.')
         SHARED['shot'](desk, 'compact-after-capture')
         ui.click('Search')

@@ -39,7 +39,6 @@ class ScreenText(QObject):
         self.path = Path(os.environ['XDG_RUNTIME_DIR'])/'screen-text.sock'
         self.status = 'idle'
         self.result = ''
-        self.hide_while_waiting = False
         self.socket = None
         self.data = bytearray()
 
@@ -50,10 +49,6 @@ class ScreenText(QObject):
     @Property(bool, notify=changed)
     def waiting(self):
         return self.status == 'waiting'
-
-    @Property(bool, notify=changed)
-    def hiddenForCapture(self):
-        return self.waiting and self.hide_while_waiting
 
     @Property(str, notify=changed)
     def text(self):
@@ -114,7 +109,6 @@ class ScreenText(QObject):
 
     def request(self, mode):
         self.detach()
-        self.hide_while_waiting = mode == b'T'
         channel = QLocalSocket(self)
         self.socket = channel
         channel.setReadBufferSize(MAX_REPLY + 1)
