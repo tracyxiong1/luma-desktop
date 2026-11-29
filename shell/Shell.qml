@@ -29,6 +29,7 @@ ApplicationWindow {
     title: "Luma"
     color: theme.tokens.colors.transparent
     readonly property int dockHorizontalSpacing: width < 400 ? theme.tokens.space.md : theme.tokens.space.section
+    readonly property bool compactSwitcher: width < 400 && switcherState.active
     readonly property int availableDockPopupHeight: Math.max(1,
         desktop.dockGeometry.y - topPanel.height - theme.tokens.space.md)
     readonly property int dockWorkspaceMenuHeight: Math.min(480, availableDockPopupHeight)
@@ -52,6 +53,8 @@ ApplicationWindow {
         return -1
     }
     readonly property var selectedEntry: selectedIndex >= 0 ? switcherState.entries[selectedIndex] : ({})
+    readonly property string switcherHint: selectedEntry.minimized ? "Minimized · restore on switch"
+        : switcherState.keyboard ? "Release Super · Esc cancels" : "Enter to switch · Esc cancels"
     Luma.MotionValue {
         id: switcherProgress
         duration: theme.tokens.motion.switcher
@@ -289,8 +292,9 @@ ApplicationWindow {
         }
     }
     component SwitcherButton: Button {
-        Layout.preferredHeight: 54
+        Layout.preferredHeight: shellWindow.compactSwitcher ? 30 : 54
         Layout.preferredWidth: 32
+        Layout.fillWidth: shellWindow.compactSwitcher
         focusPolicy: Qt.NoFocus
         padding: theme.tokens.space.none
         property var pressedGeneration: 0
@@ -312,10 +316,13 @@ ApplicationWindow {
             anchors.margins: theme.tokens.space.section
             anchors.leftMargin: shellWindow.dockHorizontalSpacing
             anchors.rightMargin: shellWindow.dockHorizontalSpacing
+            anchors.topMargin: shellWindow.compactSwitcher ? theme.tokens.space.md : theme.tokens.space.section
+            anchors.bottomMargin: anchors.topMargin
             spacing: shellWindow.dockHorizontalSpacing
             DockButton {
                 id: launcherButton
                 dockKey: "launcher"
+                visible: !shellWindow.compactSwitcher
                 Layout.preferredWidth: 54
                 Layout.preferredHeight: 54
                 text: "L"
@@ -1128,6 +1135,7 @@ ApplicationWindow {
                 }
             }
             ColumnLayout {
+                visible: !shellWindow.compactSwitcher
                 Layout.minimumWidth: 58
                 Layout.preferredWidth: 58
                 Layout.maximumWidth: 58
@@ -2211,12 +2219,15 @@ ApplicationWindow {
                     }
                 }
             }
-            RowLayout {
+            GridLayout {
                 visible: shellWindow.switcherState.active
                 Layout.fillWidth: true
-                Layout.preferredHeight: 54
-                spacing: theme.tokens.space.sm
+                Layout.preferredHeight: shellWindow.compactSwitcher ? 72 : 54
+                columns: shellWindow.compactSwitcher ? 4 : 5
+                columnSpacing: theme.tokens.space.sm
+                rowSpacing: theme.tokens.space.xs
                 ColumnLayout {
+                    Layout.columnSpan: shellWindow.compactSwitcher ? 4 : 1
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
                     spacing: theme.tokens.space.hairline
@@ -2229,6 +2240,7 @@ ApplicationWindow {
                         text: (shellWindow.switcherState.mode === "windows" ? "Windows" : "Applications")
                             + " · " + (shellWindow.selectedIndex + 1) + " / " + shellWindow.switcherState.entries.length
                             + (shellWindow.switcherState.truncated ? " · Recent subset" : "")
+                            + (shellWindow.compactSwitcher ? " · " + shellWindow.switcherHint : "")
                     }
                     Label {
                         Layout.fillWidth: true
@@ -2242,12 +2254,11 @@ ApplicationWindow {
                     }
                     Label {
                         Layout.fillWidth: true
+                        visible: !shellWindow.compactSwitcher
                         elide: Text.ElideRight
                         font.pixelSize: theme.tokens.font.caption
                         color: theme.tokens.colors.muted
-                        text: shellWindow.selectedEntry.minimized ? "Minimized · restore on switch"
-                            : shellWindow.switcherState.keyboard ? "Release Super · Esc cancels"
-                            : "Enter to switch · Esc cancels"
+                        text: shellWindow.switcherHint
                     }
                     Rectangle {
                         id: switcherTrack

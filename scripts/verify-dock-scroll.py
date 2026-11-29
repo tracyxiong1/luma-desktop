@@ -207,11 +207,106 @@ def exercise_keyboard_resize(desk, record, result):
     record('Space activates the original application after the layout roundtrip', window=window['id'])
 
 
+def exercise_compact_switcher(desk, record, result):
+    def view():
+        return SESSION['read'](desk.run/'shell-state.json').get('switcher_ui', {})
+
+    def dock_frame():
+        return next((w for w in desk.state()['windows'] if w['shell_panel'] == 'dock'
+                     and w['visible'] and w['buffer']), None)
+
+    def resize(width, height):
+        subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), str(width), str(height)],
+                       env=desk.env, check=True, timeout=5)
+        wait(lambda: (out := desk.state()['outputs'][0])['width'] == width and out['height'] == height,
+             'the private output resizes')
+        dock_width = min(520, width - 32)
+        return wait(lambda: dock if (dock := dock_frame()) and dock['width'] == dock_width
+                    and dock['buffer']['width'] == dock_width else None, 'the Dock presents its new width')
+
+    def click(name):
+        box = wait(lambda: box if (box := view().get('buttons', {}).get(name))
+                   and box['visible'] and box['enabled'] else None, 'the actual ' + name + ' button is available')
+        desk.click(dock_frame(), box)
+
+    def switcher():
+        return desk.state()['switcher']
+
+    def start():
+        click('apps')
+        return wait(lambda: state if (state := switcher())['active'] and len(state['entries']) >= 3 else None,
+                    'the real app switcher opens with several choices')
+
+    def active_application_window():
+        return next((w['id'] for w in desk.state()['windows'] if w['role'] == 'application' and w['active']), None)
+
+    wait(lambda: len(view().get('dock_buttons', [])) == 4, 'four real apps populate the Dock')
+    notes = wait(lambda: desk.window('org.luma.Probe'), 'the original Notes window is mapped')
+    origin = notes['id']
+    activate_window(desk.control, desk.run, origin, desk.send)
+    wait(lambda: active_application_window() == origin, 'the original Notes window has focus')
+    original = start()
+    dock = resize(320, 360)
+    names = ('previous', 'next', 'confirm', 'cancel')
+
+    def fit():
+        current = view()
+        if not current.get('active') or current['generation'] != original['generation']:
+            return None
+        controls = {name: current['buttons'][name] for name in names}
+        track = current['motion']['track']
+        result['compact_switcher'] = dict(track=track, controls=controls, dock_width=dock['width'],
+                                          selected_name=current['name'], scope=current['scopeText'],
+                                          generation=current['generation'], selected=current['selected'])
+        return (current['name'] and track['width'] >= 160 and all(box['enabled'] and box['visible']
+                and 0 <= box['x'] < box['x']+box['width'] <= dock['width']
+                and 0 <= box['y'] < box['y']+box['height'] <= dock['height']
+                and track['y']+track['height'] <= box['y'] for box in controls.values()))
+
+    shot = desk.run/'compact-switcher.png'
+    try:
+        wait(fit, 'the compact switcher has a readable status row and four visible actions', 5)
+    finally:
+        capture(desk.session['display'], desk.session['xauthority'], shot, desk.session['host_window'])
+    assert switcher()['selected'] == original['selected']
+    record('the same switcher selection survives narrowing with a full-width status and four fitted actions',
+           **result['compact_switcher'])
+
+    click('next')
+    wait(lambda: switcher()['selected'] != original['selected'], 'real Next advances the compact selection')
+    click('previous')
+    wait(lambda: switcher()['selected'] == original['selected'], 'real Previous restores the selection')
+    click('cancel')
+    wait(lambda: not switcher()['active'] and active_application_window() == origin,
+         'real Cancel closes the compact preview and keeps the original window')
+    record('compact pointer Next, Previous and Cancel preserve the originating window')
+
+    click('desktops')
+    wait(lambda: view().get('workspace_menu', {}).get('native_focused'), 'the original Desktops menu is reachable again')
+    desk.send('key', 'Escape')
+    wait(lambda: not view().get('workspace_menu', {}).get('visible'), 'Escape closes the Desktops menu')
+    preview = start()
+    selected = next(e for e in preview['entries'] if e['id'] == preview['selected'])
+    if selected['window'] == origin:
+        click('next')
+        preview = wait(lambda: current if (current := switcher())['selected'] != preview['selected'] else None,
+                       'choose another application')
+        selected = next(e for e in preview['entries'] if e['id'] == preview['selected'])
+    assert selected['window'] != origin
+    click('confirm')
+    wait(lambda: not switcher()['active'] and active_application_window() == selected['window'],
+         'real Switch activates the compact preview target')
+    record('normal Dock controls return and compact Switch activates the chosen original application',
+           target=selected['window'])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
-    parser.add_argument('--keyboard-resize', action='store_true', help='verify the focused Dock while resizing a dual output')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--keyboard-resize', action='store_true', help='verify the focused Dock while resizing a dual output')
+    modes.add_argument('--compact-switcher', action='store_true', help='verify the active switcher at 320×360')
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='dock-scroll-', dir=ROOT / '.local/verification'))
     print(base, flush=True)
@@ -243,6 +338,8 @@ def main():
                 desk = SESSION['Desktop'](run, session, control, remote)
                 if args.keyboard_resize:
                     exercise_keyboard_resize(desk, record, result)
+                elif args.compact_switcher:
+                    exercise_compact_switcher(desk, record, result)
                 else:
                     exercise(desk, record, result)
         assert process.returncode == 0 and [path_identity(path) for path in refs] == before
