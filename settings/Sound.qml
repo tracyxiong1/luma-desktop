@@ -11,20 +11,27 @@ ScrollView {
     Component.onCompleted: soundOutput.watch(watching)
     clip: true
     contentWidth: availableWidth
+    onHeightChanged: if (visible) Qt.callLater(settingsWindow.revealFocusedControl)
+    onContentHeightChanged: if (visible) Qt.callLater(settingsWindow.revealFocusedControl)
 
-    function diagnostics() {
+    function outputControls() {
         const devices = []
         for (let index = 0; index < outputs.count; ++index) {
             const row = outputs.itemAt(index)
-            if (row) devices.push({name: row.modelData.name, box: settingsWindow.box(row)})
+            if (row) devices.push(row)
         }
+        return devices
+    }
+
+    function focusControls() {
+        return [...outputControls(), volume, mute]
+    }
+
+    function diagnostics() {
+        const devices = outputControls().map(row => ({name: row.modelData.name, box: settingsWindow.box(row)}))
         return {watching: watching, state: sound, devices: devices,
             slider: settingsWindow.box(volume), mute: settingsWindow.box(mute),
             dragging: track.currentGesture, status: outputStatus.text}
-    }
-
-    function reveal(control) {
-        if (control.activeFocus && visible) settingsWindow.revealControl(control)
     }
 
     component SoundButton: Button {
@@ -41,7 +48,6 @@ ScrollView {
         }
         Accessible.onPressAction: if (enabled && visible) apply(true)
         Accessible.pressed: pressed
-        onActiveFocusChanged: if (activeFocus) Qt.callLater(root.reveal, button)
     }
 
     ColumnLayout {
@@ -131,7 +137,6 @@ ScrollView {
                             event.accepted = true
                             setPercent(event.key === Qt.Key_Home ? from : to, false)
                         }
-                        onActiveFocusChanged: if (activeFocus) Qt.callLater(root.reveal, volume)
                         MouseArea {
                             id: track
                             anchors.fill: parent

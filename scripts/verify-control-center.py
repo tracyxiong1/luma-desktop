@@ -463,6 +463,87 @@ def exercise_settings(desk, a11y, audio, record, configured):
     record('the service recovers inside the original Settings window after the stale controls disappear')
 
 
+def exercise_compact_settings(desk, a11y, audio, record, result):
+    app = 'org.luma.Settings'
+    original = desk.open_app('System Settings', app)
+    wait(lambda: a11y.request('retarget', pid=original['pid']), 'real Settings AT-SPI registration')
+
+    def ui():
+        return helpers.read(desk.run/'display-settings.json').get('ui', {})
+
+    def target(name):
+        state = ui()
+        sound = state['sound']
+        return sound[name] if name in ('slider', 'mute') else next(
+            row['box'] for row in sound['devices'] if row['name'] == name)
+
+    def reveal(name, stage):
+        def visible():
+            state = ui()
+            box, view = target(name), state['viewport']
+            result['last_focus_check'] = dict(stage=stage, control=box, viewport=view, content_y=state['content_y'])
+            if (box['focused'] and not state['scrolling'] and view['x'] <= box['x']
+                    and box['x'] + box['width'] <= view['x'] + view['width']
+                    and view['y'] <= box['y'] and box['y'] + box['height'] <= view['y'] + view['height']):
+                return result['last_focus_check']
+
+        return wait(visible, 'the focused Sound control is visible after ' + stage, 5)
+
+    def tab_to(name, direction='Tab'):
+        for _ in range(20):
+            if target(name)['focused']:
+                return
+            desk.send('key', direction)
+            time.sleep(.08)
+        raise AssertionError(f'Settings did not focus {name}')
+
+    desk.send('key', 'ctrl+f')
+    a11y.node('Find a setting', 'text', focused=True)
+    desk.send('type', '--clearmodifiers', '--', 'volume')
+    wait(lambda: ui()['finder']['names'] == ['Sound'], 'setting search matches the Sound page')
+    desk.send('key', 'Return')
+    a11y.node('Sound', 'heading')
+    wait(lambda: len(ui()['sound']['devices']) == 6, 'six real PulseAudio outputs arrive')
+    tab_to('slider')
+    before = reveal('slider', 'keyboard focus on the wide page')
+
+    subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), '640', '480'],
+                   env=desk.env, check=True, timeout=5)
+
+    def narrowed():
+        window = desk.window(app)
+        if (window and not window['layout_pending'] and (window['width'], window['height']) == (320, 332)
+                and ui()['compact_width'] and ui()['viewport']['width'] == 320):
+            return window
+
+    compact = wait(narrowed, 'the original Sound window shrinks to the compact primary')
+    assert (compact['id'], compact['pid']) == (original['id'], original['pid'])
+    assert target('slider')['focused']
+    resized = reveal('slider', 'shrinking the viewport')
+    desk.send('key', 'Right')
+    wait(lambda: ui()['sound']['state']['volume'] == 45 and audio.volumes('luma_a') == (45, 22.5),
+         'the original focused slider still updates both actual channels')
+    record('the focused slider stays visible and connected to the same output after narrowing', before=before, after=resized)
+
+    for index in (5, 6):
+        audio.call('load-module', 'module-null-sink', f'sink_name=luma_extra{index}',
+                   f'sink_properties=device.description=Luma_Display_{index}')
+    wait(lambda: len(ui()['sound']['devices']) == 8, 'two additional PulseAudio outputs arrive')
+    expanded = reveal('slider', 'adding output rows')
+    assert expanded['content_y'] > resized['content_y'], (resized, expanded)
+    record('hotplug scrolls the same focused slider into view as the output list grows', after=expanded)
+
+    tab_to('mute')
+    reveal('mute', 'moving keyboard focus to Mute')
+    desk.send('key', 'space')
+    wait(lambda: ui()['sound']['state']['muted'] and audio.sink('luma_a')['mute'], 'the visible Mute updates the daemon')
+    tab_to('Luma_Display_6', 'shift+Tab')
+    selected = reveal('Luma_Display_6', 'reverse keyboard navigation to an output')
+    desk.send('key', 'space')
+    wait(lambda: audio.default() == 'luma_extra6', 'the visible output row becomes the actual default')
+    record('Tab and Shift+Tab reveal both Mute and the last audio device on the compact page', device=selected)
+
+
 def exercise_compact_panel(desk, a11y, audio, record, result):
     def center():
         return helpers.read(desk.run/'shell-state.json').get('top_panel', {}).get('control_center', {})
@@ -558,10 +639,13 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--settings', action='store_true', help='exercise System Settings Sound')
+    modes.add_argument('--compact-settings', action='store_true', help='exercise focused Sound controls while the layout shrinks and grows')
     modes.add_argument('--compact-panel', action='store_true', help='exercise an expanded popup on a compact dual output')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     args = parser.parse_args()
-    feature = 'settings-sound' if args.settings else 'control-center'
+    settings_mode = args.settings or args.compact_settings
+    compact_mode = args.compact_panel or args.compact_settings
+    feature = 'settings-sound' if settings_mode else 'control-center'
     base = ROOT/'.local/verification'/f'{feature}-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home = base/'home'
     home.mkdir(parents=True, mode=0o700)
@@ -571,9 +655,10 @@ def main():
              *[ROOT/'scripts'/name for name in ('run-session.py', 'verify-session-profile.py',
                  'verify-shell-accessibility.py', 'validation_dock.py', 'validation_remote.py', 'capture.py')],
              ROOT/'tests/clients/atspi_probe.py', *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
-    if args.settings:
+    if settings_mode:
         paths += [ROOT/'settings'/name for name in ('main.py', 'Displays.qml', 'Sound.qml', 'SettingsFinder.qml')]
-    result = dict(passed=False, remote=args.remote_input, compact_panel=args.compact_panel, checks=[], source_sha256={
+    result = dict(passed=False, remote=args.remote_input, compact_panel=args.compact_panel,
+                  compact_settings=args.compact_settings, checks=[], source_sha256={
         str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths})
 
     def record(name, **details):
@@ -587,16 +672,16 @@ def main():
             audio = PulseFixture(args.pulse_root, Path(temporary), base/'pulse.log')
             audio.start()
             try:
-                if args.compact_panel:
+                if compact_mode:
                     for index in range(1, 5):
                         audio.call('load-module', 'module-null-sink', f'sink_name=luma_extra{index}',
                                    f'sink_properties=device.description=Luma_Display_{index}')
-                for configured in ((True,) if args.compact_panel else (True, False)):
+                for configured in ((True,) if compact_mode else (True, False)):
                     run = base/('session' if configured else 'unconfigured')
                     extra = ('--profile', args.profile)
                     if configured:
                         extra += ('--audio-socket', str(audio.socket))
-                    if args.compact_panel:
+                    if compact_mode:
                         extra += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
                     with helpers.launch(run, home, base/'profile', remote=args.remote_input,
                                         extra_args=extra, extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1',
@@ -610,6 +695,8 @@ def main():
                                 desk = helpers.Desktop(run, session, control, remote)
                                 if args.compact_panel:
                                     exercise_compact_panel(desk, a11y, audio, record, result)
+                                elif args.compact_settings:
+                                    exercise_compact_settings(desk, a11y, audio, record, result)
                                 else:
                                     scenario = exercise_settings if args.settings else exercise
                                     scenario(desk, a11y, audio, record, configured)

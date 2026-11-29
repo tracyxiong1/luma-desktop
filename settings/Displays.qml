@@ -143,6 +143,7 @@ ApplicationWindow {
             : (section === "applications" ? defaultApplicationsPage.focusControls
                 : section === "wallpaper" ? wallpaperPage.focusControls
                 : section === "search" ? searchPage.focusControls
+                : section === "sound" ? soundPage.focusControls()
                 : section === "mouse" ? mousePage.focusControls
                 : section === "widgets" ? widgetsPage.focusControls()
                 : section === "usage" ? usagePage.focusControls
