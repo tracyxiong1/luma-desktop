@@ -648,12 +648,12 @@ async def exercise_displays(desk, base, work, runtime, result, record):
         assert not pipe.exists() and not indicator()
         return share, handle
 
-    async def approve(index, *, compact=False):
+    async def approve(index, *, compact=None):
         share, handle = await begin()
         if compact:
             window = prompt()
             area = desk.state()['outputs'][0]['work_area']
-            evidence = result['compact_prompt'] = {
+            evidence = result[compact] = {
                 'work_area': area,
                 'window': {key: window[key] for key in ('x', 'y', 'width', 'height', 'buffer')},
             }
@@ -661,7 +661,7 @@ async def exercise_displays(desk, base, work, runtime, result, record):
             assert area['x'] <= window['x'] <= area['x'] + area['width'] - window['width'], evidence
             assert area['y'] <= window['y'] <= area['y'] + area['height'] - window['height'], evidence
             assert window['buffer']['width'] == window['width'], evidence
-            image('compact-display-picker.png')
+            image('compact-display-picker.png' if compact == 'compact_prompt' else 'short-display-picker.png')
         choose_share_source(desk, index)
         desk.send('key', 'Tab', 'space')
         code, details = await client.response(handle)
@@ -774,8 +774,16 @@ async def exercise_displays(desk, base, work, runtime, result, record):
         assert not pipe.exists() and not indicator() and not prompt()
         record('resizing during consent retires the old chooser without opening any stream')
 
+        layout_change(640, 280)
+        share, _ = await approve(1, compact='short_prompt')
+        assert result['short_prompt']['work_area']['height'] == 132
+        with os.fdopen(await client.remote(share, allowed=True), 'rb') as granted:
+            await client.call(FRONTEND, share, SESSION, 'Close')
+            await revoked(share, granted.fileno(), expect_closed=False)
+        record('keyboard navigation reaches the source chooser on a 132-pixel work area and shares the exact secondary')
+
         layout_change(640, 480)
-        share, _ = await approve(1, compact=True)
+        share, _ = await approve(1, compact='compact_prompt')
         record('a 320-pixel primary displays full-size consent controls and approves the selected secondary')
         with os.fdopen(await client.remote(share, allowed=True), 'rb') as granted, \
                 closing(Accessibility(session, desk.run)) as a11y:

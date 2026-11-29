@@ -264,6 +264,102 @@ def resize_private_output(desktop, size):
          'the resized private output')
 
 
+async def exercise_compact_consent(desktop, directory, _commands, result, record):
+    session, control = desktop.session, desktop.control
+    images = Path(session['runtime'])/'screenshots'
+    description = 'One image of all displays will be sent to the requesting application.'
+    resize_private_output(desktop, (320, 280))
+    Accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+    a11y = Accessibility(session, directory)
+    bus = await MessageBus(bus_address=session['dbus_address']).connect()
+    try:
+        client = PortalClient(bus)
+        await client.init()
+
+        def inspect(label):
+            area = desktop.state()['outputs'][0]['work_area']
+
+            def ready():
+                window = desktop.window(PROMPT)
+                if not window or window['layout_pending'] or not window['active']:
+                    return None
+                geometry = result.setdefault('consent_geometry', {})[label] = {
+                    'work_area': area,
+                    'window': {key: window[key] for key in ('id', 'x', 'y', 'width', 'height', 'buffer')},
+                }
+                if any(not area[axis] <= window[axis] < window[axis]+window[size] <= area[axis]+area[size]
+                       for axis, size in (('x', 'width'), ('y', 'height'))):
+                    return None
+                shown = [node for node in a11y.snapshot()
+                         if not node.get('error') and 'showing' in node['states'] and 'rect' in node]
+                bounds = next((node['rect'] for node in shown if node['name'] == 'Screenshot Request'
+                               and node['rect'][2:] == [window['width'], window['height']]), None)
+                if bounds is None:
+                    return None
+                nodes = {node['name']: node['rect'] for node in shown}
+                boxes = geometry['controls'] = {}
+                for name in ('Cancel', 'Allow Once'):
+                    if name not in nodes:
+                        return None
+                    x, y, width, height = nodes[name]
+                    x, y = x-bounds[0], y-bounds[1]
+                    boxes[name] = dict(x=x, y=y, width=width, height=height)
+                    if not (0 <= x < x+width <= window['width'] and 0 <= y < y+height <= window['height']):
+                        return None
+                return window, bounds, boxes
+
+            capture(session['display'], session['xauthority'], directory/f'{label}.png', session['host_window'])
+            geometry = wait(ready, f'the consent buttons fit at {label} size')
+            capture(session['display'], session['xauthority'], directory/f'{label}.png', session['host_window'])
+            return geometry
+
+        async def request():
+            handle = await client.request()
+            pid = wait(lambda: next((row['pid'] for row in HELPERS['read'](directory/'portal-state.json').get('requests', [])
+                                     if row['handle'] == handle and row['pid']), None), 'the consent process')
+            a11y.request('retarget', pid=pid)
+            window = wait(lambda: (w := desktop.window(PROMPT)) and w['active'] and w, 'actual consent')
+            wait(lambda: window['id'] in control.request('metrics')['presented_windows'], 'consent frame presented')
+            return handle
+
+        handle = await request()
+        window, bounds, buttons = inspect('short')
+        before = node['rect'] if (node := a11y.find(description)) else None
+        desktop.send('key', 'Page_Down')
+        after = wait(lambda: rect if (node := a11y.find(description)) and (rect := node['rect'])
+                     and (before is None or rect[1] < before[1]) else None,
+                     'the actual Page Down scrolls the consent explanation')
+        assert after[1]+after[3]-bounds[1] <= buttons['Allow Once']['y'], (after, bounds, buttons)
+        result['explanation_scroll'] = {'before': before, 'after': after}
+        capture(session['display'], session['xauthority'], directory/'explanation.png', session['host_window'])
+        record('the tiny consent prompt fixes both actions in view and lets the explanation scroll independently')
+
+        resize_private_output(desktop, (640, 490))
+        wide, _, _ = inspect('wide')
+        assert wide['id'] == window['id'] and wide['height'] > window['height']
+        resize_private_output(desktop, (320, 280))
+        current, _, buttons = inspect('short-again')
+        assert current['id'] == window['id'] and current['height'] == window['height']
+        desktop.click(current, buttons['Cancel'])
+        assert await client.response(handle) == [1, {}] and not list(images.iterdir())
+        record('the same prompt can expand and shrink again before an actual Cancel click')
+
+        handle = await request()
+        current, _, buttons = inspect('confirm')
+        desktop.click(current, buttons['Allow Once'])
+        response, values = await client.response(handle)
+        assert response == 0 and set(values) == {'uri'}, (response, values)
+        path = Path(unquote(urlsplit(values['uri'].value).path))
+        assert path.parent == images and stat.S_IMODE(path.stat().st_mode) == 0o600
+        with Image.open(path) as approved:
+            assert approved.size == (320, 280)
+        record('a real Allow Once click in the short prompt publishes the requested private screenshot')
+    finally:
+        a11y.close()
+        bus.disconnect()
+        await bus.wait_for_disconnect()
+
+
 async def exercise_pick_color(desktop, directory, commands, result, record):
     session, control = desktop.session, desktop.control
     images = Path(session['runtime'])/'screenshots'
@@ -745,7 +841,7 @@ async def run(args, base, result, record):
         extra += ['--with-virtual-dual-output', '--virtual-secondary-scale', '1.25']
     region_mode = args.region or args.compact_region
     color_mode = args.pick_color or args.compact_color
-    env = {'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'} if color_mode or region_mode else None
+    env = {'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'} if color_mode or region_mode or args.compact_consent else None
     with HELPERS['launch'](directory, home, None, remote=args.remote_input, extra_args=extra, extra_env=env) as (_, session):
         with ControlClient(session['runtime']) as control:
             remote = RemoteInput(session, directory, control) if args.remote_input else None
@@ -753,6 +849,8 @@ async def run(args, base, result, record):
                 desktop = HELPERS['Desktop'](directory, session, control, remote)
                 assert len(desktop.state()['outputs']) == (2 if args.dual_output else 1)
                 exercise_path = exercise_region if region_mode else exercise_pick_color if color_mode else exercise
+                if args.compact_consent:
+                    exercise_path = exercise_compact_consent
                 await exercise_path(desktop, directory, commands, result, record)
             finally:
                 if remote:
@@ -770,8 +868,9 @@ def main():
     mode.add_argument('--compact-color', action='store_true')
     mode.add_argument('--region', action='store_true')
     mode.add_argument('--compact-region', action='store_true')
+    mode.add_argument('--compact-consent', action='store_true')
     args = parser.parse_args()
-    if (args.compact_region or args.compact_color) and args.dual_output:
+    if (args.compact_region or args.compact_color or args.compact_consent) and args.dual_output:
         parser.error('compact tests use a single output')
     base = Path(tempfile.mkdtemp(prefix='screenshot-portal-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
@@ -789,7 +888,7 @@ def main():
         'crates/luma-compositor/src/winit.rs', 'crates/luma-compositor/src/winit/render.rs')]]
     result = dict(passed=False, checks=[], remote_input=args.remote_input, dual_output=args.dual_output,
                   pick_color=args.pick_color or args.compact_color, region_mode=args.region or args.compact_region,
-                  compact_region=args.compact_region, compact_color=args.compact_color,
+                  compact_region=args.compact_region, compact_color=args.compact_color, compact_consent=args.compact_consent,
                   profile=args.profile, compositor_sha256=sha(ROOT/'target'/args.profile/'luma-compositor'),
                   source_sha256={str(path.resolve().relative_to(ROOT)): sha(path) for path in inputs})
     reference = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]

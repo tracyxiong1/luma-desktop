@@ -246,9 +246,10 @@ def exercise(desk, a11y, commands, report, record):
         assert not a11y.node('Recognized text').get('text') and not list(images.iterdir())
         record('a pointer click on Clear removes the original result in the short window')
 
-        fitted('compact-idle', resize(320, 360))
-        start()
-        desk.send('key', 'Escape')
+        prompt = start()
+        assert prompt['height'] <= desk.state()['outputs'][0]['work_area']['height']
+        retarget(wait(lambda: review_pid(desk.run), 'the real compact consent process'))
+        click(desk, a11y, prompt, 'Screen Text Request', 'Cancel')
         wait(lambda: window(desk, APP) and not window(desk, PORTAL), 'compact screen request is canceled')
         retarget(app_pid)
         a11y.node('Screen selection canceled.')

@@ -162,6 +162,7 @@ def main():
     from PySide6.QtQml import QQmlApplicationEngine
     import shiboken6
     from appearance import Appearance
+    from output_observer import OutputObserver
 
     app = QGuiApplication(sys.argv)
     casting = request['mode'] == 'screen-share'
@@ -209,16 +210,12 @@ def main():
         context.setContextProperty('captureMode', request['mode'])
         context.setContextProperty('sourceChoices', request.get('sources', []))
         qml = 'ScreenshotConsent.qml'
-    if picker is not None:
-        from output_observer import OutputObserver
-
-        outputs = OutputObserver(app)
-        context.setContextProperty('outputs', outputs)
+    outputs = OutputObserver(app)
+    context.setContextProperty('outputs', outputs)
     engine.load(QUrl.fromLocalFile(str(Path(__file__).resolve().parents[1]/'portal'/qml)))
     if not engine.rootObjects():
         return 2
-    if picker is not None:
-        outputs.show_fitted_window(engine.rootObjects()[0])
+    outputs.show_fitted_window(engine.rootObjects()[0])
     try:
         app.exec()
     finally:
