@@ -1,52 +1,114 @@
 #!/usr/bin/env python3
-"""Real XTest -> compositor -> GTK/Chromium/X11 input and clipboard checks."""
+"""Cross-toolkit input and clipboard through native XTest or authenticated RFB."""
 import argparse
+from contextlib import ExitStack
+import hashlib
 import json
 import os
 from pathlib import Path
 import signal
 import subprocess
+import sys
 import time
 
 from capture import capture
 from control_client import ControlClient
-from validation import wait
+from releasectl import Releases
+from validation import path_identity, pin_paths, wait, x11_display_paths
 from validation_dock import activate_window
+from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
 parser = argparse.ArgumentParser()
 parser.add_argument('--native-only', action='store_true')
 parser.add_argument('--with-ime', action='store_true')
+parser.add_argument('--remote-input', action='store_true', help='drive actual client windows over the authenticated RFB connection')
+parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+parser.add_argument('--gtk-paste-rounds', type=int, default=1,
+                    help='repeat GTK to Chromium clipboard transfer with a new value each round')
 args = parser.parse_args()
-run = ROOT / '.local/verification' / f"compat-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+if args.gtk_paste_rounds < 1:
+    parser.error('--gtk-paste-rounds must be positive')
+kind = 'compat-rfb' if args.remote_input else 'compat'
+run = ROOT / '.local/verification' / f"{kind}-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+result = {'scope': 'One isolated software output; GTK 3, Qt Quick and sandboxed Chromium',
+          'input': 'authenticated RFB' if args.remote_input else 'native XTEST', 'checks': [],
+          'gtk_paste_rounds': args.gtk_paste_rounds,
+          'verifier_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}
+product, bundle = ROOT, None
+launcher = [str(ROOT/'scripts/run-session.sh'), '--profile', args.profile]
+if args.installed_bundle:
+    store, name = args.installed_bundle
+    releases = Releases(Path(store))
+    product, bundle = releases.validate(name)
+    launcher = [sys.executable, '-B', str(ROOT/'scripts/releasectl.py'), '--store',
+                str(releases.store), 'launch', '--bundle', name, '--']
+    result['installed_bundle'] = dict(name=name, commit=bundle['commit'], profile=bundle['profile'])
+
 flags = ['--with-demo', '--with-gtk', '--with-chromium']
 if args.with_ime:
     flags += ['--with-ime']
 if not args.native_only:
     flags += ['--with-x11']
-process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), *flags, '--output-dir', str(run)],
+if args.remote_input:
+    flags += ['--with-remote']
+process = subprocess.Popen([*launcher, *flags, '--output-dir', str(run)],
                            cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
-result = {'scope': 'One isolated software output; GTK 3, Qt Quick and sandboxed Chromium', 'checks': []}
 session = None
+remote = None
+display_pins = ExitStack()
+displays = {}
 
 def record(name, **details):
     result['checks'].append(dict(name=name, passed=True, **details))
     print(name, flush=True)
 
 try:
-    wait(lambda: (run / 'session.json').exists(), 'session startup', 40)
+    def started():
+        if process.poll() is not None:
+            raise RuntimeError(f'Compatibility session exited during startup ({process.returncode})')
+        return (run/'session.json').exists()
+
+    wait(started, 'session startup', 40)
     session = json.loads((run / 'session.json').read_text())
     result['compositor_build'] = session['compositor_build']
+    for display in (session['display'], session['xwayland_display']):
+        if display:
+            displays.update(display_pins.enter_context(pin_paths(x11_display_paths(display))))
+    if bundle:
+        binary = product/'target'/bundle['profile']/'luma-compositor'
+        assert Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True) == binary
+        assert Path('/proc', str(session['shell_pid']), 'cwd').resolve(strict=True) == product
+        with binary.open('rb') as f:
+            assert result['compositor_build']['sha256'] == hashlib.file_digest(f, 'sha256').hexdigest()
+        record('the installed compositor and Shell run from the selected bundle')
+
     env = dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority'])
 
     def ev(*values):
-        subprocess.run(['xdotool', *map(str, values)], env=env, check=True, capture_output=True)
+        if remote:
+            remote.input(*values)
+        else:
+            subprocess.run(['xdotool', *map(str, values)], env=env, check=True, capture_output=True)
+
+    def type_text(text, *, paced=False):
+        delay = ['--delay', 20] if paced and not remote else []
+        ev('type', '--clearmodifiers', *delay, text)
 
     def client_state(kind):
         path = run / f'{kind}-state.json'
         return json.loads(path.read_text()) if path.exists() else {}
 
-    with ControlClient(session['runtime']) as control:
+    with ControlClient(session['runtime']) as control, ExitStack() as connection:
+        if args.remote_input:
+            remote = RemoteInput(session, run, control)
+
+            def retire_remote():
+                result['remote_terminal'] = remote.close(control)
+
+            connection.callback(retire_remote)
+
         def windows():
             return control.state()['state']['windows']
 
@@ -55,6 +117,7 @@ try:
 
         def activate(w):
             action = activate_window(control, run, w['id'], ev)
+            action['input'] = result['input']
             result.setdefault('dock_input', []).append(action)
 
         def copy_selection():
@@ -72,24 +135,36 @@ try:
         qt = wait(lambda: window('Luma Notes'), 'Qt application')
         gtk = wait(lambda: window('Luma GTK Probe'), 'GTK application')
         chrome = wait(lambda: window('Luma Chromium Probe'), 'Chromium application')
+        result['client_backends'] = {label: client['backend'] for label, client in
+                                     (('qt', qt), ('gtk', gtk), ('chromium', chrome))}
+        assert set(result['client_backends'].values()) == {'wayland'}, result['client_backends']
         wait(lambda: any(w['role'] == 'shell' for w in windows()), 'Shell')
-        ev('search', '--name', '^Luma Desktop$', 'windowfocus', '--sync')
-        activate(gtk)
-        click_widget('gtk', 'Luma GTK Probe', 'entry')
-        text = 'GTK-to-Chromium'
-        ev('type', '--clearmodifiers', '--delay', 20, text)
-        wait(lambda: client_state('gtk').get('text') == text, 'GTK real input')
-        capture(session['display'], session['xauthority'], run / 'gtk.png')
-        copy_selection()
-        activate(chrome)
-        ev('mousemove', chrome['x'] + 120, chrome['y'] + 150, 'click', 1, 'key', 'ctrl+v')
-        chrome = wait(lambda: window('Luma Chromium | ' + text), 'GTK to Chromium clipboard')
+        if not remote:
+            ev('search', '--name', '^Luma Desktop$', 'windowfocus', '--sync')
+        for index in range(args.gtk_paste_rounds):
+            result['gtk_paste_iteration'] = index + 1
+            text = f'GTK-to-Chromium-{index+1}' if args.gtk_paste_rounds > 1 else 'GTK-to-Chromium'
+            activate(gtk)
+            click_widget('gtk', 'Luma GTK Probe', 'entry')
+            if index:
+                ev('key', 'ctrl+a')
+            type_text(text, paced=True)
+            wait(lambda: client_state('gtk').get('text') == text, 'GTK real input')
+            if not index:
+                capture(session['display'], session['xauthority'], run / 'gtk.png')
+            copy_selection()
+            activate(chrome)
+            replace_text = ['ctrl+a'] if index else []
+            ev('mousemove', chrome['x'] + 120, chrome['y'] + 150, 'click', 1, 'key', *replace_text, 'ctrl+v')
+            chrome = wait(lambda: window('Luma Chromium | ' + text), 'GTK to Chromium clipboard')
+            result.setdefault('gtk_paste_values', []).append(text)
         capture(session['display'], session['xauthority'], run / 'chromium.png')
-        record('native GTK input and GTK -> Chromium clipboard', text=text, browser_sandbox_disabled=False)
+        record('GTK input and GTK -> Chromium clipboard' if remote else 'native GTK input and GTK -> Chromium clipboard',
+               text=text, browser_sandbox_disabled=False)
 
         ev('key', 'ctrl+a')
         text = 'Chromium-to-Qt'
-        ev('type', '--clearmodifiers', '--delay', 20, text)
+        type_text(text, paced=True)
         wait(lambda: window('Luma Chromium | ' + text), 'Chromium real input')
         copy_selection()
         activate(qt)
@@ -128,6 +203,7 @@ try:
         if not args.native_only:
             x11 = wait(lambda: window('Luma X11 Probe'), 'X11 surface association')
             assert x11['backend'] == 'x11' and x11['role'] == 'application'
+            result['client_backends']['xwayland'] = x11['backend']
             activate(x11)
             click_widget('x11', 'Luma X11 Probe', 'entry')
             ev('type', '--clearmodifiers', 'X11-to-Wayland')
@@ -198,22 +274,27 @@ finally:
     if process.poll() is None:
         os.killpg(process.pid, signal.SIGTERM)
     try:
-        process.communicate(timeout=12)
+        stdout, stderr = process.communicate(timeout=12)
     except subprocess.TimeoutExpired:
         process.kill()
-        process.communicate()
+        stdout, stderr = process.communicate()
     print(run)
     try:
+        if run.exists():
+            (run/'launcher.log').write_bytes(stdout+stderr)
         if session:
+            result['launcher_exit'] = process.returncode
+            assert process.returncode == 0, 'private session launcher did not exit cleanly'
             assert not Path(session['runtime']).exists(), 'private runtime was not cleaned'
-            if session['xwayland_display']:
-                number = session['xwayland_display'][1:]
-                assert not Path('/tmp/.X11-unix/X' + number).exists(), 'XWayland socket was not cleaned'
-                assert not Path('/tmp/.X' + number + '-lock').exists(), 'XWayland lock was not cleaned'
+            assert displays and all(path_identity(path) != identity for path, identity in displays.items()), (
+                'an original private display path was not cleaned')
+            if bundle:
+                assert releases.validate(name)[1] == bundle, 'the installed bundle changed during validation'
             record('session runtime and display cleanup')
     except Exception as error:
         result.update(passed=False, cleanup_error=str(error))
         raise
     finally:
+        display_pins.close()
         if run.exists():
             (run / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
