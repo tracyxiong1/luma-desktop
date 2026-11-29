@@ -226,6 +226,7 @@ async def exercise(desk, base, sandbox, result, record):
         metrics = lambda: desk.control.request('metrics')['session_lock']
         wait(lambda: metrics() == 'locked', 'actual session lock')
         wait(lambda: (base/'commands/painted').is_file(), 'locker surface painted')
+        wait(lambda: (base/'commands/keyboard').is_file(), 'locker received keyboard focus')
         desk.send('key', 'a', 'Return')
         wait(lambda: metrics() == 'unlocked', 'actual lock surface performed unlock')
         (base/(DELAYED+'.ready')).touch()
@@ -307,6 +308,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--sandbox', action='store_true')
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     args = parser.parse_args()
     if args.sandbox:
         enter_namespace(Path(__file__).resolve())
@@ -338,7 +340,8 @@ def main():
         print(note, flush=True)
 
     try:
-        extra = ['--with-document-portal' if args.sandbox else '--with-portal', '--session-locker', str(wrapper)]
+        extra = ['--with-document-portal' if args.sandbox else '--with-portal', '--session-locker', str(wrapper),
+                 '--profile', args.profile]
         environment = dict(QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1', PYTHONPATH=str(verify()))
         with HELPERS['launch'](run, home, profile, demo=False, remote=args.remote_input, extra_args=extra,
                                extra_env=environment) as (_, session):

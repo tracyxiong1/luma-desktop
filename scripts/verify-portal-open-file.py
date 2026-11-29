@@ -265,6 +265,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--sandbox', action='store_true')
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     args = parser.parse_args()
     if args.sandbox:
         enter_namespace(Path(__file__).resolve())
@@ -301,8 +302,9 @@ def main():
     try:
         with HELPERS['launch'](run, home, profile, demo=False, remote=args.remote_input,
                                extra_args=['--with-document-portal' if args.sandbox else '--with-portal',
-                                           '--session-locker', str(wrapper)],
+                                           '--session-locker', str(wrapper), '--profile', args.profile],
                                extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (_, session):
+            result['core'] = session['compositor_build']
             result['frontend_sha256'] = sha(Path('/proc', str(session['portal_frontend_pid']), 'exe'))
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
