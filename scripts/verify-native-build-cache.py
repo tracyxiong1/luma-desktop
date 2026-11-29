@@ -12,7 +12,7 @@ import tempfile
 import time
 import traceback
 
-from releasectl import BUILD_CACHE, build as finish_release_build
+from releasectl import BUILD_CACHE, BundleWork, build as finish_release_build
 
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -21,7 +21,8 @@ TARGETS = {
     'session-lock': '.local/session-lock/luma-lock',
 }
 SOURCES = ('scripts/build_native_helpers.py', 'scripts/build.sh', 'scripts/build-session-lock.sh',
-           'scripts/env.sh', 'scripts/releasectl.py', 'scripts/verify-native-build-cache.py')
+           'scripts/build_release_cargo.py', 'scripts/env.sh', 'scripts/releasectl.py',
+           'scripts/verify-native-build-cache.py')
 
 
 def artifact(path):
@@ -52,7 +53,7 @@ def check_release_cleanup(candidate, existing):
     for name in ('smithay', 'winit'):
         (local/f'{name}-patched').mkdir()
         (local/f'bootstrap-{name}.lock').touch()
-    finish_release_build(candidate, 'release')
+    finish_release_build(candidate, 'release', BundleWork())
     assert not cache.exists()
     assert artifact(candidate/core)[2] == artifact(ROOT/core)[2]
     assert all(artifact(candidate/path)[2] == artifact(existing/path)[2] for path in TARGETS.values())

@@ -1,4 +1,4 @@
-"""Build the archived compositor in a stable, producer-local Cargo workspace."""
+"""Build the archived compositor and native helpers in a stable producer workspace."""
 import argparse
 import fcntl
 import filecmp
@@ -13,7 +13,13 @@ import subprocess
 ROOT = Path(__file__).resolve().parents[1]
 PATCHED = ('smithay', 'smithay-client-toolkit', 'winit')
 INPUTS = ('Cargo.toml', 'Cargo.lock', 'rust-toolchain.toml', '.cargo', 'crates', 'protocols',
+          'scripts/build_native_helpers.py', 'files/window_placement_client.c', 'session-lock',
+          'dependencies/native-packages.sha256', 'dependencies/locker-build-packages.sha256',
           '.local/sysroot', *(f'.local/{name}-patched' for name in PATCHED))
+HELPERS = {
+    'files-placement': '.local/files-placement/libfiles-placement.so',
+    'session-lock': '.local/session-lock/luma-lock',
+}
 
 
 def discard(path):
@@ -92,6 +98,22 @@ def configuration(workspace, env, profile):
     return digest.hexdigest()
 
 
+def build_helpers(workspace, env, lock):
+    # Reuse the same locked package downloads without copying them into each
+    # build workspace. The native builder checks each archive it consumes.
+    downloads = workspace/'.local/downloads'
+    depot = (ROOT/'.local/downloads').resolve(strict=True)
+    if not downloads.is_symlink() or downloads.readlink() != depot:
+        discard(downloads)
+        downloads.symlink_to(depot, target_is_directory=True)
+    for component, relative in HELPERS.items():
+        subprocess.run(['/usr/bin/python3', '-B', 'scripts/build_native_helpers.py', component],
+                       cwd=workspace, env=env, check=True, pass_fds=(lock,))
+        output = ROOT/relative
+        output.parent.mkdir(parents=True, exist_ok=True)
+        shutil.copy2(workspace/relative, output)
+
+
 def build(cache, profile):
     cache.mkdir(mode=0o700, parents=True, exist_ok=True)
     info = cache.lstat()
@@ -108,6 +130,7 @@ def build(cache, profile):
             else:
                 discard(destination)
         env = environment(workspace)
+        build_helpers(workspace, env, guard.fileno())
         stamp = cache/'configuration'
         key = configuration(workspace, env, profile)
         if not stamp.is_file() or stamp.read_text() != key:
