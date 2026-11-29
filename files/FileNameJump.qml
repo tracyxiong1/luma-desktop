@@ -17,9 +17,20 @@ Timer {
         stop()
     }
 
+    function extendWithSpace() {
+        if (!available || !prefix || !pick(prefix + " ", true))
+            return false
+        prefix += " "
+        restart()
+        return true
+    }
+
     function handleKey(event) {
-        if (!available || !event.text.trim()
-                || (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)))
+        if (!available || (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)))
+            return false
+        if (event.key === Qt.Key_Space)
+            return event.isAutoRepeat ? prefix !== "" : extendWithSpace()
+        if (!event.text.trim())
             return false
         if (event.isAutoRepeat) return true
         const next = prefix + event.text

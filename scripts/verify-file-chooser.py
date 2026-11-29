@@ -1210,7 +1210,7 @@ def main():
                 prefixes.mkdir()
                 for index in range(36):
                     (prefixes/f'item-{index:02}.txt').touch()
-                for name in ('Nectar.txt', 'Zebra.txt', 'Zest.txt'):
+                for name in ('Nectar.txt', 'Release draft.txt', 'Release notes.txt', 'Zebra.txt', 'Zest.txt'):
                     (prefixes/name).write_text(name)
 
                 def prefix_selection(name):
@@ -1235,6 +1235,16 @@ def main():
                 ev('key', 'Return')
                 assert response(0)['uris'] == [(prefixes/'Zebra.txt').as_uri()]
                 record('type-ahead jumps past the viewport, cycles a repeated initial and returns the selected file URI')
+
+                request()
+                navigate(prefixes)
+                ev('type', '--clearmodifiers', 'release')
+                prefix_selection('Release draft.txt')
+                ev('key', 'space', 'n')
+                prefix_selection('Release notes.txt')
+                ev('key', 'Return')
+                assert response(0)['uris'] == [(prefixes/'Release notes.txt').as_uri()]
+                record('the chooser keeps a literal space in the typed prefix and returns the complete file URI')
 
                 request('SaveFile', current_name='draft-name.txt')
                 navigate(prefixes)

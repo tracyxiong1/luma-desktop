@@ -2429,6 +2429,26 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 wait(lambda: not files()['ui']['selectedRows'], 'Escape still clears the file selection')
                 record('prefix navigation coexists with Select All, Quick Preview and clearing the selection')
 
+                for name in ('Release draft.txt', 'Release notes.txt'):
+                    (directory/name).write_text(name)
+                wait(lambda: not files()['busy'] and any(row['name'] == 'Release notes.txt' for row in files()['rows']),
+                     'the watched folder lists both new names')
+                ev('type', '--clearmodifiers', '--', 'release')
+                chosen('Release draft.txt')
+                ev('key', 'space', 'n')
+                matched = chosen('Release notes.txt')
+                assert not matched['ui']['previewVisible']
+                record('a space continues a filename prefix instead of opening Quick Preview')
+
+                time.sleep(1.15)
+                ev('key', 'space')
+                wait(lambda: files()['ui']['previewOpened'] and files()['preview']['name'] == 'Release notes.txt',
+                     'Space previews the located file once the prefix has expired')
+                ev('key', 'Escape')
+                wait(lambda: not files()['ui']['previewVisible'] and files()['ui']['listingFocused'],
+                     'the opened preview returns focus to the original list')
+                record('Space opens Quick Preview after a filename prefix expires')
+
                 child = directory/'Keyboard folder'
                 child.mkdir()
                 (child/'00-first.txt').touch()

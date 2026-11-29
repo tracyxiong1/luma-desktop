@@ -415,7 +415,15 @@ ApplicationWindow {
         onActivated: fileTasks.copyLocations(browser.selectedCount === 0, true)
     }
     Shortcut { sequence: "Ctrl+O"; enabled: browser.selectedCount > 0; onActivated: fileOpener.showSelected() }
-    Shortcut { sequence: "Space"; enabled: listing.activeFocus && browser.selectedCount > 0 && !filePreview.opened; onActivated: filePreview.showSelected() }
+    Shortcut {
+        sequence: "Space"
+        enabled: listing.activeFocus && browser.selectedCount > 0 && !filePreview.opened
+        autoRepeat: false
+        onActivated: {
+            if (!nameJump.extendWithSpace())
+                filePreview.showSelected()
+        }
+    }
     Dialog {
         id: previewDialog
         property real zoom: 1
