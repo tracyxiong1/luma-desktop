@@ -424,6 +424,9 @@ ApplicationWindow {
         readonly property bool textFind: filePreview.kind === "text"
         readonly property bool paged: filePreview.kind === "pdf" || (filePreview.kind === "image" && filePreview.pages > 1)
         readonly property string pageFormat: filePreview.kind === "pdf" ? "PDF" : "TIFF"
+        // Keep the toolbar footprint stable while the current page is rerendered.
+        readonly property bool showZoomTools: (filePreview.kind === "image" || filePreview.kind === "pdf")
+                                              && !filePreview.passwordRequired
         readonly property bool canFind: textFind ? filePreview.status === "ready"
             : filePreview.kind === "pdf" && filePreview.pages > 0 && !filePreview.passwordRequired
         readonly property var findView: filePreview.findView
@@ -544,7 +547,7 @@ ApplicationWindow {
                 } else if (filePreview.kind === "image" && event.matches(StandardKey.Copy)) {
                     if (!event.isAutoRepeat) filePreview.copyImage()
                     event.accepted = true
-                } else if (previewZoomOut.visible) {
+                } else if (previewZoomOut.visible && previewZoomOut.enabled) {
                     const control = modifiers === Qt.ControlModifier
                     let targetZoom
                     if (event.matches(StandardKey.ZoomIn) || (control && event.key === Qt.Key_Equal))
@@ -561,61 +564,98 @@ ApplicationWindow {
                 }
             }
             Label { Layout.fillWidth: true; Layout.preferredHeight: 32; Layout.minimumHeight: 32; Layout.maximumHeight: 32; text: filePreview.name; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere; maximumLineCount: 2; elide: Text.ElideMiddle; color: theme.tokens.colors.text }
-            RowLayout {
+            GridLayout {
+                id: previewToolbar
+                readonly property bool stacked: previewDialog.availableWidth < fileNavigation.implicitWidth
+                                                  + documentTools.implicitWidth + previewRetry.implicitWidth + 2 * columnSpacing
                 Layout.fillWidth: true
-                Layout.preferredHeight: 28
-                Layout.minimumHeight: 28
-                Layout.maximumHeight: 28
-                Button { id: previewPrevious; text: "Previous file"; enabled: previewDialog.opened && filePreview.canPreviewPrevious; onClicked: filePreview.stepFile(-1) }
-                Button { id: previewNext; text: "Next file"; enabled: previewDialog.opened && filePreview.canPreviewNext; onClicked: filePreview.stepFile(1) }
-                Button { id: previewPagePrevious; implicitWidth: 28; visible: previewDialog.paged && !filePreview.passwordRequired; text: "‹"; Accessible.name: "Previous " + previewDialog.pageFormat + " page"; enabled: !filePreview.busy && filePreview.page > 1; onClicked: filePreview.stepPage(-1) }
-                Label { visible: !previewDialog.paged; text: filePreview.details; color: theme.tokens.colors.muted }
-                TextField {
-                    id: previewPageNumber
-                    objectName: "previewPageNumber"
-                    visible: previewDialog.paged && filePreview.pages > 0
-                    readOnly: filePreview.busy || browser.busy
-                    property int viewRevision: filePreview.viewRevision
-                    property string errorText: ""
-                    Layout.preferredWidth: 58
-                    Layout.minimumWidth: 44
-                    Layout.fillHeight: true
-                    horizontalAlignment: TextInput.AlignHCenter
-                    selectByMouse: true
-                    inputMethodHints: Qt.ImhDigitsOnly
-                    Accessible.name: previewDialog.pageFormat + " page number"
-                    Accessible.description: errorText || "Page " + filePreview.page + " of " + filePreview.pages + ". Press Enter to go to a page."
-                    function resetPage() {
-                        text = String(filePreview.page)
-                        errorText = ""
-                    }
-                    Component.onCompleted: resetPage()
-                    onViewRevisionChanged: resetPage()
-                    onActiveFocusChanged: if (!activeFocus) resetPage()
-                    onTextEdited: errorText = ""
-                    onAccepted: {
-                        if (readOnly)
-                            return
-                        const value = text.trim()
-                        const page = Number(value)
-                        if (!/^[0-9]+$/.test(value) || page < 1 || page > filePreview.pages) {
-                            errorText = "Enter a page from 1 to " + filePreview.pages + "."
-                            Accessible.announce(errorText, Accessible.Polite)
-                            return
-                        }
-                        if (filePreview.goToPage(page)) {
-                            resetPage()
-                            previewImage.forceActiveFocus(Qt.OtherFocusReason)
-                        }
-                    }
+                Layout.fillHeight: false
+                columnSpacing: 6
+                rowSpacing: 4
+                RowLayout {
+                    id: fileNavigation
+                    Layout.row: 0
+                    Layout.column: 0
+                    Layout.minimumHeight: 28
+                    Layout.preferredHeight: 28
+                    Layout.maximumHeight: 28
+                    Button { id: previewPrevious; text: "Previous file"; enabled: previewDialog.opened && filePreview.canPreviewPrevious; onClicked: filePreview.stepFile(-1) }
+                    Button { id: previewNext; text: "Next file"; enabled: previewDialog.opened && filePreview.canPreviewNext; onClicked: filePreview.stepFile(1) }
                 }
-                Label { visible: previewPageNumber.visible; text: "of " + filePreview.pages; color: theme.tokens.colors.muted }
-                Button { id: previewPageNext; implicitWidth: 28; visible: previewPagePrevious.visible; text: "›"; Accessible.name: "Next " + previewDialog.pageFormat + " page"; enabled: !filePreview.busy && filePreview.page < filePreview.pages; onClicked: filePreview.stepPage(1) }
-                Button { id: previewZoomOut; visible: (filePreview.kind === "image" || filePreview.kind === "pdf") && filePreview.status === "ready"; text: "−"; Accessible.name: "Zoom out"; implicitWidth: 28; onClicked: previewDialog.changeZoom(previewDialog.zoom / 1.5) }
-                Button { id: previewZoomIn; visible: previewZoomOut.visible; text: "+"; Accessible.name: "Zoom in"; implicitWidth: 28; onClicked: previewDialog.changeZoom(previewDialog.zoom * 1.5) }
-                Button { id: previewFit; visible: previewZoomOut.visible; text: "Fit"; implicitWidth: 36; onClicked: previewDialog.changeZoom(1) }
-                Item { Layout.fillWidth: true }
-                Button { id: previewRetry; text: "Retry"; enabled: !filePreview.busy; onClicked: filePreview.retry() }
+                RowLayout {
+                    id: documentTools
+                    Layout.row: previewToolbar.stacked ? 1 : 0
+                    Layout.column: previewToolbar.stacked ? 0 : 1
+                    Layout.columnSpan: previewToolbar.stacked ? 2 : 1
+                    Layout.fillWidth: true
+                    Layout.minimumHeight: 28
+                    Layout.preferredHeight: 28
+                    Layout.maximumHeight: 28
+                    Button { id: previewPagePrevious; implicitWidth: 28; visible: previewDialog.paged && !filePreview.passwordRequired; text: "‹"; Accessible.name: "Previous " + previewDialog.pageFormat + " page"; enabled: !filePreview.busy && filePreview.page > 1; onClicked: filePreview.stepPage(-1) }
+                    Label {
+                        visible: !previewDialog.paged
+                        Layout.fillWidth: true
+                        Layout.preferredWidth: 96
+                        Layout.minimumWidth: 0
+                        text: filePreview.details
+                        elide: Text.ElideRight
+                        color: theme.tokens.colors.muted
+                    }
+                    TextField {
+                        id: previewPageNumber
+                        objectName: "previewPageNumber"
+                        visible: previewDialog.paged && filePreview.pages > 0
+                        readOnly: filePreview.busy || browser.busy
+                        property int viewRevision: filePreview.viewRevision
+                        property string errorText: ""
+                        Layout.preferredWidth: 58
+                        Layout.minimumWidth: 44
+                        Layout.fillHeight: true
+                        horizontalAlignment: TextInput.AlignHCenter
+                        selectByMouse: true
+                        inputMethodHints: Qt.ImhDigitsOnly
+                        Accessible.name: previewDialog.pageFormat + " page number"
+                        Accessible.description: errorText || "Page " + filePreview.page + " of " + filePreview.pages + ". Press Enter to go to a page."
+                        function resetPage() {
+                            text = String(filePreview.page)
+                            errorText = ""
+                        }
+                        Component.onCompleted: resetPage()
+                        onViewRevisionChanged: resetPage()
+                        onActiveFocusChanged: if (!activeFocus) resetPage()
+                        onTextEdited: errorText = ""
+                        onAccepted: {
+                            if (readOnly)
+                                return
+                            const value = text.trim()
+                            const page = Number(value)
+                            if (!/^[0-9]+$/.test(value) || page < 1 || page > filePreview.pages) {
+                                errorText = "Enter a page from 1 to " + filePreview.pages + "."
+                                Accessible.announce(errorText, Accessible.Polite)
+                                return
+                            }
+                            if (filePreview.goToPage(page)) {
+                                resetPage()
+                                previewImage.forceActiveFocus(Qt.OtherFocusReason)
+                            }
+                        }
+                    }
+                    Label { visible: previewPageNumber.visible; text: "of " + filePreview.pages; color: theme.tokens.colors.muted }
+                    Button { id: previewPageNext; implicitWidth: 28; visible: previewPagePrevious.visible; text: "›"; Accessible.name: "Next " + previewDialog.pageFormat + " page"; enabled: !filePreview.busy && filePreview.page < filePreview.pages; onClicked: filePreview.stepPage(1) }
+                    Button { id: previewZoomOut; visible: previewDialog.showZoomTools; enabled: filePreview.status === "ready"; text: "−"; Accessible.name: "Zoom out"; implicitWidth: 28; onClicked: previewDialog.changeZoom(previewDialog.zoom / 1.5) }
+                    Button { id: previewZoomIn; visible: previewZoomOut.visible; enabled: previewZoomOut.enabled; text: "+"; Accessible.name: "Zoom in"; implicitWidth: 28; onClicked: previewDialog.changeZoom(previewDialog.zoom * 1.5) }
+                    Button { id: previewFit; visible: previewZoomOut.visible; enabled: previewZoomOut.enabled; text: "Fit"; implicitWidth: 36; onClicked: previewDialog.changeZoom(1) }
+                    Item { Layout.fillWidth: true; visible: previewDialog.paged }
+                }
+                Button {
+                    id: previewRetry
+                    Layout.row: 0
+                    Layout.column: previewToolbar.stacked ? 1 : 2
+                    Layout.alignment: Qt.AlignRight | Qt.AlignVCenter
+                    text: "Retry"
+                    enabled: !filePreview.busy
+                    onClicked: filePreview.retry()
+                }
             }
             StackLayout {
                 Layout.fillWidth: true

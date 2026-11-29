@@ -8,6 +8,7 @@ import os
 from pathlib import Path
 import runpy
 import shutil
+import subprocess
 import sys
 import tempfile
 import time
@@ -221,10 +222,138 @@ def exercise(desk, record, report, *, installed_root=None):
     record('the actual Close button remains reachable after the display transition')
 
 
+def exercise_compact_toolbar(desk, record, report):
+    session = desk.session
+
+    def files():
+        return application_validation['files_state'](desk.run)
+
+    def ready(name='preview.pdf', kind='pdf', page=1, zoom=1, *, match_size=False):
+        def rendered():
+            value = files()
+            preview, ui = value.get('preview', {}), value.get('ui', {})
+            if (ui.get('previewOpened') and preview.get('status') == 'ready' and not preview.get('busy')
+                    and preview.get('name') == name and preview.get('kind') == kind
+                    and (kind == 'text' or (preview.get('page') == page and ui['previewZoom'] == zoom
+                                            and ui['previewImageStatus'] == 1))):
+                if match_size:
+                    view = ui['previewViewport']
+                    requested = tuple(max(64, round(view[key] * ui['scale'])) for key in ('width', 'height'))
+                    if (preview['request_width'], preview['request_height']) != requested:
+                        return None
+                return value
+
+        return wait(rendered, 'the actual preview renders ' + name)
+
+    def selected():
+        value = files()
+        return [value['rows'][index]['name'] for index in value['selected_rows']]
+
+    def settled_page():
+        first = ready(match_size=True)
+        time.sleep(.4)
+        last = ready(match_size=True)
+        assert last['preview']['generation'] == first['preview']['generation'], (first['preview'], last['preview'])
+        return last
+
+    def resize(width, height):
+        subprocess.run(['xdotool', 'windowsize', '--sync', str(session['host_window']), str(width * 2), str(height)],
+                       env=desk.env, check=True, timeout=5)
+
+        def fitted():
+            left = desk.state()['outputs'][0]
+            window = desk.window(FILES)
+            frame = files().get('ui', {}).get('resizeFrame', {})
+            if ((left['width'], left['height']) == (width, height) and window and not window['layout_pending']
+                    and (frame.get('width'), frame.get('height')) == (window['width'], window['height'])
+                    and window['width'] == min(original['width'], width)):
+                return window
+
+        return wait(fitted, 'the same Files fits the resized primary output')
+
+    def toolbar(label, state):
+        ui = state['ui']
+        view = ui['previewViewport']
+        keys = ('previewPrevious', 'previewNext', 'previewRetry', 'previewPagePrevious', 'previewPageNext',
+                'previewPageNumber', 'previewZoomIn', 'previewFit')
+        controls = {name: ui[name] for name in keys}
+        frame = ui['resizeFrame']
+        report.setdefault('toolbar_geometry', {})[label] = dict(controls=controls, viewport=view,
+                                                                window_width=frame['width'])
+        assert view['height'] > 0 and 0 <= view['x'] < view['x'] + view['width'] <= frame['width'], view
+        for name, box in controls.items():
+            assert view['x'] <= box['x'] < box['x'] + box['width'] <= view['x'] + view['width'], (name, view, box)
+            assert ui['chrome']['height'] <= box['y'] < box['y'] + box['height'] <= view['y'], (name, view, box)
+        return controls
+
+    def click(name):
+        desk.click(desk.window(FILES), files()['ui'][name])
+
+    original = desk.open_app('Files', FILES)
+
+    def listing_ready():
+        value = files()
+        return (not value.get('busy', True) and value.get('ui', {}).get('listingFocused')
+                and len(value.get('rows', [])) == 3)
+
+    wait(listing_ready, 'the three files are visible in the original list')
+    desk.send('key', 'Home', 'Down')
+    wait(lambda: selected() == ['preview.pdf'], 'the keyboard selects the middle PDF')
+    desk.send('key', 'space')
+    wide = toolbar('initial', ready())
+    narrow = resize(320, 480)
+    assert (narrow['id'], narrow['pid'], narrow['width'], narrow['height']) == (original['id'], original['pid'], 320, 332)
+    toolbar('narrow-before-render', files())
+    compact = toolbar('compact', settled_page())
+    assert compact['previewPageNext']['y'] > compact['previewPrevious']['y']
+    capture(session['display'], session['xauthority'], desk.run/'compact-preview-toolbar.png', session['host_window'])
+    record('the original PDF has fully visible file, page, zoom and retry controls on the compact primary')
+
+    click('previewPageNext')
+    ready(page=2)
+    click('previewZoomIn')
+    ready(page=2, zoom=1.5)
+    click('previewFit')
+    ready(page=2)
+    click('previewPageNumber')
+    wait(lambda: files()['ui']['previewPageNumber']['focused'], 'the real page entry receives focus')
+    desk.send('key', 'ctrl+a', '1')
+    wait(lambda: files()['ui']['previewPageNumberText'] == '1', 'the unsubmitted page number stays editable')
+    expanded = resize(640, 800)
+    assert (expanded['id'], expanded['pid']) == (original['id'], original['pid'])
+    restored = toolbar('restored', ready(page=2, match_size=True))
+    assert restored['previewPageNumber']['focused'] and files()['ui']['previewPageNumberText'] == '1'
+    for controls in (wide, restored):
+        file_button, page_button = controls['previewPrevious'], controls['previewPageNext']
+        assert max(file_button['y'], page_button['y']) < min(file_button['y'] + file_button['height'],
+                                                            page_button['y'] + page_button['height'])
+    desk.send('key', 'Return')
+    ready()
+    record('pointer paging and zoom work on the compact toolbar and an unsubmitted page entry survives widening')
+
+    resize(460, 560)
+    toolbar('intermediate', settled_page())
+    record('the page render stays settled at an intermediate toolbar width')
+    resize(320, 480)
+    ready()
+    click('previewNext')
+    ready(name='z-after.txt', kind='text')
+    click('previewPrevious')
+    ready()
+    click('previewRetry')
+    ready()
+    desk.send('key', 'Escape')
+    wait(lambda: not files()['ui']['previewVisible'] and files()['ui']['listingFocused'],
+         'Escape returns to the original file list')
+    assert selected() == ['preview.pdf']
+    record('the compact toolbar can navigate and retry before returning focus and selection to the original PDF row')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', default='release', choices=('release','debug'))
+    parser.add_argument('--compact-toolbar', action='store_true', help='verify all PDF preview tools on a 320-pixel primary')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE','NAME'))
     args = parser.parse_args()
     product = ROOT
@@ -245,6 +374,9 @@ def main():
         source = Path(directory)
         create(source, center_marker=True)
         shutil.copyfile(source/'03-pages.pdf', home/'preview.pdf')
+    if args.compact_toolbar:
+        (home/'a-before.txt').write_text('Before the PDF\n')
+        (home/'z-after.txt').write_text('After the PDF\n')
 
     references = tuple(Path(f) for f in ('/tmp/.X11-unix/X1', '/tmp/.X1-lock'))
     before = tuple(path_identity(p) for p in references)
@@ -253,7 +385,7 @@ def main():
               'scripts/output_observer.py', 'scripts/validation_remote.py', 'files/preview.py', 'files/preview_worker.py',
               'files/main.py', 'files/Files.qml', 'Cargo.lock'}
     hashes = {p:sha256((product/p).read_bytes()).hexdigest() for p in sorted(inputs)}
-    report = dict(passed=False, checks=[], input='rfb' if args.remote_input else 'native',
+    report = dict(passed=False, checks=[], input='rfb' if args.remote_input else 'native', compact_toolbar=args.compact_toolbar,
                   sources=hashes, gpu_validation=False, bundle=bundle and bundle['commit'])
 
     def record(name, **details):
@@ -274,7 +406,10 @@ def main():
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
                     desktop = profile_validation['Desktop'](run, session, control, remote)
-                    exercise(desktop, record, report, installed_root=product if bundle else None)
+                    if args.compact_toolbar:
+                        exercise_compact_toolbar(desktop, record, report)
+                    else:
+                        exercise(desktop, record, report, installed_root=product if bundle else None)
                 finally:
                     if remote:
                         remote.close(control)
