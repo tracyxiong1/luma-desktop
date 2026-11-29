@@ -317,15 +317,33 @@ def exercise_compact(desk, result, record, accessibility=None):
         record('the compact layout exposes Reset and Apply and changes only the secondary scale')
 
     open_sections()
+    wait(lambda: ui()['displays_navigation']['focused'], 'the selected page receives focus in the drawer')
+    desk.send('key', 'Tab')
+    wait(lambda: ui()['appearance']['focused'] and ui()['section'] == 'displays',
+         'keyboard focus moves to Appearance without changing the selected page')
     resize(640, 800)
     expanded = wait(lambda: w if (w := desk.window(APP_ID)) and not w['layout_pending']
                     and (w['width'], w['height']) == (original['width'], original['height'])
                     and not ui()['compact_width'] and not ui()['sections_visible'] else None,
                     'expansion restores the original Settings size and side navigation')
     assert expanded['id'] == original['id'] and expanded['pid'] == original['pid'] and ui()['section'] == 'displays'
-    assert inside(ui()['appearance'], ui()['sections_viewport'])
     result['expanded'] = {key: expanded[key] for key in (*geometry, 'id', 'pid', 'buffer')}
-    record('the original wide layout returns with the same Settings process and selected page')
+
+    def wide_focus(name, stage):
+        def focused():
+            state = ui()
+            box = state[name]
+            result['last_navigation_focus'] = {key: state[key] for key in (
+                'section', 'compact_width', 'sections_visible', 'sections_viewport', 'focus_item')}
+            result['last_navigation_focus'].update(stage=stage, expected=name, control=box)
+            return (not state['compact_width'] and not state['sections_visible']
+                    and box['focused'] and inside(box, state['sections_viewport']))
+
+        wait(focused, 'the sidebar focuses ' + name + ' after ' + stage, 4)
+
+    wide_focus('appearance', 'widening with the drawer open')
+    assert ui()['section'] == 'displays'
+    record('widening transfers the focused, unselected category from the drawer to the sidebar')
     if accessibility:
         updated = []
         for node, output in zip(nodes, desk.state()['outputs'], strict=True):
@@ -340,6 +358,35 @@ def exercise_compact(desk, result, record, accessibility=None):
             updated.append(current)
         result['resized_arrangement_atspi'] = updated
         record('the same AT-SPI objects report the new display modes after host expansion')
+
+    resize(320, 480)
+    wait(lambda: (state := ui())['compact_width'] and not state['sections_visible']
+         and state['sections_button'].get('focused'), 'the Sections button receives focus when the sidebar collapses')
+    assert ui()['section'] == 'displays'
+    desk.send('key', 'space')
+    wait(lambda: (state := ui())['sections_open'] and state['appearance']['focused']
+         and inside(state['appearance'], state['sections_viewport']), 'the drawer resumes the same keyboard navigation')
+    desk.send('key', 'space')
+    wait(lambda: ui()['section'] == 'appearance' and not ui()['sections_visible'] and ui()['sections_button']['focused'],
+         'keyboard activation selects the resumed category and restores its narrow entry point')
+    record('narrowing a focused sidebar returns to Sections and reopening resumes the original category')
+
+    resize(640, 800)
+    wide_focus('appearance', 'widening with the Sections button focused')
+    assert ui()['section'] == 'appearance'
+    record('widening from the closed Sections button transfers focus to the selected category')
+
+    desk.send('key', 'ctrl+f')
+    wait(lambda: ui()['finder']['field']['focused'], 'Settings focus moves to the actual search field')
+    desk.send('type', '--clearmodifiers', '--', 'display')
+    resize(320, 480)
+    wait(lambda: (state := ui())['compact_width'] and state['finder']['field']['focused']
+         and state['finder']['query'] == 'display', 'narrowing keeps the active search and its query')
+    resize(640, 800)
+    wait(lambda: not ui()['compact_width'] and ui()['finder']['field']['focused']
+         and ui()['finder']['query'] == 'display', 'widening keeps focus in the same active search')
+    assert desk.window(APP_ID)['id'] == original['id'] and ui()['section'] == 'appearance'
+    record('the same focused search and its query survive both layout changes')
 
 
 def main():

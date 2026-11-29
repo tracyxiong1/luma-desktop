@@ -16,15 +16,52 @@ ApplicationWindow {
     background: Luma.WindowBackdrop { targetWindow: window; appearance: theme }
     property string section: "displays"
     readonly property bool compactWidth: width < 580
+    property bool compactNavigation: false
+    property Item resumeNavigation: null
     readonly property string sidebarSection: finder.searching ? "" : section
     readonly property bool linkTypeAvailable: !preferences.saving && !preferences.closing
     property bool allowClose: false
     onClosing: close => { if (!allowClose && !preferences.requestClose()) close.accepted = false }
     Connections { target: preferences; function onCloseReady() { window.allowClose = true; window.close() } }
     Shortcut { sequence: "Ctrl+F"; enabled: !sectionsDrawer.visible; onActivated: finder.focusSearch() }
-    onCompactWidthChanged: if (!compactWidth) sectionsDrawer.close()
+    Component.onCompleted: updateNavigationLayout()
+    onCompactWidthChanged: Qt.callLater(updateNavigationLayout)
     onActiveChanged: if (!active) sectionsDrawer.close()
+    function selectedNavigation() {
+        const entry = finder.entries.find(candidate => candidate.section === section)
+        return entry ? entry.navigation : null
+    }
+    function focusNavigation(control) {
+        if (!active || !control || !control.visible || !control.enabled) return false
+        control.forceActiveFocus(Qt.TabFocusReason)
+        return true
+    }
+    function focusResumedNavigation() {
+        if (!focusNavigation(resumeNavigation)) focusNavigation(selectedNavigation())
+        resumeNavigation = null
+    }
+    function updateNavigationLayout() {
+        if (compactWidth === compactNavigation) return
+        // Capture keyboard focus before the shared sidebar changes parent or
+        // the Sections button is hidden.
+        const category = active ? focusedSidebarItem() : null
+        const sectionsFocused = active && finder.sectionsButton.activeFocus
+        compactNavigation = compactWidth
+        if (compactNavigation) {
+            if (category) {
+                resumeNavigation = category
+                focusNavigation(finder.sectionsButton)
+            }
+        } else if (sectionsDrawer.visible) {
+            resumeNavigation = category
+            sectionsDrawer.close()
+        } else {
+            if (sectionsFocused) focusResumedNavigation()
+            else resumeNavigation = null
+        }
+    }
     function openSection(name) {
+        resumeNavigation = null
         finder.clearSearch()
         section = name
         sectionsDrawer.close()
@@ -156,9 +193,13 @@ ApplicationWindow {
         })
         revealControl(control)
     }
-    function revealSidebarFocus() {
+    function focusedSidebarItem() {
         let item = activeFocusItem
         while (item && item.parent !== sidebarNavigation) item = item.parent
+        return item
+    }
+    function revealSidebarFocus() {
+        const item = focusedSidebarItem()
         if (!item) return
         const top = sidebarNavigation.y + item.y
         if (top < sidebar.contentY) sidebar.contentY = top
@@ -230,13 +271,14 @@ ApplicationWindow {
         focus: true
         closePolicy: Popup.CloseOnPressOutside
         onOpened: {
-            const current = finder.entries.find(entry => entry.section === window.section)
-            if (current) current.navigation.forceActiveFocus(Qt.TabFocusReason)
+            window.focusResumedNavigation()
             Qt.callLater(window.record)
         }
         onClosed: Qt.callLater(function() {
-            if (window.compactWidth && window.active && !sectionsDrawer.visible)
-                finder.sectionsButton.forceActiveFocus(Qt.TabFocusReason)
+            if (!sectionsDrawer.visible) {
+                if (window.compactNavigation) window.focusNavigation(finder.sectionsButton)
+                else if (window.resumeNavigation) window.focusResumedNavigation()
+            }
             window.record()
         })
     }
@@ -247,7 +289,7 @@ ApplicationWindow {
         rowSpacing: theme.tokens.space.none
         Item {
             id: sidebarSlot
-            visible: !window.compactWidth
+            visible: !window.compactNavigation
             Layout.row: 0
             Layout.column: 0
             Layout.rowSpan: 2
@@ -255,7 +297,7 @@ ApplicationWindow {
             Layout.preferredWidth: 160
         }
         Rectangle {
-            parent: window.compactWidth ? sectionsDrawer.contentItem : sidebarSlot
+            parent: window.compactNavigation ? sectionsDrawer.contentItem : sidebarSlot
             anchors.fill: parent
             color: theme.tokens.colors.sidebar
             Keys.onPressed: event => {
@@ -390,7 +432,7 @@ ApplicationWindow {
         SettingsFinder {
             id: finder
             settingsWindow: window
-            sectionsAvailable: window.compactWidth
+            sectionsAvailable: window.compactNavigation
             onSectionsRequested: sectionsDrawer.open()
             Layout.row: 0
             Layout.column: 1
