@@ -227,6 +227,8 @@ impl Luma {
     }
 
     pub fn enforce_modal_focus(&mut self) {
+        // Cancel a newly blocked touch even if the contact remains stationary.
+        self.validate_touch_target();
         if let Some(active) = self.active_window.clone() {
             let target = self.modal_target(&active);
             if target != active {

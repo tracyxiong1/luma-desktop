@@ -31,7 +31,7 @@ pub(crate) struct TouchSequence {
 }
 
 impl Luma {
-    fn validate_touch_target(&mut self) {
+    pub(crate) fn validate_touch_target(&mut self) {
         if self.touch_sequence.target.as_ref().is_some_and(|target| {
             !target.focus.alive()
                 || !self.window_is_presented(&target.window)
@@ -74,11 +74,17 @@ impl Luma {
         }
         let mut focus = None;
         if first && self.overview.scene.is_none() && self.popup_grab.is_none() {
-            if let Some(((window, _), (target, origin))) = self
+            if let Some(window) = self
                 .window_under(location)
-                .zip(self.surface_under(location))
+                .map(|(window, _)| window.clone())
             {
-                let window = window.clone();
+                // Resolve the target before activation changes stacking. A tap
+                // on a blocked parent may focus the modal, but must not become
+                // a touch on a dialog that moves in front of the contact.
+                let under = self.surface_under(location);
+                if under.is_none() && self.modal_target(&window) == window {
+                    return;
+                }
                 if !self.is_shell(&window) {
                     self.cancel_ime_gate_for_pointer();
                     self.flush_system_prefix();
@@ -87,13 +93,15 @@ impl Luma {
                     self.note_focus_choice_without_receipt();
                     self.activate(&window);
                 }
-                focus = Some((target.surface.clone(), origin));
-                self.touch_sequence.target = Some(TouchTarget {
-                    fit: self.presentation_fit(&window),
-                    window,
-                    focus: target,
-                    origin,
-                });
+                if let Some((target, origin)) = under {
+                    focus = Some((target.surface.clone(), origin));
+                    self.touch_sequence.target = Some(TouchTarget {
+                        fit: self.presentation_fit(&window),
+                        window,
+                        focus: target,
+                        origin,
+                    });
+                }
             }
         }
         if let Some(target) = self.touch_sequence.target.as_ref() {

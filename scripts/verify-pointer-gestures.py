@@ -224,6 +224,130 @@ def exercise_touch(send, clients, host_target, switch_desktop, record):
     record('host keyboard focus loss sends cancellation and the next stream starts cleanly')
 
 
+def exercise_modal_touch(send, move, keyboard, host, control, session, run, stack, result, record):
+    from gtk3_runtime import apply as apply_gtk3
+
+    log = run/'gtk-modal-touch.log'
+    status = run/'gtk-modal-touch.json'
+    compat = ROOT/'.local/compat/usr'
+    env = dict(os.environ, XDG_RUNTIME_DIR=session['runtime'], WAYLAND_DISPLAY=session['wayland_display'],
+               DBUS_SESSION_BUS_ADDRESS=session['dbus_address'], WAYLAND_DEBUG='client',
+               GDK_BACKEND='wayland', GTK_IM_MODULE='gtk-im-context-simple',
+               XDG_CONFIG_HOME=str(run/'gtk-modal-config'), XDG_CACHE_HOME=str(run/'gtk-modal-cache'),
+               XDG_DATA_HOME=str(run/'gtk-modal-data'), XDG_STATE_HOME=str(run/'gtk-modal-state'),
+               PYTHONPATH=str(compat/'lib/python3/dist-packages'),
+               GI_TYPELIB_PATH=str(compat/'lib/x86_64-linux-gnu/girepository-1.0'),
+               LD_LIBRARY_PATH=str(compat/'lib/x86_64-linux-gnu'),
+               LUMA_GTK_TITLE='Luma GTK Modal', LUMA_GTK_STATE_LOG=str(status),
+               LUMA_GTK_GEOMETRY_LOG=str(run/'gtk-modal-touch-geometry.json'))
+    for key in ('DISPLAY', 'WAYLAND_SOCKET', 'LUMA_CONTROL_TOKEN'):
+        env.pop(key, None)
+    apply_gtk3(env, session.get('gtk3_runtime'))
+    fixture = launch(stack, log, ['/usr/bin/python3', ROOT/'tests/clients/gtk_modal_probe.py'], env, stdin=True)
+
+    def window(title):
+        return next((w for w in control.state()['state']['windows'] if w['title'] == title
+                     and w['visible'] and w['buffer']), None)
+
+    sequence = 0
+
+    def command(operation, **fields):
+        nonlocal sequence
+        sequence += 1
+        request = dict(op=operation, sequence=sequence, **fields)
+        fixture.stdin.write((json.dumps(request)+'\n').encode())
+        fixture.stdin.flush()
+        wait(lambda: status.exists() and json.loads(status.read_text())['sequence'] == sequence,
+             'the GTK fixture handles '+operation)
+
+    def events(suffix):
+        return [line for line in log.read_text().splitlines() if 'wl_touch@' in line and suffix in line]
+
+    def observed(check, description):
+        try:
+            return bool(wait(check, description, 2))
+        except AssertionError:
+            return False
+
+    def exposed(window):
+        for dx in (28, window['width']-28, window['width']/2):
+            for dy in (90, window['height']-34):
+                point = window['x']+dx, window['y']+dy
+                move(*point)
+                if observed(lambda: control.request('metrics')['pointer_window'] == window['id'],
+                            'pointer is over an exposed part of the requested GTK window'):
+                    return point
+        raise AssertionError('No exposed part of '+window['title'])
+
+    def down(ident, point):
+        offset = host['geometry_offset']
+        send('touch_down', id=ident, x=host['x']-offset['x']+point[0], y=host['y']-offset['y']+point[1])
+
+    parent_title, dialog_title, other_title = 'Luma GTK Modal', 'Luma GTK Modal Dialog', 'Luma GTK Independent'
+    try:
+        wait(lambda: window(parent_title) and status.exists(), 'GTK parent maps')
+        command('prepare_parent')
+        command('open')
+        dialog = wait(lambda: window(dialog_title) if window(parent_title)['blocked_by'] else None,
+                      'the GTK dialog blocks its original parent')
+        other = wait(lambda: window(other_title), 'the other GTK root maps')
+        assert other['blocked_by'] is None
+        other_point = exposed(other)
+        up = len(events('.up('))
+        down(71, other_point)
+        send('touch_up', id=71)
+        wait(lambda: window(other_title)['active'] and len(events('.up(')) > up,
+             'touch can still focus and reach the independent GTK window')
+
+        parent_point = exposed(window(parent_title))
+        counts = [len(events(suffix)) for suffix in ('.down(', '.up(')]
+        down(72, parent_point)
+        send('touch_up', id=72)
+        redirected = observed(lambda: window(dialog_title)['active'], 'a blocked parent tap raises the dialog')
+        assert [len(events(suffix)) for suffix in ('.down(', '.up(')] == counts
+        result['modal_touch'] = dict(redirected=redirected, blocked_parent_received_touch=False)
+        if redirected:
+            keyboard('type', '--clearmodifiers', 'modal-focus')
+            wait(lambda: json.loads(status.read_text())['dialog_text'] == 'modal-focus',
+                 'keyboard input reaches the newly focused GTK dialog')
+            record('a blocked GTK parent tap focuses only its dialog and sends no touch to either one')
+
+        command('modal', enabled=False)
+        wait(lambda: window(parent_title)['blocked_by'] is None, 'the parent can receive touch again')
+        parent_point = exposed(window(parent_title))
+        down(73, parent_point)
+        wait(lambda: len(events('.down(')) == counts[0]+1 and window(parent_title)['active'],
+             'the GTK parent receives and holds a native touch')
+        cancels, up = len(events('.cancel(')), len(events('.up('))
+        command('modal', enabled=True)
+        wait(lambda: window(dialog_title)['active'], 'modal enable focuses the actual GTK dialog')
+        canceled = observed(lambda: len(events('.cancel(')) == cancels+1,
+                            'the held parent receives cancellation before a subsequent touch event')
+        send('touch_up', id=73)
+        wait(lambda: len(events('.cancel(')) == cancels+1, 'the original GTK touch is canceled')
+        assert len(events('.up(')) == up
+        result['modal_touch']['canceled_before_lift'] = canceled
+        if canceled:
+            record('a new GTK modal cancels the held parent touch before the next touchscreen event')
+
+        down(74, exposed(window(dialog_title)))
+        send('touch_up', id=74)
+        wait(lambda: len(events('.down(')) == counts[0]+2 and len(events('.up(')) == up+1,
+             'a fresh contact reaches the modal normally')
+        assert window(dialog_title)['id'] == dialog['id']
+        command('close')
+        wait(lambda: not window(dialog_title) and window(parent_title)['active'],
+             'closing the dialog restores its original GTK parent')
+        down(75, exposed(window(parent_title)))
+        send('touch_up', id=75)
+        wait(lambda: len(events('.down(')) == counts[0]+3 and len(events('.up(')) == up+2,
+             'the restored parent receives a fresh touch')
+        assert redirected and canceled, result['modal_touch']
+        record('fresh touches reach the dialog after cancellation and its parent after close')
+    finally:
+        stop(fixture)
+
+
 def exercise_workspace_touch(send, host, control, run, profile, note, record):
     def state():
         return control.state()['state']
@@ -356,17 +480,19 @@ class WindowAdmission:
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--host', type=Path, required=True, help='compositor built with gesture-test-host')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--scroll', action='store_true', help='also observe the host Wayland scroll frames')
     parser.add_argument('--touch', action='store_true', help='also exercise direct touch through the nested host')
     parser.add_argument('--screen-keyboard', action='store_true', help='also tap the screen keyboard in the real session')
     parser.add_argument('--shell-touch', action='store_true', help='also tap actual Shell controls in the real session')
+    parser.add_argument('--modal-touch', action='store_true', help='also exercise native touch with real GTK modal windows')
     parser.add_argument('--workspace-touch', action='store_true', help='also switch workspaces with raw touchscreen contacts')
     parser.add_argument('--workspace-touch-dual', action='store_true',
                         help='exercise raw workspace touch with a mixed-scale secondary output')
-    core = ROOT/'target/debug/luma-compositor'
     args = parser.parse_args()
+    core = ROOT/'target'/args.profile/'luma-compositor'
     args.workspace_touch |= args.workspace_touch_dual
-    args.touch |= args.screen_keyboard or args.shell_touch or args.workspace_touch
+    args.touch |= args.screen_keyboard or args.shell_touch or args.workspace_touch or args.modal_touch
     if args.scroll and args.touch:
         parser.error('run scroll and direct touch probes separately')
     run = Path(tempfile.mkdtemp(prefix='pointer-gestures-', dir=ROOT/'.local/verification'))
@@ -381,6 +507,8 @@ def main():
         sources.extend((directory/'source.json', *sorted(directory.glob('*.patch'))))
     if args.touch:
         sources.extend((ROOT/'scripts/verify-session-lock.py', ROOT/'tests/clients/session-lock.c'))
+    if args.modal_touch:
+        sources.extend(ROOT/'tests/clients'/name for name in ('gtk_modal_probe.py', 'gtk_probe.py'))
     if args.screen_keyboard:
         sources.extend(ROOT/path for path in ('shell/Shell.qml', 'shell/main.py', 'shell/ScreenKeyboard.qml'))
     if args.shell_touch:
@@ -624,7 +752,7 @@ def main():
                 options.extend(('--with-virtual-dual-output', '--virtual-secondary-scale', '1.5'))
             session = launch(stack, session_log, [ROOT/'scripts/run-session.sh', '--host-wayland',
                              host_socket, '--with-demo', '--session-profile', profile,
-                             '--output-dir', session_path, *options], session_env)
+                             '--output-dir', session_path, '--profile', args.profile, *options], session_env)
 
             def manifest():
                 if session.poll() is not None:
@@ -673,6 +801,12 @@ def main():
                     subprocess.run(['xdotool', 'windowfocus', '--sync', host_window, *keys],
                                    env=dict(os.environ, DISPLAY=display, XAUTHORITY=authority), check=True)
 
+                if args.modal_touch:
+                    exercise_modal_touch(send, move, native_keyboard, host_target, guest_control, model,
+                                         session_path, stack, result, record)
+                    wait(lambda: not any(w['title'].startswith('Luma GTK') for w in guest_control.state()['state']['windows']),
+                         'GTK modal fixture disconnects')
+
                 if args.shell_touch:
                     def shell_state():
                         try:
@@ -704,6 +838,9 @@ def main():
                     launcher = wait(lambda: shell_state().get('switcher_ui', {}).get('buttons', {}).get('launcher'),
                                     'Apps geometry')
                     launcher_point = center(launcher, dock)
+                    move(*launcher_point)
+                    wait(lambda: (metrics := guest_control.request('metrics'))['pointer_window'] == dock['id']
+                         and dock['id'] in metrics['presented_windows'], 'the visible Apps point hits the presented Dock')
                     tap(51, launcher_point)
                     wait(lambda: shell_state().get('switcher_ui', {}).get('catalog_popup_native_focused'),
                          'a Wayland tap opens the actual authenticated launcher')
