@@ -11,6 +11,7 @@ import traceback
 
 from control_client import ControlClient
 from validation import wait
+from validation_dock import activate_window
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -21,7 +22,7 @@ def main():
     session = None
     paused = False
     process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-demo', '--with-gtk',
-        '--with-ime', '--with-remote', '--output-dir', str(run)], stdout=subprocess.PIPE,
+        '--with-ime', '--max-output-size', '3200x2400', '--output-dir', str(run)], stdout=subprocess.PIPE,
         stderr=subprocess.PIPE, start_new_session=True, env=dict(os.environ, LUMA_GTK_SECOND_ENTRY='1'))
     try:
         wait(lambda: (run / 'session.json').exists(), 'session startup', 40)
@@ -55,7 +56,7 @@ def main():
                 pid = session['gtk_pid' if kind == 'gtk' else 'demo_pid']
                 return next((w for w in state()['windows'] if w['pid'] == pid and w['buffer']), None)
             def activate(kind):
-                assert control.request('activate', window=window(kind)['id'])['status'] == 'accepted'
+                activate_window(control, run, window(kind)['id'], ev)
             def clean():
                 def check():
                     m = metrics()
@@ -80,7 +81,7 @@ def main():
             expected = 'seed'
             for scale in (1, 2):
                 response = control.request('configure_output', width=1280, height=800, scale=scale)
-                assert response['status'] == 'accepted'
+                assert response['status'] == 'accepted', response
                 wait(lambda: state()['outputs'][0]['configuration_id'] == response['configuration_id'], 'output applied')
                 wait(lambda: window('gtk')['buffer']['scale'] == scale, 'native GTK buffer scale')
                 for index in range(6):
