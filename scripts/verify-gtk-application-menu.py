@@ -12,6 +12,7 @@ import tempfile
 
 from capture import capture
 from control_client import ControlClient
+from releasectl import Releases
 from session_profile import SessionProfile
 from validation import path_identity, wait
 from validation_dock import activate_window
@@ -311,6 +312,7 @@ def main():
     parser.add_argument('--with-material', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--compact-panel', action='store_true', help='check all top bar menus at a 320-pixel primary width')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='gtk-application-menu-', dir=ROOT/'.local/verification'))
     run, home = base/'session', base/'home'
@@ -342,13 +344,30 @@ def main():
                 config.mkdir(mode=0o700)
                 (config/'appearance.json').write_text('{"version":1,"scheme":"light","translucent_popups":true}\n')
         flags = (backend, '--profile', args.profile)
+        launcher = None
+        if args.installed_bundle:
+            store, name = args.installed_bundle
+            releases = Releases(Path(store))
+            product, bundle = releases.validate(name)
+            flags = (backend,)
+            launcher = ['/usr/bin/python3', '-B', str(ROOT/'scripts/releasectl.py'), '--store',
+                        str(releases.store), 'launch', '--bundle', name, '--']
+            result['installed_bundle'] = dict(name=name, commit=bundle['commit'], profile=bundle['profile'],
+                top_panel_sha256=hashlib.sha256((product/'shell/TopPanel.qml').read_bytes()).hexdigest())
         environment = {'LUMA_GTK_MENU_FIXTURE': '1'}
         if args.compact_panel:
             flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
             environment['QT_LINUX_ACCESSIBILITY_ALWAYS_ON'] = '1'
         with SESSION['launch'](run, home, profile_path, remote=args.remote_input, extra_args=flags,
-                               extra_env=environment) as (proc, session):
+                               extra_env=environment, launcher=launcher) as (proc, session):
             result['compositor_sha256'] = session['compositor_build']['sha256']
+            if args.installed_bundle:
+                binary = product/'target'/bundle['profile']/'luma-compositor'
+                assert Path('/proc', str(session['compositor_pid']), 'exe').resolve() == binary
+                assert Path('/proc', str(session['shell_pid']), 'cwd').resolve() == product
+                assert session['compositor_build']['profile'] == bundle['profile']
+                assert result['compositor_sha256'] == hashlib.sha256(binary.read_bytes()).hexdigest()
+                record('the compositor and Shell run from the selected sealed installation')
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
@@ -358,6 +377,9 @@ def main():
                     if remote:
                         remote.close(control)
         assert proc.returncode == 0 and [path_identity(path) for path in refs] == original
+        if args.installed_bundle:
+            result['installed_bundle']['sealed_after_run'] = releases.validate(name)[1] == bundle
+            assert result['installed_bundle']['sealed_after_run']
         record('the private session shuts down with the existing display untouched')
         result['passed'] = True
     except Exception as error:
