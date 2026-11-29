@@ -133,6 +133,113 @@ def qt_output_geometry(report, *outputs, window_dpr=None):
     return wait(matched, f'Qt output geometry matches the compositor: {expected}')
 
 
+def exercise_churn(desk, report, viewport, leases, secondary_scale, click_probe, result):
+    page = desk.page
+    state = desk.state()
+    canvas, right = state['output_canvas'], state['outputs'][1]
+    dpr = page.evaluate('devicePixelRatio')
+    browser_lease = leases[-1]
+    note_id = 'org.luma.Probe'
+    original_note = desk.window(note_id)
+    original_probe = desk.window(dual.APP)
+    sizes = ((1532, 760, 1.25), (1120, 620, 1.5), (1364, 720, 1),
+             (1400, 740, 2), (1408, 650, 1.25))
+    rotations = (90, 180, 270, 0)
+    colors = [list(mixed.LEFT), list(dual.COLOR)]
+    records = result['churn_cycles'] = []
+
+    def rotate(degrees):
+        before = canvas['configuration_id']
+        page.locator('#secondary-rotation').select_option(str(degrees))
+        rotated, _, _ = wait_mode(desk, canvas['width'], canvas['height'], canvas['scale'],
+                                  right['scale'], degrees, browser_dpr=dpr)
+        assert rotated['presented_configuration_id'] == rotated['configuration_id'] == before + 1
+        return rotated
+
+    for index in range(result['requested_churn_cycles']):
+        started = time.monotonic()
+        target_rotation = rotations[(index // len(sizes)) % len(rotations)]
+        requested = sizes[index % len(sizes)]
+        check = dict(cycle=index + 1, viewport=list(requested), rotation=target_rotation, step='rotation')
+        result['last_churn_attempt'] = check
+        if target_rotation != right['rotation']:
+            canvas = rotate(target_rotation)
+            check['rotation_configuration_id'] = canvas['configuration_id']
+
+        check['step'] = 'viewport'
+        dpr = requested[2]
+        old_serial = canvas['configuration_id']
+        viewport(*requested)
+        box = page.locator('#desktop').bounding_box()
+        assert box and page.evaluate('[innerWidth, innerHeight, devicePixelRatio]') == list(requested)
+        width = max(1280, int(box['width']) // 4 * 4)
+        height = max(480, int(box['height']) // 4 * 4)
+        canvas, left, right = wait_mode(desk, width, height, dpr, secondary_scale or dpr, target_rotation)
+        serial = canvas['configuration_id']
+        assert canvas['presented_configuration_id'] == serial == old_serial + 1
+        check.update(configuration_id=serial, canvas=[width, height, dpr],
+                     physical=[canvas['physical_width'], canvas['physical_height']],
+                     outputs=[dual.rect(left), dual.rect(right)])
+
+        check['step'] = 'layouts and pixels'
+        qt = qt_output_geometry(report, left, right, window_dpr=right['scale'])
+        assert qt['window']['name'] == right['name']
+        def committed():
+            snapshot = desk.state()
+            by_id = {window['id']: window for window in snapshot['windows']}
+            note, probe = (by_id.get(original['id']) for original in (original_note, original_probe))
+            if not all(w and w['mapped'] and w['visible'] and w['buffer'] and not w['layout_pending']
+                       for w in (note, probe)):
+                return None
+            for window, original in ((note, original_note), (probe, original_probe)):
+                assert (window['pid'], window['window_generation']) == (original['pid'], original['window_generation'])
+            assert probe['fullscreen'] and dual.rect(probe) == dual.rect(right)
+            assert note['x'] < right['x']
+            panels = {w['shell_panel']: w for w in by_id.values() if w['pid'] == desk.session['shell_pid']
+                      and w['mapped'] and w['visible'] and w['buffer'] and w['shell_panel'] in ('dock', 'menu_bar')}
+            if set(panels) != {'dock', 'menu_bar'}:
+                return None
+            dock, bar = panels['dock'], panels['menu_bar']
+            if (dual.rect(dock) != [(left['width'] - dock['width']) // 2, left['height'] - 104, dock['width'], 88]
+                    or dual.rect(bar) != [0, 0, left['width'], 28]):
+                return None
+            return note, dual.rect(dock), dual.rect(bar)
+
+        note, dock, bar = wait(committed, 'the original windows, Dock and menu bar settle on both current outputs')
+        # Sample the primary wallpaper below the Dock, beyond the work area
+        # where Notes can obscure its usual upper-left sample on a short screen.
+        sample_points = ((16, left['physical_height'] - 8),
+                         (canvas['physical_width'] - 60, canvas['physical_height'] - 60))
+        check.update(dock=dock, menu_bar=bar, left_note=dual.rect(note), pixel_points=sample_points,
+                     right_qt=qt['window'], right_window_dpr=qt['dpr'])
+
+        def colors_visible():
+            check['pixels'] = desk.pixels(*sample_points)
+            return check['pixels'] == colors
+
+        wait(colors_visible, 'both current screen colors in the decoded browser canvas')
+
+        check['step'] = 'input'
+        check['right_click'] = click_probe(right, 95 + (index % 7) * 6, 130)
+        page.mouse.click(*desk.window_point(note, left, 100, 180))
+        notes_report = desk.run/'qt-ime.json'
+        wait(lambda: helpers.read(notes_report).get('focused'), 'browser click focuses Notes on the primary output')
+        page.keyboard.press('Control+a')
+        text = f'dual-output-{index + 1}'
+        page.keyboard.type(text)
+        wait(lambda: helpers.read(notes_report).get('text') == text,
+             'same Notes accepts the per-cycle browser text')
+        assert leases == [browser_lease]
+        assert desk.state()['output_canvas']['configuration_id'] == serial
+        check.update(edited=text, elapsed_ms=round((time.monotonic() - started) * 1000, 2), step='finished')
+        records.append(check)
+        if (index + 1) % 25 == 0:
+            print(f'{index + 1} dual-output cycles verified', flush=True)
+
+    if right['rotation'] != 0:
+        rotate(0)
+
+
 def exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_scale, click_probe, record):
     page = desk.page
     toggle = page.locator('#secondary-display')
@@ -327,7 +434,7 @@ def exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_sca
            interrupted_configuration=serial, configuration=detached['configuration_id'], click=position)
 
 
-def exercise(desk, report, secondary_scale, record, hotplug=False):
+def exercise(desk, report, secondary_scale, record, *, hotplug, result):
     page = desk.page
     metrics = page.context.new_cdp_session(page)
     leases = []
@@ -495,6 +602,10 @@ def exercise(desk, report, secondary_scale, record, hotplug=False):
     position = click_probe(wide_right, 87, 94)
     record('the high-DPR canvas uses the full width and preserves secondary scale and pointer mapping',
            canvas=wide, outputs=[dual.rect(wide_left), dual.rect(wide_right)], click=position)
+    if result['requested_churn_cycles']:
+        exercise_churn(desk, report, viewport, leases, secondary_scale, click_probe, result)
+        record('repeated dual-output dimensions, DPR, rotation, layouts and browser input remain consistent',
+               cycles=len(result['churn_cycles']))
     viewport(1132, 825, 1.5)
     _, after_left, after_right = wait_mode(desk, 1280, new_height, 1.5, secondary_scale or 1.5)
 
@@ -526,9 +637,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--secondary-scale', type=float, choices=(1.0, 1.25, 1.5, 2.0))
     parser.add_argument('--hotplug', action='store_true', help='also toggle the secondary from the browser')
+    parser.add_argument('--churn-cycles', type=int, default=0,
+                        help='add repeated dual-output viewport, rotation and input checks')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if args.churn_cycles < 0:
+        parser.error('--churn-cycles must be non-negative')
     base = ROOT/'.local/verification'/f'remote-dual-output-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, profile, run = base/'home', base/'profile', base/'session'
     home.mkdir(parents=True, mode=0o700)
@@ -547,6 +662,7 @@ def main():
              'dependencies/smithay/source.json')
     sources.update({name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in paths})
     result = dict(passed=False, checks=[], source_sha256=sources, fixed_secondary_scale=args.secondary_scale,
+                  requested_churn_cycles=args.churn_cycles,
                   profile=args.profile)
 
     def record(name, **evidence):
@@ -577,7 +693,7 @@ def main():
                 browser = BrowserFixture(run, playwright, (1520, 1020))
                 try:
                     exercise(Viewer(run, session, control, browser.page), report, args.secondary_scale, record,
-                             hotplug=args.hotplug)
+                             hotplug=args.hotplug, result=result)
                 finally:
                     browser.close()
         if bundle:
