@@ -1350,7 +1350,8 @@ impl Luma {
         {
             return ActionState::Failed;
         }
-        if authority.is_some() {
+        if let Some(authority) = &authority {
+            self.place_exec_action_window(window, authority);
             self.claim_window_workspace(window);
         }
         if !self.on_current_workspace(window)

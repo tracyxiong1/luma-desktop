@@ -116,17 +116,44 @@ def exercise_window_actions(desk, result):
     original = wait(lambda: w if (w := windows().get(original['id'])) and w['launch_instance_generation']
                     else None, 'the session identifies the original Chrome window')
     identity = (original['pid'], original['launch_instance_generation'])
+    home_workspace = original['workspace']
+
+    def check_actions(workspace, report):
+        for action, incognito in (('new-window', False), ('new-private-window', True)):
+            previous = set(windows())
+            choose(action)
+            window = new_window(previous)
+            event = report[action] = {'id': window['id'], 'title': window['title']}
+            assert ('Incognito' in event['title']) == incognito, event
+            wait(lambda: windows()[window['id']]['active'], 'the new Chrome window takes keyboard focus', 5)
+            state = desk.state()
+            current = {w['id']: w for w in state['windows']}
+            event.update(workspace=current[window['id']]['workspace'],
+                         active_workspace=state['workspaces']['active'],
+                         original_workspace=current[original['id']]['workspace'],
+                         original_visible=current[original['id']]['visible'])
+            assert event['workspace'] == event['active_workspace'] == workspace, event
+            assert event['original_workspace'] == home_workspace, event
+            if workspace != home_workspace:
+                assert not event['original_visible'], event
+            desk.send('key', 'ctrl+w')
+            wait(lambda: set(windows()) == previous, 'Ctrl+W closes only the newly focused Chrome window')
+            result['checks'].append(f'{action} opens a focused window from the original Chrome process on Desktop {workspace}')
+
     result['actions'] = {}
-    for action, incognito in (('new-window', False), ('new-private-window', True)):
-        previous = set(windows())
-        choose(action)
-        window = new_window(previous)
-        event = result['actions'][action] = {'id': window['id'], 'title': window['title']}
-        assert ('Incognito' in event['title']) == incognito, event
-        wait(lambda: windows()[window['id']]['active'], 'the new Chrome window takes keyboard focus', 5)
-        desk.send('key', 'ctrl+w')
-        wait(lambda: set(windows()) == previous, 'Ctrl+W closes only the newly focused Chrome window')
-        result['checks'].append(f'{action} opens a focused window in the original Chrome process')
+    check_actions(home_workspace, result['actions'])
+
+    create_workspace = runpy.run_path(str(ROOT/'scripts/verify-window-overview.py'))['create_workspace']
+    create_workspace(desk)
+    other_workspace = desk.state()['workspaces']['active']
+    assert other_workspace != home_workspace and not windows()[original['id']]['visible']
+    result['other_workspace_actions'] = {}
+    check_actions(other_workspace, result['other_workspace_actions'])
+
+    desk.request_app(DESKTOP_ID)
+    wait(lambda: windows()[original['id']]['active'], 'the ordinary Open brings the existing Chrome window forward')
+    assert windows()[original['id']]['workspace'] == desk.state()['workspaces']['active'] == home_workspace
+    result['checks'].append('ordinary Open follows the existing Chrome window to its original desktop')
 
     previous = set(windows())
     with os.fdopen(os.pidfd_open(original['pid']), 'rb') as owner:

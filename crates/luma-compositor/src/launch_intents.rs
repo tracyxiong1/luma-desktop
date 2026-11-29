@@ -180,6 +180,7 @@ struct Launch {
     bus_invocation_pending: bool,
     activation_window: Option<Window>,
     exec_action_owner: Option<u64>,
+    exec_action_window_floor: Option<u64>,
 }
 struct WindowChallenge {
     id: u64,
@@ -328,6 +329,7 @@ impl LaunchIntents {
                 bus_invocation_pending: plan.bus_entry_fingerprint.is_some(),
                 activation_window: None,
                 exec_action_owner: plan.exec_action_owner,
+                exec_action_window_floor: None,
                 workspace,
                 target,
                 instance: plan.instance_generation,
@@ -1053,10 +1055,40 @@ impl Luma {
         if !self.launch_token_current(id) {
             return None;
         }
+        let launch = self.launch_intents.launches.get_mut(&id).unwrap();
+        if launch.exec_action_owner.is_some() {
+            launch.exec_action_window_floor = Some(self.next_window_id);
+        }
         let (token, data) = self.xdg_activation_state.create_external_token(None);
         data.user_data
             .insert_if_missing_threadsafe(|| LaunchToken(id));
         Some(token.as_str().to_owned())
+    }
+    pub(crate) fn place_exec_action_window(
+        &mut self,
+        window: &Window,
+        authority: &crate::shell_actions::ActivationAuthority,
+    ) {
+        let Some(launch) = authority
+            .launch_id
+            .and_then(|id| self.launch_intents.launches.get(&id))
+        else {
+            return;
+        };
+        // Only the new independent root named by the received token follows
+        // the action. A pre-existing window or a transient keeps its desktop.
+        let destination = launch.workspace;
+        if launch.activation_window.as_ref() == Some(window)
+            && launch
+                .exec_action_window_floor
+                .zip(self.window_ids.get(window))
+                .is_some_and(|(floor, window_id)| *window_id >= floor)
+            && self.window_group_root(window) == *window
+            && self.matches_exec_action_owner(launch, window)
+            && self.window_workspace(window) != Some(destination)
+        {
+            self.relocate_window_group(window, destination);
+        }
     }
     pub(crate) fn request_launch_activation(
         &mut self,
