@@ -22,6 +22,7 @@ def main():
     from PySide6.QtGui import QGuiApplication
     from PySide6.QtQml import QQmlApplicationEngine
     from appearance import Appearance
+    from output_observer import OutputObserver
 
     app = QGuiApplication(sys.argv)
     app.setApplicationName('Luma Open Link')
@@ -37,9 +38,11 @@ def main():
             app.quit()
 
     review, appearance = Review(), Appearance(app)
+    outputs = OutputObserver(app)
     engine = QQmlApplicationEngine()
     context = engine.rootContext()
     context.setContextProperty('theme', appearance)
+    context.setContextProperty('outputs', outputs)
     context.setContextProperty('review', review)
     context.setContextProperty('targetUri', request['uri'])
     context.setContextProperty('localFile', request['local_file'])
@@ -50,6 +53,7 @@ def main():
     engine.load(QUrl.fromLocalFile(str(Path(__file__).resolve().parents[1]/'portal/OpenLink.qml')))
     if not engine.rootObjects():
         return 2
+    outputs.show_fitted_window(engine.rootObjects()[0])
     status = app.exec()
     print(json.dumps(review.choice), flush=True)
     return status

@@ -9,11 +9,13 @@ import os
 from pathlib import Path
 import runpy
 import signal
+import subprocess
 import tempfile
 import traceback
 from uuid import uuid4
 
 from application_model import install_fixture_entry
+from capture import capture
 from control_client import ControlClient
 from document_portal_validation import SandboxValidation, enter_namespace, reap_adopted
 from session_profile import SessionProfile
@@ -256,7 +258,7 @@ def clear_link_defaults(settings, base, opened, record):
     record('Clear Override removes both web defaults together and clears email separately without editing inherited settings')
 
 
-async def exercise(desk, base, record, sandbox, web_default):
+async def exercise(desk, base, record, sandbox, web_default, compact_geometry=None):
     frontend, object_path, backend = (PORTAL[key] for key in ('FRONTEND', 'OBJECT', 'BACKEND'))
     bus = await PORTAL['MessageBus'](bus_address=desk.session['dbus_address'], negotiate_unix_fd=True).connect()
     caller = PORTAL['PortalClient'](bus)
@@ -299,12 +301,14 @@ async def exercise(desk, base, record, sandbox, web_default):
         assert wait(lambda: any(app['desktop_id'] == app_id+'.desktop' and window['id'] in app['mapped_window_ids']
                                 for app in desk.state()['applications']), 'worker-owned application window')
 
+    def chooser_pid(handle):
+        return wait(lambda: next((row['pid'] for row in HELPERS['read'](desk.run/'portal-state.json').get('requests', [])
+                                 if row['handle'] == handle and row['pid']), None), 'original chooser process')
+
     def choose(handle, window, application):
         access = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility'](desk.session, desk.run)
         try:
-            pid = wait(lambda: next((row['pid'] for row in HELPERS['read'](desk.run/'portal-state.json').get('requests', [])
-                                     if row['handle'] == handle and row['pid']), None), 'original chooser process')
-            access.request('retarget', pid=pid)
+            access.request('retarget', pid=chooser_pid(handle))
             bounds = access.node('Open Link With')['rect']
             if sandbox:
                 access.node('Requested by '+sandbox.a.app_id)
@@ -315,7 +319,103 @@ async def exercise(desk, base, record, sandbox, web_default):
         finally:
             access.close()
 
+    async def compact():
+        def resize(width, height):
+            # Resize only the private Xvfb host window. The remote viewer's minimum is wider.
+            subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), str(width), str(height)],
+                           env=desk.env, check=True, timeout=5)
+
+            def resized():
+                output = desk.state()['outputs'][0]
+                return output if (output['width'], output['height']) == (width, height) else None
+
+            return wait(resized, 'resized private output')
+
+        def inspect(label, output, *, resized=None):
+            def ready():
+                item = desk.window(CHOOSER)
+                if item and item['active'] and not item['layout_pending'] and (resized is None or resized(item)):
+                    return item
+
+            window = wait(ready, 'active link chooser at ' + label)
+            value = compact_geometry[label] = {
+                'output': {key: output[key] for key in ('x', 'y', 'width', 'height', 'work_area')},
+                'window': {key: window[key] for key in ('id', 'x', 'y', 'width', 'height', 'buffer')},
+            }
+            area = output['work_area']
+            for axis, size in (('x', 'width'), ('y', 'height')):
+                assert area[axis] <= window[axis] < window[axis]+window[size] <= area[axis]+area[size], value
+            return window
+
+        small = resize(320, 280)
+        uri = 'https://example.invalid/compact/'+('sample%20segment/'*12)+'?one=%26#keep'
+        handle = await open_uri(uri, ask=True)
+        original = inspect('initial', small)
+        capture(desk.session['display'], desk.session['xauthority'], base/'initial-open-link.png',
+                desk.session['host_window'])
+        access = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility'](desk.session, desk.run)
+        try:
+            access.request('retarget', pid=chooser_pid(handle))
+
+            def control(window, label, name, **states):
+                bounds = access.node('Open Link With')['rect']
+                x, y, width, height = access.node(name, **states)['rect']
+                x, y = x-bounds[0], y-bounds[1]
+                box = dict(x=x, y=y, width=width, height=height)
+                compact_geometry[label].setdefault('controls', {})[name] = box
+                assert 0 <= x < x+width <= window['width'] and 0 <= y < y+height <= window['height'], box
+                return box
+
+            # The scrollable address exposes the full text extent. Its top and horizontal extent are on screen.
+            bounds = access.node('Open Link With')['rect']
+            address = access.node('Link address')['rect']
+            applications = control(original, 'initial', 'Applications')
+            assert 0 <= address[0]-bounds[0] < address[0]-bounds[0]+address[2] <= applications['x'], address
+            assert applications['y'] <= address[1]-bounds[1] < applications['y']+applications['height'], address
+            if sandbox:
+                control(original, 'initial', 'Requested by '+sandbox.a.app_id)
+            for name in ('Cancel', 'Open'):
+                button = control(original, 'initial', name)
+                assert applications['y']+applications['height'] <= button['y'], button
+            record('the chooser and its address, list and buttons fit the initial narrow and short output')
+
+            wide = resize(640, 490)
+            window = inspect('expanded', wide, resized=lambda item: item['width'] > original['width']
+                             and item['height'] > original['height'])
+            assert window['id'] == original['id'], window
+            desk.click(window, control(window, 'expanded', 'URI Handler B'))
+            access.node('URI Handler B', selected=True)
+            record('the same request expands and accepts a non-default selection')
+
+            small = resize(320, 280)
+            window = inspect('restored', small, resized=lambda item: item['width'] == original['width']
+                             and item['height'] == original['height'])
+            assert window['id'] == original['id'], window
+            applications = control(window, 'restored', 'Applications')
+            chosen = control(window, 'restored', 'URI Handler B', selected=True)
+            assert applications['y'] <= chosen['y'] < chosen['y']+chosen['height'] <= applications['y']+applications['height']
+            open_button = control(window, 'restored', 'Open')
+            capture(desk.session['display'], desk.session['xauthority'], base/'compact-open-link.png',
+                    desk.session['host_window'])
+            assert not opened()
+            desk.click(window, open_button)
+            assert await response(handle) == [0, {}]
+            recipient(APP_B, uri)
+            assert len(opened()) == 1
+            record('shrinking retains the selected handler and clicking Open delivers the exact original long URI')
+        finally:
+            access.close()
+
+        handle = await open_uri('https://example.invalid/compact-cancel', ask=True)
+        inspect('cancel', small)
+        desk.send('key', 'space')
+        assert await response(handle) == [1, {}] and len(opened()) == 1
+        record('Space on the initially focused Cancel button closes the compact chooser without opening the link')
+
     try:
+        if compact_geometry is not None:
+            await compact()
+            return
         version, = await caller.call(frontend, object_path, 'org.freedesktop.DBus.Properties', 'Get',
                                      'ss', [INTERFACE, 'version'])
         assert version.value >= 1
@@ -426,7 +526,9 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--sandbox', action='store_true')
-    parser.add_argument('--web-default', action='store_true')
+    scope = parser.add_mutually_exclusive_group()
+    scope.add_argument('--web-default', action='store_true')
+    scope.add_argument('--compact', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     args = parser.parse_args()
     if args.sandbox:
@@ -439,6 +541,7 @@ def main():
     reference = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in reference]
     names = ('scripts/portal_backend.py', 'scripts/portal_open_uri.py', 'scripts/portal_uri_chooser.py',
+             'scripts/output_observer.py',
              'scripts/application_service.py', 'scripts/run-session.py', 'portal/luma.portal', 'portal/OpenLink.qml',
              'scripts/document_portal_probe.py', 'scripts/document_portal_validation.py', 'scripts/portal_sandbox.py',
              'crates/luma-compositor/src/launch_intents.rs', 'crates/luma-compositor/src/control.rs',
@@ -453,6 +556,7 @@ def main():
         ))
     result = dict(passed=False, remote_input=args.remote_input, sandbox=args.sandbox, web_default=args.web_default, checks=[],
                   sources={str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in inputs})
+    compact_geometry = result.setdefault('compact_geometry', {}) if args.compact else None
     def record(note):
         result['checks'].append(note)
         print(note, flush=True)
@@ -471,7 +575,7 @@ def main():
                             sandbox.check_identities()
                             record('the real filtered caller and its read-only application identity were verified')
                         asyncio.run(exercise(HELPERS['Desktop'](run, session, control, remote), base, record, sandbox,
-                                             args.web_default))
+                                             args.web_default, compact_geometry))
                     finally:
                         if sandbox:
                             sandbox.close()
