@@ -194,13 +194,8 @@ def main():
     context.setContextProperty('requestingApplication', request['app_id'])
     context.setContextProperty('forTextRecognition', request.get('purpose') == 'screen-text')
     context.setContextProperty('windowCapture', bool(request.get('window_capture')))
-    outputs = None
     if 'frame_fd' in request:
-        from output_observer import OutputObserver
-
         picker = frame_picker(app, engine, request)
-        outputs = OutputObserver(app)
-        context.setContextProperty('outputs', outputs)
         qml = 'PickColor.qml' if request['mode'] == 'color' else 'SelectRegion.qml'
     elif request['mode'] == 'window-list':
         picker = WindowReview()
@@ -214,10 +209,15 @@ def main():
         context.setContextProperty('captureMode', request['mode'])
         context.setContextProperty('sourceChoices', request.get('sources', []))
         qml = 'ScreenshotConsent.qml'
+    if picker is not None:
+        from output_observer import OutputObserver
+
+        outputs = OutputObserver(app)
+        context.setContextProperty('outputs', outputs)
     engine.load(QUrl.fromLocalFile(str(Path(__file__).resolve().parents[1]/'portal'/qml)))
     if not engine.rootObjects():
         return 2
-    if outputs is not None:
+    if picker is not None:
         outputs.show_fitted_window(engine.rootObjects()[0])
     try:
         app.exec()

@@ -8,6 +8,7 @@ from pathlib import Path
 import runpy
 import shlex
 import signal
+import subprocess
 import tempfile
 
 from control_client import ControlClient
@@ -28,7 +29,7 @@ MARKER = 'ISOLATED WINDOW TEXT'
 COVER = 'COVERING FILES'
 
 
-def exercise(desk, a11y, commands, record):
+def exercise(desk, a11y, commands, result, record):
     runtime = Path(desk.session['runtime'])
     images = runtime/'screenshots'
     control = desk.control
@@ -84,6 +85,95 @@ def exercise(desk, a11y, commands, record):
         assert a11y.node(f'0, 0 · {source["width"]} × {source["height"]}')
         assert not a11y.find('Capture area')
         return picker
+
+    if result['compact_chooser']:
+        def resize(width, height):
+            subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), str(width), str(height)],
+                           env=desk.env, check=True, timeout=5)
+
+            def presented():
+                state = desk.state()
+                canvas = state['output_canvas']
+                output = state['outputs'][0]
+                if ((output['physical_width'], output['physical_height']) == (width, height)
+                        and (canvas is None or canvas['configuration_id'] == canvas['presented_configuration_id'])):
+                    return output['work_area']
+
+            return wait(presented, f'actual private output {width}×{height}')
+
+        window, pid = chooser()
+        original_id = window['id']
+        file_row = 'home — Files · '+FILES
+        note_row = 'Luma Notes · '+NOTE
+        key = 'Down' if a11y.node(file_row)['rect'][1] < a11y.node(note_row)['rect'][1] else 'Up'
+        SHARED['click'](desk, a11y, window, CHOOSER, file_row)
+        a11y.node(file_row, selected=True)
+        geometry = result['compact_geometry'] = {}
+
+        def fitted(label, area):
+            SHARED['shot'](desk, 'chooser-'+label)
+            names = ('Available windows', 'Cancel', 'Preview Window')
+
+            def ready():
+                current = SHARED['window'](desk, PORTAL, CHOOSER)
+                if not current or not current['active'] or current['layout_pending']:
+                    return None
+                evidence = geometry[label] = {
+                    'work_area': area,
+                    'window': {key: current[key] for key in ('id', 'x', 'y', 'width', 'height', 'buffer')},
+                }
+                assert current['id'] == original_id
+                if any(not area[axis] <= current[axis] < current[axis]+current[size] <= area[axis]+area[size]
+                       for axis, size in (('x', 'width'), ('y', 'height'))):
+                    return None
+                nodes = {node['name']: node['rect'] for node in a11y.snapshot()
+                         if not node.get('error') and 'showing' in node['states'] and 'rect' in node}
+                frame = nodes.get(CHOOSER)
+                if not frame or frame[2:] != [current['width'], current['height']] or any(name not in nodes for name in names):
+                    return None
+                controls = evidence['controls'] = {}
+                for name in names:
+                    x, y, width, height = nodes[name]
+                    x, y = x-frame[0], y-frame[1]
+                    controls[name] = dict(x=x, y=y, width=width, height=height)
+                    if not (0 <= x < x+width <= current['width'] and 0 <= y < y+height <= current['height']):
+                        return None
+                return current
+
+            current = wait(ready, f'the same chooser and all its controls fit at {label} size')
+            SHARED['shot'](desk, 'chooser-'+label)
+            return current
+
+        window = fitted('shortest', resize(320, 280))
+        a11y.node(file_row, selected=True)
+        desk.send('key', key)
+        a11y.node(note_row, selected=True)
+        snapshot = SHARED['frame_rect'](a11y, CHOOSER)
+        row = a11y.node(note_row, selected=True)['rect']
+        viewport = geometry['shortest']['controls']['Available windows']
+        top = row[1]-snapshot[1]
+        assert viewport['y'] <= top < top+row[3] <= viewport['y']+viewport['height'], row
+        geometry['shortest']['keyboard_selected_row'] = dict(x=row[0]-snapshot[0], y=top, width=row[2], height=row[3])
+        SHARED['shot'](desk, 'chooser-shortest-selected')
+        record('the 320×280 output keeps the list and actions visible and scrolls the keyboard selection into view')
+
+        expanded = fitted('expanded', resize(640, 490))
+        assert expanded['width'] > window['width'] and expanded['height'] > window['height']
+        a11y.node(note_row, selected=True)
+        window = fitted('restored', resize(320, 360))
+        a11y.node(note_row, selected=True)
+        record('the same chooser keeps the selected window when expanding and shrinking again')
+
+        source = wait(lambda: w if (w := desk.window(NOTE)) and not w['layout_pending'] else None,
+                      'the original Notes window has committed its compact buffer')
+        picker = next_preview(window, pid, source)
+        SHARED['click'](desk, a11y, picker, PREVIEW, 'Read Text')
+        restored()
+        text = wait(lambda: node.get('text') if (node := a11y.find('Recognized text')) else None,
+                    'the original Notes content is recognized')
+        assert MARKER in text and COVER not in text and 'Filesystem' not in text, text
+        record('confirming in the compact chooser recognizes only the selected Notes window')
+        return
 
     chooser()
     desk.send('key', 'Escape')
@@ -178,7 +268,10 @@ def exercise(desk, a11y, commands, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
-    parser.add_argument('--with-xwayland', action='store_true')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--with-xwayland', action='store_true')
+    mode.add_argument('--compact-chooser', action='store_true')
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='screen-text-windows-', dir=ROOT/'.local/verification'))
     commands = base/'commands'
@@ -190,17 +283,18 @@ def main():
     home, run = base/'home', base/'live'
     home.mkdir(mode=0o700)
     (home/(COVER+'.txt')).write_text('This file should not be recognized from Notes.')
-    extra = ['--with-screen-text', '--session-locker', wrapper]
+    extra = ['--with-screen-text', '--session-locker', wrapper, '--profile', args.profile]
     if args.with_xwayland:
         extra += ['--with-x11']
     paths = [Path(__file__), *(ROOT/path for path in (
         'scripts/verify-screen-text.py', 'scripts/portal_screen_text.py', 'scripts/portal_screenshot.py',
-        'scripts/portal_screenshot_ui.py', 'scripts/portal_backend.py', 'portal/ChooseTextWindow.qml',
+        'scripts/portal_screenshot_ui.py', 'scripts/output_observer.py', 'scripts/portal_backend.py', 'portal/ChooseTextWindow.qml',
         'portal/SelectRegion.qml', 'crates/luma-compositor/src/screenshot.rs',
         'crates/luma-compositor/src/winit.rs', 'crates/luma-compositor/src/winit/render.rs',
         'crates/luma-compositor/src/focus.rs',
         'screen_text/main.py', 'screen_text/ScreenText.qml', 'tests/clients/gtk_probe.py'))]
-    result = dict(passed=False, remote=args.remote_input, xwayland=args.with_xwayland, checks=[], source_sha256={
+    result = dict(passed=False, remote=args.remote_input, xwayland=args.with_xwayland, profile=args.profile,
+                  compact_chooser=args.compact_chooser, checks=[], source_sha256={
         str(path.relative_to(ROOT)): sha256(path.read_bytes()).hexdigest() for path in paths})
 
     def record(name):
@@ -217,7 +311,7 @@ def main():
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 a11y = SHARED['ACCESSIBILITY'](session, run)
                 try:
-                    exercise(HELPERS['Desktop'](run, session, control, remote), a11y, commands, record)
+                    exercise(HELPERS['Desktop'](run, session, control, remote), a11y, commands, result, record)
                 finally:
                     a11y.close()
                     if remote:
