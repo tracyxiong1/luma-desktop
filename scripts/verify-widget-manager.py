@@ -1,10 +1,12 @@
 #!/usr/bin/env python3
 """Drive widget installation and persistent grants through actual Settings UI."""
+import argparse
 from hashlib import sha256
 import json
 import os
 from pathlib import Path
 import runpy
+import subprocess
 import tempfile
 import time
 
@@ -190,7 +192,117 @@ def remove_reopened(desk, registry, record):
     record('canceling removal keeps the card, and confirming retires it and clears the registry')
 
 
+def compact(desk, registry, result, record):
+    def resize(width, height, compact_width):
+        subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']),
+                        str(2 * width), str(height)], env=desk.env, check=True, timeout=5)
+
+        def ready():
+            output = desk.state()['outputs'][0]
+            window = desk.window(SETTINGS)
+            if ((output['width'], output['height']) == (width, height) and window and not window['layout_pending']
+                    and ui(desk).get('compact_width') is compact_width
+                    and ui(desk)['viewport']['width'] <= window['width']):
+                return window
+
+        return wait(ready, 'the original Widgets page updates to the new width')
+
+    def actions(label):
+        state = ui(desk)
+        boxes = {name: state['widgets'][name] for name in ('save', 'cancel', 'remove')}
+        viewport = state['viewport']
+        result.setdefault('action_layouts', {})[label] = dict(viewport=viewport, controls=boxes)
+        assert all(viewport['x'] <= box['x'] and box['width'] > 0
+                   and box['x'] + box['width'] <= viewport['x'] + viewport['width'] for box in boxes.values()), boxes
+        return boxes
+
+    def reveal(name):
+        def focused():
+            state = ui(desk)
+            view, widgets = state['viewport'], state['widgets']
+            box = widgets['reviews'][0] if name == 'manage' else widgets[name]
+            if (box['focused'] and box['enabled'] and not state['scrolling'] and view['y'] <= box['y']
+                    and box['y'] + box['height'] <= view['y'] + view['height']
+                    and view['x'] <= box['x'] and box['x'] + box['width'] <= view['x'] + view['width']):
+                return box
+
+        for _ in range(25):
+            if box := focused():
+                # Focus arrives before its scheduled scroll settles.
+                time.sleep(.12)
+                if focused() == box:
+                    return box
+                continue
+            desk.send('key', 'Tab')
+            time.sleep(.07)
+        raise AssertionError(f'{name} did not receive visible keyboard focus')
+
+    def activate(name):
+        box = reveal(name)
+        result.setdefault('pointer_actions', []).append(dict(name=name, control=box, content_y=ui(desk)['content_y']))
+        desk.click(desk.window(SETTINGS), box)
+
+    def manage():
+        activate('manage')
+        wait(lambda: section(desk).get('draft') == 'reviewed', 'the same installed widget opens for review')
+
+    page(desk)
+    original = wait(lambda: window if (window := desk.window(SETTINGS))['width'] >= 580 else None,
+                    'wide Settings is ready before compact verification')
+    picker(desk)
+    click(desk, 'save')
+    first = running(desk, 'Original no grants')
+    manage()
+    narrow = resize(320, 480, True)
+    assert (narrow['id'], narrow['pid'], narrow['width'], narrow['height']) == (original['id'], original['pid'], 320, 332)
+    assert ui(desk)['section'] == 'widgets' and section(desk)['draft'] == 'reviewed'
+    actions('compact')
+    record('compact Settings keeps all widget management actions inside the same page')
+
+    activate('uptime')
+    assert wait(lambda: section(desk)['checked_uptime'], 'the current draft grants uptime')
+    activate('save')
+    running(desk, 'Original uptime', first['pid'])
+    assert registry.read()[0]['permissions'] == ['read_uptime']
+    record('Tab reveals the compact grant and save controls, and clicking saves the same widget')
+
+    manage()
+    activate('remove')
+    wait(lambda: section(desk)['confirm_removal'], 'real removal shows its confirmation action')
+    confirmed = actions('confirm')
+    assert confirmed['remove']['y'] > confirmed['save']['y']
+    reveal('remove')
+    screen(desk, 'compact-widget-confirmation')
+    assert registry.read() and current_provider(desk)
+    reveal('cancel')
+    desk.send('key', 'space')
+    wait(lambda: not section(desk)['draft'], 'keyboard cancel dismisses the removal confirmation')
+    assert registry.read()[0]['permissions'] == ['read_uptime'] and current_provider(desk)
+    record('compact removal confirmation and keyboard cancellation keep the installed widget')
+
+    manage()
+    activate('remove')
+    wait(lambda: section(desk)['confirm_removal'], 'removal is armed before widening')
+    expanded = resize(640, 800, False)
+    assert (expanded['id'], expanded['pid']) == (original['id'], original['pid'])
+    wait(lambda: section(desk)['remove']['focused'] and not ui(desk)['compact_width'],
+         'the same confirmation retains its focus when Settings expands')
+    wide = actions('restored')
+    assert len({box['y'] for box in wide.values()}) == 1
+    resize(320, 480, True)
+    activate('remove')
+    absent(desk)
+    assert not registry.read()
+    record('the same confirmation reflows after widening and remains operable when narrowed again')
+
+
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--compact', action='store_true', help='exercise the 320-pixel primary and confirm controls')
+    parser.add_argument('--remote-input', action='store_true', help='use authenticated RFB input for the compact run')
+    args = parser.parse_args()
+    if args.remote_input and not args.compact:
+        parser.error('--remote-input requires --compact')
     directory = ROOT/'.local/verification'
     directory.mkdir(parents=True, exist_ok=True)
     base = Path(tempfile.mkdtemp(prefix='widget-manager-', dir=directory))
@@ -209,7 +321,7 @@ def main():
         'run-session.py', 'widget_host.py', 'widget_registry.py', 'widget_sandbox.py',
         'widget_extension_runner.py', 'verify-widget-host.py')),
         *(ROOT/'settings'/name for name in ('main.py', 'Displays.qml', 'Widgets.qml', 'widget_extensions.py'))]
-    result = dict(passed=False, checks=[], source_sha256={
+    result = dict(passed=False, checks=[], compact=args.compact, remote_input=args.remote_input, source_sha256={
         str(path.relative_to(ROOT)): sha256(path.read_bytes()).hexdigest() for path in sources})
 
     def record(name, **details):
@@ -219,6 +331,22 @@ def main():
     reference = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     identity = [path_identity(path) for path in reference]
     try:
+        if args.compact:
+            run = base/'compact'
+            flags = [*FLAGS, '--profile', 'release', '--with-virtual-dual-output', '--virtual-secondary-scale', '1.25']
+            with HELPERS['launch'](run, home, profile, remote=args.remote_input, extra_args=flags) as (process, session):
+                result['compositor_sha256'] = session['compositor_build']['sha256']
+                with ControlClient(session['runtime']) as control:
+                    remote = RemoteInput(session, run, control) if args.remote_input else None
+                    try:
+                        compact(HELPERS['Desktop'](run, session, control, remote), registry, result, record)
+                    finally:
+                        if remote:
+                            remote.close(control)
+            assert process.returncode == 0 and [path_identity(path) for path in reference] == identity
+            result['passed'] = True
+            return
+
         run = base/'native'
         with HELPERS['launch'](run, home, profile, extra_args=FLAGS) as (_, session):
             result['compositor_sha256'] = session['compositor_build']['sha256']

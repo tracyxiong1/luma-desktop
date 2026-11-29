@@ -147,7 +147,14 @@ ScrollView {
                     text: "Share system uptime"
                     visible: (root.details.requested || []).includes("read_uptime")
                 }
-                RowLayout {
+                Flow {
+                    Layout.fillWidth: true
+                    Layout.minimumWidth: 0
+                    spacing: theme.tokens.space.control
+                    onPositioningComplete: {
+                        if (root.visible && (save.activeFocus || cancel.activeFocus || remove.activeFocus))
+                            Qt.callLater(root.settingsWindow.revealFocusedControl)
+                    }
                     Button {
                         id: save
                         text: root.details.importing ? "Install" : "Save Changes"
