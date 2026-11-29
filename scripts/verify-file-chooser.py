@@ -21,15 +21,23 @@ from validation_remote import RemoteInput,_transport
 ROOT=Path(__file__).resolve().parents[1]
 
 
-def delay_chooser_output_observer(run):
-    fixture = run/'output-observer-fixture'
+def chooser_fixture(run, *, delay_output, trace_protocol):
+    fixture = run/'chooser-fixture'
     fixture.mkdir()
     hook = fixture/'sitecustomize.py'
-    hook.write_text("""
-import builtins
+    source = """\
 import os
-from pathlib import Path
 import sys
+
+if sys.argv[0].endswith('scripts/portal_ui.py') and TRACE_PROTOCOL:
+    os.environ['WAYLAND_DEBUG'] = 'client'
+""".replace('TRACE_PROTOCOL', repr(trace_protocol))
+    if not delay_output:
+        hook.write_text(source)
+        return fixture
+    hook.write_text(source + """
+import builtins
+from pathlib import Path
 
 fixture = Path(FIXTURE)
 if sys.argv[0].endswith('scripts/portal_ui.py') and (fixture/'hold').exists():
@@ -66,6 +74,8 @@ def main():
     parser.add_argument('--selection-speech', type=Path, metavar='ORCA_RUNTIME',
                         help='verify spoken keyboard selection with an isolated Orca runtime')
     parser.add_argument('--initial-layout', action='store_true', help='exercise initial chooser placement with a delayed work-area observer')
+    parser.add_argument('--trace-chooser-protocol', action='store_true',
+                        help='record the isolated chooser’s Wayland protocol in the portal backend log')
     parser.add_argument('--compact', action='store_true', help='exercise the real chooser at 320×360')
     parser.add_argument('--x11-parent', action='store_true', help='use a real Qt client on the session’s private XWayland')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
@@ -101,6 +111,8 @@ def main():
         'dependencies/smithay/source.json', 'dependencies/smithay/0045-track-foreign-toplevel-children.patch'))
     result=dict(scope='actual private standard portal frontend, real Qt Quick chooser input and caller responses; '+('real app-scoped FUSE clients and filtered bus proxies'if args.document_portal else'no sandbox document export acceptance'),remote=args.remote_input,document_portal=args.document_portal,
         contrast=args.contrast, accent=args.accent, x11_parent=args.x11_parent, checks=[],sources={str(p.relative_to(ROOT)):sha(p)for p in sources},references=_transport.reference_processes(),gpu_validation=False)
+    if args.trace_chooser_protocol:
+        result['chooser_protocol_log'] = 'desktop/portal-backend.log'
     clients=[];session=None;launcher=None;remote=None;uis={};readers={};document_suite=None
     actor = None
     display_pins=ExitStack()
@@ -125,8 +137,9 @@ def main():
         if args.document_portal:command.append('--with-document-portal')
         if args.remote_input:command.append('--with-remote')
         environment = dict(os.environ, HOME=str(home))
-        if args.initial_layout:
-            layout_fixture = delay_chooser_output_observer(run)
+        if args.initial_layout or args.trace_chooser_protocol:
+            layout_fixture = chooser_fixture(run, delay_output=args.initial_layout,
+                                             trace_protocol=args.trace_chooser_protocol)
             environment['PYTHONPATH'] = os.pathsep.join(filter(None, (str(layout_fixture), environment.get('PYTHONPATH'))))
         if args.accessibility:
             environment['QT_LINUX_ACCESSIBILITY_ALWAYS_ON'] = '1'
