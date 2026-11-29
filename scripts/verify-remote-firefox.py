@@ -513,6 +513,16 @@ def exercise_firefox(desk, browser, run, browser_home, record):
     assert page.locator('#render-scale').inner_text() == '1.25×'
     assert desk.window(APP)['id'] == first_window and notes().get('text') == transferred
     opener.click()
+    width, height = panel.get_by_label('宽度'), panel.get_by_label('高度')
+    width.fill('1024')
+    height.fill('600')
+    panel.get_by_role('button', name='使用当前尺寸').click()
+    assert [width.input_value(), height.input_value()] == ['2240', '1760']
+    panel.get_by_role('button', name='应用').click()
+    page.wait_for_timeout(450)
+    assert display_state(desk, 2240, 1760, 1.25)['configuration_id'] == custom['configuration_id']
+    record('Firefox fills the presented logical dimensions rather than the HiDPI canvas size', output=custom)
+    opener.click()
     panel.get_by_role('button', name='恢复默认').click()
     panel.get_by_role('button', name='应用').click()
     display_state(desk, 1280, 800, DPR)

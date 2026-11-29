@@ -374,6 +374,7 @@ const resizeDesktop = document.querySelector('#resize');
 const fixedSizeOpen = document.querySelector('#fixed-size-open');
 const fixedSizePanel = document.querySelector('#fixed-size-panel');
 const fixedSizeForm = document.querySelector('#fixed-size-form');
+const fixedSizeCurrent = document.querySelector('#fixed-size-current');
 const fixedSizeApply = document.querySelector('#fixed-size-apply');
 const fixedWidth = document.querySelector('#fixed-width');
 const fixedHeight = document.querySelector('#fixed-height');
@@ -485,7 +486,7 @@ function state(name, text, canCancelConnect = false) {
     renderScale.textContent = '';
   }
   const activeLease = connected || name === 'resizing' ? lease : null;
-  fixedSizeOpen.disabled = fixedSizeApply.disabled = !connected;
+  fixedSizeOpen.disabled = fixedSizeCurrent.disabled = fixedSizeApply.disabled = !connected;
   if (!activeLease && fixedSizePanel.open) fixedSizePanel.close();
   if (!connected) video.update(videoConfig, activeLease);
   disconnect.disabled = activeLease === null && !canCancelConnect;
@@ -875,6 +876,7 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
         fixedWidth.min = output.min_width ?? 640;
         fixedHeight.min = 480;
         [fixedWidth.max, fixedHeight.max] = output.max_physical_size;
+        client.presentedSize = { width: output.width, height: output.height };
         desktopSize.textContent = `桌面 ${output.width}×${output.height}`;
         renderScale.textContent = `${output.scale}×`;
         state('connected', '已连接');
@@ -1237,6 +1239,9 @@ fixedSizeOpen.addEventListener('click', () => {
   if (!connected) return;
   showFixedSize(fixedSize);
   fixedSizePanel.showModal();
+});
+fixedSizeCurrent.addEventListener('click', () => {
+  if (connected) showFixedSize(rfb.presentedSize);
 });
 document.querySelector('#fixed-size-reset').addEventListener('click', () => showFixedSize(defaultFixedSize));
 document.querySelector('#fixed-size-cancel').addEventListener('click', () => fixedSizePanel.close());

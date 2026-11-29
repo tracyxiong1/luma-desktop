@@ -602,6 +602,22 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result):
     position = click_probe(wide_right, 87, 94)
     record('the high-DPR canvas uses the full width and preserves secondary scale and pointer mapping',
            canvas=wide, outputs=[dual.rect(wide_left), dual.rect(wide_right)], click=position)
+
+    page.locator('#fixed-size-open').click()
+    panel = page.locator('#fixed-size-panel')
+    panel.get_by_role('button', name='使用当前尺寸').click()
+    assert [int(panel.get_by_label(label).input_value()) for label in ('宽度', '高度')] == [1920, wide_height]
+    panel.get_by_role('button', name='应用').click()
+    assert not page.locator('#resize').is_checked()
+    viewport(1532, 940, 2)
+    page.wait_for_timeout(450)
+    fixed, _, _ = wait_mode(desk, 1920, wide_height, 1.5, secondary_scale or 1.5, browser_dpr=2)
+    assert fixed['configuration_id'] == wide['configuration_id']
+    assert desk.window(dual.APP)['id'] == original['id']
+    record('using the current size fixes the whole dual canvas and preserves both outputs', canvas=fixed)
+    viewport(1920, 1060, 2)
+    page.locator('#resize').check()
+
     if result['requested_churn_cycles']:
         exercise_churn(desk, report, viewport, leases, secondary_scale, click_probe, result)
         record('repeated dual-output dimensions, DPR, rotation, layouts and browser input remain consistent',

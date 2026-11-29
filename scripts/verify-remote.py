@@ -1310,6 +1310,70 @@ try:
             page.keyboard.press('Backspace')
             wait(lambda: client_state().get('text') == '', 'clear the reload input fixture')
             record('a separate tab respects the active lease and uses defaults when explicitly connected')
+
+            result['stage'] = 'keep-the-current-desktop-size'
+            fit.check()
+            page.set_viewport_size({'width': 1200, 'height': 820})
+            current_view = follow_layout()
+            current_size = current_view['pixels']
+            assert current_size != [1280, 800]
+            original_id = window()['id']
+            active_lease = leases[-1]
+            request_count = len(output_requests)
+            configuration = control.state()['state']['outputs'][0]['configuration_id']
+            opener = page.locator('#fixed-size-open')
+            panel = page.locator('#fixed-size-panel')
+            use_current = panel.get_by_role('button', name='使用当前尺寸')
+            apply = panel.get_by_role('button', name='应用')
+            width, height = panel.get_by_label('宽度'), panel.get_by_label('高度')
+
+            def draft():
+                return [int(field.input_value()) for field in (width, height)]
+
+            opener.click()
+            use_current.click()
+            assert draft() == current_size
+            page.keyboard.press('Escape')
+            assert panel.is_hidden() and page.locator('#resize').is_checked()
+            opener.click()
+            assert draft() == [1280, 800]
+            use_current.click()
+            apply.click()
+            assert panel.is_hidden() and not page.locator('#resize').is_checked() and fit.is_checked()
+            page.wait_for_timeout(450)
+            assert len(output_requests) == request_count and leases[-1] == active_lease
+            assert control.state()['state']['outputs'][0]['configuration_id'] == configuration
+            record('the current desktop can become fixed without another output change',
+                   size=current_size, output_requests=0, configuration=configuration)
+
+            page.set_viewport_size({'width': 256, 'height': 150})
+            view = wait(fitted_to_short_viewport, 'the current fixed desktop fits the short preview')
+            assert view['pixels'] == current_size
+            opener.click()
+            use_current.click()
+            assert draft() == current_size
+            apply.click()
+            assert panel.is_hidden()
+            page.reload(wait_until='domcontentloaded')
+            page.locator('body[data-state="connected"]').wait_for(timeout=15000)
+            view = wait(fitted_to_short_viewport, 'the viewer reload fits the same custom desktop')
+            assert view['pixels'] == current_size and not page.locator('#resize').is_checked()
+            assert leases[-1] != active_lease and window()['id'] == original_id
+            page.set_viewport_size({'width': 1200, 'height': 820})
+            editor()
+            page.keyboard.type('fixed')
+            wait(lambda: client_state().get('text') == 'fixed', 'the original Notes accepts input after restoring the size')
+            page.keyboard.press('Control+a')
+            page.keyboard.press('Backspace')
+            wait(lambda: client_state().get('text') == '', 'clear the fixed-size fixture input')
+            record('the selected current size survives a tiny viewport and reload with the original Notes', view=view)
+
+            opener.click()
+            panel.get_by_role('button', name='恢复默认').click()
+            apply.click()
+            follow_layout(follow=False)
+            page.locator('#resize').check()
+            follow_layout()
             page.locator('#resize').uncheck()
             follow_layout(follow=False)
 
