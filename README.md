@@ -763,6 +763,8 @@ read -r luma_video_address
 
 本机版本包可用 `export` 导出为归档。接收方使用生产方提供的 SHA-256 执行 `install`，然后用已有的 `launch --bundle` 预览或用 `activate` 切换默认版本。[版本包导出与安装验证](docs/verification/2026-11-20-m3-release-archives.md)
 
+导出完成校验后才发布归档文件名。支持匿名临时文件的目录在导出进程被强制终止时会自动回收半成品。[中断导出验证](docs/verification/2026-11-20-m3-release-archives.md#中断归档导出)
+
 重复安装同一份归档时，工具会重新校验归档和本地封存文件，再复用原目录。没有安装记录的旧版本会完整核对一次。内容不同的同名归档需要用新版本名重新装配。[归档重试验证](docs/verification/2026-11-20-m3-release-archives.md#重复安装复用封存版本)
 
 版本发布前按 Ctrl+C 或发送 SIGTERM 会取消安装并清理暂存文件。安装器被强制终止后，下次安装会回收确认属于本工具的暂存目录。[中断安装验证](docs/verification/2026-11-20-m3-release-archives.md#中断归档安装)
