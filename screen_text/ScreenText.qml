@@ -8,8 +8,9 @@ ApplicationWindow {
     title: qsTr("Screen Text")
     width: 570
     height: 355
-    minimumWidth: 360
-    minimumHeight: 240
+    minimumWidth: 280
+    minimumHeight: 132
+    readonly property bool compact: width < 380 || height < 250
     visible: !reader.hiddenForCapture
     color: "transparent"
     font: theme.uiFont
@@ -20,22 +21,28 @@ ApplicationWindow {
 
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: theme.tokens.space.page
-        spacing: theme.tokens.space.section
+        anchors.margins: root.compact ? 6 : theme.tokens.space.page
+        spacing: root.compact ? 4 : theme.tokens.space.section
 
         RowLayout {
             Layout.fillWidth: true
-            Button {
+            spacing: root.compact ? 4 : 5
+            component ActionButton: Button {
+                Layout.preferredWidth: root.compact ? contentItem.implicitWidth + leftPadding + rightPadding : implicitWidth
+                Layout.preferredHeight: root.compact ? 30 : implicitHeight
+                horizontalPadding: root.compact ? 8 : padding + 2
+            }
+            ActionButton {
                 text: qsTr("Read Screen…")
                 enabled: !reader.waiting
                 onClicked: reader.readScreen()
             }
-            Button {
+            ActionButton {
                 text: qsTr("Read Window…")
                 enabled: !reader.waiting
                 onClicked: reader.readWindow()
             }
-            Button {
+            ActionButton {
                 text: qsTr("Clear")
                 enabled: reader.text.length > 0
                 onClicked: reader.clear()
@@ -53,6 +60,8 @@ ApplicationWindow {
         ScrollView {
             Layout.fillWidth: true
             Layout.fillHeight: true
+            contentWidth: availableWidth
+            clip: true
             TextArea {
                 text: reader.text
                 textFormat: TextEdit.PlainText

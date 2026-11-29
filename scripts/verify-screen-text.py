@@ -7,6 +7,7 @@ from pathlib import Path
 import runpy
 import shlex
 import socket
+import subprocess
 import tempfile
 import time
 
@@ -87,7 +88,7 @@ def select_area(desk, a11y, picker):
     click(desk, a11y, picker, 'Select Screen Text Area', 'Read Text')
 
 
-def exercise(desk, a11y, commands, record):
+def exercise(desk, a11y, commands, report, record):
     runtime = Path(desk.session['runtime'])
     images = runtime/'screenshots'
     app = desk.open_app('Screen Text', APP)
@@ -136,6 +137,79 @@ def exercise(desk, a11y, commands, record):
         rows = dock_rows()
         assert len(rows) == 1 and rows[0]['id'] == dock_id, rows
         return value
+
+    if report['compact']:
+        value = result()
+        result_window_id = window(desk, APP)['id']
+
+        def resize(width, height):
+            subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), str(width), str(height)],
+                           env=desk.env, check=True, timeout=5)
+
+            def presented():
+                state = desk.state()
+                output = state['outputs'][0]
+                canvas = state['output_canvas']
+                if ((output['physical_width'], output['physical_height']) == (width, height)
+                        and (canvas is None or canvas['configuration_id'] == canvas['presented_configuration_id'])):
+                    return output['work_area']
+
+            return wait(presented, f'actual private output {width}×{height}')
+
+        def fitted(label, area):
+            shot(desk, label)
+
+            def ready():
+                current = window(desk, APP)
+                if not current or current['layout_pending']:
+                    return None
+                evidence = report.setdefault('geometry', {})[label] = {
+                    'area': area,
+                    'window': {key: current[key] for key in ('id', 'x', 'y', 'width', 'height', 'buffer')},
+                }
+                assert current['id'] == result_window_id and current['pid'] == app_pid
+                if any(not area[axis] <= current[axis] < current[axis]+current[size] <= area[axis]+area[size]
+                       for axis, size in (('x', 'width'), ('y', 'height'))):
+                    return None
+                shown = [node for node in a11y.snapshot()
+                         if not node.get('error') and 'showing' in node['states'] and 'rect' in node]
+                frame = next((node['rect'] for node in shown if node['name'] == 'Screen Text'
+                              and node['rect'][2:] == [current['width'], current['height']]), None)
+                if frame is None:
+                    return None
+                nodes = {node['name']: node for node in shown}
+                controls = evidence['controls'] = {}
+                for name in ('Read Screen…', 'Read Window…', 'Clear', 'Recognized text'):
+                    if name not in nodes:
+                        return None
+                    x, y, width, height = nodes[name]['rect']
+                    x, y = x-frame[0], y-frame[1]
+                    controls[name] = dict(x=x, y=y, width=width, height=height)
+                    if not (0 <= x < x+width <= current['width'] and 0 <= y < y+height <= current['height']):
+                        return None
+                return current
+
+            current = wait(ready, f'the controls and result fit at {label} size')
+            shot(desk, label)
+            return current
+
+        current = fitted('compact-result', resize(320, 280))
+        assert a11y.node('Recognized text')['text'] == value
+        record('the 320×280 output keeps all actions visible and preserves the original recognized text')
+        click(desk, a11y, current, 'Screen Text', 'Clear')
+        a11y.node('Choose a screen area to read its text on this device.')
+        assert not a11y.node('Recognized text').get('text') and not list(images.iterdir())
+        record('a pointer click on Clear removes the original result in the short window')
+
+        fitted('compact-idle', resize(320, 360))
+        start()
+        desk.send('key', 'Escape')
+        wait(lambda: window(desk, APP) and not window(desk, PORTAL), 'compact screen request is canceled')
+        retarget(app_pid)
+        a11y.node('Screen selection canceled.')
+        assert not a11y.node('Recognized text').get('text') and not list(images.iterdir())
+        record('the compact Read Screen action opens the trusted prompt and restores the same app after cancellation')
+        return
 
     start()
     desk.send('key', 'Escape')
@@ -196,6 +270,8 @@ def exercise(desk, a11y, commands, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--compact', action='store_true')
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='screen-text-', dir=ROOT/'.local/verification'))
     commands = base/'commands'
@@ -216,7 +292,8 @@ def main():
         'screen_text/main.py', 'screen_text/ScreenText.qml', 'portal/ScreenshotConsent.qml',
         'portal/SelectRegion.qml', 'crates/luma-compositor/src/screenshot.rs',
         'shell/main.py', 'scripts/application_service.py'))]
-    result = dict(passed=False, remote=args.remote_input, checks=[], ocr_runtime_lock=verify()[1],
+    result = dict(passed=False, remote=args.remote_input, compact=args.compact, profile=args.profile,
+                  checks=[], ocr_runtime_lock=verify()[1],
                   source_sha256={str(path.relative_to(ROOT)): sha256(path.read_bytes()).hexdigest()
                                  for path in source_files})
 
@@ -227,7 +304,7 @@ def main():
     references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     identity = [path_identity(path) for path in references]
     try:
-        flags = ['--with-screen-text', '--session-locker', wrapper]
+        flags = ['--with-screen-text', '--session-locker', wrapper, '--profile', args.profile]
         env = {'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}
         with HELPERS['launch'](run, home, profile, demo=False, remote=args.remote_input,
                                extra_args=flags, extra_env=env) as (_, session):
@@ -236,7 +313,7 @@ def main():
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 a11y = ACCESSIBILITY(session, run)
                 try:
-                    exercise(HELPERS['Desktop'](run, session, control, remote), a11y, commands, record)
+                    exercise(HELPERS['Desktop'](run, session, control, remote), a11y, commands, result, record)
                 finally:
                     a11y.close()
                     if remote:
