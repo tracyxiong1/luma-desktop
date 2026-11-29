@@ -70,15 +70,10 @@ impl LaunchIntents {
             return Err("launch_process_mismatch");
         }
         let already = i.retired;
+        let exited_cleanly = i.exit_code == Some(0);
         i.retired = true;
         i.status = "exited".into();
-        for l in self
-            .launches
-            .values_mut()
-            .filter(|l| l.instance == id && matches!(l.foreground, "pending" | "claimed"))
-        {
-            l.foreground = "revoked";
-        }
+        self.revoke_instance_foreground(id, exited_cleanly);
         self.gc_instances();
         Ok(json!({"retired_generation":id.to_string(),"already_retired":already}))
     }
@@ -158,6 +153,7 @@ impl LaunchIntents {
                 "desktop_id",
                 "entry_fingerprint",
                 "bus_entry_fingerprint",
+                "exec_action_owner",
                 "x11_startup_name",
                 "mode",
                 "trusted_existing_instance_generation",
@@ -190,6 +186,7 @@ impl LaunchIntents {
             .transpose()?;
         let instance_fingerprint = bus_entry_fingerprint.as_ref().unwrap_or(&fingerprint);
         let mode = text(&v["mode"], 16)?;
+        let exec_action_owner = v.get("exec_action_owner").map(decimal).transpose()?;
         let content_source = v
             .get("content_source")
             .map(crate::content_input::ContentInput::parse)
@@ -217,6 +214,7 @@ impl LaunchIntents {
                 || p.action != action
                 || p.fingerprint != fingerprint
                 || p.bus_entry_fingerprint != bus_entry_fingerprint
+                || p.exec_action_owner != exec_action_owner
                 || p.x11_startup_name != x11_startup_name
                 || p.mode != mode
                 || p.content_source != content_source
@@ -233,6 +231,14 @@ impl LaunchIntents {
             .as_ref()
             .filter(|w| w.generation == worker)
             .ok_or("worker_generation_mismatch")?;
+        if exec_action_owner.is_some_and(|owner| {
+            mode != "new"
+                || bus_entry_fingerprint.is_some()
+                || content_source.is_some()
+                || !self.live_exec_action_owner(owner, worker, &target.desktop)
+        }) {
+            return Err("exec_action_owner_unavailable");
+        }
         if seq <= w.plan_high_water {
             return Err("launch_plan_retired");
         }
@@ -303,6 +309,7 @@ impl LaunchIntents {
                     claim: None,
                     retired: false,
                     status: "prepared".into(),
+                    exit_code: None,
                 },
             );
             self.worker.as_mut().unwrap().slot_high_water = slot;
@@ -314,6 +321,7 @@ impl LaunchIntents {
                 target: target.clone(),
                 fingerprint,
                 bus_entry_fingerprint,
+                exec_action_owner,
                 x11_startup_name,
                 mode,
                 instance_generation,

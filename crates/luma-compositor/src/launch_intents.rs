@@ -103,6 +103,7 @@ struct Plan {
     target: LaunchTarget,
     fingerprint: String,
     bus_entry_fingerprint: Option<String>,
+    exec_action_owner: Option<u64>,
     x11_startup_name: Option<String>,
     mode: String,
     instance_generation: u64,
@@ -161,6 +162,7 @@ struct Instance {
     claim: Option<u64>,
     retired: bool,
     status: String,
+    exit_code: Option<i32>,
 }
 struct Launch {
     workspace: u64,
@@ -177,6 +179,7 @@ struct Launch {
     content_source: Option<crate::content_input::ContentInput>,
     bus_invocation_pending: bool,
     activation_window: Option<Window>,
+    exec_action_owner: Option<u64>,
 }
 struct WindowChallenge {
     id: u64,
@@ -324,6 +327,7 @@ impl LaunchIntents {
                 content_source: plan.content_source.clone(),
                 bus_invocation_pending: plan.bus_entry_fingerprint.is_some(),
                 activation_window: None,
+                exec_action_owner: plan.exec_action_owner,
                 workspace,
                 target,
                 instance: plan.instance_generation,
@@ -409,6 +413,28 @@ impl LaunchIntents {
     }
     fn valid_foreground(l: &Launch, origin: Option<InputOrigin>, choice: u64) -> bool {
         !l.bus_invocation_pending && Self::token_foreground(l, origin, choice)
+    }
+    fn live_exec_action_owner(&self, id: u64, worker: u64, desktop: &str) -> bool {
+        self.instances.get(&id).is_some_and(|instance| {
+            instance.worker == worker
+                && instance.desktop == desktop
+                && instance.bus_app_id.is_none()
+                && instance.process.is_some()
+                && !instance.retired
+                && !matches!(instance.status.as_str(), "exec_failed" | "exited")
+        })
+    }
+
+    fn revoke_instance_foreground(&mut self, id: u64, exited_cleanly: bool) {
+        for launch in self.launches.values_mut().filter(|launch| {
+            launch.instance == id && matches!(launch.foreground, "pending" | "claimed")
+        }) {
+            // Short-lived Exec commands can pass the token to their registered
+            // application. Its original deadline still applies.
+            if !exited_cleanly || launch.exec_action_owner.is_none() {
+                launch.foreground = "revoked";
+            }
+        }
     }
     fn token_foreground(l: &Launch, origin: Option<InputOrigin>, choice: u64) -> bool {
         l.foreground == "pending"
@@ -839,6 +865,9 @@ impl Luma {
     ) -> (bool, Option<crate::shell_actions::ActivationAuthority>) {
         if let Some(i) = self.launch_window_instance(w) {
             self.launch_intents.windows.insert(w.clone(), i);
+            if let Some(authority) = self.claim_exec_action_activation(w) {
+                return (true, Some(authority));
+            }
             let origin = self.capture_shell_input_origin();
             if self
                 .preferred_launch_window(i)
@@ -954,7 +983,56 @@ impl Luma {
                     .launch_intents
                     .instances
                     .get(&l.instance)
-                    .is_some_and(|i| !i.retired)
+                    .is_some_and(|i| {
+                        !i.retired || i.exit_code == Some(0) && self.exec_action_owner_is_live(l)
+                    })
+        })
+    }
+
+    fn exec_action_owner_is_live(&self, launch: &Launch) -> bool {
+        launch.exec_action_owner.is_some_and(|owner| {
+            self.launch_intents.live_exec_action_owner(
+                owner,
+                launch.target.worker,
+                &launch.target.desktop,
+            )
+        })
+    }
+
+    fn matches_exec_action_owner(&self, launch: &Launch, window: &Window) -> bool {
+        window.toplevel().is_some()
+            && self.exec_action_owner_is_live(launch)
+            && self.launch_window_instance(window) == launch.exec_action_owner
+            && self
+                .launch_intents
+                .instances
+                .get(&launch.instance)
+                .is_some_and(|instance| instance.process.is_some())
+    }
+
+    fn claim_exec_action_activation(
+        &mut self,
+        window: &Window,
+    ) -> Option<crate::shell_actions::ActivationAuthority> {
+        let id = self
+            .launch_intents
+            .launches
+            .iter()
+            .find_map(|(&id, launch)| {
+                (launch.activation_window.as_ref() == Some(window)
+                    && self.launch_token_current(id)
+                    && self.matches_exec_action_owner(launch, window))
+                .then_some(id)
+            })?;
+        let launch = self.launch_intents.launches.get_mut(&id).unwrap();
+        launch.foreground = "claimed";
+        Some(crate::shell_actions::ActivationAuthority {
+            launch_id: Some(id),
+            origin: launch.origin,
+            action_id: launch.action.clone(),
+            order: launch.order,
+            started: launch.started,
+            choice: launch.choice,
         })
     }
     fn issue_launch_token(&mut self, id: u64) -> Option<String> {
@@ -1000,8 +1078,9 @@ impl Luma {
         else {
             return false;
         };
+        let forwarded = self.matches_exec_action_owner(launch, &window);
         if let Some(bound) = self.launch_window_instance(&window) {
-            if bound != instance {
+            if bound != instance && !forwarded {
                 return false;
             }
         } else {
@@ -1031,8 +1110,15 @@ impl Luma {
             .launches
             .get_mut(&id)
             .unwrap()
-            .activation_window = Some(window);
-        self.promote_launch_instance(instance);
+            .activation_window = Some(window.clone());
+        if !forwarded {
+            self.promote_launch_instance(instance);
+        } else if self.mapped_windows.contains(&window) {
+            if let Some(authority) = self.claim_exec_action_activation(&window) {
+                let state = self.activate_with_authority(&window, Some(authority.clone()));
+                self.finish_shell_action(&authority, state);
+            }
+        }
         true
     }
     fn preferred_launch_window(&self, instance: u64) -> Option<Window> {
@@ -1050,7 +1136,9 @@ impl Luma {
                             && self.launch_token_current(*id)
                             && self.window_ids.contains_key(*w)
                             && match self.launch_window_instance(w) {
-                                Some(bound) => bound == instance,
+                                Some(bound) => {
+                                    bound == instance || self.matches_exec_action_owner(launch, w)
+                                }
                                 None => slot
                                     .bus_app_id
                                     .as_ref()
@@ -1304,6 +1392,7 @@ impl Luma {
                         claim: None,
                         retired: false,
                         status: "registered".into(),
+                        exit_code: None,
                     },
                 );
                 Ok(json!({"registered":true,"instance_generation":id.to_string()}))
@@ -1420,6 +1509,7 @@ impl Luma {
                                 claim: None,
                                 retired: false,
                                 status: "adopted".into(),
+                                exit_code: None,
                             },
                         );
                         id
@@ -1738,6 +1828,7 @@ impl Luma {
                         "instance_generation",
                         "status",
                         "bounded_detail",
+                        "exit_code",
                     ],
                 )?;
                 let id = decimal(&v["instance_generation"])?;
@@ -1751,16 +1842,27 @@ impl Luma {
                 if !["exec_failed", "executed", "running", "exited"].contains(&status.as_str()) {
                     return Err("invalid_launch_status");
                 }
+                let exit_code = v
+                    .get("exit_code")
+                    .map(|value| {
+                        value
+                            .as_i64()
+                            .and_then(|value| i32::try_from(value).ok())
+                            .filter(|_| status == "exited")
+                            .ok_or("invalid_launch_status")
+                    })
+                    .transpose()?;
                 if i.retired && status != "exited" {
                     return Err("instance_retired");
                 }
+                if i.status == "exited" && (status != "exited" || i.exit_code != exit_code) {
+                    return Err("invalid_launch_status");
+                }
+                i.exit_code = exit_code;
                 i.status = status;
                 if matches!(i.status.as_str(), "exec_failed" | "exited") {
-                    for l in self.launch_intents.launches.values_mut().filter(|l| {
-                        l.instance == id && matches!(l.foreground, "pending" | "claimed")
-                    }) {
-                        l.foreground = "revoked";
-                    }
+                    self.launch_intents
+                        .revoke_instance_foreground(id, exit_code == Some(0));
                 }
                 Ok(json!({"retired_generation":id.to_string()}))
             }
@@ -1862,6 +1964,7 @@ mod tests {
                 claim: None,
                 retired: false,
                 status: "running".into(),
+                exit_code: None,
             },
         );
         l.plans.insert(
@@ -1871,6 +1974,7 @@ mod tests {
                 fingerprint: "b".repeat(64),
                 mode: "new".into(),
                 bus_entry_fingerprint: None,
+                exec_action_owner: None,
                 x11_startup_name: None,
                 instance_generation: 1,
                 prepared: Instant::now(),
@@ -2063,6 +2167,32 @@ mod tests {
         l.instances.get_mut(&1).unwrap().retired = true;
         assert_eq!(l.instance_for_pid(123, 11), None);
     }
+    #[test]
+    fn only_clean_exit_preserves_a_pending_exec_action_for_its_registered_owner() {
+        for (exit_code, expected) in [
+            (Some(0), "pending"),
+            (Some(1), "revoked"),
+            (None, "revoked"),
+        ] {
+            let (mut l, target) = ledger();
+            let (mut original, _) = ledger();
+            l.instances
+                .insert(2, original.instances.remove(&1).unwrap());
+            l.plans.get_mut(&target.plan).unwrap().exec_action_owner = Some(2);
+            let launch = l.accept(target, "c".repeat(32), origin(1), Instant::now(), 0, 1);
+            l.instances.get_mut(&1).unwrap().exit_code = exit_code;
+            l.retire_instance(
+                1,
+                &json!({"worker_generation": "1", "instance_generation": "1", "pid": 123,
+                        "start_ticks": "456"}),
+            )
+            .unwrap();
+            assert_eq!(l.launches[&launch].foreground, expected);
+            l.note_choice();
+            assert_eq!(l.launches[&launch].foreground, "revoked");
+        }
+    }
+
     #[test]
     fn worker_connection_and_generation_are_both_required() {
         let (l, _) = ledger();

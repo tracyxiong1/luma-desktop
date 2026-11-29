@@ -654,6 +654,13 @@ class ApplicationService(NativeWindowOwners):
             fields['trusted_existing_instance_generation'] = slot.instance_generation
         if bus_entry_fingerprint is not None:
             fields['bus_entry_fingerprint'] = bus_entry_fingerprint
+        elif desktop_action:
+            main_fingerprint = self.entry_fingerprint(entry)
+            owners = [owner for owner in available if owner.instance_generation and owner.identity
+                      and owner.identity.live() and main_fingerprint
+                      and main_fingerprint == owner.fingerprint and owner.argv[:1] == argv[:1]]
+            if len(owners) == 1:
+                fields['exec_action_owner'] = owners[0].instance_generation
         if entry.startup_notify and not entry.terminal:
             fields['x11_startup_name'] = entry.name
         if content_source is not None:fields['content_source']=content_source.public()
@@ -1291,14 +1298,15 @@ class ApplicationService(NativeWindowOwners):
             documents.observe({slot.document.key: slot.document for instance, slot in slots.items()
                                if instance in mapped_documents})
 
-    def report_status(self, slot, status):
+    def report_status(self, slot, status, *, exit_code=None):
         if slot.instance_generation is None or slot.last_status == status or self.worker_control is None:
             return
         try:
             if not slot.retired:
                 self.journal_call('update_instance', slot.instance, status)
+            fields = {'exit_code': exit_code} if exit_code is not None else {}
             self.worker_request('worker_instance_status', instance_generation=slot.instance_generation,
-                                status=status, bounded_detail=slot.detail[:256])
+                                status=status, bounded_detail=slot.detail[:256], **fields)
             slot.last_status = status
         except EntryError:
             pass
@@ -1918,7 +1926,7 @@ class ApplicationService(NativeWindowOwners):
                 else:
                     slot.state, slot.detail = ('exited', 'Exited') if code == 0 else ('failed', f'Application exited with code {code}')
                     slot.execution_state = 'exited'
-                self.report_status(slot, 'exited')
+                self.report_status(slot, 'exited', exit_code=code)
                 self.retire(slot)
             elif slot.window_ids:
                 slot.state, slot.detail = 'running', 'Running'

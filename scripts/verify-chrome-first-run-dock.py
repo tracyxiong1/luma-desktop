@@ -1,15 +1,18 @@
 #!/usr/bin/env python3
-"""Check the stock Google Chrome first-run window through the actual Luma Dock."""
+"""Check the Google Chrome first-run window or warm desktop actions in Luma."""
 import argparse
 import base64
 from contextlib import ExitStack
 import hashlib
 import json
+import os
 from pathlib import Path
 import runpy
+import signal
 import subprocess
 import sys
 import tempfile
+import time
 import traceback
 
 from control_client import ControlClient
@@ -68,9 +71,81 @@ def exercise(desk, result):
     result['checks'].append('the displayed Chrome item returns to the original setup window')
 
 
+def exercise_window_actions(desk, result):
+    def shell():
+        return SESSION['read'](desk.run/'shell-state.json')
+
+    def windows():
+        return {w['id']: w for w in desk.state()['windows']
+                if w['app_id'] == 'google-chrome' and w['mapped'] and w['buffer']}
+
+    def choose(action):
+        total = int(desk.state()['launch_intents']['total_accepted'])
+        desk.send('key', 'Super_L+F6')
+        wait(lambda: shell().get('switcher_ui', {}).get('dock_focus') == 'launcher', 'Launcher keyboard entry')
+        desk.send('key', 'space')
+        wait(lambda: shell().get('switcher_ui', {}).get('catalog_popup_native_focused'), 'Launcher has focus')
+        desk.send('key', 'ctrl+a', 'type', '--clearmodifiers', '--', DESKTOP_ID)
+        wait(lambda: [row['desktop_id'] for row in shell().get('filtered_catalog', [])] == [DESKTOP_ID],
+             'the system Chrome entry')
+        desk.send('key', 'Down', 'Right')
+        wait(lambda: [row.get('desktop_action') for row in shell().get('filtered_catalog', [])]
+             == ['new-window', 'new-private-window'], 'the declared Chrome actions')
+        if action == 'new-private-window':
+            desk.send('key', 'Down')
+        desk.send('key', 'Return')
+        wait(lambda: int(desk.state()['launch_intents']['total_accepted']) == total + 1
+             and not shell().get('catalog_popup_visible'), 'the action is accepted and its Launcher closes')
+
+    def new_window(previous):
+        window = wait(lambda: next((w for wid, w in windows().items() if wid not in previous), None),
+                      'the original Chrome process opens another window', 12)
+        assert (window['pid'], window['launch_instance_generation']) == identity
+        return window
+
+    # Skip onboarding in the test profile. The desktop ID, binary, startup
+    # metadata and desktop action commands are the shipped ones.
+    entry = Path('/usr/share/applications')/DESKTOP_ID
+    stock = entry.read_text()
+    ordinary_exec = 'Exec=/usr/bin/google-chrome-stable %U'
+    assert stock.splitlines().count(ordinary_exec) == 1
+    override = desk.run/'data/applications'/DESKTOP_ID
+    override.write_text(stock.replace(ordinary_exec, 'Exec=/usr/bin/google-chrome-stable --no-first-run %U', 1))
+    notes = wait(lambda: desk.window('org.luma.Probe'), 'Notes is visible')
+    original = desk.open_app('Google Chrome', 'google-chrome', desktop_id=DESKTOP_ID)
+    original = wait(lambda: w if (w := windows().get(original['id'])) and w['launch_instance_generation']
+                    else None, 'the session identifies the original Chrome window')
+    identity = (original['pid'], original['launch_instance_generation'])
+    result['actions'] = {}
+    for action, incognito in (('new-window', False), ('new-private-window', True)):
+        previous = set(windows())
+        choose(action)
+        window = new_window(previous)
+        event = result['actions'][action] = {'id': window['id'], 'title': window['title']}
+        assert ('Incognito' in event['title']) == incognito, event
+        wait(lambda: windows()[window['id']]['active'], 'the new Chrome window takes keyboard focus', 5)
+        desk.send('key', 'ctrl+w')
+        wait(lambda: set(windows()) == previous, 'Ctrl+W closes only the newly focused Chrome window')
+        result['checks'].append(f'{action} opens a focused window in the original Chrome process')
+
+    previous = set(windows())
+    with os.fdopen(os.pidfd_open(original['pid']), 'rb') as owner:
+        signal.pidfd_send_signal(owner.fileno(), signal.SIGSTOP)
+        try:
+            choose('new-window')
+            activate_window(desk.control, desk.run, notes['id'], desk.send)
+        finally:
+            signal.pidfd_send_signal(owner.fileno(), signal.SIGCONT)
+    late = new_window(previous)
+    time.sleep(.5)
+    assert not windows()[late['id']]['active'] and desk.window('org.luma.Probe')['active']
+    result['checks'].append('a delayed Chrome window leaves a newer Notes selection focused')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--window-actions', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--report-dir', type=Path, required=True)
     args = parser.parse_args()
@@ -91,7 +166,8 @@ def main():
                                                     text=True, timeout=5).strip()
         with tempfile.TemporaryDirectory(prefix='luma-chrome-first-run-') as temporary:
             home = Path(temporary)
-            env = {'CHROME_CONFIG_HOME': str(home/'config'), 'CHROME_USER_DATA_DIR': str(home/'chrome')}
+            env = {'CHROME_CONFIG_HOME': str(home/'config'), 'CHROME_USER_DATA_DIR': str(home/'chrome'),
+                   'LANG': 'C.UTF-8'}
             with SESSION['launch'](run/'live', home, None, remote=args.remote_input, extra_env=env,
                                    extra_args=('--profile', 'release') if launcher is None else (),
                                    session_root=product, launcher=launcher) as (_, session), ExitStack() as stack:
@@ -99,7 +175,9 @@ def main():
                 remote = RemoteInput(session, run/'live', control) if args.remote_input else None
                 if remote:
                     stack.callback(remote.close, control)
-                exercise(SESSION['Desktop'](run/'live', session, control, remote), result)
+                desktop = SESSION['Desktop'](run/'live', session, control, remote)
+                (exercise_window_actions if args.window_actions else exercise)(desktop, result)
+                result['compositor_sha256'] = session['compositor_build']['sha256']
         result['passed'] = True
     except Exception:
         result['error'] = traceback.format_exc()
