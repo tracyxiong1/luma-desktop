@@ -9,6 +9,7 @@ import json
 import os
 from pathlib import Path
 import signal
+import stat
 import subprocess
 import tarfile
 import tempfile
@@ -150,12 +151,94 @@ def verify_install_recovery(archive):
         (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
 
 
+def verify_export_recovery(source, name):
+    base = Path(tempfile.mkdtemp(prefix='release-export-recovery-', dir=ROOT/'.local/verification'))
+    print(base, flush=True)
+    destination = base/'desktop.tar.gz'
+    files = ('scripts/releasectl.py', 'scripts/release_archive.py', 'scripts/verify-release-archive.py')
+    result = dict(passed=False, checks=[], signals=[], source_sha256={path: sha(ROOT/path) for path in files})
+
+    def record(name):
+        result['checks'].append(dict(name=name, passed=True))
+        print(name, flush=True)
+
+    def interrupt(signum, *, named_fallback=False):
+        args = argv(source, 'export', name, str(destination))
+        if named_fallback:
+            # Exercise the compatibility path in this owned child only.
+            args[2:2] = ['-c', 'import os, runpy, sys; del os.O_TMPFILE; '
+                         'sys.argv = sys.argv[1:]; '
+                         'sys.path.insert(0, os.path.dirname(sys.argv[0])); '
+                         'runpy.run_path(sys.argv[0], run_name="__main__")']
+        exporter = subprocess.Popen(args, stdout=subprocess.PIPE, stderr=subprocess.PIPE, text=True)
+        try:
+            def writing():
+                if exporter.poll() is not None:
+                    raise AssertionError(f'exporter exited before {signum.name}: {exporter.communicate()}')
+                for fd in (Path('/proc')/str(exporter.pid)/'fd').iterdir():
+                    try:
+                        opened = Path(os.readlink(fd))
+                        info = fd.stat()
+                    except FileNotFoundError:
+                        continue
+                    if opened.parent == base and stat.S_ISREG(info.st_mode) and info.st_size >= 4 * 1024 * 1024:
+                        return info.st_size
+                return None
+
+            written = wait(writing, 'the real exporter writes compressed archive data', 90)
+            names_during = sorted(path.name for path in base.iterdir())
+            exporter.send_signal(signum)
+            stdout, stderr = exporter.communicate(timeout=15)
+        finally:
+            if exporter.poll() is None:
+                exporter.kill()
+                exporter.communicate(timeout=10)
+        attempt = dict(signal=signum.name, named_fallback=named_fallback, exit=exporter.returncode,
+                       bytes_written=written, names_during=names_during, residue=sorted(path.name for path in base.iterdir()),
+                       stdout=stdout, stderr=stderr)
+        result['signals'].append(attempt)
+        return attempt
+
+    try:
+        original = command(source, 'status')
+        for signum in (signal.SIGTERM, signal.SIGKILL):
+            attempt = interrupt(signum)
+            expected_exit = -signum if signum == signal.SIGKILL else 128 + signum
+            assert attempt['exit'] == expected_exit and not attempt['residue'], attempt
+            assert not attempt['names_during'], attempt
+            record(f'{signum.name} leaves no partial archive in the actual export directory')
+
+        if hasattr(os, 'O_TMPFILE'):
+            attempt = interrupt(signal.SIGTERM, named_fallback=True)
+            assert attempt['exit'] == 143 and len(attempt['names_during']) == 1 and not attempt['residue'], attempt
+            record('SIGTERM cleans the compatibility temporary file when anonymous output is unavailable')
+
+        output = command(source, 'export', name, str(destination))
+        assert output['sha256'] == sha(destination) and destination.stat().st_mode & 0o777 == 0o600
+        command(source, 'export', name, str(destination), failure='Archive already exists')
+        assert output['sha256'] == sha(destination) and command(source, 'status') == original
+        assert sorted(path.name for path in base.iterdir()) == [destination.name]
+        result.update(passed=True, archive=output, archive_bytes=destination.stat().st_size)
+        record('the completed archive has the reported digest and a second export preserves its bytes')
+    except Exception as error:
+        result['error'] = repr(error)
+        raise
+    finally:
+        (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     modes = parser.add_mutually_exclusive_group(required=True)
     modes.add_argument('--source-store', type=Path)
     modes.add_argument('--interrupt-install', type=Path, metavar='ARCHIVE', help='check cancel and retry using a real sealed archive')
+    parser.add_argument('--interrupt-export', metavar='BUNDLE', help='check export interruption in a new destination')
     args = parser.parse_args()
+    if args.interrupt_export:
+        if not args.source_store:
+            parser.error('--interrupt-export requires --source-store')
+        verify_export_recovery(args.source_store.resolve(strict=True), args.interrupt_export)
+        return
     if args.interrupt_install:
         verify_install_recovery(args.interrupt_install.resolve(strict=True))
         return

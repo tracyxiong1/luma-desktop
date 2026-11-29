@@ -16,7 +16,7 @@ import sys
 import tarfile
 import tempfile
 
-from release_archive import archive_checksum, pack, unpack, verify_archive
+from release_archive import archive_checksum, export_target, pack, unpack, verify_archive
 from release_deb import LAUNCHER_VERSION, SYSTEM_ROOT, bundle_deb, launcher_deb, system_slot
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -60,9 +60,7 @@ class BundleCancelled(Exception):
 
 
 class BundleWork:
-    def __init__(self, prefix, lease_header):
-        self.prefix = prefix
-        self.lease_header = lease_header
+    def __init__(self):
         self.signum = None
         self.waiting = False
         self.published = False
@@ -115,17 +113,17 @@ class BundleWork:
         return self.run(args, check=True, stdout=subprocess.PIPE, **options).stdout
 
     @contextmanager
-    def directory(self, parent):
+    def directory(self, parent, prefix, lease_header):
         directory = None
         marker = None
         try:
             with self.defer_interrupt():
-                directory = Path(tempfile.mkdtemp(prefix=self.prefix, dir=parent))
+                directory = Path(tempfile.mkdtemp(prefix=prefix, dir=parent))
                 marker = directory.with_suffix('.lease')
                 self.lease_fd = os.open(marker, os.O_WRONLY | os.O_CREAT | os.O_EXCL | os.O_CLOEXEC, 0o600)
                 fcntl.flock(self.lease_fd, fcntl.LOCK_EX)
                 with os.fdopen(self.lease_fd, 'wb', closefd=False) as lease:
-                    lease.write(self.lease_header + stage_identity(directory.lstat()))
+                    lease.write(lease_header + stage_identity(directory.lstat()))
             yield directory
         finally:
             if directory is not None:
@@ -141,8 +139,8 @@ class BundleWork:
                             os.close(self.lease_fd)
                             self.lease_fd = None
 
-    def recover(self, parent):
-        for marker in sorted(parent.glob(f'{self.prefix}*.lease')):
+    def recover(self, parent, prefix, lease_header):
+        for marker in sorted(parent.glob(f'{prefix}*.lease')):
             try:
                 fd = os.open(marker, os.O_RDONLY | os.O_NOFOLLOW | os.O_CLOEXEC | os.O_NONBLOCK)
             except OSError:
@@ -157,7 +155,7 @@ class BundleWork:
                     # A subprocess still holds the same open file description.
                     continue
                 record = os.read(fd, 128)
-                identity = record.removeprefix(self.lease_header)
+                identity = record.removeprefix(lease_header)
                 if identity == record or not re.fullmatch(rb'[0-9]+:[0-9]+\n', identity):
                     continue
                 directory = marker.with_suffix('')
@@ -510,7 +508,7 @@ class Releases:
               with_screen_cast=False, without_gtk3=False, work=None):
         if with_remote_video and not with_remote:
             raise ValueError('--with-remote-video requires --with-remote')
-        work = work if work is not None else BundleWork(STAGE_PREFIX, STAGE_LEASE)
+        work = work if work is not None else BundleWork()
         target = self.versions/name
         commit = resolve_revision(revision, work)
 
@@ -534,10 +532,10 @@ class Releases:
         # A concurrent retry shares the sealed result without repeating the build.
         # Keep activation and launch independent of the build duration.
         with self.locked('.stage.lock'):
-            work.recover(self.versions)
+            work.recover(self.versions, STAGE_PREFIX, STAGE_LEASE)
             if os.path.lexists(target):
                 return reuse()
-            with work.directory(self.versions) as candidate:
+            with work.directory(self.versions, STAGE_PREFIX, STAGE_LEASE) as candidate:
                 archive_revision(commit, candidate, work)
                 prepare_runtime(candidate, work)
                 gtk3 = None if without_gtk3 else prepare_gtk3(candidate, work)
@@ -613,27 +611,33 @@ class Releases:
         directory = self.versions/name
         return directory, self.validate_directory(directory, name)
 
-    def export(self, name, output):
+    def export(self, name, output, *, work=None):
         directory, manifest = self.validate(name)
         output = output.expanduser().absolute()
         if os.path.lexists(output):
             raise FileExistsError(f'Archive already exists: {output}')
-        with tempfile.NamedTemporaryFile(prefix='.bundle-', dir=output.parent) as temporary:
+        work = work if work is not None else BundleWork()
+        with export_target(output) as (temporary, source, destination):
             pack(directory, temporary)
             temporary.flush()
             os.fsync(temporary.fileno())
             temporary.seek(0)
             checksum = hashlib.file_digest(temporary, 'sha256').hexdigest()
-            os.link(temporary.name, output)
-            sync_directory(output.parent)
+            with work.defer_interrupt():
+                work.check()
+                # A directory-relative target selects linkat, which can follow
+                # the /proc descriptor link for an unnamed output inode.
+                os.link(source, output.name, dst_dir_fd=destination, follow_symlinks=True)
+                os.fsync(destination)
+                work.published = True
         return dict(name=manifest['name'], archive=str(output), sha256=checksum)
 
     def install(self, archive, checksum, *, work=None):
         archive_checksum(checksum)
         archive = archive.expanduser()
-        work = work if work is not None else BundleWork(INSTALL_PREFIX, INSTALL_LEASE)
+        work = work if work is not None else BundleWork()
         with self.locked('.install.lock'):
-            work.recover(self.versions)
+            work.recover(self.versions, INSTALL_PREFIX, INSTALL_LEASE)
             receipts = self.store/'.archive-receipts'
             receipts.mkdir(mode=0o700, exist_ok=True)
             info = receipts.lstat()
@@ -659,7 +663,7 @@ class Releases:
                 if record.get('manifest_sha256') == manifest_digest(installed):
                     return installed
 
-            with work.directory(self.versions) as candidate:
+            with work.directory(self.versions, INSTALL_PREFIX, INSTALL_LEASE) as candidate:
                 unpack(archive, checksum, candidate)
                 manifest = self.validate_directory(candidate, seal=True)
                 name = manifest['name']
@@ -773,16 +777,18 @@ def main():
     try:
         releases = Releases(args.store, args.system_root)
         if args.command == 'stage':
-            work = BundleWork(STAGE_PREFIX, STAGE_LEASE)
+            work = BundleWork()
             with work.signals():
                 result = releases.stage(args.name, args.revision, args.profile, with_remote=args.with_remote,
                                         with_remote_video=args.with_remote_video,
                                         with_screen_cast=args.with_screen_cast,
                                         without_gtk3=args.without_gtk3, work=work)
         elif args.command == 'export':
-            result = releases.export(args.name, args.archive)
+            work = BundleWork()
+            with work.signals():
+                result = releases.export(args.name, args.archive, work=work)
         elif args.command == 'install':
-            work = BundleWork(INSTALL_PREFIX, INSTALL_LEASE)
+            work = BundleWork()
             with work.signals():
                 result = releases.install(args.archive, args.sha256, work=work)
         elif args.command == 'deb':
@@ -798,7 +804,7 @@ def main():
             result = releases.select(args.name if args.command == 'activate' else None)
         print(json.dumps(result, sort_keys=True))
     except BundleCancelled as error:
-        action = 'staging' if args.command == 'stage' else 'installation'
+        action = {'stage': 'staging', 'install': 'installation', 'export': 'export'}[args.command]
         parser.exit(128 + error.signum, f'Bundle {action} cancelled\n')
     except (OSError, ValueError, RuntimeError, tarfile.TarError, EOFError, subprocess.CalledProcessError) as error:
         parser.exit(1, f'{error}\n')

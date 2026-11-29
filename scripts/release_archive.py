@@ -1,5 +1,6 @@
 """Transfer sealed desktop bundles without extracting through archive links."""
 from contextlib import contextmanager
+import errno
 import hashlib
 import os
 from pathlib import Path
@@ -8,6 +9,27 @@ import shutil
 import stat
 import tarfile
 import tempfile
+
+
+@contextmanager
+def export_target(output):
+    directory = os.open(output.parent, os.O_RDONLY | os.O_DIRECTORY | os.O_CLOEXEC)
+    try:
+        fd = None
+        if hasattr(os, 'O_TMPFILE') and Path('/proc/self/fd').is_dir():
+            try:
+                fd = os.open('.', os.O_TMPFILE | os.O_RDWR | os.O_CLOEXEC, 0o600, dir_fd=directory)
+            except OSError as error:
+                if error.errno not in (errno.EOPNOTSUPP, errno.EISDIR, errno.EINVAL, errno.ENOENT, errno.ENOSYS):
+                    raise
+        if fd is None:
+            with tempfile.NamedTemporaryFile(prefix='.bundle-', dir=output.parent) as stream:
+                yield stream, stream.name, directory
+        else:
+            with os.fdopen(fd, 'w+b') as stream:
+                yield stream, f'/proc/self/fd/{fd}', directory
+    finally:
+        os.close(directory)
 
 
 def pack(directory, stream):
