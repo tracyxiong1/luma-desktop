@@ -765,6 +765,8 @@ read -r luma_video_address
 
 重复安装同一份归档时，工具会重新校验归档和本地封存文件，再复用原目录。没有安装记录的旧版本会完整核对一次。内容不同的同名归档需要用新版本名重新装配。[归档重试验证](docs/verification/2026-11-20-m3-release-archives.md#重复安装复用封存版本)
 
+版本发布前按 Ctrl+C 或发送 SIGTERM 会取消安装并清理暂存文件。安装器被强制终止后，下次安装会回收确认属于本工具的暂存目录。[中断安装验证](docs/verification/2026-11-20-m3-release-archives.md#中断归档安装)
+
 ```bash
 /usr/bin/python3 scripts/releasectl.py export desktop-1 desktop-1.tar.gz
 read -r bundle_sha256
