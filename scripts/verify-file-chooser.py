@@ -355,6 +355,77 @@ def main():
                 assert selected['current_filter'] == text_filter and dict(selected['choices'])['flag'] == 'false'
                 record('compact Places navigates home and compact Options returns the changed filter and choice')
 
+                def read_full_warning():
+                    view = ui()['ui']
+                    assert view['reviewDetailsRange'] > 0
+                    section = view['review'] if view['review']['enabled'] else view['reviewDetails']
+                    assert section['y'] + section['height'] <= view['overwriteYes']['y']
+                    for _ in range(4):
+                        if ui()['ui']['reviewDetails']['focused']:
+                            break
+                        ev('key', 'Tab')
+                        time.sleep(0.12)
+                    wait(lambda: ui()['ui']['reviewDetails']['focused'], 'Tab reaches the scrollable review details')
+                    ev('key', 'Page_Down')
+                    wait(lambda: ui()['ui']['reviewDetailsOffset'] > 0, 'Page Down reveals more of the review details')
+                    ev('key', 'End')
+                    wait(lambda: (view := ui()['ui'])['reviewDetailsOffset'] >= view['reviewDetailsRange']-1,
+                         'End reveals the bottom of the review details')
+
+                destination = home
+                for index in range(5):
+                    destination = destination / (f'long-destination-{index}-' + 'abcdefghij' * 8)
+                destination.mkdir(parents=True)
+                names = [f'document-{index:02}.txt' for index in range(12)]
+                resize(640, 490)
+                request('SaveFiles', current_folder=list(os.fsencode(destination)+b'\0'),
+                        files=[list(os.fsencode(name)+b'\0') for name in names])
+                settled(destination)
+                batch_window = window()['id']
+                click('currentFolder')
+                wait(lambda: ui()['ui']['overwriteReady'], 'the compact batch review opens')
+                wait(lambda: ui()['ui']['reviewLabels'][0]['geometry']['focused'], 'the first reviewed file is focused')
+                ev('key', 'End')
+
+                def final_name_visible():
+                    view = ui()['ui']
+                    last = view['reviewLabels'][-1]['geometry']
+                    review = view['review']
+                    return last['focused'] and review['y'] <= last['y'] and last['y']+last['height'] <= review['y']+review['height']+1
+
+                wait(final_name_visible, 'the last proposed file name is focused and visible')
+                resize(320, 360)
+                review = layout('compact-batch-review', ('reviewDetails', 'review', 'overwriteYes', 'overwriteNo'))
+                assert review['id'] == batch_window
+                wait(final_name_visible, 'the same last name is still focused and visible after resizing')
+                read_full_warning()
+                click('overwriteNo')
+                wait(lambda: not ui()['ui']['overwriteVisible'], 'No returns to the original folder')
+                assert 'response' not in read(current['client_state'])
+                click('currentFolder')
+                click('overwriteYes')
+                assert response(0)['uris'] == [(destination/name).as_uri() for name in names]
+                assert not any(destination.iterdir())
+                record('a compact batch review of a long destination exposes the final name and both decisions')
+
+                long_name = 'long-file-' + 'W' * 230 + '.txt'
+                target = home / long_name
+                target.write_text('original file contents')
+                request('SaveFile', current_folder=list(os.fsencode(home)+b'\0'), current_name=long_name)
+                settled(home)
+                click('accept')
+                wait(lambda: ui()['ui']['overwriteReady'], 'the compact overwrite warning opens')
+                layout('compact-overwrite', ('reviewDetails', 'overwriteYes', 'overwriteNo'))
+                read_full_warning()
+                click('overwriteNo')
+                wait(lambda: not ui()['ui']['overwriteVisible'], 'the overwrite warning closes')
+                assert ui()['file_name'] == long_name and 'response' not in read(current['client_state'])
+                click('accept')
+                click('overwriteYes')
+                assert response(0)['uris'] == [target.as_uri()]
+                assert target.read_text() == 'original file contents'
+                record('a compact overwrite warning with a long name exposes both decisions and preserves file bytes')
+
                 if remote:
                     assert remote.configure_output(original_output['width'], original_output['height'],
                                                    original_output['scale'])['status'] == 'accepted'

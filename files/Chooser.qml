@@ -132,23 +132,73 @@ ApplicationWindow {
     Dialog {
         id: overwrite
         property bool reviewFocusPending: false
-        title: chooser.modeName === "save-files" ? "Review save locations" : "Replace the existing file?"
-        modal: true; focus: true; anchors.centerIn: parent
+        readonly property bool batch: chooser.modeName === "save-files"
+        title: batch ? "Review save locations" : "Replace the existing file?"
+        modal: true; focus: true; anchors.centerIn: Overlay.overlay
         width: Math.min(460, root.width - 24)
+        height: Math.min(implicitHeight, root.height - 12)
         standardButtons: Dialog.Yes | Dialog.No
         contentItem: ColumnLayout {
-            Label {
+            ScrollView {
+                id: reviewDetails
                 Layout.fillWidth: true
-                text: chooser.modeName === "save-files" ? "Return these locations to the application? Existing files will be kept."
-                    : chooser.fileName + " already exists. The application may replace its contents after you finish choosing."
-                textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere
+                Layout.fillHeight: true
+                Layout.minimumHeight: 0
+                Layout.preferredHeight: Math.min(detailColumn.implicitHeight, root.height / (overwrite.batch ? 3 : 2))
+                Layout.maximumHeight: Layout.preferredHeight
+                contentWidth: availableWidth
+                contentHeight: detailColumn.implicitHeight
+                rightPadding: 8
+                clip: true
+                readonly property real topY: contentItem ? contentItem.originY : 0
+                readonly property real bottomY: topY + Math.max(0, contentHeight - availableHeight)
+                readonly property bool scrollable: availableHeight > 0 && bottomY > topY
+                activeFocusOnTab: scrollable
+                Accessible.name: overwrite.batch ? qsTr("Destination details") : qsTr("Existing file warning")
+                ScrollBar.vertical: ScrollBar {
+                    policy: reviewDetails.scrollable ? ScrollBar.AlwaysOn : ScrollBar.AlwaysOff
+                }
+                function scrollTo(y) {
+                    contentItem.cancelFlick()
+                    contentItem.contentY = Math.max(topY, Math.min(y, bottomY))
+                }
+                Keys.onPressed: event => {
+                    if (!scrollable || event.modifiers !== Qt.NoModifier) return
+                    switch (event.key) {
+                    case Qt.Key_Home: scrollTo(topY); break
+                    case Qt.Key_End: scrollTo(bottomY); break
+                    case Qt.Key_PageUp: scrollTo(contentItem.contentY - availableHeight); break
+                    case Qt.Key_PageDown: scrollTo(contentItem.contentY + availableHeight); break
+                    default: return
+                    }
+                    event.accepted = true
+                }
+                ColumnLayout {
+                    id: detailColumn
+                    width: reviewDetails.availableWidth
+                    Label {
+                        Layout.fillWidth: true
+                        text: overwrite.batch ? "Return these locations to the application? Existing files will be kept."
+                            : chooser.fileName + " already exists. The application may replace its contents after you finish choosing."
+                        textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere
+                    }
+                    Label {
+                        Layout.fillWidth: true
+                        visible: overwrite.batch
+                        text: chooser.reviewFolder
+                        textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere
+                    }
+                }
             }
-            Label { Layout.fillWidth: true; visible: chooser.modeName === "save-files"; text: chooser.reviewFolder; textFormat: Text.PlainText; wrapMode: Text.WrapAnywhere }
             FocusScope {
                 id: reviewScope
                 property int currentRow: 0
-                visible: chooser.modeName === "save-files"; Layout.fillWidth: true
+                visible: overwrite.batch
+                Layout.fillWidth: true
+                Layout.fillHeight: true
+                Layout.minimumHeight: 0
                 Layout.preferredHeight: Math.min(reviewColumn.implicitHeight, Math.max(60, root.height / 3))
+                Layout.maximumHeight: Layout.preferredHeight
                 activeFocusOnTab: reviewRepeater.count > 0
 
                 function focusRow(index, reveal) {
@@ -194,6 +244,7 @@ ApplicationWindow {
                 ScrollView {
                     id: reviewScroll
                     anchors.fill: parent
+                    onAvailableHeightChanged: Qt.callLater(reviewScope.restoreRowFocus)
                     readonly property real topY: contentItem ? contentItem.originY : 0
                     readonly property real bottomY: topY + Math.max(0, contentHeight - availableHeight)
                     readonly property bool scrollable: availableHeight > 0 && bottomY > topY
@@ -263,8 +314,9 @@ ApplicationWindow {
             reviewFocusPending = false;
             if (reviewScroll.scrollable) reviewScope.focusRow(0, true);
         }
-        onAboutToShow: reviewFocusPending = chooser.modeName === "save-files"
+        onAboutToShow: reviewFocusPending = batch
         onOpened: {
+            reviewDetails.scrollTo(reviewDetails.topY);
             if (!reviewFocusPending) return;
             reviewScope.currentRow = 0;
             reviewScroll.scrollTo(reviewScroll.topY);
@@ -582,6 +634,7 @@ ApplicationWindow {
                 active:root.active,showHidden:browser.showHidden,addressFocused:address.activeFocus,address:box(address),addressText:address.text,filename:box(filename),accept:box(accept),cancel:box(cancel),currentFolder:box(currentFolder),filter:box(filters),listing:box(listing),listingFocused:listing.activeFocus,
                 back:box(back),forward:box(forward),places:box(placesButton),placesOpen:placesMenu.opened,options:box(optionsButton),optionsOpen:optionsPopup.opened,filterPopupOpen:filters.popup.opened,filterHighlighted:filters.highlightedIndex,
                 overwriteVisible:overwrite.visible,overwriteReady:overwrite.opened,overwriteYes:box(overwrite.standardButton(Dialog.Yes)),overwriteNo:box(overwrite.standardButton(Dialog.No)),
+                reviewDetails:box(reviewDetails),reviewDetailsOffset:reviewDetails.contentItem.contentY - reviewDetails.topY,reviewDetailsRange:reviewDetails.bottomY - reviewDetails.topY,
                 newFolder:box(newFolderButton),newFolderOpen:newFolder.visible,folderName:box(folderName),createFolder:box(createFolder),rows:rows});
         }
     }
