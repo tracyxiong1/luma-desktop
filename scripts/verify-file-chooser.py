@@ -177,7 +177,7 @@ def main():
                     if identity:readers[pid]=identity
                 return value
             def window():return next((w for w in state()['windows']if w['app_id']=='org.luma.FileChooser'and w['mapped']and w['pid']==current['pid']),None)
-            def click(name):
+            def click(name, *, rfb_prefix=b''):
                 def target():
                     value=ui().get('ui',{})
                     w=window()
@@ -203,7 +203,12 @@ def main():
                     return None
                 b,w,value,x,y=wait(target,'visible chooser control '+name)
                 with(run/'clicks.jsonl').open('a')as stream:stream.write(json.dumps(dict(time_ns=time.monotonic_ns(),name=name,box=b,window=w,ui=value))+'\n')
-                ev('mousemove',x,y,'click',1)
+                if rfb_prefix:
+                    remote.position = (x, y)
+                    pointer = b''.join(_transport.pointer(mask, x, y) for mask in (0, 1, 0))
+                    remote.send(rfb_prefix + pointer, 'ordered keyboard and pointer in one RFB message')
+                else:
+                    ev('mousemove',x,y,'click',1)
             def settled(path):
                 return wait(lambda:ui()if ui().get('path')==str(path)and not ui().get('browser_busy',True)and ui().get('ui',{}).get('generation')==ui().get('generation')and not ui()['ui'].get('busy',True)else None,'real chooser path '+str(path))
             def navigate(path):
@@ -750,8 +755,8 @@ def main():
             settled(folder)
             observed = result['accept_mnemonics'] = {}
             if args.accessibility:
-                accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
-                actor = accessibility(session, run)
+                accessibility_tools = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))
+                actor = accessibility_tools['Accessibility'](session, run)
                 wait(lambda: actor.request('retarget', pid=current['pid']), 'custom chooser on the private AT-SPI bus')
                 observed['accessible_button'] = actor.node('Import &Review_all <b>', 'push button')['name']
             choose('02-other.txt')
@@ -942,10 +947,28 @@ def main():
             record('the SaveFile folder prompt cancels without side effects and refuses paths and occupied names')
 
             created = parent / 'Folder from Save'
-            folder_name(created.name)
-            click('createFolder')
+            if remote and args.accessibility:
+                wait(lambda: actor.request('retarget', pid=current['pid']), 'folder chooser on the private AT-SPI bus')
+                result['folder_order_qt'] = accessibility_tools['qt_mapping'](current['pid'], session['qt_build'])
+                assert actor.request('consume_key', text='z', delay_ms=25)
+                # Send the edit and click together so the real AT-SPI key
+                # acknowledgments can still be pending when Qt sees the click.
+                ctrl, select_all = remote.symbol('ctrl'), remote.symbol('a')
+                prefix = (_transport.key(ctrl, True) + _transport.key(select_all, True)
+                          + _transport.key(select_all, False) + _transport.key(ctrl, False))
+                delivered = created.name.replace(' ', 'z ', 1)
+                text = b''.join(_transport.key(ord(char), down)
+                                for char in delivered for down in (True, False))
+                click('createFolder', rfb_prefix=prefix + text)
+            else:
+                folder_name(created.name)
+                click('createFolder')
             assert settled(created)['file_name'] == 'keep my draft.txt'
             assert created.is_dir() and not list(created.iterdir()) and 'response' not in read(current['client_state'])
+            if remote and args.accessibility:
+                result['folder_order_consumed'] = actor.request('stop_consuming_key')
+                assert result['folder_order_consumed'] == [0, 1]
+                record('AT-SPI consumes a key while the remaining edit reaches the folder field before the click')
             click('accept')
             assert response(0)['uris'] == [(created/'keep my draft.txt').as_uri()] and not list(created.iterdir())
             record('SaveFile enters the created folder, keeps the draft and returns its URI only after Save')

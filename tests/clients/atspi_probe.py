@@ -43,6 +43,7 @@ class Probe:
         self.sequence = 0
         self.event_log = event_log
         self.states = state_names()
+        self.key_listener = None
         for kind in ('Object', 'Window', 'Focus'):
             self.bus.signal_subscribe(None, 'org.a11y.atspi.Event.'+kind, None, None, None,
                                       Gio.DBusSignalFlags.NONE, self.event, None)
@@ -64,6 +65,60 @@ class Probe:
             self.paths.add(path)
         with self.event_log.open('a') as output:
             output.write(json.dumps(event, ensure_ascii=False)+'\n')
+
+    def consume_key(self, text, delay_ms):
+        if self.key_listener is not None or len(text) != 1:
+            raise ValueError('Expected one inactive test key')
+        registry = 'org.a11y.atspi.Registry'
+        path = '/org/luma/verification/key_listener'
+        interface = 'org.a11y.atspi.DeviceEventController'
+        controller = '/org/a11y/atspi/registry/deviceeventcontroller'
+        definition = (0, ord(text), text, 0)
+        observed = []
+        node = Gio.DBusNodeInfo.new_for_xml('''
+<node><interface name="org.a11y.atspi.DeviceEventListener"><method name="NotifyEvent">
+  <arg type="(uiuuisb)" direction="in"/><arg type="b" direction="out"/>
+</method></interface></node>''')
+
+        def notify(connection, sender, object_path, name, method, parameters, invocation):
+            event, = parameters.unpack()
+            consumed = event[5] == text
+            if consumed:
+                observed.append(event[0])
+
+            def reply():
+                invocation.return_value(GLib.Variant('(b)', (consumed,)))
+                return GLib.SOURCE_REMOVE
+
+            if consumed and event[0] == 0 and delay_ms:
+                GLib.timeout_add(delay_ms, reply)
+            else:
+                reply()
+
+        handle = self.bus.register_object(path, node.interfaces[0], notify, None, None)
+        try:
+            self.call(registry, controller, interface, 'RegisterKeystrokeListener',
+                      '(oa(iisi)uu(bbb))', (path, [definition], 0, 3, (True, True, False)))
+            # The 2.46 registry returns false even after inserting the listener.
+            listeners, = self.call(registry, controller, interface, 'GetKeystrokeListeners')
+            if not any(row[:2] == (self.bus.get_unique_name(), path) for row in listeners):
+                raise RuntimeError('AT-SPI registry did not retain the test key listener')
+        except BaseException:
+            self.bus.unregister_object(handle)
+            raise
+        self.key_listener = (handle, path, definition, observed)
+        return True
+
+    def stop_consuming_key(self):
+        handle, path, definition, observed = self.key_listener
+        try:
+            self.call('org.a11y.atspi.Registry', '/org/a11y/atspi/registry/deviceeventcontroller',
+                      'org.a11y.atspi.DeviceEventController', 'DeregisterKeystrokeListener',
+                      '(oa(iisi)uu)', (path, [definition], 0, 3))
+        finally:
+            self.bus.unregister_object(handle)
+            self.key_listener = None
+        return observed
 
     def locate(self):
         children = self.call('org.a11y.atspi.Registry', '/org/a11y/atspi/accessible/root',
@@ -147,6 +202,10 @@ class Probe:
             self.call('org.a11y.atspi.Registry', '/org/a11y/atspi/registry',
                       'org.a11y.atspi.Registry', 'RegisterEvent', '(sass)', ('Object:Announcement:', [], ''))
             return True
+        if command == 'consume_key':
+            return self.consume_key(request['text'], request.get('delay_ms', 0))
+        if command == 'stop_consuming_key':
+            return self.stop_consuming_key()
         if command in ('press', 'action'):
             path = request['path']
             name = 'press' if command == 'press' else request['name'].casefold()

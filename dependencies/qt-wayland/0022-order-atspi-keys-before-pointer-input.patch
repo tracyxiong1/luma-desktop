@@ -1,0 +1,169 @@
+--- a/src/gui/accessible/linux/qspiapplicationadaptor.cpp
++++ b/src/gui/accessible/linux/qspiapplicationadaptor.cpp
+@@ -4,6 +4,7 @@
+ 
+ #include "qspiapplicationadaptor_p.h"
+ 
++#include <QtCore/qabstracteventdispatcher.h>
+ #include <QtCore/qcoreapplication.h>
+ #include <QtDBus/qdbuspendingreply.h>
+ #include <QtDBus/qdbuspendingcall.h>
+@@ -68,6 +69,19 @@
+     return result.constData();
+ }
+ 
++bool qt_atspi_key_delivery_pending()
++{
++    return QThread::isMainThread() && lumaAtspiQueued != 0;
++}
++
++static void wakeWindowSystemInput()
++{
++    if (!lumaAtspiQueued) {
++        if (auto *dispatcher = QAbstractEventDispatcher::instance())
++            dispatcher->wakeUp();
++    }
++}
++
+ struct QSpiApplicationAdaptor::PendingKey {
+     QPointer<QObject> receiver;
+     std::unique_ptr<QKeyEvent> event;
+@@ -242,7 +256,7 @@
+                     ++lumaAtspiErrors;
+                     qWarning() << "QSpiApplication::keyEventError" << reply.error();
+                 }
+-                drainKeyEvents();
++                scheduleKeyDelivery();
+             }
+             replyWatcher->deleteLater();
+         };
+@@ -263,6 +277,7 @@
+     lumaAtspiDestroyed += keyEvents.size();
+     // unique_ptr deletes every not-yet-posted event, including its carrier.
+     keyEvents.clear();
++    wakeWindowSystemInput();
+ }
+ 
+ QKeyEvent *QSpiApplicationAdaptor::copyKeyEvent(QObject *receiver, const QKeyEvent *source)
+@@ -276,21 +291,34 @@
+                          source->text(), source->isAutoRepeat(), source->count());
+ }
+ 
+-void QSpiApplicationAdaptor::drainKeyEvents()
++void QSpiApplicationAdaptor::scheduleKeyDelivery()
+ {
+-    // Ready replies may arrive out of order; physical input stays in queue order.
+-    while (!keyEvents.empty() && keyEvents.front()->ready) {
+-        auto key = keyEvents.front();
+-        keyEvents.pop_front();
+-        --lumaAtspiQueued;
+-        if (!key->receiver || !key->event) {
+-            ++lumaAtspiReceiverGone;
+-        } else if (key->consumed) {
+-            ++lumaAtspiConsumed;
+-        } else {
+-            ++lumaAtspiPosted;
+-            QCoreApplication::postEvent(key->receiver.data(), key->event.release());
+-        }
++    if (keyDeliveryScheduled || keyEvents.empty() || !keyEvents.front()->ready)
++        return;
++    keyDeliveryScheduled = true;
++    QMetaObject::invokeMethod(this, &QSpiApplicationAdaptor::deliverKey, Qt::QueuedConnection);
++}
++
++void QSpiApplicationAdaptor::deliverKey()
++{
++    keyDeliveryScheduled = false;
++    Q_ASSERT(!keyEvents.empty() && keyEvents.front()->ready);
++    auto key = std::move(keyEvents.front());
++    keyEvents.pop_front();
++    --lumaAtspiQueued;
++
++    // Schedule the next ready key before calling application code. A handler
++    // can open a nested event loop, where already queued input must still work.
++    scheduleKeyDelivery();
++    wakeWindowSystemInput();
++    if (!key->receiver || !key->event) {
++        ++lumaAtspiReceiverGone;
++    } else if (key->consumed) {
++        ++lumaAtspiConsumed;
++    } else {
++        ++lumaAtspiPosted;
++        auto event = std::move(key->event);
++        QCoreApplication::sendEvent(key->receiver.data(), event.get());
+     }
+ }
+ 
+--- a/src/gui/accessible/linux/qspiapplicationadaptor_p.h
++++ b/src/gui/accessible/linux/qspiapplicationadaptor_p.h
+@@ -28,6 +28,8 @@
+ 
+ QT_BEGIN_NAMESPACE
+ 
++bool qt_atspi_key_delivery_pending();
++
+ /*
+  * Used for the root object.
+  *
+@@ -51,7 +53,9 @@
+ private:
+     struct PendingKey;
+     static QKeyEvent *copyKeyEvent(QObject *receiver, const QKeyEvent *source);
+-    void drainKeyEvents();
++    void scheduleKeyDelivery();
++    void deliverKey();
++    bool keyDeliveryScheduled = false;
+     std::deque<std::shared_ptr<PendingKey>> keyEvents;
+     QDBusConnection dbusConnection;
+ };
+--- a/src/gui/kernel/qwindowsysteminterface.cpp
++++ b/src/gui/kernel/qwindowsysteminterface.cpp
+@@ -16,6 +16,10 @@
+ #include <QtCore/qscopedvaluerollback.h>
+ #include <QtCore/private/qlocking_p.h>
+ 
++#if QT_CONFIG(accessibility) && QT_CONFIG(accessibility_atspi_bridge)
++#include "../accessible/linux/qspiapplicationadaptor_p.h"
++#endif
++
+ #if QT_CONFIG(draganddrop)
+ #include <qpa/qplatformdrag.h>
+ #endif
+@@ -1100,11 +1104,20 @@
+ bool QWindowSystemInterface::sendWindowSystemEvents(QEventLoop::ProcessEventsFlags flags)
+ {
+     int nevents = 0;
++    const bool excludeInput = flags & QEventLoop::ExcludeUserInputEvents;
+ 
+     while (QWindowSystemInterfacePrivate::windowSystemEventsQueued()) {
++        bool awaitingKeys = false;
++#if QT_CONFIG(accessibility) && QT_CONFIG(accessibility_atspi_bridge)
++        awaitingKeys = !excludeInput && qt_atspi_key_delivery_pending();
++#endif
++        // Keep the original native events queued until earlier AT-SPI keys
++        // have been delivered or consumed. Later keys cannot pass a blocked
++        // pointer event. Non-input work can continue while D-Bus replies arrive.
+         QWindowSystemInterfacePrivate::WindowSystemEvent *event =
+-                flags & QEventLoop::ExcludeUserInputEvents ?
+-                        QWindowSystemInterfacePrivate::getNonUserInputWindowSystemEvent() :
++                excludeInput || awaitingKeys ?
++                        QWindowSystemInterfacePrivate::windowSystemEventQueue
++                                .takeFirstNonUserInputOrReturnNull(awaitingKeys) :
+                         QWindowSystemInterfacePrivate::getWindowSystemEvent();
+         if (!event)
+             break;
+--- a/src/gui/kernel/qwindowsysteminterface_p.h
++++ b/src/gui/kernel/qwindowsysteminterface_p.h
+@@ -457,9 +457,11 @@
+         { const QMutexLocker locker(&mutex); impl.prepend(e); }
+         WindowSystemEvent *takeFirstOrReturnNull()
+         { const QMutexLocker locker(&mutex); return impl.empty() ? nullptr : impl.takeFirst(); }
+-        WindowSystemEvent *takeFirstNonUserInputOrReturnNull()
++        WindowSystemEvent *takeFirstNonUserInputOrReturnNull(bool allowLeadingKey = false)
+         {
+             const QMutexLocker locker(&mutex);
++            if (allowLeadingKey && !impl.empty() && impl.first()->type == Key)
++                return impl.takeFirst();
+             for (int i = 0; i < impl.size(); ++i)
+                 if (!(impl.at(i)->type & QWindowSystemInterfacePrivate::UserInputEvent))
+                     return impl.takeAt(i);
