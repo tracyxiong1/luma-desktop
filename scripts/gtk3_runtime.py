@@ -12,6 +12,7 @@ INPUTS = (
     'dependencies/gtk3/build-packages.sha256',
     'dependencies/gtk3/0001-wayland-clear-transient-parent.patch',
     'dependencies/gtk3/0002-bound-symbolic-pixbuf-cache.patch',
+    'dependencies/gtk3/0003-preserve-wayland-input-on-mouse-release.patch',
     'scripts/bootstrap-gtk3.sh',
     'scripts/gtk3_runtime.py',
 )

@@ -1,0 +1,17 @@
+--- a/modules/input/imwayland.c
++++ b/modules/input/imwayland.c
+@@ -673,7 +673,13 @@ released_cb (GtkGestureMultiPress *gesture,
+ {
+   GtkInputHints hints;
+ 
+-  if (!global->current)
++  if (global->current != GTK_IM_CONTEXT (context))
++    return;
++
++  /* An already active editor needs no second activation from a mouse
++   * click. A touch sequence may still be asking to reopen the OSK. */
++  if (context->enabled &&
++      !gtk_gesture_single_get_current_sequence (GTK_GESTURE_SINGLE (gesture)))
+     return;
+ 
+   g_object_get (context, "input-hints", &hints, NULL);

@@ -43,6 +43,7 @@ if [[ ! -e "$gtk_bundle" ]]; then
         done < debian/patches/series
         patch --batch --fuzz=0 -p1 -i "$gtk_lock/0001-wayland-clear-transient-parent.patch"
         patch --batch --fuzz=0 -p1 -i "$gtk_lock/0002-bound-symbolic-pixbuf-cache.patch"
+        patch --batch --fuzz=0 -p1 -i "$gtk_lock/0003-preserve-wayland-input-on-mouse-release.patch"
     )
     while read -r _ package; do
         dpkg-deb -x "$package" "$gtk_deps"
@@ -66,6 +67,7 @@ if [[ ! -e "$gtk_bundle" ]]; then
         meson setup "$gtk_stage/build" "$gtk_source" --wrap-mode=nofallback --buildtype=release \
             --prefix=/usr --libdir="lib/$gtk_arch" --sysconfdir=/etc \
             -Dintrospection=false -Dtests=false -Ddemos=false -Dexamples=false \
+            -Dbuiltin_immodules=wayland \
             -Dwayland_backend=true -Dx11_backend=true -Dbroadway_backend=true \
             -Dprint_backends=cups,file -Dcolord=yes
         meson compile -C "$gtk_stage/build" -j 16 gtk-3 gdk-3
