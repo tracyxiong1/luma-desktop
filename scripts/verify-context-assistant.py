@@ -8,6 +8,7 @@ from pathlib import Path
 import runpy
 import shlex
 import signal
+import subprocess
 import sys
 import tempfile
 
@@ -152,6 +153,97 @@ def offline(desk, a11y, path, record):
     record('closing and reopening the app discards the source list and prior passages')
 
 
+def compact_layout(desk, a11y, report, record):
+    ui = Interface(desk, a11y)
+    ui.add_pasted(BUDGET, 'Pasted text 1')
+    ui.click('Question')
+    ui.type('Atlas budge')
+    wait(lambda: (node := a11y.find('Question', focused=True)) and node['text'] == 'Atlas budge',
+         'the original draft reached the focused query')
+    window_id = ui.restore()['id']
+
+    def resize(width, height, label):
+        subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), str(width), str(height)],
+                       env=desk.env, check=True, timeout=5)
+
+        def presented():
+            state = desk.state()
+            output = state['outputs'][0]
+            canvas = state['output_canvas']
+            if ((output['physical_width'], output['physical_height']) == (width, height)
+                    and (canvas is None or canvas['configuration_id'] == canvas['presented_configuration_id'])):
+                return output['work_area']
+
+        area = wait(presented, f'actual private output {width}×{height}')
+        SHARED['shot'](desk, label)
+
+        def fitted():
+            current = desk.window(APP)
+            if not current or current['layout_pending']:
+                return None
+            report.setdefault('geometry', {})[label] = {
+                'area': area,
+                'window': {key: current[key] for key in ('id', 'x', 'y', 'width', 'height', 'buffer')},
+            }
+            assert current['id'] == window_id and current['pid'] == ui.pid
+            if any(not area[axis] <= current[axis] < current[axis]+current[size] <= area[axis]+area[size]
+                   for axis, size in (('x', 'width'), ('y', 'height'))):
+                return None
+            return current
+
+        current = wait(fitted, 'the original app fits the work area at '+label)
+        SHARED['shot'](desk, label)
+        return current
+
+    resize(320, 360, 'compact-find')
+    a11y.node('Search')
+    assert a11y.node('Question', focused=True)['text'] == 'Atlas budge'
+    ui.type('t')
+    desk.send('key', 'Return')
+    ui.answer('Pasted text 1', BUDGET)
+    record('resizing to a narrow output keeps the query focused and submits the completed original draft')
+
+    ui.click('Sources')
+    ui.click('Add Source…')
+    a11y.node('Paste Text…')
+    ui.add_pasted(DELIVERY, 'Pasted text 2')
+    ui.click('Search')
+    assert a11y.node('Question')['text'] == 'Atlas budget'
+    ui.ask('delivery date')
+    ui.answer('Pasted text 2', DELIVERY)
+    record('the narrow Sources page can add a passage and preserve the previous search input')
+
+    resize(640, 490, 'expanded')
+    a11y.node('Include Pasted text 1')
+    assert a11y.node('Question', focused=True)['text'] == 'delivery date'
+    ui.answer('Pasted text 2', DELIVERY)
+    resize(320, 360, 'compact-restored')
+    assert a11y.node('Question', focused=True)['text'] == 'delivery date'
+    ui.answer('Pasted text 2', DELIVERY)
+    record('the same focused draft and attributed result survive expansion and return to the narrow layout')
+
+    if report['capture']:
+        ui.click('Sources')
+        for action, prompt in (('Add Window…', 'Choose a Window'), ('Add Screen…', 'Screen Text Request')):
+            ui.click('Add Source…')
+            ui.click(action)
+            ui.portal(prompt)
+            desk.send('key', 'Escape')
+            wait(lambda: desk.window(APP) and not desk.window(PORTAL), 'the canceled compact capture retires')
+            current = ui.restore()
+            if not current['active']:
+                desk.send('keydown', 'Super_L', 'key', 'Tab', 'keyup', 'Super_L')
+                wait(lambda: (window := desk.window(APP)) and window['active'], 'the app switcher returns to the assistant')
+                report.setdefault('foreground_restored_via_switcher', []).append(action)
+            a11y.node('Screen selection canceled.')
+        SHARED['shot'](desk, 'compact-after-capture')
+        ui.click('Search')
+        assert a11y.node('Question')['text'] == 'delivery date'
+        ui.ask('delivery date')
+        ui.answer('Pasted text 2', DELIVERY)
+        record('both capture menu items open their real trusted prompt and leave the compact draft and sources on cancel')
+
+
 def capture_context(desk, a11y, commands, record):
     note = wait(lambda: desk.window('org.luma.Probe'), 'original Notes maps')
     desk.click(note, dict(x=100, y=205, width=0, height=0))
@@ -223,7 +315,9 @@ def capture_context(desk, a11y, commands, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--with-capture', action='store_true')
+    parser.add_argument('--compact', action='store_true')
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='context-assistant-', dir=ROOT/'.local/verification'))
     home, profile, run = base/'home', base/'profile', base/'live'
@@ -231,7 +325,7 @@ def main():
     SessionProfile(profile).close()
     path = home/FILE
     path.write_text(DELIVERY+'\n'+DIRECTIVE+'\n')
-    flags = ['--with-context-assistant']
+    flags = ['--with-context-assistant', '--profile', args.profile]
     commands = None
     if args.with_capture:
         commands = base/'commands'
@@ -246,7 +340,8 @@ def main():
         'scripts/run-session.py', 'scripts/verify-screen-text.py', 'scripts/portal_screen_text.py',
         'screen_text/main.py', 'screen_text/context_assistant.py', 'screen_text/assistant_search.py',
         'screen_text/assistant_source.py', 'screen_text/ContextAssistant.qml', 'shell/catalog_search.py'))]
-    result = dict(passed=False, capture=args.with_capture, remote=args.remote_input, checks=[],
+    result = dict(passed=False, capture=args.with_capture, remote=args.remote_input, compact=args.compact,
+                  profile=args.profile, checks=[],
                   source_sha256={str(path.relative_to(ROOT)): sha256(path.read_bytes()).hexdigest() for path in paths})
 
     def record(name):
@@ -264,7 +359,9 @@ def main():
                 a11y = SHARED['ACCESSIBILITY'](session, run)
                 try:
                     desk = HELPERS['Desktop'](run, session, control, remote)
-                    if args.with_capture:
+                    if args.compact:
+                        compact_layout(desk, a11y, result, record)
+                    elif args.with_capture:
                         capture_context(desk, a11y, commands, record)
                     else:
                         offline(desk, a11y, path, record)

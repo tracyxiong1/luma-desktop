@@ -9,15 +9,30 @@ ApplicationWindow {
     title: qsTr("Context Assistant")
     width: 752
     height: 520
-    minimumWidth: 560
-    minimumHeight: 330
+    minimumWidth: 280
+    minimumHeight: 132
+    readonly property bool compact: width < 600
+    readonly property bool shortWindow: height < 180
+    property int compactSection: 0
     visible: !reader.hiddenForCapture
     color: "transparent"
     font: theme.uiFont
     palette: Luma.ControlPalette { appearance: theme }
     background: Luma.WindowBackdrop { targetWindow: root; appearance: theme }
-    header: Luma.WindowTitleBar { targetWindow: root; appearance: theme; canFullscreen: false }
+    header: Luma.WindowTitleBar {
+        targetWindow: root
+        appearance: theme
+        canFullscreen: false
+        caption: root.compact ? qsTr("Assistant") : root.title
+    }
     onClosing: assistant.close()
+    onActiveFocusItemChanged: {
+        if (compact) return
+        for (let item = activeFocusItem; item; item = item.parent) {
+            if (item === sourcesPane) { compactSection = 0; return }
+            if (item === searchPane) { compactSection = 1; return }
+        }
+    }
 
     Dialogs.FileDialog {
         id: choose
@@ -64,24 +79,43 @@ ApplicationWindow {
         }
     }
 
+    TabBar {
+        id: compactTabs
+        anchors.left: parent.left
+        anchors.right: parent.right
+        anchors.top: parent.top
+        visible: root.compact
+        height: root.shortWindow ? 26 : implicitHeight
+        currentIndex: root.compactSection
+        onCurrentIndexChanged: if (visible && currentIndex >= 0) root.compactSection = currentIndex
+        TabButton { text: qsTr("Sources") }
+        TabButton { text: qsTr("Search") }
+    }
+
     RowLayout {
         anchors.fill: parent
+        anchors.topMargin: compactTabs.visible ? compactTabs.height : 0
         spacing: 0
 
         Rectangle {
+            id: sourcesPane
+            visible: !root.compact || root.compactSection === 0
             Layout.preferredWidth: 235
+            Layout.fillWidth: root.compact
             Layout.fillHeight: true
             color: theme.tokens.colors.sidebar
             ColumnLayout {
                 anchors.fill: parent
-                anchors.margins: theme.tokens.space.section
-                spacing: theme.tokens.space.section
+                anchors.margins: root.compact ? 6 : theme.tokens.space.section
+                spacing: root.compact ? 4 : theme.tokens.space.section
                 Label {
+                    visible: !root.compact
                     text: qsTr("Sources")
                     font.bold: true
                     font.pixelSize: theme.tokens.font.title
                 }
                 Flow {
+                    visible: !root.compact
                     Layout.fillWidth: true
                     spacing: theme.tokens.space.xs
                     Button { text: qsTr("Add File…"); enabled: assistant.canAdd; onClicked: choose.open() }
@@ -99,6 +133,32 @@ ApplicationWindow {
                         onClicked: assistant.capture(true)
                     }
                 }
+                Button {
+                    id: addSourceButton
+                    visible: root.compact
+                    Layout.preferredHeight: root.compact ? 26 : implicitHeight
+                    text: qsTr("Add Source…")
+                    enabled: assistant.canAdd || assistant.canCapture
+                    onClicked: addSourceMenu.open()
+                    Menu {
+                        id: addSourceMenu
+                        y: addSourceButton.height
+                        MenuItem { text: qsTr("Add File…"); enabled: assistant.canAdd; onTriggered: choose.open() }
+                        MenuItem { text: qsTr("Paste Text…"); enabled: assistant.canAdd; onTriggered: pasteDialog.open() }
+                        MenuItem {
+                            text: qsTr("Add Screen…")
+                            visible: assistant.captureAvailable
+                            enabled: assistant.canCapture
+                            onTriggered: assistant.capture(false)
+                        }
+                        MenuItem {
+                            text: qsTr("Add Window…")
+                            visible: assistant.captureAvailable
+                            enabled: assistant.canCapture
+                            onTriggered: assistant.capture(true)
+                        }
+                    }
+                }
                 ScrollView {
                     id: sourceView
                     Layout.fillWidth: true
@@ -108,6 +168,14 @@ ApplicationWindow {
                     ColumnLayout {
                         width: sourceView.availableWidth
                         spacing: theme.tokens.space.section
+                        Label {
+                            Layout.fillWidth: true
+                            visible: root.compact && text.length > 0
+                            text: assistant.message
+                            textFormat: Text.PlainText
+                            wrapMode: Text.WordWrap
+                            color: theme.tokens.colors.muted
+                        }
                         Repeater {
                             model: assistant.sources.length
                             ColumnLayout {
@@ -152,11 +220,14 @@ ApplicationWindow {
         }
 
         ColumnLayout {
+            id: searchPane
+            visible: !root.compact || root.compactSection === 1
             Layout.fillWidth: true
             Layout.fillHeight: true
-            Layout.margins: theme.tokens.space.page
-            spacing: theme.tokens.space.section
+            Layout.margins: root.compact ? 6 : theme.tokens.space.page
+            spacing: root.compact ? 4 : theme.tokens.space.section
             Label {
+                visible: !root.compact
                 Layout.fillWidth: true
                 text: qsTr("Find in your sources")
                 font.bold: true
@@ -167,6 +238,7 @@ ApplicationWindow {
                 TextField {
                     id: question
                     Layout.fillWidth: true
+                    Layout.minimumWidth: 0
                     placeholderText: qsTr("Ask a question or enter keywords")
                     Accessible.name: qsTr("Question")
                     maximumLength: 240
@@ -174,7 +246,8 @@ ApplicationWindow {
                     onAccepted: assistant.ask(text)
                 }
                 Button {
-                    text: qsTr("Find Passages")
+                    text: root.compact ? qsTr("Find") : qsTr("Find Passages")
+                    Accessible.name: qsTr("Find Passages")
                     enabled: !!question.text.trim() && !reader.waiting
                     onClicked: assistant.ask(question.text)
                 }
@@ -203,7 +276,7 @@ ApplicationWindow {
                             id: passage
                             required property var modelData
                             Layout.fillWidth: true
-                            padding: theme.tokens.space.md
+                            padding: root.compact ? 6 : theme.tokens.space.md
                             background: Rectangle {
                                 radius: theme.tokens.radius.medium
                                 color: theme.tokens.colors.surface
