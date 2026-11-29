@@ -185,8 +185,8 @@ scripts/run-session.sh --with-demo
 
 每个 Luma 会话在自己的运行目录启动 D-Bus。服务发现使用会话的 XDG 数据目录，激活进程继承会话的 Wayland 显示。启用 XWayland 时，激活进程也可以连接本会话的 XWayland。[会话总线验证](docs/verification/2026-11-19-m0-session-dbus.md)
 
-在 Debian 12 x86_64 上，运行 `scripts/bootstrap-gtk3.sh` 后，新的工作区会话默认使用 Luma 构建的 GTK3。它修复了原生 Wayland 对话框无法主动撤销父窗的问题，适用于会话内样例、Launcher 和私有 D-Bus 激活的应用。尚未准备运行时的工作区会话，以及显式使用 `--gtk3 system` 的会话，使用系统 GTK3。
-[运行时验证](docs/verification/2026-11-21-m0-gtk3-transient-runtime.md)
+在 Debian 12 x86_64 上，运行 `scripts/bootstrap-gtk3.sh` 后，新的工作区会话默认使用 Luma 构建的 GTK3。它支持原生 Wayland 对话框主动撤销父窗，并限制每个符号图标的着色缓存，适用于会话内样例、Launcher 和私有 D-Bus 激活的应用。尚未准备运行时的工作区会话，以及显式使用 `--gtk3 system` 的会话，使用系统 GTK3。
+[运行时验证](docs/verification/2026-11-21-m0-gtk3-transient-runtime.md) · [符号图标缓存验证](docs/verification/2026-11-30-m3-gtk3-symbolic-cache.md)
 
 依赖放在项目 `.local/`；Rust 1.99.1、Smithay 0.7.0、Qt/PySide6 6.11.3 已固定。
 原生开发包版本和 SHA-256 位于 `dependencies/`。首次准备需要访问依赖仓库。
