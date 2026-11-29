@@ -1913,8 +1913,12 @@ class Desktop(QObject):
         candidates = list(state['applications'])
         known_instances = {(a['desktop_id'], a['instance']) for a in candidates if a['mapped_window_ids']}
         launches = self._directory.launches
+        live_launches = [launch for launch in launches if launch['state'] in ('starting', 'running', 'running_no_window')]
         generations = {(launch['desktop_id'], launch['instance']): launch.get('instance_generation')
-                       for launch in launches if launch['state'] in ('starting', 'running', 'running_no_window')}
+                       for launch in live_launches}
+        launches_by_generation = {launch['instance_generation']: launch for launch in live_launches
+                                  if launch.get('instance_generation') is not None}
+        catalog_by_id = {entry['desktop_id']: entry for entry in self._directory.entries}
         mapped_generations = {}
         for window in windows.values():
             if (generation := window.get('launch_instance_generation')) is not None:
@@ -1935,10 +1939,16 @@ class Desktop(QObject):
             if not members and not application.get('launch_state'):
                 continue
             generation = generations.get((application['desktop_id'], application['instance']))
+            display_launch = None
             if generation is None and not application['desktop_id'] and len(members) == 1:
-                candidate = members[0].get('launch_instance_generation')
+                member = members[0]
+                candidate = member.get('launch_instance_generation')
                 if candidate is not None and mapped_generations[candidate] == 1:
                     generation = candidate
+                    # Some first-run dialogs have no Wayland app ID. The
+                    # compositor's launch generation can label their Dock item.
+                    if member['backend'] == 'wayland' and member['app_id'] == '':
+                        display_launch = launches_by_generation.get(generation)
             old = None
             if application['desktop_id']:
                 old = next((r for r in self._applications.rows if r['id'] not in used
@@ -1968,10 +1978,12 @@ class Desktop(QObject):
                              window_count=len(members), windowsModel=self._window_models[dock_id],
                              launch_instance_generation=generation,
                              launch_state=application.get('launch_state', 'running'), detail=application.get('detail', 'Running')))
-            catalog = next((entry for entry in self._directory.entries
-                            if entry['desktop_id'] == application['desktop_id']), None)
+            catalog = catalog_by_id.get(application['desktop_id'])
             rows[-1]['entry_fingerprint'] = catalog.get('entry_fingerprint', '') if catalog else ''
             rows[-1]['desktop_actions'] = catalog.get('actions', []) if catalog else []
+            if display_launch:
+                rows[-1]['name'] = display_launch['name']
+                catalog = catalog_by_id.get(display_launch['desktop_id'])
             rows[-1]['icon_url'] = icon_url(catalog.get('icon', '') if catalog else '')
         self._applications.update(rows)
         for identity in list(self._window_models):
