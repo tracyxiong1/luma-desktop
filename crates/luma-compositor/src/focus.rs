@@ -127,7 +127,10 @@ impl KeyboardTarget<Luma> for KeyboardFocus {
                     serial,
                     time,
                 );
-                KeyboardTarget::key(surface, seat, data, key, state, serial, time)
+                KeyboardTarget::key(surface, seat, data, key, state, serial, time);
+                if state == KeyState::Pressed {
+                    data.remote_key_redraw.pressed(surface, &data.remote_input);
+                }
             }
             Self::X11(_, window) => {
                 KeyboardTarget::key(&**window, seat, data, key, state, serial, time)

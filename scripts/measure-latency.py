@@ -35,6 +35,10 @@ LOAD_TITLES = ('Luma Notes', 'Luma GTK Probe', 'Luma Chromium Probe', 'Luma X11 
                'Luma Render Probe', 'Latency load motion A', 'Latency load motion B', 'Latency load static')
 DUAL_SIZE = (2400, 1000)
 SECONDARY_SCALE = 1.25
+NETWORK_PROFILES = {
+    'direct-loopback': (0, None), 'relay-loopback': (0, None),
+    'rtt20-50mbps': (.01, 50_000_000), 'rtt80-5mbps': (.04, 5_000_000),
+}
 
 
 def calibrate(rate, delay):
@@ -408,6 +412,8 @@ def wait_for_host_marker(probe, path, sequence):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--samples', type=int, default=100)
+    parser.add_argument('--links', nargs='+', choices=tuple(NETWORK_PROFILES), default=list(NETWORK_PROFILES),
+                        help='run selected network profiles in the specified order')
     parser.add_argument('--scales', nargs='+', type=float, choices=(1, 1.5, 2), default=[1])
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--background-load', action='store_true',
@@ -429,6 +435,8 @@ def main():
     run = ROOT / '.local/verification' / f"latency-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     if len(set(args.scales)) != len(args.scales):
         parser.error('each scale may only be selected once')
+    if len(set(args.links)) != len(args.links):
+        parser.error('each link may only be selected once')
     if args.mixed_dpi_dual_output and (not args.background_load or args.scales != [1]):
         parser.error('--mixed-dpi-dual-output requires --background-load and primary scale 1')
     if args.input_output == 'secondary' and not args.mixed_dpi_dual_output:
@@ -443,6 +451,7 @@ def main():
               'requested_profile': args.profile,
               'spacing_seed': 20261106, 'spacing_range_ms': [5, 45],
               'samples_per_case': args.samples, 'scales': args.scales,
+              'links': args.links,
               'clock_guard_ns': CLOCK_GUARD_NS, 'host_clock': time.get_clock_info('monotonic').implementation,
               'network_model': 'loopback TCP relay, no artificial loss',
               'source_sha256': {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in (
@@ -501,9 +510,8 @@ def main():
             workload_identity = None
             rng = random.Random(result['spacing_seed'])
             exporter_log = run / 'remote-exporter-1.log'
-            profiles = [('direct-loopback', 0, None), ('relay-loopback', 0, None),
-                        ('rtt20-50mbps', .01, 50_000_000), ('rtt80-5mbps', .04, 5_000_000)]
-            for scale, (name, delay, rate) in product(args.scales, profiles):
+            for scale, name in product(args.scales, args.links):
+                delay, rate = NETWORK_PROFILES[name]
                 print('measure', scale, name, flush=True)
                 cdp.send('Emulation.setDeviceMetricsOverride',
                          dict(width=1440, height=1040, deviceScaleFactor=scale, mobile=False))
@@ -611,6 +619,7 @@ def main():
                                                        sequence=sequence, rfbTiming=args.rfb_timing,
                                                        motionPoints=load_before['points'] if args.mixed_dpi_dual_output else []))
                 assert initial == sequence, (initial, sequence)
+                redraw_before = control.request('metrics')
                 relay_before = proxy.latest().copy() if proxy else None
                 spacing = []
                 for index in range(args.samples + 10):
@@ -623,6 +632,7 @@ def main():
                 page.evaluate('latency.stop()')
                 state = page.evaluate('({samples:latency.samples, sequence:latency.sequence})')
                 relay_after = proxy.latest().copy() if proxy else None
+                redraw_after = control.request('metrics')
                 stage.extend(clock_anchors(page))
                 bounds = clock_bounds(stage)
                 fixture.stdin.write(b'snapshot\n')
@@ -668,6 +678,9 @@ def main():
                     label = 'canvas_observation_window_ms' if field == 'observation_window_ms' else field
                     segments[label] = summarize(s[field] for s in measured)
                 case = {'name': name, 'scale': scale, 'encoding': encoding,
+                        'rendered_frames_during_samples': redraw_after['rendered_frames'] - redraw_before['rendered_frames'],
+                        'remote_key_redraw_requests': redraw_after.get('remote_key_redraw_requests', 0)
+                        - redraw_before.get('remote_key_redraw_requests', 0),
                         'propagation_rtt_ms': delay * 2000, 'bits_per_second_each_direction': rate,
                         'summary': summarize(s['latency_ms'] for s in measured),
                         'segments': segments, 'clock_offset_bounds_ns': bounds, 'clock_anchors': stage,

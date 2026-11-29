@@ -85,6 +85,12 @@ impl CompositorHandler for Luma {
                     self.handle_first_map(&window);
                     self.apply_window_layout(&window);
                 }
+                if self.remote_key_redraw.waiting()
+                    && window.toplevel().is_some()
+                    && !self.is_shell(&window)
+                {
+                    self.remote_key_redraw.committed(&root);
+                }
             }
         };
 

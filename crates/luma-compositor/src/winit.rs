@@ -22,12 +22,16 @@ use smithay::{
             timer::{TimeoutAction, Timer},
             EventLoop, RegistrationToken,
         },
-        wayland_server::{backend::GlobalId, DisplayHandle},
+        wayland_server::{backend::GlobalId, protocol::wl_surface::WlSurface, DisplayHandle},
     },
     utils::{Logical, Physical, Point, Rectangle, Size, Transform, SERIAL_COUNTER},
 };
 
-use crate::{window_state::fit_window_origin, Luma};
+use crate::{
+    remote_input::{InputSource, RemoteInput},
+    window_state::fit_window_origin,
+    Luma,
+};
 
 mod display_profile;
 mod render;
@@ -42,6 +46,8 @@ const OUTPUT_SCALES: [f64; 4] = [1.0, 1.25, 1.5, 2.0];
 pub(crate) const SECONDARY_NAME: &str = "winit-right";
 const MAX_RETAINED_THUMBNAILS: usize = 32;
 const FRAME_INTERVAL: Duration = Duration::from_millis(16);
+const KEY_REDRAW_MIN_INTERVAL: Duration = Duration::from_millis(2);
+const KEY_REDRAW_VALIDITY: Duration = Duration::from_millis(48);
 const OUTPUT_PREVIEW_START_TIMEOUT: Duration = Duration::from_secs(10);
 const OUTPUT_PREVIEW_CONFIRM_TIMEOUT: Duration = Duration::from_secs(15);
 
@@ -72,6 +78,63 @@ struct RedrawScheduler {
     next_frame: Cell<Option<Instant>>,
     timer: Cell<Option<RegistrationToken>>,
     requested: Cell<bool>,
+    expedited_key_this_tick: Cell<bool>,
+}
+
+#[derive(Default)]
+pub(crate) struct RemoteKeyRedraw {
+    enabled: bool,
+    pending: Option<KeyResponse>,
+    pub requests: u64,
+}
+
+struct KeyResponse {
+    surface: WlSurface,
+    source: InputSource,
+    expires: Instant,
+    committed: bool,
+}
+
+impl RemoteKeyRedraw {
+    pub fn pressed(&mut self, surface: &WlSurface, remote: &RemoteInput) {
+        if !self.enabled {
+            return;
+        }
+        if let Some(source @ InputSource::Remote { .. }) = remote.input_source() {
+            self.pending = Some(KeyResponse {
+                surface: surface.clone(),
+                source,
+                expires: Instant::now() + KEY_REDRAW_VALIDITY,
+                committed: false,
+            });
+        }
+    }
+
+    pub fn committed(&mut self, surface: &WlSurface) {
+        if let Some(response) = self
+            .pending
+            .as_mut()
+            .filter(|entry| entry.surface == *surface)
+        {
+            response.committed = true;
+        }
+    }
+
+    pub fn waiting(&self) -> bool {
+        self.pending.is_some()
+    }
+
+    fn take_ready(&mut self, source: Option<InputSource>) -> Option<WlSurface> {
+        let response = self.pending.as_ref()?;
+        if Some(response.source) != source || Instant::now() >= response.expires {
+            self.pending = None;
+            None
+        } else if response.committed {
+            self.pending.take().map(|ready| ready.surface)
+        } else {
+            None
+        }
+    }
 }
 
 impl RedrawScheduler {
@@ -1052,6 +1115,9 @@ pub fn init_winit(
             )
             .ok()
     });
+    let key_redraw_enabled = presenter.is_some()
+        && state.remote_input.enabled()
+        && std::env::var_os("LUMA_REMOTE_KEY_REDRAW").as_deref() != Some(std::ffi::OsStr::new("0"));
     let mut canvas = render::Canvas::new(retain_host, presenter);
 
     std::env::set_var("WAYLAND_DISPLAY", &state.socket_name);
@@ -1059,20 +1125,24 @@ pub fn init_winit(
     let backend = Rc::new(RefCell::new(backend));
     // Per-dispatch redraws increased tail latency in the software RFB workload.
     let schedule_after_dispatch = !state.remote_input.enabled();
+    state.remote_key_redraw.enabled = key_redraw_enabled;
     let redraw = Rc::new(RedrawScheduler {
         backend: backend.clone(),
         next_frame: Cell::new(None),
         timer: Cell::new(None),
         requested: Cell::new(false),
+        expedited_key_this_tick: Cell::new(false),
     });
     state.dock_thumbnail_cache = Some(DockThumbnailCache {
         backend: backend.clone(),
         images: VecDeque::new(),
     });
     let frame_backend = backend.clone();
+    let periodic_redraw = redraw.clone();
     event_loop.handle().insert_source(
         Timer::from_duration(Duration::from_millis(16)),
         move |_, _, data| {
+            periodic_redraw.expedited_key_this_tick.set(false);
             data.refresh_session_lock();
             data.refresh_screencast();
             data.expire_output_preview();
@@ -1099,8 +1169,14 @@ pub fn init_winit(
                 }
             }
             if !schedule_after_dispatch && data.needs_redraw {
-                data.frame_trace.requested();
-                frame_backend.borrow().window().request_redraw();
+                if key_redraw_enabled {
+                    if !periodic_redraw.requested.get() {
+                        periodic_redraw.request(data);
+                    }
+                } else {
+                    data.frame_trace.requested();
+                    frame_backend.borrow().window().request_redraw();
+                }
             }
             TimeoutAction::ToDuration(Duration::from_millis(16))
         },
@@ -1147,7 +1223,7 @@ pub fn init_winit(
                     state.release_host_keys();
                 }
                 WinitEvent::Redraw => {
-                    if schedule_after_dispatch {
+                    if schedule_after_dispatch || key_redraw_enabled {
                         redraw_event.begin(state);
                     }
                     let force_upload = !state.needs_redraw;
@@ -1401,6 +1477,29 @@ pub fn init_winit(
     Ok(move |state: &mut Luma| {
         if schedule_after_dispatch {
             redraw.schedule(state);
+        } else if key_redraw_enabled
+            && state
+                .remote_key_redraw
+                .take_ready(state.remote_input.input_source())
+                .is_some_and(|surface| {
+                    state
+                        .seat
+                        .get_keyboard()
+                        .and_then(|keyboard| keyboard.current_focus())
+                        .is_some_and(|focus| *focus.surface() == surface)
+                })
+            && state.needs_redraw
+            && !state.session_locked()
+            && !redraw.requested.get()
+            && redraw.next_frame.get().is_none_or(|deadline| {
+                Instant::now() >= deadline - (FRAME_INTERVAL - KEY_REDRAW_MIN_INTERVAL)
+            })
+            && !redraw.expedited_key_this_tick.replace(true)
+        {
+            // A matching client commit gets one early redraw. Periodic redraws
+            // continue to handle animations and commits unrelated to input.
+            state.remote_key_redraw.requests += 1;
+            redraw.request(state);
         }
     })
 }

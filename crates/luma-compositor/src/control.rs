@@ -938,6 +938,8 @@ impl Control {
                             reply["pointer_internal_pressed_count"] =
                                 json!(pointer.map_or(0, |p| p.pressed_buttons().len()));
                             reply["rendered_frames"] = json!(state.rendered_frames);
+                            reply["remote_key_redraw_requests"] =
+                                json!(state.remote_key_redraw.requests);
                             reply["render_backend"] = state.render_backend.clone();
                             reply["clipboard_generation"] = json!(state.clipboard_generation);
                             reply["primary_generation"] = json!(state.primary_generation);
