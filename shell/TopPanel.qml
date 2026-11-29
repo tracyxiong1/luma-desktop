@@ -18,6 +18,7 @@ Window {
     color: "transparent"
     readonly property color headerColor: theme.tokens.colors.header
     readonly property bool compactHeaders: width < 480
+    readonly property bool iconHeaders: width < 400
     Rectangle {
         anchors.fill: parent
         z: -1
@@ -81,7 +82,9 @@ Window {
                 focused: bridge.windowMenuFocused(appMenu), window: bridge.gtkMenu.window,
                 entries: bridge.gtkMenu.entries, depth: appMenu.depth, title: appMenu.page.title, preparing: appMenu.preparing,
                 loading: appMenu.showLoading,
-                selection: appMenu.selection, button: {x: appMenuButton.x + appMenuButton.parent.x,
+                selection: appMenu.selection,
+                label_fits: appMenuButton.availableWidth >= appMenuButton.contentItem.implicitWidth,
+                button: {x: appMenuButton.x + appMenuButton.parent.x,
                     y: appMenuButton.y + appMenuButton.parent.y, width: appMenuButton.width, height: appMenuButton.height}},
             desktop_button: {x: desktopButton.x + desktopButton.parent.x, y: desktopButton.y + desktopButton.parent.y, width: desktopButton.width, height: desktopButton.height},
             window_button: {x: windowButton.x + windowButton.parent.x, y: windowButton.y + windowButton.parent.y, width: windowButton.width, height: windowButton.height},
@@ -136,16 +139,76 @@ Window {
     }
     Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: theme.tokens.colors.border }
     component MenuHeader: ToolButton {
+        id: header
+        property string compactIcon: ""
+        readonly property bool showIcon: panel.iconHeaders && compactIcon.length > 0
         Layout.fillHeight: true
         Layout.maximumHeight: panel.height
+        Layout.preferredWidth: showIcon ? 28 : -1
         Binding on leftPadding { when: panel.compactHeaders; value: theme.tokens.space.xxs }
         Binding on rightPadding { when: panel.compactHeaders; value: theme.tokens.space.xxs }
+        Canvas {
+            anchors.centerIn: parent
+            width: 18
+            height: 18
+            visible: header.showIcon
+            Accessible.ignored: true
+            readonly property color ink: theme.tokens.colors.text
+            onInkChanged: requestPaint()
+            onVisibleChanged: if (visible) requestPaint()
+            onPaint: {
+                const pen = getContext("2d")
+                pen.clearRect(0, 0, width, height)
+                pen.strokeStyle = ink
+                pen.lineWidth = 1.4
+                pen.lineCap = "round"
+                pen.lineJoin = "round"
+                pen.beginPath()
+                switch (header.compactIcon) {
+                case "desktops":
+                    pen.rect(2.5, 3.5, 5, 4)
+                    pen.rect(10.5, 3.5, 5, 4)
+                    pen.rect(2.5, 10.5, 5, 4)
+                    pen.rect(10.5, 10.5, 5, 4)
+                    break
+                case "windows":
+                    pen.rect(2.5, 6.5, 10, 8)
+                    pen.moveTo(5.5, 4)
+                    pen.lineTo(15.5, 4)
+                    pen.lineTo(15.5, 11.5)
+                    break
+                case "controls":
+                    pen.moveTo(2.5, 5.5)
+                    pen.lineTo(15.5, 5.5)
+                    pen.moveTo(7, 3)
+                    pen.lineTo(7, 8)
+                    pen.moveTo(2.5, 12.5)
+                    pen.lineTo(15.5, 12.5)
+                    pen.moveTo(11, 10)
+                    pen.lineTo(11, 15)
+                    break
+                case "notifications":
+                    pen.moveTo(4, 13.5)
+                    pen.quadraticCurveTo(5, 11, 5, 8)
+                    pen.quadraticCurveTo(5, 4, 9, 4)
+                    pen.quadraticCurveTo(13, 4, 13, 8)
+                    pen.quadraticCurveTo(13, 11, 14, 13.5)
+                    pen.closePath()
+                    pen.moveTo(7.5, 15.5)
+                    pen.quadraticCurveTo(9, 17, 10.5, 15.5)
+                    break
+                }
+                pen.stroke()
+            }
+        }
     }
     RowLayout {
         anchors.fill: parent
-        anchors.leftMargin: panel.compactHeaders ? theme.tokens.space.md : theme.tokens.space.section
+        anchors.leftMargin: panel.iconHeaders ? theme.tokens.space.sm
+            : panel.compactHeaders ? theme.tokens.space.md : theme.tokens.space.section
         anchors.rightMargin: anchors.leftMargin
-        spacing: panel.compactHeaders ? theme.tokens.space.xs : theme.tokens.space.section
+        spacing: panel.iconHeaders ? theme.tokens.space.xxs
+            : panel.compactHeaders ? theme.tokens.space.xs : theme.tokens.space.section
         Label {
             visible: !panel.compactHeaders
             text: "L"
@@ -166,7 +229,8 @@ Window {
         }
         MenuHeader {
             id: desktopButton
-            text: "Desktops"
+            compactIcon: "desktops"
+            text: showIcon ? "" : qsTr("Desktops")
             hoverEnabled: true
             onHoveredChanged: {
                 if (hovered && desktopMenu.visible && !desktopMenu.pendingAction.length) {
@@ -208,7 +272,8 @@ Window {
         }
         MenuHeader {
             id: windowButton
-            text: "Window"
+            compactIcon: "windows"
+            text: showIcon ? "" : qsTr("Window")
             hoverEnabled: true
             onHoveredChanged: {
                 if (hovered && desktopMenu.visible && !desktopMenu.pendingAction.length) {
@@ -252,7 +317,8 @@ Window {
         }
         MenuHeader {
             id: controlButton
-            text: qsTr("Controls")
+            compactIcon: "controls"
+            text: showIcon ? "" : qsTr("Controls")
             Accessible.name: qsTr("Control Center")
             hoverEnabled: true
             PopupTrigger { id: controlPress; bridge: panel.bridge }
@@ -294,7 +360,8 @@ Window {
         }
         MenuHeader {
             id: notificationButton
-            text: panel.compactHeaders ? qsTr("Alerts") : qsTr("Notifications")
+            compactIcon: "notifications"
+            text: showIcon ? "" : panel.compactHeaders ? qsTr("Alerts") : qsTr("Notifications")
             hoverEnabled: true
             Accessible.name: qsTr("Notifications")
             Accessible.description: notifications.doNotDisturb ? qsTr("Do Not Disturb is on") : ""

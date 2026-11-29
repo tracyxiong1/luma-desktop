@@ -41,7 +41,9 @@ def exercise_compact_panel(desk, panel, window, record, result):
         headers = {key: snapshot[key+'_button'] for key in ('desktop', 'window', 'control', 'notification')}
         headers['application'] = snapshot['application_menu']['button']
         headers['clock'] = snapshot['clock_geometry']
-        result['last_headers'] = dict(width=snapshot['width'], boxes=headers)
+        headers['title'] = snapshot['application_geometry']
+        result['last_headers'] = dict(width=snapshot['width'], boxes=headers, name=snapshot['name'],
+                                     title_truncated=snapshot['truncated'])
         assert snapshot['application_menu']['visible'] and snapshot['clock']
         previous_edge = 0
         for bounds in sorted(headers.values(), key=lambda rect: rect['x']):
@@ -69,20 +71,22 @@ def exercise_compact_panel(desk, panel, window, record, result):
         wait(original_focused, 'the original GTK window receives focus again')
 
     resize(640, 480)
+    if not desk.remote:
+        screenshot = desk.run/'compact-panel.png'
+        capture(desk.session['display'], desk.session['xauthority'], screenshot, desk.session['host_window'])
+        result['compact_screenshot'] = str(screenshot.relative_to(ROOT))
     headers_fit()
     result['compact_headers'] = result['last_headers']
-    record('all active top bar headers and the clock fit the 320-pixel primary output')
+    title = result['compact_headers']['boxes']['title']
+    assert title['width'] >= 100 and not result['compact_headers']['title_truncated'], result['compact_headers']
+    assert panel()['application_menu']['label_fits'], 'the application menu label fits its natural text width'
+    record('the full current app name, all menu headers and the clock fit the 320-pixel primary output')
     accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
     with closing(accessibility(desk.session, desk.run)) as actor:
         wait(lambda: actor.request('locate'), 'the actual Shell accessibility bus')
         for name in ('Desktops menu', 'Window menu', 'Control Center', 'Notifications', 'Application Menu'):
             actor.node(name, 'push button')
     record('all compact menu headers retain their full AT-SPI names')
-    if not desk.remote:
-        screenshot = desk.run/'compact-panel.png'
-        capture(desk.session['display'], desk.session['xauthority'], screenshot, desk.session['host_window'])
-        result['compact_screenshot'] = str(screenshot.relative_to(ROOT))
-
     result['popup_bounds'] = []
     menus = ('desktops', 'window', 'controls', 'notifications', 'application')
     for index, name in enumerate(menus):
@@ -101,11 +105,15 @@ def exercise_compact_panel(desk, panel, window, record, result):
             confirm_popup('control_center' if name == 'controls' else 'notification_center', 'visible', 'native_focused')
         record(f'keyboard opens {name} inside the primary output and restores the original app')
 
-    for state in ('control', 'notification', 'application'):
+    for state in ('desktop', 'window', 'control', 'notification', 'application'):
         info = panel()
         box = info['application_menu']['button'] if state == 'application' else info[state+'_button']
         desk.click(bar(), box)
-        if state == 'application':
+        if state in ('desktop', 'window'):
+            page = 'desktops' if state == 'desktop' else 'window'
+            wait(lambda: panel()['menu']['page'] == page, 'the clicked header opens its original menu page')
+            confirm_popup('menu', 'visible', 'native_focused')
+        elif state == 'application':
             confirm_popup('application_menu', 'opened', 'focused')
         else:
             confirm_popup(state+'_center', 'visible', 'native_focused')
