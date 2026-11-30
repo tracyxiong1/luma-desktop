@@ -840,7 +840,8 @@ cargo clippy --locked --all-targets -- -D warnings
 新增 [GTK/Chromium/XWayland 兼容记录](docs/verification/2026-11-06-m0-compat.md)，
 以及 [原生模态与兼容缺口](docs/verification/2026-11-06-m0-modal.md)：Qt/xdg-dialog 的父窗口阻塞、
 嵌套与恢复已有实际检查；[GTK3 模态与 resize](docs/verification/2026-11-06-m0-modal-gtk.md)7 项通过，
-[X11 模态](docs/verification/2026-11-06-m0-modal-x11.md)8 项通过，原生 GTK3 撤销 parent 仍有失败；
+[X11 模态](docs/verification/2026-11-06-m0-modal-x11.md)8 项通过。
+[GTK3 运行库](docs/verification/2026-11-21-m0-gtk3-transient-runtime.md)记录系统库对照、主动撤销父窗和三层模态窗口继承。
 [GTK 输入过渡期修复](docs/verification/2026-11-06-m0-ime-transition.md)
 已消除已复现的旧 IME grab 前缀丢失路径，完整输入矩阵仍未验收。
 [原始窗口生命周期](docs/verification/2026-11-06-m0-window-lifecycle.md)14 项通过：保留角色的空 buffer 隐藏与重显、
