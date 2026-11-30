@@ -50,16 +50,17 @@ class ModalProbe(Gtk.Application):
             return False
         request = json.loads(line)
         action = request['action']
+        name = request.get('window', 'Dialog')
         if action == 'open':
             self.open('Dialog', parent=request['parent'])
         elif action == 'parent':
-            self.windows['Dialog'].set_transient_for(self.windows.get(request['parent']))
+            self.windows[name].set_transient_for(self.windows.get(request['parent']))
         elif action == 'modal':
-            self.windows['Dialog'].set_modal(request['enabled'])
+            self.windows[name].set_modal(request['enabled'])
         elif action == 'show':
-            self.windows['Dialog'].present()
+            self.windows[name].present()
         elif action == 'hide':
-            self.windows['Dialog'].set_visible(False)
+            self.windows[name].set_visible(False)
         elif action == 'close':
             window = self.windows.pop('Dialog')
             self.entries.pop('Dialog')

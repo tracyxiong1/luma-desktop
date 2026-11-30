@@ -207,6 +207,44 @@ def exercise(desk, read, command, args, result, record):
     type_into('Other', 'closed')
     record('hiding, remapping and destroying the modal restore real input to the current parent')
 
+    if x11:
+        return
+
+    command('parent', window='Other', parent='Parent')
+    command('modal', window='Other', enabled=True)
+    wait(lambda: window('Parent')['blocked_by'] == window('Other')['id'], 'middle GTK window is modal')
+    command('open', parent='Other')
+    nested = wait(lambda: (child := window('Dialog')) and child['parent'] == window('Other')['id']
+                  and window('Parent')['blocked_by'] == child['id'] and child, 'nested GTK modal')
+    activate('Parent', 'Dialog')
+    type_into('Dialog', 'nested')
+    record('real GTK modal activation follows the chain to its deepest dialog')
+
+    command('hide', window='Other')
+    wait(lambda: not window('Other') and active('Dialog')
+         and window('Dialog')['parent'] == window('Parent')['id'], 'dialog inherits the visible ancestor')
+    assert window('Dialog')['id'] == nested['id']
+    type_into('Dialog', 'after-hide')
+    record('withdrawing the middle GTK window keeps the original modal dialog focused and active')
+
+    command('modal', window='Other', enabled=False)
+    command('show', window='Other')
+    wait(lambda: window('Other'), 'middle GTK window remaps')
+    expect('Parent')
+    assert window('Dialog')['id'] == nested['id']
+    assert active('Dialog')
+    # GTK's own grab can still filter input in its window group. Check
+    # compositor activation now and entry input after closing the dialog.
+    activate('Other', 'Other')
+    activate('Parent', 'Dialog')
+    type_into('Dialog', 'after-remap')
+    command('close')
+    wait(lambda: not window('Dialog') and active('Parent'), 'closing the inherited modal returns focus to the root')
+    type_into('Parent', 'returned')
+    activate('Other', 'Other')
+    type_into('Other', 'remapped')
+    record('the remapped middle window stays unblocked and closing the dialog restores the ancestor input')
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
