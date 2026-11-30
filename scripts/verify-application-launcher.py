@@ -231,7 +231,12 @@ def main():
                 current = manifest()
                 trace = (run/(f"shell-{current['shell_restarts']}.log" if current['shell_restarts'] else 'shell.log')).read_text()
                 geometry = list(map(int, re.findall(r'xdg_popup@\d+\.configure\((-?\d+), (-?\d+), (\d+), (\d+)\)', trace)[-1]))
-                assert geometry[2]==480 and geometry[3]==min(484, state()['outputs'][0]['height']-128), geometry
+                output = state()['outputs'][0]
+                left, top = w['x'] + geometry[0], w['y'] + geometry[1]
+                width, height = geometry[2:]
+                assert width == 480 and 0 < height <= 484, geometry
+                assert 0 <= left < left + width <= output['width'], geometry
+                assert output['work_area']['y'] <= top < top + height <= w['y'], geometry
                 expected_width, expected_height = round(geometry[2]*scale), round(geometry[3]*scale)
                 def native_buffer():
                     log = (run/(f"shell-{current['shell_restarts']}.log" if current['shell_restarts'] else 'shell.log')).read_text()
