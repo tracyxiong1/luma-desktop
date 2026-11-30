@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Use actual Settings and Files across a failed session and a fresh Core."""
 from contextlib import contextmanager
+from functools import partial
 import hashlib
 import json
 import os
@@ -27,6 +28,16 @@ def read(path):
 def command(run, action, *, session_root=ROOT):
     return subprocess.run(['/usr/bin/python3', str(session_root/'scripts/sessionctl.py'), str(run), action],
                           text=True, capture_output=True, timeout=5)
+
+
+def installed_launch(store, name):
+    from releasectl import Releases
+
+    releases = Releases(Path(store))
+    product, manifest = releases.validate(name)
+    command = ['/usr/bin/python3', str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
+               'launch', '--bundle', name, '--']
+    return product, manifest, partial(launch, session_root=product, launcher=command)
 
 
 def profile_rejected(profile, run, expected):

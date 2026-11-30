@@ -253,7 +253,11 @@ def exercise(desk, electron, backend, report, directory, *, cycle_scales=False, 
     x = round(restored['x'] + content['x'] - frame['x'] + box['x'] + box['width']/2)
     inner_top = content['y'] if backend == 'x11' else restored['y'] + content['y'] - frame['y']
     y = round(inner_top + box['y'] + box['height']/2)
-    desk.send(*point(x, y), 'click', 1, 'type', 'restored')
+    desk.send(*point(x, y))
+    wait(lambda: desk.control.request('metrics')['pointer_window'] == identity, 'pointer enters the restored window')
+    desk.send('click', 1)
+    wait(lambda: state()['focused'], 'the original Electron editor receives focus')
+    desk.send('type', 'restored')
     typed = wait(lambda: (s if (s:=state())['text']=='restored' else None),
                  'original Electron editor receives typing')
     assert any(event['trusted'] and event['type']=='input' for event in typed['events'])
@@ -302,6 +306,7 @@ def main():
                         help='output scale for the isolated session')
     parser.add_argument('--cycle-scales', action='store_true', help='exercise live scale changes on the same X11 window')
     parser.add_argument('--verify-unicode', action='store_true', help='check live multilingual X11 titles')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--report-dir', type=Path, help='new directory for evidence and the isolated session')
     args = parser.parse_args()
     if args.cycle_scales and (args.scale != 1 or args.backend == 'wayland'):
@@ -321,13 +326,25 @@ def main():
     with electron.open('rb') as stream:
         digest = hashlib.file_digest(stream, 'sha256').hexdigest()
     result = dict(passed=False, input='RFB' if args.remote else 'XTEST', electron_sha256=digest, backends={})
-    flags = ('--profile', 'release', '--with-x11')
+    support = ELECTRON_PROBE['SUPPORT']
+    launch = support['launch']
+    product = ROOT
+    profile = 'release'
+    if args.installed_bundle:
+        product, manifest, launch = support['installed_launch'](*args.installed_bundle)
+        profile = manifest['profile']
+        result['installed_bundle'] = {key: manifest[key] for key in ('name', 'commit', 'profile', 'payload')}
+    flags = ('--profile', profile, '--with-x11')
     if (args.scale != 1 or args.cycle_scales) and not args.remote:
         flags += ('--max-output-size', '3200x2400')
     try:
-        with ELECTRON_PROBE['SUPPORT']['launch'](run, home, None, remote=args.remote, demo=False,
-                                                extra_args=flags) as (process, session):
+        with launch(run, home, None, remote=args.remote, demo=False, extra_args=flags) as (process, session):
             result['core_sha256'] = session['compositor_build']['sha256']
+            if args.installed_bundle:
+                executable = Path('/proc', str(session['compositor_pid']), 'exe')
+                assert executable.resolve() == product/'target'/profile/'luma-compositor'
+                with executable.open('rb') as stream:
+                    assert hashlib.file_digest(stream, 'sha256').hexdigest() == result['core_sha256']
             with ControlClient(session['runtime']) as control:
                 peer = RemoteInput(session, run, control) if args.remote else None
                 try:

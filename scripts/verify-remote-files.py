@@ -129,10 +129,10 @@ class Viewer(DESKTOP):
         self.click(self.window(APP),box)
 
 
-def default_session(root, playwright, record, profile):
+def default_session(root, playwright, record, profile, *, launch=LAUNCH):
     home, run = root/'home', root/'session'
     home.mkdir(parents=True)
-    with LAUNCH(run, home, None, remote=True, extra_args=('--profile', profile)) as (_, session), \
+    with launch(run, home, None, remote=True, extra_args=('--profile', profile)) as (_, session), \
             ControlClient(session['runtime']) as control:
         browser = BrowserFixture(run, playwright)
         try:
@@ -1190,7 +1190,7 @@ def exercise(desk, commands, downloads, playwright, record):
     return replacement_view
 
 
-def enabled_session(root, playwright, record, profile):
+def enabled_session(root, playwright, record, profile, *, launch=LAUNCH, product=ROOT):
     run, home, commands = root/'session',root/'home',root/'commands'
     home.mkdir(parents=True)
     commands.mkdir()
@@ -1203,20 +1203,23 @@ def enabled_session(root, playwright, record, profile):
     downloads = browser_home/'Downloads'
     browser_home.mkdir(mode=0o700)
     downloads.mkdir(mode=0o700)
-    with LAUNCH(run,home,None,remote=True,extra_args=options) as (_,session), ControlClient(session['runtime']) as control:
+    with launch(run,home,None,remote=True,extra_args=options) as (_,session), ControlClient(session['runtime']) as control:
         browser = BrowserFixture(run,playwright,environment={'HOME':str(browser_home)})
         try:
             desk = Viewer(run,session,control,browser.page)
             browser.focus()
             desk = exercise(desk,commands,downloads,playwright,record)
-            digest = hashlib.sha256(Path('/proc',str(session['compositor_pid']),'exe').read_bytes()).hexdigest()
+            executable = Path('/proc',str(session['compositor_pid']),'exe')
+            if product != ROOT:
+                assert executable.resolve() == product/'target'/profile/'luma-compositor'
+            digest = hashlib.sha256(executable.read_bytes()).hexdigest()
             assert digest==session['compositor_build']['sha256']
             with desk.raw() as (connection,headers):
                 desk.upload_begin(connection,headers,'session-stop.bin',len(PAYLOAD),PAYLOAD[:4096])
                 inbox = run/'remote-files/Inbox'
                 staging = run/'remote-files/.staging'
                 wait(lambda:list(staging.iterdir()),'upload staged before full session stop')
-                assert LOCK['HELPERS']['command'](run,'stop').returncode==0
+                assert LOCK['HELPERS']['command'](run,'stop',session_root=product).returncode==0
                 wait(lambda:READ(run/'session.json').get('session_status')=='stopped','entire session exits')
                 assert not (inbox/'session-stop.bin').exists() and not list(staging.iterdir())
                 assert (inbox/FILENAME).read_bytes()==PAYLOAD
@@ -1228,7 +1231,8 @@ def enabled_session(root, playwright, record, profile):
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--profile', choices=('debug', 'release'))
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--report-dir', type=Path, help='new directory for isolated sessions and results')
     args = parser.parse_args()
     if args.report_dir:
@@ -1238,6 +1242,14 @@ def main():
         base = Path(tempfile.mkdtemp(dir=ROOT/'.local',prefix='remote-files-'))
     print(base,flush=True)
     result = {'passed':False,'checks':[]}
+    launch, product, profile = LAUNCH, ROOT, args.profile or 'debug'
+    if args.installed_bundle:
+        product, manifest, launch = LOCK['HELPERS']['installed_launch'](*args.installed_bundle)
+        if args.profile and args.profile != manifest['profile']:
+            parser.error('--profile must match the installed bundle')
+        profile = manifest['profile']
+        result['installed_bundle'] = {key: manifest[key] for key in ('name', 'commit', 'profile', 'payload')}
+    result['files_js_sha256'] = hashlib.sha256((product/'remote/files.js').read_bytes()).hexdigest()
 
     def record(message):
         result['checks'].append(message)
@@ -1245,8 +1257,9 @@ def main():
 
     try:
         with sync_playwright() as playwright:
-            default_session(base/'default',playwright,record,args.profile)
-            result['running_core_sha256'] = enabled_session(base/'enabled',playwright,record,args.profile)
+            default_session(base/'default',playwright,record,profile,launch=launch)
+            result['running_core_sha256'] = enabled_session(base/'enabled',playwright,record,profile,
+                                                            launch=launch,product=product)
         result['verifier_sha256'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
         result['passed'] = True
     finally:
