@@ -1,0 +1,489 @@
+--- /dev/null
++++ b/src/xwayland/xwm/frame.rs
+@@ -0,0 +1,156 @@
++use x11rb::{
++    connection::Connection,
++    protocol::xproto::{ConnectionExt, CreateGCAux, Font, Rectangle, Segment, Window},
++    rust_connection::{ConnectionError, RustConnection},
++};
++
++pub(super) const HEIGHT: i32 = 30;
++pub(super) const BACKGROUND: u32 = 0xdbe1e9;
++const FOREGROUND: u32 = 0x202838;
++
++/// A hit in a window manager frame, outside the X11 client's content.
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
++pub enum X11CaptionAction {
++    /// Drag the window by its title.
++    Move,
++    /// Minimize the window.
++    Minimize,
++    /// Maximize or restore the window.
++    Maximize,
++    /// Send a close request to the window.
++    Close,
++}
++
++#[derive(Clone, Copy, Debug)]
++pub(super) struct Caption {
++    movable: bool,
++    close: bool,
++    maximize: bool,
++    minimize: bool,
++}
++
++impl Caption {
++    pub(super) fn from_motif(hints: &[u32]) -> Option<Self> {
++        const FUNCTIONS: u32 = 1;
++        const DECORATIONS: u32 = 2;
++        const ALL: u32 = 1;
++        const TITLE: u32 = 1 << 3;
++        const MENU: u32 = 1 << 4;
++        const MINIMIZE: u32 = 1 << 5;
++        const MAXIMIZE: u32 = 1 << 6;
++        let [flags, functions, decorations, ..] = *hints else {
++            return None;
++        };
++        let allows = |mask, bit| (mask & ALL != 0) ^ (mask & bit != 0);
++        if flags & DECORATIONS == 0 || !allows(decorations, TITLE) {
++            return None;
++        }
++        let function = |bit| flags & FUNCTIONS == 0 || allows(functions, bit);
++        Some(Self {
++            movable: function(1 << 2),
++            close: allows(decorations, MENU) && function(1 << 5),
++            maximize: allows(decorations, MAXIMIZE) && function(1 << 4),
++            minimize: allows(decorations, MINIMIZE) && function(1 << 3),
++        })
++    }
++
++    fn buttons(self, width: i32, height: i32) -> impl Iterator<Item = (i32, X11CaptionAction)> {
++        use X11CaptionAction::*;
++        [
++            (self.close, Close),
++            (self.maximize, Maximize),
++            (self.minimize, Minimize),
++        ]
++        .into_iter()
++        .filter_map(|(visible, action)| visible.then_some(action))
++        .take(width.saturating_sub(height).div_euclid(height).max(0) as usize)
++        .enumerate()
++        .map(move |(index, action)| (width - (index as i32 + 1) * height, action))
++    }
++
++    pub(super) fn action(self, width: i32, height: i32, x: i32) -> Option<X11CaptionAction> {
++        self.buttons(width, height)
++            .find_map(|(left, action)| ((left..left + height).contains(&x)).then_some(action))
++            .or_else(|| self.movable.then_some(X11CaptionAction::Move))
++    }
++
++    pub(super) fn draw(
++        self,
++        conn: &RustConnection,
++        frame: Window,
++        font: Option<Font>,
++        width: i32,
++        height: i32,
++        title: &str,
++    ) -> Result<(), ConnectionError> {
++        let gc = conn.generate_id().map_err(|_| ConnectionError::UnknownError)?;
++        // Painting a manager-owned frame is best-effort. The frame may be
++        // withdrawn before these requests run; its lifecycle is tracked separately.
++        conn.clear_area(false, frame, 0, 0, width as u16, height as u16)?
++            .ignore_error();
++        let mut options = CreateGCAux::new().foreground(FOREGROUND).background(BACKGROUND);
++        if let Some(font) = font {
++            options = options.font(font);
++        }
++        conn.create_gc(gc, frame, &options)?.ignore_error();
++        let mut title_end = width;
++        for (left, action) in self.buttons(width, height) {
++            title_end = left;
++            let Ok(x) = i16::try_from(left + height / 2 + height / 6) else {
++                continue;
++            };
++            let x = x - (height / 6) as i16;
++            let y = (height / 2) as i16;
++            let radius = (height / 6).max(1) as i16;
++            let line = |x1, y1, x2, y2| Segment {
++                x1: x + x1,
++                y1: y + y1,
++                x2: x + x2,
++                y2: y + y2,
++            };
++            match action {
++                X11CaptionAction::Close => {
++                    conn.poly_segment(
++                        frame,
++                        gc,
++                        &[
++                            line(-radius, -radius, radius, radius),
++                            line(-radius, radius, radius, -radius),
++                        ],
++                    )?
++                    .ignore_error();
++                }
++                X11CaptionAction::Minimize => {
++                    conn.poly_segment(frame, gc, &[line(-radius, radius, radius, radius)])?
++                        .ignore_error();
++                }
++                X11CaptionAction::Maximize => {
++                    conn.poly_rectangle(
++                        frame,
++                        gc,
++                        &[Rectangle {
++                            x: x - radius,
++                            y: y - radius,
++                            width: (2 * radius) as u16,
++                            height: (2 * radius) as u16,
++                        }],
++                    )?
++                    .ignore_error();
++                }
++                X11CaptionAction::Move => unreachable!(),
++            }
++        }
++        let title: Vec<_> = title
++            .chars()
++            .filter(|ch| !ch.is_control())
++            .take(((title_end - 16) / 7).clamp(0, 255) as usize)
++            .map(|ch| if ch.is_ascii() { ch as u8 } else { b'?' })
++            .collect();
++        if font.is_some() && !title.is_empty() && height >= 17 {
++            conn.image_text8(frame, gc, 8, (height / 2 + 4) as i16, &title)?
++                .ignore_error();
++        }
++        conn.free_gc(gc)?.ignore_error();
++        conn.flush()
++    }
++}
+--- a/src/xwayland/xwm/mod.rs
++++ b/src/xwayland/xwm/mod.rs
+@@ -143,6 +143,8 @@
+     COPY_DEPTH_FROM_PARENT,
+ };
+ 
++mod frame;
++pub use frame::X11CaptionAction;
+ pub mod settings;
+ use settings::{NameError, Value, XSettings};
+ mod birth;
+@@ -221,6 +223,7 @@
+             WM_S0,
+             WM_STATE,
+             _NET_WM_CM_S0,
++            _NET_FRAME_EXTENTS,
+             _NET_SUPPORTED,
+             _NET_ACTIVE_WINDOW,
+             _NET_CLIENT_LIST,
+@@ -478,6 +481,7 @@
+ /// The runtime state of an reparenting XWayland window manager.
+ #[derive(Debug)]
+ pub struct X11Wm {
++    caption_font: Option<u32>,
+     id: XwmId,
+     conn: Arc<RustConnection>,
+     client_scale: Arc<AtomicF64>,
+@@ -1079,6 +1083,7 @@
+             atoms._NET_SUPPORTED,
+             AtomEnum::ATOM,
+             &[
++                atoms._NET_FRAME_EXTENTS,
+                 atoms._NET_WM_STATE,
+                 atoms._NET_WM_STATE_MAXIMIZED_HORZ,
+                 atoms._NET_WM_STATE_MAXIMIZED_VERT,
+@@ -1164,6 +1169,8 @@
+                 | SelectionEventMask::SELECTION_CLIENT_CLOSE,
+         )?;
+         conn.flush()?;
++        let font = conn.generate_id()?;
++        let caption_font = conn.open_font(font, b"fixed")?.check().is_ok().then_some(font);
+         let xdnd_import_proxy = Arc::new(AtomicU32::new(x11rb::NONE));
+         let selection_offers = prepared::Offers::default();
+         let context = prepared::Context {
+@@ -1175,6 +1182,7 @@
+ 
+         drop(_guard);
+         let mut wm = Self {
++            caption_font,
+             id,
+             conn,
+             client_scale,
+@@ -2037,15 +2045,26 @@
+             if let Some(surface) = xwm.windows.iter().find(|x| x.window_id() == r.window).cloned() {
+                 if surface.state.lock().unwrap().mapped_onto.is_none() {
+                     surface.update_initial_state(&properties);
++                    for atom in [
++                        xwm.atoms._MOTIF_WM_HINTS,
++                        xwm.atoms._NET_WM_WINDOW_TYPE,
++                        AtomEnum::WM_TRANSIENT_FOR.into(),
++                    ] {
++                        surface.update_property(atom, &properties);
++                    }
+                     // we reparent windows, because a lot of stuff expects, that we do
+                     let Some(geo) = geometry else { return Ok(()) };
+                     let win = r.window;
+                     let frame_win = conn.generate_id()?;
+-                    let win_aux = CreateWindowAux::new().event_mask(
+-                        EventMask::SUBSTRUCTURE_NOTIFY
+-                            | EventMask::SUBSTRUCTURE_REDIRECT
+-                            | EventMask::PROPERTY_CHANGE,
+-                    );
++                    let decorated = surface.wants_server_caption();
++                    let events = EventMask::SUBSTRUCTURE_NOTIFY
++                        | EventMask::SUBSTRUCTURE_REDIRECT | EventMask::PROPERTY_CHANGE;
++                    let win_aux = if decorated {
++                        CreateWindowAux::new().background_pixel(frame::BACKGROUND)
++                            .event_mask(events | EventMask::EXPOSURE)
++                    } else {
++                        CreateWindowAux::new().event_mask(events)
++                    };
+ 
+                     {
+                         let _guard = scopeguard::guard((), |_| {
+@@ -2080,6 +2099,9 @@
+                     }
+ 
+                     surface.state.lock().unwrap().mapped_onto = Some(frame_win);
++                    if decorated {
++                        surface.prepare_server_frame(geo.height);
++                    }
+ 
+                     // A MapRequest can only happen when an X11 window does not have the
+                     // override-redirect flag set. It's possible for a window to be created as
+@@ -2199,6 +2221,11 @@
+                 })?;
+             }
+         }
++        Event::Expose(n) if n.count == 0 => {
++            if let Some(surface) = xwm.windows.iter().find(|x| x.mapped_window_id() == Some(n.window)) {
++                surface.draw_server_caption()?;
++            }
++        }
+         Event::ConfigureNotify(n) => {
+             trace!(window = ?n, "configured X11 Window");
+ 
+@@ -2287,6 +2314,7 @@
+                 // Complete client withdrawal, including a synthetic UnmapNotify
+                 // received while the actual client window was already iconic.
+                 conn.delete_property(surface.window_id(), xwm.atoms.WM_STATE)?;
++                surface.retire_server_frame()?;
+                 surface.set_suspended(false)?;
+                 drop(_guard);
+                 state.unmapped_window(xwm_id, surface.clone());
+@@ -2677,6 +2705,9 @@
+ 
+             if let Some(surface) = xwm.windows.iter().find(|x| x.window_id() == n.window).cloned() {
+                 if let Some(property) = surface.update_property(n.atom, &properties) {
++                    if property == WmWindowProperty::Title {
++                        surface.draw_server_caption()?;
++                    }
+                     drop(_guard);
+                     state.property_notify(xwm_id, surface, property);
+                 }
+--- a/src/xwayland/xwm/prepared.rs
++++ b/src/xwayland/xwm/prepared.rs
+@@ -215,7 +215,12 @@
+         }
+         Event::MapRequest(n) => {
+             geometry = Some(conn.get_geometry(n.window)?.reply()?);
+-            properties = Properties::read(conn, n.window, &[atoms._NET_WM_STATE])?;
++            properties = Properties::read(
++                conn,
++                n.window,
++                &[atoms._NET_WM_STATE, atoms._MOTIF_WM_HINTS, atoms._NET_WM_WINDOW_TYPE,
++                  AtomEnum::WM_TRANSIENT_FOR.into()],
++            )?;
+         }
+         Event::PropertyNotify(n) if metadata_atoms(atoms).contains(&n.atom) => {
+             let requested = if n.atom == atoms._NET_WM_NAME || n.atom == AtomEnum::WM_NAME.into() {
+--- a/src/xwayland/xwm/surface.rs
++++ b/src/xwayland/xwm/surface.rs
+@@ -36,7 +36,11 @@
+     wrapper::ConnectionExt,
+ };
+ 
+-use super::{prepared::Properties, send_configure_notify, X11Wm, XwmId};
++use super::{
++    frame::{self, Caption, X11CaptionAction},
++    prepared::Properties,
++    send_configure_notify, X11Wm, XwmId,
++};
+ 
+ /// X11 window managed by an [`X11Wm`](super::X11Wm)
+ #[derive(Debug, Clone)]
+@@ -48,6 +52,7 @@
+     atoms: super::Atoms,
+     pub(crate) state: Arc<Mutex<SharedSurfaceState>>,
+     user_data: Arc<UserDataMap>,
++    caption_font: Option<u32>,
+ }
+ 
+ /// Client-supplied GTK menu addresses from the original X11 window.
+@@ -71,6 +76,8 @@
+     pub(super) wl_surface_id: Option<u32>,
+     pub(super) wl_surface_serial: Option<u64>,
+     pub(super) mapped_onto: Option<X11Window>,
++    caption: Option<Caption>,
++    caption_pixels: Option<i32>,
+     pub(super) geometry: Rectangle<i32, Logical>,
+     pub(super) override_redirect: bool,
+ 
+@@ -196,6 +203,8 @@
+                 wl_surface_serial: None,
+                 wl_surface: None,
+                 mapped_onto: None,
++                caption: None,
++                caption_pixels: None,
+                 geometry,
+                 override_redirect,
+                 title: String::from(""),
+@@ -215,6 +224,7 @@
+                 xdnd_version: None,
+             })),
+             user_data: Arc::new(UserDataMap::new()),
++            caption_font: xwm.and_then(|wm| wm.caption_font),
+         }
+     }
+ 
+@@ -296,6 +306,69 @@
+         self.state.lock().unwrap().alive && self.conn.strong_count() != 0
+     }
+ 
++    fn client_scale(&self) -> f64 {
++        self.client_scale.as_ref().map(|value| value.load(Ordering::Acquire)).unwrap_or(1.0)
++    }
++
++    pub(super) fn wants_server_caption(&self) -> bool {
++        if self.window_type().is_some_and(|kind| kind != WmWindowType::Normal) {
++            return false;
++        }
++        let state = self.state.lock().unwrap();
++        state.transient_for.is_none() && Caption::from_motif(&state.motif_hints).is_some()
++    }
++
++    pub(super) fn prepare_server_frame(&self, client_height: u16) {
++        let mut state = self.state.lock().unwrap();
++        state.caption = Caption::from_motif(&state.motif_hints);
++        state.geometry.size.h = (f64::from(client_height) / self.client_scale()).round() as i32
++            + frame::HEIGHT;
++    }
++
++    pub(super) fn retire_server_frame(&self) -> Result<(), ConnectionError> {
++        let mut state = self.state.lock().unwrap();
++        state.caption = None;
++        if let Some(pixels) = state.caption_pixels.take() {
++            state.geometry.size.h -= (f64::from(pixels) / self.client_scale()).round() as i32;
++            if let Some(conn) = self.conn.upgrade() {
++                conn.delete_property(self.window, self.atoms._NET_FRAME_EXTENTS)?;
++            }
++        }
++        Ok(())
++    }
++
++    /// Height reserved for a caption in the normal, non-fullscreen layout.
++    pub fn server_caption_height(&self) -> i32 {
++        self.state.lock().unwrap().caption.map_or(0, |_| frame::HEIGHT)
++    }
++
++    /// The server caption action at a position relative to the outer window.
++    pub fn server_caption_action(&self, x: f64, y: f64) -> Option<X11CaptionAction> {
++        let state = self.state.lock().unwrap();
++        let caption = state.caption?;
++        let height = state.caption_pixels?;
++        let scale = self.client_scale();
++        let width = (f64::from(state.geometry.size.w) * scale).round() as i32;
++        let (x, y) = ((x * scale).floor() as i32, (y * scale).floor() as i32);
++        if !(0..height).contains(&y) || !(0..width).contains(&x) {
++            return None;
++        }
++        caption.action(width, height, x)
++    }
++
++    pub(super) fn draw_server_caption(&self) -> Result<(), ConnectionError> {
++        let state = self.state.lock().unwrap();
++        if let (Some(conn), Some(frame), Some(caption), Some(height)) =
++            (self.conn.upgrade(), state.mapped_onto, state.caption, state.caption_pixels)
++        {
++            if height > 0 {
++                let width = (f64::from(state.geometry.size.w) * self.client_scale()).round() as i32;
++                caption.draw(&conn, frame, self.caption_font, width, height, &state.title)?;
++            }
++        }
++        Ok(())
++    }
++
+     /// Send a configure to this window.
+     ///
+     /// If `rect` is provided the new state will be send to the window.
+@@ -308,11 +381,7 @@
+ 
+         if let Some(conn) = self.conn.upgrade() {
+             let mut state = self.state.lock().unwrap();
+-            let client_scale = self
+-                .client_scale
+-                .as_ref()
+-                .map(|s| s.load(Ordering::Acquire))
+-                .unwrap_or(1.);
++            let client_scale = self.client_scale();
+             let logical_rect = rect.unwrap_or(state.geometry);
+             let rect = logical_rect.to_client_precise_round(client_scale);
+             let aux = ConfigureWindowAux::default()
+@@ -322,13 +391,39 @@
+                 .height(rect.size.h as u32)
+                 .border_width(0);
+             if let Some(frame) = state.mapped_onto {
++                let mut child = rect;
++                let caption = state.caption.map(|_| {
++                    if state.net_state.contains(&self.atoms._NET_WM_STATE_FULLSCREEN) {
++                        0
++                    } else {
++                        let height = (f64::from(frame::HEIGHT) * client_scale).round() as i32;
++                        height.min(rect.size.h - 1).max(0)
++                    }
++                });
++                let top = caption.unwrap_or(0);
++                child.loc.y += top;
++                child.size.h -= top;
+                 let win_aux = ConfigureWindowAux::default()
+-                    .width(rect.size.w as u32)
+-                    .height(rect.size.h as u32)
++                    .y(top)
++                    .width(child.size.w as u32)
++                    .height(child.size.h as u32)
+                     .border_width(0);
+                 conn.configure_window(frame, &aux)?;
+                 conn.configure_window(self.window, &win_aux)?;
+-                send_configure_notify(&conn, &self.window, rect, false)?;
++                let changed = caption != state.caption_pixels;
++                if changed {
++                    conn.change_property32(
++                        PropMode::REPLACE, self.window, self.atoms._NET_FRAME_EXTENTS,
++                        AtomEnum::CARDINAL, &[0, 0, top as u32, 0],
++                    )?;
++                    state.caption_pixels = caption;
++                }
++                if let Some(caption) = state.caption.filter(|_| top > 0) {
++                    if changed || state.geometry.size.w != logical_rect.size.w {
++                        caption.draw(&conn, frame, self.caption_font, rect.size.w, top, &state.title)?;
++                    }
++                }
++                send_configure_notify(&conn, &self.window, child, false)?;
+             } else {
+                 conn.configure_window(self.window, &aux)?;
+             }
+@@ -754,9 +849,11 @@
+                 Some(WmWindowProperty::WindowType)
+             }
+             atom if atom == self.atoms._MOTIF_WM_HINTS => {
+-                if let Some(hints) = properties.get(atom).and_then(|reply| reply.value32()).map(|v| v.collect::<Vec<_>>()) {
+-                    if hints.len() >= 5 { state.motif_hints = hints; }
+-                }
++                state.motif_hints = properties.get(atom)
++                    .and_then(|reply| reply.value32())
++                    .map(|values| values.collect::<Vec<_>>())
++                    .filter(|hints| hints.len() >= 5)
++                    .unwrap_or_else(|| vec![0; 5]);
+                 Some(WmWindowProperty::MotifHints)
+             }
+             atom if atom == self.atoms._NET_STARTUP_ID => {

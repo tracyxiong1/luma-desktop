@@ -29,6 +29,8 @@ use smithay::{
         X11Surface, X11Wm, XwmHandler,
     },
 };
+mod caption;
+pub(crate) use caption::CaptionPress;
 mod lifecycle;
 pub(crate) use lifecycle::XwaylandRuntime;
 
@@ -289,6 +291,40 @@ impl Luma {
             return None;
         }
         Some((window, grab))
+    }
+
+    fn begin_x11_move(&mut self, window: Window, start_data: GrabStartData<Self>) -> bool {
+        let initial_window_rect = Rectangle::new(
+            self.space.element_location(&window).unwrap(),
+            window.geometry().size,
+        );
+        let tile_drag = (self.tile_drag_floating_rect(&window).is_some() && self.can_tile(&window))
+            .then(|| TileDrag::new(start_data.location, initial_window_rect));
+        if self.window_is_constrained(&window) && tile_drag.is_none() {
+            return false;
+        }
+        self.window_placements.cancel_secondary_restore(&window);
+        let presentation_anchor = self
+            .presentation_fit(&window)
+            .map(|fit| fit.unproject(start_data.location) - initial_window_rect.loc.to_f64());
+        let grab = MoveSurfaceGrab {
+            start_data,
+            initial_window_rect,
+            presentation_anchor,
+            initial_work_area: self.window_work_area(&window),
+            deferred_output_fits: Default::default(),
+            window: Some(window),
+            tile_drag,
+            save_move: false,
+        };
+        self.seat.get_pointer().unwrap().set_grab(
+            self,
+            grab,
+            SERIAL_COUNTER.next_serial(),
+            Focus::Clear,
+        );
+        self.set_operation_cursor(Some(smithay::input::pointer::CursorIcon::Grabbing));
+        true
     }
 
     pub(crate) fn x11_geometry_grab_active(&self, window: &Window) -> bool {
@@ -658,6 +694,8 @@ impl XwmHandler for Luma {
         h: Option<u32>,
         _: Option<Reorder>,
     ) {
+        // X11 requests size the client area, while the desktop lays out the outer frame.
+        let h = h.map(|height| height.saturating_add(surface.server_caption_height() as u32));
         if let Some(window) = self.x11_window(&surface) {
             if self.mapped_windows.contains(&window)
                 && self.window_layouts.get(&window).is_some_and(|layout| {
@@ -722,36 +760,7 @@ impl XwmHandler for Luma {
         let Some((window, start_data)) = self.x11_grab(&surface) else {
             return;
         };
-        let initial_window_rect = Rectangle::new(
-            self.space.element_location(&window).unwrap(),
-            window.geometry().size,
-        );
-        let tile_drag = (self.tile_drag_floating_rect(&window).is_some() && self.can_tile(&window))
-            .then(|| TileDrag::new(start_data.location, initial_window_rect));
-        if self.window_is_constrained(&window) && tile_drag.is_none() {
-            return;
-        }
-        self.window_placements.cancel_secondary_restore(&window);
-        let presentation_anchor = self
-            .presentation_fit(&window)
-            .map(|fit| fit.unproject(start_data.location) - initial_window_rect.loc.to_f64());
-        let grab = MoveSurfaceGrab {
-            start_data,
-            initial_window_rect,
-            presentation_anchor,
-            initial_work_area: self.window_work_area(&window),
-            deferred_output_fits: Default::default(),
-            window: Some(window),
-            tile_drag,
-            save_move: false,
-        };
-        self.seat.get_pointer().unwrap().set_grab(
-            self,
-            grab,
-            SERIAL_COUNTER.next_serial(),
-            Focus::Clear,
-        );
-        self.set_operation_cursor(Some(smithay::input::pointer::CursorIcon::Grabbing));
+        self.begin_x11_move(window, start_data);
     }
     fn resize_request(&mut self, _: XwmId, surface: X11Surface, _: u32, edge: X11ResizeEdge) {
         let Some((window, start_data)) = self.x11_grab(&surface) else {

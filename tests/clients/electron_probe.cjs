@@ -35,7 +35,10 @@ const document = `<!doctype html>
 </script>`;
 
 app.whenReady().then(async () => {
-  const window = new BrowserWindow({title, width: 560, height: 330, autoHideMenuBar: true});
+  const window = new BrowserWindow({
+    title, width: 560, height: 330, autoHideMenuBar: true,
+    frame: process.env.LUMA_ELECTRON_PROBE_FRAMELESS !== '1',
+  });
   window.on('page-title-updated', event => event.preventDefault());
   await window.loadURL('data:text/html;charset=UTF-8,' + encodeURIComponent(document));
   let previous = '';

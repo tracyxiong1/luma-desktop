@@ -128,6 +128,7 @@ impl Luma {
             pointer.frame(self);
         }
         self.pressed_pointer_buttons.clear();
+        self.x11_caption_press = None;
         self.needs_redraw = true;
     }
 }

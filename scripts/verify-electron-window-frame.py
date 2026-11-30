@@ -24,6 +24,18 @@ def rect(window):
     return [window[key] for key in ('x', 'y', 'width', 'height')]
 
 
+def x11_properties(session, window):
+    env = dict(os.environ, DISPLAY=session['xwayland_display'], XAUTHORITY=session['xwayland_authority'])
+    return subprocess.check_output(
+        ['xprop', '-id', str(window['x11_id']), '_MOTIF_WM_HINTS',
+         '_NET_WM_WINDOW_TYPE', '_NET_FRAME_EXTENTS'], env=env, text=True, timeout=5)
+
+
+def top_extent(properties):
+    extents = re.search(r'_NET_FRAME_EXTENTS\(CARDINAL\) = (\d+), (\d+), (\d+), (\d+)', properties)
+    return int(extents[3]) if extents else None
+
+
 def exercise(desk, electron, backend, report, directory):
     original, state = ELECTRON_PROBE['open_probe'](
         desk, electron, backend, 'org.luma.ElectronFrame.' + backend)
@@ -50,11 +62,11 @@ def exercise(desk, electron, backend, report, directory):
     capture(session['display'], session['xauthority'], directory/(backend+'.png'), session['host_window'])
 
     def double_click(x, y):
-        desk.send('mousemove', x, y, 'sleep', .12, 'click', 1, 'sleep', .08, 'click', 1)
+        desk.send('mousemove', x, y)
+        wait(lambda: desk.control.request('metrics')['pointer_window'] == identity, 'pointer enters the caption')
+        desk.send('sleep', .12, 'click', 1, 'sleep', .12, 'click', 1)
 
-    if backend == 'wayland':
-        assert 20 <= inset <= 64, inset
-        check('client caption above WebContents', inset=inset)
+    def drag_caption():
         x, y = original['x'] + 72, original['y'] + inset//2
         desk.send('mousemove', x, y, 'sleep', .12, 'mousedown', 1)
         try:
@@ -66,22 +78,35 @@ def exercise(desk, electron, backend, report, directory):
                                  w['y'] >= original['y']+25 else None), 'caption drag moves the original window')
         assert rect(floating)[2:] == rect(original)[2:]
         check('caption drag keeps the original size', rect=rect(floating))
+        return floating
+
+    def caption_click(window, slots):
+        x = round(window['x'] + window['width'] - slots*inset)
+        y = window['y'] + inset//2
+        desk.send('mousemove', x, y, 'sleep', .12, 'click', 1)
+
+    if backend == 'wayland':
+        assert 20 <= inset <= 64, inset
+        check('client caption above WebContents', inset=inset)
+        floating = drag_caption()
         double_click(floating['x']+72, floating['y']+inset//2)
     else:
-        env = dict(os.environ, DISPLAY=session['xwayland_display'], XAUTHORITY=session['xwayland_authority'])
-        props = subprocess.check_output(
-            ['xprop', '-id', str(original['x11_id']), '_MOTIF_WM_HINTS',
-             '_NET_WM_WINDOW_TYPE', '_NET_FRAME_EXTENTS'], env=env, text=True, timeout=5)
+        props = x11_properties(session, original)
         assert '_NET_WM_WINDOW_TYPE_NORMAL' in props
         hints = re.search(r'_MOTIF_WM_HINTS\([^)]*\) = (.+)', props)
         assert hints, props
         flags, _, decorations, *_ = [int(word, 0) for word in hints[1].split(', ')]
         assert flags & 2 and decorations != 0, props
-        extents = re.search(r'_NET_FRAME_EXTENTS\(CARDINAL\) = (\d+), (\d+), (\d+), (\d+)', props)
-        check('server frame extents for requested normal decorations',
-              passed=bool(extents and int(extents[3]) > 0), properties=props, client_inset=inset)
-        floating = original
-        activate_window_menu(desk.control, desk.run, identity, desk.send, operation='maximize')
+        inset = top_extent(props) or 0
+        check('server frame extents for requested normal decorations', passed=inset > 0, properties=props)
+        if inset:
+            assert initial['content']['y'] == original['y'] + inset
+            assert initial['content']['height'] + inset == original['height']
+            floating = drag_caption()
+            caption_click(floating, 1.5)
+        else:
+            floating = original
+            activate_window_menu(desk.control, desk.run, identity, desk.send, operation='maximize')
 
     filled = wait(lambda: (w if (w:=current())['maximized'] and not w['layout_pending']
                             and rect(w)==work_area else None), 'original window fills the work area')
@@ -91,26 +116,54 @@ def exercise(desk, electron, backend, report, directory):
                           'Electron reports the filled frame')
         filled_inset = filled_app['content']['y'] - filled_app['frame']['y']
         double_click(filled['x']+72, filled['y']+filled_inset//2)
+    elif inset:
+        caption_click(filled, 1.5)
     else:
         activate_window_menu(desk.control, desk.run, identity, desk.send, operation='unmaximize')
     restored = wait(lambda: (w if not (w:=current())['maximized'] and not w['layout_pending']
                                and rect(w)==rect(floating) else None), 'original floating frame restored')
     check('caption or Window menu restores the original floating bounds', rect=rect(restored))
+    if backend == 'x11' and inset:
+        activate_window_menu(desk.control, desk.run, identity, desk.send, operation='fullscreen')
+        wait(lambda: current()['fullscreen'] and not current()['layout_pending'], 'fullscreen layout commits')
+        assert top_extent(x11_properties(session, current())) == 0
+        activate_window_menu(desk.control, desk.run, identity, desk.send, operation='unfullscreen')
+        wait(lambda: not current()['fullscreen'] and not current()['layout_pending'] and rect(current()) == rect(restored),
+             'fullscreen exit restores the floating frame')
+        assert top_extent(x11_properties(session, current())) == inset
+        check('fullscreen removes the caption and restores its original extents')
+        caption_click(restored, 2.5)
+        wait(lambda: current()['minimized'], 'caption minimizes the original window')
+        activate_window(desk.control, desk.run, identity, desk.send, overflow='keyboard')
+        wait(lambda: current()['active'] and not current()['minimized'], 'Dock restores the original window')
+        check('caption minimizes the window and Dock restores it')
     editor = wait(lambda: (s if (s:=state())['frame']['width']==restored['width'] else None),
                   'Electron reports the restored frame')
     box, frame, content = (editor[key] for key in ('box', 'frame', 'content'))
     x = round(restored['x'] + content['x'] - frame['x'] + box['x'] + box['width']/2)
-    y = round(restored['y'] + content['y'] - frame['y'] + box['y'] + box['height']/2)
+    inner_top = content['y'] if backend == 'x11' else restored['y'] + content['y'] - frame['y']
+    y = round(inner_top + box['y'] + box['height']/2)
     desk.send('mousemove', x, y, 'click', 1, 'type', 'restored')
     typed = wait(lambda: (s if (s:=state())['text']=='restored' else None),
                  'original Electron editor receives typing')
     assert any(event['trusted'] and event['type']=='input' for event in typed['events'])
     check('restored editor receives trusted input', text=typed['text'])
-    if backend == 'wayland':
-        desk.send('mousemove', restored['x']+restored['width']-inset//2,
-                  restored['y']+inset//2, 'sleep', .12, 'click', 1)
+    if inset:
+        if backend == 'x11':
+            x, y = restored['x']+restored['width']-inset//2, restored['y']+inset//2
+            desk.send('mousemove', x, y, 'sleep', .12, 'mousedown', 1,
+                      'mousemove', x, y+2*inset, 'sleep', .12, 'mouseup', 1, 'sleep', .12)
+            assert current() is not None
+            check('releasing outside Close keeps the original window')
+        caption_click(restored, .5)
         wait(lambda: current() is None, 'caption close removes the original window')
         check('pointer closes the original window from its caption')
+    if backend == 'x11':
+        custom, state = ELECTRON_PROBE['open_probe'](
+            desk, electron, backend, 'org.luma.ElectronFrame.frameless', frameless=True)
+        check('explicitly frameless X11 window keeps its original content height',
+              passed=top_extent(x11_properties(session, custom)) in (None, 0)
+              and state()['content']['height'] == custom['height'])
 
 
 def main():

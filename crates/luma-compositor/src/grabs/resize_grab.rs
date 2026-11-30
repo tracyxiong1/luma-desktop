@@ -155,14 +155,24 @@ impl PointerGrab<Luma> for ResizeSurfaceGrab {
                 (data.min_size, data.max_size)
             })
         } else {
+            let caption = self
+                .window
+                .x11_surface()
+                .map_or(0, |x| x.server_caption_height());
             let hints = self
                 .window
                 .x11_surface()
                 .and_then(|x| x.size_hints())
                 .unwrap_or_default();
             (
-                hints.min_size.map(Into::into).unwrap_or_default(),
-                hints.max_size.map(Into::into).unwrap_or_default(),
+                hints
+                    .min_size
+                    .map(|(w, h)| (w, h.saturating_add(caption)).into())
+                    .unwrap_or_else(|| (0, caption + 1).into()),
+                hints
+                    .max_size
+                    .map(|(w, h)| (w, if h > 0 { h.saturating_add(caption) } else { h }).into())
+                    .unwrap_or_default(),
             )
         };
 

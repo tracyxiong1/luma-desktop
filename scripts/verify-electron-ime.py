@@ -26,7 +26,7 @@ class Desktop(SUPPORT['Desktop']):
                      if w['title'] == title and w['mapped'] and w['visible'] and w['buffer']), None)
 
 
-def open_probe(desk, electron, backend, title, *, ime=False):
+def open_probe(desk, electron, backend, title, *, ime=False, frameless=False):
     desktop_id = title + '.desktop'
     state_path = desk.run / (title + '.json')
 
@@ -36,9 +36,10 @@ def open_probe(desk, electron, backend, title, *, ime=False):
     flags = ['--disable-gpu', '--disable-setuid-sandbox', '--ozone-platform='+backend]
     if ime and backend == 'wayland':
         flags += ['--enable-wayland-ime', '--wayland-text-input-version=3']
+    variables = ['LUMA_ELECTRON_PROBE_FRAMELESS=1'] if frameless else []
     entry = install_fixture_entry(desk.run/'data', desktop_id, title,
         ['/usr/bin/env', 'LUMA_ELECTRON_PROBE_TITLE='+title, 'LUMA_ELECTRON_PROBE_STATE='+str(state_path),
-         str(electron), *flags, str(PROBE)], visible=True, app_ids=[title])
+         *variables, str(electron), *flags, str(PROBE)], visible=True, app_ids=[title])
     if backend == 'x11':
         with entry.open('a') as stream:
             stream.write('StartupWMClass=' + title + '\n')

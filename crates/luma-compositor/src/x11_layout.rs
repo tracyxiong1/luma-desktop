@@ -57,7 +57,8 @@ pub fn x11_size_refusal(surface: &X11Surface, size: Size<i32, Logical>) -> Optio
     // Compare in X11 client pixels using the same rounding as ConfigureWindow.
     let scale = x11_client_scale(surface);
     let width = client_pixels(size.w, scale);
-    let height = client_pixels(size.h, scale);
+    let height =
+        client_pixels(size.h, scale) - client_pixels(surface.server_caption_height(), scale);
     let hints = surface.size_hints().unwrap_or_default();
     let (min_w, min_h) = hints.min_size.or(hints.base_size).unwrap_or((1, 1));
     if width < i64::from(min_w.max(1)) || height < i64::from(min_h.max(1)) {
@@ -116,9 +117,10 @@ pub(crate) fn fit_x11_size(
     let (max_w, max_h) = hints.max_size.unwrap_or_default();
     let (base_w, base_h) = hints.base_size.or(hints.min_size).unwrap_or_default();
     let (step_w, step_h) = hints.size_increment.unwrap_or_default();
-    let axis = |limit, min: i32, max, base: i32, step| {
+    let caption = client_pixels(surface.server_caption_height(), scale);
+    let axis = |limit, min: i32, max, base: i32, step, outer: i64| {
         (1..=limit).filter_map(move |logical| {
-            let pixels = client_pixels(logical, scale);
+            let pixels = client_pixels(logical, scale) - outer;
             let delta = pixels - i64::from(base.max(0));
             (pixels >= i64::from(min.max(1))
                 && (max <= 0 || pixels <= i64::from(max))
@@ -126,8 +128,8 @@ pub(crate) fn fit_x11_size(
                 .then_some((logical, pixels))
         })
     };
-    let mut widths: Vec<_> = axis(limit.w, min_w, max_w, base_w, step_w).collect();
-    let mut heights: Vec<_> = axis(limit.h, min_h, max_h, base_h, step_h).collect();
+    let mut widths: Vec<_> = axis(limit.w, min_w, max_w, base_w, step_w, 0).collect();
+    let mut heights: Vec<_> = axis(limit.h, min_h, max_h, base_h, step_h, caption).collect();
     let extend_width = widths.is_empty();
     let extend_height = heights.is_empty();
     // If only one axis cannot fit, allow the smallest legal overflow there.
@@ -135,8 +137,8 @@ pub(crate) fn fit_x11_size(
     // the aspect hints. The search never requests more than the preferred size.
     match (extend_width, extend_height) {
         (true, true) => return None,
-        (true, false) => widths.extend(axis(preferred.w, min_w, max_w, base_w, step_w)),
-        (false, true) => heights.extend(axis(preferred.h, min_h, max_h, base_h, step_h)),
+        (true, false) => widths.extend(axis(preferred.w, min_w, max_w, base_w, step_w, 0)),
+        (false, true) => heights.extend(axis(preferred.h, min_h, max_h, base_h, step_h, caption)),
         (false, false) => {}
     }
     let (aspect_w, aspect_h) = hints.base_size.unwrap_or_default();

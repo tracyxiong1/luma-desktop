@@ -196,6 +196,9 @@ impl crate::Luma {
         match event {
             HostKeyboardObservation::Focus { epoch, focused } => {
                 self.native_host_keys.focus(epoch, focused);
+                if !focused {
+                    self.x11_caption_press = None;
+                }
             }
             HostKeyboardObservation::RawKey {
                 epoch,

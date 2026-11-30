@@ -398,6 +398,10 @@ impl Luma {
             );
         };
 
+        if self.x11_caption_button(button, button_state, origin) {
+            return;
+        }
+
         let dismiss_menu = if button_state == ButtonState::Released && button == 0x110 {
             self.release_xwayland_file_drag(pointer.current_location());
             let physical = self

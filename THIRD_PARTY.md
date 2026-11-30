@@ -206,3 +206,5 @@ Smithay 第十三份补丁 `0013-xwm-metadata-window-birth.patch` 为原 Create/
 Smithay 补丁 `0028-xdg-output-logical-geometry.patch` 让 `Space::output_geometry` 与 `xdg-output` 共用逻辑尺寸计算。对输出应用旋转和分数缩放后，整数逻辑边界包含最后一个部分覆盖的像素。`xdg-output` 在首次绑定和更新时都基于该逻辑尺寸换算客户端坐标。
 
 Smithay 补丁 `0029-winit-touch-coordinates-and-cancel.patch` 用窗口高度归一化 Winit 触点纵坐标。触摸序列的取消会清理已经提交帧的活跃触点，正常释放的槽位在发送末帧后移除。
+
+Smithay 补丁 `0046-draw-requested-x11-window-captions.patch` 为在映射时通过 Motif hints 请求标题栏的普通 X11 窗口扩展 XWM 的现有外框。外框保留客户区尺寸，绘制标题及窗口按钮，并发布实际的 `_NET_FRAME_EXTENTS`。全屏时客户区占满外框。[实测记录](docs/verification/2026-12-01-m1-electron-window-frame.md)
