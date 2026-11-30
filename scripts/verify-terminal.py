@@ -13,7 +13,7 @@ from capture import capture
 from control_client import ControlClient
 from terminal_session import APP_ID
 from validation import path_identity, wait
-from validation_dock import activate_window_menu
+from validation_dock import activate_window_menu, open_window_menu
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -30,9 +30,10 @@ def exercise(desk, home, record):
     run, send = desk.run, desk.send
     init = home/'terminal-init'
 
-    def launch_state():
+    def launch_state(pid=None):
         launches = helpers['read'](run/'application-service-state.json').get('launches', [])
-        return next((row for row in reversed(launches) if row['desktop_id'] == DESKTOP_ID), None)
+        return next((row for row in reversed(launches) if row['desktop_id'] == DESKTOP_ID
+                     and (pid is None or row['pid'] == pid)), None)
 
     def active():
         window = desk.window(APP_ID)
@@ -111,9 +112,75 @@ def exercise(desk, home, record):
     assert (again['id'], current['instance'], same_pid) == (window['id'], slot['instance'], shell_pid)
     record('launching Terminal again focuses the same window and shell')
 
+    def shell_state():
+        return helpers['read'](run/'shell-state.json')
+
+    def action_from_launcher():
+        send('key', 'Super_L+F6')
+        wait(lambda: shell_state().get('switcher_ui', {}).get('dock_focus') == 'launcher', 'Launcher receives focus')
+        send('key', 'space')
+        wait(lambda: shell_state().get('switcher_ui', {}).get('catalog_popup_native_focused'), 'Launcher popup opens')
+        send('key', 'ctrl+a', 'type', '--clearmodifiers', '--', DESKTOP_ID)
+        wait(lambda: [row['desktop_id'] for row in shell_state().get('filtered_catalog', [])] == [DESKTOP_ID],
+             'the original Terminal entry is selected')
+        send('key', 'Down', 'Right')
+        wait(lambda: [(row.get('desktop_action'), row['name']) for row in shell_state().get('filtered_catalog', [])]
+             == [('new-window', 'New Window')],
+             'the actual Launcher exposes the Terminal New Window action')
+        send('key', 'Return')
+
+    def action_from_dock():
+        menu, _opened, _visited = open_window_menu(desk.control, run, window['id'], send)
+        send('key', 'Down')
+        wait(lambda: menu()['desktop_action_toggle']['focused'], 'the original Dock menu focuses Actions')
+        send('key', 'Return')
+        wait(lambda: any(row['action'] == 'new-window' and row['name'] == 'New Window' and row['focused']
+                         for row in menu()['desktop_actions']), 'the original Dock menu focuses Terminal New Window')
+        send('key', 'Return')
+
+    project = home/'Project folder'
+    project.mkdir()
+    enter('cd -- "Project folder"; pwd > "$HOME/original-dir.txt"')
+    wait(lambda: (home/'original-dir.txt').exists() and (home/'original-dir.txt').read_text().strip() == str(project),
+         'the first interactive shell enters its project folder')
+    original_pty = init.read_text().splitlines()[-1]
+    for label, start in (('Launcher', action_from_launcher), ('Dock', action_from_dock)):
+        start()
+        def new_terminal():
+            return next((w for w in desk.state()['windows'] if w['app_id'] == APP_ID and w['id'] != window['id']
+                         and w['active'] and w['mapped'] and w['buffer']), None)
+        second = wait(new_terminal, 'an independent Terminal window takes keyboard focus')
+        assert second['pid'] != window['pid']
+        owner = wait(lambda: row if (row := launch_state(second['pid'])) and row['state'] == 'running'
+                     and second['id'] in row['window_ids'] else None, 'the new Terminal has its own managed launch')
+        assert owner['instance'] != slot['instance']
+
+        def new_shell():
+            state = init.read_text().splitlines()
+            return state if len(state) == 5 and int(state[1]) == second['pid'] else None
+        child, _parent, cwd, term, tty = wait(new_shell, 'the new shell reports its own PTY')
+        assert int(child) != shell_pid and tty.startswith('/dev/pts/') and tty != original_pty
+        assert cwd == str(home) and term == 'foot'
+        child_ticks = process_start(int(child))
+        assert child_ticks
+        enter(f'pwd > "$HOME/{label}-dir.txt"')
+        path = home/f'{label}-dir.txt'
+        wait(lambda: path.exists() and path.read_text().strip() == str(home), 'keyboard input reaches the new PTY')
+        enter('exit 0')
+        wait(lambda: (row := launch_state(second['pid'])) and row['exit_code'] == 0
+             and not any(w['id'] == second['id'] for w in desk.state()['windows']),
+             'closing the new shell retires only its window')
+        wait(lambda: process_start(int(child)) != child_ticks, 'the new shell process is reaped')
+        activate_window_menu(desk.control, run, window['id'], send)
+        enter(f'pwd > "$HOME/after-{label}.txt"')
+        path = home/f'after-{label}.txt'
+        wait(lambda: path.exists() and path.read_text().strip() == str(project), 'the original PTY and folder are retained')
+        record(f'{label} New Window opens an independent PTY and leaves the original shell in its project folder',
+               original_window=window['id'], new_window=second['id'], original_pty=original_pty, new_pty=tty)
+
     shell_ticks = process_start(shell_pid)
     enter('exit 23')
-    wait(lambda: (row := launch_state()) and row['instance'] == slot['instance'] and row['exit_code'] == 23
+    wait(lambda: (row := launch_state(window['pid'])) and row['instance'] == slot['instance'] and row['exit_code'] == 23
          and row['state'] == 'failed' and not desk.window(APP_ID), 'the original shell failure closes foot')
     assert shell_ticks and process_start(shell_pid) != shell_ticks
     record('shell exit status reaches the Launcher and the original shell is reaped')
