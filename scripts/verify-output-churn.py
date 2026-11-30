@@ -97,7 +97,7 @@ class FramebufferSample:
         return color, resized
 
 
-def exercise(control, remote, session, run, count, expect_shm, dock_rounds, result, *, auto_hide):
+def exercise(control, remote, session, run, count, expect_shm, dock_rounds, result, *, auto_hide, position):
     def state():
         return control.state()['state']
 
@@ -121,6 +121,7 @@ def exercise(control, remote, session, run, count, expect_shm, dock_rounds, resu
                 and manifest['shell_pid'] == session['shell_pid'] and shell().get('application_service_ready'))
 
     wait(ready_shell, 'original Shell registration, buffers and application directory ready')
+    wait(lambda: state().get('dock_position', 'bottom') == position, 'Shell applies the saved Dock position')
     if auto_hide:
         wait(lambda: state().get('dock_auto_hide') is True, 'Shell applies the saved auto-hide preference')
         remote.input('key', 'Super_L+F6')
@@ -163,6 +164,13 @@ def exercise(control, remote, session, run, count, expect_shm, dock_rounds, resu
         serial = reply['configuration_id']
         check['configuration_id'] = serial
         assert serial == before['configuration_id'] + 1, (before, reply)
+        if position == 'bottom':
+            dock_width = min(520, width - 32)
+            expected_dock = [(width - dock_width) // 2, height - 104, dock_width, 88]
+        else:
+            dock_height = min(520, height - 60)
+            expected_dock = [16 if position == 'left' else width - 104,
+                             28 + (height - 28 - dock_height) // 2, 88, dock_height]
 
         def committed(*, dock_visible):
             snapshot = state()
@@ -184,8 +192,7 @@ def exercise(control, remote, session, run, count, expect_shm, dock_rounds, resu
             if set(panels) != {'dock', 'menu_bar'}:
                 return None
             dock, bar = panels['dock'], panels['menu_bar']
-            dock_width = min(520, width - 32)
-            if (geometry(dock) != [(width - dock_width) // 2, height - 104, dock_width, 88]
+            if (geometry(dock) != expected_dock or snapshot.get('dock_position', 'bottom') != position
                     or dock['visible'] is not dock_visible or not bar['visible']):
                 return None
             if dock_visible and not physical_buffer(dock, scale):
@@ -226,10 +233,14 @@ def exercise(control, remote, session, run, count, expect_shm, dock_rounds, resu
         check['commit_and_framebuffer_ms'] = round((time.monotonic() - requested_at) * 1000, 2)
 
         if auto_hide:
-            edge = [physical[0] // 2, physical[1] - 2]
+            if position == 'bottom':
+                edge = [physical[0] // 2, physical[1] - 2]
+            else:
+                edge = [2 if position == 'left' else physical[0] - 2,
+                        round((dock['y'] + dock['height'] / 2) * scale)]
             remote.input('mousemove', *edge)
             _, _, shown, _, launcher = wait(lambda: committed(dock_visible=True),
-                                            'the actual bottom edge reveals the current Dock', 7)
+                                            f'the actual {position} edge reveals the current Dock', 7)
             assert shown['id'] == dock['id']
             check['edge_reveal'] = edge
         point = [round((dock['x'] + launcher['x'] + launcher['width'] / 2) * scale),
@@ -253,6 +264,19 @@ def exercise(control, remote, session, run, count, expect_shm, dock_rounds, resu
         remote.input('click', 1)
         wait(lambda: (view := shell())['catalog_popup_visible']
              and view['switcher_ui']['catalog_popup_native_focused'], 'actual click opens Launcher', 4)
+        if position != 'bottom':
+            def committed_popup():
+                frame = control.request('metrics')['shell_popup_geometry']
+                return frame if frame and frame['width'] > 0 and frame['height'] > 0 else None
+
+            popup = wait(committed_popup, 'the focused Launcher commits native geometry')
+            assert 0 <= popup['x'] and popup['x'] + popup['width'] <= width, popup
+            assert 28 <= popup['y'] and popup['y'] + popup['height'] <= height, popup
+            if position == 'left':
+                assert popup['x'] >= dock['x'] + dock['width'], popup
+            else:
+                assert popup['x'] + popup['width'] <= dock['x'], popup
+            check['launcher_popup'] = popup
         remote.input('key', 'Escape')
         wait(lambda: not shell()['catalog_popup_visible'], 'actual Escape closes Launcher', 4)
 
@@ -316,6 +340,8 @@ def main():
     parser.add_argument('--expect-shm', action='store_true', help='require actual MIT-SHM uploads throughout the test')
     parser.add_argument('--dock-rounds', type=int, default=1, help='repeat Dock activation of all four original windows')
     parser.add_argument('--dock-auto-hide', action='store_true', help='verify both Dock hit-test states every cycle')
+    parser.add_argument('--dock-position', choices=('left', 'bottom', 'right'), default='bottom',
+                        help='select the Dock edge used by the test profile')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     if args.cycles < 1 or args.dock_rounds < 1:
@@ -333,7 +359,7 @@ def main():
     hashes = {str(path.relative_to(ROOT)): digest(path) for path in sources}
     result = dict(scope='isolated Xvfb output, RFB output, input and lossless pixel samples, native screenshot samples',
                   requested_cycles=args.cycles, requested_profile=args.profile, expect_shm=args.expect_shm,
-                  dock_rounds=args.dock_rounds, dock_auto_hide=args.dock_auto_hide,
+                  dock_rounds=args.dock_rounds, dock_auto_hide=args.dock_auto_hide, dock_position=args.dock_position,
                   source_sha256=hashes, cycles=[], passed=False)
     product, launcher = ROOT, [str(ROOT / 'scripts/run-session.sh')]
     if args.installed_bundle:
@@ -344,7 +370,8 @@ def main():
         launcher = [sys.executable, '-B', str(ROOT/'scripts/releasectl.py'), '--store', str(release.store),
                     'launch', '--bundle', name, '--']
         result['bundle'] = manifest
-    profile = tempfile.TemporaryDirectory(prefix='luma-churn-profile-') if args.dock_auto_hide else None
+    needs_profile = args.dock_auto_hide or args.dock_position != 'bottom'
+    profile = tempfile.TemporaryDirectory(prefix='luma-churn-profile-') if needs_profile else None
     flags = []
     if profile:
         profile_path = Path(profile.name) / 'profile'
@@ -352,7 +379,10 @@ def main():
         try:
             path = Path(lease.environment()['XDG_CONFIG_HOME']) / 'luma/appearance.json'
             path.parent.mkdir(mode=0o700)
-            write_private_json(path, dict(version=1, scheme='light', dock_auto_hide=True))
+            appearance = dict(version=1, scheme='light', dock_auto_hide=args.dock_auto_hide)
+            if args.dock_position != 'bottom':
+                appearance['dock_position'] = args.dock_position
+            write_private_json(path, appearance)
         finally:
             lease.close()
         flags = ['--session-profile', str(profile_path)]
@@ -385,7 +415,7 @@ def main():
             try:
                 started = time.monotonic()
                 exercise(control, remote, session, run, args.cycles, args.expect_shm, args.dock_rounds, result,
-                         auto_hide=args.dock_auto_hide)
+                         auto_hide=args.dock_auto_hide, position=args.dock_position)
                 result['exercise_seconds'] = round(time.monotonic() - started, 3)
             except Exception:
                 try:

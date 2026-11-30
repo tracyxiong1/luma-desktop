@@ -10,6 +10,7 @@ import tempfile
 
 from application_model import install_fixture_entry
 from control_client import ControlClient
+from profile_record import write_private_json
 from releasectl import Releases
 from session_profile import SessionProfile
 from validation import wait
@@ -23,7 +24,7 @@ SETTINGS = 'org.luma.Settings'
 CHROME = 'org.luma.DockAutoHideChrome.desktop'
 
 
-def exercise(desk, profile, phase, record, *, chrome, dual_output):
+def exercise(desk, profile, phase, record, *, chrome, dual_output, position):
     title, app_id, desktop_id = (('Google Chrome', 'google-chrome', CHROME) if chrome
                                  else ('Luma Notes', NOTES, 'org.luma.Notes.desktop'))
     def state():
@@ -71,7 +72,19 @@ def exercise(desk, profile, phase, record, *, chrome, dual_output):
 
     def to_edge():
         out = output()
-        move(out['x'] + out['width']/2, out['y'] + out['height'] - 2)
+        if position == 'bottom':
+            move(out['x'] + out['width']/2, out['y'] + out['height'] - 2)
+        else:
+            x = out['x'] + (2 if position == 'left' else out['width'] - 2)
+            move(x, out['y'] + (28 + out['height'])/2)
+
+    def dock_geometry(out):
+        if position == 'bottom':
+            width = min(520, out['width'] - 32)
+            return (out['x']+(out['width']-width)//2, out['y']+out['height']-104, width, 88)
+        height = min(520, out['height']-60)
+        inset = 16 if position == 'left' else out['width']-104
+        return (out['x']+inset, out['y']+28+(out['height']-28-height)//2, 88, height)
 
     def to_content():
         out = output()
@@ -93,8 +106,11 @@ def exercise(desk, profile, phase, record, *, chrome, dual_output):
             if state().get('dock_auto_hide') is not auto_hide or window.get('id') != window_id:
                 return None
             area = out['work_area']
-            expected_bottom = out['y'] + out['height'] - (0 if auto_hide else 120)
-            if (area['y'] + area['height'] == expected_bottom and not window['layout_pending']
+            reserve = 0 if auto_hide else 120
+            expected = dict(x=out['x']+(reserve if position == 'left' else 0), y=out['y']+28,
+                            width=out['width']-(0 if position == 'bottom' else reserve),
+                            height=out['height']-28-(reserve if position == 'bottom' else 0))
+            if (area == expected and not window['layout_pending']
                     and all(window[key] == area[key] for key in ('x', 'y', 'width', 'height'))):
                 return area
         return wait(current, 'the maximized window matches the actual work area')
@@ -102,8 +118,11 @@ def exercise(desk, profile, phase, record, *, chrome, dual_output):
     def set_preference(desired):
         window = open_app('System Settings', SETTINGS)
         wait(lambda: SESSION['read'](desk.run/'display-settings.json'), 'live Settings diagnostics')
+        if ui()['compact_width']:
+            desk.click(window, ui()['sections_button'])
+            wait(lambda: ui()['sections_open'], 'the compact Settings sections drawer opens')
         desk.click(window, ui()['appearance'])
-        wait(lambda: ui()['section'] == 'appearance', 'real Appearance page')
+        wait(lambda: ui()['section'] == 'appearance' and not ui()['sections_visible'], 'real Appearance page')
         for _ in range(15):
             view = ui()
             box = view['dock_auto_hide_control']
@@ -125,7 +144,9 @@ def exercise(desk, profile, phase, record, *, chrome, dual_output):
              'the saved preference is applied to the compositor')
         configuration = SESSION['read'](profile/'config/luma/appearance.json')
         assert configuration.get('dock_auto_hide', False) is desired
+        assert configuration.get('dock_position', 'bottom') == position
 
+    wait(lambda: state().get('dock_position', 'bottom') == position, 'the saved Dock edge is applied')
     if phase == 'reopen':
         wait(lambda: state()['dock_auto_hide'], 'the saved setting is read by the new Shell')
         wait_dock(False)
@@ -169,12 +190,12 @@ def exercise(desk, profile, phase, record, *, chrome, dual_output):
     wait(lambda: desk.control.request('metrics')['pointer_window'] == original['id'],
          'the original visible Dock receives the pointer')
     work_area(True, window_id)
-    record('the bottom edge reveals the same hitbox without changing window geometry')
+    record(f'the {position} edge reveals the same hitbox without changing window geometry')
 
     launcher = shell_ui()['buttons']['launcher']
     desk.click(dock(), launcher)
     wait(lambda: shell_ui().get('catalog_popup_native_focused'), 'the actual Launcher popup opens')
-    move(center[0], original['y'] - 80)
+    to_content()
     wait_dock(True)
     desk.send('key', 'Escape')
     wait(lambda: not shell_ui().get('catalog_popup_native_focused'), 'actual Launcher dismissal')
@@ -218,18 +239,20 @@ def exercise(desk, profile, phase, record, *, chrome, dual_output):
             hidden = wait_dock(False)
             assert hidden['id'] == revealed['id'] == original['id']
             work_area(True, window_id)
-            # After reconnect the old center can fall exactly on the seam.
-            # Sample the part of the old hitbox still on the primary output.
+            # The old right sidebar can lie wholly on the reconnected output.
+            # In that case sample its new hitbox on the primary before revealing it.
             old_left = max(revealed['x'], output()['x'])
             old_right = min(revealed['x'] + revealed['width'], output()['x'] + output()['width'])
-            assert old_left < old_right
-            move((old_left + old_right)/2, revealed['y'] + revealed['height']/2)
+            x, y, width, height = dock_geometry(output())
+            point = ((old_left + old_right)/2, revealed['y'] + revealed['height']/2) if old_left < old_right else (
+                x + width/2, y + height/2)
+            move(*point)
             wait(lambda: desk.control.request('metrics')['pointer_window'] == window_id,
-                 'the old Dock location reaches the original maximized window')
+                 'the hidden hitbox reaches the original maximized window')
             to_edge()
             shifted = wait_dock(True)
-            assert (shifted['id'], shifted['x'], shifted['y']) == (
-                original['id'], (expected - shifted['width'])//2, output()['height'] - 104)
+            assert shifted['id'] == original['id']
+            assert tuple(shifted[key] for key in ('x', 'y', 'width', 'height')) == dock_geometry(output())
             move(shifted['x'] + shifted['width']/2, shifted['y'] + shifted['height']/2)
             wait(lambda: desk.control.request('metrics')['pointer_window'] == original['id'],
                  'the current Dock receives the pointer at its new location')
@@ -262,7 +285,8 @@ def exercise(desk, profile, phase, record, *, chrome, dual_output):
         wait_dock(False)
         to_edge()
         compact = wait_dock(True)
-        assert compact['y'] == 480 - 88 - 16 and compact['id'] == original['id']
+        assert compact['id'] == original['id']
+        assert tuple(compact[key] for key in ('x', 'y', 'width', 'height')) == dock_geometry(output())
         work_area(True, window_id)
         record('after resizing the same Dock reveals at the new edge and the work area stays expanded')
 
@@ -277,12 +301,14 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--chrome', action='store_true', help='use a dedicated Wayland Google Chrome profile')
     parser.add_argument('--dual-output', action='store_true', help='exercise secondary-display disconnect and reconnect')
+    parser.add_argument('--dock-position', choices=('left', 'bottom', 'right'), default='bottom')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     reports = ROOT/'.local/verification'
     target = Path(tempfile.mkdtemp(prefix='dock-auto-hide-', dir=reports))
     print(target, flush=True)
     result = dict(passed=False, remote_input=args.remote_input, chrome=args.chrome, dual_output=args.dual_output,
+                  dock_position=args.dock_position,
                   checks=[], compositor={})
     launcher, product = None, ROOT
     if args.installed_bundle:
@@ -302,6 +328,11 @@ def main():
             home, profile = Path(directory)/'home', Path(directory)/'profile'
             home.mkdir(mode=0o700)
             SessionProfile(profile).close()
+            if args.dock_position != 'bottom':
+                config = profile/'config/luma'
+                config.mkdir(mode=0o700)
+                write_private_json(config/'appearance.json',
+                                   dict(version=1, scheme='light', dock_position=args.dock_position))
             if args.chrome:
                 install_fixture_entry(profile/'data', CHROME, 'Google Chrome', [
                     '/usr/bin/google-chrome-stable', '--ozone-platform=wayland', '--no-first-run',
@@ -324,7 +355,7 @@ def main():
                         remote = RemoteInput(session, run, control) if args.remote_input else None
                         try:
                             exercise(SESSION['Desktop'](run, session, control, remote), profile, phase, record,
-                                     chrome=args.chrome, dual_output=args.dual_output)
+                                     chrome=args.chrome, dual_output=args.dual_output, position=args.dock_position)
                         finally:
                             if remote:
                                 remote.close(control)
