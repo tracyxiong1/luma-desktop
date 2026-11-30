@@ -12,7 +12,7 @@ import time
 from PySide6.QtCore import QObject, Property, Signal, Slot, QFileSystemWatcher, Qt, QTimer
 from PySide6.QtGui import QColor, QPalette, QFont
 
-from appearance_preferences import (DOCK_SIZES, MODES, TOKENS_PATH, Preferences, palette_colors,
+from appearance_preferences import (DOCK_POSITIONS, DOCK_SIZES, MODES, TOKENS_PATH, Preferences, palette_colors,
                                     preference_path, read_preference, seconds_until_local_minute, valid_schedule)
 from typography import configure
 from window_material import WindowMaterial
@@ -91,6 +91,10 @@ class Appearance(QObject):
     @Property(str, notify=changed)
     def dockSize(self):
         return self._preference.dock_size
+
+    @Property(str, notify=changed)
+    def dockPosition(self):
+        return self._preference.dock_position
 
     @Property(bool, notify=changed)
     def translucentPopups(self):
@@ -215,6 +219,10 @@ class Appearance(QObject):
     @Slot(str, result=bool)
     def chooseDockSize(self, size):
         return size in DOCK_SIZES and self.save_preference(dock_size=size)
+
+    @Slot(str, result=bool)
+    def chooseDockPosition(self, position):
+        return position in DOCK_POSITIONS and self.save_preference(dock_position=position)
 
     @Slot(bool, result=bool)
     def chooseTranslucentPopups(self, enabled):

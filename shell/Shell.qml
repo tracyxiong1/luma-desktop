@@ -28,25 +28,58 @@ ApplicationWindow {
     height: 88
     title: "Luma"
     color: theme.tokens.colors.transparent
-    // Size the controls from the actual Wayland-configured height.
-    function dockMetric(value) { return Math.round(value * height / 88) }
+    readonly property bool verticalDock: desktop.dockPosition !== "bottom"
+    // Use the configured thickness for both orientations of the same surface.
+    function dockMetric(value) {
+        const thickness = verticalDock ? width : height
+        return Math.round(value * Math.min(thickness, 104) / 88)
+    }
+    function dockAxis(point) { return verticalDock ? point.y : point.x }
+    function dockExtent(item) { return verticalDock ? item.height : item.width }
     readonly property bool narrowDock: width < dockMetric(400)
-    readonly property int dockHorizontalSpacing: dockMetric(narrowDock ? theme.tokens.space.md : theme.tokens.space.section)
+    readonly property bool shortSidebar: verticalDock && height < 280
+    readonly property int dockUtilityHeight: shortSidebar ? 38 : dockMetric(54)
+    readonly property int dockUtilityRowHeight: shortSidebar ? 17 : dockMetric(25)
+    readonly property int dockSpacing: verticalDock ? dockMetric(shortSidebar ? 4 : 6)
+        : dockMetric(narrowDock ? theme.tokens.space.md : theme.tokens.space.section)
     readonly property bool compactSwitcher: narrowDock && switcherState.active
     readonly property int availableDockPopupHeight: Math.max(1,
-        desktop.dockGeometry.y - topPanel.height - theme.tokens.space.md)
+        (verticalDock ? desktop.outputHeight : desktop.dockGeometry.y) - topPanel.height - theme.tokens.space.md)
     readonly property int dockWorkspaceMenuHeight: Math.min(480, availableDockPopupHeight)
     readonly property int launcherPopupHeight: Math.min(484, availableDockPopupHeight)
+    readonly property int dockWorkspaceMenuWidth: dockPopupWidth(360)
+    readonly property int launcherPopupWidth: dockPopupWidth(480)
+    readonly property int dockWindowMenuWidth: dockPopupWidth(280)
+    function dockPopupWidth(preferred) {
+        const dock = desktop.dockGeometry
+        const free = !verticalDock ? desktop.outputWidth - theme.tokens.space.xl
+            : desktop.dockPosition === "left" ? desktop.outputWidth - dock.x - dock.width - theme.tokens.space.md
+            : dock.x - theme.tokens.space.md
+        return Math.min(preferred, Math.max(1, free - theme.tokens.space.xl))
+    }
     function dockPopupPosition(left, top, popupWidth) {
         const dock = desktop.dockGeometry
         const margin = theme.tokens.space.xl
+        if (verticalDock) {
+            const gap = theme.tokens.space.md
+            return Qt.point(desktop.dockPosition === "left" ? dock.width + gap : -popupWidth - gap, top - dock.y)
+        }
         const x = Math.max(margin, Math.min(left, desktop.outputWidth - popupWidth - margin))
         return Qt.point(x - dock.x, top - dock.y)
     }
-    function popupAboveDockButton(button, popupWidth, popupHeight) {
+    function popupAlongDockButton(button, popupWidth, popupHeight) {
         const dock = desktop.dockGeometry
-        const left = dock.x + button.mapToItem(shellWindow.contentItem, 0, 0).x
-        return dockPopupPosition(left, dock.y - popupHeight - theme.tokens.space.md, popupWidth)
+        const point = button.mapToItem(shellWindow.contentItem, 0, 0)
+        const top = verticalDock ? Math.max(topPanel.height, Math.min(dock.y + point.y,
+            desktop.outputHeight - popupHeight - theme.tokens.space.md))
+            : dock.y - popupHeight - theme.tokens.space.md
+        return dockPopupPosition(dock.x + point.x, top, popupWidth)
+    }
+    onVerticalDockChanged: if (dockApplications) {
+        dockApplications.cancelFlick()
+        dockApplications.cancelPinDrag()
+        dockApplications.contentX = 0
+        dockApplications.contentY = 0
     }
     readonly property var switcherState: desktop.switcher
     readonly property int selectedIndex: {
@@ -84,11 +117,12 @@ ApplicationWindow {
         }
     }
     function revealDockEntry(control) {
-        if (!control || !control.dockEntry || dockApplications.width <= 0) return
+        if (!control || !control.dockEntry || dockApplications.viewportExtent <= 0) return
         const entry = control.parent
-        const x = entry.mapToItem(dockApplications.contentItem, 0, 0).x
-        const current = dockApplications.contentX
-        const position = x < current ? x : Math.max(current, x + entry.width - dockApplications.width)
+        const start = dockAxis(entry.mapToItem(dockApplications.contentItem, 0, 0))
+        const current = dockApplications.scrollPosition
+        const position = start < current ? start
+            : Math.max(current, start + dockExtent(entry) - dockApplications.viewportExtent)
         if (position === current) return
         dockApplications.cancelFlick()
         dockApplications.scrollTo(position)
@@ -171,8 +205,9 @@ ApplicationWindow {
             const area = buttonGeometry(dockApplications, !switcherState.active)
             return {key: control.dockKey, name: control.Accessible.name,
                 focused: desktop.rootFocused && control.activeFocus,
-                in_view: !control.dockEntry || (geometry.x >= area.x
-                    && geometry.x + geometry.width <= area.x + area.width), geometry: geometry}
+                in_view: !control.dockEntry || (dockAxis(geometry) >= dockAxis(area)
+                    && dockAxis(geometry) + dockExtent(geometry) <= dockAxis(area) + dockExtent(area)),
+                geometry: geometry}
         })
         desktop.recordSwitcherUi({catalog_popup_native_focused: desktop.windowMenuFocused(applicationDirectory), active: switcherState.active, mode: switcherState.mode,
             catalog_actions: applicationDirectory.actionSnapshot(),
@@ -197,8 +232,9 @@ ApplicationWindow {
             dock_focus: (controls.find(control => control.focused) || {}).key || "",
             dock_controls: controls,
             dock_area: buttonGeometry(dockApplications, !switcherState.active),
-            dock_scroll: {position: dockApplications.contentX,
+            dock_scroll: {position: dockApplications.scrollPosition, vertical: verticalDock,
                 content_width: dockApplications.contentWidth, viewport_width: dockApplications.width,
+                content_height: dockApplications.contentHeight, viewport_height: dockApplications.height,
                 dragging: dockApplications.dragging, moving: dockApplications.moving},
             dock_pin_drag: {active: dockApplications.pinDragActive, source: dockApplications.pinDragSource,
                 anchor: dockApplications.pinDrop ? dockApplications.pinDrop.anchor : "",
@@ -355,20 +391,23 @@ ApplicationWindow {
         color: Qt.rgba(dockColor.r, dockColor.g, dockColor.b,
                        theme.translucentDock && !theme.highContrast ? theme.tokens.material.dockTintAlpha : 1)
         border.color: theme.tokens.colors.border
-        RowLayout {
+        GridLayout {
             anchors.fill: parent
-            anchors.margins: theme.tokens.space.section
-            anchors.leftMargin: shellWindow.dockHorizontalSpacing
-            anchors.rightMargin: shellWindow.dockHorizontalSpacing
-            anchors.topMargin: shellWindow.dockMetric(shellWindow.compactSwitcher ? theme.tokens.space.md : theme.tokens.space.section)
+            columns: shellWindow.verticalDock ? 1 : 5
+            anchors.leftMargin: shellWindow.dockSpacing
+            anchors.rightMargin: anchors.leftMargin
+            anchors.topMargin: shellWindow.dockMetric(shellWindow.shortSidebar || shellWindow.compactSwitcher
+                ? theme.tokens.space.md : theme.tokens.space.section)
             anchors.bottomMargin: anchors.topMargin
-            spacing: shellWindow.dockHorizontalSpacing
+            rowSpacing: shellWindow.dockSpacing
+            columnSpacing: shellWindow.dockSpacing
             DockButton {
                 id: launcherButton
                 dockKey: "launcher"
                 visible: !shellWindow.compactSwitcher
                 Layout.preferredWidth: shellWindow.dockMetric(54)
-                Layout.preferredHeight: shellWindow.dockMetric(54)
+                Layout.preferredHeight: shellWindow.dockUtilityHeight
+                Layout.alignment: shellWindow.verticalDock ? Qt.AlignHCenter : Qt.AlignVCenter
                 text: "L"
                 Accessible.name: shellWindow.switcherState.active ? "Cancel window switcher" : "Applications"
                 Accessible.description: shellWindow.switcherState.active ? "Return to the desktop without switching" : "Find and launch applications"
@@ -420,11 +459,11 @@ ApplicationWindow {
                     Accessible.name: title
                     parent: launcherButton
                     popupType: Popup.Window
-                    width: Math.min(480, Math.max(1, desktop.outputWidth - 2 * theme.tokens.space.xl))
+                    width: shellWindow.launcherPopupWidth
                     height: shellWindow.launcherPopupHeight
                     readonly property bool explicitPosition: true
-                    readonly property point parentPosition: shellWindow.popupAboveDockButton(
-                        launcherButton, width, shellWindow.launcherPopupHeight)
+                    readonly property point parentPosition: shellWindow.popupAlongDockButton(
+                        launcherButton, shellWindow.launcherPopupWidth, shellWindow.launcherPopupHeight)
                     readonly property bool compactLayout: width < 360
                     padding: theme.tokens.space.section
                     focus: true
@@ -1204,16 +1243,17 @@ ApplicationWindow {
             }
             ColumnLayout {
                 visible: !shellWindow.switcherState.active
+                Layout.alignment: shellWindow.verticalDock ? Qt.AlignHCenter : Qt.AlignVCenter
                 Layout.minimumWidth: shellWindow.dockMetric(58)
                 Layout.preferredWidth: shellWindow.dockMetric(58)
                 Layout.maximumWidth: shellWindow.dockMetric(58)
-                Layout.preferredHeight: shellWindow.dockMetric(54)
-                spacing: shellWindow.dockMetric(theme.tokens.space.xs)
+                Layout.preferredHeight: shellWindow.dockUtilityHeight
+                spacing: shellWindow.shortSidebar ? 4 : shellWindow.dockMetric(theme.tokens.space.xs)
                 DockButton {
                     id: switchApps
                     dockKey: "apps"
                     Layout.fillWidth: true
-                    Layout.preferredHeight: shellWindow.dockMetric(25)
+                    Layout.preferredHeight: shellWindow.dockUtilityRowHeight
                     text: "Apps"
                     font.pixelSize: shellWindow.dockMetric(theme.tokens.font.caption)
                     padding: theme.tokens.space.none
@@ -1232,7 +1272,7 @@ ApplicationWindow {
                     id: switchWindows
                     dockKey: "windows"
                     Layout.fillWidth: true
-                    Layout.preferredHeight: shellWindow.dockMetric(25)
+                    Layout.preferredHeight: shellWindow.dockUtilityRowHeight
                     text: "Windows"
                     font.pixelSize: shellWindow.dockMetric(theme.tokens.font.caption)
                     padding: theme.tokens.space.none
@@ -1250,16 +1290,17 @@ ApplicationWindow {
             }
             ColumnLayout {
                 visible: !shellWindow.compactSwitcher
+                Layout.alignment: shellWindow.verticalDock ? Qt.AlignHCenter : Qt.AlignVCenter
                 Layout.minimumWidth: shellWindow.dockMetric(58)
                 Layout.preferredWidth: shellWindow.dockMetric(58)
                 Layout.maximumWidth: shellWindow.dockMetric(58)
-                Layout.preferredHeight: shellWindow.dockMetric(54)
-                spacing: shellWindow.dockMetric(theme.tokens.space.xs)
+                Layout.preferredHeight: shellWindow.dockUtilityHeight
+                spacing: shellWindow.shortSidebar ? 4 : shellWindow.dockMetric(theme.tokens.space.xs)
                 DockButton {
                     id: workspaceButton
                     dockKey: "desktops"
                     Layout.fillWidth: true
-                    Layout.preferredHeight: shellWindow.dockMetric(25)
+                    Layout.preferredHeight: shellWindow.dockUtilityRowHeight
                     text: "D" + (desktop.workspaces.active || "1")
                     font.pixelSize: shellWindow.dockMetric(theme.tokens.font.small)
                     Accessible.name: "Desktops"
@@ -1279,8 +1320,9 @@ ApplicationWindow {
                         onDiagnosticsChanged: Qt.callLater(shellWindow.recordSwitcherUi)
                         parent: workspaceButton
                         explicitPosition: true
-                        parentPosition: shellWindow.popupAboveDockButton(
-                            workspaceButton, width, shellWindow.dockWorkspaceMenuHeight)
+                        width: shellWindow.dockWorkspaceMenuWidth
+                        parentPosition: shellWindow.popupAlongDockButton(
+                            workspaceButton, shellWindow.dockWorkspaceMenuWidth, shellWindow.dockWorkspaceMenuHeight)
                         height: shellWindow.dockWorkspaceMenuHeight
                     }
                 }
@@ -1288,7 +1330,7 @@ ApplicationWindow {
                     id: topMenusButton
                     dockKey: "top-menus"
                     Layout.fillWidth: true
-                    Layout.preferredHeight: shellWindow.dockMetric(25)
+                    Layout.preferredHeight: shellWindow.dockUtilityRowHeight
                     text: "Menus"
                     font.pixelSize: shellWindow.dockMetric(theme.tokens.font.caption)
                     Accessible.name: "Menu bar desktops"
@@ -1304,7 +1346,9 @@ ApplicationWindow {
                         bridge: desktop
                         parent: topMenusButton
                         explicitPosition: true
-                        parentPosition: shellWindow.dockPopupPosition(theme.tokens.space.section, topPanel.height, width)
+                        width: shellWindow.dockWorkspaceMenuWidth
+                        parentPosition: shellWindow.dockPopupPosition(
+                            theme.tokens.space.section, topPanel.height, shellWindow.dockWorkspaceMenuWidth)
                         height: shellWindow.dockWorkspaceMenuHeight
                         onDiagnosticsChanged: Qt.callLater(shellWindow.recordSwitcherUi)
                     }
@@ -1315,44 +1359,51 @@ ApplicationWindow {
                 visible: !shellWindow.switcherState.active
                 Layout.fillWidth: true
                 Layout.fillHeight: true
-                contentWidth: apps.width
-                contentHeight: height
+                contentWidth: shellWindow.verticalDock ? width : apps.implicitWidth
+                contentHeight: shellWindow.verticalDock ? apps.implicitHeight : height
+                flickableDirection: shellWindow.verticalDock ? Flickable.VerticalFlick : Flickable.HorizontalFlick
+                readonly property real viewportExtent: shellWindow.dockExtent(dockApplications)
+                readonly property real contentExtent: shellWindow.verticalDock ? contentHeight : contentWidth
+                readonly property real scrollPosition: shellWindow.verticalDock ? contentY : contentX
                 clip: true
                 onWidthChanged: Qt.callLater(shellWindow.revealFocusedDockEntry)
-                onContentWidthChanged: Qt.callLater(shellWindow.revealFocusedDockEntry)
+                onViewportExtentChanged: Qt.callLater(shellWindow.revealFocusedDockEntry)
+                onContentExtentChanged: Qt.callLater(shellWindow.revealFocusedDockEntry)
                 property string pinDragHandle: ""
                 property string pinDragSource: ""
                 property point pinDragStart: Qt.point(0, 0)
                 property point pinDragPoint: Qt.point(-1, -1)
                 property bool pinDragActive: false
                 readonly property var pinDrop: pinDragActive ? targetPin(pinDragPoint) : null
-                readonly property real pinDragRightLimit: {
+                readonly property real pinDragEndLimit: {
                     if (!pinDragActive) return 0
                     let edge = 0
                     for (let i = 0; i < dockRepeater.count; ++i) {
                         const item = dockRepeater.itemAt(i)
                         if (!item || !item.applicationInfo.pinned) break
-                        edge = item.x + item.width
+                        edge = shellWindow.dockAxis(item) + shellWindow.dockExtent(item)
                     }
-                    return Math.max(0, edge - width)
+                    return Math.max(0, edge - viewportExtent)
                 }
                 function insideStrip(point) {
                     return point.x >= 0 && point.x < width && point.y >= 0 && point.y < height
                 }
                 function targetPin(point) {
                     if (!insideStrip(point)) return null
-                    const x = point.x + contentX
+                    const position = shellWindow.dockAxis(point) + scrollPosition
                     let last = null
                     for (let i = 0; i < dockRepeater.count; ++i) {
                         const item = dockRepeater.itemAt(i)
                         if (!item || !item.applicationInfo.pinned) break
-                        if (x < item.x + item.width / 2)
+                        const start = shellWindow.dockAxis(item)
+                        if (position < start + shellWindow.dockExtent(item) / 2)
                             return {anchor: item.applicationInfo.pin_id, after: false,
-                                    marker: Math.max(0, item.x - apps.spacing / 2)}
+                                    marker: Math.max(0, start - apps.spacing / 2)}
                         last = item
                     }
-                    if (!last || x >= last.x + last.width) return null
-                    return {anchor: last.applicationInfo.pin_id, after: true, marker: last.x + last.width}
+                    if (!last) return null
+                    const end = shellWindow.dockAxis(last) + shellWindow.dockExtent(last)
+                    return position < end ? {anchor: last.applicationInfo.pin_id, after: true, marker: end} : null
                 }
                 function startPinDrag(grip, row, point) {
                     cancelPinDrag()
@@ -1386,7 +1437,9 @@ ApplicationWindow {
                     return error
                 }
                 function scrollTo(position) {
-                    contentX = Math.max(0, Math.min(position, contentWidth - width))
+                    const bounded = Math.max(0, Math.min(position, contentExtent - viewportExtent))
+                    if (shellWindow.verticalDock) contentY = bounded
+                    else contentX = bounded
                 }
                 // A stationary release can finish scrolling without another frame swap.
                 onMovementEnded: Qt.callLater(shellWindow.recordSwitcherUi)
@@ -1395,12 +1448,14 @@ ApplicationWindow {
                     parent: dockApplications.contentItem
                     z: theme.tokens.layer.overlay
                     visible: dockApplications.pinDrop !== null
-                    x: visible ? dockApplications.pinDrop.marker - width/2 : 0
-                    y: theme.tokens.space.xs
-                    width: 3
-                    height: dockApplications.height - 2 * y
+                    readonly property real inset: theme.tokens.space.xs
+                    readonly property real slot: visible ? dockApplications.pinDrop.marker - 1.5 : 0
+                    x: shellWindow.verticalDock ? inset : slot
+                    y: shellWindow.verticalDock ? slot : inset
+                    width: shellWindow.verticalDock ? dockApplications.width - 2 * inset : 3
+                    height: shellWindow.verticalDock ? 3 : dockApplications.height - 2 * inset
                     color: theme.tokens.colors.focus
-                    radius: width/2
+                    radius: 1.5
                     Accessible.ignored: true
                 }
                 Timer {
@@ -1409,36 +1464,39 @@ ApplicationWindow {
                     readonly property int direction: {
                         const point = dockApplications.pinDragPoint
                         if (!dockApplications.insideStrip(point)) return 0
-                        if (point.x < 24 && dockApplications.contentX > 0) return -1
-                        if (point.x > dockApplications.width - 24
-                                && dockApplications.contentX < dockApplications.pinDragRightLimit) return 1
+                        const position = shellWindow.dockAxis(point)
+                        if (position < 24 && dockApplications.scrollPosition > 0) return -1
+                        if (position > dockApplications.viewportExtent - 24
+                                && dockApplications.scrollPosition < dockApplications.pinDragEndLimit) return 1
                         return 0
                     }
                     running: dockApplications.pinDragActive && direction !== 0
-                    onTriggered: dockApplications.scrollTo(direction < 0 ? dockApplications.contentX - 12
-                        : Math.min(dockApplications.pinDragRightLimit, dockApplications.contentX + 12))
+                    onTriggered: dockApplications.scrollTo(direction < 0 ? dockApplications.scrollPosition - 12
+                        : Math.min(dockApplications.pinDragEndLimit, dockApplications.scrollPosition + 12))
                 }
                 MouseArea {
                     anchors.fill: parent
                     z: theme.tokens.layer.overlay
                     acceptedButtons: Qt.NoButton
                     scrollGestureEnabled: false
-                    enabled: !dockApplications.dragging && dockApplications.contentWidth > dockApplications.width
+                    enabled: !dockApplications.dragging && dockApplications.contentExtent > dockApplications.viewportExtent
                     onWheel: event => {
                         if (event.buttons !== Qt.NoButton || event.modifiers !== Qt.NoModifier
                                 || event.angleDelta.x || event.pixelDelta.x) {
                             event.accepted = false
                             return
                         }
-                        // Match the distance of an ordinary horizontal wheel step.
+                        // Translate the ordinary wheel to the active Dock axis.
                         const distance = event.pixelDelta.y || event.angleDelta.y * (72 / 120)
                         dockApplications.cancelFlick()
-                        dockApplications.scrollTo(dockApplications.contentX - distance)
+                        dockApplications.scrollTo(dockApplications.scrollPosition - distance)
                     }
                 }
-                Row {
+                Grid {
                     id: apps
-                    height: parent.height
+                    rows: shellWindow.verticalDock ? -1 : 1
+                    columns: shellWindow.verticalDock ? 1 : -1
+                    flow: shellWindow.verticalDock ? Grid.TopToBottom : Grid.LeftToRight
                     spacing: shellWindow.dockMetric(theme.tokens.space.md)
                     Repeater {
                         id: dockRepeater
@@ -1457,6 +1515,7 @@ ApplicationWindow {
                             height: shellWindow.dockMetric(54)
                             width: Math.min(shellWindow.dockMetric(120), dockApplications.width)
                             onXChanged: Qt.callLater(shellWindow.revealFocusedDockEntry)
+                            onYChanged: Qt.callLater(shellWindow.revealFocusedDockEntry)
                             function menuSnapshot() {
                                 const items = []
                                 for (let i = 0; i < windowItems.count; ++i) {
@@ -1514,6 +1573,8 @@ ApplicationWindow {
                                 anchors.fill: parent
                                 anchors.rightMargin: windowChooser.visible ? windowChooser.width : 0
                                 leftPadding: pinGrip.visible ? pinGrip.width + shellWindow.dockMetric(theme.tokens.space.xxs) : padding
+                                rightPadding: shellWindow.verticalDock ? 2 : padding
+                                topPadding: shellWindow.verticalDock ? Math.max(0, (height - shellWindow.dockMetric(26)) / 2) : padding
                                 text: (applicationInfo.launch_state === "starting" ? "… "
                                     : applicationInfo.launch_state === "failed" || applicationInfo.launch_state === "unavailable"
                                     ? "! " : applicationInfo.minimized ? "↙ " : "") + applicationInfo.name
@@ -1583,11 +1644,12 @@ ApplicationWindow {
                                     spacing: 1
                                     Luma.PlatformIcon {
                                         anchors.horizontalCenter: parent.horizontalCenter
-                                        width: shellWindow.dockMetric(26)
+                                        width: Math.min(shellWindow.dockMetric(26), parent.width)
                                         height: shellWindow.dockMetric(26)
                                         source: applicationInfo.icon_url
                                     }
                                     Label {
+                                        visible: !shellWindow.verticalDock
                                         width: parent.width
                                         text: applicationButton.text
                                         textFormat: Text.PlainText
@@ -1716,7 +1778,7 @@ ApplicationWindow {
                                 dockEntry: true
                                 anchors.right: parent.right
                                 height: parent.height
-                                width: shellWindow.dockMetric(28)
+                                width: shellWindow.dockMetric(shellWindow.verticalDock ? 21 : 28)
                                 visible: applicationInfo.window_count > 1 || applicationEntry.desktopActions.length > 0
                                     || applicationInfo.pinned
                                 padding: theme.tokens.space.none
@@ -1804,7 +1866,7 @@ ApplicationWindow {
                                 id: windowsMenu
                                 parent: applicationEntry
                                 popupType: Popup.Window
-                                width: Math.min(280, Math.max(1, desktop.outputWidth - 2 * theme.tokens.space.xl))
+                                width: shellWindow.dockWindowMenuWidth
                                 padding: theme.tokens.space.md
                                 readonly property int heightLimit: Math.min(520, shellWindow.availableDockPopupHeight)
                                 readonly property real contentHeightLimit: Math.max(1,
@@ -1812,8 +1874,8 @@ ApplicationWindow {
                                 readonly property bool explicitPosition: true
                                 readonly property bool trackNativePointer: true
                                 // Keep the top in place as the list and action page lay out.
-                                readonly property point parentPosition: shellWindow.popupAboveDockButton(
-                                    applicationEntry, width, heightLimit)
+                                readonly property point parentPosition: shellWindow.popupAlongDockButton(
+                                    applicationEntry, shellWindow.dockWindowMenuWidth, heightLimit)
                                 readonly property real footerHeight: (dockActionToggle.visible
                                     ? dockActionToggle.implicitHeight + windowMenuContent.spacing : 0)
                                     + (dockPinButton.visible ? dockPinButton.implicitHeight + windowMenuContent.spacing : 0)
@@ -2561,7 +2623,7 @@ ApplicationWindow {
                                             menu: windowsMenu
                                             Layout.fillWidth: true
                                             visible: windowsMenu.dockPinLeft.length > 0
-                                            text: qsTr("Move Left")
+                                            text: shellWindow.verticalDock ? qsTr("Move Up") : qsTr("Move Left")
                                             submit: function() {
                                                 return desktop.moveDockPin(windowsMenu, dockPinLeftButton, windowsMenu.openingKey,
                                                     windowsMenu.dockActionRow, windowsMenu.dockPinId, windowsMenu.dockPinLeft, -1)
@@ -2572,7 +2634,7 @@ ApplicationWindow {
                                             menu: windowsMenu
                                             Layout.fillWidth: true
                                             visible: windowsMenu.dockPinRight.length > 0
-                                            text: qsTr("Move Right")
+                                            text: shellWindow.verticalDock ? qsTr("Move Down") : qsTr("Move Right")
                                             submit: function() {
                                                 return desktop.moveDockPin(windowsMenu, dockPinRightButton, windowsMenu.openingKey,
                                                     windowsMenu.dockActionRow, windowsMenu.dockPinId, windowsMenu.dockPinRight, 1)
@@ -2598,12 +2660,13 @@ ApplicationWindow {
             GridLayout {
                 visible: shellWindow.switcherState.active
                 Layout.fillWidth: true
-                Layout.preferredHeight: shellWindow.dockMetric(shellWindow.compactSwitcher ? 72 : 54)
-                columns: shellWindow.compactSwitcher ? 4 : 5
+                Layout.preferredHeight: shellWindow.dockMetric(shellWindow.verticalDock ? 184
+                    : shellWindow.compactSwitcher ? 72 : 54)
+                columns: shellWindow.verticalDock ? 1 : shellWindow.compactSwitcher ? 4 : 5
                 columnSpacing: shellWindow.dockMetric(theme.tokens.space.sm)
                 rowSpacing: shellWindow.dockMetric(theme.tokens.space.xs)
                 ColumnLayout {
-                    Layout.columnSpan: shellWindow.compactSwitcher ? 4 : 1
+                    Layout.columnSpan: shellWindow.compactSwitcher && !shellWindow.verticalDock ? 4 : 1
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
                     spacing: theme.tokens.space.hairline

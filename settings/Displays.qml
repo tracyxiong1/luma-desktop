@@ -176,7 +176,7 @@ ApplicationWindow {
         const controls = section === "appearance"
             ? [lightAppearance, darkAppearance, autoAppearance, lightStart, darkStart, saveSchedule, resetSchedule,
                accentChoice, contrastCheck, reduceMotionCheck,
-               translucentMenuBarCheck, translucentDockCheck, dockAutoHideCheck, dockSizeChoice,
+               translucentMenuBarCheck, translucentDockCheck, dockAutoHideCheck, dockSizeChoice, dockPositionChoice,
                translucentPopupsCheck, applicationBlurCheck]
             : (section === "applications" ? defaultApplicationsPage.focusControls
                 : section === "wallpaper" ? wallpaperPage.focusControls
@@ -239,6 +239,8 @@ ApplicationWindow {
             dock_size: theme.dockSize, dock_size_control: box(dockSizeChoice),
             dock_size_popup: dockSizeChoice.popup.visible,
             dock_size_highlighted: dockSizeChoice.highlightedIndex,
+            dock_position: theme.dockPosition, dock_position_control: box(dockPositionChoice),
+            dock_position_popup: dockPositionChoice.popup.visible, dock_position_highlighted: dockPositionChoice.highlightedIndex,
             translucent_popups: theme.translucentPopups, popup_material_control: box(translucentPopupsCheck),
             application_blur: theme.applicationBlur, application_blur_control: box(applicationBlurCheck),
             mode: theme.mode, automatic: box(autoAppearance), light_start: box(lightStart), dark_start: box(darkStart),
@@ -485,6 +487,8 @@ ApplicationWindow {
                     keywords: "dock bottom edge hide 程序坞 隐藏"},
                 {title: "Dock size", section: "appearance", navigation: appearanceNavigation, destination: dockSizeChoice,
                     keywords: "dock small medium large 程序坞 大小"},
+                {title: "Dock position", section: "appearance", navigation: appearanceNavigation, destination: dockPositionChoice,
+                    keywords: "dock left bottom right 程序坞 位置 左侧 底部 右侧"},
                 {title: "Translucent popups", section: "appearance", navigation: appearanceNavigation, destination: translucentPopupsCheck,
                     keywords: "transparency blur material 弹窗 透明"},
                 {title: "Application background blur", section: "appearance", navigation: appearanceNavigation, destination: applicationBlurCheck,
@@ -828,7 +832,7 @@ ApplicationWindow {
                     id: dockAutoHideCheck
                     Layout.leftMargin: theme.tokens.space.page
                     text: "Automatically hide the Dock"
-                    Accessible.description: "Move the pointer to the bottom center or press Super+F6 to show the Dock."
+                    Accessible.description: "Move the pointer to the center of the Dock's screen edge or press Super+F6 to show it."
                     checked: theme.dockAutoHide
                     nextCheckState: function() { return checkState }
                     onClicked: theme.chooseDockAutoHide(!theme.dockAutoHide)
@@ -855,6 +859,34 @@ ApplicationWindow {
                         }
                         Connections {
                             target: dockSizeChoice.popup
+                            function onOpened() { window.record() }
+                            function onClosed() { window.record() }
+                        }
+                    }
+                    Item { Layout.fillWidth: true }
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.leftMargin: theme.tokens.space.page
+                    Layout.rightMargin: theme.tokens.space.page
+                    spacing: theme.tokens.space.md
+                    Label { text: "Dock position" }
+                    ComboBox {
+                        id: dockPositionChoice
+                        model: [{text: "Left", value: "left"}, {text: "Bottom", value: "bottom"},
+                                {text: "Right", value: "right"}]
+                        textRole: "text"
+                        valueRole: "value"
+                        currentIndex: indexOfValue(theme.dockPosition)
+                        Accessible.name: "Dock position"
+                        Accessible.onPressAction: popup.open()
+                        onHighlightedIndexChanged: if (popup.visible) Qt.callLater(window.record)
+                        onActivated: index => {
+                            if (!theme.chooseDockPosition(valueAt(index)))
+                                currentIndex = Qt.binding(() => indexOfValue(theme.dockPosition))
+                        }
+                        Connections {
+                            target: dockPositionChoice.popup
                             function onOpened() { window.record() }
                             function onClosed() { window.record() }
                         }

@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise Dock density through Settings and verify the live geometry and hit region."""
+"""Exercise Dock size or position through Settings and check live geometry and pointer input."""
 import argparse
 import json
 from pathlib import Path
@@ -8,21 +8,24 @@ import sys
 import tempfile
 
 from control_client import ControlClient
+from profile_record import read_private_json, write_private_json
 from releasectl import Releases
 from session_profile import SessionProfile
 from validation import wait
-from validation_dock import activate_window_menu
+from validation_dock import activate_window_menu, open_window_menu
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
 SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 SIZES = {'small': (448, 76), 'medium': (520, 88), 'large': (616, 104)}
+POSITIONS = ('left', 'bottom', 'right')
 NOTES = 'org.luma.Probe'
 SETTINGS = 'org.luma.Settings'
 RECT = ('x', 'y', 'width', 'height')
+PINS = [entry+'.desktop' for entry in ('org.luma.Notes', SETTINGS, 'org.luma.Files', 'org.luma.Terminal')]
 
 
-def exercise(desk, profile, phase, record):
+def exercise(desk, profile, phase, record, *, position=False):
     def output():
         return desk.state()['outputs'][0]
 
@@ -39,30 +42,39 @@ def exercise(desk, profile, phase, record):
         scale = output()['scale']
         desk.send('mousemove', round(x * scale), round(y * scale))
 
-    def edge():
+    def edge(side='bottom'):
         out = output()
-        move(out['width']/2, out['height']-2)
-
-    def visible():
-        return wait(lambda: d if (d := dock()).get('visible') else None, 'visible Dock with a committed buffer')
+        if side == 'bottom':
+            move(out['width']/2, out['height']-2)
+        else:
+            move(2 if side == 'left' else out['width']-2, (out['height']+28)/2)
 
     def hidden():
         return wait(lambda: d if (d := dock()).get('visible') is False else None, 'the Dock is hidden')
 
-    def layout(size, *, auto_hide=False, shown=True, note=None):
+    def layout(size, *, side='bottom', auto_hide=False, shown=True, note=None):
         def check():
             state = desk.state()
             out = state['outputs'][0]
             panel = dock()
-            width, height = SIZES[size]
-            width = min(width, out['width']-32)
-            dock_rect = ((out['width']-width)//2, out['height']-height-16, width, height)
-            reserved = 0 if auto_hide else height+32
+            out_width, out_height = out['width'], out['height']
+            length, thickness = SIZES[size]
+            reserved = 0 if auto_hide else thickness+32
+            if side == 'bottom':
+                length = min(length, out_width-32)
+                dock_rect = ((out_width-length)//2, out_height-thickness-16, length, thickness)
+                work = dict(x=0, y=28, width=out_width, height=out_height-28-reserved)
+            else:
+                length = min(length, out_height-60)
+                x = 16 if side == 'left' else out_width-thickness-16
+                dock_rect = (x, 28+(out_height-28-length)//2, thickness, length)
+                work = dict(x=reserved if side == 'left' else 0, y=28,
+                            width=out_width-reserved, height=out_height-28)
             if not panel or panel['visible'] is not shown:
                 return None
             if (state['dock_size'] != size or state['dock_auto_hide'] is not auto_hide
                     or tuple(panel[key] for key in RECT) != dock_rect
-                    or out['work_area'] != dict(x=0, y=28, width=out['width'], height=out['height']-28-reserved)):
+                    or state['dock_position'] != side or out['work_area'] != work):
                 return None
             if shown:
                 buffer = panel['buffer']
@@ -76,19 +88,33 @@ def exercise(desk, profile, phase, record):
                         or {key: client[key] for key in RECT} != out['work_area']):
                     return None
             return panel
-        return wait(check, f'{size} Dock and its actual work area settle')
+        return wait(check, f'{size} {side} Dock and its actual work area settle')
 
-    def real_launcher(panel, size):
+    def native_popup(panel, side):
+        frame = wait(lambda: desk.control.request('metrics')['shell_popup_geometry'],
+                     'the actual focused popup has presented geometry')
+        out = output()
+        assert frame['x'] >= 0 and frame['x']+frame['width'] <= out['width'], frame
+        assert frame['y'] >= 0 and frame['y']+frame['height'] <= out['height'], frame
+        if side == 'left':
+            assert frame['x'] >= panel['x']+panel['width'], frame
+        if side == 'right':
+            assert frame['x']+frame['width'] <= panel['x'], frame
+
+    def real_launcher(panel, size, side='bottom'):
         expected = round(54*SIZES[size][1]/88)
+        height = 38 if side != 'bottom' and panel['height'] < 280 else expected
         def ready():
             ui = shell().get('switcher_ui', {})
             button = ui.get('buttons', {}).get('launcher', {})
-            if button.get('visible') and button['width'] == expected and button['height'] == expected:
+            if button.get('visible') and button['width'] == expected and button['height'] == height:
                 return button
         box = wait(ready, 'Launcher button size follows the new committed Dock height')
         desk.click(panel, box)
         wait(lambda: shell().get('switcher_ui', {}).get('catalog_popup_native_focused'),
              'the actual new Launcher hitbox opens a focused popup')
+        if side != 'bottom':
+            native_popup(panel, side)
         desk.send('key', 'Escape')
         wait(lambda: not shell().get('catalog_popup_visible'), 'the new Launcher closes normally')
 
@@ -120,13 +146,64 @@ def exercise(desk, profile, phase, record):
             wait(lambda: settings()['content_y'] != previous, 'scroll to the actual Settings control')
         raise AssertionError(f'Settings control is outside the viewport: {name}')
 
+    def choose(preference, values, value):
+        settings_hit(preference+'_control')
+        wait(lambda: settings()[preference+'_popup'], f'the real {preference} list opens')
+        target = values.index(value)
+        for _ in values:
+            highlighted = settings()[preference+'_highlighted']
+            if highlighted == target:
+                break
+            desk.send('key', 'Down' if highlighted < target else 'Up')
+            wait(lambda: settings()[preference+'_highlighted'] != highlighted,
+                 f'the {preference} list highlights the next option')
+        assert settings()[preference+'_highlighted'] == target
+        desk.send('key', 'Return')
+        wait(lambda: settings()[preference] == value, f'Settings saves {value}')
+
+    def vertical_reorder(panel):
+        def ui():
+            return shell()['switcher_ui']
+
+        def pointer(x, y):
+            offset = panel['geometry_offset']
+            move(panel['x']-offset['x']+x, panel['y']-offset['y']+y)
+
+        view = ui()
+        area, scroll = view['dock_area'], view['dock_scroll']
+        assert scroll['vertical'] and scroll['content_height'] > scroll['viewport_height'], scroll
+        x = area['x']+area['width']/2
+        pointer(x, area['y']+area['height']/2)
+        desk.send('click', 5)
+        wait(lambda: ui()['dock_scroll']['position'] > 0, 'the wheel scrolls vertically')
+        desk.send('click', 4)
+        wait(lambda: ui()['dock_scroll']['position'] == 0, 'the wheel returns to the first pin')
+        record('the actual wheel scrolls the clipped sidebar on its vertical axis')
+
+        grip = next(item['pin_grip'] for item in ui()['dock_buttons'] if item['pin_id'] == PINS[0])
+        assert grip['visible'] and area['y'] <= grip['y'] < area['y']+area['height'], grip
+        pointer(grip['x']+grip['width']/2, grip['y']+grip['height']/2)
+        desk.send('mousedown', 1)
+        try:
+            pointer(x, area['y']+area['height']-8)
+            wait(lambda: (drag := ui()['dock_pin_drag'])['active'] and drag['source'] == PINS[0]
+                 and drag['anchor'] == PINS[-1] and drag['after'], 'dragging down scrolls to the last insertion point')
+            assert ui()['dock_scroll']['position'] > 0
+        finally:
+            desk.send('mouseup', 1)
+        expected = PINS[1:]+PINS[:1]
+        wait(lambda: [item['pin_id'] for item in shell()['dock_applications'] if item['pinned']] == expected,
+             'the actual drag moves the first pin to the end')
+        assert read_private_json(profile/'config/luma/dock-pins.json', 4096) == dict(version=1, entries=expected)
+        record('dragging to the bottom of the sidebar auto-scrolls and saves the new pin order')
+
     if phase == 'reopen':
-        wait(lambda: desk.state()['dock_size'] == 'large' and desk.state()['dock_auto_hide'],
-             'the next Shell applies both saved Dock preferences')
+        size, side = ('medium', 'right') if position else ('large', 'bottom')
+        layout(size, side=side, auto_hide=True, shown=False)
         hidden()
-        edge()
-        real_launcher(layout('large', auto_hide=True), 'large')
-        record('reopening the profile keeps Large Dock and auto-hide without a new settings action')
+        edge(side)
+        real_launcher(layout(size, side=side, auto_hide=True), size, side)
+        record(f'reopening the profile keeps the {size} {side} Dock and auto-hide')
         return
 
     original = layout('medium')
@@ -139,20 +216,76 @@ def exercise(desk, profile, phase, record):
     settings_hit('appearance')
     wait(lambda: settings()['section'] == 'appearance', 'Settings opens the Appearance page')
 
+    if position:
+        for side in ('left', 'right', 'bottom', 'right'):
+            choose('dock_position', POSITIONS, side)
+            panel = layout('medium', side=side, note=note)
+            assert (panel['id'], panel['pid']) == (original['id'], original['pid'])
+            real_launcher(panel, 'medium', side)
+            if side != 'bottom':
+                desk.click(panel, shell()['switcher_ui']['buttons']['desktops'])
+                wait(lambda: shell()['switcher_ui']['workspace_menu']['native_focused'],
+                     'the side Dock opens the real Workspaces menu')
+                native_popup(panel, side)
+                desk.send('key', 'Escape')
+                wait(lambda: not shell()['switcher_ui']['workspace_menu']['visible'],
+                     'the Workspaces menu closes normally')
+            record(f'{side} updates the reserved space, same Dock and real popup hitboxes')
+
+        if desk.remote:
+            desk.remote.configure_output(640, 480, 1.5)
+        else:
+            desk.send('windowsize', '--sync', desk.session['host_window'], 640, 480)
+        wait(lambda: (output()['width'], output()['height']) == (640, 480), 'compact desktop applies')
+        panel = layout('medium', side='right', note=note)
+        assert panel['height'] == 420
+        real_launcher(panel, 'medium', 'right')
+        menu, _, _ = open_window_menu(desk.control, desk.run, note, desk.send)
+        native_popup(panel, 'right')
+        desk.send('key', 'Escape')
+        wait(lambda: menu() is None, 'the Window menu closes normally')
+        record('the compact desktop limits sidebar height and the real Wayland popup opens inward')
+        vertical_reorder(panel)
+
+        if not desk.remote:
+            desk.send('windowsize', '--sync', desk.session['host_window'], 320, 280)
+            wait(lambda: (output()['width'], output()['height']) == (320, 280), 'the short desktop applies')
+            short = layout('medium', side='right')
+            assert short['height'] == 220
+            real_launcher(short, 'medium', 'right')
+            wait(lambda: shell()['switcher_ui']['dock_scroll']['viewport_height'] >= 54,
+                 'the compact sidebar still fits at least one application button')
+            desk.send('windowsize', '--sync', desk.session['host_window'], 640, 480)
+            wait(lambda: (output()['width'], output()['height']) == (640, 480), 'compact desktop restored')
+            layout('medium', side='right', note=note)
+            record('the 320×280 desktop keeps one whole application button and a usable Launcher')
+
+        settings_hit('dock_auto_hide_control')
+        layout('medium', side='right', auto_hide=True, shown=False, note=note)
+        edge('bottom')
+        edge('left')
+        hidden()
+        edge('right')
+        real_launcher(layout('medium', side='right', auto_hide=True, note=note), 'medium', 'right')
+        move(320, 190)
+        layout('medium', side='right', auto_hide=True, shown=False, note=note)
+        choose('dock_position', POSITIONS, 'left')
+        layout('medium', side='left', auto_hide=True, shown=False, note=note)
+        edge('right')
+        hidden()
+        edge('left')
+        real_launcher(layout('medium', side='left', auto_hide=True, note=note), 'medium', 'left')
+        move(320, 190)
+        layout('medium', side='left', auto_hide=True, shown=False, note=note)
+        choose('dock_position', POSITIONS, 'right')
+        layout('medium', side='right', auto_hide=True, shown=False, note=note)
+        configuration = SESSION['read'](profile/'config/luma/appearance.json')
+        assert configuration['dock_position'] == 'right' and configuration['dock_auto_hide'] is True
+        record('only the configured edge reveals the sidebar while maximized apps retain the full width')
+        return
+
     for size in ('small', 'large', 'medium', 'large'):
-        settings_hit('dock_size_control')
-        wait(lambda: settings()['dock_size_popup'], 'the real size list opens')
-        target = tuple(SIZES).index(size)
-        for _ in range(len(SIZES)):
-            highlighted = settings()['dock_size_highlighted']
-            if highlighted == target:
-                break
-            desk.send('key', 'Down' if highlighted < target else 'Up')
-            wait(lambda: settings()['dock_size_highlighted'] != highlighted,
-                 'the size list highlights the next option')
-        assert settings()['dock_size_highlighted'] == target
-        desk.send('key', 'Return')
-        wait(lambda: settings()['dock_size'] == size, 'Settings saves the chosen size')
+        choose('dock_size', tuple(SIZES), size)
         panel = layout(size, note=note)
         assert (panel['id'], panel['pid']) == (original['id'], original['pid'])
         real_launcher(panel, size)
@@ -206,9 +339,11 @@ def exercise(desk, profile, phase, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--position', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
-    root = Path(tempfile.mkdtemp(prefix='dock-size-', dir=ROOT/'.local/verification'))
+    prefix = 'dock-position-' if args.position else 'dock-size-'
+    root = Path(tempfile.mkdtemp(prefix=prefix, dir=ROOT/'.local/verification'))
     print(root, flush=True)
     result = dict(passed=False, remote_input=args.remote_input, checks=[], compositor={})
     launcher, product = None, ROOT
@@ -229,6 +364,10 @@ def main():
             home, profile = Path(directory)/'home', Path(directory)/'profile'
             home.mkdir(mode=0o700)
             SessionProfile(profile).close()
+            if args.position:
+                config = profile/'config/luma'
+                config.mkdir(mode=0o700)
+                write_private_json(config/'dock-pins.json', dict(version=1, entries=PINS))
             for phase in ('create', 'reopen'):
                 run = root/phase
                 with SESSION['launch'](run, home, profile, remote=args.remote_input, demo=False,
@@ -241,7 +380,8 @@ def main():
                     with ControlClient(session['runtime']) as control:
                         remote = RemoteInput(session, run, control) if args.remote_input else None
                         try:
-                            exercise(SESSION['Desktop'](run, session, control, remote), profile, phase, record)
+                            exercise(SESSION['Desktop'](run, session, control, remote), profile, phase,
+                                     record, position=args.position)
                         finally:
                             if remote:
                                 remote.close(control)

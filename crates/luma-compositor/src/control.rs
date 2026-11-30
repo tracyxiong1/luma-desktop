@@ -673,18 +673,29 @@ impl Control {
                                 reply["reason"] = json!("shell_registration_required");
                             } else if command == "set_dock_auto_hide" {
                                 if let Some(enabled) = request["enabled"].as_bool() {
-                                    state.set_dock_layout(enabled, state.dock_size);
+                                    state.set_dock_layout(
+                                        enabled,
+                                        state.dock_size,
+                                        state.dock_edge,
+                                    );
                                     reply["status"] = json!("accepted");
                                 } else {
                                     reply["reason"] = json!("invalid_dock_auto_hide");
                                 }
-                            } else if let (Some(auto_hide), Some(size)) = (
+                            } else if let (Some(auto_hide), Some(size), Some(edge)) = (
                                 request["auto_hide"].as_bool(),
                                 request["size"]
                                     .as_str()
                                     .and_then(crate::dock_visibility::DockSize::parse),
+                                request
+                                    .get("position")
+                                    .map_or(Some(state.dock_edge), |value| {
+                                        value
+                                            .as_str()
+                                            .and_then(crate::dock_visibility::DockEdge::parse)
+                                    }),
                             ) {
-                                state.set_dock_layout(auto_hide, size);
+                                state.set_dock_layout(auto_hide, size, edge);
                                 reply["status"] = json!("accepted");
                             } else {
                                 reply["reason"] = json!("invalid_dock_layout");
@@ -1430,7 +1441,7 @@ impl Luma {
         }) else {
             return;
         };
-        let layout = (geometry, scale, self.dock_size);
+        let layout = (geometry, scale, self.dock_size, self.dock_edge);
         let dock_layout_changed = self
             .dock_output_layout
             .replace(layout)
@@ -1475,7 +1486,8 @@ impl Luma {
             } else {
                 geometry
             };
-            let rail_rect = work_rail.then(|| Self::work_rail_status_rect(geometry));
+            let inset = self.inset_dock_sides(geometry);
+            let rail_rect = work_rail.then(|| Self::work_rail_status_rect(inset));
             let size = if let Some(rect) = dock.or(rail_rect) {
                 (rect.size.w, rect.size.h)
             } else if background {
@@ -1496,7 +1508,7 @@ impl Luma {
                 (260.min(geometry.size.w.max(1)), 40)
             } else if keyboard {
                 self.screen_keyboard
-                    .panel_size(geometry.size, self.dock_clearance())
+                    .panel_size(inset.size, self.bottom_dock_clearance())
             } else if overview {
                 self.overview_status_size(geometry.size.w)
             } else {
@@ -1524,7 +1536,7 @@ impl Luma {
                     )
                 } else if keyboard {
                     self.screen_keyboard
-                        .panel_origin(geometry, self.dock_clearance())
+                        .panel_origin(inset, self.bottom_dock_clearance())
                 } else if content {
                     (
                         (geometry.size.w - size.0) / 2,
@@ -1735,6 +1747,7 @@ impl Luma {
             "dock_keyboard":self.dock_keyboard_snapshot(),
             "dock_auto_hide":self.dock_auto_hide,
             "dock_size":self.dock_size.name(),
+            "dock_position":self.dock_edge.name(),
             "tile_preview":self.tile_preview_model(),
             "dock_thumbnail":self.dock_thumbnail_model(),
             "dock_folder_drop":self.dock_folder_model(),

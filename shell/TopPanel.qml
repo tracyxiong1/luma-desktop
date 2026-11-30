@@ -29,7 +29,8 @@ Window {
     property string clockText: Qt.formatDateTime(new Date(), width < 720 ? "HH:mm" : "ddd HH:mm")
     function popupBottom(left, popupWidth) {
         const dock = bridge.dockGeometry
-        const overlapsDock = dock.visible && left < dock.x + dock.width && left + popupWidth > dock.x
+        const overlapsDock = bridge.dockPosition === "bottom" && dock.visible
+            && left < dock.x + dock.width && left + popupWidth > dock.x
         return overlapsDock ? Math.min(bridge.outputHeight, dock.y) : bridge.outputHeight
     }
     function refreshClock() { clockText = Qt.formatDateTime(new Date(), width < 720 ? "HH:mm" : "ddd HH:mm") }

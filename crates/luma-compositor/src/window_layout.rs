@@ -258,12 +258,11 @@ impl Luma {
         let mut area = self.space.output_geometry(output)?;
         if self.space.outputs().next() == Some(output) {
             area.loc.y += MENU_BAR_HEIGHT;
-            let reserved = if self.dock_auto_hide {
-                0
-            } else {
-                self.dock_clearance()
-            };
-            area.size.h = (area.size.h - MENU_BAR_HEIGHT - reserved).max(1);
+            area.size.h = (area.size.h - MENU_BAR_HEIGHT).max(1);
+            if !self.dock_auto_hide {
+                area.size.h = (area.size.h - self.bottom_dock_clearance()).max(1);
+                area = self.inset_dock_sides(area);
+            }
         }
         Some(area)
     }

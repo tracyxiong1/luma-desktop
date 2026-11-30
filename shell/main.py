@@ -748,9 +748,13 @@ class Desktop(QObject):
     @Property('QVariantMap', notify=changed)
     def dockGeometry(self):
         windows = self.last_snapshot['state']['windows'] if self.last_snapshot else []
-        return next(({key: w[key] for key in ('x', 'y', 'width', 'visible')} for w in windows
+        return next(({key: w[key] for key in ('x', 'y', 'width', 'height', 'visible')} for w in windows
                      if w.get('shell_panel') == 'dock' and w['mapped']),
-                    dict(x=0, y=0, width=0, visible=False))
+                    dict(x=0, y=0, width=0, height=0, visible=False))
+
+    @Property(str, notify=changed)
+    def dockPosition(self):
+        return self.last_snapshot['state'].get('dock_position', 'bottom') if self.last_snapshot else 'bottom'
 
     def root_window_destroyed(self, identity):
         if identity != self._root_identity:
@@ -976,10 +980,10 @@ class Desktop(QObject):
     def sync_preferences(self):
         if not self.ready:
             return
-        dock_layout = self._appearance.dockAutoHide, self._appearance.dockSize
+        dock_layout = self._appearance.dockAutoHide, self._appearance.dockSize, self._appearance.dockPosition
         if dock_layout != self._dock_layout:
             self._dock_layout = dock_layout
-            self.command("set_dock_layout", auto_hide=dock_layout[0], size=dock_layout[1])
+            self.command("set_dock_layout", auto_hide=dock_layout[0], size=dock_layout[1], position=dock_layout[2])
         enabled = self._appearance.translucentMenuBar and not self._appearance.highContrast
         if enabled != self._menu_bar_material:
             self._menu_bar_material = enabled

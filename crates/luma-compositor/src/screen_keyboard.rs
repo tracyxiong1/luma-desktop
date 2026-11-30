@@ -173,7 +173,12 @@ impl Luma {
             .outputs()
             .next()
             .and_then(|out| self.space.output_geometry(out))
-            .map(|rect| keyboard.panel_size(rect.size, self.dock_clearance()));
+            .map(|rect| {
+                keyboard.panel_size(
+                    self.inset_dock_sides(rect).size,
+                    self.bottom_dock_clearance(),
+                )
+            });
         let target = self.screen_keyboard_target().is_some();
         let shift = keyboard.shift_epoch == Some(self.ime_gate.focus_epoch());
         let keys: Vec<_> = ROWS.iter().enumerate().filter(|_| keyboard.expanded).flat_map(|(row, keys)| {
@@ -199,8 +204,9 @@ impl Luma {
         if !self.is_screen_keyboard(window) {
             return None;
         }
-        let output = self.space.output_geometry(self.space.outputs().next()?)?;
-        let margin = self.dock_clearance();
+        let output =
+            self.inset_dock_sides(self.space.output_geometry(self.space.outputs().next()?)?);
+        let margin = self.bottom_dock_clearance();
         let size = self.screen_keyboard.panel_size(output.size, margin);
         let loc = self.screen_keyboard.panel_origin(output, margin);
         let rect = Rectangle::new(loc.into(), size.into());

@@ -1,4 +1,7 @@
-use crate::{window_layout::DOCK_MARGIN, Luma};
+use crate::{
+    window_layout::{DOCK_MARGIN, MENU_BAR_HEIGHT},
+    Luma,
+};
 use smithay::{
     desktop::Window,
     utils::{Logical, Point, Rectangle},
@@ -10,6 +13,33 @@ pub(crate) enum DockSize {
     #[default]
     Medium,
     Large,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq, Default)]
+pub(crate) enum DockEdge {
+    #[default]
+    Bottom,
+    Left,
+    Right,
+}
+
+impl DockEdge {
+    pub(crate) fn parse(value: &str) -> Option<Self> {
+        match value {
+            "bottom" => Some(Self::Bottom),
+            "left" => Some(Self::Left),
+            "right" => Some(Self::Right),
+            _ => None,
+        }
+    }
+
+    pub(crate) fn name(self) -> &'static str {
+        match self {
+            Self::Bottom => "bottom",
+            Self::Left => "left",
+            Self::Right => "right",
+        }
+    }
 }
 
 impl DockSize {
@@ -40,27 +70,71 @@ impl DockSize {
 }
 
 impl Luma {
-    pub(crate) fn dock_clearance(&self) -> i32 {
+    fn dock_clearance(&self) -> i32 {
         self.dock_size.dimensions().1 + 2 * DOCK_MARGIN
     }
 
-    pub(crate) fn dock_bounds(&self, output: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
-        let (preferred_width, height) = self.dock_size.dimensions();
-        let width = preferred_width.min(output.size.w - 2 * DOCK_MARGIN).max(1);
-        Rectangle::new(
-            (
-                output.loc.x + (output.size.w - width) / 2,
-                output.loc.y + output.size.h - height - DOCK_MARGIN,
-            )
-                .into(),
-            (width, height).into(),
-        )
+    pub(crate) fn bottom_dock_clearance(&self) -> i32 {
+        if self.dock_edge == DockEdge::Bottom {
+            self.dock_clearance()
+        } else {
+            0
+        }
     }
 
-    pub(crate) fn set_dock_layout(&mut self, auto_hide: bool, size: DockSize) {
-        if (self.dock_auto_hide, self.dock_size) != (auto_hide, size) {
+    pub(crate) fn inset_dock_sides(
+        &self,
+        mut area: Rectangle<i32, Logical>,
+    ) -> Rectangle<i32, Logical> {
+        if self.dock_edge != DockEdge::Bottom {
+            let reserved = self.dock_clearance().min((area.size.w - 1).max(0));
+            if self.dock_edge == DockEdge::Left {
+                area.loc.x += reserved;
+            }
+            area.size.w -= reserved;
+        }
+        area
+    }
+
+    pub(crate) fn dock_bounds(&self, output: Rectangle<i32, Logical>) -> Rectangle<i32, Logical> {
+        let (length, thickness) = self.dock_size.dimensions();
+        let (location, size) = match self.dock_edge {
+            DockEdge::Bottom => {
+                let width = length.min(output.size.w - 2 * DOCK_MARGIN).max(1);
+                (
+                    (
+                        output.loc.x + (output.size.w - width) / 2,
+                        output.loc.y + output.size.h - thickness - DOCK_MARGIN,
+                    ),
+                    (width, thickness),
+                )
+            }
+            DockEdge::Left | DockEdge::Right => {
+                let usable_height = output.size.h - MENU_BAR_HEIGHT;
+                let height = length.min(usable_height - 2 * DOCK_MARGIN).max(1);
+                let width = thickness.min(output.size.w - 2 * DOCK_MARGIN).max(1);
+                let x = if self.dock_edge == DockEdge::Left {
+                    output.loc.x + DOCK_MARGIN
+                } else {
+                    output.loc.x + output.size.w - width - DOCK_MARGIN
+                };
+                (
+                    (
+                        x,
+                        output.loc.y + MENU_BAR_HEIGHT + (usable_height - height) / 2,
+                    ),
+                    (width, height),
+                )
+            }
+        };
+        Rectangle::new(location.into(), size.into())
+    }
+
+    pub(crate) fn set_dock_layout(&mut self, auto_hide: bool, size: DockSize, edge: DockEdge) {
+        if (self.dock_auto_hide, self.dock_size, self.dock_edge) != (auto_hide, size, edge) {
             self.dock_auto_hide = auto_hide;
             self.dock_size = size;
+            self.dock_edge = edge;
             self.dock_pointer_revealed = false;
             self.refresh_output_surfaces();
             self.refresh_modal_pointer();
@@ -74,20 +148,34 @@ impl Luma {
         let revealed = position
             .zip(self.output_rect())
             .is_some_and(|(point, output)| {
-                let dock = self.dock_bounds(output);
+                let mut strip = self.dock_bounds(output);
+                // A revealed Dock stays open while crossing the margin back
+                // to its edge. A hidden Dock uses only the outer four pixels.
+                let right = output.loc.x + output.size.w;
                 let bottom = output.loc.y + output.size.h;
-                // Cross the four-pixel bottom edge to open. The same horizontal
-                // strip retains the Dock as the pointer crosses its bottom margin.
-                let top = if self.dock_pointer_revealed {
-                    dock.loc.y
-                } else {
-                    bottom - 4
-                };
-                !self.session_locked()
-                    && point.x >= f64::from(dock.loc.x)
-                    && point.x < f64::from(dock.loc.x + dock.size.w)
-                    && point.y >= f64::from(top)
-                    && point.y < f64::from(bottom)
+                match self.dock_edge {
+                    DockEdge::Bottom => {
+                        if !self.dock_pointer_revealed {
+                            strip.loc.y = bottom - 4;
+                        }
+                        strip.size.h = bottom - strip.loc.y;
+                    }
+                    DockEdge::Left => {
+                        strip.size.w = if self.dock_pointer_revealed {
+                            strip.loc.x + strip.size.w - output.loc.x
+                        } else {
+                            4
+                        };
+                        strip.loc.x = output.loc.x;
+                    }
+                    DockEdge::Right => {
+                        if !self.dock_pointer_revealed {
+                            strip.loc.x = right - 4;
+                        }
+                        strip.size.w = right - strip.loc.x;
+                    }
+                }
+                !self.session_locked() && strip.to_f64().contains(point)
             });
         self.needs_redraw |= self.dock_pointer_revealed != revealed;
         self.dock_pointer_revealed = revealed;
