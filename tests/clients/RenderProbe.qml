@@ -10,6 +10,7 @@ ApplicationWindow {
     color: "#f8f6f2"
     property int sequence: 0
     property bool continuousMotion: false
+    property bool pointerLatency: false
     onFrameSwapped: if (typeof probeTiming !== "undefined" && probeTiming) probeTiming.frame(sequence)
     Item {
         anchors.fill: parent
@@ -39,6 +40,16 @@ ApplicationWindow {
         MouseArea {
             x: 640; y: 8; width: 244; height: 36
             onPressed: root.startSystemMove()
+        }
+        MouseArea {
+            x: parent.width / 2; y: 52
+            width: parent.width / 2; height: parent.height / 2 - y
+            enabled: root.pointerLatency
+            acceptedButtons: Qt.LeftButton
+            onPressed: {
+                if (typeof probeTiming !== "undefined" && probeTiming) probeTiming.pointer(root.sequence + 1);
+                root.sequence += 1;
+            }
         }
         Column {
             x: 24; y: 72; spacing: 14

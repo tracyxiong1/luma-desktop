@@ -27,6 +27,10 @@ class Timing(QObject):
         self.samples[sequence] = {'key_ns': time.monotonic_ns()}
 
     @Slot(int)
+    def pointer(self, sequence):
+        self.samples[sequence] = {'pointer_ns': time.monotonic_ns()}
+
+    @Slot(int)
     def frame(self, sequence):
         sample = self.samples.get(sequence)
         if sample is not None and 'frame_swapped_ns' not in sample:
@@ -44,7 +48,8 @@ class Timing(QObject):
 
 workload = sys.argv[1:] == ['--background-load']
 motion = sys.argv[1:] == ['--continuous-motion']
-app = QGuiApplication(sys.argv[:1] if workload or motion else sys.argv)
+pointer_latency = sys.argv[1:] == ['--pointer-latency']
+app = QGuiApplication(sys.argv[:1] if workload or motion or pointer_latency else sys.argv)
 app.setDesktopFileName('org.luma.LatencyLoad' if workload else 'org.luma.RenderProbe')
 app.setApplicationName('Luma Latency Load' if workload else 'Luma Render Probe')
 engine = QQmlApplicationEngine()
@@ -53,6 +58,8 @@ timing = Timing(timing_path) if timing_path else None
 engine.rootContext().setContextProperty('probeTiming', timing)
 if motion:
     engine.setInitialProperties({'continuousMotion': True})
+if pointer_latency:
+    engine.setInitialProperties({'pointerLatency': True})
 engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name('LatencyLoad.qml' if workload else 'RenderProbe.qml'))))
 if not engine.rootObjects():
     raise SystemExit(1)

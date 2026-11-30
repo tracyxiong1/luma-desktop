@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Measure browser keydown to decoded canvas and optional Xvfb window pixels."""
+"""Measure browser input to decoded canvas and optional Xvfb window pixels."""
 import argparse
 import hashlib
 from http.client import HTTPConnection
@@ -99,7 +99,7 @@ def calibrate(rate, delay):
         worker.join(3)
 
 
-OBSERVER = """async ({marker, sequence, rfbTiming, motionPoints}) => {
+OBSERVER = """async ({marker, sequence, rfbTiming, motionPoints, inputKind}) => {
   if (window.latency) window.latency.stop();
   const canvas = document.querySelector('#desktop canvas');
   const ctx = canvas.getContext('2d');
@@ -161,8 +161,11 @@ OBSERVER = """async ({marker, sequence, rfbTiming, motionPoints}) => {
     };
   }
 
-  function key(event) {
-    if (event.code !== 'Space' || event.repeat) return;
+  const eventName = inputKind === 'pointer' ? 'pointerdown' : 'keydown';
+  function beginInput(event) {
+    if (inputKind === 'pointer') {
+      if (event.target !== canvas || event.pointerType !== 'mouse' || event.button !== 0) return;
+    } else if (event.code !== 'Space' || event.repeat) return;
     if (pending) { state.error = 'Overlapping measurement inputs'; return; }
     const now = performance.now();
     pending = {sequence: ++state.sequence, start_ms: now, last_missing_ms: now, trusted: event.isTrusted};
@@ -192,11 +195,11 @@ OBSERVER = """async ({marker, sequence, rfbTiming, motionPoints}) => {
     }
     raf = requestAnimationFrame(frame);
   }
-  window.addEventListener('keydown', key, true);
+  window.addEventListener(eventName, beginInput, true);
   state.stop = () => {
     active = false;
     cancelAnimationFrame(raf);
-    window.removeEventListener('keydown', key, true);
+    window.removeEventListener(eventName, beginInput, true);
     restoreRfb();
   };
   window.latency = state;
@@ -344,18 +347,20 @@ def clock_bounds(anchors):
     return lower, upper
 
 
-def attach_segments(samples, qt_marks, bounds):
+def attach_segments(samples, qt_marks, bounds, event):
     lower, upper = bounds
     for sample in samples:
         mark = qt_marks[str(sample['sequence'])]
-        key_ns, swap_ns = mark['key_ns'], mark['frame_swapped_ns']
+        input_ns, swap_ns = mark[f'{event}_ns'], mark['frame_swapped_ns']
         start_ns = round(sample['start_ms'] * 1_000_000)
         observed_ns = round(sample['observed_ms'] * 1_000_000)
-        assert swap_ns >= key_ns, mark
-        sample.update(qt_marks=mark, qt_key_to_swap_ms=(swap_ns - key_ns) / 1_000_000,
-                      dom_to_qt_key_ms=[(key_ns - start_ns - offset) / 1_000_000 for offset in (upper, lower)],
-                      qt_swap_to_canvas_ms=[(observed_ns + offset - swap_ns) / 1_000_000 for offset in (lower, upper)])
-        assert sample['dom_to_qt_key_ms'][1] >= 0 and observed_ns + upper >= key_ns, sample
+        assert swap_ns >= input_ns, mark
+        arrival = [(input_ns - start_ns - offset) / 1_000_000 for offset in (upper, lower)]
+        sample.update(qt_marks=mark, qt_swap_to_canvas_ms=[(observed_ns + offset - swap_ns) / 1_000_000
+                                                          for offset in (lower, upper)])
+        sample[f'qt_{event}_to_swap_ms'] = (swap_ns - input_ns) / 1_000_000
+        sample[f'dom_to_qt_{event}_ms'] = arrival
+        assert arrival[1] >= 0 and observed_ns + upper >= input_ns, sample
         if rfb := sample.get('rfb'):
             rfb_begin_ns = round(rfb['start_ms'] * 1_000_000)
             assert rfb['start_ms'] <= rfb['complete_ms'] <= sample['observed_ms']
@@ -481,7 +486,9 @@ def main():
     parser.add_argument('--mixed-dpi-dual-output', action='store_true',
                         help='place one moving load window on each output of a 1×/1.25× virtual desktop')
     parser.add_argument('--input-output', choices=('primary', 'secondary'), default='primary',
-                        help='display on which the measured application receives keyboard input')
+                        help='display on which the measured application receives input')
+    parser.add_argument('--input-kind', choices=('keyboard', 'pointer'), default='keyboard',
+                        help='sample Space keydown or a left mouse press')
     parser.add_argument('--bandwidth-saving', action='store_true',
                         help='enable the viewer’s lossless bandwidth-saving option')
     parser.add_argument('--rfb-timing', action='store_true',
@@ -492,6 +499,7 @@ def main():
                         help='also observe numbered pixels on the Chromium window in its private Xvfb')
     args = parser.parse_args()
     args.rfb_timing = args.rfb_timing or args.host_timing or args.browser_window_timing
+    event = 'pointer' if args.input_kind == 'pointer' else 'key'
     if not 20 <= args.samples <= 1000:
         parser.error('samples must be in 20..1000')
     run = args.report_dir.resolve() if args.report_dir else (
@@ -523,6 +531,9 @@ def main():
         launcher = [sys.executable, str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
                     'launch', '--bundle', bundle_name, '--']
         prepare_fixture = runpy.run_path(str(product_root/'scripts/qt_runtime.py'))['prepare']
+    client_script = product_root/'tests/clients/render_probe.py'
+    if event == 'pointer' and b'--pointer-latency' not in client_script.read_bytes():
+        parser.error('the selected release does not include the pointer latency fixture')
     harness = ('scripts/measure-latency.py', 'scripts/network_fault.py', 'scripts/browser_fixture.py',
                'scripts/display_lease.py', 'scripts/control_client.py', 'scripts/validation.py',
                'scripts/validation_dock.py', 'scripts/validation_remote.py', 'scripts/capture.py')
@@ -534,8 +545,9 @@ def main():
                'tests/clients/x11_frame_marker.c')
     source_files = {path: ROOT/path for path in harness}
     source_files.update((path, product_root/path) for path in runtime)
-    result = {'scope': 'trusted CDP browser keydown through RFB/native Qt to canvas pixel observation',
+    result = {'scope': 'trusted CDP browser input through RFB/native Qt to canvas pixel observation',
               'input_to_photon': False, 'gpu_validation': False, 'cases': [], 'warmup_count': 10,
+              'input_kind': args.input_kind,
               'background_load': args.background_load,
               'mixed_dpi_dual_output': args.mixed_dpi_dual_output,
               'input_output': args.input_output,
@@ -593,7 +605,7 @@ def main():
         qt_env, fixture_qt = prepare_fixture(fixture_env, 'luma')
         if manifest:
             assert fixture_qt == session['qt_build']
-        probe = [str(product_root/'.local/venv/bin/python'), str(product_root/'tests/clients/render_probe.py')]
+        probe = [str(product_root/'.local/venv/bin/python'), str(client_script)]
         with sync_playwright() as playwright, ControlClient(session['runtime']) as control:
             browser = BrowserFixture(run, playwright)
             browser_pids = [p.pid for p in browser.children]
@@ -636,8 +648,9 @@ def main():
                 wait_for_frame_encoding(exporter_log, encoding, switch_offset if changed else export_offset)
                 browser.focus()
                 if fixture is None:
+                    fixture_command = [*probe, '--pointer-latency'] if event == 'pointer' else probe
                     with (run / 'render-probe.log').open('wb') as log:
-                        fixture = subprocess.Popen(probe, env=qt_env, stdin=subprocess.PIPE, stdout=log,
+                        fixture = subprocess.Popen(fixture_command, env=qt_env, stdin=subprocess.PIPE, stdout=log,
                                                    stderr=log, start_new_session=True)
                 def settled(focused=False, target=None):
                     desktop = control.state()['state']
@@ -710,6 +723,10 @@ def main():
                 if args.background_load:
                     workload_identity, load_before = observe_workload(page, control, outputs, workload_identity, run, session)
                     result['workload_windows'] = workload_identity
+                if event == 'pointer':
+                    click_point = browser_position(canvas.bounding_box(), outputs,
+                        geom['x'] + geom['width'] * .75, geom['y'] + geom['height'] * .25)
+                    page.mouse.move(*click_point)
                 marker = frame_marker(outputs, geom, target['scale'])
                 if args.host_timing:
                     host_path = run / f'host-{scale:g}-{name}.jsonl'
@@ -725,7 +742,7 @@ def main():
                     wait_for_marker(browser_probe, browser_path, sequence)
                 stage = clock_anchors(page)
                 initial = page.evaluate(OBSERVER, dict(marker=marker,
-                                                       sequence=sequence, rfbTiming=args.rfb_timing,
+                                                       sequence=sequence, rfbTiming=args.rfb_timing, inputKind=args.input_kind,
                                                        motionPoints=load_before['points'] if args.mixed_dpi_dual_output else []))
                 assert initial == sequence, (initial, sequence)
                 redraw_before = control.request('metrics')
@@ -734,7 +751,10 @@ def main():
                 for index in range(args.samples + 10):
                     spacing.append(rng.uniform(5, 45))
                     page.wait_for_timeout(spacing[-1])
-                    page.keyboard.press('Space')
+                    if event == 'pointer':
+                        page.mouse.click(*click_point)
+                    else:
+                        page.keyboard.press('Space')
                     page.wait_for_function('(n) => window.latency.error || window.latency.samples.length === n', arg=index + 1, timeout=7000)
                     error = page.evaluate('latency.error')
                     assert not error, error
@@ -772,9 +792,9 @@ def main():
                     assert [row['sequence'] for row in browser_rows] == [s['sequence'] for s in state['samples']]
                     for sample, row in zip(state['samples'], browser_rows):
                         sample['browser_window_observed_ns'] = row['observed_ns']
-                attach_segments(state['samples'], marks, bounds)
+                attach_segments(state['samples'], marks, bounds, event)
                 for sample, idle in zip(state['samples'], spacing):
-                    sample['requested_idle_before_key_ms'] = idle
+                    sample[f'requested_idle_before_{event}_ms'] = idle
                 assert all(s['trusted'] for s in state['samples'])
                 assert [s['sequence'] for s in state['samples']] == list(range(sequence + 1, sequence + args.samples + 11))
                 sequence = state['sequence']
@@ -782,8 +802,8 @@ def main():
                 measured = state['samples'][10:]
                 relay = proxy.latest() if proxy else None
                 segments = {}
-                bounded = ['dom_to_qt_key_ms', 'qt_swap_to_canvas_ms']
-                local = ['qt_key_to_swap_ms', 'observation_window_ms']
+                bounded = [f'dom_to_qt_{event}_ms', 'qt_swap_to_canvas_ms']
+                local = [f'qt_{event}_to_swap_ms', 'observation_window_ms']
                 if args.rfb_timing:
                     bounded.append('qt_swap_to_rfb_start_ms')
                     local.extend(('rfb_update_ms', 'rfb_complete_to_sample_ms'))
