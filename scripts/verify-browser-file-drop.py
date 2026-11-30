@@ -27,12 +27,13 @@ HTML = '''<!doctype html>
 <input id="upload" type="file" multiple aria-label="Choose or drop files"
        style="position:fixed;inset:0;width:100%;height:100%;background:#ecf1fb">
 <script>
-const state = {enters: 0, leaves: 0, drops: 0, changes: 0, types: [], files: [], error: null};
+const state = {enters: 0, leaves: 0, drops: 0, changes: 0, types: [], hoverFileCount: 0, files: [], error: null};
 const field = document.getElementById('upload');
 field.addEventListener('dragenter', event => {
     if (event.isTrusted) {
         state.enters++;
         state.types = [...event.dataTransfer.types];
+        state.hoverFileCount = event.dataTransfer.files.length;
     }
 });
 field.addEventListener('dragleave', event => {
@@ -57,10 +58,23 @@ field.addEventListener('change', async event => {
 '''
 
 
-def exercise(desk, browser_dir, sources, record):
+def exercise(desk, browser_dir, sources, record, *, backend):
     files = desk.open_app('Files', FILES)
-    chrome = desk.open_app('Chrome file upload check', 'google-chrome', desktop_id=DESKTOP_ID)
-    assert files['backend'] == chrome['backend'] == 'wayland'
+    desk.request_app(DESKTOP_ID)
+
+    def chrome_window():
+        return next((window for window in desk.state()['windows']
+                     if ((window['app_id'] or '').casefold() == 'google-chrome' and window['backend'] == backend
+                         and window['mapped'] and window['visible'] and window['buffer'])), None)
+
+    try:
+        chrome = wait(chrome_window, 'Chrome file upload check mapped')
+    except AssertionError:
+        windows = [{key: w[key] for key in ('id', 'pid', 'title', 'app_id', 'backend', 'mapped', 'visible')}
+                   for w in desk.state()['windows']]
+        (desk.run.parent/'failed-chrome-map.json').write_text(json.dumps(windows, indent=2)+'\n')
+        raise
+    assert files['backend'] == 'wayland' and chrome['backend'] == backend
 
     def tile(window, side):
         activate_window_menu(desk.control, desk.run, window['id'], desk.send, operation='tile_' + side)
@@ -125,7 +139,7 @@ def exercise(desk, browser_dir, sources, record):
             desk.send('mousemove', *destination, 'sleep', .08, 'mousemove', destination[0]+2, destination[1])
             entered = wait(lambda: state if (state := chrome_state())['enters'] > before else None,
                            'Chrome sees a trusted dragenter')
-            assert 'Files' in entered['types'], entered
+            assert 'Files' in entered['types'] and entered['hoverFileCount'] == 0, entered
 
         def no_grab():
             status = metrics()
@@ -175,7 +189,7 @@ def exercise(desk, browser_dir, sources, record):
         activate_files()
         start_drag()
         desk.send('mouseup', 1)
-        original = desk.window('google-chrome')
+        original = chrome_window()
         assert (original['id'], original['pid']) == (chrome['id'], chrome['pid'])
         record('a fresh drag in the original Chrome window works after cancellation', contents=expect_files(2))
 
@@ -183,6 +197,7 @@ def exercise(desk, browser_dir, sources, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--chrome', type=Path, default=Path('/usr/bin/google-chrome-stable'))
+    parser.add_argument('--backend', choices=('wayland', 'x11'), default='wayland')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--remote-input', action='store_true')
     args = parser.parse_args()
@@ -198,7 +213,7 @@ def main():
     output.mkdir(parents=True, exist_ok=True)
     base = Path(tempfile.mkdtemp(prefix='chrome-file-drop-', dir=output))
     print(base, flush=True)
-    result = dict(passed=False, checks=[], remote_input=args.remote_input,
+    result = dict(passed=False, checks=[], remote_input=args.remote_input, backend=args.backend,
                   chrome=subprocess.check_output([args.chrome, '--version'], text=True).strip(),
                   verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
     if bundle:
@@ -221,15 +236,18 @@ def main():
                 path.write_bytes(payload)
                 sources[path] = (path.stat().st_ino, payload)
             install_fixture_entry(profile/'data', DESKTOP_ID, 'Chrome file upload check',
-                                  [args.chrome, '--ozone-platform=wayland', '--disable-gpu', '--no-first-run',
+                                  [args.chrome, '--ozone-platform='+args.backend, '--disable-gpu', '--no-first-run',
                                    '--no-default-browser-check', '--disable-background-networking',
                                    '--disable-component-update', f'--user-data-dir={browser_dir}',
                                    '--remote-debugging-port=0', 'about:blank'],
                                   visible=True, app_ids=('google-chrome',))
             live = base/'live'
+            flags = ('--profile', bundle['profile'] if bundle else 'release')
+            if args.backend == 'x11':
+                flags += ('--with-x11',)
             with helpers['launch'](live, home, profile, remote=args.remote_input, demo=False,
                                    session_root=product, launcher=launcher,
-                                   extra_args=('--profile', bundle['profile'] if bundle else 'release')) as (process, session):
+                                   extra_args=flags) as (process, session):
                 result['compositor'] = session['compositor_build']
                 if bundle:
                     binary = product/'target'/bundle['profile']/'luma-compositor'
@@ -238,7 +256,7 @@ def main():
                     remote = RemoteInput(session, live, control) if args.remote_input else None
                     desk = helpers['Desktop'](live, session, control, remote)
                     try:
-                        exercise(desk, browser_dir, sources, record)
+                        exercise(desk, browser_dir, sources, record, backend=args.backend)
                     finally:
                         if desk.remote:
                             desk.remote.close(control)

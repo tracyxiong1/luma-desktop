@@ -1,0 +1,28 @@
+diff --git a/src/xwayland/xwm/xdnd.rs b/src/xwayland/xwm/xdnd.rs
+index 79c9c28..a02f766 100644
+--- a/src/xwayland/xwm/xdnd.rs
++++ b/src/xwayland/xwm/xdnd.rs
+@@ -430,9 +430,21 @@ impl X11Wm {
+                 true
+             }
+             atom if atom == atoms.TEXT_URI_LIST
+-                && drag.dropped.is_some()
+-                && drag.transfer.is_none() =>
++                && (drag.dropped.is_some() || request.requestor == drag.target.window_id())
++                && drag.transfer.as_ref().is_none_or(|transfer| {
++                    transfer.token.is_none() && (!transfer.incr || transfer.sent_finished)
++                }) =>
+             {
++                // Some X11 clients fetch the offered URI list to decide
++                // whether they accept XdndPosition. During hover the request
++                // must address the exact hit-tested window; the broader
++                // same-client requestor rule only applies after release.
++                if let Some(requestor) = drag.subscribed_requestor.take() {
++                    conn.change_window_attributes(
++                        requestor,
++                        &ChangeWindowAttributesAux::new().event_mask(EventMask::NO_EVENT),
++                    )?.ignore_error();
++                }
+                 if !self
+                     .windows
+                     .iter()

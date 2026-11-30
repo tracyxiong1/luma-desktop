@@ -212,3 +212,5 @@ Smithay 补丁 `0046-draw-requested-x11-window-captions.patch` 为在映射时�
 Smithay 补丁 `0047-rasterize-x11-caption-text.patch` 让 Luma 提供 X11 标题文字位图。合成器链接宿主的 Pango、Cairo 和 Fontconfig，在私有字体映射中加载会话的锁定字体。Debian 发布包声明所需运行库。[多语言标题验证](docs/verification/2026-12-01-m1-electron-window-frame.md#多语言标题)
 
 Smithay 补丁 `0048-refresh-live-x11-window-captions.patch` 允许已有 X11 外框更新标题栏和可用按钮。Luma 按新装饰重新配置同一外框，并保留浮动还原所用的客户区尺寸。
+
+Smithay 补丁 `0049-serve-xdnd-uris-to-the-hovered-window.patch` 支持读取 URI 来决定是否接受拖放的 X11 客户端。释放前的 `text/uri-list` 转换绑定实际命中的目标窗口。[Chrome 运行验证](docs/verification/2026-11-30-m3-chrome-file-drop.md#xwayland-chrome)
