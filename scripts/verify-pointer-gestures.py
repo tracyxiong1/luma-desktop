@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import runpy
 import secrets
 import shlex
@@ -351,7 +352,7 @@ def exercise_modal_touch(send, move, keyboard, host, control, session, run, stac
         stop(fixture)
 
 
-def exercise_caption_touch(send, move, keyboard, host, control, session, result, record):
+def exercise_caption_touch(send, move, keyboard, host, control, session, result, record, *, dual=False):
     display, authority = session['xwayland_display'], session['xwayland_authority']
     env = dict(os.environ, DISPLAY=display, XAUTHORITY=authority)
     client = X11Windows(display, authority)
@@ -364,9 +365,25 @@ def exercise_caption_touch(send, move, keyboard, host, control, session, result,
     def current():
         return next((w for w in control.state()['state']['windows'] if w.get('x11_id') == xid), None)
 
+    outputs = control.state()['state']['outputs']
+    if dual:
+        assert [output['scale'] for output in outputs] == [1, 1.5]
+        assert all(output['y'] == 0 and output['rotation'] == 0 for output in outputs)
+
+    def pixel(point):
+        x, y = point
+        origin = 0
+        for output in outputs:
+            if output['x'] <= x < output['x']+output['width']:
+                scale = output['scale']
+                return origin+(x-output['x'])*scale, y*scale
+            origin += output['physical_width']
+        raise AssertionError(f'Point {point} outside the touch fixture outputs')
+
     def contact(operation, ident, point):
         offset = host['geometry_offset']
-        send(operation, id=ident, x=host['x']-offset['x']+point[0], y=host['y']-offset['y']+point[1])
+        x, y = pixel(point)
+        send(operation, id=ident, x=host['x']-offset['x']+x, y=host['y']-offset['y']+y)
 
     def tap(ident, point):
         contact('touch_down', ident, point)
@@ -385,13 +402,82 @@ def exercise_caption_touch(send, move, keyboard, host, control, session, result,
         keyboard('key', character)
         wait(lambda: client.keys(xid, character) == 1, 'the original X11 client receives '+character)
 
+    def client_size():
+        info = subprocess.check_output(['xwininfo', '-id', str(xid)], env=env, text=True, timeout=5)
+        return tuple(map(int, re.findall(r'^\s*(?:Width|Height):\s*(\d+)', info, re.M)))
+
     try:
         decoration(1)
         client.map(xid)
         original = wait(lambda: settled(visible=True, height=230), 'the decorated X11 client maps')
-        result['caption_touch'] = {'x11_id':xid, 'window':original['id'], 'before':original}
+        trace = {'x11_id': xid, 'window': original['id'], 'before': original, 'outputs': outputs}
+        result['caption_touch'] = trace
+        if dual:
+            primary, secondary = outputs
+            width = original['width']
+
+            def relocate(ident, window, output):
+                start = window['x']+70, window['y']+15
+                target = (output['x']+(output['width']-width)//2+70,
+                          output['work_area']['y']+165)
+                final_x, final_y = target[0]-70, target[1]-15
+                contact('touch_down', ident, start)
+                contact('touch_motion', ident, target)
+                w = wait(lambda: settled(x=final_x, y=final_y, width=width, height=230),
+                         'the original window is fully on the target output while the contact is held')
+                assert w['id'] == original['id'] and client_size() == (300, 200)
+                return w
+
+            move(*pixel((original['x']+70, original['y']+15)))
+            wait(lambda: control.request('metrics')['pointer_window'] == original['id'], 'the starting title is exposed')
+            secondary_window = relocate(112, original, secondary)
+            trace['secondary_held'] = secondary_window
+            record('a single held native contact moves the original title across the 1x to 1.5x seam')
+
+            decoration(0)
+            marker = 'Luma Touch Caption on Secondary'
+            subprocess.run(['xprop', '-id', str(xid), '-f', '_NET_WM_NAME', '8u', '-set',
+                            '_NET_WM_NAME', marker], env=env, check=True, timeout=5)
+            wait(lambda: settled(title=marker, height=230), 'XWM sees the later title while drag keeps the old inset')
+            send('touch_up', id=112)
+            wait(lambda: settled(x=secondary_window['x'], y=secondary_window['y'], height=200),
+                 'the deferred caption change applies on the secondary at release')
+            assert client_size() == (300, 200)
+            key('s')
+            record('a deferred decoration change takes effect on the new output after the touch releases')
+
+            decoration(1)
+            secondary_window = wait(lambda: settled(height=230), 'the secondary title redraws')
+            work = secondary['work_area']
+            tap(113, button(secondary_window, 45))
+            filled = wait(lambda: settled(x=work['x'], y=work['y'], width=work['width'], height=work['height'],
+                                            maximized_horizontal=True, maximized_vertical=True),
+                          'a physical touch at the scaled button fills only the secondary work area')
+            trace['secondary_filled'] = filled
+            tap(114, button(filled, 45))
+            restored = wait(lambda: settled(x=secondary_window['x'], y=secondary_window['y'], width=width,
+                                               height=230, maximized_horizontal=False, maximized_vertical=False),
+                            'the secondary restore button recovers the original floating bounds')
+            assert restored['id'] == original['id'] and client_size() == (300, 200)
+            key('r')
+            record('touching the scaled maximize and restore buttons preserves the original X11 client')
+
+            relocate(115, restored, primary)
+            send('touch_cancel')
+            wait(lambda: settled(x=restored['x'], y=restored['y'], height=230),
+                 'canceling the crossing returns the window to the secondary')
+            record('host cancellation of a cross-output title drag restores the original secondary location')
+
+            returned = relocate(116, restored, primary)
+            send('touch_up', id=116)
+            key('p')
+            assert settled(x=returned['x'], y=returned['y'], height=230) and client_size() == (300, 200)
+            trace['primary_return'] = returned
+            record('a fresh drag back to the primary ends normally and the original client still receives input')
+            return
+
         point = button(original, 45)
-        move(*point)
+        move(*pixel(point))
         wait(lambda: control.request('metrics')['pointer_window'] == original['id'], 'the caption is exposed')
         tap(101, point)
         filled = wait(lambda: settled(maximized_horizontal=True, maximized_vertical=True),
@@ -600,11 +686,13 @@ def main():
     parser.add_argument('--shell-touch', action='store_true', help='also tap actual Shell controls in the real session')
     parser.add_argument('--modal-touch', action='store_true', help='also exercise native touch with real GTK modal windows')
     parser.add_argument('--caption-touch', action='store_true', help='also exercise XWayland title bar touch')
+    parser.add_argument('--caption-touch-dual', action='store_true', help='drag an XWayland title across mixed-scale outputs')
     parser.add_argument('--workspace-touch', action='store_true', help='also switch workspaces with raw touchscreen contacts')
     parser.add_argument('--workspace-touch-dual', action='store_true',
                         help='exercise raw workspace touch with a mixed-scale secondary output')
     args = parser.parse_args()
     args.workspace_touch |= args.workspace_touch_dual
+    args.caption_touch |= args.caption_touch_dual
     args.touch |= args.screen_keyboard or args.shell_touch or args.workspace_touch or args.modal_touch or args.caption_touch
     if args.scroll and args.touch:
         parser.error('run scroll and direct touch probes separately')
@@ -644,8 +732,9 @@ def verify(args, product, launcher, build_profile, bundle=None):
                        if ROOT/path not in sources)
     source_files = {str(path.relative_to(ROOT)): product/path.relative_to(ROOT) for path in sources}
     source_files.update((str(path.relative_to(ROOT)), path) for path in fixtures)
+    mixed_output = args.workspace_touch_dual or args.caption_touch_dual
     result = dict(passed=False, gpu_validation=False, scroll=args.scroll, direct_touch=args.touch, shell_touch=args.shell_touch,
-                  workspace_touch=args.workspace_touch, mixed_output=args.workspace_touch_dual, checks=[],
+                  workspace_touch=args.workspace_touch, mixed_output=mixed_output, checks=[],
                   source_sha256={name: digest(path) for name, path in source_files.items()},
                   binaries={name: digest(path) for name, path in
                             [('outer_fixture', args.host), ('product_core', core), ('probe', probe)]})
@@ -882,7 +971,7 @@ def verify(args, product, launcher, build_profile, bundle=None):
                 options.append('--with-screen-keyboard')
             if args.caption_touch:
                 options.append('--with-x11')
-            if args.workspace_touch_dual:
+            if mixed_output:
                 options.extend(('--with-virtual-dual-output', '--virtual-secondary-scale', '1.5'))
             session = launch(stack, session_log, [*launcher, '--host-wayland',
                              host_socket, '--with-demo', '--session-profile', profile,
@@ -936,7 +1025,8 @@ def verify(args, product, launcher, build_profile, bundle=None):
                                    env=dict(os.environ, DISPLAY=display, XAUTHORITY=authority), check=True)
 
                 if args.caption_touch:
-                    exercise_caption_touch(send, move, native_keyboard, host_target, guest_control, model, result, record)
+                    exercise_caption_touch(send, move, native_keyboard, host_target, guest_control, model, result, record,
+                                           dual=args.caption_touch_dual)
 
                 if args.modal_touch:
                     exercise_modal_touch(send, move, native_keyboard, host_target, guest_control, model,
