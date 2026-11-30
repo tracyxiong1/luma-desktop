@@ -60,7 +60,7 @@ def main():
     library = layout/'usr/lib/luma-desktop'
     launcher = layout/'usr/bin/luma-desktop'
     environment = dict(os.environ, HOME=str(home), XDG_STATE_HOME=str(state))
-    sources = ('scripts/releasectl.py', 'scripts/release_deb.py', 'scripts/release_archive.py',
+    sources = ('scripts/releasectl.py', 'scripts/release_deb.py', 'scripts/release_archive.py', 'scripts/profile_record.py',
                'scripts/verify-system-release-bundles.py', 'scripts/verify-release-bundle.py',
                'scripts/verify-remote-release-bundle.py', 'scripts/validation_remote.py')
     if args.screencast:
@@ -176,7 +176,7 @@ def main():
         dpkg('--install', packages['launcher-final']['archive'], packages['before']['archive'])
         assert installed('launcher-final') and installed('before') and not installed('after')
         assert cli('status')['active'] is None and (store/'versions').is_dir()
-        for name in ('releasectl.py', 'release_archive.py', 'release_deb.py'):
+        for name in ('releasectl.py', 'release_archive.py', 'release_deb.py', 'profile_record.py'):
             assert sha(library/'launcher'/name) == sha(ROOT/'scripts'/name)
         old_ref, old, old_manifest = release('before')
         assert cli('activate', old_ref)['active'] == old_ref

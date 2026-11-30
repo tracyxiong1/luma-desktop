@@ -81,7 +81,7 @@ def launcher_deb(output, version):
     def populate(stage):
         files = stage/SYSTEM_ROOT.relative_to('/')/'launcher'
         files.mkdir(parents=True)
-        for name in ('releasectl.py', 'release_archive.py', 'release_deb.py'):
+        for name in ('releasectl.py', 'release_archive.py', 'release_deb.py', 'profile_record.py'):
             shutil.copy2(Path(__file__).resolve().parent/name, files/name)
         wrapper = stage/'usr/bin/luma-desktop'
         wrapper.parent.mkdir(parents=True)
