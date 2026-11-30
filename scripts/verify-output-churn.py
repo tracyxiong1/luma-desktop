@@ -11,11 +11,16 @@ import socket
 import statistics
 import struct
 import subprocess
+import sys
+import tempfile
 import time
 import traceback
 
 from capture import capture
 from control_client import ControlClient
+from profile_record import write_private_json
+from releasectl import Releases
+from session_profile import SessionProfile
 from validation import wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
@@ -92,7 +97,7 @@ class FramebufferSample:
         return color, resized
 
 
-def exercise(control, remote, session, run, count, expect_shm, dock_rounds, result):
+def exercise(control, remote, session, run, count, expect_shm, dock_rounds, result, *, auto_hide):
     def state():
         return control.state()['state']
 
@@ -116,6 +121,18 @@ def exercise(control, remote, session, run, count, expect_shm, dock_rounds, resu
                 and manifest['shell_pid'] == session['shell_pid'] and shell().get('application_service_ready'))
 
     wait(ready_shell, 'original Shell registration, buffers and application directory ready')
+    if auto_hide:
+        wait(lambda: state().get('dock_auto_hide') is True, 'Shell applies the saved auto-hide preference')
+        remote.input('key', 'Super_L+F6')
+        wait(lambda: state()['dock_keyboard']['active'], 'real keyboard entry reveals the original Dock')
+        activate_window_menu(control, run, note, remote.input, operation='maximize')
+        wait(lambda: any(w['id'] == note and w['maximized'] and not w['layout_pending']
+                         for w in state()['windows']), 'the maximized Notes starts with the expanded work area')
+        if state()['dock_keyboard']['active']:
+            remote.input('key', 'Escape')
+            wait(lambda: not state()['dock_keyboard']['active'], 'exit the real Dock navigation after maximizing')
+        remote.input('key', 'Super_L+F6')
+        wait(lambda: state()['dock_keyboard']['active'], 'real navigation reveals the Dock before activation')
     activate_window_menu(control, run, note, remote.input)
     display = FramebufferSample(remote)
     wait(lambda: display.read(0, 0) is not None, 'initial RFB framebuffer')
@@ -147,10 +164,11 @@ def exercise(control, remote, session, run, count, expect_shm, dock_rounds, resu
         check['configuration_id'] = serial
         assert serial == before['configuration_id'] + 1, (before, reply)
 
-        def committed():
+        def committed(*, dock_visible):
             snapshot = state()
             output = snapshot['outputs'][0]
-            if (output['configuration_id'] != serial or output['pending_configuration_id'] is not None
+            if (output['configuration_id'] != serial or output['presented_configuration_id'] != serial
+                    or output['pending_configuration_id'] is not None
                     or [output[k] for k in ('width', 'height', 'scale')] != list(mode)
                     or [output[k] for k in ('physical_width', 'physical_height')] != physical):
                 return None
@@ -162,13 +180,22 @@ def exercise(control, remote, session, run, count, expect_shm, dock_rounds, resu
                 assert (w['pid'], w['window_generation']) == (original['pid'], original['window_generation']), w
                 assert 0 <= w['x'] < width and 0 <= w['y'] < height, w
             panels = {w['shell_panel']: w for w in snapshot['windows'] if w['pid'] == session['shell_pid']
-                      and w['mapped'] and w['visible'] and w['shell_panel'] in ('dock', 'menu_bar')}
-            if set(panels) != {'dock', 'menu_bar'} or not all(physical_buffer(w, scale) for w in panels.values()):
+                      and w['mapped'] and w['shell_panel'] in ('dock', 'menu_bar')}
+            if set(panels) != {'dock', 'menu_bar'}:
                 return None
             dock, bar = panels['dock'], panels['menu_bar']
-            if geometry(dock) != [(width - dock['width']) // 2, height - dock['height'] - 16, dock['width'], 88]:
+            dock_width = min(520, width - 32)
+            if (geometry(dock) != [(width - dock_width) // 2, height - 104, dock_width, 88]
+                    or dock['visible'] is not dock_visible or not bar['visible']):
                 return None
-            if geometry(bar) != [0, 0, width, 28] or not physical_buffer(by_id[note], scale):
+            if dock_visible and not physical_buffer(dock, scale):
+                return None
+            if (geometry(bar) != [0, 0, width, 28] or not physical_buffer(bar, scale)
+                    or not physical_buffer(by_id[note], scale)):
+                return None
+            if auto_hide and (not by_id[note]['maximized']
+                              or geometry(by_id[note]) != geometry(output['work_area'])
+                              or geometry(output['work_area']) != [0, 28, width, height - 28]):
                 return None
             # Use the layout snapshot received by the running Shell as well as
             # the compositor reply, so launcher coordinates belong to this mode.
@@ -177,14 +204,16 @@ def exercise(control, remote, session, run, count, expect_shm, dock_rounds, resu
             if not shell_outputs or shell_outputs[0]['configuration_id'] != serial:
                 return None
             launcher = diagnostic.get('switcher_ui', {}).get('buttons', {}).get('launcher')
-            if not launcher or not launcher['visible'] or not launcher['enabled']:
+            if dock_visible and (not launcher or not launcher['visible'] or not launcher['enabled']):
                 return None
             metrics = control.request('metrics')
-            if not {dock['id'], bar['id'], note} <= set(metrics['presented_windows']):
+            if (not {bar['id'], note} <= set(metrics['presented_windows'])
+                    or (dock['id'] in metrics['presented_windows']) is not dock_visible):
                 return None
             return output, by_id, dock, bar, launcher
 
-        output, windows, dock, bar, launcher = wait(committed, f'committed output and client layout for {mode}', 7)
+        output, windows, dock, bar, launcher = wait(lambda: committed(dock_visible=not auto_hide),
+                                                     f'committed output and client layout for {mode}', 7)
         check['work_area'] = output['work_area']
         check['dock'], check['bar'] = geometry(dock), geometry(bar)
         check['window_rectangles'] = {kind: geometry(windows[w['id']]) for kind, w in originals.items()}
@@ -196,6 +225,13 @@ def exercise(control, remote, session, run, count, expect_shm, dock_rounds, resu
             check['new_framebuffer'] = False
         check['commit_and_framebuffer_ms'] = round((time.monotonic() - requested_at) * 1000, 2)
 
+        if auto_hide:
+            edge = [physical[0] // 2, physical[1] - 2]
+            remote.input('mousemove', *edge)
+            _, _, shown, _, launcher = wait(lambda: committed(dock_visible=True),
+                                            'the actual bottom edge reveals the current Dock', 7)
+            assert shown['id'] == dock['id']
+            check['edge_reveal'] = edge
         point = [round((dock['x'] + launcher['x'] + launcher['width'] / 2) * scale),
                  round((dock['y'] + launcher['y'] + launcher['height'] / 2) * scale)]
         sample = (round(point[0] - 18 * scale), point[1])
@@ -223,6 +259,16 @@ def exercise(control, remote, session, run, count, expect_shm, dock_rounds, resu
         editor = windows[note]
         editor_point = [round((editor['x'] + 110) * scale), round((editor['y'] + 150) * scale)]
         move(editor_point, note)
+        if auto_hide:
+            _, hidden_windows, hidden, _, _ = wait(lambda: committed(dock_visible=False),
+                                                   'moving out of the Dock restores the expanded view', 7)
+            assert hidden['id'] == dock['id'] and geometry(hidden_windows[note]) == geometry(editor)
+            move(point, note)
+            pixel = wait(lambda: color if (color := display.read(*sample)) not in (None, rgb)
+                         and display.size == physical else None, 'lossless RFB reads the underlying window', 8)
+            check['hidden_sample'] = dict(point=sample, pixel=pixel, pointer_target=note,
+                                          qt_rect=geometry(hidden_windows[note]))
+            move(editor_point, note)
         remote.input('click', 1)
         wait(lambda: selected(note)['active'], 'actual click focuses original Notes', 4)
         text = f'output-{index + 1}'
@@ -251,6 +297,9 @@ def exercise(control, remote, session, run, count, expect_shm, dock_rounds, resu
     for round_number in range(1, dock_rounds + 1):
         for kind, original in originals.items():
             result['last_activation_attempt'] = {'round': round_number, 'client': kind}
+            if auto_hide:
+                remote.input('key', 'Super_L+F6')
+                wait(lambda: state()['dock_keyboard']['active'], 'keyboard reveals the Dock for original activation')
             activate_window_menu(control, run, original['id'], remote.input)
             wait(lambda: selected(original['id'])['active'], f'original {kind} still accepts Dock activation', 5)
             result.setdefault('final_activations', []).append(original['id'])
@@ -266,6 +315,8 @@ def main():
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--expect-shm', action='store_true', help='require actual MIT-SHM uploads throughout the test')
     parser.add_argument('--dock-rounds', type=int, default=1, help='repeat Dock activation of all four original windows')
+    parser.add_argument('--dock-auto-hide', action='store_true', help='verify both Dock hit-test states every cycle')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     if args.cycles < 1 or args.dock_rounds < 1:
         parser.error('--cycles and --dock-rounds must be positive')
@@ -278,17 +329,41 @@ def main():
                ROOT / 'dependencies/smithay/source.json', ROOT / 'dependencies/remote-exporter/source.json',
                *(ROOT / 'scripts' / name for name in ('run-session.sh', 'run-session.py', 'validation.py',
                   'validation_dock.py', 'validation_remote.py', 'verify-remote-input-integration.py',
-                  'control_client.py', 'capture.py'))]
+                  'control_client.py', 'capture.py', 'appearance.py', 'appearance_preferences.py'))]
     hashes = {str(path.relative_to(ROOT)): digest(path) for path in sources}
     result = dict(scope='isolated Xvfb output, RFB output, input and lossless pixel samples, native screenshot samples',
                   requested_cycles=args.cycles, requested_profile=args.profile, expect_shm=args.expect_shm,
-                  dock_rounds=args.dock_rounds, source_sha256=hashes, cycles=[], passed=False)
+                  dock_rounds=args.dock_rounds, dock_auto_hide=args.dock_auto_hide,
+                  source_sha256=hashes, cycles=[], passed=False)
+    product, launcher = ROOT, [str(ROOT / 'scripts/run-session.sh')]
+    if args.installed_bundle:
+        store, name = args.installed_bundle
+        release = Releases(Path(store))
+        product, manifest = release.validate(name)
+        assert manifest['profile'] == args.profile
+        launcher = [sys.executable, '-B', str(ROOT/'scripts/releasectl.py'), '--store', str(release.store),
+                    'launch', '--bundle', name, '--']
+        result['bundle'] = manifest
+    profile = tempfile.TemporaryDirectory(prefix='luma-churn-profile-') if args.dock_auto_hide else None
+    flags = []
+    if profile:
+        profile_path = Path(profile.name) / 'profile'
+        lease = SessionProfile(profile_path)
+        try:
+            path = Path(lease.environment()['XDG_CONFIG_HOME']) / 'luma/appearance.json'
+            path.parent.mkdir(mode=0o700)
+            write_private_json(path, dict(version=1, scheme='light', dock_auto_hide=True))
+        finally:
+            lease.close()
+        flags = ['--session-profile', str(profile_path)]
+    print(run, flush=True)
     env = dict(os.environ)
-    for name in ('WAYLAND_DEBUG', 'LUMA_CLIENT_WAYLAND_DEBUG', 'DBUS_SESSION_BUS_ADDRESS', 'AT_SPI_BUS_ADDRESS'):
-        env.pop(name, None)
-    process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-demo', '--with-gtk', '--with-chromium',
-                                '--with-x11', '--with-remote', '--profile', args.profile, '--output-dir', str(run)],
-                               cwd=ROOT, env=env,
+    for variable in ('WAYLAND_DEBUG', 'LUMA_CLIENT_WAYLAND_DEBUG', 'DBUS_SESSION_BUS_ADDRESS', 'AT_SPI_BUS_ADDRESS'):
+        env.pop(variable, None)
+    process = subprocess.Popen([*launcher, '--with-demo', '--with-gtk', '--with-chromium',
+                                '--with-x11', '--with-remote', '--profile', args.profile,
+                                '--output-dir', str(run), *flags],
+                               cwd=product, env=env,
                                stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     session = remote = None
     try:
@@ -298,6 +373,8 @@ def main():
         session = json.loads((run / 'session.json').read_text())
         assert session['compositor_build']['profile'] == args.profile
         assert digest(f'/proc/{session["compositor_pid"]}/exe') == session['compositor_build']['sha256']
+        if args.installed_bundle:
+            assert Path(f'/proc/{session["compositor_pid"]}/exe').resolve().is_relative_to(product)
         result.update(compositor_build=session['compositor_build'], qt_build=session['qt_build'],
                       remote_exporter_sha256=session['remote_exporter']['binary_sha256'])
         if args.expect_shm:
@@ -307,7 +384,8 @@ def main():
             result['handshake'] = remote.handshake
             try:
                 started = time.monotonic()
-                exercise(control, remote, session, run, args.cycles, args.expect_shm, args.dock_rounds, result)
+                exercise(control, remote, session, run, args.cycles, args.expect_shm, args.dock_rounds, result,
+                         auto_hide=args.dock_auto_hide)
                 result['exercise_seconds'] = round(time.monotonic() - started, 3)
             except Exception:
                 try:
@@ -329,6 +407,8 @@ def main():
                 raise
             finally:
                 result['terminal'] = remote.close(control)
+        if args.installed_bundle:
+            assert release.validate(name) == (product, manifest)
         result['passed'] = True
     except BaseException as error:
         result.update(error=str(error), traceback=traceback.format_exc())
@@ -350,6 +430,8 @@ def main():
         except subprocess.TimeoutExpired:
             os.killpg(process.pid, signal.SIGKILL)
             out, err = process.communicate(timeout=5)
+        if profile:
+            profile.cleanup()
         run.mkdir(parents=True, exist_ok=True)
         (run / 'launcher.log').write_bytes(out + err)
         cleanup = False

@@ -4,6 +4,7 @@ import argparse
 import json
 from pathlib import Path
 import runpy
+import subprocess
 import sys
 import tempfile
 
@@ -22,7 +23,7 @@ SETTINGS = 'org.luma.Settings'
 CHROME = 'org.luma.DockAutoHideChrome.desktop'
 
 
-def exercise(desk, profile, phase, record, *, chrome):
+def exercise(desk, profile, phase, record, *, chrome, dual_output):
     title, app_id, desktop_id = (('Google Chrome', 'google-chrome', CHROME) if chrome
                                  else ('Luma Notes', NOTES, 'org.luma.Notes.desktop'))
     def state():
@@ -201,17 +202,69 @@ def exercise(desk, profile, phase, record, *, chrome):
          'the same app exits fullscreen')
     record('fullscreen leaves the edge to the application while the keyboard Dock still works')
 
-    if desk.remote:
-        desk.remote.configure_output(640, 480, 1.5)
+    if dual_output:
+        primary, secondary = state()['outputs']
+        assert primary['scale'] == 1 and secondary['scale'] == 1.5
+        for connected in (False, True):
+            to_edge()
+            revealed = wait_dock(True)
+            reply = (desk.remote.set_secondary_connected(connected) if desk.remote else
+                     desk.control.request('set_virtual_secondary_connected', connected=connected))
+            assert reply['status'] == 'accepted', reply
+            expected = primary['width'] if connected else primary['physical_width'] + secondary['physical_width']
+            wait(lambda: output()['presented_configuration_id'] == reply['configuration_id']
+                 and output()['width'] == expected and len(state()['outputs']) == (2 if connected else 1),
+                 'the connector change presents the new primary work area')
+            hidden = wait_dock(False)
+            assert hidden['id'] == revealed['id'] == original['id']
+            work_area(True, window_id)
+            # After reconnect the old center can fall exactly on the seam.
+            # Sample the part of the old hitbox still on the primary output.
+            old_left = max(revealed['x'], output()['x'])
+            old_right = min(revealed['x'] + revealed['width'], output()['x'] + output()['width'])
+            assert old_left < old_right
+            move((old_left + old_right)/2, revealed['y'] + revealed['height']/2)
+            wait(lambda: desk.control.request('metrics')['pointer_window'] == window_id,
+                 'the old Dock location reaches the original maximized window')
+            to_edge()
+            shifted = wait_dock(True)
+            assert (shifted['id'], shifted['x'], shifted['y']) == (
+                original['id'], (expected - shifted['width'])//2, output()['height'] - 104)
+            move(shifted['x'] + shifted['width']/2, shifted['y'] + shifted['height']/2)
+            wait(lambda: desk.control.request('metrics')['pointer_window'] == original['id'],
+                 'the current Dock receives the pointer at its new location')
+            record('secondary reconnect repositions and reveals the same Dock' if connected else
+                   'secondary disconnect repositions and reveals the same Dock')
+
+        primary, secondary = state()['outputs']
+        assert secondary['scale'] == 1.5
+        x = primary['physical_width'] + secondary['physical_width']//2
+        y = secondary['physical_height'] - 2
+        def x11_point(command):
+            report = subprocess.check_output(['xdotool', *command], env=desk.env, text=True, timeout=5)
+            fields = dict(line.split('=', 1) for line in report.splitlines() if '=' in line)
+            return int(fields['X']), int(fields['Y'])
+
+        origin = x11_point(['getwindowgeometry', '--shell', str(desk.session['host_window'])])
+        desk.send('mousemove', x, y)
+        wait(lambda: x11_point(['getmouselocation', '--shell']) == (origin[0] + x, origin[1] + y),
+             'the actual Xvfb pointer reaches the secondary bottom edge')
+        wait_dock(False)
+        record('the secondary bottom edge leaves the primary Dock hidden')
+        to_edge()
+        wait_dock(True)
     else:
-        desk.send('windowsize', '--sync', desk.session['host_window'], 640, 480)
-    wait(lambda: (output()['width'], output()['height']) == (640, 480), 'the new actual output size')
-    wait_dock(False)
-    to_edge()
-    compact = wait_dock(True)
-    assert compact['y'] == 480 - 88 - 16 and compact['id'] == original['id']
-    work_area(True, window_id)
-    record('after resizing the same Dock reveals at the new edge and the work area stays expanded')
+        if desk.remote:
+            desk.remote.configure_output(640, 480, 1.5)
+        else:
+            desk.send('windowsize', '--sync', desk.session['host_window'], 640, 480)
+        wait(lambda: (output()['width'], output()['height']) == (640, 480), 'the new actual output size')
+        wait_dock(False)
+        to_edge()
+        compact = wait_dock(True)
+        assert compact['y'] == 480 - 88 - 16 and compact['id'] == original['id']
+        work_area(True, window_id)
+        record('after resizing the same Dock reveals at the new edge and the work area stays expanded')
 
     if desk.remote:
         desk.remote.close(desk.control)
@@ -223,12 +276,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--chrome', action='store_true', help='use a dedicated Wayland Google Chrome profile')
+    parser.add_argument('--dual-output', action='store_true', help='exercise secondary-display disconnect and reconnect')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     reports = ROOT/'.local/verification'
     target = Path(tempfile.mkdtemp(prefix='dock-auto-hide-', dir=reports))
     print(target, flush=True)
-    result = dict(passed=False, remote_input=args.remote_input, chrome=args.chrome, checks=[], compositor={})
+    result = dict(passed=False, remote_input=args.remote_input, chrome=args.chrome, dual_output=args.dual_output,
+                  checks=[], compositor={})
     launcher, product = None, ROOT
     if args.installed_bundle:
         store, name = args.installed_bundle
@@ -253,11 +308,14 @@ def main():
                     '--no-default-browser-check', '--disable-background-networking', '--disable-gpu',
                     '--password-store=basic', f'--user-data-dir={profile.parent / "chrome"}', 'about:blank',
                 ], visible=True, app_ids=('google-chrome',))
+            flags = ['--profile', 'release']
+            if args.dual_output:
+                flags += ['--with-virtual-dual-output', '--virtual-secondary-scale', '1.5']
             for phase in ('create', 'reopen'):
                 run = target/phase
                 with SESSION['launch'](run, home, profile, remote=args.remote_input, demo=False,
                                        launcher=launcher, session_root=product,
-                                       extra_args=('--profile', 'release')) as (_, session):
+                                       extra_args=flags) as (_, session):
                     result['compositor'][phase] = session['compositor_build']
                     if args.installed_bundle:
                         core = Path('/proc', str(session['compositor_pid']), 'exe').resolve()
@@ -266,7 +324,7 @@ def main():
                         remote = RemoteInput(session, run, control) if args.remote_input else None
                         try:
                             exercise(SESSION['Desktop'](run, session, control, remote), profile, phase, record,
-                                     chrome=args.chrome)
+                                     chrome=args.chrome, dual_output=args.dual_output)
                         finally:
                             if remote:
                                 remote.close(control)
