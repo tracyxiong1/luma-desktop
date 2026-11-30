@@ -258,7 +258,28 @@ def archive_revision(commit, destination, work):
 
 def bundle_environment():
     env = dict(os.environ, PYTHONDONTWRITEBYTECODE='1')
-    env.pop('LUMA_ENV_ROOT', None)
+    if producer := env.pop('LUMA_ENV_ROOT', None):
+        # The bundle loads its own env.sh. Drop the previous root's injected
+        # paths before that happens so Cargo sees a stable, bundle-local sysroot.
+        local = Path(producer)/'.local'
+        sysroot = local/'sysroot'
+        library = sysroot/'usr/lib/x86_64-linux-gnu'
+        injected = {
+            'PATH': {str(local/name/'bin') for name in ('cargo', 'venv', 'terminal')},
+            'CARGO_HOME': {str(local/'cargo')},
+            'RUSTUP_HOME': {str(local/'rustup')},
+            'PKG_CONFIG_PATH': {str(library/'pkgconfig')},
+            'PKG_CONFIG_SYSROOT_DIR': {str(sysroot)},
+            'LIBRARY_PATH': {str(library)},
+            'LD_LIBRARY_PATH': {str(library)},
+        }
+        for key, paths in injected.items():
+            if key in env:
+                remaining = [item for item in env[key].split(os.pathsep) if item not in paths]
+                if remaining:
+                    env[key] = os.pathsep.join(remaining)
+                else:
+                    env.pop(key)
     env.pop(QT_RUNTIME_ENV, None)
     return env
 
