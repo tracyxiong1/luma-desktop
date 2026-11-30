@@ -10,8 +10,10 @@
   <span id="status" role="status">正在连接…</span>
   <span id="link-status" class="viewer-notice" role="status"></span>
   <div class="actions" role="group" aria-label="远程桌面工具">
-    <label><input id="fit" type="checkbox" aria-keyshortcuts="Control+Alt+Shift+P" disabled>适应窗口</label>
-    <label><input id="resize" type="checkbox" disabled>桌面随窗口调整</label>
+    <label><input id="fit" type="checkbox" aria-keyshortcuts="Control+Alt+Shift+P"
+      title="窗口空间不足时，等比缩小预览画面。" disabled>缩放预览</label>
+    <label><input id="resize" type="checkbox"
+      title="按预览区域调整远端桌面的宽度和高度。" disabled>桌面随窗口调整</label>
     <button id="preview-pan" type="button" aria-describedby="preview-pan-help" hidden disabled>移动视野</button>
     <button id="fixed-size-open" type="button" aria-haspopup="dialog" disabled>桌面尺寸</button>
     <label><input id="bandwidth-saving" type="checkbox">无损省流量</label>

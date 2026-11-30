@@ -25,7 +25,7 @@ from urllib.parse import parse_qs, urlsplit
 import uuid
 
 from PIL import Image, ImageChops
-from playwright.sync_api import Error as PlaywrightError, sync_playwright
+from playwright.sync_api import Error as PlaywrightError, expect, sync_playwright
 
 from browser_fixture import scroll_toolbar_with_wheel
 from capture import capture
@@ -471,6 +471,12 @@ try:
         assert page.locator('#secondary-display').is_hidden()
         assert page.locator('#secondary-rotation').is_hidden()
         assert page.locator('#resize').is_checked() is args.follow_window
+        result['stage'] = 'display-controls-accessible-distinction'
+        expect(page.locator('#fit')).to_have_accessible_name('缩放预览', timeout=2000)
+        expect(page.locator('#fit')).to_have_accessible_description('窗口空间不足时，等比缩小预览画面。', timeout=2000)
+        expect(page.locator('#resize')).to_have_accessible_name('桌面随窗口调整', timeout=2000)
+        expect(page.locator('#resize')).to_have_accessible_description('按预览区域调整远端桌面的宽度和高度。', timeout=2000)
+        record('display controls distinguish scaling the preview from changing the remote desktop size')
         focus_browser('Luma Desktop')
         result['browser_metrics'] = page.evaluate('({dpr: devicePixelRatio, width: innerWidth, height: innerHeight})')
         assert result['browser_metrics']['dpr'] == 1
