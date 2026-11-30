@@ -26,20 +26,23 @@ impl TouchTarget {
 pub(crate) struct TouchSequence {
     slots: HashSet<TouchSlot>,
     target: Option<TouchTarget>,
+    pub(crate) caption: Option<crate::xwayland::CaptionTouch>,
     pub(crate) shell_tap: Option<crate::shell_tap::ShellTap>,
     pub(crate) workspace_swipe: Option<crate::touch_workspace::TouchWorkspaceSwipe>,
 }
 
 impl Luma {
     pub(crate) fn validate_touch_target(&mut self) {
-        if self.touch_sequence.target.as_ref().is_some_and(|target| {
-            !target.focus.alive()
-                || !self.window_is_presented(&target.window)
-                || self.modal_target(&target.window) != target.window
-                || self.presentation_fit(&target.window) != target.fit
-                || self.overview.scene.is_some()
-                || self.popup_grab.is_some()
-        }) {
+        if !self.x11_caption_touch_valid()
+            || self.touch_sequence.target.as_ref().is_some_and(|target| {
+                !target.focus.alive()
+                    || !self.window_is_presented(&target.window)
+                    || self.modal_target(&target.window) != target.window
+                    || self.presentation_fit(&target.window) != target.fit
+                    || self.overview.scene.is_some()
+                    || self.popup_grab.is_some()
+            })
+        {
             self.cancel_touch_sequence();
         }
     }
@@ -57,6 +60,7 @@ impl Luma {
         }
         if !first {
             self.cancel_shell_tap();
+            self.cancel_x11_caption_touch();
         }
         let Some(location) = position else {
             self.cancel_touch_sequence();
@@ -65,6 +69,7 @@ impl Luma {
         if first
             && (self.screen_keyboard_touch_down(slot, location)
                 || self.begin_shell_tap(location, time)
+                || self.begin_x11_caption_touch(slot, location, time)
                 || self.begin_touch_workspace(slot, location))
         {
             return;
@@ -85,14 +90,7 @@ impl Luma {
                 if under.is_none() && self.modal_target(&window) == window {
                     return;
                 }
-                if !self.is_shell(&window) {
-                    self.cancel_ime_gate_for_pointer();
-                    self.flush_system_prefix();
-                    self.cancel_switcher_input();
-                    self.claim_window_workspace(&window);
-                    self.note_focus_choice_without_receipt();
-                    self.activate(&window);
-                }
+                self.focus_touched_window(&window);
                 if let Some((target, origin)) = under {
                     focus = Some((target.surface.clone(), origin));
                     self.touch_sequence.target = Some(TouchTarget {
@@ -122,6 +120,17 @@ impl Luma {
         }
     }
 
+    pub(crate) fn focus_touched_window(&mut self, window: &Window) {
+        if !self.is_shell(window) {
+            self.cancel_ime_gate_for_pointer();
+            self.flush_system_prefix();
+            self.cancel_switcher_input();
+            self.claim_window_workspace(window);
+            self.note_focus_choice_without_receipt();
+            self.activate(window);
+        }
+    }
+
     pub(crate) fn touch_motion(
         &mut self,
         slot: TouchSlot,
@@ -134,6 +143,7 @@ impl Luma {
             return;
         }
         self.track_shell_tap(position);
+        self.update_x11_caption_touch(slot, position);
         self.update_touch_workspace(slot, position);
         if let Some((location, target)) = position.zip(self.touch_sequence.target.as_ref()) {
             let location = target.event_position(location);
@@ -158,6 +168,7 @@ impl Luma {
         }
         self.screen_keyboard_touch_up(slot, time);
         self.finish_shell_tap(time);
+        self.finish_x11_caption_touch(slot, time);
         self.release_touch_workspace(self.touch_sequence.slots.is_empty());
         if self.touch_sequence.target.is_some() {
             let touch = self.seat.get_touch().unwrap();
@@ -179,6 +190,7 @@ impl Luma {
     pub(crate) fn cancel_touch_sequence(&mut self) {
         self.screen_keyboard.cancel_touch();
         self.cancel_shell_tap();
+        self.cancel_x11_caption_touch();
         self.cancel_touch_workspace();
         self.touch_sequence.slots.clear();
         if self.touch_sequence.target.take().is_some() {
@@ -187,6 +199,15 @@ impl Luma {
     }
 
     pub(crate) fn cancel_window_touch(&mut self, window: &Window) {
+        if self
+            .touch_sequence
+            .caption
+            .as_ref()
+            .is_some_and(|touch| touch.targets(window))
+        {
+            self.cancel_touch_sequence();
+            return;
+        }
         if self
             .touch_sequence
             .target

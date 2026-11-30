@@ -52,6 +52,14 @@ impl Luma {
             // Consume the old release even if a later update brings the button back.
             press.armed = false;
         }
+        if let Some(touch) = self
+            .touch_sequence
+            .caption
+            .as_mut()
+            .filter(|touch| touch.window == *window)
+        {
+            touch.armed = false;
+        }
         if delta == 0 {
             if let Err(error) = surface.draw_server_caption() {
                 tracing::warn!(%error, "X11 caption repaint failed");
@@ -71,7 +79,10 @@ impl Luma {
         self.configure_x11_layout(window);
     }
 
-    fn x11_caption_at(&self, location: Point<f64, Logical>) -> Option<(Window, X11CaptionAction)> {
+    pub(super) fn x11_caption_at(
+        &self,
+        location: Point<f64, Logical>,
+    ) -> Option<(Window, X11CaptionAction)> {
         let (window, origin) = self.window_under(location)?;
         if self.modal_target(window) != *window
             || self
@@ -91,6 +102,30 @@ impl Luma {
         Some((window.clone(), action))
     }
 
+    pub(super) fn activate_x11_caption(&mut self, window: &Window, action: X11CaptionAction) {
+        match action {
+            X11CaptionAction::Close => {
+                if let Some(surface) = window.x11_surface() {
+                    if let Err(error) = surface.close() {
+                        tracing::warn!(%error, "X11 caption close failed");
+                    }
+                }
+            }
+            X11CaptionAction::Maximize => {
+                let action = if self.window_is_maximized(window) {
+                    "unmaximize"
+                } else {
+                    "maximize"
+                };
+                self.set_window_layout(window, action);
+            }
+            X11CaptionAction::Minimize => {
+                self.minimize_window(window);
+            }
+            X11CaptionAction::Move => {}
+        }
+    }
+
     pub(crate) fn x11_caption_button(
         &mut self,
         button: u32,
@@ -99,6 +134,9 @@ impl Luma {
     ) -> bool {
         if button != 0x110 {
             return false;
+        }
+        if state == ButtonState::Pressed {
+            self.cancel_x11_caption_touch();
         }
         let pointer = self.seat.get_pointer().unwrap();
         let location = pointer.current_location();
@@ -113,27 +151,7 @@ impl Luma {
                     window == press.window && action == press.action
                 })
             {
-                match press.action {
-                    X11CaptionAction::Close => {
-                        if let Some(surface) = press.window.x11_surface() {
-                            if let Err(error) = surface.close() {
-                                tracing::warn!(%error, "X11 caption close failed");
-                            }
-                        }
-                    }
-                    X11CaptionAction::Maximize => {
-                        let action = if self.window_is_maximized(&press.window) {
-                            "unmaximize"
-                        } else {
-                            "maximize"
-                        };
-                        self.set_window_layout(&press.window, action);
-                    }
-                    X11CaptionAction::Minimize => {
-                        self.minimize_window(&press.window);
-                    }
-                    X11CaptionAction::Move => {}
-                }
+                self.activate_x11_caption(&press.window, press.action);
             }
             return true;
         }

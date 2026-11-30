@@ -140,7 +140,7 @@ pub(super) fn rasterize(
     background: u32,
     foreground: u32,
 ) -> Option<Vec<u8>> {
-    if width == 0 || height < 17 || height > 120 {
+    if width == 0 || !(17..=120).contains(&height) {
         return None;
     }
     let title: String = title

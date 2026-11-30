@@ -32,6 +32,8 @@ use smithay::{
 mod caption;
 pub(crate) use caption::CaptionPress;
 mod caption_text;
+mod caption_touch;
+pub(crate) use caption_touch::CaptionTouch;
 mod lifecycle;
 pub(crate) use lifecycle::XwaylandRuntime;
 
@@ -39,6 +41,14 @@ pub(crate) struct FileOffer {
     id: u64,
     target: XdndImportTarget,
     drag: data_device::ServerDnDGrab<Luma>,
+}
+
+#[derive(Clone, Copy)]
+struct X11MoveGeometry {
+    rect: Rectangle<i32, Logical>,
+    anchor: Option<Point<f64, Logical>>,
+    work_area: Option<Rectangle<i32, Logical>>,
+    tile_drag: Option<TileDrag>,
 }
 
 impl Luma {
@@ -295,27 +305,18 @@ impl Luma {
     }
 
     fn begin_x11_move(&mut self, window: Window, start_data: GrabStartData<Self>) -> bool {
-        let initial_window_rect = Rectangle::new(
-            self.space.element_location(&window).unwrap(),
-            window.geometry().size,
-        );
-        let tile_drag = (self.tile_drag_floating_rect(&window).is_some() && self.can_tile(&window))
-            .then(|| TileDrag::new(start_data.location, initial_window_rect));
-        if self.window_is_constrained(&window) && tile_drag.is_none() {
+        let Some(geometry) = self.x11_move_geometry(&window, start_data.location) else {
             return false;
-        }
+        };
         self.window_placements.cancel_secondary_restore(&window);
-        let presentation_anchor = self
-            .presentation_fit(&window)
-            .map(|fit| fit.unproject(start_data.location) - initial_window_rect.loc.to_f64());
         let grab = MoveSurfaceGrab {
             start_data,
-            initial_window_rect,
-            presentation_anchor,
-            initial_work_area: self.window_work_area(&window),
+            initial_window_rect: geometry.rect,
+            presentation_anchor: geometry.anchor,
+            initial_work_area: geometry.work_area,
             deferred_output_fits: Default::default(),
             window: Some(window),
-            tile_drag,
+            tile_drag: geometry.tile_drag,
             save_move: false,
         };
         self.seat.get_pointer().unwrap().set_grab(
@@ -328,18 +329,44 @@ impl Luma {
         true
     }
 
-    pub(crate) fn x11_geometry_grab_active(&self, window: &Window) -> bool {
-        self.seat.get_pointer().is_some_and(|pointer| {
-            pointer
-                .with_grab(|_, grab| {
-                    grab.downcast_ref::<MoveSurfaceGrab>()
-                        .is_some_and(|g| g.window.as_ref() == Some(window))
-                        || grab
-                            .downcast_ref::<ResizeSurfaceGrab>()
-                            .is_some_and(|g| g.window() == window)
-                })
-                .unwrap_or(false)
+    fn x11_move_geometry(
+        &self,
+        window: &Window,
+        location: Point<f64, Logical>,
+    ) -> Option<X11MoveGeometry> {
+        let initial_window_rect =
+            Rectangle::new(self.space.element_location(window)?, window.geometry().size);
+        let tile_drag = (self.tile_drag_floating_rect(window).is_some() && self.can_tile(window))
+            .then(|| TileDrag::new(location, initial_window_rect));
+        if self.window_is_constrained(window) && tile_drag.is_none() {
+            return None;
+        }
+        Some(X11MoveGeometry {
+            rect: initial_window_rect,
+            anchor: self
+                .presentation_fit(window)
+                .map(|fit| fit.unproject(location) - initial_window_rect.loc.to_f64()),
+            work_area: self.window_work_area(window),
+            tile_drag,
         })
+    }
+
+    pub(crate) fn x11_geometry_grab_active(&self, window: &Window) -> bool {
+        self.touch_sequence
+            .caption
+            .as_ref()
+            .is_some_and(|contact| contact.moves(window))
+            || self.seat.get_pointer().is_some_and(|pointer| {
+                pointer
+                    .with_grab(|_, grab| {
+                        grab.downcast_ref::<MoveSurfaceGrab>()
+                            .is_some_and(|g| g.window.as_ref() == Some(window))
+                            || grab
+                                .downcast_ref::<ResizeSurfaceGrab>()
+                                .is_some_and(|g| g.window() == window)
+                    })
+                    .unwrap_or(false)
+            })
     }
 }
 

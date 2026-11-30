@@ -55,6 +55,55 @@ impl Luma {
             Some(f(grab, grab.window.as_ref()?))
         })?
     }
+
+    pub(crate) fn move_window_from_title(
+        &mut self,
+        window: &Window,
+        initial_rect: Rectangle<i32, Logical>,
+        start: Point<f64, Logical>,
+        presentation_anchor: Option<Point<f64, Logical>>,
+        tile_drag: Option<TileDrag>,
+        location: Point<f64, Logical>,
+    ) {
+        let delta = location - start;
+        if let Some(mut drag) = tile_drag {
+            if self.active_tiled_drag(window) {
+                self.move_tiled_drag(window, location);
+            } else {
+                const DETACH_DISTANCE: f64 = 8.0;
+                if delta.x.hypot(delta.y) < DETACH_DISTANCE {
+                    return;
+                }
+                drag.pointer = location;
+                if !self.begin_tiled_drag(window, drag) {
+                    return;
+                }
+            }
+            self.update_tile_preview(window, location);
+            return;
+        }
+        let size = window.geometry().size;
+        let fitted_target = presentation_anchor.and_then(|anchor| {
+            self.output_at(location)
+                .and_then(|output| self.output_work_area(output))
+                .map(|area| (anchor, area))
+        });
+        let new_location = match fitted_target {
+            Some((anchor, area)) => {
+                // Use the pointer's display during a fitted title drag. Raw
+                // oversized geometry can cross the seam before the pointer.
+                let rect = Rectangle::new(area.loc, size);
+                let scale = WindowFit::floating(window, rect, area).map_or(1.0, |fit| fit.scale);
+                let location = (location - anchor.upscale(scale)).to_i32_round();
+                let presented_size = size.to_f64().upscale(scale).to_i32_ceil();
+                fit_window_origin(Rectangle::new(location, presented_size), area)
+            }
+            None => (initial_rect.loc.to_f64() + delta).to_i32_round(),
+        };
+        self.move_x11_floating_window(window, Rectangle::new(new_location, size));
+        self.map_window_with_scale(window, new_location);
+        self.update_tile_preview(window, location);
+    }
 }
 
 impl PointerGrab<Luma> for MoveSurfaceGrab {
@@ -65,9 +114,8 @@ impl PointerGrab<Luma> for MoveSurfaceGrab {
         _focus: Option<(PointerFocus, Point<f64, Logical>)>,
         event: &MotionEvent,
     ) {
-        // While the grab is active, no client has pointer focus
+        // While the grab is active, no client has pointer focus.
         handle.motion(data, None, event);
-
         if self
             .window
             .as_ref()
@@ -79,45 +127,14 @@ impl PointerGrab<Luma> for MoveSurfaceGrab {
             data.clear_tile_preview();
             return;
         };
-
-        let delta = event.location - self.start_data.location;
-        if let Some(mut drag) = self.tile_drag {
-            if data.active_tiled_drag(window) {
-                data.move_tiled_drag(window, event.location);
-            } else {
-                const DETACH_DISTANCE: f64 = 8.0;
-                if delta.x.hypot(delta.y) < DETACH_DISTANCE {
-                    return;
-                }
-                drag.pointer = event.location;
-                if !data.begin_tiled_drag(window, drag) {
-                    return;
-                }
-            }
-            data.update_tile_preview(window, event.location);
-            return;
-        }
-        let size = window.geometry().size;
-        let fitted_target = self.presentation_anchor.and_then(|anchor| {
-            data.output_at(event.location)
-                .and_then(|output| data.output_work_area(output))
-                .map(|area| (anchor, area))
-        });
-        let new_location = match fitted_target {
-            Some((anchor, area)) => {
-                // Use the pointer's display during a fitted title drag. Raw
-                // oversized geometry can cross the seam before the pointer.
-                let rect = Rectangle::new(area.loc, size);
-                let scale = WindowFit::floating(window, rect, area).map_or(1.0, |fit| fit.scale);
-                let location = (event.location - anchor.upscale(scale)).to_i32_round();
-                let presented_size = size.to_f64().upscale(scale).to_i32_ceil();
-                fit_window_origin(Rectangle::new(location, presented_size), area)
-            }
-            None => (self.initial_window_rect.loc.to_f64() + delta).to_i32_round(),
-        };
-        data.move_x11_floating_window(window, Rectangle::new(new_location, size));
-        data.map_window_with_scale(window, new_location);
-        data.update_tile_preview(window, event.location);
+        data.move_window_from_title(
+            window,
+            self.initial_window_rect,
+            self.start_data.location,
+            self.presentation_anchor,
+            self.tile_drag,
+            event.location,
+        );
     }
 
     fn relative_motion(

@@ -22,6 +22,7 @@ from profile_record import write_private_json
 from releasectl import Releases
 from session_profile import SessionProfile
 from validation import path_identity, wait
+from x11_test_client import X11Windows
 
 ROOT = Path(__file__).resolve().parents[1]
 SYSROOT = ROOT/'.local/sysroot/usr'
@@ -350,6 +351,115 @@ def exercise_modal_touch(send, move, keyboard, host, control, session, run, stac
         stop(fixture)
 
 
+def exercise_caption_touch(send, move, keyboard, host, control, session, result, record):
+    display, authority = session['xwayland_display'], session['xwayland_authority']
+    env = dict(os.environ, DISPLAY=display, XAUTHORITY=authority)
+    client = X11Windows(display, authority)
+    xid = client.create('Luma Touch Caption Probe')
+
+    def decoration(mask):
+        subprocess.run(['xprop', '-id', str(xid), '-f', '_MOTIF_WM_HINTS', '32c', '-set',
+                        '_MOTIF_WM_HINTS', f'2, 0, {mask}, 0, 0'], env=env, check=True, timeout=5)
+
+    def current():
+        return next((w for w in control.state()['state']['windows'] if w.get('x11_id') == xid), None)
+
+    def contact(operation, ident, point):
+        offset = host['geometry_offset']
+        send(operation, id=ident, x=host['x']-offset['x']+point[0], y=host['y']-offset['y']+point[1])
+
+    def tap(ident, point):
+        contact('touch_down', ident, point)
+        send('touch_up', id=ident)
+
+    def button(window, offset):
+        return window['x']+window['width']-offset, window['y']+15
+
+    def settled(**properties):
+        w = current()
+        if w and w['buffer'] and not w['layout_pending'] and all(w[k] == v for k, v in properties.items()):
+            return w
+        return None
+
+    def key(character):
+        keyboard('key', character)
+        wait(lambda: client.keys(xid, character) == 1, 'the original X11 client receives '+character)
+
+    try:
+        decoration(1)
+        client.map(xid)
+        original = wait(lambda: settled(visible=True, height=230), 'the decorated X11 client maps')
+        result['caption_touch'] = {'x11_id':xid, 'window':original['id'], 'before':original}
+        point = button(original, 45)
+        move(*point)
+        wait(lambda: control.request('metrics')['pointer_window'] == original['id'], 'the caption is exposed')
+        tap(101, point)
+        filled = wait(lambda: settled(maximized_horizontal=True, maximized_vertical=True),
+                      'native touch activates the X11 maximize button', 4)
+        result['caption_touch']['filled'] = filled
+        record('a native touch tap maximizes the original X11 window')
+        tap(102, button(filled, 45))
+        restored = wait(lambda: settled(x=original['x'], y=original['y'], width=300, height=230,
+                                        maximized_horizontal=False, maximized_vertical=False),
+                        'native touch restores the original floating bounds')
+        assert restored['id'] == original['id']
+        record('tapping the X11 restore button keeps the same client and floating rectangle')
+
+        contact('touch_down', 103, point)
+        contact('touch_motion', 103, (point[0]-63, point[1]+38))
+        contact('touch_motion', 103, point)
+        send('touch_up', id=103)
+        contact('touch_down', 104, point)
+        send('touch_cancel')
+        contact('touch_down', 105, point)
+        contact('touch_down', 106, point)
+        send('touch_up', id=106)
+        send('touch_up', id=105)
+        key('c')
+        assert settled(x=restored['x'], y=restored['y'], height=230, maximized_horizontal=False)
+        record('motion outside the button, host cancellation and a second contact cancel the caption tap')
+
+        start = restored['x']+70, restored['y']+15
+        contact('touch_down', 107, start)
+        contact('touch_motion', 107, (start[0]+62, start[1]+36))
+        moved = wait(lambda: settled(x=restored['x']+62, y=restored['y']+36, height=230),
+                     'the X11 frame moves with a held native contact')
+        send('touch_up', id=107)
+        result['caption_touch']['moved'] = moved
+        key('g')
+        record('dragging an X11 title moves the frame while preserving client size and input')
+
+        contact('touch_down', 108, button(moved, 45))
+        decoration(0)
+        wait(lambda: settled(height=200), 'the original client becomes undecorated')
+        decoration(1)
+        wait(lambda: settled(height=230), 'the original client redraws its title bar')
+        send('touch_up', id=108)
+        key('h')
+        assert settled(maximized_horizontal=False, x=moved['x'], y=moved['y'])
+        record('a touch held across decoration replacement cannot activate the new button')
+
+        start = moved['x']+70, moved['y']+15
+        contact('touch_down', 111, start)
+        contact('touch_motion', 111, (start[0]+26, start[1]+24))
+        wait(lambda: settled(x=moved['x']+26, y=moved['y']+24), 'the canceled drag first moves')
+        send('touch_cancel')
+        wait(lambda: settled(x=moved['x'], y=moved['y'], height=230), 'touch cancellation restores the floating position')
+        record('canceling a held title drag restores the original floating position')
+
+        tap(109, button(moved, 75))
+        wait(lambda: current() and current()['minimized'], 'native touch minimizes the original X11 client')
+        subprocess.run(['xdotool', 'windowmap', str(xid)], env=env, check=True, timeout=5)
+        wait(lambda: settled(visible=True, minimized=False), 'the original X11 client requests deiconification')
+        record('the native minimize button hides the original client and it can be restored')
+
+        tap(110, button(current(), 15))
+        wait(lambda: current() is None, 'native touch closes the original X11 client')
+        record('the native close button retires the original X11 client')
+    finally:
+        client.close()
+
+
 def exercise_workspace_touch(send, host, control, run, profile, note, record):
     def state():
         return control.state()['state']
@@ -489,12 +599,13 @@ def main():
     parser.add_argument('--screen-keyboard', action='store_true', help='also tap the screen keyboard in the real session')
     parser.add_argument('--shell-touch', action='store_true', help='also tap actual Shell controls in the real session')
     parser.add_argument('--modal-touch', action='store_true', help='also exercise native touch with real GTK modal windows')
+    parser.add_argument('--caption-touch', action='store_true', help='also exercise XWayland title bar touch')
     parser.add_argument('--workspace-touch', action='store_true', help='also switch workspaces with raw touchscreen contacts')
     parser.add_argument('--workspace-touch-dual', action='store_true',
                         help='exercise raw workspace touch with a mixed-scale secondary output')
     args = parser.parse_args()
     args.workspace_touch |= args.workspace_touch_dual
-    args.touch |= args.screen_keyboard or args.shell_touch or args.workspace_touch or args.modal_touch
+    args.touch |= args.screen_keyboard or args.shell_touch or args.workspace_touch or args.modal_touch or args.caption_touch
     if args.scroll and args.touch:
         parser.error('run scroll and direct touch probes separately')
     if args.installed_bundle:
@@ -524,6 +635,8 @@ def verify(args, product, launcher, build_profile, bundle=None):
         fixtures.extend((ROOT/'scripts/verify-session-lock.py', ROOT/'tests/clients/session-lock.c'))
     if args.modal_touch:
         fixtures.extend(ROOT/'tests/clients'/name for name in ('gtk_modal_probe.py', 'gtk_probe.py'))
+    if args.caption_touch:
+        fixtures.append(ROOT/'scripts/x11_test_client.py')
     if args.screen_keyboard:
         sources.extend(ROOT/path for path in ('shell/Shell.qml', 'shell/main.py', 'shell/ScreenKeyboard.qml'))
     if args.shell_touch:
@@ -767,6 +880,8 @@ def verify(args, product, launcher, build_profile, bundle=None):
                 session_env['WAYLAND_DEBUG'] = 'client'
             if args.screen_keyboard:
                 options.append('--with-screen-keyboard')
+            if args.caption_touch:
+                options.append('--with-x11')
             if args.workspace_touch_dual:
                 options.extend(('--with-virtual-dual-output', '--virtual-secondary-scale', '1.5'))
             session = launch(stack, session_log, [*launcher, '--host-wayland',
@@ -819,6 +934,9 @@ def verify(args, product, launcher, build_profile, bundle=None):
                 def native_keyboard(*keys):
                     subprocess.run(['xdotool', 'windowfocus', '--sync', host_window, *keys],
                                    env=dict(os.environ, DISPLAY=display, XAUTHORITY=authority), check=True)
+
+                if args.caption_touch:
+                    exercise_caption_touch(send, move, native_keyboard, host_target, guest_control, model, result, record)
 
                 if args.modal_touch:
                     exercise_modal_touch(send, move, native_keyboard, host_target, guest_control, model,
