@@ -33,7 +33,11 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--check-gtk-parent-unset', action='store_true',
                         help='check explicit parent removal, including the native Wayland protocol request')
+    parser.add_argument('--nested-parent', action='store_true',
+                        help='exercise native Wayland inheritance when a modal middle window is withdrawn')
     args = parser.parse_args()
+    if args.nested_parent and args.backend != 'wayland':
+        parser.error('--nested-parent uses the Wayland toplevel parent hierarchy')
     run = ROOT / '.local/verification' / f"modal-gtk-{args.backend}-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     process = fixture = session = remote = None
     references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
@@ -76,7 +80,8 @@ def main():
         compat = product_root / '.local/compat/usr'
         environment = dict(os.environ, XDG_RUNTIME_DIR=session['runtime'], WAYLAND_DISPLAY=session['wayland_display'],
             DBUS_SESSION_BUS_ADDRESS=session['dbus_address'], GDK_BACKEND='wayland', GTK_CSD='1', GTK_IM_MODULE='simple',
-            WAYLAND_DEBUG='client' if args.check_gtk_parent_unset else os.environ.get('LUMA_GTK_MODAL_DEBUG', '0'),
+            WAYLAND_DEBUG='client' if args.check_gtk_parent_unset or args.nested_parent else
+            os.environ.get('LUMA_GTK_MODAL_DEBUG', '0'),
             PYTHONPATH=str(compat / 'lib/python3/dist-packages'),
             GI_TYPELIB_PATH=str(compat / 'lib/x86_64-linux-gnu/girepository-1.0'),
             LD_LIBRARY_PATH=str(compat / 'lib/x86_64-linux-gnu') + ':' + os.environ.get('LD_LIBRARY_PATH', ''),
@@ -356,6 +361,67 @@ def main():
                 activate(parent(), 'Luma GTK Modal Dialog')
                 command('close_independent')
                 record('live GTK parent replacement moves blocking to the new parent and back')
+
+            if args.nested_parent:
+                def middle():
+                    return window('Luma GTK Independent')
+
+                command('close')
+                wait(lambda: not dialog(), 'the earlier modal session has closed')
+                command('prepare_parent', nested=True)
+                middle_id = wait(lambda: (w := middle()) and w['parent'] == parent()['id'] and w['modal_hint']
+                                 and w['id'], 'the middle GTK3 modal maps against the original root')
+                command('open', nested=True)
+                child_id = wait(lambda: (w := dialog()) and w['id'], 'the newest GTK3 modal maps')
+                wait(lambda: dialog()['parent'] == middle_id and parent()['blocked_by'] == child_id,
+                     'the GTK3 dialog blocks the root through the middle window')
+                activate(parent(), 'Luma GTK Modal Dialog')
+                before = client()['dialog_text']
+                ev('type', '--clearmodifiers', 'nested')
+                wait(lambda: client()['dialog_text'] == before+'nested', 'the nested child receives real input')
+                record('GTK3 activation follows the three-level modal chain to its original child')
+
+                log = run/'fixture.log'
+                offset = log.stat().st_size
+                command('hide_independent')
+                wait(lambda: not middle() and dialog()['parent'] == parent()['id']
+                     and parent()['blocked_by'] == child_id, 'the child inherits the visible ancestor after hide')
+                try:
+                    command('unrealize_independent')
+                    wait(lambda: dialog()['id'] == child_id and dialog()['parent'] == parent()['id']
+                         and parent()['blocked_by'] == child_id, 'unrealizing the middle preserves the inherited parent')
+                    activate(parent(), 'Luma GTK Modal Dialog')
+                    ev('type', '--clearmodifiers', 'visible')
+                    wait(lambda: client()['dialog_text'] == before+'nestedvisible',
+                         'the inherited child still receives the actual keyboard')
+                    assert dialog()['parent'] == parent()['id'] and parent()['blocked_by'] == child_id
+                finally:
+                    with log.open('rb') as stream:
+                        stream.seek(offset)
+                        outbound = re.findall(rb'xdg_toplevel@\d+\.set_parent\([^\n]*\)', stream.read())
+                    result['nested_parent'] = dict(root=parent()['id'], middle=middle_id, child=child_id,
+                                                   compositor_parent=dialog()['parent'], blocked_by=parent()['blocked_by'],
+                                                   parent_requests=[entry.decode() for entry in outbound])
+                record('hiding and unrealizing the middle preserve modal blocking and the original child input')
+
+                offset = log.stat().st_size
+                command('parent', enabled=False)
+                wait(lambda: dialog()['parent'] is None and parent()['blocked_by'] is None,
+                     'an explicit GTK parent clear still releases the inherited modal')
+                with log.open('rb') as stream:
+                    stream.seek(offset)
+                    requests = re.findall(rb'xdg_toplevel@\d+\.set_parent\([^\n]*\)', stream.read())
+                assert any(request.endswith(b'.set_parent(nil)') for request in requests)
+                result['nested_parent']['explicit_clear_requests'] = [request.decode() for request in requests]
+                activate(parent(), 'Luma GTK Modal')
+                before = client()['text']
+                ev('type', '--clearmodifiers', 'unblocked')
+                wait(lambda: client()['text'] == before+'unblocked', 'the root receives real input after explicit clear')
+                command('close_independent')
+                command('parent', enabled=True)
+                wait(lambda: dialog()['parent'] == parent()['id'] and parent()['blocked_by'] == child_id,
+                     'the remaining modal is explicitly bound to the root')
+                record('an explicit clear and rebind still work after the former parent is gone')
 
             command('hide')
             wait(lambda: not dialog(), 'GTK dialog unmapped')

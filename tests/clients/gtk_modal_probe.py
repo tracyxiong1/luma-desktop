@@ -25,6 +25,11 @@ class ModalProbe(Probe):
         elif request['op'] == 'prepare_parent':
             self.independent = Gtk.ApplicationWindow(application=self, title='Luma GTK Independent')
             self.independent.set_default_size(300, 220)
+            if request.get('nested'):
+                self.nested_group = Gtk.WindowGroup()
+                self.nested_group.add_window(self.window)
+                self.independent.set_transient_for(self.window)
+                self.independent.set_modal(True)
             if request.get('layout') == 'maximize':
                 self.independent.maximize()
             elif request.get('layout') == 'fullscreen':
@@ -34,6 +39,10 @@ class ModalProbe(Probe):
             self.dialog.set_transient_for(self.independent)
         elif request['op'] == 'close_independent':
             self.independent.destroy()
+        elif request['op'] == 'hide_independent':
+            self.independent.hide()
+        elif request['op'] == 'unrealize_independent':
+            self.independent.unrealize()
         elif request['op'] == 'hide':
             self.dialog.hide()
         elif request['op'] == 'show':
@@ -43,7 +52,7 @@ class ModalProbe(Probe):
         elif request['op'] == 'geometry':
             self.record_geometry()
         elif request['op'] == 'open':
-            self.open_dialog(None)
+            self.open_dialog(None, parent=self.independent if request.get('nested') else None)
         elif request['op'] == 'hide_parent':
             self.window.hide()
         elif request['op'] == 'show_parent':

@@ -199,6 +199,8 @@ GTK's LGPL license beside the built libraries. The source archives and exact
 patches remain available for rebuilding the libraries.
 [Debian source manifest](https://deb.debian.org/debian/pool/main/g/gtk+3.0/gtk+3.0_3.24.38-2~deb12u3.dsc)
 
+GTK3 patch `0005-preserve-wayland-transient-parent-inheritance.patch` separates a disappearing parent surface from explicit parent removal. GTK and GDK are built and selected as a pair for this path.
+
 Smithay 第十二份补丁 `0012-xwm-post-proof-lifecycle-fence.patch` 在专用 XWM reader 上增加真实 round-trip、事件排空与原 FIFO typed marker，提供有界异步 lifecycle fence、原期限/取消和 tracking health。渲染线程入队不等待 X11 reply；外部 ClientMessage 仅唤醒，不提供完成身份。固定 reader/waker 与关闭顺序、未知生命周期错误失效分别有局部/隔离服务器检查。正常关闭窗口后，已处理清理请求的限定异步 BadWindow 诊断不使整个 source 失效；实际 lifecycle prepare/handle 错误及其他异步错误仍使其失效。Core、真实 XRes 与 service pending/poll 的正常路径、销毁、到期、worker EOF 和迟到 bound 撤销已有分项真实验证，见 `docs/verification/2026-11-14-m1-xwm-owner-frontier.md`；同客户端实际 XID 复用已有 `2026-11-14-m1-xwm-same-xid-race.md` 对照，prepared metadata 由下述第十三份补丁继续处理；跨客户端资源回收与全部 XWM 行为仍未验收。
 
 Smithay 第十三份补丁 `0013-xwm-metadata-window-birth.patch` 为原 Create/Map/metadata Property 与 serial 事件携带 reader 出生身份。元数据查询完成后先排空连接中已积压的生命周期事件，保留最多 4096 个原始 envelope，再交付单个 prepared payload；main 按原身份拒绝已退役或未关联的结果。只以服务器真实 Create/Destroy 更新出生表，带 synthetic 标记的同类包不得创建或撤销身份；真实 withdrawal 的 Unmap 路径保持原处理。出生表上限 16384，溢出使 source 失效并关闭；只有已观察到原退役的 BadWindow 不使整个追踪永久失效，未知失败仍拒绝归属授权。分项真实对照、普通生命周期回归与验证边界见 `docs/verification/2026-11-14-m1-xwm-metadata-birth.md`；未宣称所有元数据/应用/跨客户端回收时序已验收。

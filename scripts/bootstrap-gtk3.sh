@@ -45,6 +45,7 @@ if [[ ! -e "$gtk_bundle" ]]; then
         patch --batch --fuzz=0 -p1 -i "$gtk_lock/0002-bound-symbolic-pixbuf-cache.patch"
         patch --batch --fuzz=0 -p1 -i "$gtk_lock/0003-preserve-wayland-input-on-mouse-release.patch"
         patch --batch --fuzz=0 -p1 -i "$gtk_lock/0004-release-x11-selection-windows.patch"
+        patch --batch --fuzz=0 -p1 -i "$gtk_lock/0005-preserve-wayland-transient-parent-inheritance.patch"
     )
     while read -r _ package; do
         dpkg-deb -x "$package" "$gtk_deps"

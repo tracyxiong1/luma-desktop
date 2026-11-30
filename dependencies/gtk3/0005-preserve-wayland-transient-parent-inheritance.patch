@@ -1,0 +1,157 @@
+diff --git a/gdk/wayland/gdkwaylandwindow.h b/gdk/wayland/gdkwaylandwindow.h
+index b8a8a02..faacc4c 100644
+--- a/gdk/wayland/gdkwaylandwindow.h
++++ b/gdk/wayland/gdkwaylandwindow.h
+@@ -51,6 +51,9 @@ struct wl_surface       *gdk_wayland_window_get_wl_surface       (GdkWindow *win
+ GDK_AVAILABLE_IN_ALL
+ void                     gdk_wayland_window_set_use_custom_surface (GdkWindow *window);
+ 
++GDK_AVAILABLE_IN_ALL
++void                     gdk_wayland_window_transient_parent_unrealized_libgtk_only (GdkWindow *window);
++
+ GDK_AVAILABLE_IN_3_10
+ void                     gdk_wayland_window_set_dbus_properties_libgtk_only (GdkWindow  *window,
+ 									     const char *application_id,
+diff --git a/gdk/wayland/gdkwindow-wayland.c b/gdk/wayland/gdkwindow-wayland.c
+index 9357350..00e1632 100644
+--- a/gdk/wayland/gdkwindow-wayland.c
++++ b/gdk/wayland/gdkwindow-wayland.c
+@@ -4215,12 +4215,24 @@ check_transient_for_loop (GdkWindow *window,
+ }
+ 
+ static void
+-gdk_wayland_window_set_transient_for (GdkWindow *window,
+-                                      GdkWindow *parent)
++store_transient_parent (GdkWindow *window,
++                        GdkWindow *parent)
+ {
+   GdkWindowImplWayland *impl = GDK_WINDOW_IMPL_WAYLAND (window->impl);
+   GdkWaylandDisplay *display_wayland =
+     GDK_WAYLAND_DISPLAY (gdk_window_get_display (window));
++
++  impl->transient_for = parent;
++  impl->transient_parent_unset = parent == NULL;
++  display_wayland->orphan_dialogs =
++    g_list_remove (display_wayland->orphan_dialogs, window);
++}
++
++static void
++gdk_wayland_window_set_transient_for (GdkWindow *window,
++                                      GdkWindow *parent)
++{
++  GdkWindowImplWayland *impl = GDK_WINDOW_IMPL_WAYLAND (window->impl);
+   gboolean was_subsurface = FALSE;
+ 
+   g_assert (parent == NULL ||
+@@ -4240,11 +4252,8 @@ gdk_wayland_window_set_transient_for (GdkWindow *window,
+       unmap_subsurface (window);
+     }
+ 
+-  impl->transient_for = parent;
+   /* An explicit clear survives later focus changes and toplevel remapping. */
+-  impl->transient_parent_unset = parent == NULL;
+-  display_wayland->orphan_dialogs =
+-    g_list_remove (display_wayland->orphan_dialogs, window);
++  store_transient_parent (window, parent);
+ 
+   gdk_wayland_window_sync_parent (window, NULL);
+ 
+@@ -4252,6 +4261,26 @@ gdk_wayland_window_set_transient_for (GdkWindow *window,
+     gdk_wayland_window_create_subsurface (window);
+ }
+ 
++void
++gdk_wayland_window_transient_parent_unrealized_libgtk_only (GdkWindow *window)
++{
++  GdkWaylandDisplay *display_wayland =
++    GDK_WAYLAND_DISPLAY (gdk_window_get_display (window));
++
++  if (display_wayland->shell_variant != GDK_WAYLAND_SHELL_VARIANT_XDG_SHELL ||
++      !gdk_window_is_visible (window) || !is_realized_toplevel (window))
++    {
++      gdk_window_set_transient_for (window, NULL);
++      return;
++    }
++
++  /* The compositor reparents a mapped xdg_toplevel when its parent unmaps.
++   * Forget the disappearing GdkWindow without sending set_parent(NULL). */
++  unset_transient_for_exported (window);
++  window->transient_for = NULL;
++  store_transient_parent (window, NULL);
++}
++
+ static void
+ gdk_wayland_window_get_frame_extents (GdkWindow    *window,
+                                       GdkRectangle *rect)
+diff --git a/gtk/gtkwindow.c b/gtk/gtkwindow.c
+index c773457..fca13e2 100644
+--- a/gtk/gtkwindow.c
++++ b/gtk/gtkwindow.c
+@@ -3243,8 +3243,7 @@ gtk_window_transient_parent_realized (GtkWidget *parent,
+ }
+ 
+ static void
+-gtk_window_transient_parent_unrealized (GtkWidget *parent,
+-					GtkWidget *window)
++gtk_window_clear_transient_parent (GtkWidget *window)
+ {
+   GdkWindow *gdk_window;
+ 
+@@ -3264,6 +3263,26 @@ gtk_window_transient_parent_unrealized (GtkWidget *parent,
+                        gdk_atom_intern_static_string ("WM_TRANSIENT_FOR"));
+ }
+ 
++static void
++gtk_window_transient_parent_unrealized (GtkWidget *parent,
++					GtkWidget *window)
++{
++#ifdef GDK_WINDOWING_WAYLAND
++  if (_gtk_widget_get_realized (window))
++    {
++      GdkWindow *gdk_window = _gtk_widget_get_window (window);
++
++      if (GDK_IS_WAYLAND_WINDOW (gdk_window))
++        {
++          gdk_wayland_window_transient_parent_unrealized_libgtk_only (gdk_window);
++          return;
++        }
++    }
++#endif
++
++  gtk_window_clear_transient_parent (window);
++}
++
+ static void
+ gtk_window_transient_parent_screen_changed (GtkWindow	*parent,
+ 					    GParamSpec	*pspec,
+@@ -3342,17 +3361,22 @@ gtk_window_set_transient_for  (GtkWindow *window,
+ 
+   priv = window->priv;
+ 
+-  if (priv->transient_parent)
++  if (_gtk_widget_get_realized (GTK_WIDGET (window)) &&
++      (!parent || !_gtk_widget_get_realized (GTK_WIDGET (parent))))
+     {
+-      if (_gtk_widget_get_realized (GTK_WIDGET (window)) &&
+-          _gtk_widget_get_realized (GTK_WIDGET (priv->transient_parent)) &&
+-          (!parent || !_gtk_widget_get_realized (GTK_WIDGET (parent))))
+-	gtk_window_transient_parent_unrealized (GTK_WIDGET (priv->transient_parent),
+-						GTK_WIDGET (window));
+-
+-      gtk_window_unset_transient_for (window);
++#ifdef GDK_WINDOWING_WAYLAND
++      if (GDK_IS_WAYLAND_WINDOW (_gtk_widget_get_window (GTK_WIDGET (window))))
++        gtk_window_clear_transient_parent (GTK_WIDGET (window));
++      else
++#endif
++      if (priv->transient_parent &&
++          _gtk_widget_get_realized (GTK_WIDGET (priv->transient_parent)))
++        gtk_window_clear_transient_parent (GTK_WIDGET (window));
+     }
+ 
++  if (priv->transient_parent)
++    gtk_window_unset_transient_for (window);
++
+   priv->transient_parent = parent;
+ 
+   if (parent)

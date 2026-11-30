@@ -14,6 +14,7 @@ INPUTS = (
     'dependencies/gtk3/0002-bound-symbolic-pixbuf-cache.patch',
     'dependencies/gtk3/0003-preserve-wayland-input-on-mouse-release.patch',
     'dependencies/gtk3/0004-release-x11-selection-windows.patch',
+    'dependencies/gtk3/0005-preserve-wayland-transient-parent-inheritance.patch',
     'scripts/bootstrap-gtk3.sh',
     'scripts/gtk3_runtime.py',
 )

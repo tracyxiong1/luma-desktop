@@ -191,8 +191,9 @@ class Probe(Gtk.Application):
             self.file_drop_data = bytes(payload).decode('ascii')
         self.record()
 
-    def open_dialog(self, _button):
-        self.dialog = Gtk.Dialog(title=self.title + " Dialog", transient_for=self.window, modal=True)
+    def open_dialog(self, _button, *, parent=None):
+        self.dialog = Gtk.Dialog(title=self.title + " Dialog",
+                                 transient_for=self.window if parent is None else parent, modal=True)
         self.dialog.add_button("Close", Gtk.ResponseType.CLOSE)
         self.dialog_entry = Gtk.Entry(placeholder_text="Dialog input")
         self.dialog_entry.connect("changed", self.record)
