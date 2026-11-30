@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Browser keydown -> native Qt -> decoded canvas timing; never photon timing."""
+"""Measure browser keydown to decoded canvas and optional Xvfb window pixels."""
 import argparse
 import hashlib
 from http.client import HTTPConnection
@@ -20,6 +20,7 @@ import time
 import traceback
 import urllib.request
 
+from PIL import ImageChops
 from playwright.sync_api import expect, sync_playwright
 
 from browser_fixture import BrowserFixture
@@ -366,6 +367,14 @@ def attach_segments(samples, qt_marks, bounds):
                 sample.update(qt_swap_to_host_ms=(host_ns - swap_ns) / 1_000_000,
                               host_to_rfb_start_ms=[(rfb_begin_ns + offset - host_ns) / 1_000_000
                                                     for offset in (lower, upper)])
+            if browser_ns := sample.get('browser_window_observed_ns'):
+                rfb_complete_ns = round(rfb['complete_ms'] * 1_000_000)
+                sample.update(dom_to_browser_window_ms=[(browser_ns - start_ns - offset) / 1_000_000
+                                                       for offset in (upper, lower)],
+                              rfb_complete_to_browser_window_ms=[(browser_ns - rfb_complete_ns - offset) / 1_000_000
+                                                                 for offset in (upper, lower)],
+                              canvas_sample_to_browser_window_ms=[(browser_ns - observed_ns - offset) / 1_000_000
+                                                                 for offset in (upper, lower)])
 
 
 def build_host_marker(run, exporter, source):
@@ -387,9 +396,8 @@ def frame_marker(outputs, geometry, scale):
                 columns=[physical(30 + bit * 12)[0] - left for bit in range(16)])
 
 
-def start_host_marker(executable, session, marker, path):
-    args = [session['host_window'], marker['left'], marker['top'], marker['width'], *marker['columns']]
-    env = dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority'])
+def start_marker(executable, window, env, marker, path):
+    args = [window, marker['left'], marker['top'], marker['width'], *marker['columns']]
     with path.open('wb') as samples, path.with_suffix('.stderr').open('wb') as errors:
         return subprocess.Popen([str(executable), *map(str, args)], stdout=samples, stderr=errors, env=env)
 
@@ -399,14 +407,64 @@ def host_markers(path):
     return [json.loads(line) for line in rows if line.endswith(b'\n')]
 
 
-def wait_for_host_marker(probe, path, sequence):
+def wait_for_marker(probe, path, sequence):
     def observed():
         if probe.poll() is not None:
             raise RuntimeError(path.with_suffix('.stderr').read_text().strip()
-                               or f'Host marker probe exited with status {probe.returncode}')
-        return any(row['sequence'] == sequence for row in host_markers(path))
+                               or f'X11 marker probe exited with status {probe.returncode}')
+        return next((row for row in host_markers(path) if row['sequence'] == sequence), None)
 
-    wait(observed, f'frame {sequence} observed on the private Xvfb window')
+    return wait(observed, f'frame {sequence} observed on the private Xvfb window')
+
+
+def browser_window_marker(browser, canvas, marker, view):
+    window = int(subprocess.check_output(['xdotool', 'getwindowfocus'], env=browser.env, timeout=5), 0)
+    points = [(100, 100, [19, 239, 91]), (800, 160, [235, 21, 189]), (120, 640, [17, 111, 253])]
+    marks = browser.page.evaluate_handle("""points => points.map(([x, y, color]) => {
+        const mark = document.createElement('div');
+        mark.style.cssText = `position:fixed;left:${x}px;top:${y}px;width:12px;height:12px;
+            background:rgb(${color.join(',')});z-index:2147483647;pointer-events:none`;
+        document.body.append(mark);
+        return mark;
+    })""", points)
+    try:
+        def visible_marks():
+            channels = capture(browser.env['DISPLAY'], browser.env['XAUTHORITY'], None, window).split()
+            bounds = []
+            for _, _, color in points:
+                red, green, blue = (channel.point([255 if value == expected else 0 for value in range(256)])
+                                    for channel, expected in zip(channels, color))
+                match = ImageChops.multiply(ImageChops.multiply(red, green), blue).getbbox()
+                if not match:
+                    return None
+                bounds.append(match)
+            return bounds
+
+        bounds = wait(visible_marks, 'CSS calibration marks visible in the Chromium X11 window', 5)
+    finally:
+        marks.evaluate('marks => marks.forEach(mark => mark.remove())')
+        marks.dispose()
+    scale_x = (bounds[1][0] - bounds[0][0]) / (points[1][0] - points[0][0])
+    scale_y = (bounds[2][1] - bounds[0][1]) / (points[2][1] - points[0][1])
+    offset_x = bounds[0][0] - points[0][0] * scale_x
+    offset_y = bounds[0][1] - points[0][1] * scale_y
+    assert scale_x > 0 and scale_y > 0
+    for (x, y, _, _), (css_x, css_y, _) in zip(bounds, points):
+        assert abs(x - (offset_x + css_x * scale_x)) <= 1
+        assert abs(y - (offset_y + css_y * scale_y)) <= 1
+
+    box = canvas.bounding_box()
+    def project(frame_x, frame_y):
+        css_x = box['x'] + (frame_x + .5) * box['width'] / view['width']
+        css_y = box['y'] + (frame_y + .5) * box['height'] / view['height']
+        return math.floor(offset_x + css_x * scale_x), math.floor(offset_y + css_y * scale_y)
+
+    left, top = project(marker['left'], marker['top'])
+    columns = [project(marker['left'] + bit, marker['top'])[0] - left for bit in marker['columns']]
+    assert columns[0] > 0 and len(set(columns)) == 16 and columns == sorted(columns)
+    return window, dict(left=left, top=top, width=columns[-1] + 1, columns=columns), {
+        'css_to_x11_scale': [scale_x, scale_y], 'css_to_x11_offset': [offset_x, offset_y],
+        'calibration_css_points': [point[:2] for point in points], 'calibration_x11_bounds': bounds}
 
 
 def main():
@@ -430,8 +488,10 @@ def main():
                         help='measure the browser parser’s matching RFB update as well as canvas sampling')
     parser.add_argument('--host-timing', action='store_true',
                         help='also observe numbered pixels on the private Xvfb window after XDamage')
+    parser.add_argument('--browser-window-timing', action='store_true',
+                        help='also observe numbered pixels on the Chromium window in its private Xvfb')
     args = parser.parse_args()
-    args.rfb_timing = args.rfb_timing or args.host_timing
+    args.rfb_timing = args.rfb_timing or args.host_timing or args.browser_window_timing
     if not 20 <= args.samples <= 1000:
         parser.error('samples must be in 20..1000')
     run = args.report_dir.resolve() if args.report_dir else (
@@ -481,6 +541,7 @@ def main():
               'input_output': args.input_output,
               'bandwidth_saving': args.bandwidth_saving,
               'rfb_timing': args.rfb_timing, 'host_timing': args.host_timing,
+              'browser_window_timing': args.browser_window_timing,
               'requested_profile': profile,
               'spacing_seed': 20261106, 'spacing_range_ms': [5, 45],
               'samples_per_case': args.samples, 'scales': args.scales,
@@ -491,8 +552,8 @@ def main():
                                 for name, path in source_files.items()}}
     if manifest:
         result['installed_bundle'] = {key: manifest[key] for key in ('name', 'commit', 'profile', 'payload')}
-    process = fixture = load = browser = proxy = session = host_probe = None
-    host_probe_pids = []
+    process = fixture = load = browser = proxy = session = host_probe = browser_probe = None
+    marker_pids = []
     browser_pids, browser_display, browser_profile_port = [], None, None
     link = ''
     try:
@@ -509,7 +570,7 @@ def main():
             return (run / 'session.json').exists()
         wait(ready, 'latency session', 40)
         session = json.loads((run / 'session.json').read_text())
-        if args.host_timing:
+        if args.host_timing or args.browser_window_timing:
             host_marker = build_host_marker(run, session['remote_exporter'], product_root/'tests/clients/x11_frame_marker.c')
             result['host_probe_sha256'] = hashlib.sha256(host_marker.read_bytes()).hexdigest()
         result.update(compositor_build=session['compositor_build'], qt_build=session['qt_build'],
@@ -652,9 +713,16 @@ def main():
                 marker = frame_marker(outputs, geom, target['scale'])
                 if args.host_timing:
                     host_path = run / f'host-{scale:g}-{name}.jsonl'
-                    host_probe = start_host_marker(host_marker, session, marker, host_path)
-                    host_probe_pids.append(host_probe.pid)
-                    wait_for_host_marker(host_probe, host_path, sequence)
+                    host_env = dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority'])
+                    host_probe = start_marker(host_marker, session['host_window'], host_env, marker, host_path)
+                    marker_pids.append(host_probe.pid)
+                    wait_for_marker(host_probe, host_path, sequence)
+                if args.browser_window_timing:
+                    browser_window, browser_marker, browser_calibration = browser_window_marker(browser, canvas, marker, view)
+                    browser_path = run / f'browser-window-{scale:g}-{name}.jsonl'
+                    browser_probe = start_marker(host_marker, browser_window, browser.env, browser_marker, browser_path)
+                    marker_pids.append(browser_probe.pid)
+                    wait_for_marker(browser_probe, browser_path, sequence)
                 stage = clock_anchors(page)
                 initial = page.evaluate(OBSERVER, dict(marker=marker,
                                                        sequence=sequence, rfbTiming=args.rfb_timing,
@@ -670,6 +738,8 @@ def main():
                     page.wait_for_function('(n) => window.latency.error || window.latency.samples.length === n', arg=index + 1, timeout=7000)
                     error = page.evaluate('latency.error')
                     assert not error, error
+                    if args.browser_window_timing:
+                        wait_for_marker(browser_probe, browser_path, sequence + index + 1)
                 page.evaluate('latency.stop()')
                 state = page.evaluate('({samples:latency.samples, sequence:latency.sequence})')
                 relay_after = proxy.latest().copy() if proxy else None
@@ -686,7 +756,7 @@ def main():
                 marks = wait(snapshot, 'native Qt observed every numbered frame')
                 assert list(map(int, marks)) == list(range(1, state['sequence'] + 1))
                 if args.host_timing:
-                    wait_for_host_marker(host_probe, host_path, state['sequence'])
+                    wait_for_marker(host_probe, host_path, state['sequence'])
                     host_probe.terminate()
                     host_probe.wait(timeout=5)
                     host_probe = None
@@ -694,6 +764,14 @@ def main():
                     assert [row['sequence'] for row in host_rows] == [s['sequence'] for s in state['samples']]
                     for sample, row in zip(state['samples'], host_rows):
                         sample['x11_observed_ns'] = row['observed_ns']
+                if args.browser_window_timing:
+                    browser_probe.terminate()
+                    browser_probe.wait(timeout=5)
+                    browser_probe = None
+                    browser_rows = [row for row in host_markers(browser_path) if row['sequence'] > sequence]
+                    assert [row['sequence'] for row in browser_rows] == [s['sequence'] for s in state['samples']]
+                    for sample, row in zip(state['samples'], browser_rows):
+                        sample['browser_window_observed_ns'] = row['observed_ns']
                 attach_segments(state['samples'], marks, bounds)
                 for sample, idle in zip(state['samples'], spacing):
                     sample['requested_idle_before_key_ms'] = idle
@@ -712,6 +790,9 @@ def main():
                 if args.host_timing:
                     bounded.append('host_to_rfb_start_ms')
                     local.append('qt_swap_to_host_ms')
+                if args.browser_window_timing:
+                    bounded.extend(('dom_to_browser_window_ms', 'rfb_complete_to_browser_window_ms',
+                                    'canvas_sample_to_browser_window_ms'))
                 for field in bounded:
                     segments[field] = {'lower': summarize(s[field][0] for s in measured),
                                        'upper': summarize(s[field][1] for s in measured)}
@@ -731,6 +812,9 @@ def main():
                             direction: relay_after['sent_' + direction] - relay_before['sent_' + direction]
                             for direction in ('up', 'down')} if relay_after else None,
                         'geometry': geom, 'viewport': page.evaluate('({width:innerWidth,height:innerHeight,dpr:devicePixelRatio})')}
+                if args.browser_window_timing:
+                    case['browser_window_marker'] = browser_marker
+                    case['browser_window_calibration'] = browser_calibration
                 if args.background_load:
                     _, load_after = observe_workload(page, control, outputs, workload_identity, run, session)
                     case['workload_animation'] = dict(before=load_before, after=load_after)
@@ -771,7 +855,7 @@ def main():
             proxy.close()
         if browser:
             browser.close()
-        for child in (host_probe, fixture, load):
+        for child in (browser_probe, host_probe, fixture, load):
             if child and child.poll() is None:
                 child.terminate()
                 child.wait(timeout=5)
@@ -781,7 +865,7 @@ def main():
             process.communicate(timeout=20)
         if session:
             owned = [session['session_pid'], session['compositor_pid'], session['shell_pid'],
-                     *session['remote_pids'], *browser_pids, *host_probe_pids,
+                     *session['remote_pids'], *browser_pids, *marker_pids,
                      *[child.pid for child in (fixture, load) if child],
                      *[session[k] for k in ('demo_pid', 'gtk_pid', 'chromium_pid', 'x11_pid') if session.get(k)]]
             with socket.socket() as probe:
