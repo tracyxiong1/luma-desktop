@@ -210,3 +210,5 @@ Smithay 补丁 `0029-winit-touch-coordinates-and-cancel.patch` 用窗口高度�
 Smithay 补丁 `0046-draw-requested-x11-window-captions.patch` 为在映射时通过 Motif hints 请求标题栏的普通 X11 窗口扩展 XWM 的现有外框。外框保留客户区尺寸，绘制标题及窗口按钮，并发布实际的 `_NET_FRAME_EXTENTS`。全屏时客户区占满外框。[实测记录](docs/verification/2026-12-01-m1-electron-window-frame.md)
 
 Smithay 补丁 `0047-rasterize-x11-caption-text.patch` 让 Luma 提供 X11 标题文字位图。合成器链接宿主的 Pango、Cairo 和 Fontconfig，在私有字体映射中加载会话的锁定字体。Debian 发布包声明所需运行库。[多语言标题验证](docs/verification/2026-12-01-m1-electron-window-frame.md#多语言标题)
+
+Smithay 补丁 `0048-refresh-live-x11-window-captions.patch` 允许已有 X11 外框更新标题栏和可用按钮。Luma 按新装饰重新配置同一外框，并保留浮动还原所用的客户区尺寸。

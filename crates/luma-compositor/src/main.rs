@@ -147,6 +147,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         data.refresh_clipboard_history();
         data.remote_clipboard.expire_read(&data.loop_handle);
         data.maintain_window_owner_tracking();
+        data.refresh_deferred_x11_captions();
         data.apply_cached_x11_layouts();
         if let Some(mut control) = data.control.take() {
             control.pump(data);

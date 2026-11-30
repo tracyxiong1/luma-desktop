@@ -11,9 +11,66 @@ pub(crate) struct CaptionPress {
     window: Window,
     action: X11CaptionAction,
     origin: Option<InputOrigin>,
+    armed: bool,
 }
 
 impl Luma {
+    pub(crate) fn refresh_deferred_x11_captions(&mut self) {
+        let ready: Vec<_> = self
+            .deferred_x11_captions
+            .iter()
+            .filter(|window| {
+                !self.window_ids.contains_key(*window) || !self.x11_geometry_grab_active(window)
+            })
+            .cloned()
+            .collect();
+        for window in ready {
+            self.deferred_x11_captions.remove(&window);
+            if self.window_ids.contains_key(&window) {
+                self.refresh_x11_caption(&window);
+            }
+        }
+    }
+
+    pub(super) fn refresh_x11_caption(&mut self, window: &Window) {
+        if self.x11_geometry_grab_active(window) {
+            // The grab measures its geometry using the inset captured at press time.
+            self.deferred_x11_captions.insert(window.clone());
+            return;
+        }
+        let Some(surface) = window.x11_surface() else {
+            return;
+        };
+        let Some(delta) = surface.update_server_caption() else {
+            return;
+        };
+        if let Some(press) = self
+            .x11_caption_press
+            .as_mut()
+            .filter(|press| press.window == *window)
+        {
+            // Consume the old release even if a later update brings the button back.
+            press.armed = false;
+        }
+        if delta == 0 {
+            if let Err(error) = surface.draw_server_caption() {
+                tracing::warn!(%error, "X11 caption repaint failed");
+            }
+            return;
+        }
+
+        let layout = self.window_layouts.entry(window.clone()).or_default();
+        let mut floating = layout.floating.unwrap_or_else(|| surface.geometry());
+        if let Some(preferred) = layout.before_output_fit.take() {
+            floating.size = preferred;
+        }
+        // Store the frame around the same floating content. A constrained
+        // frame keeps its output bounds while the restoration size is updated.
+        floating.size.h = floating.size.h.saturating_add(delta).max(1);
+        layout.floating = Some(floating);
+        self.configure_x11_layout(window);
+    }
+
     fn x11_caption_at(&self, location: Point<f64, Logical>) -> Option<(Window, X11CaptionAction)> {
         let (window, origin) = self.window_under(location)?;
         if self.modal_target(window) != *window
@@ -50,7 +107,8 @@ impl Luma {
             let Some(press) = self.x11_caption_press.take() else {
                 return false;
             };
-            if origin == press.origin
+            if press.armed
+                && origin == press.origin
                 && hit.is_some_and(|(window, action)| {
                     window == press.window && action == press.action
                 })
@@ -100,6 +158,7 @@ impl Luma {
             window,
             action,
             origin,
+            armed: true,
         });
         true
     }

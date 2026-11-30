@@ -609,6 +609,12 @@ impl XwmHandler for Luma {
                 self.refresh_window_parent(&window);
                 self.sync_minimized_parent(&window);
                 self.x11_modal_changed();
+                self.refresh_x11_caption(&window);
+            } else if matches!(
+                property,
+                WmWindowProperty::MotifHints | WmWindowProperty::WindowType
+            ) {
+                self.refresh_x11_caption(&window);
             } else if property == WmWindowProperty::Hints {
                 self.x11_modal_changed();
             } else if property == WmWindowProperty::NormalHints {

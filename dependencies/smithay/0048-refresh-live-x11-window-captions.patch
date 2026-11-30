@@ -1,0 +1,110 @@
+diff --git a/src/xwayland/xwm/frame.rs b/src/xwayland/xwm/frame.rs
+index 3f7bc20..d444ebd 100644
+--- a/src/xwayland/xwm/frame.rs
++++ b/src/xwayland/xwm/frame.rs
+@@ -34,7 +34,7 @@ pub enum X11CaptionAction {
+     Close,
+ }
+ 
+-#[derive(Clone, Copy, Debug)]
++#[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub(super) struct Caption {
+     movable: bool,
+     close: bool,
+diff --git a/src/xwayland/xwm/mod.rs b/src/xwayland/xwm/mod.rs
+index faccae5..52b6ed3 100644
+--- a/src/xwayland/xwm/mod.rs
++++ b/src/xwayland/xwm/mod.rs
+@@ -2061,15 +2061,13 @@ where
+                     let Some(geo) = geometry else { return Ok(()) };
+                     let win = r.window;
+                     let frame_win = conn.generate_id()?;
+-                    let decorated = surface.wants_server_caption();
+                     let events = EventMask::SUBSTRUCTURE_NOTIFY
+-                        | EventMask::SUBSTRUCTURE_REDIRECT | EventMask::PROPERTY_CHANGE;
+-                    let win_aux = if decorated {
+-                        CreateWindowAux::new().background_pixel(frame::BACKGROUND)
+-                            .event_mask(events | EventMask::EXPOSURE)
+-                    } else {
+-                        CreateWindowAux::new().event_mask(events)
+-                    };
++                        | EventMask::SUBSTRUCTURE_REDIRECT
++                        | EventMask::PROPERTY_CHANGE
++                        | EventMask::EXPOSURE;
++                    let win_aux = CreateWindowAux::new()
++                        .background_pixel(frame::BACKGROUND)
++                        .event_mask(events);
+ 
+                     {
+                         let _guard = scopeguard::guard((), |_| {
+@@ -2104,9 +2102,7 @@ where
+                     }
+ 
+                     surface.state.lock().unwrap().mapped_onto = Some(frame_win);
+-                    if decorated {
+-                        surface.prepare_server_frame(geo.height);
+-                    }
++                    surface.prepare_server_frame(geo.height);
+ 
+                     // A MapRequest can only happen when an X11 window does not have the
+                     // override-redirect flag set. It's possible for a window to be created as
+diff --git a/src/xwayland/xwm/surface.rs b/src/xwayland/xwm/surface.rs
+index 7d7c6e0..e8ce5b7 100644
+--- a/src/xwayland/xwm/surface.rs
++++ b/src/xwayland/xwm/surface.rs
+@@ -311,19 +311,39 @@ impl X11Surface {
+         self.client_scale.as_ref().map(|value| value.load(Ordering::Acquire)).unwrap_or(1.0)
+     }
+ 
+-    pub(super) fn wants_server_caption(&self) -> bool {
++    fn requested_server_caption(&self) -> Option<Caption> {
+         if self.window_type().is_some_and(|kind| kind != WmWindowType::Normal) {
+-            return false;
++            return None;
+         }
+         let state = self.state.lock().unwrap();
+-        state.transient_for.is_none() && Caption::from_motif(&state.motif_hints).is_some()
++        if state.transient_for.is_some() {
++            return None;
++        }
++        Caption::from_motif(&state.motif_hints)
+     }
+ 
+     pub(super) fn prepare_server_frame(&self, client_height: u16) {
++        let caption = self.requested_server_caption();
+         let mut state = self.state.lock().unwrap();
+-        state.caption = Caption::from_motif(&state.motif_hints);
+-        state.geometry.size.h = (f64::from(client_height) / self.client_scale()).round() as i32
+-            + frame::HEIGHT;
++        state.caption = caption;
++        if caption.is_some() {
++            state.geometry.size.h = (f64::from(client_height) / self.client_scale()).round() as i32
++                + frame::HEIGHT;
++        }
++    }
++
++    /// Update the decoration policy of a managed frame after its hints change.
++    /// The caller reconfigures the existing frame if its reserved height changes.
++    /// A zero delta indicates that only the available caption actions changed.
++    pub fn update_server_caption(&self) -> Option<i32> {
++        let caption = self.requested_server_caption();
++        let mut state = self.state.lock().unwrap();
++        if state.mapped_onto.is_none() || state.caption == caption {
++            return None;
++        }
++        let delta = (i32::from(caption.is_some()) - i32::from(state.caption.is_some())) * frame::HEIGHT;
++        state.caption = caption;
++        Some(delta)
+     }
+ 
+     pub(super) fn retire_server_frame(&self) -> Result<(), ConnectionError> {
+@@ -357,7 +377,8 @@ impl X11Surface {
+         caption.action(width, height, x)
+     }
+ 
+-    pub(super) fn draw_server_caption(&self) -> Result<(), ConnectionError> {
++    /// Repaint the current server caption after a title or action change.
++    pub fn draw_server_caption(&self) -> Result<(), ConnectionError> {
+         let state = self.state.lock().unwrap();
+         if let (Some(conn), Some(frame), Some(caption), Some(height)) =
+             (self.conn.upgrade(), state.mapped_onto, state.caption, state.caption_pixels)

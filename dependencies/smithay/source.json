@@ -191,6 +191,10 @@
     {
       "path": "dependencies/smithay/0047-rasterize-x11-caption-text.patch",
       "sha256": "8ed96110292526106474a5138b1aa9cd949b65ead1fe6ed12ab4ac757f217458"
+    },
+    {
+      "path": "dependencies/smithay/0048-refresh-live-x11-window-captions.patch",
+      "sha256": "434a5fb53712d7493fe994123696702f7e47ec17b64b4ba50267182a2fbe4b19"
     }
   ]
 }
