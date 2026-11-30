@@ -14,6 +14,8 @@ from PIL import Image
 
 from application_content import FOLDER_HANDLER
 from control_client import ControlClient
+from profile_record import read_private_json, write_private_json
+from session_profile import SessionProfile
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
@@ -26,7 +28,7 @@ spec.loader.exec_module(documents)
 application, helpers = documents.recovery, documents.helpers
 
 
-def exercise(base, home, desk, record, x11_payload=None):
+def exercise(base, home, desk, record, x11_payload=None, *, pinned=False):
     run, control = desk.run, desk.control
 
     def shell():
@@ -115,7 +117,9 @@ def exercise(base, home, desk, record, x11_payload=None):
         dock = wait(lambda: next((w for w in desk.state()['windows']
                                   if w.get('shell_panel') == 'dock' and w['visible']), None), 'Dock surface')
         sx, sy = point(origin, source_box)
-        tx, ty = point(dock, button['geometry'])
+        target = button['pin_grip'] if pinned and desktop_id == documents.DESKTOP else button['geometry']
+        assert target['visible']
+        tx, ty = point(dock, target)
         desk.send('mousemove', sx, sy, 'mousedown', 1)
         desk.send('sleep', .08, 'mousemove', sx+24, sy)
         if previous is not None:
@@ -258,6 +262,11 @@ def exercise(base, home, desk, record, x11_payload=None):
     wait(lambda: not review().get('request'), 'Dock content review settles when reader maps')
     assert first.read_text() == 'Dropped text one' and second.read_text() == 'Dropped text two'
     record('actual Open sends both files to the bound managed reader which reads their contents')
+    if pinned:
+        assert read_private_json(base/'profile/config/luma/dock-pins.json', 4096) == dict(
+            version=1, entries=[documents.DESKTOP, FOLDER_HANDLER])
+        assert not shell()['switcher_ui']['dock_pin_drag']['active']
+        record('offering actual files over a visible grip reaches the application and keeps the pin order')
 
     navigate(home/'Folders')
     initial_windows = {window['id'] for window in application.windows(control, application.FILES)}
@@ -351,10 +360,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--xwayland-source', action='store_true')
+    parser.add_argument('--pinned', action='store_true', help='offer the files over a visible reorder grip')
     args = parser.parse_args()
     base = ROOT/'.local/verification'/f'dock-file-drop-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
+    if args.pinned:
+        SessionProfile(base/'profile').close()
+        pins = base/'profile/config/luma/dock-pins.json'
+        pins.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
+        write_private_json(pins, dict(version=1, entries=[documents.DESKTOP, FOLDER_HANDLER]))
     x11_payload = base/'xdnd-uri-list' if args.xwayland_source else None
     (home/'Incoming').mkdir()
     (home/'Incoming/01-文档.txt').write_text('Dropped text one')
@@ -369,7 +384,7 @@ def main():
              'dependencies/smithay/0016-xwayland-file-drag-import.patch',
              'dependencies/smithay/0017-xwm-retired-window-errors.patch',str(Path(__file__).relative_to(ROOT)))
     sources = application.sources() | {path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths}
-    result = dict(passed=False,checks=[],source_sha256=sources, xwayland_source=args.xwayland_source,
+    result = dict(passed=False,checks=[],source_sha256=sources, xwayland_source=args.xwayland_source, pinned=args.pinned,
                   input_mode='authenticated RFB' if args.remote_input else 'native XTEST')
 
     def record(name):
@@ -389,7 +404,7 @@ def main():
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 desk = helpers.Desktop(run, session, control, remote)
                 try:
-                    exercise(base, home, desk, record, x11_payload)
+                    exercise(base, home, desk, record, x11_payload, pinned=args.pinned)
                 finally:
                     if desk.remote:
                         desk.remote.close(control)

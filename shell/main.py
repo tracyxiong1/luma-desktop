@@ -16,9 +16,10 @@ preload_python_gui()
 
 from appearance import Appearance
 
-from PySide6.QtCore import QAbstractListModel, QModelIndex, QObject, QPointF, Slot, SIGNAL, QMetaObject, QUrl, Property, Signal, QSocketNotifier, QTimer, Qt
+from PySide6.QtCore import QAbstractListModel, QEvent, QModelIndex, QObject, QPointF, Slot, SIGNAL, QMetaObject, QUrl, Property, Signal, QSocketNotifier, QTimer, Qt
 from PySide6.QtGui import QGuiApplication, QWindow
 from PySide6.QtQml import QQmlApplicationEngine
+from PySide6.QtQuick import QQuickItem
 from PySide6.QtNetwork import QLocalSocket
 import shiboken6
 from input_receipts import ReceiptApplication
@@ -579,6 +580,7 @@ class Desktop(QObject):
         self._startup_pending = self._health is not None
         self._applications = ApplicationModel(self)
         self._dock_pins = DockPins(os.environ['XDG_CONFIG_HOME'])
+        self._dock_pin_drag = None
         self._window_models = {}
         self._next_dock_id = 0
         self.last_snapshot = None
@@ -698,6 +700,7 @@ class Desktop(QObject):
         # while this C++ window remains alive. Keep identity on the QObject,
         # not on a wrapper or a native address that could later be reused.
         window.setProperty('_luma_dock_root_identity', identity)
+        window.installEventFilter(self)
         QObject.connect(window, SIGNAL('destroyed(QObject*)'), self,
                         lambda _destroyed: self.root_window_destroyed(identity))
         self.observe_dock_entry()
@@ -1228,6 +1231,7 @@ class Desktop(QObject):
         self._popups.cancel_all()
         self._pointer_arms.clear()
         self._dock_actions.disconnect()
+        self.abort_dock_pin_drag()
         self._preview_actions.disconnect()
         self._workspace_actions.disconnect()
         self._system_actions.disconnect()
@@ -1429,6 +1433,60 @@ class Desktop(QObject):
         error = self._dock_pins.move(desktop_id, neighbor, direction)
         if not error:
             QTimer.singleShot(0, lambda: self.refresh_dock_pins(desktop_id, row['id']))
+        return error
+
+    @Property(int, constant=True)
+    def dockDragDistance(self):
+        return QGuiApplication.styleHints().startDragDistance()
+
+    def pinned_dock_grip(self, item, row_id, desktop_id):
+        return (isinstance(item, QQuickItem) and shiboken6.isValid(item)
+                and item.isVisible() and item.isEnabled() and self.is_root_window(item.window())
+                and any(str(row['id']) == row_id and row['pinned'] and row['pin_id'] == desktop_id
+                        for row in self._applications.rows))
+
+    def eventFilter(self, window, event):
+        if (self._dock_pin_drag and event.type() == QEvent.Leave and event.spontaneous()
+                and self.is_root_window(window)):
+            # Lease retirement removes pointer focus and releases the seat
+            # without a matching button-up event for the old Qt grab.
+            self.abort_dock_pin_drag()
+        return False
+
+    def abort_dock_pin_drag(self):
+        drag, self._dock_pin_drag = self._dock_pin_drag, None
+        if drag and shiboken6.isValid(drag['item']):
+            drag['item'].ungrabMouse()
+
+    @Slot(QObject, str, str, result=str)
+    def beginDockPinDrag(self, item, row_id, desktop_id):
+        press = self.captureInput()
+        if (not canonical_u64(press) or len(self._dock_pins.entries) < 2
+                or not self.pinned_dock_grip(item, row_id, desktop_id)):
+            return ''
+        handle = secrets.token_hex(16)
+        self._dock_pin_drag = dict(handle=handle, item=item, row_id=row_id, desktop_id=desktop_id,
+                                   order=tuple(self._dock_pins.entries), epoch=self.epoch, press=press)
+        return handle
+
+    @Slot(str)
+    def cancelDockPinDrag(self, handle):
+        if self._dock_pin_drag and self._dock_pin_drag['handle'] == handle:
+            self._dock_pin_drag = None
+
+    @Slot(QObject, str, str, bool, result=str)
+    def completeDockPinDrag(self, item, handle, anchor, after):
+        drag = self._dock_pin_drag
+        if not drag or drag['handle'] != handle or drag['item'] != item:
+            return ''
+        self._dock_pin_drag = None
+        release = self.captureInput()
+        if (drag['epoch'] != self.epoch or not canonical_u64(release) or drag['press'] == release
+                or not self.pinned_dock_grip(item, drag['row_id'], drag['desktop_id'])):
+            return ''
+        error = self._dock_pins.place(drag['desktop_id'], anchor, after, drag['order'])
+        if not error and tuple(self._dock_pins.entries) != drag['order']:
+            QTimer.singleShot(0, lambda: self.refresh_dock_pins(drag['desktop_id'], int(drag['row_id'])))
         return error
 
     def refresh_dock_pins(self, desktop_id, preferred_id):

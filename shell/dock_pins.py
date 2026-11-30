@@ -44,9 +44,18 @@ class DockPins:
         adjacent = index + direction
         if not 0 <= adjacent < len(self.entries) or self.entries[adjacent] != neighbor:
             return 'The pinned order changed. Reopen the Dock menu.'
-        updated = self.entries.copy()
-        updated[index], updated[adjacent] = updated[adjacent], updated[index]
-        return self._save(updated)
+        return self.place(entry, neighbor, direction > 0, tuple(self.entries))
+
+    def place(self, entry, anchor, after, original):
+        if self.error:
+            return self.error
+        if tuple(self.entries) != original or entry not in self.entries or anchor not in self.entries:
+            return 'The pinned order changed. Drag the item again.'
+        if entry == anchor:
+            return ''
+        updated = [value for value in self.entries if value != entry]
+        updated.insert(updated.index(anchor) + int(after), entry)
+        return self._save(updated) if updated != self.entries else ''
 
     def _save(self, updated):
         try:

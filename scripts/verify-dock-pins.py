@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise Dock pins through real keyboard input and across a session restart."""
+"""Exercise Dock pins through real input and across a session restart."""
 import argparse
 from contextlib import ExitStack
 import hashlib
@@ -36,7 +36,8 @@ def compact_output(desk):
          'the private desktop really uses the compact output')
 
 
-def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorder=False, accessibility=None):
+def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorder=False, drag=False,
+             accessibility=None):
     pin_file = profile/'config/luma/dock-pins.json'
 
     def shell():
@@ -150,6 +151,138 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
         return wait(lambda: window if (window := desk.window(app_id)) and window['active'] else None,
                     'ordinary Space launches and activates the stopped Dock entry')
 
+    def drag_pins():
+        settings_entry = 'org.luma.Settings.desktop'
+        files_entry = 'org.luma.Files.desktop'
+        settings = desk.open_app('System Settings', 'org.luma.Settings')
+        change_pin(settings_entry, True)
+        first = [PROBE_ENTRY, NOTES_ENTRY, settings_entry]
+        saved(first)
+        compact_output(desk)
+        desk.open_app('Files', 'org.luma.Files')
+
+        def button(entry_id):
+            return next(item for item in view()['dock_buttons'] if item['pin_id'] == entry_id)
+
+        def point(x, y):
+            dock = next(item for item in desk.state()['windows'] if item['shell_panel'] == 'dock')
+            offset = dock['geometry_offset']
+            return round(dock['x'] - offset['x'] + x), round(dock['y'] - offset['y'] + y)
+
+        def grip(entry_id):
+            return next((box for item in view().get('dock_buttons', [])
+                         if item['pin_id'] == entry_id and (box := item['pin_grip'])['visible']
+                         and box['x'] >= view()['dock_area']['x']
+                         and box['x'] + box['width'] <= view()['dock_area']['x'] + view()['dock_area']['width']), None)
+
+        def start(entry_id, *, click=False):
+            focus_button(entry_id)
+            desk.send('key', 'Escape')
+            wait(lambda: not desk.state()['dock_keyboard']['active'], 'leave Dock keyboard navigation before dragging')
+            box = wait(lambda: grip(entry_id), 'the real grip is visible in the Dock strip')
+            position = point(box['x'] + box['width']/2, box['y'] + box['height']/2)
+            desk.send('mousemove', *position, 'click' if click else 'mousedown', 1)
+            return position
+
+        def drag_state():
+            return view().get('dock_pin_drag', {})
+
+        def propose_at_edge(entry_id, anchor):
+            area = view()['dock_area']
+            desk.send('mousemove', *point(area['x'] + area['width'] - 8, area['y'] + area['height']/2))
+            wait(lambda: (state := drag_state()).get('active') and state['source'] == entry_id
+                 and state['anchor'] == anchor and state['after'], 'a real drag scrolls to the final insertion marker', 8)
+            scroll = view()['dock_scroll']
+            assert 0 < scroll['position'] < scroll['content_width'] - scroll['viewport_width']
+            assert not scroll['dragging']
+
+        original = pin_file.read_bytes()
+        inode = pin_file.stat().st_ino
+        start(PROBE_ENTRY, click=True)
+        assert pin_file.read_bytes() == original and pin_file.stat().st_ino == inode
+        assert desk.window('org.luma.Files')['active']
+        record('clicking the grip alone neither activates the application nor rewrites the pins')
+
+        x, y = start(PROBE_ENTRY)
+        try:
+            desk.send('mousemove', x, y + 18)
+            wait(lambda: (state := drag_state()).get('active') and state['anchor'] == PROBE_ENTRY,
+                 'the original slot is a valid no-op insertion')
+        finally:
+            desk.send('mouseup', 1)
+        wait(lambda: not drag_state().get('active'), 'a no-op release clears the marker')
+        saved(first)
+        assert pin_file.stat().st_ino == inode
+        record('an actual drag back to the original slot does not rewrite the pins')
+
+        start(PROBE_ENTRY)
+        try:
+            propose_at_edge(PROBE_ENTRY, settings_entry)
+            assert pin_file.read_bytes() == original and pin_file.stat().st_ino == inode
+            area = view()['dock_area']
+            desk.send('mousemove', *point(area['x'] + area['width']/2, area['y'] - 48))
+        finally:
+            desk.send('mouseup', 1)
+        wait(lambda: not drag_state().get('active'), 'releasing outside the strip clears the old marker')
+        saved(first)
+        assert pin_file.stat().st_ino == inode
+        record('held movement scrolls the compact Dock while dropping outside keeps the original record')
+
+        if desk.remote:
+            start(PROBE_ENTRY)
+            propose_at_edge(PROBE_ENTRY, settings_entry)
+            desk.remote.close(desk.control)
+            wait(lambda: not drag_state().get('active'), 'retiring the RFB pointer clears the held drag')
+            saved(first)
+            assert pin_file.stat().st_ino == inode
+            desk.remote = RemoteInput(desk.session, desk.run, desk.control)
+            record('retiring the real RFB lease over a valid insertion marker does not save the reordered pins')
+
+        start(PROBE_ENTRY)
+        try:
+            propose_at_edge(PROBE_ENTRY, settings_entry)
+            assert pin_file.read_bytes() == original and pin_file.stat().st_ino == inode
+        finally:
+            desk.send('mouseup', 1)
+        saved([NOTES_ENTRY, settings_entry, PROBE_ENTRY])
+        assert row(NOTES_ENTRY)['id'] == notes_id and row(PROBE_ENTRY)['id'] == probe_id
+        assert desk.window('org.luma.Settings')['id'] == settings['id']
+        record('dropping after the third pin moves the original first pin across both neighbors')
+
+        area = view()['dock_area']
+        desk.send('mousemove', *point(area['x'] + area['width']/2, area['y'] + area['height']/2))
+        for _ in range(3):
+            desk.send('click', 5)
+        wait(lambda: (box := button(files_entry)['geometry'])['x'] + box['width']/2 <
+             view()['dock_area']['x'] + view()['dock_area']['width'], 'the running-only app is visible')
+        ordered = pin_file.stat().st_ino
+        start(PROBE_ENTRY)
+        try:
+            box = button(PROBE_ENTRY)['geometry']
+            desk.send('mousemove', *point(box['x'] + box['width']/2, box['y'] + box['height']/2))
+            wait(lambda: drag_state().get('active') and drag_state()['anchor'] == PROBE_ENTRY,
+                 'the drag starts before the end of the pinned region')
+            box = button(files_entry)['geometry']
+            desk.send('mousemove', *point(box['x'] + box['width']/2, box['y'] + box['height']/2))
+            wait(lambda: drag_state().get('active') and not drag_state()['anchor'],
+                 'the running-only item does not offer an insertion point')
+        finally:
+            desk.send('mouseup', 1)
+        saved([NOTES_ENTRY, settings_entry, PROBE_ENTRY])
+        assert pin_file.stat().st_ino == ordered
+        record('a drop over a running-only application keeps the pinned order')
+
+        focus_button(PROBE_ENTRY)
+        desk.send('key', 'Escape')
+        wait(lambda: not desk.state()['dock_keyboard']['active'], 'leave navigation before testing ordinary activation')
+        box = button(PROBE_ENTRY)['geometry']
+        click = point(box['x'] + box['width']/2, box['y'] + box['height']/2)
+        desk.send('mousemove', *click, 'click', 1)
+        wait(lambda: desk.window(PROBE)['active'], 'clicking the main app button still activates its original window')
+        record('the main Dock button still activates the original window with a pointer click')
+        change_pin(settings_entry, False)
+        saved([NOTES_ENTRY, PROBE_ENTRY])
+
     if phase == 'create' and from_launcher:
         exercise_launcher(desk, entry, pin_file, shell, saved, record, accessibility)
         launch_entry_from_dock(PROBE_ENTRY, PROBE)
@@ -167,6 +300,9 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
         saved([PROBE_ENTRY, NOTES_ENTRY])
         assert row(PROBE_ENTRY)['id'] == probe_id and row(NOTES_ENTRY)['id'] == notes_id
         record('cancel leaves preferences untouched, then keyboard and right-click pin two apps in order')
+
+        if drag:
+            drag_pins()
 
         if reorder:
             settings = desk.open_app('System Settings', 'org.luma.Settings')
@@ -218,10 +354,10 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
         assert state(PROBE_ENTRY, 'running')['id'] == probe_id
         assert [item['id'] for item in rows() if item['pin_id'] == PROBE_ENTRY] == [probe_id]
         record('Space from the stopped pin launches and activates a single live Dock group')
-        saved([NOTES_ENTRY, PROBE_ENTRY] if reorder else [PROBE_ENTRY, NOTES_ENTRY])
+        saved([NOTES_ENTRY, PROBE_ENTRY] if reorder or drag else [PROBE_ENTRY, NOTES_ENTRY])
     else:
         wait(lambda: shell().get('application_service_ready'), 'application catalog becomes ready')
-        saved([NOTES_ENTRY, PROBE_ENTRY] if reorder else [PROBE_ENTRY, NOTES_ENTRY])
+        saved([NOTES_ENTRY, PROBE_ENTRY] if reorder or drag else [PROBE_ENTRY, NOTES_ENTRY])
         stopped = state(PROBE_ENTRY, 'stopped')
         state(NOTES_ENTRY, 'stopped')
         assert not desk.window(PROBE) and not desk.window(NOTES)
@@ -363,12 +499,13 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--from-launcher', action='store_true', help='check pinning from Launcher before launch')
     mode.add_argument('--reorder', action='store_true', help='also check changing the order of existing Dock pins')
+    mode.add_argument('--drag', action='store_true', help='check direct pointer reordering in the compact Dock')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     target = Path(tempfile.mkdtemp(prefix='dock-pins-', dir=ROOT/'.local/verification'))
     print(target, flush=True)
     result = dict(passed=False, checks=[], remote_input=args.remote_input,
-                  from_launcher=args.from_launcher, reorder=args.reorder)
+                  from_launcher=args.from_launcher, reorder=args.reorder, drag=args.drag)
     launcher, product = None, ROOT
     if args.installed_bundle:
         store, name = args.installed_bundle
@@ -404,15 +541,16 @@ def main():
                     result['compositor'] = session['compositor_build']
                     with ControlClient(session['runtime']) as control, ExitStack() as cleanup:
                         remote = RemoteInput(session, live, control) if args.remote_input else None
+                        desk = SESSION['Desktop'](live, session, control, remote)
                         if remote:
-                            cleanup.callback(remote.close, control)
+                            cleanup.callback(lambda: desk.remote.close(control))
                         accessibility = None
                         if (args.from_launcher or args.reorder) and not args.remote_input and phase == 'create':
                             probe = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
                             accessibility = probe(session, live)
                             cleanup.callback(accessibility.close)
-                        exercise(SESSION['Desktop'](live, session, control, remote), profile, entry, phase, record,
-                                 from_launcher=args.from_launcher, reorder=args.reorder, accessibility=accessibility)
+                        exercise(desk, profile, entry, phase, record, from_launcher=args.from_launcher,
+                                 reorder=args.reorder, drag=args.drag, accessibility=accessibility)
                 assert process.returncode == 0
                 if phase == 'create':
                     checkpoint = Path(directory)/'checkpoint'

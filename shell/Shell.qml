@@ -155,6 +155,8 @@ ApplicationWindow {
             if (item) {
                 dockButtons.push({application: item.applicationInfo.application_id,
                     key: item.activationButton.dockKey,
+                    pin_id: item.applicationInfo.pin_id,
+                    pin_grip: buttonGeometry(item.reorderGrip, !switcherState.active),
                     desktop_id: item.applicationInfo.desktop_id || "", drop_active: item.dropActive,
                     window_count: item.applicationInfo.window_count,
                     geometry: buttonGeometry(item, !switcherState.active)})
@@ -195,6 +197,9 @@ ApplicationWindow {
             dock_scroll: {position: dockApplications.contentX,
                 content_width: dockApplications.contentWidth, viewport_width: dockApplications.width,
                 dragging: dockApplications.dragging, moving: dockApplications.moving},
+            dock_pin_drag: {active: dockApplications.pinDragActive, source: dockApplications.pinDragSource,
+                anchor: dockApplications.pinDrop ? dockApplications.pinDrop.anchor : "",
+                after: dockApplications.pinDrop ? dockApplications.pinDrop.after : false},
             buttons: {desktops: buttonGeometry(workspaceButton, true), launcher: buttonGeometry(launcherButton, true),
                 apps: buttonGeometry(switchApps, !switcherState.active),
                 windows: buttonGeometry(switchWindows, !switcherState.active),
@@ -1312,11 +1317,104 @@ ApplicationWindow {
                 clip: true
                 onWidthChanged: Qt.callLater(shellWindow.revealFocusedDockEntry)
                 onContentWidthChanged: Qt.callLater(shellWindow.revealFocusedDockEntry)
+                property string pinDragHandle: ""
+                property string pinDragSource: ""
+                property point pinDragStart: Qt.point(0, 0)
+                property point pinDragPoint: Qt.point(-1, -1)
+                property bool pinDragActive: false
+                readonly property var pinDrop: pinDragActive ? targetPin(pinDragPoint) : null
+                readonly property real pinDragRightLimit: {
+                    if (!pinDragActive) return 0
+                    let edge = 0
+                    for (let i = 0; i < dockRepeater.count; ++i) {
+                        const item = dockRepeater.itemAt(i)
+                        if (!item || !item.applicationInfo.pinned) break
+                        edge = item.x + item.width
+                    }
+                    return Math.max(0, edge - width)
+                }
+                function insideStrip(point) {
+                    return point.x >= 0 && point.x < width && point.y >= 0 && point.y < height
+                }
+                function targetPin(point) {
+                    if (!insideStrip(point)) return null
+                    const x = point.x + contentX
+                    let last = null
+                    for (let i = 0; i < dockRepeater.count; ++i) {
+                        const item = dockRepeater.itemAt(i)
+                        if (!item || !item.applicationInfo.pinned) break
+                        if (x < item.x + item.width / 2)
+                            return {anchor: item.applicationInfo.pin_id, after: false,
+                                    marker: Math.max(0, item.x - apps.spacing / 2)}
+                        last = item
+                    }
+                    if (!last || x >= last.x + last.width) return null
+                    return {anchor: last.applicationInfo.pin_id, after: true, marker: last.x + last.width}
+                }
+                function startPinDrag(grip, row, point) {
+                    cancelPinDrag()
+                    pinDragHandle = desktop.beginDockPinDrag(grip, String(row.id), row.pin_id)
+                    if (!pinDragHandle.length) return
+                    cancelFlick()
+                    pinDragSource = row.pin_id
+                    pinDragStart = point
+                    pinDragPoint = point
+                }
+                function updatePinDrag(point) {
+                    if (!pinDragHandle.length) return
+                    pinDragPoint = point
+                    if (!pinDragActive && Math.abs(point.x - pinDragStart.x)
+                            + Math.abs(point.y - pinDragStart.y) >= desktop.dockDragDistance)
+                        pinDragActive = true
+                }
+                function cancelPinDrag() {
+                    if (pinDragHandle.length) desktop.cancelDockPinDrag(pinDragHandle)
+                    pinDragHandle = ""
+                    pinDragSource = ""
+                    pinDragActive = false
+                    pinDragPoint = Qt.point(-1, -1)
+                    Qt.callLater(shellWindow.recordSwitcherUi)
+                }
+                function finishPinDrag(grip, point) {
+                    updatePinDrag(point)
+                    const dropped = pinDragActive ? targetPin(point) : null
+                    const error = dropped ? desktop.completeDockPinDrag(grip, pinDragHandle, dropped.anchor, dropped.after) : ""
+                    cancelPinDrag()
+                    return error
+                }
                 function scrollTo(position) {
                     contentX = Math.max(0, Math.min(position, contentWidth - width))
                 }
                 // A stationary release can finish scrolling without another frame swap.
                 onMovementEnded: Qt.callLater(shellWindow.recordSwitcherUi)
+                onVisibleChanged: if (!visible) cancelPinDrag()
+                Rectangle {
+                    parent: dockApplications.contentItem
+                    z: theme.tokens.layer.overlay
+                    visible: dockApplications.pinDrop !== null
+                    x: visible ? dockApplications.pinDrop.marker - width/2 : 0
+                    y: theme.tokens.space.xs
+                    width: 3
+                    height: dockApplications.height - 2 * y
+                    color: theme.tokens.colors.focus
+                    radius: width/2
+                    Accessible.ignored: true
+                }
+                Timer {
+                    interval: 25
+                    repeat: true
+                    readonly property int direction: {
+                        const point = dockApplications.pinDragPoint
+                        if (!dockApplications.insideStrip(point)) return 0
+                        if (point.x < 24 && dockApplications.contentX > 0) return -1
+                        if (point.x > dockApplications.width - 24
+                                && dockApplications.contentX < dockApplications.pinDragRightLimit) return 1
+                        return 0
+                    }
+                    running: dockApplications.pinDragActive && direction !== 0
+                    onTriggered: dockApplications.scrollTo(direction < 0 ? dockApplications.contentX - 12
+                        : Math.min(dockApplications.pinDragRightLimit, dockApplications.contentX + 12))
+                }
                 MouseArea {
                     anchors.fill: parent
                     z: theme.tokens.layer.overlay
@@ -1348,6 +1446,7 @@ ApplicationWindow {
                             required property string applicationTarget
                             property alias activationButton: applicationButton
                             property alias chooserButton: windowChooser
+                            property alias reorderGrip: pinGrip
                             property alias dropActive: applicationDrop.containsDrag
                             readonly property var desktopActions: applicationInfo.desktop_actions || []
                             readonly property bool hasMenu: applicationInfo.window_count > 0 || desktopActions.length > 0
@@ -1411,6 +1510,7 @@ ApplicationWindow {
                                 dockEntry: true
                                 anchors.fill: parent
                                 anchors.rightMargin: windowChooser.visible ? windowChooser.width : 0
+                                leftPadding: pinGrip.visible ? pinGrip.width + theme.tokens.space.xxs : padding
                                 text: (applicationInfo.launch_state === "starting" ? "… "
                                     : applicationInfo.launch_state === "failed" || applicationInfo.launch_state === "unavailable"
                                     ? "! " : applicationInfo.minimized ? "↙ " : "") + applicationInfo.name
@@ -1639,6 +1739,63 @@ ApplicationWindow {
                                 onVisibleChanged: if (!visible) cancelPopupPress()
                                 onEnabledChanged: if (!enabled) cancelPopupPress()
                                 Component.onDestruction: cancelPopupPress()
+                            }
+                            MouseArea {
+                                id: pinGrip
+                                anchors.left: parent.left
+                                anchors.verticalCenter: parent.verticalCenter
+                                z: theme.tokens.layer.overlay
+                                width: 18
+                                height: 34
+                                visible: applicationInfo.pinned && Boolean(applicationInfo.pin_left || applicationInfo.pin_right)
+                                acceptedButtons: Qt.LeftButton
+                                hoverEnabled: true
+                                preventStealing: true
+                                cursorShape: pressed ? Qt.ClosedHandCursor : Qt.OpenHandCursor
+                                property string errorText: ""
+                                Accessible.ignored: true
+                                ToolTip.visible: containsMouse && !pressed
+                                ToolTip.delay: 600
+                                ToolTip.text: errorText || qsTr("Drag to reorder")
+                                Rectangle {
+                                    anchors.fill: parent
+                                    radius: theme.tokens.radius.small
+                                    color: theme.tokens.colors.surface
+                                    visible: pinGrip.containsMouse || pinGrip.pressed
+                                }
+                                Grid {
+                                    anchors.centerIn: parent
+                                    columns: 2
+                                    spacing: 2
+                                    Repeater {
+                                        model: 6
+                                        Rectangle {
+                                            width: 2
+                                            height: 2
+                                            radius: 1
+                                            color: theme.tokens.colors.muted
+                                        }
+                                    }
+                                }
+                                function cancelDrag() {
+                                    if (dockApplications.pinDragSource === applicationInfo.pin_id)
+                                        dockApplications.cancelPinDrag()
+                                }
+                                onPressed: mouse => {
+                                    errorText = ""
+                                    dockApplications.startPinDrag(pinGrip, applicationInfo,
+                                        mapToItem(dockApplications, mouse.x, mouse.y))
+                                }
+                                onPositionChanged: mouse => {
+                                    if (pressed) dockApplications.updatePinDrag(mapToItem(dockApplications, mouse.x, mouse.y))
+                                }
+                                onReleased: mouse => {
+                                    if (dockApplications.pinDragSource === applicationInfo.pin_id)
+                                        errorText = dockApplications.finishPinDrag(pinGrip, mapToItem(dockApplications, mouse.x, mouse.y))
+                                }
+                                onCanceled: cancelDrag()
+                                onVisibleChanged: if (!visible) cancelDrag()
+                                Component.onDestruction: cancelDrag()
                             }
                             Popup {
                                 id: windowsMenu
