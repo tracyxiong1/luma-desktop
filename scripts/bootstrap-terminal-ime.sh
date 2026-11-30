@@ -1,6 +1,7 @@
 #!/usr/bin/env bash
 set -euo pipefail
 source "$(dirname "$0")/env.sh"
+source "$LUMA_ROOT/scripts/terminal-package-cache.sh"
 
 terminal_lock="$LUMA_ROOT/dependencies/terminal"
 terminal_download="$LUMA_ROOT/.local/terminal-ime-debs"
@@ -31,11 +32,7 @@ if [[ ! -d "$terminal_bundle" ]]; then
         fi
     done < "$terminal_lock/source.sha256"
     sha256sum --check "$terminal_lock/source.sha256"
-    if ! sha256sum --check --status "$terminal_lock/build-packages.sha256" 2>/dev/null; then
-        mapfile -t terminal_packages < "$terminal_lock/build-packages.txt"
-        apt-get download "${terminal_packages[@]}"
-    fi
-    sha256sum --check "$terminal_lock/build-packages.sha256"
+    restore_terminal_debs "$terminal_lock/build-packages"
 
     terminal_stage=$(mktemp -d "$terminal_builds/.stage.XXXXXXXX")
     trap 'rm -rf -- "$terminal_stage"' EXIT
@@ -56,8 +53,12 @@ if [[ ! -d "$terminal_bundle" ]]; then
         dpkg-deb -x "$package" "$terminal_deps"
     done < "$terminal_lock/build-packages.sha256"
     (
-        cd "$LUMA_ROOT/.local/terminal-debs"
-        sha256sum --check "$LUMA_ROOT/dependencies/terminal-packages.sha256"
+        terminal_cache="$LUMA_ROOT/.local/terminal-debs"
+        mkdir -p "$terminal_cache"
+        cd "$terminal_cache"
+        exec 9>install.lock
+        flock 9
+        restore_terminal_debs "$LUMA_ROOT/dependencies/terminal-packages"
         dpkg-deb -x libfcft4_3.1.5-3_amd64.deb "$terminal_deps"
         dpkg-deb -x libutf8proc2_2.8.0-1_amd64.deb "$terminal_deps"
     )
@@ -104,6 +105,9 @@ WRAPPER
 fi
 (cd "$terminal_bundle" && sha256sum --check checksums)
 "$terminal_bundle/bin/foot" --version
+if [[ -L "$terminal_current" && $(readlink -- "$terminal_current") == "$terminal_bundle" ]]; then
+    exit 0
+fi
 terminal_link=$(mktemp -d "$terminal_builds/.link.XXXXXXXX")
 ln -s "$terminal_bundle" "$terminal_link/current"
 mv -Tf "$terminal_link/current" "$terminal_current"
