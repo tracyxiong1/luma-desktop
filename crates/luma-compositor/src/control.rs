@@ -668,14 +668,26 @@ impl Control {
                                 reply["reason"] = json!("invalid_menu_bar_material");
                             }
                         }
-                        "set_dock_auto_hide" => {
+                        "set_dock_auto_hide" | "set_dock_layout" => {
                             if !peer.shell {
                                 reply["reason"] = json!("shell_registration_required");
-                            } else if let Some(enabled) = request["enabled"].as_bool() {
-                                state.set_dock_auto_hide(enabled);
+                            } else if command == "set_dock_auto_hide" {
+                                if let Some(enabled) = request["enabled"].as_bool() {
+                                    state.set_dock_layout(enabled, state.dock_size);
+                                    reply["status"] = json!("accepted");
+                                } else {
+                                    reply["reason"] = json!("invalid_dock_auto_hide");
+                                }
+                            } else if let (Some(auto_hide), Some(size)) = (
+                                request["auto_hide"].as_bool(),
+                                request["size"]
+                                    .as_str()
+                                    .and_then(crate::dock_visibility::DockSize::parse),
+                            ) {
+                                state.set_dock_layout(auto_hide, size);
                                 reply["status"] = json!("accepted");
                             } else {
-                                reply["reason"] = json!("invalid_dock_auto_hide");
+                                reply["reason"] = json!("invalid_dock_layout");
                             }
                         }
                         "set_application_material" => {
@@ -1418,7 +1430,7 @@ impl Luma {
         }) else {
             return;
         };
-        let layout = (geometry, scale);
+        let layout = (geometry, scale, self.dock_size);
         let dock_layout_changed = self
             .dock_output_layout
             .replace(layout)
@@ -1441,7 +1453,7 @@ impl Luma {
             }
         }
         for window in shells {
-            let dock = self.is_dock(&window).then(|| Self::dock_bounds(geometry));
+            let dock = self.is_dock(&window).then(|| self.dock_bounds(geometry));
             let bar = self.is_menu_bar(&window);
             let content = self.is_content_dialog(&window);
             let overview = self.is_overview_status(&window);
@@ -1483,11 +1495,12 @@ impl Luma {
             } else if sharing {
                 (260.min(geometry.size.w.max(1)), 40)
             } else if keyboard {
-                self.screen_keyboard.panel_size(geometry.size)
+                self.screen_keyboard
+                    .panel_size(geometry.size, self.dock_clearance())
             } else if overview {
                 self.overview_status_size(geometry.size.w)
             } else {
-                Self::dock_bounds(geometry).size.into()
+                self.dock_bounds(geometry).size.into()
             };
             if let Some(top) = window.toplevel() {
                 top.with_pending_state(|s| s.size = Some(size.into()));
@@ -1510,7 +1523,8 @@ impl Luma {
                         geometry.loc.y + crate::window_layout::MENU_BAR_HEIGHT + 8,
                     )
                 } else if keyboard {
-                    self.screen_keyboard.panel_origin(geometry)
+                    self.screen_keyboard
+                        .panel_origin(geometry, self.dock_clearance())
                 } else if content {
                     (
                         (geometry.size.w - size.0) / 2,
@@ -1720,6 +1734,7 @@ impl Luma {
             "window_owners":self.window_owners.snapshot(),
             "dock_keyboard":self.dock_keyboard_snapshot(),
             "dock_auto_hide":self.dock_auto_hide,
+            "dock_size":self.dock_size.name(),
             "tile_preview":self.tile_preview_model(),
             "dock_thumbnail":self.dock_thumbnail_model(),
             "dock_folder_drop":self.dock_folder_model(),

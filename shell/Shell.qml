@@ -28,8 +28,11 @@ ApplicationWindow {
     height: 88
     title: "Luma"
     color: theme.tokens.colors.transparent
-    readonly property int dockHorizontalSpacing: width < 400 ? theme.tokens.space.md : theme.tokens.space.section
-    readonly property bool compactSwitcher: width < 400 && switcherState.active
+    // Size the controls from the actual Wayland-configured height.
+    function dockMetric(value) { return Math.round(value * height / 88) }
+    readonly property bool narrowDock: width < dockMetric(400)
+    readonly property int dockHorizontalSpacing: dockMetric(narrowDock ? theme.tokens.space.md : theme.tokens.space.section)
+    readonly property bool compactSwitcher: narrowDock && switcherState.active
     readonly property int availableDockPopupHeight: Math.max(1,
         desktop.dockGeometry.y - topPanel.height - theme.tokens.space.md)
     readonly property int dockWorkspaceMenuHeight: Math.min(480, availableDockPopupHeight)
@@ -333,8 +336,8 @@ ApplicationWindow {
         }
     }
     component SwitcherButton: Button {
-        Layout.preferredHeight: shellWindow.compactSwitcher ? 30 : 54
-        Layout.preferredWidth: 32
+        Layout.preferredHeight: shellWindow.dockMetric(shellWindow.compactSwitcher ? 30 : 54)
+        Layout.preferredWidth: shellWindow.dockMetric(32)
         Layout.fillWidth: shellWindow.compactSwitcher
         focusPolicy: Qt.NoFocus
         padding: theme.tokens.space.none
@@ -357,19 +360,19 @@ ApplicationWindow {
             anchors.margins: theme.tokens.space.section
             anchors.leftMargin: shellWindow.dockHorizontalSpacing
             anchors.rightMargin: shellWindow.dockHorizontalSpacing
-            anchors.topMargin: shellWindow.compactSwitcher ? theme.tokens.space.md : theme.tokens.space.section
+            anchors.topMargin: shellWindow.dockMetric(shellWindow.compactSwitcher ? theme.tokens.space.md : theme.tokens.space.section)
             anchors.bottomMargin: anchors.topMargin
             spacing: shellWindow.dockHorizontalSpacing
             DockButton {
                 id: launcherButton
                 dockKey: "launcher"
                 visible: !shellWindow.compactSwitcher
-                Layout.preferredWidth: 54
-                Layout.preferredHeight: 54
+                Layout.preferredWidth: shellWindow.dockMetric(54)
+                Layout.preferredHeight: shellWindow.dockMetric(54)
                 text: "L"
                 Accessible.name: shellWindow.switcherState.active ? "Cancel window switcher" : "Applications"
                 Accessible.description: shellWindow.switcherState.active ? "Return to the desktop without switching" : "Find and launch applications"
-                font.pixelSize: theme.tokens.font.brand
+                font.pixelSize: shellWindow.dockMetric(theme.tokens.font.brand)
                 background: Rectangle { radius: theme.tokens.radius.panel; color: launcherButton.down ? theme.tokens.colors.accentPressed : theme.tokens.colors.accent }
                 contentItem: Text { text: launcherButton.text; color: theme.tokens.colors.onAccent; font: launcherButton.font; horizontalAlignment: Text.AlignHCenter; verticalAlignment: Text.AlignVCenter }
                 PopupPress { id: launcherPopupPress }
@@ -1201,18 +1204,18 @@ ApplicationWindow {
             }
             ColumnLayout {
                 visible: !shellWindow.switcherState.active
-                Layout.minimumWidth: 58
-                Layout.preferredWidth: 58
-                Layout.maximumWidth: 58
-                Layout.preferredHeight: 54
-                spacing: theme.tokens.space.xs
+                Layout.minimumWidth: shellWindow.dockMetric(58)
+                Layout.preferredWidth: shellWindow.dockMetric(58)
+                Layout.maximumWidth: shellWindow.dockMetric(58)
+                Layout.preferredHeight: shellWindow.dockMetric(54)
+                spacing: shellWindow.dockMetric(theme.tokens.space.xs)
                 DockButton {
                     id: switchApps
                     dockKey: "apps"
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 25
+                    Layout.preferredHeight: shellWindow.dockMetric(25)
                     text: "Apps"
-                    font.pixelSize: theme.tokens.font.caption
+                    font.pixelSize: shellWindow.dockMetric(theme.tokens.font.caption)
                     padding: theme.tokens.space.none
                     Accessible.name: "Switch applications"
                     Accessible.description: "Preview recently used applications"
@@ -1229,9 +1232,9 @@ ApplicationWindow {
                     id: switchWindows
                     dockKey: "windows"
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 25
+                    Layout.preferredHeight: shellWindow.dockMetric(25)
                     text: "Windows"
-                    font.pixelSize: theme.tokens.font.caption
+                    font.pixelSize: shellWindow.dockMetric(theme.tokens.font.caption)
                     padding: theme.tokens.space.none
                     Accessible.name: "Switch windows in current application"
                     Accessible.description: "Preview windows belonging to the active application"
@@ -1247,18 +1250,18 @@ ApplicationWindow {
             }
             ColumnLayout {
                 visible: !shellWindow.compactSwitcher
-                Layout.minimumWidth: 58
-                Layout.preferredWidth: 58
-                Layout.maximumWidth: 58
-                Layout.preferredHeight: 54
-                spacing: theme.tokens.space.xs
+                Layout.minimumWidth: shellWindow.dockMetric(58)
+                Layout.preferredWidth: shellWindow.dockMetric(58)
+                Layout.maximumWidth: shellWindow.dockMetric(58)
+                Layout.preferredHeight: shellWindow.dockMetric(54)
+                spacing: shellWindow.dockMetric(theme.tokens.space.xs)
                 DockButton {
                     id: workspaceButton
                     dockKey: "desktops"
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 25
+                    Layout.preferredHeight: shellWindow.dockMetric(25)
                     text: "D" + (desktop.workspaces.active || "1")
-                    font.pixelSize: theme.tokens.font.small
+                    font.pixelSize: shellWindow.dockMetric(theme.tokens.font.small)
                     Accessible.name: "Desktops"
                     PopupPress { id: workspacePopupPress }
                     function cancelPopupPress() { workspacePopupPress.cancel() }
@@ -1285,9 +1288,9 @@ ApplicationWindow {
                     id: topMenusButton
                     dockKey: "top-menus"
                     Layout.fillWidth: true
-                    Layout.preferredHeight: 25
+                    Layout.preferredHeight: shellWindow.dockMetric(25)
                     text: "Menus"
-                    font.pixelSize: theme.tokens.font.caption
+                    font.pixelSize: shellWindow.dockMetric(theme.tokens.font.caption)
                     Accessible.name: "Menu bar desktops"
                     PopupPress { id: topMenuPress }
                     function cancelPopupPress() { topMenuPress.cancel() }
@@ -1436,7 +1439,7 @@ ApplicationWindow {
                 Row {
                     id: apps
                     height: parent.height
-                    spacing: theme.tokens.space.md
+                    spacing: shellWindow.dockMetric(theme.tokens.space.md)
                     Repeater {
                         id: dockRepeater
                         model: desktop.applications
@@ -1451,8 +1454,8 @@ ApplicationWindow {
                             readonly property var desktopActions: applicationInfo.desktop_actions || []
                             readonly property bool hasMenu: applicationInfo.window_count > 0 || desktopActions.length > 0
                                 || applicationInfo.can_pin
-                            height: 54
-                            width: Math.min(120, dockApplications.width)
+                            height: shellWindow.dockMetric(54)
+                            width: Math.min(shellWindow.dockMetric(120), dockApplications.width)
                             onXChanged: Qt.callLater(shellWindow.revealFocusedDockEntry)
                             function menuSnapshot() {
                                 const items = []
@@ -1510,7 +1513,7 @@ ApplicationWindow {
                                 dockEntry: true
                                 anchors.fill: parent
                                 anchors.rightMargin: windowChooser.visible ? windowChooser.width : 0
-                                leftPadding: pinGrip.visible ? pinGrip.width + theme.tokens.space.xxs : padding
+                                leftPadding: pinGrip.visible ? pinGrip.width + shellWindow.dockMetric(theme.tokens.space.xxs) : padding
                                 text: (applicationInfo.launch_state === "starting" ? "… "
                                     : applicationInfo.launch_state === "failed" || applicationInfo.launch_state === "unavailable"
                                     ? "! " : applicationInfo.minimized ? "↙ " : "") + applicationInfo.name
@@ -1580,8 +1583,8 @@ ApplicationWindow {
                                     spacing: 1
                                     Luma.PlatformIcon {
                                         anchors.horizontalCenter: parent.horizontalCenter
-                                        width: 26
-                                        height: 26
+                                        width: shellWindow.dockMetric(26)
+                                        height: shellWindow.dockMetric(26)
                                         source: applicationInfo.icon_url
                                     }
                                     Label {
@@ -1590,7 +1593,7 @@ ApplicationWindow {
                                         textFormat: Text.PlainText
                                         horizontalAlignment: Text.AlignHCenter
                                         elide: Text.ElideRight
-                                        font.pixelSize: theme.tokens.font.caption
+                                        font.pixelSize: shellWindow.dockMetric(theme.tokens.font.caption)
                                         Accessible.ignored: true
                                     }
                                 }
@@ -1713,14 +1716,14 @@ ApplicationWindow {
                                 dockEntry: true
                                 anchors.right: parent.right
                                 height: parent.height
-                                width: 28
+                                width: shellWindow.dockMetric(28)
                                 visible: applicationInfo.window_count > 1 || applicationEntry.desktopActions.length > 0
                                     || applicationInfo.pinned
                                 padding: theme.tokens.space.none
                                 text: applicationInfo.window_count > 1 ? applicationInfo.window_count + "▾" : "▾"
                                 contentItem: Label {
                                     text: windowChooser.text
-                                    font.pixelSize: theme.tokens.font.small
+                                    font.pixelSize: shellWindow.dockMetric(theme.tokens.font.small)
                                     horizontalAlignment: Text.AlignHCenter
                                     verticalAlignment: Text.AlignVCenter
                                 }
@@ -1745,8 +1748,8 @@ ApplicationWindow {
                                 anchors.left: parent.left
                                 anchors.verticalCenter: parent.verticalCenter
                                 z: theme.tokens.layer.overlay
-                                width: 18
-                                height: 34
+                                width: shellWindow.dockMetric(18)
+                                height: shellWindow.dockMetric(34)
                                 visible: applicationInfo.pinned && Boolean(applicationInfo.pin_left || applicationInfo.pin_right)
                                 acceptedButtons: Qt.LeftButton
                                 hoverEnabled: true
@@ -2595,10 +2598,10 @@ ApplicationWindow {
             GridLayout {
                 visible: shellWindow.switcherState.active
                 Layout.fillWidth: true
-                Layout.preferredHeight: shellWindow.compactSwitcher ? 72 : 54
+                Layout.preferredHeight: shellWindow.dockMetric(shellWindow.compactSwitcher ? 72 : 54)
                 columns: shellWindow.compactSwitcher ? 4 : 5
-                columnSpacing: theme.tokens.space.sm
-                rowSpacing: theme.tokens.space.xs
+                columnSpacing: shellWindow.dockMetric(theme.tokens.space.sm)
+                rowSpacing: shellWindow.dockMetric(theme.tokens.space.xs)
                 ColumnLayout {
                     Layout.columnSpan: shellWindow.compactSwitcher ? 4 : 1
                     Layout.fillWidth: true
@@ -2608,7 +2611,7 @@ ApplicationWindow {
                         id: switcherScope
                         Layout.fillWidth: true
                         elide: Text.ElideRight
-                        font.pixelSize: theme.tokens.font.caption
+                        font.pixelSize: shellWindow.dockMetric(theme.tokens.font.caption)
                         color: theme.tokens.colors.muted
                         text: (shellWindow.switcherState.mode === "windows" ? "Windows" : "Applications")
                             + " · " + (shellWindow.selectedIndex + 1) + " / " + shellWindow.switcherState.entries.length
@@ -2618,7 +2621,7 @@ ApplicationWindow {
                     Label {
                         Layout.fillWidth: true
                         elide: Text.ElideRight
-                        font.pixelSize: theme.tokens.font.subtitle
+                        font.pixelSize: shellWindow.dockMetric(theme.tokens.font.subtitle)
                         font.bold: true
                         color: theme.tokens.colors.text
                         text: shellWindow.selectedEntry.name || "No window available"
@@ -2630,7 +2633,7 @@ ApplicationWindow {
                         Layout.fillWidth: true
                         visible: !shellWindow.compactSwitcher
                         elide: Text.ElideRight
-                        font.pixelSize: theme.tokens.font.caption
+                        font.pixelSize: shellWindow.dockMetric(theme.tokens.font.caption)
                         color: theme.tokens.colors.muted
                         text: shellWindow.switcherHint
                     }
@@ -2652,7 +2655,7 @@ ApplicationWindow {
                 SwitcherButton {
                     id: switchPrevious
                     text: "‹"
-                    font.pixelSize: theme.tokens.font.title
+                    font.pixelSize: shellWindow.dockMetric(theme.tokens.font.title)
                     enabled: shellWindow.switcherState.entries.length > 1
                     Accessible.name: "Previous switcher item"
                     PreviewGesture { id: previousGesture; operation: "cycle"; reverse: true }
@@ -2667,7 +2670,7 @@ ApplicationWindow {
                 SwitcherButton {
                     id: switchNext
                     text: "›"
-                    font.pixelSize: theme.tokens.font.title
+                    font.pixelSize: shellWindow.dockMetric(theme.tokens.font.title)
                     enabled: shellWindow.switcherState.entries.length > 1
                     Accessible.name: "Next switcher item"
                     PreviewGesture { id: nextGesture; operation: "cycle" }
@@ -2681,9 +2684,9 @@ ApplicationWindow {
                 }
                 SwitcherButton {
                     id: switchConfirm
-                    Layout.preferredWidth: 58
+                    Layout.preferredWidth: shellWindow.dockMetric(58)
                     text: "Switch"
-                    font.pixelSize: theme.tokens.font.small
+                    font.pixelSize: shellWindow.dockMetric(theme.tokens.font.small)
                     enabled: shellWindow.selectedIndex >= 0
                     highlighted: true
                     Accessible.name: "Activate selected switcher item"
@@ -2716,7 +2719,7 @@ ApplicationWindow {
                 SwitcherButton {
                     id: switchCancel
                     text: "×"
-                    font.pixelSize: theme.tokens.font.heading
+                    font.pixelSize: shellWindow.dockMetric(theme.tokens.font.heading)
                     Accessible.name: "Cancel window switcher"
                     PreviewGesture { id: cancelGesture; operation: "cancel" }
                     Accessible.onPressAction: cancelGesture.accessible()

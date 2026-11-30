@@ -565,6 +565,8 @@ Dock 现按应用实例显示，主按钮激活最近使用的窗口；数量按
 拖动固定项左侧的六点手柄可以调整顺序。拖到窄 Dock 的边缘时，固定项会自动滚动。也可以从菜单选择 **Move Left** 或 **Move Right** 与相邻项交换。更新后的顺序保存在会话配置中。
 
 在 **System Settings → Appearance** 打开 **Automatically hide the Dock**，可让最大化窗口使用主屏底部空间。把指针移到主屏底边中央可唤出 Dock，也可以按 **Super+F6**。全屏期间用键盘唤出。设置随会话配置保存。
+
+同一页面的 **Dock size** 可选 **Small、Medium、Large**，会调整 Dock 面板、图标和按钮。在窄屏上，Dock 宽度会限制在主屏内。更改立即生效，并随会话配置保存。
 在 Launcher 中选中搜索结果后，可打开 **Actions**，直接固定或移除应用。键盘按 → 进入 **Actions**，按 ← 返回原搜索结果。
 应用按钮放不下时，把指针移到应用条上，向下滚动鼠标滚轮可查看右侧应用，向上滚动可返回左侧。[Dock 滚轮验证](docs/verification/2026-11-21-m1-dock-scroll-settle.md#用普通鼠标滚轮浏览溢出的应用)
 窗口菜单支持方向键、Enter 和 Escape；Dock 的完整键盘导航与无障碍仍未验收。

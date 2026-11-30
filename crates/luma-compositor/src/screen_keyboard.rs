@@ -8,7 +8,7 @@ use smithay::{
 use crate::{
     focus::KeyboardFocus,
     ime_gate::KeyEvent,
-    window_layout::{DOCK_HEIGHT, DOCK_MARGIN},
+    window_layout::{DOCK_MARGIN, MENU_BAR_HEIGHT},
     Luma,
 };
 
@@ -97,20 +97,23 @@ impl ScreenKeyboard {
         self.cancel_touch();
     }
 
-    pub(crate) fn panel_size(&self, output: Size<i32, Logical>) -> (i32, i32) {
+    pub(crate) fn panel_size(&self, output: Size<i32, Logical>, dock_clearance: i32) -> (i32, i32) {
         if self.expanded {
             (
                 (output.w - 32).clamp(1, 868),
-                (output.h - 148).clamp(1, 250),
+                (output.h - dock_clearance - MENU_BAR_HEIGHT).clamp(1, 250),
             )
         } else {
             ((output.w - 32).clamp(1, 116), 40)
         }
     }
 
-    pub(crate) fn panel_origin(&self, output: Rectangle<i32, Logical>) -> (i32, i32) {
-        let (width, height) = self.panel_size(output.size);
-        let margin = DOCK_HEIGHT + 2 * DOCK_MARGIN;
+    pub(crate) fn panel_origin(
+        &self,
+        output: Rectangle<i32, Logical>,
+        dock_clearance: i32,
+    ) -> (i32, i32) {
+        let (width, height) = self.panel_size(output.size, dock_clearance);
         let x = if self.expanded {
             (output.size.w - width) / 2
         } else {
@@ -118,7 +121,7 @@ impl ScreenKeyboard {
         };
         (
             output.loc.x + x.max(0),
-            output.loc.y + (output.size.h - height - margin).max(0),
+            output.loc.y + (output.size.h - height - dock_clearance).max(0),
         )
     }
 
@@ -170,7 +173,7 @@ impl Luma {
             .outputs()
             .next()
             .and_then(|out| self.space.output_geometry(out))
-            .map(|rect| keyboard.panel_size(rect.size));
+            .map(|rect| keyboard.panel_size(rect.size, self.dock_clearance()));
         let target = self.screen_keyboard_target().is_some();
         let shift = keyboard.shift_epoch == Some(self.ime_gate.focus_epoch());
         let keys: Vec<_> = ROWS.iter().enumerate().filter(|_| keyboard.expanded).flat_map(|(row, keys)| {
@@ -197,8 +200,9 @@ impl Luma {
             return None;
         }
         let output = self.space.output_geometry(self.space.outputs().next()?)?;
-        let size = self.screen_keyboard.panel_size(output.size);
-        let loc = self.screen_keyboard.panel_origin(output);
+        let margin = self.dock_clearance();
+        let size = self.screen_keyboard.panel_size(output.size, margin);
+        let loc = self.screen_keyboard.panel_origin(output, margin);
         let rect = Rectangle::new(loc.into(), size.into());
         if self.space.element_location(window) != Some(rect.loc)
             || window.geometry().size != rect.size

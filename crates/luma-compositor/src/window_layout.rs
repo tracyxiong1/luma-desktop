@@ -23,7 +23,6 @@ use crate::{
 };
 
 pub const MENU_BAR_HEIGHT: i32 = 28;
-pub const DOCK_HEIGHT: i32 = 88;
 pub const DOCK_MARGIN: i32 = 16;
 const TILE_BUFFER_GRACE: Duration = Duration::from_secs(1);
 
@@ -262,7 +261,7 @@ impl Luma {
             let reserved = if self.dock_auto_hide {
                 0
             } else {
-                DOCK_HEIGHT + 2 * DOCK_MARGIN
+                self.dock_clearance()
             };
             area.size.h = (area.size.h - MENU_BAR_HEIGHT - reserved).max(1);
         }

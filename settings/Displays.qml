@@ -176,7 +176,8 @@ ApplicationWindow {
         const controls = section === "appearance"
             ? [lightAppearance, darkAppearance, autoAppearance, lightStart, darkStart, saveSchedule, resetSchedule,
                accentChoice, contrastCheck, reduceMotionCheck,
-               translucentMenuBarCheck, translucentDockCheck, dockAutoHideCheck, translucentPopupsCheck, applicationBlurCheck]
+               translucentMenuBarCheck, translucentDockCheck, dockAutoHideCheck, dockSizeChoice,
+               translucentPopupsCheck, applicationBlurCheck]
             : (section === "applications" ? defaultApplicationsPage.focusControls
                 : section === "wallpaper" ? wallpaperPage.focusControls
                 : section === "search" ? searchPage.focusControls
@@ -235,6 +236,9 @@ ApplicationWindow {
             translucent_menu_bar: theme.translucentMenuBar, material_control: box(translucentMenuBarCheck),
             translucent_dock: theme.translucentDock, dock_material_control: box(translucentDockCheck),
             dock_auto_hide: theme.dockAutoHide, dock_auto_hide_control: box(dockAutoHideCheck),
+            dock_size: theme.dockSize, dock_size_control: box(dockSizeChoice),
+            dock_size_popup: dockSizeChoice.popup.visible,
+            dock_size_highlighted: dockSizeChoice.highlightedIndex,
             translucent_popups: theme.translucentPopups, popup_material_control: box(translucentPopupsCheck),
             application_blur: theme.applicationBlur, application_blur_control: box(applicationBlurCheck),
             mode: theme.mode, automatic: box(autoAppearance), light_start: box(lightStart), dark_start: box(darkStart),
@@ -479,6 +483,8 @@ ApplicationWindow {
                     keywords: "transparency blur material 程序坞 透明"},
                 {title: "Automatically hide the Dock", section: "appearance", navigation: appearanceNavigation, destination: dockAutoHideCheck,
                     keywords: "dock bottom edge hide 程序坞 隐藏"},
+                {title: "Dock size", section: "appearance", navigation: appearanceNavigation, destination: dockSizeChoice,
+                    keywords: "dock small medium large 程序坞 大小"},
                 {title: "Translucent popups", section: "appearance", navigation: appearanceNavigation, destination: translucentPopupsCheck,
                     keywords: "transparency blur material 弹窗 透明"},
                 {title: "Application background blur", section: "appearance", navigation: appearanceNavigation, destination: applicationBlurCheck,
@@ -826,6 +832,34 @@ ApplicationWindow {
                     checked: theme.dockAutoHide
                     nextCheckState: function() { return checkState }
                     onClicked: theme.chooseDockAutoHide(!theme.dockAutoHide)
+                }
+                RowLayout {
+                    Layout.fillWidth: true
+                    Layout.leftMargin: theme.tokens.space.page
+                    Layout.rightMargin: theme.tokens.space.page
+                    spacing: theme.tokens.space.md
+                    Label { text: "Dock size" }
+                    ComboBox {
+                        id: dockSizeChoice
+                        model: [{text: "Small", value: "small"}, {text: "Medium", value: "medium"},
+                                {text: "Large", value: "large"}]
+                        textRole: "text"
+                        valueRole: "value"
+                        currentIndex: indexOfValue(theme.dockSize)
+                        Accessible.name: "Dock size"
+                        Accessible.onPressAction: popup.open()
+                        onHighlightedIndexChanged: if (popup.visible) Qt.callLater(window.record)
+                        onActivated: index => {
+                            if (!theme.chooseDockSize(valueAt(index)))
+                                currentIndex = Qt.binding(() => indexOfValue(theme.dockSize))
+                        }
+                        Connections {
+                            target: dockSizeChoice.popup
+                            function onOpened() { window.record() }
+                            function onClosed() { window.record() }
+                        }
+                    }
+                    Item { Layout.fillWidth: true }
                 }
                 CheckBox {
                     id: translucentPopupsCheck

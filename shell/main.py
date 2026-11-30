@@ -573,7 +573,7 @@ class Desktop(QObject):
         self._appearance = appearance
         self._menu_bar_material = None
         self._dock_material = None
-        self._dock_auto_hide = None
+        self._dock_layout = None
         self._popup_material = None
         self._application_blur = None
         appearance.changed.connect(self.sync_preferences)
@@ -976,10 +976,10 @@ class Desktop(QObject):
     def sync_preferences(self):
         if not self.ready:
             return
-        auto_hide = self._appearance.dockAutoHide
-        if auto_hide != self._dock_auto_hide:
-            self._dock_auto_hide = auto_hide
-            self.command("set_dock_auto_hide", enabled=auto_hide)
+        dock_layout = self._appearance.dockAutoHide, self._appearance.dockSize
+        if dock_layout != self._dock_layout:
+            self._dock_layout = dock_layout
+            self.command("set_dock_layout", auto_hide=dock_layout[0], size=dock_layout[1])
         enabled = self._appearance.translucentMenuBar and not self._appearance.highContrast
         if enabled != self._menu_bar_material:
             self._menu_bar_material = enabled
@@ -1040,7 +1040,7 @@ class Desktop(QObject):
                     self._registered = True
                     self._menu_bar_material = None
                     self._dock_material = None
-                    self._dock_auto_hide = None
+                    self._dock_layout = None
                     self._popup_material = None
                     self._application_blur = None
                     self.sync_preferences()
