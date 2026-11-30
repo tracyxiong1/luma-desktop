@@ -87,6 +87,30 @@ def exercise(desk, result):
     assert (current['id'], row['id'], row['name']) == (window['id'], dock['id'], dock['name'])
     result['checks'].append('the displayed Chrome item returns to the original setup window')
 
+    desk.send('key', 'Escape')
+
+    def closed():
+        diagnostic = shell()
+        entry = next((item for item in diagnostic.get('application_catalog', [])
+                      if item['desktop_id'] == DESKTOP_ID), None)
+        if not entry or entry['state'] != 'exited':
+            return None
+        if any(item['name'] == launch['name'] for item in diagnostic.get('dock_applications', [])):
+            return None
+        return next((item for item in SESSION['read'](desk.run/'application-service-state.json').get('launches', [])
+                     if item['instance'] == launch['instance'] and item['execution_state'] == 'exited'), None)
+
+    ended = wait(closed, 'canceling Chrome setup returns the Launcher to Open and clears the Dock')
+    assert ended['state'] == 'exited' and ended['exit_code'] == 28
+    assert ended['detail'] == 'Chrome setup was not completed'
+    result['setup_exit'] = {key: ended[key] for key in ('state', 'detail', 'exit_code')}
+    result['checks'].append('canceling setup clears the Dock without a launch failure and records exit code 28')
+
+    desk.request_app(DESKTOP_ID)
+    new, _, _, restarted = wait(running, 'Chrome setup can be opened again after cancellation')
+    assert new['id'] != window['id'] and restarted['instance'] != launch['instance']
+    result['checks'].append('opening Chrome again starts a new setup attempt')
+
 
 def exercise_window_actions(desk, result):
     def shell():

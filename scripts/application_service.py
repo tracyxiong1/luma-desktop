@@ -1930,7 +1930,14 @@ class ApplicationService(NativeWindowOwners):
                     # Keep the gate's actionable failure after its process exits.
                     slot.state = 'failed'
                 else:
-                    slot.state, slot.detail = ('exited', 'Exited') if code == 0 else ('failed', f'Application exited with code {code}')
+                    if code == 0:
+                        slot.state, slot.detail = 'exited', 'Exited'
+                    elif (code == 28 and slot.desktop_id == 'google-chrome.desktop'
+                          and slot.argv[:1] == ('/usr/bin/google-chrome-stable',)):
+                        # Chrome RESULT_CODE_EULA_REFUSED ends the setup attempt.
+                        slot.state, slot.detail = 'exited', 'Chrome setup was not completed'
+                    else:
+                        slot.state, slot.detail = 'failed', f'Application exited with code {code}'
                     slot.execution_state = 'exited'
                 self.report_status(slot, 'exited', exit_code=code)
                 self.retire(slot)

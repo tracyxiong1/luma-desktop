@@ -192,8 +192,8 @@ def main():
             command('show'); wait(lambda:entry(fixture_id)['state']=='running' and fixture_windows(), 'same process remaps')
             record('closing all real windows preserves the live no-window instance; Shell SIGKILL/recovery retains it and a later window rejoins the same launch')
 
-            command('exit', code=23)
-            wait(lambda:entry(fixture_id)['state']=='failed' and launch()['exit_code']==23, 'actual nonzero process exit')
+            command('exit', code=28)
+            wait(lambda:entry(fixture_id)['state']=='failed' and launch()['exit_code']==28, 'actual nonzero process exit')
             open_directory('Launcher Probe'); enter()
             next_launch = wait(lambda:(row:=launch()) and row['pid'] and row['pid']!=pending['pid'] and row, 'failure retry creates fresh process')
             launched_pids.add(next_launch['pid'])
@@ -201,7 +201,7 @@ def main():
             command('exit', code=0)
             wait(lambda:entry(fixture_id)['state']=='exited' and not fixture_row(), 'successful exit removes Dock entry')
             wait(lambda:not Path('/proc',str(next_launch['pid'])).exists(), 'exited leader reaped after its group cleanup grace', 3)
-            record('a real exit code 23 becomes retryable failure; retry uses a fresh instance, and exit code 0 is recorded as exited and removes the Dock button')
+            record('a non-Chrome exit code 28 remains a retryable failure; retry uses a fresh instance, and exit code 0 removes the Dock button')
 
             unsupported_id = 'org.2luma.Unsupported.desktop'
             path = install(unsupported_id, 'Unsupported D-Bus Application', ['/bin/true'])
