@@ -10,9 +10,11 @@ import math
 import os
 from pathlib import Path
 import random
+import runpy
 import signal
 import socket
 import subprocess
+import sys
 import threading
 import time
 import traceback
@@ -24,6 +26,7 @@ from browser_fixture import BrowserFixture
 from capture import capture
 from control_client import ControlClient
 from network_fault import FaultProxy
+from releasectl import Releases
 from qt_runtime import prepare
 from validation import wait
 from validation_dock import activate_window_menu
@@ -365,14 +368,11 @@ def attach_segments(samples, qt_marks, bounds):
                                                     for offset in (lower, upper)])
 
 
-HOST_MARKER_SOURCE = ROOT / 'tests/clients/x11_frame_marker.c'
-
-
-def build_host_marker(run, exporter):
+def build_host_marker(run, exporter, source):
     sysroot = Path(exporter['build_manifest']).parent / 'sysroot/usr'
     executable = run / 'x11-frame-marker'
     subprocess.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-I' + str(sysroot / 'include'),
-                    str(HOST_MARKER_SOURCE), '-L' + str(sysroot / 'lib/x86_64-linux-gnu'),
+                    str(source), '-L' + str(sysroot / 'lib/x86_64-linux-gnu'),
                     '-lXdamage', '-lX11', '-o', str(executable)], check=True)
     return executable
 
@@ -415,7 +415,9 @@ def main():
     parser.add_argument('--links', nargs='+', choices=tuple(NETWORK_PROFILES), default=list(NETWORK_PROFILES),
                         help='run selected network profiles in the specified order')
     parser.add_argument('--scales', nargs='+', type=float, choices=(1, 1.5, 2), default=[1])
-    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--profile', choices=('debug', 'release'), help='workspace profile (default: debug)')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--report-dir', type=Path, help='new directory for the isolated session and samples')
     parser.add_argument('--background-load', action='store_true',
                         help='include eight mapped windows, two with visible continuous updates')
     parser.add_argument('--mixed-dpi-dual-output', action='store_true',
@@ -432,7 +434,10 @@ def main():
     args.rfb_timing = args.rfb_timing or args.host_timing
     if not 20 <= args.samples <= 1000:
         parser.error('samples must be in 20..1000')
-    run = ROOT / '.local/verification' / f"latency-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
+    run = args.report_dir.resolve() if args.report_dir else (
+        ROOT / '.local/verification' / f"latency-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}")
+    if run.exists():
+        parser.error('report directory already exists')
     if len(set(args.scales)) != len(args.scales):
         parser.error('each scale may only be selected once')
     if len(set(args.links)) != len(args.links):
@@ -441,6 +446,34 @@ def main():
         parser.error('--mixed-dpi-dual-output requires --background-load and primary scale 1')
     if args.input_output == 'secondary' and not args.mixed_dpi_dual_output:
         parser.error('--input-output secondary requires --mixed-dpi-dual-output')
+    product_root, manifest = ROOT, None
+    profile = args.profile or 'debug'
+    launcher = [str(ROOT/'scripts/run-session.sh'), '--profile', profile]
+    prepare_fixture = prepare
+    if args.installed_bundle:
+        store, bundle_name = args.installed_bundle
+        releases = Releases(Path(store))
+        try:
+            product_root, manifest = releases.validate(bundle_name)
+        except (OSError, ValueError) as error:
+            parser.error(str(error))
+        if 'remote' not in manifest or (args.profile and args.profile != manifest['profile']):
+            parser.error('the installed bundle must include remote support and match the requested profile')
+        profile = manifest['profile']
+        launcher = [sys.executable, str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
+                    'launch', '--bundle', bundle_name, '--']
+        prepare_fixture = runpy.run_path(str(product_root/'scripts/qt_runtime.py'))['prepare']
+    harness = ('scripts/measure-latency.py', 'scripts/network_fault.py', 'scripts/browser_fixture.py',
+               'scripts/display_lease.py', 'scripts/control_client.py', 'scripts/validation.py',
+               'scripts/validation_dock.py', 'scripts/validation_remote.py', 'scripts/capture.py')
+    runtime = ('scripts/run-session.py', 'scripts/qt_runtime.py', 'scripts/remote_exporter.py',
+               'dependencies/remote-exporter/source.json', 'remote/index.html', 'remote/style.css',
+               'remote/viewer.js', 'remote/connection-health.js', 'remote/gateway.py', 'remote/transport.py',
+               'tests/clients/render_probe.py', 'tests/clients/qt_bootstrap.py', 'tests/clients/RenderProbe.qml',
+               'tests/clients/LatencyLoad.qml', 'tests/clients/gtk_probe.py', 'tests/clients/chromium.html',
+               'tests/clients/x11_frame_marker.c')
+    source_files = {path: ROOT/path for path in harness}
+    source_files.update((path, product_root/path) for path in runtime)
     result = {'scope': 'trusted CDP browser keydown through RFB/native Qt to canvas pixel observation',
               'input_to_photon': False, 'gpu_validation': False, 'cases': [], 'warmup_count': 10,
               'background_load': args.background_load,
@@ -448,22 +481,16 @@ def main():
               'input_output': args.input_output,
               'bandwidth_saving': args.bandwidth_saving,
               'rfb_timing': args.rfb_timing, 'host_timing': args.host_timing,
-              'requested_profile': args.profile,
+              'requested_profile': profile,
               'spacing_seed': 20261106, 'spacing_range_ms': [5, 45],
               'samples_per_case': args.samples, 'scales': args.scales,
               'links': args.links,
               'clock_guard_ns': CLOCK_GUARD_NS, 'host_clock': time.get_clock_info('monotonic').implementation,
               'network_model': 'loopback TCP relay, no artificial loss',
-              'source_sha256': {name: hashlib.sha256((ROOT / name).read_bytes()).hexdigest() for name in (
-                  'scripts/measure-latency.py', 'scripts/network_fault.py', 'scripts/browser_fixture.py',
-                  'scripts/display_lease.py', 'scripts/control_client.py', 'scripts/run-session.py',
-                  'scripts/validation_dock.py', 'scripts/validation_remote.py',
-                  'scripts/qt_runtime.py', 'scripts/remote_exporter.py', 'dependencies/remote-exporter/source.json',
-                  'remote/index.html', 'remote/style.css', 'remote/viewer.js', 'remote/connection-health.js',
-                  'remote/gateway.py', 'remote/transport.py',
-                  'tests/clients/render_probe.py', 'tests/clients/qt_bootstrap.py', 'tests/clients/RenderProbe.qml',
-                  'tests/clients/LatencyLoad.qml', 'tests/clients/gtk_probe.py', 'tests/clients/chromium.html',
-                  'scripts/capture.py', 'tests/clients/x11_frame_marker.c')}}
+              'source_sha256': {name: hashlib.sha256(path.read_bytes()).hexdigest()
+                                for name, path in source_files.items()}}
+    if manifest:
+        result['installed_bundle'] = {key: manifest[key] for key in ('name', 'commit', 'profile', 'payload')}
     process = fixture = load = browser = proxy = session = host_probe = None
     host_probe_pids = []
     browser_pids, browser_display, browser_profile_port = [], None, None
@@ -474,8 +501,7 @@ def main():
         flags = ['--with-demo', '--with-gtk', '--with-chromium', '--with-x11'] if args.background_load else []
         if args.mixed_dpi_dual_output:
             flags.extend(('--with-virtual-dual-output', '--virtual-secondary-scale', str(SECONDARY_SCALE)))
-        process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-remote', '--output-dir', str(run),
-                                    '--profile', args.profile, *flags],
+        process = subprocess.Popen([*launcher, '--with-remote', '--output-dir', str(run), *flags], cwd=product_root,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
         def ready():
             if process.poll() is not None:
@@ -484,18 +510,29 @@ def main():
         wait(ready, 'latency session', 40)
         session = json.loads((run / 'session.json').read_text())
         if args.host_timing:
-            host_marker = build_host_marker(run, session['remote_exporter'])
+            host_marker = build_host_marker(run, session['remote_exporter'], product_root/'tests/clients/x11_frame_marker.c')
             result['host_probe_sha256'] = hashlib.sha256(host_marker.read_bytes()).hexdigest()
         result.update(compositor_build=session['compositor_build'], qt_build=session['qt_build'],
                       remote_exporter=session['remote_exporter'], load_average_before=list(os.getloadavg()))
-        assert hashlib.sha256(Path('/proc', str(session['compositor_pid']), 'exe').read_bytes()).hexdigest() == result['compositor_build']['sha256']
+        core = Path('/proc', str(session['compositor_pid']), 'exe')
+        assert core.resolve() == product_root/'target'/profile/'luma-compositor'
+        assert hashlib.sha256(core.read_bytes()).hexdigest() == result['compositor_build']['sha256']
+        if manifest:
+            exporter = session['remote_exporter']
+            assert Path('/proc', str(exporter['pid']), 'exe').resolve() == product_root/'.local/remote-exporter/bin/x11vnc'
+            assert exporter['binary_sha256'] == manifest['remote']['exporter_sha256']
         timing_path = run / 'fixture-timing.json'
-        qt_env, _ = prepare(dict(os.environ, XDG_RUNTIME_DIR=session['runtime'],
+        fixture_env = dict(os.environ, XDG_RUNTIME_DIR=session['runtime'],
             WAYLAND_DISPLAY=session['wayland_display'], DBUS_SESSION_BUS_ADDRESS=session['dbus_address'],
             QT_QPA_PLATFORM='wayland', QT_QUICK_BACKEND='software', QT_WAYLAND_DISABLE_WINDOWDECORATION='1',
             QT_IM_MODULE='none', XDG_CONFIG_HOME=str(run / 'fixture-config'), XDG_CACHE_HOME=str(run / 'fixture-cache'),
-            LUMA_RENDER_PROBE_TIMING=str(timing_path)), 'luma')
-        probe = [str(ROOT / '.local/venv/bin/python'), str(ROOT / 'tests/clients/render_probe.py')]
+            LUMA_RENDER_PROBE_TIMING=str(timing_path))
+        if manifest:
+            fixture_env['LUMA_QT_RUNTIME_PREFIX'] = str(product_root/'.local/qt-wayland')
+        qt_env, fixture_qt = prepare_fixture(fixture_env, 'luma')
+        if manifest:
+            assert fixture_qt == session['qt_build']
+        probe = [str(product_root/'.local/venv/bin/python'), str(product_root/'tests/clients/render_probe.py')]
         with sync_playwright() as playwright, ControlClient(session['runtime']) as control:
             browser = BrowserFixture(run, playwright)
             browser_pids = [p.pid for p in browser.children]
@@ -563,6 +600,10 @@ def main():
                     return window, canvas_output, outputs
 
                 geom, output, outputs = wait(settled, 'native fixture buffer and output at the negotiated scale')
+                if manifest and original_window is None:
+                    mapped = Path('/proc', str(fixture.pid), 'maps').read_text()
+                    for library in ('gui_library', 'receipt_library', 'xdg_shell_plugin'):
+                        assert any(line.endswith(fixture_qt[library]) for line in mapped.splitlines()), library
                 assert [screen['scale'] for screen in outputs] == (
                     [scale, SECONDARY_SCALE] if args.mixed_dpi_dual_output else [scale])
                 canvas = page.locator('#desktop canvas')
@@ -755,9 +796,17 @@ def main():
                 'browser_devtools_closed': devtools_closed}
             result['cleanup'] = all(result['cleanup_details'].values())
             result['passed'] = result.get('passed', False) and result['cleanup']
-        result['sources_unchanged'] = all(hashlib.sha256((ROOT / name).read_bytes()).hexdigest() == sha
+        result['sources_unchanged'] = all(hashlib.sha256(source_files[name].read_bytes()).hexdigest() == sha
                                           for name, sha in result['source_sha256'].items())
         result['passed'] = result.get('passed', False) and result['sources_unchanged']
+        if manifest:
+            try:
+                sealed = releases.validate(bundle_name)[1] == manifest
+            except (ValueError, OSError) as error:
+                result['installed_bundle']['seal_error'] = str(error)
+                sealed = False
+            result['installed_bundle']['sealed_after_run'] = sealed
+            result['passed'] = result['passed'] and sealed
         run.mkdir(parents=True, exist_ok=True)
         (run / 'result.json').write_text(json.dumps(result, ensure_ascii=False, indent=2) + '\n')
         print(run, flush=True)
