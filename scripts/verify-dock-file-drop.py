@@ -15,6 +15,7 @@ from PIL import Image
 from application_content import FOLDER_HANDLER
 from control_client import ControlClient
 from profile_record import read_private_json, write_private_json
+from releasectl import Releases
 from session_profile import SessionProfile
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
@@ -28,7 +29,7 @@ spec.loader.exec_module(documents)
 application, helpers = documents.recovery, documents.helpers
 
 
-def exercise(base, home, desk, record, x11_payload=None, *, pinned=False):
+def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_hide=False):
     run, control = desk.run, desk.control
 
     def shell():
@@ -45,9 +46,30 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False):
                      if w['app_id'] == documents.APP and w['title'] == 'Dropped text one / Dropped text two'
                      and w['mapped'] and w['buffer']), None)
 
+    def dock_surface():
+        return next((w for w in desk.state()['windows'] if w.get('shell_panel') == 'dock' and w['buffer']), {})
+
+    def reveal_dock():
+        if auto_hide and not dock_surface().get('visible'):
+            output = desk.state()['outputs'][0]
+            scale = output['scale']
+            desk.send('mousemove', round((output['x'] + output['width']/2)*scale),
+                      round((output['y'] + output['height'])*scale) - 2)
+        return wait(lambda: dock if (dock := dock_surface()).get('visible') else None, 'presented Dock surface')
+
+    def window_menu(window_id, **options):
+        if auto_hide:
+            reveal_dock()
+        return activate_window_menu(control, run, window_id, desk.send, **options)
+
     entry = documents.install_reader(base, base/'profile', 'wayland')
     entry.write_text(entry.read_text().replace('NoDisplay=true', 'NoDisplay=false'))
+    if auto_hide:
+        wait(lambda: desk.state()['dock_auto_hide'], 'the recorded preference is active')
+        reveal_dock()
     reader = desk.open_app('Document Reader', documents.APP, desktop_id=documents.DESKTOP)
+    if auto_hide:
+        reveal_dock()
     source = desk.open_app('Files', application.FILES)
     application.expect_tabs(run, [home], 0)
     files_id = source['id']
@@ -57,7 +79,7 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False):
         return helpers.read(run/'x11-state.json')
 
     def tile(window_id, slot):
-        activate_window_menu(control, run, window_id, desk.send, operation='tile_'+slot)
+        window_menu(window_id, operation='tile_'+slot)
         wait(lambda: any(w['id'] == window_id and w.get('tile') == slot and not w['layout_pending']
                          for w in desk.state()['windows']), 'window occupies the '+slot+' tile')
 
@@ -73,7 +95,7 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False):
                        'actual XWayland drag widget')
 
     def activate_source():
-        activate_window_menu(control, run, files_id, desk.send)
+        window_menu(files_id)
         return wait(lambda: next((w for w in application.windows(control, application.FILES)
                                   if w['id'] == files_id), None), 'original Files window')
 
@@ -113,18 +135,22 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False):
             origin = next(w for w in desk.state()['windows'] if w['id'] == x11_id)
             source_box = dict(zip(('x','y','width','height'), x11_box))
             previous = x11_state()
+        dock = reveal_dock()
         button = wait(lambda: dock_button(desktop_id), 'visible original Dock entry: '+desktop_id)
-        dock = wait(lambda: next((w for w in desk.state()['windows']
-                                  if w.get('shell_panel') == 'dock' and w['visible']), None), 'Dock surface')
         sx, sy = point(origin, source_box)
         target = button['pin_grip'] if pinned and desktop_id == documents.DESKTOP else button['geometry']
         assert target['visible']
         tx, ty = point(dock, target)
-        desk.send('mousemove', sx, sy, 'mousedown', 1)
+        desk.send('mousemove', sx, sy)
+        if auto_hide:
+            wait(lambda: dock_surface().get('visible') is False, 'moving to the drag source hides the Dock')
+        desk.send('mousedown', 1)
         desk.send('sleep', .08, 'mousemove', sx+24, sy)
         if previous is not None:
             wait(lambda: x11_state()['file_drags_started'] > previous['file_drags_started'],
                  'the XWayland source starts before crossing to the Dock')
+        if auto_hide:
+            assert reveal_dock()['id'] == dock['id']
         desk.send('sleep', .10, 'mousemove', tx, ty)
         if previous is None:
             desk.send('sleep', .08, 'mousemove', tx+2, ty)
@@ -197,6 +223,8 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False):
         previous = drag([first, second], documents.DESKTOP)
         desk.remote.close(control)
         wait(lambda: not dock_button(documents.DESKTOP, active=True), 'retiring RFB lease clears the Dock target')
+        if auto_hide:
+            wait(lambda: dock_surface().get('visible') is False, 'retiring RFB hides the pointer-revealed Dock')
         assert not review().get('request') and launches() == original_count
         check_source(previous, False)
         desk.remote = RemoteInput(desk.session, run, control)
@@ -238,8 +266,7 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False):
     assert not value['handlers'] and copied_doc() is None
     close_review(window, value)
     entry.write_bytes(previous_entry)
-    dock = wait(lambda: next((w for w in desk.state()['windows']
-                              if w.get('shell_panel') == 'dock' and w['visible']), None), 'Dock surface')
+    dock = reveal_dock()
     launcher = shell()['switcher_ui']['buttons']['launcher']
     desk.click(dock, launcher)
     wait(lambda: shell().get('catalog_popup_visible') and any(
@@ -262,6 +289,8 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False):
     wait(lambda: not review().get('request'), 'Dock content review settles when reader maps')
     assert first.read_text() == 'Dropped text one' and second.read_text() == 'Dropped text two'
     record('actual Open sends both files to the bound managed reader which reads their contents')
+    if auto_hide:
+        record('dragging to the bottom edge reveals the original hidden Dock and delivers the offered files')
     if pinned:
         assert read_private_json(base/'profile/config/luma/dock-pins.json', 4096) == dict(
             version=1, entries=[documents.DESKTOP, FOLDER_HANDLER])
@@ -361,15 +390,21 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--xwayland-source', action='store_true')
     parser.add_argument('--pinned', action='store_true', help='offer the files over a visible reorder grip')
+    parser.add_argument('--auto-hide', action='store_true', help='reveal the hidden Dock while dragging')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = ROOT/'.local/verification'/f'dock-file-drop-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
-    if args.pinned:
+    if args.pinned or args.auto_hide:
         SessionProfile(base/'profile').close()
-        pins = base/'profile/config/luma/dock-pins.json'
-        pins.parent.mkdir(parents=True, exist_ok=True, mode=0o700)
-        write_private_json(pins, dict(version=1, entries=[documents.DESKTOP, FOLDER_HANDLER]))
+        config = base/'profile/config/luma'
+        config.mkdir(parents=True, exist_ok=True, mode=0o700)
+        if args.pinned:
+            write_private_json(config/'dock-pins.json', dict(version=1, entries=[documents.DESKTOP, FOLDER_HANDLER]))
+        if args.auto_hide:
+            write_private_json(config/'appearance.json', dict(version=1, scheme='light', dock_auto_hide=True))
     x11_payload = base/'xdnd-uri-list' if args.xwayland_source else None
     (home/'Incoming').mkdir()
     (home/'Incoming/01-文档.txt').write_text('Dropped text one')
@@ -385,7 +420,17 @@ def main():
              'dependencies/smithay/0017-xwm-retired-window-errors.patch',str(Path(__file__).relative_to(ROOT)))
     sources = application.sources() | {path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths}
     result = dict(passed=False,checks=[],source_sha256=sources, xwayland_source=args.xwayland_source, pinned=args.pinned,
+                  auto_hide=args.auto_hide,
                   input_mode='authenticated RFB' if args.remote_input else 'native XTEST')
+    launcher, product = None, ROOT
+    if args.installed_bundle:
+        store, name = args.installed_bundle
+        release = Releases(Path(store))
+        product, manifest = release.validate(name)
+        assert manifest['profile'] == args.profile
+        launcher = [sys.executable, '-B', str(ROOT/'scripts/releasectl.py'), '--store', str(release.store),
+                    'launch', '--bundle', name, '--']
+        result['bundle'] = manifest
 
     def record(name):
         result['checks'].append(dict(name=name,passed=True))
@@ -395,20 +440,28 @@ def main():
     before = [path_identity(path) for path in references]
     try:
         check_folder_identity(home, record)
+        flags = ['--profile', args.profile]
+        if x11_payload is not None:
+            flags.append('--with-x11')
         with helpers.launch(run, home, base/'profile', remote=args.remote_input, demo=False,
-                            extra_args=('--with-x11',) if x11_payload is not None else (),
+                            extra_args=flags, launcher=launcher, session_root=product,
                             extra_env={'LUMA_GTK_FILE_DRAG_PATH': str(x11_payload)} if x11_payload is not None else None,
                             ) as (_, session):
             result['running_core_sha256'] = session['compositor_build']['sha256']
+            if args.installed_bundle:
+                core = Path('/proc', str(session['compositor_pid']), 'exe').resolve()
+                assert core.is_relative_to(product), core
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 desk = helpers.Desktop(run, session, control, remote)
                 try:
-                    exercise(base, home, desk, record, x11_payload, pinned=args.pinned)
+                    exercise(base, home, desk, record, x11_payload, pinned=args.pinned, auto_hide=args.auto_hide)
                 finally:
                     if desk.remote:
                         desk.remote.close(control)
         assert [path_identity(path) for path in references] == before
+        if args.installed_bundle:
+            assert release.validate(name) == (product, manifest)
         record('isolated session stops and leaves the reference display intact')
         result['passed'] = True
     finally:

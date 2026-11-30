@@ -32,7 +32,6 @@ impl Luma {
     }
 
     pub(crate) fn quarantine_seat(&mut self, remember_remote_focus: bool) {
-        self.update_dock_reveal(None);
         self.screen_keyboard.quarantine();
         self.grouped_work.reset_press();
         self.cancel_work_rail_keyboard();
@@ -65,6 +64,9 @@ impl Luma {
                 pointer.frame(self);
             }
         }
+        // Keep the original Dock drop site in hit testing until the X11
+        // source has received its paired release through the existing grab.
+        self.update_dock_reveal(None);
         if remember_remote_focus {
             if let Some(target) = self.remote_focus_target() {
                 self.remote_return_target = Some(target);
