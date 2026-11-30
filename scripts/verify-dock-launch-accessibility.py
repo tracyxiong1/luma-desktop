@@ -11,6 +11,7 @@ import tempfile
 
 from application_model import install_fixture_entry
 from control_client import ControlClient
+from profile_record import write_private_json
 from releasectl import Releases
 from session_profile import SessionProfile
 from validation import wait
@@ -24,7 +25,7 @@ NAME = 'Launcher Probe'
 ENTRY = 'org.luma.LauncherProbe.desktop'
 
 
-def exercise(desk, accessibility, orca, result, record):
+def exercise(desk, accessibility, orca, result, record, *, position):
     run = desk.run
 
     def shell():
@@ -56,7 +57,11 @@ def exercise(desk, accessibility, orca, result, record):
             focus = wait(lambda: current if (current := view().get('dock_focus')) and current != focus else None,
                          'focus advances to the next visible Dock control')
         assert focus == key and checkpoint is not None
-        current = next(row for row in view()['dock_controls'] if row['key'] == key)
+        def focused():
+            return next((row for row in view()['dock_controls']
+                         if row['key'] == key and row['focused'] and row['in_view']), None)
+
+        current = wait(focused, 'keyboard focus scrolls the real Dock button into view')
         accessible = accessibility.node(current['name'], 'push button', focused=True)
         result['observations'][boundary] = accessible
         return accessible, checkpoint
@@ -76,17 +81,32 @@ def exercise(desk, accessibility, orca, result, record):
          'Orca observes focus')
     record('Orca synthesizes the startup message and subscribes to real focus events', speech=initial_speech)
 
+    if position != 'bottom':
+        wait(lambda: desk.state().get('dock_position') == position and view().get('dock_scroll', {}).get('vertical'),
+             'the original session presents the selected sidebar')
     desk.request_app(ENTRY)
     starting = state('starting')
     starting_node = accessibility.node(f'{NAME}, starting', 'push button')
     result['observations']['starting'] = starting_node
     record('a new Dock button exposes its starting state', node=starting_node)
     row = state('running_no_window')
+    if position != 'bottom':
+        if desk.remote:
+            desk.remote.configure_output(640, 480, 1.5)
+        else:
+            desk.send('windowsize', '--sync', desk.session['host_window'], 640, 480)
+        wait(lambda: (out := desk.state()['outputs'][0])['width'] == 640 and out['height'] == 480,
+             'the compact desktop applies')
+        wait(lambda: (scroll := view()['dock_scroll'])['content_height'] > scroll['viewport_height'],
+             'the configured sidebar has more accessible entries than can fit')
     original = launch()
     key = f'application:{row["id"]}'
     assert original['pid'] and Path(f'/proc/{original["pid"]}').exists() and row['window_count'] == 0
     assert starting['id'] == row['id']
     background, checkpoint = node('background', key)
+    if position != 'bottom':
+        assert view()['dock_scroll']['position'] > 0
+        record('Tab reaches and reveals an initially clipped sidebar entry')
     assert starting_node['path'] == background['path'] and starting_node['service'] == background['service']
     assert background['name'] == f'{NAME}, running without open windows', background
     assert 'Press Down for the application menu.' in background['description'], background
@@ -136,13 +156,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--orca-runtime', required=True, type=Path)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--dock-position', choices=('left', 'bottom', 'right'), default='bottom')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='dock-launch-atspi-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     live = base/'live'
     product, launcher = ROOT, None
-    result = dict(passed=False, checks=[], observations={}, remote=args.remote_input,
+    result = dict(passed=False, checks=[], observations={}, remote=args.remote_input, dock_position=args.dock_position,
                   orca=args.orca_runtime.resolve().parent.name)
     if args.installed_bundle:
         store, version = args.installed_bundle
@@ -162,6 +183,13 @@ def main():
             home, profile = Path(work)/'home', Path(work)/'profile'
             home.mkdir(mode=0o700)
             SessionProfile(profile).close()
+            if args.dock_position != 'bottom':
+                config = profile/'config/luma'
+                config.mkdir(mode=0o700)
+                write_private_json(config/'appearance.json',
+                                   dict(version=1, scheme='light', dock_position=args.dock_position))
+                pins = ['org.luma.Settings.desktop', 'org.luma.Files.desktop', 'org.luma.Terminal.desktop']
+                write_private_json(config/'dock-pins.json', dict(version=1, entries=pins))
             install_fixture_entry(profile/'data', ENTRY, NAME,
                 [ROOT/'.local/venv/bin/python', ROOT/'tests/clients/launcher_probe.py', '--no-window'],
                 visible=True, app_ids=('org.luma.LauncherProbe',),
@@ -180,7 +208,7 @@ def main():
                     orca = OrcaSpeech(args.orca_runtime, session, live)
                     cleanup.callback(orca.close)
                     desk = SESSION['Desktop'](live, session, control, remote)
-                    exercise(desk, accessibility, orca, result, record)
+                    exercise(desk, accessibility, orca, result, record, position=args.dock_position)
             assert process.returncode == 0
         if args.installed_bundle:
             assert releases.validate(version) == (product, manifest)
