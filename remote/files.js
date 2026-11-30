@@ -186,16 +186,34 @@ export class RemoteFiles {
       headers: {'Content-Type': 'application/json'}, body: JSON.stringify({lease, ...data}),
     });
     this.status.textContent = loading;
+    let focusedControl = document.activeElement;
     this.render();
+    if (!this.panel.contains(focusedControl) || !focusedControl.disabled) focusedControl = null;
+    // Disabling the action can blur it. Honor any later focus choice while the request runs.
+    const relinquishFocus = event => {
+      if (event.target !== focusedControl) focusedControl = null;
+    };
+    if (focusedControl) this.panel.addEventListener('focusin', relinquishFocus);
     try {
       await work({post, json, lease, current});
     } catch (error) {
       if (current()) this.status.textContent = this.errorText(error);
     } finally {
       clearTimeout(timer);
+      this.panel.removeEventListener('focusin', relinquishFocus);
       if (this.request === controller) {
+        const restoreFocus = focusedControl && current();
         this.request = null;
         this.render();
+        if (restoreFocus && document.hasFocus() &&
+            (document.activeElement === document.body || document.activeElement === focusedControl)) {
+          let target = focusedControl;
+          if (target.disabled) {
+            if (target === this.upload) target = this.input;
+            else if (target === this.folderUpload) target = this.folderInput;
+          }
+          if (this.panel.contains(target) && !target.disabled) target.focus();
+        }
       }
     }
   }

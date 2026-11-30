@@ -5,6 +5,8 @@ import secrets
 import signal
 import subprocess
 
+from playwright.sync_api import expect
+
 from validation import wait
 from display_lease import DisplayLease, wait_xserver
 
@@ -89,6 +91,86 @@ def upload_long_folder_in_short_preview(page, staging, inbox):
     target.unlink()
     target.parent.rmdir()
     return layout
+
+
+def file_transfer_keyboard_focus(page, inbox, outbox, *, download_dir=None):
+    payload = b'keyboard focus\x00\xff'
+    fixture = 'keyboard-focus.bin'
+    incoming, outgoing = inbox / fixture, outbox / fixture
+    opener = page.locator('#files-open')
+    panel = page.locator('#files-panel')
+    refresh = panel.locator('#files-refresh')
+    upload = panel.locator('#files-upload')
+    picker = panel.locator('#files-input')
+    download = panel.get_by_role('button', name=fixture, exact=True)
+    close = panel.get_by_role('button', name='关闭')
+    status = panel.locator('#files-status')
+    opener.click()
+    expect(refresh).to_be_enabled()
+    outgoing.write_bytes(payload)
+    page.evaluate("""() => {
+      const realFetch = window.fetch;
+      const test = {restore() {
+        test.release?.();
+        window.fetch = realFetch;
+        delete window.fileFocusProbe;
+      }};
+      window.fileFocusProbe = test;
+      window.fetch = async (path, init) => {
+        const response = await realFetch(path, init);
+        if (path === test.path) await new Promise(resolve => { test.release = resolve; });
+        return response;
+      };
+    }""")
+
+    def hold(action, path):
+        page.evaluate('path => Object.assign(window.fileFocusProbe, {path, release: null})', path)
+        action.press('Enter')
+        page.wait_for_function('() => Boolean(window.fileFocusProbe.release)')
+        expect(action).to_be_disabled()
+        # Let the browser process the native blur while the real reply is still on hold.
+        page.evaluate('() => new Promise(resolve => requestAnimationFrame(() => requestAnimationFrame(resolve)))')
+
+    def release():
+        page.evaluate('() => window.fileFocusProbe.release()')
+
+    try:
+        hold(refresh, '/files/list')
+        release()
+        expect(download).to_be_enabled()
+        expect(refresh).to_be_focused()
+
+        hold(download, '/files/download')
+        if download_dir is None:
+            with page.expect_download(timeout=12000) as pending:
+                release()
+            saved = pending.value
+            assert saved.suggested_filename == fixture and saved.path().read_bytes() == payload
+        else:
+            release()
+            saved = download_dir / fixture
+            wait(lambda: saved.is_file() and saved.read_bytes() == payload, 'browser saves the focused download')
+            saved.unlink()
+        expect(download).to_be_focused()
+
+        hold(refresh, '/files/list')
+        close.focus()
+        release()
+        expect(refresh).to_be_enabled()
+        expect(close).to_be_focused()
+
+        picker.set_input_files({'name': fixture, 'mimeType': 'application/octet-stream', 'buffer': payload})
+        hold(upload, '/files/upload/resume')
+        release()
+        expect(status).to_contain_text('已存入远端')
+        expect(picker).to_be_focused()
+        assert incoming.read_bytes() == payload
+        close.click()
+        expect(opener).to_be_focused()
+    finally:
+        page.evaluate('() => window.fileFocusProbe.restore()')
+        outgoing.unlink(missing_ok=True)
+        incoming.unlink(missing_ok=True)
 
 
 def scroll_toolbar_with_wheel(page):

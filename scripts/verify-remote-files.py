@@ -19,7 +19,7 @@ from zipfile import ZipFile
 
 from playwright.sync_api import expect, sync_playwright
 
-from browser_fixture import BrowserFixture, upload_long_folder_in_short_preview
+from browser_fixture import BrowserFixture, file_transfer_keyboard_focus, upload_long_folder_in_short_preview
 from control_client import ControlClient
 from remote_files import (CAPABILITY, MAX_BATCH_FILES, MAX_DIRECTORY_DEPTH, MAX_DIRECTORY_ENTRIES,
                           MAX_FILE_BYTES, MAX_INBOX_BYTES, MAX_ITEMS)
@@ -1051,6 +1051,9 @@ def exercise(desk, commands, downloads, playwright, record):
     upload_long_folder_in_short_preview(page, desk.run, inbox)
     assert desk.leases[-1] == active_lease
     record('a long folder uploads in the short preview without horizontal scrolling or reconnecting')
+    file_transfer_keyboard_focus(page, inbox, outbox, download_dir=downloads)
+    assert desk.leases[-1] == active_lease
+    record('file operations restore keyboard focus after a real reply and preserve a later focus choice')
     exercise_resumable_folder_upload(desk,inbox,staging,record)
 
     _,listing = desk.post('/files/list')
