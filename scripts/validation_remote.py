@@ -2,6 +2,7 @@
 import importlib.util
 import json
 from pathlib import Path
+import subprocess
 import time
 import urllib.error
 import urllib.request
@@ -13,6 +14,14 @@ ROOT = Path(__file__).resolve().parents[1]
 _spec = importlib.util.spec_from_file_location('_rfb_validation_transport', ROOT/'scripts/verify-remote-input-integration.py')
 _transport = importlib.util.module_from_spec(_spec)
 _spec.loader.exec_module(_transport)
+
+
+def supports_remote_fixed_size(product_root):
+    help_text = subprocess.check_output(
+        ['/usr/bin/python3', '-B', str(product_root/'scripts/run-session.py'), '--help'],
+        text=True, timeout=15,
+    )
+    return '--remote-fixed-size' in help_text
 
 
 def wait_for_frame_encoding(exporter_log, encoding, offset=0):

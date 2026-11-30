@@ -336,8 +336,12 @@ def session_options():
                         help="keep this loopback port across remote gateway restarts")
     parser.add_argument("--remote-https-origin", type=https_origin,
                         help="allow this exact HTTPS origin through a reverse proxy")
-    parser.add_argument("--remote-follow-window", action="store_true",
-                        help="start the remote viewer with a desktop that follows and fits the browser window")
+    remote_size = parser.add_mutually_exclusive_group()
+    remote_size.add_argument("--remote-follow-window", action="store_true",
+                             help="follow the browser window by default (the single-display default)")
+    remote_size.add_argument("--remote-fixed-size", dest="remote_follow_window", action="store_false",
+                             help="use a fixed desktop size by default in the remote viewer")
+    parser.set_defaults(remote_follow_window=None)
     parser.add_argument("--with-remote-clipboard", action="store_true",
                         help="allow manual text clipboard transfer with the active browser")
     parser.add_argument("--with-remote-audio", action="store_true",
@@ -415,8 +419,11 @@ def launch_generation(parser, args, core_recovery=None):
             widget_sandbox = checked_tool()
         except (OSError, ValueError) as error:
             parser.error(f'Prepare the pinned widget sandbox with scripts/portal_sandbox.py ({error})')
-    if args.remote_follow_window and not args.with_remote:
-        parser.error("--remote-follow-window requires --with-remote")
+    if args.remote_follow_window is not None and not args.with_remote:
+        option = '--remote-follow-window' if args.remote_follow_window else '--remote-fixed-size'
+        parser.error(f'{option} requires --with-remote')
+    follow_remote_window = (args.remote_follow_window if args.remote_follow_window is not None
+                            else not args.with_virtual_dual_output)
     if args.remote_port is not None:
         if not args.with_remote:
             parser.error("--remote-port requires --with-remote")
@@ -1328,7 +1335,7 @@ def launch_generation(parser, args, core_recovery=None):
                               '--exporter-start-ticks', exporter_identity['start_ticks'],
                               *(['--listen-port', str(args.remote_port)] if args.remote_port is not None else []),
                               *(['--https-origin', args.remote_https_origin] if args.remote_https_origin else []),
-                              *(['--follow-window'] if args.remote_follow_window else []),
+                              *(['--follow-window'] if follow_remote_window else []),
                               *(['--ime'] if args.with_ime else []),
                               *(['--audio'] if args.with_remote_audio else []),
                               *(['--microphone'] if args.with_remote_microphone else []),

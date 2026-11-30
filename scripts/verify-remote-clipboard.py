@@ -176,9 +176,10 @@ def exercise(desk, browser, playwright, commands, fixture_binary, record):
 
     resize = page.locator('#resize')
     viewport = page.viewport_size
-    with page.expect_response(output_reply) as pending:
-        resize.check()
-    assert pending.value.ok
+    if not resize.is_checked():
+        with page.expect_response(output_reply) as pending:
+            resize.check()
+        assert pending.value.ok
     desk.ready()
     old_lease = desk.leases[-1]
     initial_width = control.state()['state']['outputs'][0]['physical_width']

@@ -29,7 +29,7 @@ from capture import capture
 from control_client import ControlClient
 from releasectl import Releases
 from validation import wait
-from validation_remote import _transport, verify_frame_encoding
+from validation_remote import _transport, supports_remote_fixed_size, verify_frame_encoding
 
 ROOT = Path(__file__).resolve().parents[1]
 CLIPBOARD = runpy.run_path(str(ROOT/'scripts/verify-remote-clipboard.py'))
@@ -734,6 +734,8 @@ def main():
         print(name,flush=True)
     try:
         flags=['--with-ime','--with-remote-clipboard','--with-remote-files']
+        if supports_remote_fixed_size(product_root):
+            flags.append('--remote-fixed-size')
         profile_args = ['--profile', args.profile] if args.profile else []
         flags += profile_args
         with launch(run,home,None,remote=True,extra_args=flags) as (_,session), sync_playwright() as p, \

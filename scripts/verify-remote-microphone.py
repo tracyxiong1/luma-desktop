@@ -24,7 +24,7 @@ from control_client import ControlClient
 from network_fault import FaultProxy
 from remote_audio import MICROPHONE_FORMAT, MICROPHONE_SINK, MICROPHONE_SOURCE, SINK, AudioRuntime
 from validation import path_identity, wait
-from validation_remote import wait_for_frame_encoding
+from validation_remote import supports_remote_fixed_size, wait_for_frame_encoding
 
 ROOT = Path(__file__).resolve().parents[1]
 AUDIO = runpy.run_path(str(ROOT/'scripts/verify-remote-audio.py'))
@@ -433,6 +433,8 @@ def main():
     locker.chmod(0o700)
     flags = ['--profile', args.profile, '--with-remote-audio', '--with-remote-microphone',
              '--session-locker', str(locker)]
+    if supports_remote_fixed_size(session_root):
+        flags.append('--remote-fixed-size')
     refs = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in refs]
     try:

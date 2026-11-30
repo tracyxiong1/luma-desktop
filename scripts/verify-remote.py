@@ -32,7 +32,7 @@ from capture import capture
 from control_client import ControlClient
 from releasectl import Releases
 from validation import wait
-from validation_remote import _transport, verify_frame_encoding
+from validation_remote import _transport, supports_remote_fixed_size, verify_frame_encoding
 from network_fault import FaultProxy
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -281,8 +281,11 @@ def held_input():
 
 
 remote_options = ['--with-remote-clipboard'] if args.display else []
-if args.follow_window:
+has_fixed_option = supports_remote_fixed_size(product_root)
+if args.follow_window and not has_fixed_option:
     remote_options.append('--remote-follow-window')
+elif not args.follow_window and has_fixed_option:
+    remote_options.append('--remote-fixed-size')
 process = None
 signal.signal(signal.SIGTERM, interrupt)
 signal.signal(signal.SIGINT, interrupt)
