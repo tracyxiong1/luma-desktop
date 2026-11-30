@@ -36,7 +36,34 @@ def top_extent(properties):
     return int(extents[3]) if extents else None
 
 
-def exercise(desk, electron, backend, report, directory):
+def configure_scale(desk, scale):
+    width, height = 1280, 800
+    if desk.remote:
+        reply = desk.remote.configure_output(width, height, scale)
+    else:
+        reply = desk.control.request('configure_output', width=width, height=height, scale=scale)
+    assert reply['status'] == 'accepted', reply
+    output = wait(lambda: (output if (output := desk.state()['outputs'][0])['presented_configuration_id']
+                           == reply['configuration_id'] and output['scale'] == scale else None),
+                  'requested Electron test scale is presented')
+    assert [output['width'], output['height']] == [width, height]
+    assert [output['physical_width'], output['physical_height']] == [round(width * scale), round(height * scale)]
+    return output
+
+
+def caption_pixels(image, window, inset, scale):
+    x = round((window['x'] + window['width']/2) * scale)
+    top = round(window['y'] * scale)
+    content = round((window['y'] + inset) * scale)
+    color = (219, 225, 233)
+    rows = [y for y in range(top-2, content+2) if image.getpixel((x, y)) == color]
+    assert rows and rows == list(range(rows[0], rows[-1]+1)), (top, content, rows)
+    assert abs(rows[0]-top) <= 2 and abs(rows[-1]+1-content) <= 2, (top, content, rows)
+    assert image.getpixel((x, content+3)) == (255, 255, 255)
+    return len(rows)
+
+
+def exercise(desk, electron, backend, report, directory, *, cycle_scales=False):
     original, state = ELECTRON_PROBE['open_probe'](
         desk, electron, backend, 'org.luma.ElectronFrame.' + backend)
     identity = original['id']
@@ -55,27 +82,44 @@ def exercise(desk, electron, backend, report, directory):
     inset = initial['content']['y'] - initial['frame']['y']
     output = desk.state()['outputs'][0]
     work_area = rect(output['work_area'])
-    assert output['scale'] == 1
+    scale = output['scale']
     report.update(window=rect(original), app_frame=initial['frame'], app_content=initial['content'],
+                  scale=scale, physical_output=[output['physical_width'], output['physical_height']],
                   versions={key: initial['versions'][key] for key in ('electron', 'chrome', 'node')})
     session = desk.session
-    capture(session['display'], session['xauthority'], directory/(backend+'.png'), session['host_window'])
+    image = capture(session['display'], session['xauthority'], directory/(backend+'.png'), session['host_window'])
+
+    def point(x, y):
+        return ('mousemove', round(x*scale), round(y*scale))
 
     def double_click(x, y):
-        desk.send('mousemove', x, y)
+        desk.send(*point(x, y))
         wait(lambda: desk.control.request('metrics')['pointer_window'] == identity, 'pointer enters the caption')
         desk.send('sleep', .12, 'click', 1, 'sleep', .12, 'click', 1)
 
     def drag_caption():
         x, y = original['x'] + 72, original['y'] + inset//2
-        desk.send('mousemove', x, y, 'sleep', .12, 'mousedown', 1)
+        desk.send(*point(x, y), 'sleep', .12, 'mousedown', 1)
         try:
             for dx in (12, 28, 48, 64, 82, 96):
-                desk.send('sleep', .08, 'mousemove', x+dx, y+dx//2)
+                desk.send('sleep', .08, *point(x+dx, y+dx//2))
         finally:
             desk.send('mouseup', 1)
-        floating = wait(lambda: (w if (w:=current())['x'] >= original['x']+60 and
-                                 w['y'] >= original['y']+25 else None), 'caption drag moves the original window')
+
+        def settled_drag():
+            window = current()
+            if not window or abs(window['x']-original['x']-96) > 1 or abs(window['y']-original['y']-48) > 1:
+                return None
+            metrics = desk.control.request('metrics')
+            if metrics['pointer_buttons_pressed'] or metrics['pointer_grabbed']:
+                return None
+            if backend == 'x11':
+                content = state()['content']
+                if content['x'] != window['x'] or content['y'] != window['y'] + inset:
+                    return None
+            return window
+
+        floating = wait(settled_drag, 'the original window and its client settle after the final drag motion')
         assert rect(floating)[2:] == rect(original)[2:]
         check('caption drag keeps the original size', rect=rect(floating))
         return floating
@@ -83,7 +127,7 @@ def exercise(desk, electron, backend, report, directory):
     def caption_click(window, slots):
         x = round(window['x'] + window['width'] - slots*inset)
         y = window['y'] + inset//2
-        desk.send('mousemove', x, y, 'sleep', .12, 'click', 1)
+        desk.send(*point(x, y), 'sleep', .12, 'click', 1)
 
     if backend == 'wayland':
         assert 20 <= inset <= 64, inset
@@ -102,6 +146,7 @@ def exercise(desk, electron, backend, report, directory):
         if inset:
             assert initial['content']['y'] == original['y'] + inset
             assert initial['content']['height'] + inset == original['height']
+            report['presented_caption_pixels'] = caption_pixels(image, original, inset, scale)
             floating = drag_caption()
             caption_click(floating, 1.5)
         else:
@@ -143,16 +188,33 @@ def exercise(desk, electron, backend, report, directory):
     x = round(restored['x'] + content['x'] - frame['x'] + box['x'] + box['width']/2)
     inner_top = content['y'] if backend == 'x11' else restored['y'] + content['y'] - frame['y']
     y = round(inner_top + box['y'] + box['height']/2)
-    desk.send('mousemove', x, y, 'click', 1, 'type', 'restored')
+    desk.send(*point(x, y), 'click', 1, 'type', 'restored')
     typed = wait(lambda: (s if (s:=state())['text']=='restored' else None),
                  'original Electron editor receives typing')
     assert any(event['trusted'] and event['type']=='input' for event in typed['events'])
     check('restored editor receives trusted input', text=typed['text'])
+    if backend == 'x11' and inset and cycle_scales:
+        expected_text = typed['text']
+        for scale, suffix in zip((1.25, 1.5, 2, 1), 'abcd'):
+            changed = configure_scale(desk, scale)
+            same = wait(lambda: (w if (w:=current()) and w['active'] and not w['layout_pending']
+                                 and rect(w)==rect(restored) else None), 'same floating window at the new scale')
+            assert same['pid'] == original['pid'] and same['x11_id'] == original['x11_id']
+            assert top_extent(x11_properties(session, same)) == inset
+            assert state()['text'] == expected_text
+            snapshot = capture(session['display'], session['xauthority'], None, session['host_window'])
+            rows = caption_pixels(snapshot, same, inset, scale)
+            desk.send(*point(x, y), 'click', 1, 'key', 'ctrl+End', suffix)
+            expected_text += suffix
+            wait(lambda: state()['text']==expected_text, 'original editor accepts typing at the new scale')
+            check('live scale keeps the original caption and editor',
+                  scale=scale, physical_output=[changed['physical_width'], changed['physical_height']],
+                  caption_pixels=rows, text=expected_text)
     if inset:
         if backend == 'x11':
             x, y = restored['x']+restored['width']-inset//2, restored['y']+inset//2
-            desk.send('mousemove', x, y, 'sleep', .12, 'mousedown', 1,
-                      'mousemove', x, y+2*inset, 'sleep', .12, 'mouseup', 1, 'sleep', .12)
+            desk.send(*point(x, y), 'sleep', .12, 'mousedown', 1,
+                      *point(x, y+2*inset), 'sleep', .12, 'mouseup', 1, 'sleep', .12)
             assert current() is not None
             check('releasing outside Close keeps the original window')
         caption_click(restored, .5)
@@ -171,8 +233,13 @@ def main():
     parser.add_argument('electron', type=Path, help='path to the Electron binary')
     parser.add_argument('--remote', action='store_true', help='send input over authenticated RFB')
     parser.add_argument('--backend', choices=('wayland', 'x11', 'both'), default='both')
+    parser.add_argument('--scale', type=float, choices=(1, 1.25, 1.5, 2), default=1,
+                        help='output scale for the isolated session')
+    parser.add_argument('--cycle-scales', action='store_true', help='exercise live scale changes on the same X11 window')
     parser.add_argument('--report-dir', type=Path, help='new directory for evidence and the isolated session')
     args = parser.parse_args()
+    if args.cycle_scales and (args.scale != 1 or args.backend == 'wayland'):
+        parser.error('--cycle-scales requires the X11 backend at an initial scale of 1')
     electron = args.electron.resolve(strict=True)
     if args.report_dir is None:
         directory = Path(tempfile.mkdtemp(dir=ROOT/'.local', prefix='electron-window-frame-'))
@@ -186,17 +253,22 @@ def main():
     with electron.open('rb') as stream:
         digest = hashlib.file_digest(stream, 'sha256').hexdigest()
     result = dict(passed=False, input='RFB' if args.remote else 'XTEST', electron_sha256=digest, backends={})
+    flags = ('--profile', 'release', '--with-x11')
+    if (args.scale != 1 or args.cycle_scales) and not args.remote:
+        flags += ('--max-output-size', '3200x2400')
     try:
         with ELECTRON_PROBE['SUPPORT']['launch'](run, home, None, remote=args.remote, demo=False,
-                                                extra_args=('--profile', 'release', '--with-x11')) as (process, session):
+                                                extra_args=flags) as (process, session):
             result['core_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
                 peer = RemoteInput(session, run, control) if args.remote else None
                 try:
                     desk = ELECTRON_PROBE['Desktop'](run, session, control, peer)
+                    if args.scale != 1:
+                        configure_scale(desk, args.scale)
                     for backend in ('wayland', 'x11') if args.backend == 'both' else (args.backend,):
                         report = result['backends'][backend] = {'checks': []}
-                        exercise(desk, electron, backend, report, directory)
+                        exercise(desk, electron, backend, report, directory, cycle_scales=args.cycle_scales)
                 finally:
                     if peer:
                         assert peer.close(control)['phase'] == 'fenced'
