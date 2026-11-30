@@ -27,7 +27,16 @@ PROBE_ENTRY = PROBE+'.desktop'
 NOTES_ENTRY = 'org.luma.Notes.desktop'
 
 
-def exercise(desk, profile, entry, phase, record, *, from_launcher=False, accessibility=None):
+def compact_output(desk):
+    if desk.remote:
+        desk.remote.configure_output(640, 480, 1)
+    else:
+        desk.send('windowsize', '--sync', desk.session['host_window'], 640, 480)
+    wait(lambda: [desk.state()['outputs'][0][key] for key in ('width', 'height')] == [640, 480],
+         'the private desktop really uses the compact output')
+
+
+def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorder=False, accessibility=None):
     pin_file = profile/'config/luma/dock-pins.json'
 
     def shell():
@@ -69,7 +78,7 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, access
         assert selected == key
         return current
 
-    def change_pin(desktop_id, pinned, *, cancel=False, pointer=False):
+    def dock_action(desktop_id, action, label, *, cancel=False, pointer=False, moves=None, atspi=False):
         current = focus_button(desktop_id)
         dock_id = current['id']
 
@@ -79,7 +88,8 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, access
         def focus_signature(state):
             return (tuple(item['focused'] for item in state['items']),
                     tuple(item['focused'] for item in state['desktop_actions']),
-                    state['desktop_action_toggle']['focused'], state['pin_action']['focused'])
+                    state['desktop_action_toggle']['focused'], state['pin_action']['focused'],
+                    state.get('pin_move_left', {}).get('focused'), state.get('pin_move_right', {}).get('focused'))
 
         if pointer:
             dock = next(window for window in desk.state()['windows'] if window.get('shell_panel') == 'dock')
@@ -91,25 +101,36 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, access
             desk.send('key', 'Down')
         opened = wait(lambda: item if (item := menu()).get('native_focused') and item['visible'] else None,
                       'actual Dock popup is focused')
-        assert opened['pin_action']['name'] == ('Pin to Dock' if pinned else 'Remove from Dock')
-        for _ in range(len(opened['items']) + len(opened['desktop_actions']) + 2):
+        button = opened.get(action, {})
+        assert button.get('visible') and button.get('name') == label, f'Dock menu does not offer {label}'
+        if moves is not None:
+            assert all(bool(opened.get(key, {}).get('visible')) == present for key, present in moves.items())
+        for _ in range(len(opened['items']) + len(opened['desktop_actions']) + 4):
             info = menu()
-            if info['pin_action']['focused']:
+            if info[action]['focused']:
                 break
             before = focus_signature(info)
             desk.send('key', 'Tab')
             wait(lambda: (current_menu := menu()).get('visible') and
                  focus_signature(current_menu) != before, 'the next menu item receives actual focus')
-        assert menu()['pin_action']['focused'] and menu()['pin_action']['in_view']
+        assert menu()[action]['focused'] and menu()[action]['in_view']
         assert menu()['opening'] == opened['opening']
-        if pointer:
-            pin = menu()['pin_action']
+        if atspi:
+            accessibility.press(label, 'push button')
+        elif pointer:
+            pin = menu()[action]
             desk.send('mousemove', round((dock['x'] + pin['x'] + pin['width']/2)*scale),
                       round((dock['y'] + pin['y'] + pin['height']/2)*scale), 'click', 1)
         else:
-            desk.send('key', 'Escape' if cancel else 'Return')
+            if cancel and action != 'pin_action':
+                desk.send('keydown', 'Return', 'key', 'Escape', 'keyup', 'Return')
+            else:
+                desk.send('key', 'Escape' if cancel else 'Return')
         wait(lambda: not menu().get('visible'), 'the original Dock menu closes')
         return dock_id
+
+    def change_pin(desktop_id, pinned, **options):
+        return dock_action(desktop_id, 'pin_action', 'Pin to Dock' if pinned else 'Remove from Dock', **options)
 
     def state(desktop_id, launch_state):
         return wait(lambda: item if (item := row(desktop_id)) and item['launch_state'] == launch_state else None,
@@ -147,6 +168,44 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, access
         assert row(PROBE_ENTRY)['id'] == probe_id and row(NOTES_ENTRY)['id'] == notes_id
         record('cancel leaves preferences untouched, then keyboard and right-click pin two apps in order')
 
+        if reorder:
+            settings = desk.open_app('System Settings', 'org.luma.Settings')
+            compact_output(desk)
+            first, second = [PROBE_ENTRY, NOTES_ENTRY], [NOTES_ENTRY, PROBE_ENTRY]
+            left, right = 'pin_move_left', 'pin_move_right'
+            dock_action(NOTES_ENTRY, left, 'Move Left', cancel=True, moves={left:True,right:False})
+            saved(first)
+            dock_action(NOTES_ENTRY, left, 'Move Left')
+            saved(second)
+            assert row(NOTES_ENTRY)['id'] == notes_id and row(PROBE_ENTRY)['id'] == probe_id
+            wait(lambda: view().get('dock_focus') == f'application:{notes_id}',
+                 'the moved Dock button retains keyboard focus')
+            assert rows()[-1]['pin_id'] == 'org.luma.Settings.desktop' and not rows()[-1]['pinned']
+            assert desk.window('org.luma.Settings')['id'] == settings['id']
+            record('cancelled confirmation leaves the order unchanged and a fresh key moves only the exact pin left')
+            dock_action(NOTES_ENTRY, right, 'Move Right', pointer=True, moves={left:False,right:True})
+            saved(first)
+            dock_action(PROBE_ENTRY, right, 'Move Right')
+            saved(second)
+            record('pointer and keyboard can move different pins right and only valid directions appear')
+            settings_entry = 'org.luma.Settings.desktop'
+            change_pin(settings_entry, True)
+            saved([NOTES_ENTRY, PROBE_ENTRY, settings_entry])
+            dock_action(PROBE_ENTRY, right, 'Move Right', moves={left:True,right:True})
+            saved([NOTES_ENTRY, settings_entry, PROBE_ENTRY])
+            moved_key = f'application:{probe_id}'
+            wait(lambda: any(item['key'] == moved_key and item['focused'] and item['in_view']
+                             for item in view()['dock_controls']), 'the moved pin scrolls fully into the Dock viewport')
+            dock_action(PROBE_ENTRY, left, 'Move Left')
+            saved([NOTES_ENTRY, PROBE_ENTRY, settings_entry])
+            dock_action(PROBE_ENTRY, left, 'Move Left', moves={left:True,right:True}, atspi=bool(accessibility))
+            saved([PROBE_ENTRY, NOTES_ENTRY, settings_entry])
+            change_pin(settings_entry, False)
+            saved(first)
+            dock_action(PROBE_ENTRY, right, 'Move Right')
+            saved(second)
+            record('the middle pin exposes both directions, scrolls into view at the end and can move back')
+
         probe_command('new_window')
         wait(lambda: row(PROBE_ENTRY)['window_count'] == 2, 'two real windows share the pinned app row')
         assert [item['id'] for item in rows() if item['pin_id'] == PROBE_ENTRY] == [probe_id]
@@ -159,14 +218,20 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, access
         assert state(PROBE_ENTRY, 'running')['id'] == probe_id
         assert [item['id'] for item in rows() if item['pin_id'] == PROBE_ENTRY] == [probe_id]
         record('Space from the stopped pin launches and activates a single live Dock group')
-        saved([PROBE_ENTRY, NOTES_ENTRY])
+        saved([NOTES_ENTRY, PROBE_ENTRY] if reorder else [PROBE_ENTRY, NOTES_ENTRY])
     else:
         wait(lambda: shell().get('application_service_ready'), 'application catalog becomes ready')
-        saved([PROBE_ENTRY, NOTES_ENTRY])
+        saved([NOTES_ENTRY, PROBE_ENTRY] if reorder else [PROBE_ENTRY, NOTES_ENTRY])
         stopped = state(PROBE_ENTRY, 'stopped')
         state(NOTES_ENTRY, 'stopped')
         assert not desk.window(PROBE) and not desk.window(NOTES)
         record('a fresh session restores both stopped entries in the same order')
+        if reorder:
+            original_id = row(PROBE_ENTRY)['id']
+            dock_action(PROBE_ENTRY, 'pin_move_left', 'Move Left')
+            saved([PROBE_ENTRY, NOTES_ENTRY])
+            assert row(PROBE_ENTRY)['id'] == original_id and not desk.window(PROBE)
+            record('moving a stopped pin retains its Dock identity and does not open the application')
 
         original = entry.read_bytes()
         entry.unlink()
@@ -193,12 +258,7 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, access
 
 
 def exercise_launcher(desk, entry, pin_file, shell, saved, record, accessibility):
-    if desk.remote:
-        desk.remote.configure_output(640, 480, 1)
-    else:
-        desk.send('windowsize', '--sync', desk.session['host_window'], 640, 480)
-    wait(lambda: [desk.state()['outputs'][0][key] for key in ('width', 'height')] == [640, 480],
-         'the private desktop really uses the compact output')
+    compact_output(desk)
 
     def view():
         return shell().get('switcher_ui', {})
@@ -300,12 +360,15 @@ def exercise_launcher(desk, entry, pin_file, shell, saved, record, accessibility
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
-    parser.add_argument('--from-launcher', action='store_true', help='also check pinning from Launcher before launch')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--from-launcher', action='store_true', help='check pinning from Launcher before launch')
+    mode.add_argument('--reorder', action='store_true', help='also check changing the order of existing Dock pins')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     target = Path(tempfile.mkdtemp(prefix='dock-pins-', dir=ROOT/'.local/verification'))
     print(target, flush=True)
-    result = dict(passed=False, checks=[], remote_input=args.remote_input, from_launcher=args.from_launcher)
+    result = dict(passed=False, checks=[], remote_input=args.remote_input,
+                  from_launcher=args.from_launcher, reorder=args.reorder)
     launcher, product = None, ROOT
     if args.installed_bundle:
         store, name = args.installed_bundle
@@ -337,19 +400,19 @@ def main():
                                        launcher=launcher, session_root=product,
                                        extra_args=('--profile', 'release'),
                                        extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}
-                                       if args.from_launcher and not args.remote_input else None) as (process, session):
+                                       if (args.from_launcher or args.reorder) and not args.remote_input else None) as (process, session):
                     result['compositor'] = session['compositor_build']
                     with ControlClient(session['runtime']) as control, ExitStack() as cleanup:
                         remote = RemoteInput(session, live, control) if args.remote_input else None
                         if remote:
                             cleanup.callback(remote.close, control)
                         accessibility = None
-                        if args.from_launcher and not args.remote_input and phase == 'create':
+                        if (args.from_launcher or args.reorder) and not args.remote_input and phase == 'create':
                             probe = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
                             accessibility = probe(session, live)
                             cleanup.callback(accessibility.close)
                         exercise(SESSION['Desktop'](live, session, control, remote), profile, entry, phase, record,
-                                 from_launcher=args.from_launcher, accessibility=accessibility)
+                                 from_launcher=args.from_launcher, reorder=args.reorder, accessibility=accessibility)
                 assert process.returncode == 0
                 if phase == 'create':
                     checkpoint = Path(directory)/'checkpoint'

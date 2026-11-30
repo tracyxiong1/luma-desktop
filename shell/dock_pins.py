@@ -33,6 +33,22 @@ class DockPins:
         if pinned == (entry in self.entries):
             return ''
         updated = [*self.entries, entry] if pinned else [value for value in self.entries if value != entry]
+        return self._save(updated)
+
+    def move(self, entry, neighbor, direction):
+        if self.error:
+            return self.error
+        if direction not in (-1, 1) or entry not in self.entries:
+            return 'The pinned order changed. Reopen the Dock menu.'
+        index = self.entries.index(entry)
+        adjacent = index + direction
+        if not 0 <= adjacent < len(self.entries) or self.entries[adjacent] != neighbor:
+            return 'The pinned order changed. Reopen the Dock menu.'
+        updated = self.entries.copy()
+        updated[index], updated[adjacent] = updated[adjacent], updated[index]
+        return self._save(updated)
+
+    def _save(self, updated):
         try:
             self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
             write_private_json(self.path, dict(version=1, entries=updated))

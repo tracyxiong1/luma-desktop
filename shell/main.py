@@ -1395,19 +1395,39 @@ class Desktop(QObject):
     def windowMenuFocused(self, popup):
         return self.ready and self._popups.menu_focused(popup)
 
-    @Slot(QObject, QObject, str, str, str, bool, result=str)
-    def setDockPin(self, popup, item, opening, row_id, desktop_id, pinned):
+    def dock_pin_menu_row(self, popup, item, opening, row_id, desktop_id):
         if (not opening or opening != self.windowMenuOpening(popup)
                 or not self._popups.menu_item_context(popup, item)
                 or popup.property('dockActionRow') != row_id or popup.property('dockPinId') != desktop_id):
-            return 'The Dock menu is no longer active.'
+            return None, 'The Dock menu is no longer active.'
         row = next((row for row in self._applications.rows if str(row['id']) == row_id), None)
-        if not row or row['pin_id'] != desktop_id or not row['can_pin'] or row['pinned'] == pinned:
+        if not row or row['pin_id'] != desktop_id or not row['can_pin']:
+            return None, 'This Dock entry has changed.'
+        return row, ''
+
+    @Slot(QObject, QObject, str, str, str, bool, result=str)
+    def setDockPin(self, popup, item, opening, row_id, desktop_id, pinned):
+        row, error = self.dock_pin_menu_row(popup, item, opening, row_id, desktop_id)
+        if error:
+            return error
+        if row['pinned'] == pinned:
             return 'This Dock entry has changed.'
         error = self._dock_pins.set(desktop_id, pinned)
         if not error:
             # Finish closing the original popup before the model can move or
             # remove its delegate.
+            QTimer.singleShot(0, lambda: self.refresh_dock_pins(desktop_id, row['id']))
+        return error
+
+    @Slot(QObject, QObject, str, str, str, str, int, result=str)
+    def moveDockPin(self, popup, item, opening, row_id, desktop_id, neighbor, direction):
+        row, error = self.dock_pin_menu_row(popup, item, opening, row_id, desktop_id)
+        if error:
+            return error
+        if not row['pinned']:
+            return 'This Dock entry is no longer pinned.'
+        error = self._dock_pins.move(desktop_id, neighbor, direction)
+        if not error:
             QTimer.singleShot(0, lambda: self.refresh_dock_pins(desktop_id, row['id']))
         return error
 
@@ -1970,7 +1990,7 @@ class Desktop(QObject):
             by_pin.setdefault(row['pin_id'], []).append(row)
         pinned_rows = []
         pinned_ids = set()
-        for pin in pins:
+        for index, pin in enumerate(pins):
             old_id = previous.get(pin)
             candidates = by_pin.get(pin, [])
             wanted = preferred[1] if preferred and preferred[0] == pin else old_id
@@ -1997,7 +2017,8 @@ class Desktop(QObject):
             if row['id'] is None:
                 self._next_dock_id += 1
                 row['id'] = self._next_dock_id
-            row.update(pinned=True, can_pin=True)
+            row.update(pinned=True, can_pin=True, pin_left=pins[index-1] if index else '',
+                       pin_right=pins[index+1] if index+1 < len(pins) else '')
             pinned_rows.append(row)
             pinned_ids.add(row['id'])
         for row in pending.values():

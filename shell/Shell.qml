@@ -138,6 +138,7 @@ ApplicationWindow {
         }
         function onRootFocusChanged() {
             if (!desktop.rootFocused) shellWindow.cancelDockPresses()
+            else Qt.callLater(shellWindow.revealFocusedDockEntry)
             Qt.callLater(shellWindow.recordDockKeyboardFocus)
         }
     }
@@ -266,6 +267,41 @@ ApplicationWindow {
             event.accepted = event.key === Qt.Key_Space && event.isAutoRepeat
         }
         DockFocusRing {}
+    }
+    component DockPreferenceButton: Button {
+        required property var menu
+        required property var submit
+        property string confirmOpening: ""
+        Accessible.name: text
+        function applyPreference() {
+            if (!visible || !enabled) return
+            const error = submit()
+            if (error.length) menu.actionError = error
+            else menu.close()
+        }
+        onClicked: applyPreference()
+        Accessible.onPressAction: applyPreference()
+        onActiveFocusChanged: {
+            if (!activeFocus) confirmOpening = ""
+            Qt.callLater(shellWindow.recordSwitcherUi)
+        }
+        Keys.priority: Keys.BeforeItem
+        Keys.onPressed: event => {
+            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                event.accepted = true
+                if (!event.isAutoRepeat) confirmOpening = menu.openingKey
+            } else event.accepted = menu.handleKey(event)
+        }
+        Keys.onReleased: event => {
+            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                event.accepted = true
+                if (!event.isAutoRepeat) {
+                    const original = confirmOpening
+                    confirmOpening = ""
+                    if (original.length && original === menu.openingKey) applyPreference()
+                }
+            }
+        }
     }
 
     component PreviewGesture: QtObject {
@@ -1318,6 +1354,7 @@ ApplicationWindow {
                                 || applicationInfo.can_pin
                             height: 54
                             width: Math.min(120, dockApplications.width)
+                            onXChanged: Qt.callLater(shellWindow.revealFocusedDockEntry)
                             function menuSnapshot() {
                                 const items = []
                                 for (let i = 0; i < windowItems.count; ++i) {
@@ -1332,10 +1369,6 @@ ApplicationWindow {
                                 const desktopActions = []
                                 const actionToggle = shellWindow.buttonGeometry(dockActionToggle, windowsMenu.visible)
                                 actionToggle.focused = dockActionToggle.activeFocus
-                                const pinAction = shellWindow.buttonGeometry(dockPinButton, windowsMenu.visible)
-                                pinAction.focused = dockPinButton.activeFocus
-                                pinAction.in_view = windowsMenu.visible && windowsMenu.itemInView(dockPinButton, windowMenuViewport)
-                                pinAction.name = dockPinButton.text
                                 if (windowsMenu.visible) {
                                     for (let i = 0; i < windowStateItems.count; ++i) {
                                         const control = windowStateItems.itemAt(i)
@@ -1360,7 +1393,17 @@ ApplicationWindow {
                                     thumbnail_enabled: windowThumbnail.visible,
                                     error: windowsMenu.actionError, state_controls: stateControls,
                                     desktop_actions: desktopActions,
-                                    desktop_action_toggle: actionToggle, pin_action: pinAction}
+                                    desktop_action_toggle: actionToggle,
+                                    pin_action: preferenceSnapshot(dockPinButton),
+                                    pin_move_left: preferenceSnapshot(dockPinLeftButton),
+                                    pin_move_right: preferenceSnapshot(dockPinRightButton)}
+                            }
+                            function preferenceSnapshot(button) {
+                                const geometry = shellWindow.buttonGeometry(button, windowsMenu.visible)
+                                geometry.focused = button.activeFocus
+                                geometry.in_view = windowsMenu.visible && windowsMenu.itemInView(button, windowMenuViewport)
+                                geometry.name = button.text
+                                return geometry
                             }
                             DockButton {
                                 id: applicationButton
@@ -1614,6 +1657,7 @@ ApplicationWindow {
                                 readonly property real footerHeight: (dockActionToggle.visible
                                     ? dockActionToggle.implicitHeight + windowMenuContent.spacing : 0)
                                     + (dockPinButton.visible ? dockPinButton.implicitHeight + windowMenuContent.spacing : 0)
+                                    + (dockPinMoves.visible ? dockPinMoves.implicitHeight + windowMenuContent.spacing : 0)
                                     + (windowMenuError.visible ? windowMenuError.implicitHeight + windowMenuContent.spacing : 0)
                                 readonly property real windowBodyHeight: contentHeightLimit - footerHeight
                                     - windowActionHeading.implicitHeight - windowStateGrid.implicitHeight
@@ -1629,6 +1673,8 @@ ApplicationWindow {
                                 property string dockActionDesktop: ""
                                 property string dockPinId: ""
                                 property bool dockPinWasPinned: false
+                                property string dockPinLeft: ""
+                                property string dockPinRight: ""
                                 property bool showingDesktopActions: false
                                 property string selectedWindowTarget: ""
                                 property var tileWindowInfo: ({available: false})
@@ -1752,7 +1798,8 @@ ApplicationWindow {
                                     if (original.length) desktop.cancelLaunchAction(original)
                                 }
                                 function footerControls() {
-                                    return [dockActionToggle, dockPinButton].filter(control => control.visible)
+                                    return [dockActionToggle, dockPinButton, dockPinLeftButton, dockPinRightButton]
+                                        .filter(control => control.visible)
                                 }
                                 function focusFooter(control) {
                                     control.forceActiveFocus(Qt.TabFocusReason)
@@ -1864,6 +1911,8 @@ ApplicationWindow {
                                     dockActionDesktop = applicationInfo.desktop_id || ""
                                     dockPinId = applicationInfo.pin_id || ""
                                     dockPinWasPinned = applicationInfo.pinned
+                                    dockPinLeft = applicationInfo.pin_left || ""
+                                    dockPinRight = applicationInfo.pin_right || ""
                                     showingDesktopActions = !windowItems.count && applicationEntry.desktopActions.length > 0
                                     refreshTileWindow()
                                     openingKey = desktop.windowMenuOpening(windowsMenu)
@@ -1883,6 +1932,8 @@ ApplicationWindow {
                                     desktop.cancelWindowMenu(windowsMenu)
                                     dockActionRow = ""
                                     dockPinId = ""
+                                    dockPinLeft = ""
+                                    dockPinRight = ""
                                     openingKey = ""
                                     pendingAction = ""
                                 }
@@ -2329,39 +2380,42 @@ ApplicationWindow {
                                             } else event.accepted = windowsMenu.handleKey(event)
                                         }
                                     }
-                                    Button {
+                                    DockPreferenceButton {
                                         id: dockPinButton
+                                        menu: windowsMenu
                                         Layout.fillWidth: true
                                         visible: applicationInfo.can_pin && windowsMenu.dockPinId.length > 0
                                         text: windowsMenu.dockPinWasPinned ? qsTr("Remove from Dock") : qsTr("Pin to Dock")
-                                        Accessible.name: text
-                                        property string confirmOpening: ""
-                                        function applyPin() {
-                                            const error = desktop.setDockPin(windowsMenu, dockPinButton, windowsMenu.openingKey,
+                                        submit: function() {
+                                            return desktop.setDockPin(windowsMenu, dockPinButton, windowsMenu.openingKey,
                                                 windowsMenu.dockActionRow, windowsMenu.dockPinId, !windowsMenu.dockPinWasPinned)
-                                            if (error.length) windowsMenu.actionError = error
-                                            else windowsMenu.close()
                                         }
-                                        onClicked: applyPin()
-                                        onActiveFocusChanged: {
-                                            if (!activeFocus) confirmOpening = ""
-                                            Qt.callLater(shellWindow.recordSwitcherUi)
+                                    }
+                                    RowLayout {
+                                        id: dockPinMoves
+                                        Layout.fillWidth: true
+                                        spacing: theme.tokens.space.xs
+                                        visible: windowsMenu.dockPinLeft.length > 0 || windowsMenu.dockPinRight.length > 0
+                                        DockPreferenceButton {
+                                            id: dockPinLeftButton
+                                            menu: windowsMenu
+                                            Layout.fillWidth: true
+                                            visible: windowsMenu.dockPinLeft.length > 0
+                                            text: qsTr("Move Left")
+                                            submit: function() {
+                                                return desktop.moveDockPin(windowsMenu, dockPinLeftButton, windowsMenu.openingKey,
+                                                    windowsMenu.dockActionRow, windowsMenu.dockPinId, windowsMenu.dockPinLeft, -1)
+                                            }
                                         }
-                                        Keys.priority: Keys.BeforeItem
-                                        Keys.onPressed: event => {
-                                            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                                                event.accepted = true
-                                                if (!event.isAutoRepeat) confirmOpening = windowsMenu.openingKey
-                                            } else event.accepted = windowsMenu.handleKey(event)
-                                        }
-                                        Keys.onReleased: event => {
-                                            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                                                event.accepted = true
-                                                if (!event.isAutoRepeat) {
-                                                    const original = confirmOpening
-                                                    confirmOpening = ""
-                                                    if (original.length && original === windowsMenu.openingKey) applyPin()
-                                                }
+                                        DockPreferenceButton {
+                                            id: dockPinRightButton
+                                            menu: windowsMenu
+                                            Layout.fillWidth: true
+                                            visible: windowsMenu.dockPinRight.length > 0
+                                            text: qsTr("Move Right")
+                                            submit: function() {
+                                                return desktop.moveDockPin(windowsMenu, dockPinRightButton, windowsMenu.openingKey,
+                                                    windowsMenu.dockActionRow, windowsMenu.dockPinId, windowsMenu.dockPinRight, 1)
                                             }
                                         }
                                     }
