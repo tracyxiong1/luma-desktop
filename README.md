@@ -740,6 +740,8 @@ scripts/run-session.sh --session-profile "$PWD/.local/profiles/before-update"
 
 `releasectl.py list` 列出本机版本和保护状态。用 `remove <版本名>` 回收指定的空闲版本。当前版本、回退版本和正在使用的版本受保护。[版本清单与回收](docs/verification/2026-11-20-m3-desktop-release-bundles.md#版本清单与回收)
 
+确认升级后，可用 `forget-rollback <版本名>` 解除这一个回退选择。版本目录仍可用名称启动，正在使用的版本继续受删除保护。
+
 打包时可用 `LUMA_QT_RUNTIME_PREFIX` 选择一份已构建的 Qt 前缀。打包工具用目标提交的源码锁校验包内副本。激活、预览和回退后的会话均加载所选版本包里的 Qt。
 
 在 Debian 12 x86_64 上，新版本包默认包含锁定的 GTK3 和 GDK 两份库。制作归档时会核对已有构建，缺少构建时按目标提交的依赖锁复建。安装后的会话会使用所选版本包内的库。需要系统 GTK3 的对照会话可传 `--gtk3 system`，也可用 `stage --without-gtk3` 构建使用系统 GTK3 的版本包。[GTK3 安装版验证](docs/verification/2026-11-21-m0-gtk3-transient-runtime.md#默认会话与独立安装版)
