@@ -1245,6 +1245,7 @@ ApplicationWindow {
                             property alias dropActive: applicationDrop.containsDrag
                             readonly property var desktopActions: applicationInfo.desktop_actions || []
                             readonly property bool hasMenu: applicationInfo.window_count > 0 || desktopActions.length > 0
+                                || applicationInfo.can_pin
                             height: 54
                             width: Math.min(120, dockApplications.width)
                             function menuSnapshot() {
@@ -1261,6 +1262,10 @@ ApplicationWindow {
                                 const desktopActions = []
                                 const actionToggle = shellWindow.buttonGeometry(dockActionToggle, windowsMenu.visible)
                                 actionToggle.focused = dockActionToggle.activeFocus
+                                const pinAction = shellWindow.buttonGeometry(dockPinButton, windowsMenu.visible)
+                                pinAction.focused = dockPinButton.activeFocus
+                                pinAction.in_view = windowsMenu.visible && windowsMenu.itemInView(dockPinButton, windowMenuViewport)
+                                pinAction.name = dockPinButton.text
                                 if (windowsMenu.visible) {
                                     for (let i = 0; i < windowStateItems.count; ++i) {
                                         const control = windowStateItems.itemAt(i)
@@ -1285,7 +1290,7 @@ ApplicationWindow {
                                     thumbnail_enabled: windowThumbnail.visible,
                                     error: windowsMenu.actionError, state_controls: stateControls,
                                     desktop_actions: desktopActions,
-                                    desktop_action_toggle: actionToggle}
+                                    desktop_action_toggle: actionToggle, pin_action: pinAction}
                             }
                             DockButton {
                                 id: applicationButton
@@ -1293,20 +1298,25 @@ ApplicationWindow {
                                 dockEntry: true
                                 anchors.fill: parent
                                 anchors.rightMargin: windowChooser.visible ? windowChooser.width : 0
-                                text: (applicationInfo.launch_state === "starting" ? "… " : applicationInfo.launch_state === "failed" ? "! " : applicationInfo.minimized ? "↙ " : "") + applicationInfo.name
+                                text: (applicationInfo.launch_state === "starting" ? "… "
+                                    : applicationInfo.launch_state === "failed" || applicationInfo.launch_state === "unavailable"
+                                    ? "! " : applicationInfo.minimized ? "↙ " : "") + applicationInfo.name
                                 Accessible.name: {
                                     const name = applicationInfo.name
                                     switch (applicationInfo.launch_state) {
                                     case "starting": return qsTr("%1, starting").arg(name)
                                     case "running_no_window": return qsTr("%1, running without open windows").arg(name)
                                     case "failed": return qsTr("Retry %1").arg(name)
+                                    case "stopped": return qsTr("Open %1").arg(name)
+                                    case "unavailable": return qsTr("%1, unavailable").arg(name)
                                     default: return (applicationInfo.minimized ? qsTr("Restore %1") : qsTr("Activate %1")).arg(name)
                                     }
                                 }
                                 Accessible.description: {
                                     const parts = []
                                     const count = applicationInfo.window_count
-                                    if (applicationInfo.launch_state === "failed" && applicationInfo.detail) {
+                                    if ((applicationInfo.launch_state === "failed" || applicationInfo.launch_state === "unavailable")
+                                            && applicationInfo.detail) {
                                         const reason = applicationInfo.detail
                                         parts.push(/[.!?…]$/.test(reason) ? reason : reason + ".")
                                     }
@@ -1314,7 +1324,9 @@ ApplicationWindow {
                                         parts.push(qsTr("1 window."))
                                     else if (count > 1)
                                         parts.push(qsTr("%1 windows.").arg(count))
-                                    if (applicationEntry.desktopActions.length > 0)
+                                    if (applicationInfo.pinned)
+                                        parts.push(qsTr("Pinned to Dock."))
+                                    if (applicationEntry.desktopActions.length > 0 || applicationInfo.can_pin)
                                         parts.push(qsTr("Press Down for the application menu."))
                                     else if (count > 0)
                                         parts.push(qsTr("Press Down to choose a window."))
@@ -1348,7 +1360,8 @@ ApplicationWindow {
                                     cancelActivation()
                                     if (applicationTarget.length)
                                         desktop.activateDockAccessible(applicationTarget)
-                                    else pendingLaunch = desktop.launchAccessible(null, applicationButton, launchTarget)
+                                    else if (launchFingerprint.length)
+                                        pendingLaunch = desktop.launchAccessible(null, applicationButton, launchTarget)
                                 }
                                 contentItem: Column {
                                     spacing: 1
@@ -1411,7 +1424,8 @@ ApplicationWindow {
                                     applicationPopupPress.begin()
                                     if (applicationTarget.length)
                                         activationHandle = desktop.beginDockActivation(applicationTarget, desktop.captureInput())
-                                    else launchHandle = desktop.beginLaunchActivation(null, applicationButton,
+                                    else if (launchFingerprint.length)
+                                        launchHandle = desktop.beginLaunchActivation(null, applicationButton,
                                         launchTarget, desktop.captureInput())
                                 }
                                 onClicked: {
@@ -1488,6 +1502,7 @@ ApplicationWindow {
                                 height: parent.height
                                 width: 28
                                 visible: applicationInfo.window_count > 1 || applicationEntry.desktopActions.length > 0
+                                    || applicationInfo.pinned
                                 padding: theme.tokens.space.none
                                 text: applicationInfo.window_count > 1 ? applicationInfo.window_count + "▾" : "▾"
                                 contentItem: Label {
@@ -1496,7 +1511,7 @@ ApplicationWindow {
                                     horizontalAlignment: Text.AlignHCenter
                                     verticalAlignment: Text.AlignVCenter
                                 }
-                                Accessible.name: applicationEntry.desktopActions.length > 0
+                                Accessible.name: applicationEntry.desktopActions.length > 0 || applicationInfo.pinned
                                     ? "Menu for " + applicationInfo.name : "Choose window for " + applicationInfo.name
                                 PopupPress { id: chooserPopupPress }
                                 function cancelPopupPress() { if (chooserPopupPress) chooserPopupPress.cancel() }
@@ -1528,6 +1543,7 @@ ApplicationWindow {
                                     applicationEntry, width, heightLimit)
                                 readonly property real footerHeight: (dockActionToggle.visible
                                     ? dockActionToggle.implicitHeight + windowMenuContent.spacing : 0)
+                                    + (dockPinButton.visible ? dockPinButton.implicitHeight + windowMenuContent.spacing : 0)
                                     + (windowMenuError.visible ? windowMenuError.implicitHeight + windowMenuContent.spacing : 0)
                                 readonly property real windowBodyHeight: contentHeightLimit - footerHeight
                                     - windowActionHeading.implicitHeight - windowStateGrid.implicitHeight
@@ -1541,6 +1557,8 @@ ApplicationWindow {
                                 property string dockActionRow: ""
                                 property string dockActionInstance: ""
                                 property string dockActionDesktop: ""
+                                property string dockPinId: ""
+                                property bool dockPinWasPinned: false
                                 property bool showingDesktopActions: false
                                 property string selectedWindowTarget: ""
                                 property var tileWindowInfo: ({available: false})
@@ -1663,19 +1681,27 @@ ApplicationWindow {
                                     pendingLaunch = ""
                                     if (original.length) desktop.cancelLaunchAction(original)
                                 }
+                                function footerControls() {
+                                    return [dockActionToggle, dockPinButton].filter(control => control.visible)
+                                }
+                                function focusFooter(control) {
+                                    control.forceActiveFocus(Qt.TabFocusReason)
+                                    reveal(control, windowMenuViewport)
+                                    Qt.callLater(shellWindow.recordSwitcherUi)
+                                }
                                 function focusDesktopAction(index) {
                                     cancelPresses()
                                     const count = desktopActionItems.count
-                                    const next = (index + count + 1) % (count + 1)
+                                    const footer = footerControls()
+                                    const total = count + footer.length
+                                    if (!total) return
+                                    const next = (index + total) % total
                                     const item = next < count ? desktopActionItems.itemAt(next) : null
                                     if (item) {
                                         item.forceActiveFocus(Qt.TabFocusReason)
                                         reveal(item, desktopActionFlick)
                                         reveal(item, windowMenuViewport)
-                                    } else if (dockActionToggle.visible) {
-                                        dockActionToggle.forceActiveFocus(Qt.TabFocusReason)
-                                        reveal(dockActionToggle, windowMenuViewport)
-                                    }
+                                    } else if (next >= count) focusFooter(footer[next - count])
                                     Qt.callLater(shellWindow.recordSwitcherUi)
                                 }
                                 function showDesktopActions(show) {
@@ -1696,16 +1722,18 @@ ApplicationWindow {
                                     Qt.callLater(refreshThumbnail)
                                 }
                                 function choose(index) {
-                                    if (!visible || !openingKey.length || !windowItems.count
+                                    if (!visible || !openingKey.length
                                             || desktop.windowMenuOpening(windowsMenu) !== openingKey) return
+                                    const count = windowItems.count
+                                    const footer = footerControls()
+                                    const total = count + footer.length
+                                    if (!total) return
                                     cancelPresses()
-                                    if (dockActionToggle.visible && (index < 0 || index >= windowItems.count)) {
-                                        dockActionToggle.forceActiveFocus(Qt.TabFocusReason)
-                                        reveal(dockActionToggle, windowMenuViewport)
-                                        Qt.callLater(shellWindow.recordSwitcherUi)
+                                    const next = (index + total) % total
+                                    if (next >= count) {
+                                        focusFooter(footer[next - count])
                                         return
                                     }
-                                    const next = (index + windowItems.count) % windowItems.count
                                     windowList.currentIndex = next
                                     const item = windowItems.itemAt(next)
                                     if (item) {
@@ -1738,28 +1766,34 @@ ApplicationWindow {
                                     else if (event.key === Qt.Key_Tab) direction = event.modifiers & Qt.ShiftModifier ? -1 : 1
                                     if (!direction) return false
                                     event.accepted = true
+                                    const footerIndex = footerControls().findIndex(control => control.activeFocus)
                                     if (showingDesktopActions) {
-                                        let index = desktopActionItems.count
-                                        for (let i = 0; i < desktopActionItems.count; ++i) {
-                                            const item = desktopActionItems.itemAt(i)
-                                            if (item && item.activeFocus) {
-                                                index = i
-                                                break
+                                        let index = desktopActionItems.count + Math.max(0, footerIndex)
+                                        if (footerIndex < 0) {
+                                            for (let i = 0; i < desktopActionItems.count; ++i) {
+                                                const item = desktopActionItems.itemAt(i)
+                                                if (item && item.activeFocus) {
+                                                    index = i
+                                                    break
+                                                }
                                             }
                                         }
                                         focusDesktopAction(index + direction)
-                                    } else if (dockActionToggle.activeFocus) {
-                                        choose(direction < 0 ? windowItems.count - 1 : 0)
-                                    } else choose(windowList.currentIndex + direction)
+                                    } else {
+                                        const index = footerIndex >= 0 ? windowItems.count + footerIndex : windowList.currentIndex
+                                        choose(index + direction)
+                                    }
                                     return true
                                 }
                                 onOpened: {
                                     pendingAction = ""
-                                    actionError = ""
+                                    actionError = applicationInfo.launch_state === "unavailable" ? applicationInfo.detail : ""
                                     windowMenuViewport.contentY = 0
                                     dockActionRow = String(applicationInfo.id)
                                     dockActionInstance = applicationInfo.instance || ""
                                     dockActionDesktop = applicationInfo.desktop_id || ""
+                                    dockPinId = applicationInfo.pin_id || ""
+                                    dockPinWasPinned = applicationInfo.pinned
                                     showingDesktopActions = !windowItems.count && applicationEntry.desktopActions.length > 0
                                     refreshTileWindow()
                                     openingKey = desktop.windowMenuOpening(windowsMenu)
@@ -1778,6 +1812,7 @@ ApplicationWindow {
                                     cancelPendingLaunch()
                                     desktop.cancelWindowMenu(windowsMenu)
                                     dockActionRow = ""
+                                    dockPinId = ""
                                     openingKey = ""
                                     pendingAction = ""
                                 }
@@ -1829,7 +1864,8 @@ ApplicationWindow {
                                     width: windowMenuViewport.width
                                     spacing: theme.tokens.space.xs
                                     Accessible.role: Accessible.PopupMenu
-                                    Accessible.name: (windowsMenu.showingDesktopActions ? "Actions for " : "Windows for ") + applicationInfo.name
+                                    Accessible.name: (windowsMenu.showingDesktopActions || !applicationInfo.window_count
+                                        ? "Actions for " : "Windows for ") + applicationInfo.name
                                     Keys.priority: Keys.BeforeItem
                                     Keys.onPressed: event => { event.accepted = windowsMenu.handleKey(event) }
                                     Rectangle {
@@ -2221,6 +2257,42 @@ ApplicationWindow {
                                                 if (!event.isAutoRepeat)
                                                     windowsMenu.showDesktopActions(!windowsMenu.showingDesktopActions)
                                             } else event.accepted = windowsMenu.handleKey(event)
+                                        }
+                                    }
+                                    Button {
+                                        id: dockPinButton
+                                        Layout.fillWidth: true
+                                        visible: applicationInfo.can_pin && windowsMenu.dockPinId.length > 0
+                                        text: windowsMenu.dockPinWasPinned ? qsTr("Remove from Dock") : qsTr("Pin to Dock")
+                                        Accessible.name: text
+                                        property string confirmOpening: ""
+                                        function applyPin() {
+                                            const error = desktop.setDockPin(windowsMenu, dockPinButton, windowsMenu.openingKey,
+                                                windowsMenu.dockActionRow, windowsMenu.dockPinId, !windowsMenu.dockPinWasPinned)
+                                            if (error.length) windowsMenu.actionError = error
+                                            else windowsMenu.close()
+                                        }
+                                        onClicked: applyPin()
+                                        onActiveFocusChanged: {
+                                            if (!activeFocus) confirmOpening = ""
+                                            Qt.callLater(shellWindow.recordSwitcherUi)
+                                        }
+                                        Keys.priority: Keys.BeforeItem
+                                        Keys.onPressed: event => {
+                                            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                                                event.accepted = true
+                                                if (!event.isAutoRepeat) confirmOpening = windowsMenu.openingKey
+                                            } else event.accepted = windowsMenu.handleKey(event)
+                                        }
+                                        Keys.onReleased: event => {
+                                            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                                                event.accepted = true
+                                                if (!event.isAutoRepeat) {
+                                                    const original = confirmOpening
+                                                    confirmOpening = ""
+                                                    if (original.length && original === windowsMenu.openingKey) applyPin()
+                                                }
+                                            }
                                         }
                                     }
                                     Label {

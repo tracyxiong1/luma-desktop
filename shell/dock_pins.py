@@ -1,0 +1,42 @@
+"""Persistent Dock preferences keyed by installed desktop entry."""
+from pathlib import Path
+
+from desktop_catalog import identity_error
+from profile_record import read_private_json, write_private_json
+
+
+class DockPins:
+    def __init__(self, config_home):
+        self.path = Path(config_home)/'luma/dock-pins.json'
+        self.entries = []
+        self.error = ''
+        try:
+            record = read_private_json(self.path, 2 * 1024 * 1024)
+            if (not isinstance(record, dict) or set(record) != {'version', 'entries'}
+                    or type(record['version']) is not int or record['version'] != 1
+                    or not isinstance(record['entries'], list)):
+                raise ValueError('Invalid Dock preferences')
+            entries = record['entries']
+            if any(not isinstance(entry, str) or identity_error(entry, entry) for entry in entries):
+                raise ValueError('Invalid pinned desktop entry')
+            if len(set(entries)) != len(entries):
+                raise ValueError('Duplicate pinned desktop entry')
+            self.entries = entries
+        except FileNotFoundError:
+            pass
+        except (OSError, ValueError, RecursionError):
+            self.error = 'Saved Dock pins could not be read.'
+
+    def set(self, entry, pinned):
+        if self.error:
+            return self.error
+        if pinned == (entry in self.entries):
+            return ''
+        updated = [*self.entries, entry] if pinned else [value for value in self.entries if value != entry]
+        try:
+            self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
+            write_private_json(self.path, dict(version=1, entries=updated))
+        except OSError:
+            return 'Could not save Dock pins.'
+        self.entries = updated
+        return ''

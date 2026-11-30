@@ -36,6 +36,7 @@ from launch_actions import LaunchActions
 from launch_owners import LaunchOwners, ITEM_ID as LAUNCH_ITEM_ID
 from clipboard_history import ClipboardHistory
 from content_open import ContentOpen
+from dock_pins import DockPins
 from control_frames import ControlFrames
 from file_search import FileSearch
 from gtk_menu import ApplicationMenu
@@ -143,6 +144,7 @@ class WorkspaceModel(WindowModel):
 
 class ApplicationModel(WindowModel):
     target_key = 'application_id'
+    sort_by_identity = False
 
     def roleNames(self):
         return {self.WindowRole: b"applicationInfo", self.TargetRole: b"applicationTarget"}
@@ -559,6 +561,7 @@ class Desktop(QObject):
         self._health = ShellHealth(health_channel, self) if health_channel is not None else None
         self._startup_pending = self._health is not None
         self._applications = ApplicationModel(self)
+        self._dock_pins = DockPins(os.environ['XDG_CONFIG_HOME'])
         self._window_models = {}
         self._next_dock_id = 0
         self.last_snapshot = None
@@ -1375,6 +1378,27 @@ class Desktop(QObject):
     def windowMenuFocused(self, popup):
         return self.ready and self._popups.menu_focused(popup)
 
+    @Slot(QObject, QObject, str, str, str, bool, result=str)
+    def setDockPin(self, popup, item, opening, row_id, desktop_id, pinned):
+        if (not opening or opening != self.windowMenuOpening(popup)
+                or not self._popups.menu_item_context(popup, item)
+                or popup.property('dockActionRow') != row_id or popup.property('dockPinId') != desktop_id):
+            return 'The Dock menu is no longer active.'
+        row = next((row for row in self._applications.rows if str(row['id']) == row_id), None)
+        if not row or row['pin_id'] != desktop_id or not row['can_pin'] or row['pinned'] == pinned:
+            return 'This Dock entry has changed.'
+        error = self._dock_pins.set(desktop_id, pinned)
+        if not error:
+            # Finish closing the original popup before the model can move or
+            # remove its delegate.
+            QTimer.singleShot(0, lambda: self.refresh_dock_pins(desktop_id, row['id']))
+        return error
+
+    def refresh_dock_pins(self, desktop_id, preferred_id):
+        if self.last_snapshot:
+            self.update_applications(self.last_snapshot['state'], preferred_pin=(desktop_id, preferred_id))
+            self.record_state()
+
     def menu_input_current(self, popup, item, receipt):
         return (self.ready and bool(receipt) and receipt == self.captureInput()
                 and bool(self._popups.menu_item_context(popup, item)))
@@ -1904,7 +1928,52 @@ class Desktop(QObject):
         if not cancelled and current is not None and current[0] is not None:
             QMetaObject.invokeMethod(current[0], 'close', Qt.DirectConnection)
 
-    def update_applications(self, state):
+    def arrange_dock_pins(self, rows, catalog, preferred):
+        pins = self._dock_pins.entries
+        previous = {row['pin_id']: row['id'] for row in self._applications.rows if row['pinned']}
+        pending = {row['id']: row for row in rows}
+        by_pin = {}
+        for row in rows:
+            by_pin.setdefault(row['pin_id'], []).append(row)
+        pinned_rows = []
+        pinned_ids = set()
+        for pin in pins:
+            old_id = previous.get(pin)
+            candidates = by_pin.get(pin, [])
+            wanted = preferred[1] if preferred and preferred[0] == pin else old_id
+            row = next((candidate for candidate in candidates if candidate['id'] == wanted), None)
+            if not row and candidates:
+                row = candidates[0]
+            if row:
+                pending.pop(row['id'])
+            else:
+                entry = catalog.get(pin, {})
+                available = bool(entry.get('entry_fingerprint')) and not entry.get('launch_blocked')
+                row = dict(id=None, desktop_id=pin, pin_id=pin, application_id=0, instance='',
+                           name=entry.get('name') or pin.removesuffix('.desktop'),
+                           window_ids=[], mapped_window_ids=[], window_count=0, members=[],
+                           active=False, minimized=False, launch_instance_generation=None,
+                           launch_state='stopped' if available else 'unavailable',
+                           detail='' if available else (entry.get('detail') or 'Application is unavailable'),
+                           entry_fingerprint=entry['entry_fingerprint'] if available else '',
+                           desktop_actions=entry.get('actions', []), icon_url=icon_url(entry.get('icon', '')))
+            # Keep the pin's delegate across exit, retry and the first mapping.
+            # If its former row was reassigned by Core, keep that row's identity.
+            if old_id is not None and old_id not in pending and old_id not in pinned_ids:
+                row['id'] = old_id
+            if row['id'] is None:
+                self._next_dock_id += 1
+                row['id'] = self._next_dock_id
+            row.update(pinned=True, can_pin=True)
+            pinned_rows.append(row)
+            pinned_ids.add(row['id'])
+        for row in pending.values():
+            entry = catalog.get(row['pin_id'], {})
+            row.update(pinned=False, can_pin=(row['pin_id'] not in pins
+                       and bool(entry.get('entry_fingerprint')) and not entry.get('launch_blocked')))
+        return pinned_rows + sorted(pending.values(), key=lambda row: row['id'])
+
+    def update_applications(self, state, preferred_pin=None):
         self._workspaces_model.update([dict(row,id=int(row['id'])) for row in state.get('workspaces',{}).get('entries',[])])
         windows = {w['id']: w for w in state['windows'] if w['role'] == 'application' and w['mapped']}
         rows, used = [], set()
@@ -1939,16 +2008,22 @@ class Desktop(QObject):
             if not members and not application.get('launch_state'):
                 continue
             generation = generations.get((application['desktop_id'], application['instance']))
+            pin_id = application['desktop_id']
             display_launch = None
             if generation is None and not application['desktop_id'] and len(members) == 1:
                 member = members[0]
                 candidate = member.get('launch_instance_generation')
                 if candidate is not None and mapped_generations[candidate] == 1:
                     generation = candidate
+                    launch = launches_by_generation.get(generation)
+                    if launch:
+                        # The mapped window can arrive before its desktop ID.
+                        # Keep the pinned slot with its verified launch.
+                        pin_id = launch['desktop_id']
                     # Some first-run dialogs have no Wayland app ID. The
                     # compositor's launch generation can label their Dock item.
                     if member['backend'] == 'wayland' and member['app_id'] == '':
-                        display_launch = launches_by_generation.get(generation)
+                        display_launch = launch
             old = None
             if application['desktop_id']:
                 old = next((r for r in self._applications.rows if r['id'] not in used
@@ -1971,11 +2046,8 @@ class Desktop(QObject):
                 self._next_dock_id += 1
                 dock_id = self._next_dock_id
             used.add(dock_id)
-            if dock_id not in self._window_models:
-                self._window_models[dock_id] = WindowModel(self)
-            self._window_models[dock_id].update(members)
             rows.append(dict(application, id=dock_id, application_id=application['id'],
-                             window_count=len(members), windowsModel=self._window_models[dock_id],
+                             window_count=len(members), members=members, pin_id=pin_id,
                              launch_instance_generation=generation,
                              launch_state=application.get('launch_state', 'running'), detail=application.get('detail', 'Running')))
             catalog = catalog_by_id.get(application['desktop_id'])
@@ -1985,6 +2057,15 @@ class Desktop(QObject):
                 rows[-1]['name'] = display_launch['name']
                 catalog = catalog_by_id.get(display_launch['desktop_id'])
             rows[-1]['icon_url'] = icon_url(catalog.get('icon', '') if catalog else '')
+        rows = self.arrange_dock_pins(rows, catalog_by_id, preferred_pin)
+        used = {row['id'] for row in rows}
+        for row in rows:
+            dock_id = row['id']
+            if dock_id not in self._window_models:
+                self._window_models[dock_id] = WindowModel(self)
+            model = self._window_models[dock_id]
+            model.update(row.pop('members'))
+            row['windowsModel'] = model
         self._applications.update(rows)
         for identity in list(self._window_models):
             if identity not in used:

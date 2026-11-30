@@ -561,6 +561,7 @@ X11 还支持独立方向的最大化和初始布局提示，详见 [原生验�
 [应用身份验证](docs/verification/2026-11-06-m1-applications.md)覆盖真实 Chrome、两个 Chromium 配置和多窗恢复。
 当前应用元数据 bind/unbind 仅由已注册 worker 的原连接维护；普通 control peer 不再具有写入权限。验证客户端应通过真实 Launcher/应用服务启动，详见[调用主体验证](docs/verification/2026-11-16-m1-metadata-subject.md)。部分历史准备脚本尚待迁移。
 Dock 现按应用实例显示，主按钮激活最近使用的窗口；数量按钮或右键打开逐窗菜单，菜单可还原最小化窗口。
+右键点按 Dock 应用，选择 **Pin to Dock** 可保留启动入口。键盘用 Super+F6 进入 Dock，选中应用后按 ↓ 打开菜单，再按 Tab 选动作。固定入口按固定顺序排在运行中应用之前，应用退出后可直接从原入口重新打开。选择 **Remove from Dock** 可移除固定状态，已打开的窗口继续运行。使用同一个 `--session-profile` 启动时会恢复固定顺序。
 应用按钮放不下时，把指针移到应用条上，向下滚动鼠标滚轮可查看右侧应用，向上滚动可返回左侧。[Dock 滚轮验证](docs/verification/2026-11-21-m1-dock-scroll-settle.md#用普通鼠标滚轮浏览溢出的应用)
 窗口菜单支持方向键、Enter 和 Escape；Dock 的完整键盘导航与无障碍仍未验收。
 窄屏上的逐窗菜单保持在主屏的 Dock 上方。窗口列表可以滚动，按方向键会把当前窗口滚入视野。空间足够时显示所选窗口的预览。[窄屏逐窗菜单验证](docs/verification/2026-11-06-m1-dock-applications.md#窄屏逐窗菜单)
