@@ -1865,6 +1865,56 @@ try:
             device(1440, 1040, 1)
             settled(1)
 
+            result['stage'] = 'apply-fixed-size-during-follow-resize'
+            device(1280, 800 + toolbar_height(), 1)
+            page.locator('#resize').check()
+            initial = settled(1, dynamic=True)
+            assert initial['browser']['pixels'] == [1280, 800], initial
+            opener, dialog = page.locator('#fixed-size-open'), page.locator('#fixed-size-panel')
+            opener.click()
+            active_lease = leases[-1]
+            connection = fault_proxy.latest()
+            sent_before = connection['sent_down']
+            try:
+                connection['downstream_limit'] = sent_before
+                device(1000, 760, 1)
+                pending = wait(lambda: presented(1000, 1), 'follow output applies while the size dialog is open', 5)
+                assert page.locator('#desktop-size').inner_text() == '桌面 1280×800'
+                assert page.locator('body').get_attribute('data-state') == 'resizing'
+                current = dialog.get_by_role('button', name='使用当前尺寸')
+                apply = dialog.get_by_role('button', name='应用')
+                trace = result['fixed_during_resize'] = {
+                    'pending_configuration': pending['configuration_id'],
+                    'open_enabled': opener.is_enabled(), 'current_enabled': current.is_enabled(),
+                    'apply_enabled': apply.is_enabled(),
+                }
+                assert trace['open_enabled'] and trace['current_enabled'] and trace['apply_enabled'], trace
+                dialog.get_by_role('button', name='取消').click()
+                expect(opener).to_be_focused()
+                opener.click()
+                current.click()
+                assert [field.input_value() for field in (dialog.get_by_label('宽度'), dialog.get_by_label('高度'))] == ['1280', '800']
+                apply.click()
+                restored = wait(lambda: presented(1280, 1), 'fixed size replaces the in-flight follow size', 5)
+                trace.update(fixed_configuration=restored['configuration_id'],
+                             bytes_delivered=connection['sent_down'] - sent_before)
+                assert trace['bytes_delivered'] == 0 and restored['configuration_id'] != pending['configuration_id']
+                assert dialog.is_hidden() and not page.locator('#resize').is_checked()
+                assert page.locator('#desktop').evaluate('node => node.inert')
+            finally:
+                connection['downstream_limit'] = None
+            settled(1)
+            trace['focus'] = page.evaluate('document.activeElement?.id')
+            assert trace['focus'] == 'fixed-size-open', trace
+            assert leases[-1] == active_lease and client_state()['text'] == expected
+            editor()
+            page.keyboard.press('Control+End')
+            page.keyboard.type('-fixed', delay=20)
+            expected += '-fixed'
+            wait(lambda: client_state()['text'] == expected, 'original editor accepts input after overriding follow size')
+            record('a fixed-size draft can replace a follow resize without reconnecting or losing toolbar focus', **trace)
+            device(1440, 1040, 1)
+
             # Resize through real RFB while delivery is still in progress.
             # These samples lie outside the previous 1280x800 framebuffer.
             result['stage'] = 'paced-dpr-resize'

@@ -486,7 +486,8 @@ function state(name, text, canCancelConnect = false) {
     renderScale.textContent = '';
   }
   const activeLease = connected || name === 'resizing' ? lease : null;
-  fixedSizeOpen.disabled = fixedSizeCurrent.disabled = fixedSizeApply.disabled = !connected;
+  const canSetFixedSize = Boolean(activeLease && rfb?.presentedSize);
+  fixedSizeOpen.disabled = fixedSizeCurrent.disabled = fixedSizeApply.disabled = !canSetFixedSize;
   if (!activeLease && fixedSizePanel.open) fixedSizePanel.close();
   if (!connected) video.update(videoConfig, activeLease);
   disconnect.disabled = activeLease === null && !canCancelConnect;
@@ -882,7 +883,8 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
         state('connected', '已连接');
         video.update(videoConfig, connectionLease, output.configuration_id);
         reconnect.disabled = false;
-        const priorFocus = client.outputFocus;
+        const targetFocus = client.outputFocus ?? null;
+        const priorFocus = fixedSizePanel.contains(targetFocus) ? fixedSizeOpen : targetFocus;
         client.outputFocus = null;
         if (document.activeElement === document.body && !document.querySelector('dialog[open]')) {
           const panning = priorFocus === client._screen && !client.scaleViewport;
@@ -1236,18 +1238,18 @@ function showFixedSize(size) {
   }
 }
 fixedSizeOpen.addEventListener('click', () => {
-  if (!connected) return;
+  if (fixedSizeOpen.disabled) return;
   showFixedSize(fixedSize);
   fixedSizePanel.showModal();
 });
 fixedSizeCurrent.addEventListener('click', () => {
-  if (connected) showFixedSize(rfb.presentedSize);
+  if (!fixedSizeCurrent.disabled) showFixedSize(rfb.presentedSize);
 });
 document.querySelector('#fixed-size-reset').addEventListener('click', () => showFixedSize(defaultFixedSize));
 document.querySelector('#fixed-size-cancel').addEventListener('click', () => fixedSizePanel.close());
 fixedSizeForm.addEventListener('submit', event => {
   event.preventDefault();
-  if (!connected) return;
+  if (fixedSizeApply.disabled) return;
   fixedSize = { width: fixedWidth.valueAsNumber, height: fixedHeight.valueAsNumber };
   resizeDesktop.checked = false;
   saveDisplayOptions();
