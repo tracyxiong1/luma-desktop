@@ -99,7 +99,9 @@ dialog::backdrop { background: rgb(24 29 44 / 55%); }
 .text-actions { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; }
 .files-upload-row, .files-section, .files-download-actions, #files-outbox li { display: flex; align-items: center; gap: 8px; }
 .files-upload-row { margin-top: 6px; flex-wrap: wrap; }
+#files-panel .dialog-body { overflow-wrap: anywhere; }
 #files-input, #files-folder-input { max-width: 100%; }
+#files-folder-upload { max-width: 100%; overflow: hidden; text-overflow: ellipsis; white-space: nowrap; }
 .files-folder-drop { margin: 8px 0; padding: 7px 9px; border: 1px dashed #aab6c8; border-radius: 6px;
   color: #526079; font-size: 13px; }
 .files-folder-drop[aria-disabled="true"] { opacity: .6; }

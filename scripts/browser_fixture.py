@@ -51,6 +51,46 @@ def apply_short_preview_size(page, width, height):
     return layout
 
 
+def upload_long_folder_in_short_preview(page, staging, inbox):
+    folder = staging / ('LongProjectName' * 13)
+    folder.mkdir()
+    contents = b'short preview folder upload\x00\xff'
+    (folder / 'payload.bin').write_bytes(contents)
+    viewport = page.viewport_size
+    page.set_viewport_size({'width': 220, 'height': 125})
+    opener = page.locator('#files-open')
+    panel = page.locator('#files-panel')
+    opener.click()
+    picker = panel.locator('#files-folder-input')
+    action = panel.locator('#files-folder-upload')
+    wait(picker.is_enabled, 'folder picker is ready in the short preview')
+    picker.set_input_files(str(folder))
+    wait(action.is_enabled, 'the long folder is ready to upload')
+    action.scroll_into_view_if_needed()
+    layout = panel.locator('.dialog-body').evaluate('''body => {
+      const action = body.querySelector('#files-folder-upload');
+      const r = action.getBoundingClientRect();
+      return {width: body.clientWidth, scrollWidth: body.scrollWidth, scrollLeft: body.scrollLeft,
+              actionHit: action.contains(document.elementFromPoint(r.left + r.width / 2, r.top + r.height / 2))};
+    }''')
+    assert layout['scrollWidth'] == layout['width'] and layout['scrollLeft'] == 0 and layout['actionHit'], layout
+    assert action.get_attribute('title') == folder.name
+    action.click()
+    status = panel.locator('#files-status')
+    wait(lambda: '文件夹已存入' in status.inner_text(), 'long folder upload finishes')
+    target = inbox / folder.name / 'payload.bin'
+    assert target.read_bytes() == contents
+    assert panel.locator('.dialog-body').evaluate('body => body.scrollWidth === body.clientWidth')
+    panel.get_by_role('button', name='关闭').click()
+    wait(panel.is_hidden, 'the short file transfer panel closes')
+    assert opener.evaluate('element => document.activeElement === element')
+    assert page.locator('body').get_attribute('data-state') == 'connected'
+    page.set_viewport_size(viewport)
+    target.unlink()
+    target.parent.rmdir()
+    return layout
+
+
 def scroll_toolbar_with_wheel(page):
     toolbar = page.locator('header .actions')
     toolbar.evaluate('element => element.scrollLeft = 0')

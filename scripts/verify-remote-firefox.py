@@ -21,7 +21,10 @@ from urllib.parse import urlsplit
 from PIL import Image, ImageChops
 from playwright.sync_api import expect, sync_playwright
 
-from browser_fixture import BrowserFixture, apply_short_preview_size, dialog_action_layout, scroll_toolbar_with_wheel
+from browser_fixture import (
+    BrowserFixture, apply_short_preview_size, dialog_action_layout, scroll_toolbar_with_wheel,
+    upload_long_folder_in_short_preview,
+)
 from capture import capture
 from control_client import ControlClient
 from releasectl import Releases
@@ -448,6 +451,11 @@ def exercise_firefox(desk, browser, run, browser_home, record):
            downloaded_sha256=hashlib.sha256(binary).hexdigest())
     record('Firefox short clipboard and file dialogs keep Close reachable from their transfer actions',
            clipboard=short_clipboard, files=short_files)
+
+    active_lease = desk.leases[-1]
+    long_folder = upload_long_folder_in_short_preview(page, run, root/'Inbox')
+    assert desk.leases[-1] == active_lease and desk.window(APP)['id'] == first_window
+    record('Firefox uploads a long folder in the short preview without horizontal scrolling', layout=long_folder)
 
     old_lease = desk.leases[-1]
     page.set_viewport_size({'width':900, 'height':700})

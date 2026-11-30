@@ -139,6 +139,7 @@ export class RemoteFiles {
     this.folderUpload.disabled = !allowFolder || busy || !this.folder || Boolean(this.folderError(this.folder));
     const folderAction = this.folderAttempt ? '继续上传文件夹' : '上传文件夹';
     this.folderUpload.textContent = this.folder ? `${folderAction}「${this.folder.name}」` : folderAction;
+    this.folderUpload.title = this.folder?.name ?? '';
     this.folderDrop.setAttribute('aria-disabled', String(!allowFolder || busy));
     const uploadError = this.capability && this.limitError(this.queue, 'size');
     const selected = Array.from(this.selected.values());
