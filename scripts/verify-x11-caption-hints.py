@@ -23,7 +23,7 @@ CLIENT_COLOR = (34, 102, 153)
 CAPTION_COLOR = (219, 225, 233)
 
 
-def exercise(desk, client, result):
+def exercise(desk, client, result, *, mixed_dpi=False):
     session = desk.session
     x11 = dict(os.environ, DISPLAY=session['xwayland_display'], XAUTHORITY=session['xwayland_authority'])
     xid = client.create('Luma Live Decoration Probe')
@@ -56,9 +56,21 @@ def exercise(desk, client, result):
     original = wait(lambda: w if (w := current()) and w['visible'] and w['buffer'] else None,
                     'the real X11 client maps')
     assert original['width'] == 300 and original['height'] == 200
+    outputs = desk.state()['outputs']
     result['initial'] = original
+    result['outputs'] = outputs
     position = [original['x'], original['y']]
     width, height = original['width'], original['height']
+
+    def pixel(x, y):
+        # This fixture uses unrotated outputs arranged left to right at y=0.
+        origin = 0
+        for output in outputs:
+            if output['x'] <= x < output['x']+output['width']:
+                scale = output['scale']
+                return origin+round((x-output['x'])*scale), round(y*scale)
+            origin += output['physical_width']
+        raise AssertionError(f'Point {(x, y)} falls outside the fixture outputs')
 
     def presented(inset, rect, label, *, fullscreen=False, maximized=False):
         def settled():
@@ -81,7 +93,8 @@ def exercise(desk, client, result):
             snapshot = frame()
             x, y = rect[:2]
             color = CAPTION_COLOR if inset else CLIENT_COLOR
-            if snapshot.getpixel((x+4, y+4)) != color or snapshot.getpixel((x+4, y+inset+4)) != CLIENT_COLOR:
+            if (snapshot.getpixel(pixel(x+4, y+4)) != color
+                    or snapshot.getpixel(pixel(x+4, y+inset+4)) != CLIENT_COLOR):
                 return None
             return dict(window=w, properties=attrs, client_size=size)
 
@@ -93,7 +106,7 @@ def exercise(desk, client, result):
         presented(inset, [*position, width, height+inset], label)
 
     def input_letter(character, inset):
-        desk.send('mousemove', position[0]+100, position[1]+inset+60)
+        desk.send('mousemove', *pixel(position[0]+100, position[1]+inset+60))
         wait(lambda: desk.control.request('metrics')['pointer_window'] == original['id'], 'pointer enters client')
         desk.send('click', 1)
         wait(lambda: current()['active'], 'the same X11 client has focus')
@@ -106,6 +119,77 @@ def exercise(desk, client, result):
     floating(30, 'adding decoration preserves the original floating content size')
     input_letter('b', 30)
     frame().crop((*position, position[0]+width, position[1]+32)).save(desk.run.parent/'caption.png')
+
+    if mixed_dpi:
+        assert [o['scale'] for o in outputs] == [1, 1.5]
+        assert all(o['y'] == 0 and o['rotation'] == 0 for o in outputs)
+
+        def drag_to(target):
+            nonlocal position
+            start = pixel(position[0]+70, position[1]+15)
+            end = pixel(target['x']+145, target['work_area']['y']+140)
+            desk.send('mousemove', *start)
+            wait(lambda: desk.control.request('metrics')['pointer_window'] == original['id'],
+                 'the pointer enters the title on its current output')
+            desk.send('mousedown', 1)
+            try:
+                wait(lambda: desk.control.request('metrics')['pointer_grabbed'], 'the title drag starts')
+                desk.send('mousemove', *end)
+                def on_target():
+                    w = current()
+                    result['last_drag_rect'] = [w[k] for k in ('x', 'y', 'width', 'height')]
+                    return target['x'] <= w['x'] <= target['x']+target['width']-width
+                wait(on_target, 'the same dragged window crosses fully onto the target output')
+            finally:
+                desk.send('mouseup', 1)
+            wait(lambda: not desk.control.request('metrics')['pointer_grabbed'], 'the title drag releases')
+            w = current()
+            position = [w['x'], w['y']]
+
+        def click_maximize(rect, label):
+            x = rect[0]+rect[2]-45
+            y = rect[1]+15
+            px, py = pixel(x, y)
+            def button():
+                crop = frame().crop((px-8, py-8, px+9, py+9))
+                return any(max(color) < 120 for _, color in crop.getcolors(289))
+            wait(button, label)
+            desk.send('mousemove', px, py)
+            wait(lambda: desk.control.request('metrics')['pointer_window'] == original['id'],
+                 'the scaled maximize button is inside the original window')
+            desk.send('click', 1)
+
+        primary, secondary = outputs
+        drag_to(secondary)
+        floating(30, 'the same title is painted at 1.5x after the drag')
+        input_letter('c', 30)
+        x, y = position
+        image = frame()
+        left, top = pixel(x+4, y)
+        _, bottom = pixel(x+4, y+30)
+        band = [row for row in range(top-2, bottom+2) if image.getpixel((left, row)) == CAPTION_COLOR]
+        assert abs(len(band) - 45) <= 2, band
+        result['secondary_caption_rows'] = len(band)
+        a = pixel(x, y)
+        b = pixel(x+width, y+32)
+        image.crop((*a, *b)).save(desk.run.parent/'caption-secondary.png')
+
+        work = secondary['work_area']
+        work_rect = [work[k] for k in ('x', 'y', 'width', 'height')]
+        click_maximize([*position, width, height+30], 'the floating secondary maximize glyph is painted')
+        presented(30, work_rect, 'the secondary maximize button fills only its output', maximized=True)
+        desk.send('mousemove', *pixel(work['x']+100, work['y']+90))
+        click_maximize(work_rect, 'the maximized secondary restore glyph is painted')
+        floating(30, 'the secondary restore button returns the original floating geometry')
+        decorations(0)
+        floating(0, 'the secondary drops decoration without resizing its client')
+        input_letter('d', 0)
+        decorations(1)
+        floating(30, 'the title returns at the secondary scale')
+        drag_to(primary)
+        floating(30, 'the original window returns to the 1x output')
+        input_letter('e', 30)
+        return
 
     def state(action, mode, *extra):
         command(sys.executable, str(ROOT/'scripts/x11-modal-state.py'), str(xid), action, '--state', mode, *extra)
@@ -181,22 +265,26 @@ def exercise(desk, client, result):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote', action='store_true')
+    parser.add_argument('--mixed-dpi', action='store_true')
     parser.add_argument('--report-dir', required=True, type=Path)
     args = parser.parse_args()
     report = args.report_dir.resolve()
     report.mkdir(mode=0o700)
-    result = dict(passed=False, remote=args.remote, checks={})
+    result = dict(passed=False, remote=args.remote, mixed_dpi=args.mixed_dpi, checks={})
+    flags = ('--profile', 'release', '--with-x11')
+    if args.mixed_dpi:
+        flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.5')
     try:
         with tempfile.TemporaryDirectory(prefix='luma-x11-caption-') as home:
             with SESSION['launch'](report/'session', Path(home), None, demo=False, remote=args.remote,
-                                   extra_args=('--profile', 'release', '--with-x11')) as (process, session):
+                                   extra_args=flags) as (process, session):
                 result['core_sha256'] = session['compositor_build']['sha256']
                 with ControlClient(session['runtime']) as control:
                     peer = RemoteInput(session, report/'session', control) if args.remote else None
                     client = X11Windows(session['xwayland_display'], session['xwayland_authority'])
                     try:
                         desk = SESSION['Desktop'](report/'session', session, control, peer)
-                        exercise(desk, client, result)
+                        exercise(desk, client, result, mixed_dpi=args.mixed_dpi)
                     finally:
                         client.close()
                         if peer:
