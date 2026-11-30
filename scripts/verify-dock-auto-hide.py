@@ -97,7 +97,25 @@ def exercise(desk, profile, phase, record, *, chrome, dual_output, position):
     def open_app(title, app_id, **options):
         if not dock().get('visible'):
             to_edge()
-        wait_dock(True)
+
+        def ready():
+            panel = dock()
+            view = shell_ui()
+            launcher = view.get('buttons', {}).get('launcher', {})
+            if (not panel.get('visible') or not launcher.get('visible') or not launcher.get('enabled')
+                    or view.get('dock_scroll', {}).get('vertical', False) != (position != 'bottom')):
+                return False
+            if tuple(panel[key] for key in ('x', 'y', 'width', 'height')) != dock_geometry(output()):
+                return False
+            if panel['id'] in desk.control.request('metrics')['presented_windows']:
+                return panel, launcher
+
+        panel, launcher = wait(ready, 'the revealed Dock presents the Launcher for the configured edge')
+        offset = panel['geometry_offset']
+        move(panel['x']-offset['x']+launcher['x']+launcher['width']/2,
+             panel['y']-offset['y']+launcher['y']+launcher['height']/2)
+        wait(lambda: desk.control.request('metrics')['pointer_window'] == panel['id'],
+             'the projected Launcher coordinate hits the presented Dock')
         return desk.open_app(title, app_id, **options)
 
     def work_area(auto_hide, window_id):
@@ -116,13 +134,17 @@ def exercise(desk, profile, phase, record, *, chrome, dual_output, position):
         return wait(current, 'the maximized window matches the actual work area')
 
     def set_preference(desired):
-        window = open_app('System Settings', SETTINGS)
-        wait(lambda: SESSION['read'](desk.run/'display-settings.json'), 'live Settings diagnostics')
-        if ui()['compact_width']:
-            desk.click(window, ui()['sections_button'])
-            wait(lambda: ui()['sections_open'], 'the compact Settings sections drawer opens')
-        desk.click(window, ui()['appearance'])
-        wait(lambda: ui()['section'] == 'appearance' and not ui()['sections_visible'], 'real Appearance page')
+        open_app('System Settings', SETTINGS)
+        wait(lambda: SESSION['read'](desk.run/'display-settings.json')
+             and desk.window(SETTINGS)['active'] and ui()['native_focused'], 'live Settings is focused')
+        desk.send('key', 'ctrl+f')
+        wait(lambda: ui()['finder']['field']['focused'], 'the real Settings search gets focus')
+        desk.send('type', '--clearmodifiers', '--', 'automatically hide the dock')
+        wait(lambda: ui()['finder']['names'][:1] == ['Automatically hide the Dock'],
+             'Settings finds the exact Dock preference')
+        desk.send('key', 'Return')
+        wait(lambda: ui()['section'] == 'appearance' and ui()['dock_auto_hide_control']['focused'],
+             'Settings opens Appearance and focuses the actual preference')
         for _ in range(15):
             view = ui()
             box = view['dock_auto_hide_control']
