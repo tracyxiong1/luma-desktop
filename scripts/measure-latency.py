@@ -475,6 +475,8 @@ def browser_window_marker(browser, canvas, marker, view):
 def main():
     parser = argparse.ArgumentParser()
     parser.add_argument('--samples', type=int, default=100)
+    parser.add_argument('--spacing-ms', nargs=2, type=int, metavar=('MIN', 'MAX'), default=[5, 45],
+                        help='wait a random number of milliseconds after observing each sample (default: 5 45)')
     parser.add_argument('--links', nargs='+', choices=tuple(NETWORK_PROFILES), default=list(NETWORK_PROFILES),
                         help='run selected network profiles in the specified order')
     parser.add_argument('--scales', nargs='+', type=float, choices=(1, 1.5, 2), default=[1])
@@ -502,6 +504,8 @@ def main():
     event = 'pointer' if args.input_kind == 'pointer' else 'key'
     if not 20 <= args.samples <= 1000:
         parser.error('samples must be in 20..1000')
+    if not 0 <= args.spacing_ms[0] <= args.spacing_ms[1]:
+        parser.error('--spacing-ms requires 0 <= MIN <= MAX')
     run = args.report_dir.resolve() if args.report_dir else (
         ROOT / '.local/verification' / f"latency-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}")
     if run.exists():
@@ -555,7 +559,7 @@ def main():
               'rfb_timing': args.rfb_timing, 'host_timing': args.host_timing,
               'browser_window_timing': args.browser_window_timing,
               'requested_profile': profile,
-              'spacing_seed': 20261106, 'spacing_range_ms': [5, 45],
+              'spacing_seed': 20261106, 'spacing_range_ms': args.spacing_ms,
               'samples_per_case': args.samples, 'scales': args.scales,
               'links': args.links,
               'clock_guard_ns': CLOCK_GUARD_NS, 'host_clock': time.get_clock_info('monotonic').implementation,
@@ -749,10 +753,12 @@ def main():
                 relay_before = proxy.latest().copy() if proxy else None
                 spacing = []
                 for index in range(args.samples + 10):
-                    spacing.append(rng.uniform(5, 45))
-                    page.wait_for_timeout(spacing[-1])
+                    delay_ms = rng.uniform(*args.spacing_ms)
+                    spacing.append(delay_ms)
+                    page.wait_for_timeout(delay_ms)
                     if event == 'pointer':
-                        page.mouse.click(*click_point)
+                        page.mouse.down()
+                        page.mouse.up()
                     else:
                         page.keyboard.press('Space')
                     page.wait_for_function('(n) => window.latency.error || window.latency.samples.length === n', arg=index + 1, timeout=7000)
@@ -793,8 +799,12 @@ def main():
                     for sample, row in zip(state['samples'], browser_rows):
                         sample['browser_window_observed_ns'] = row['observed_ns']
                 attach_segments(state['samples'], marks, bounds, event)
+                previous = None
                 for sample, idle in zip(state['samples'], spacing):
                     sample[f'requested_idle_before_{event}_ms'] = idle
+                    if previous is not None:
+                        sample[f'canvas_idle_before_{event}_ms'] = sample['start_ms'] - previous['observed_ms']
+                    previous = sample
                 assert all(s['trusted'] for s in state['samples'])
                 assert [s['sequence'] for s in state['samples']] == list(range(sequence + 1, sequence + args.samples + 11))
                 sequence = state['sequence']
