@@ -1,0 +1,196 @@
+#!/usr/bin/env python3
+"""Verify Dock launch state, actual screen-reader speech and keyboard retry."""
+import argparse
+from contextlib import ExitStack
+import hashlib
+import json
+from pathlib import Path
+import runpy
+import sys
+import tempfile
+
+from application_model import install_fixture_entry
+from control_client import ControlClient
+from releasectl import Releases
+from session_profile import SessionProfile
+from validation import wait
+from validation_orca import OrcaSpeech
+from validation_remote import RemoteInput
+
+ROOT = Path(__file__).resolve().parents[1]
+SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
+Accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+NAME = 'Launcher Probe'
+ENTRY = 'org.luma.LauncherProbe.desktop'
+
+
+def exercise(desk, accessibility, orca, result, record):
+    run = desk.run
+
+    def shell():
+        return SESSION['read'](run/'shell-state.json')
+
+    def view():
+        return shell().get('switcher_ui', {})
+
+    def app():
+        return next((row for row in shell().get('dock_applications', []) if row['desktop_id'] == ENTRY), None)
+
+    def launch():
+        rows = SESSION['read'](run/'application-service-state.json').get('launches', [])
+        return next((row for row in reversed(rows) if row['desktop_id'] == ENTRY), None)
+
+    def state(name):
+        return wait(lambda: row if (row := app()) and row['launch_state'] == name else None, 'Dock '+name)
+
+    def node(boundary, key):
+        desk.send('key', 'Super_L+F6')
+        wait(lambda: view().get('dock_focus') == 'launcher', 'real Dock keyboard entry')
+        focus = 'launcher'
+        checkpoint = None
+        for _ in view()['dock_controls']:
+            if focus == key:
+                break
+            checkpoint = orca.checkpoint()
+            desk.send('key', 'Tab')
+            focus = wait(lambda: current if (current := view().get('dock_focus')) and current != focus else None,
+                         'focus advances to the next visible Dock control')
+        assert focus == key and checkpoint is not None
+        current = next(row for row in view()['dock_controls'] if row['key'] == key)
+        accessible = accessibility.node(current['name'], 'push button', focused=True)
+        result['observations'][boundary] = accessible
+        return accessible, checkpoint
+
+    def command(row, name, **fields):
+        work = run/'applications'/row['instance']
+        wait((work/'probe.json').is_file, 'the launched Qt client writes its state')
+        sequence = SESSION['read'](work/'probe.json')['command_sequence'] + 1
+        pending = work/'command.pending'
+        pending.write_text(json.dumps(dict(sequence=sequence, command=name, **fields)))
+        pending.replace(work/'command.json')
+
+    initial_speech = orca.start(key_echo=False)
+    subscriptions = {'object:statechanged:focused', 'window:activate'}
+    wait(lambda: subscriptions <= {value.casefold().replace('-', '').rstrip(':')
+                                   for value in accessibility.request('registered_event_types')},
+         'Orca observes focus')
+    record('Orca synthesizes the startup message and subscribes to real focus events', speech=initial_speech)
+
+    desk.request_app(ENTRY)
+    starting = state('starting')
+    starting_node = accessibility.node(f'{NAME}, starting', 'push button')
+    result['observations']['starting'] = starting_node
+    record('a new Dock button exposes its starting state', node=starting_node)
+    row = state('running_no_window')
+    original = launch()
+    key = f'application:{row["id"]}'
+    assert original['pid'] and Path(f'/proc/{original["pid"]}').exists() and row['window_count'] == 0
+    assert starting['id'] == row['id']
+    background, checkpoint = node('background', key)
+    assert starting_node['path'] == background['path'] and starting_node['service'] == background['service']
+    assert background['name'] == f'{NAME}, running without open windows', background
+    assert 'Press Down for the application menu.' in background['description'], background
+    record('Dock speaks that the running application has no open windows and exposes its menu',
+           node=background, speech=orca.hear(checkpoint, 'running without open windows'))
+
+    desk.send('key', 'Escape')
+    wait(lambda: not desk.state()['dock_keyboard']['active'], 'Dock returns keyboard access')
+    command(original, 'exit', code=28)
+    failed = state('failed')
+    assert failed['id'] == row['id'] and failed['window_count'] == 0 and launch()['exit_code'] == 28
+    failure, checkpoint = node('failure', key)
+    assert failure['path'] == background['path'] and failure['service'] == background['service']
+    assert failure['name'] == f'Retry {NAME}' and 'Application exited with code 28' in failure['description'], failure
+    assert 'Press Down for the application menu.' in failure['description'], failure
+    record('Dock exposes retry and the real failure reason on the same accessible object',
+           node=failure, speech=orca.hear(checkpoint, f'Retry {NAME}'),
+           reason=orca.hear(checkpoint, 'Application exited with code 28'))
+
+    desk.send('key', 'space')
+    retry = wait(lambda: item if (item := launch()) and item['pid'] and item['pid'] != original['pid'] else None,
+                 'keyboard retry starts a fresh owned process')
+    assert retry['instance'] != original['instance']
+    command(retry, 'show')
+    window = wait(lambda: current if (current := desk.window('org.luma.LauncherProbe'))
+                  and current['pid'] == retry['pid'] else None, 'the retried app maps a real window')
+    ready = state('running')
+    assert ready['window_count'] == 1
+    if desk.state()['dock_keyboard']['active']:
+        desk.send('key', 'Escape')
+        wait(lambda: not desk.state()['dock_keyboard']['active'], 'leave the previous Dock focus')
+    running, checkpoint = node('running', f'application:{ready["id"]}')
+    assert running['name'] == f'Activate {NAME}' and '1 window.' in running['description'], running
+    spoken = orca.hear(checkpoint, f'Activate {NAME}')
+    desk.send('key', 'space')
+    wait(lambda: desk.window('org.luma.LauncherProbe')['active'] and not desk.state()['dock_keyboard']['active'],
+         'the running Dock item activates the retried window')
+    desk.send('type', '--clearmodifiers', '--', 'retry succeeded')
+    probe = run/'applications'/retry['instance']/'probe.json'
+    wait(lambda: SESSION['read'](probe).get('windows', [{}])[0].get('text') == 'retry succeeded',
+         'actual input reaches the retried window')
+    record('keyboard retry launches a fresh app and its Dock control activates the editable window',
+           window=window['id'], node=running, speech=spoken)
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--orca-runtime', required=True, type=Path)
+    parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    args = parser.parse_args()
+    base = Path(tempfile.mkdtemp(prefix='dock-launch-atspi-', dir=ROOT/'.local/verification'))
+    print(base, flush=True)
+    live = base/'live'
+    product, launcher = ROOT, None
+    result = dict(passed=False, checks=[], observations={}, remote=args.remote_input,
+                  orca=args.orca_runtime.resolve().parent.name)
+    if args.installed_bundle:
+        store, version = args.installed_bundle
+        releases = Releases(Path(store))
+        product, manifest = releases.validate(version)
+        launcher = [sys.executable, '-B', str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
+                    'launch', '--bundle', version, '--']
+        result['bundle'] = manifest
+    result['shell_sha256'] = hashlib.sha256((product/'shell/Shell.qml').read_bytes()).hexdigest()
+
+    def record(name, **details):
+        result['checks'].append(dict(name=name, **details))
+        print(name, flush=True)
+
+    try:
+        with tempfile.TemporaryDirectory(prefix='dock-launch-profile-', dir=base) as work:
+            home, profile = Path(work)/'home', Path(work)/'profile'
+            home.mkdir(mode=0o700)
+            SessionProfile(profile).close()
+            install_fixture_entry(profile/'data', ENTRY, NAME,
+                [ROOT/'.local/venv/bin/python', ROOT/'tests/clients/launcher_probe.py', '--no-window'],
+                visible=True, app_ids=('org.luma.LauncherProbe',),
+                desktop_actions=(('Helper', 'Run Helper', ['/bin/true']),))
+            with SESSION['launch'](live, home, profile, remote=args.remote_input, session_root=product,
+                                   launcher=launcher, extra_args=('--profile', 'release'),
+                                   extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1',
+                                              'GSETTINGS_BACKEND': 'memory'}) as (process, session):
+                result['compositor'] = session['compositor_build']
+                with ControlClient(session['runtime']) as control, ExitStack() as cleanup:
+                    remote = RemoteInput(session, live, control) if args.remote_input else None
+                    if remote:
+                        cleanup.callback(remote.close, control)
+                    accessibility = Accessibility(session, live)
+                    cleanup.callback(accessibility.close)
+                    orca = OrcaSpeech(args.orca_runtime, session, live)
+                    cleanup.callback(orca.close)
+                    desk = SESSION['Desktop'](live, session, control, remote)
+                    exercise(desk, accessibility, orca, result, record)
+            assert process.returncode == 0
+        if args.installed_bundle:
+            assert releases.validate(version) == (product, manifest)
+        result['passed'] = True
+    except Exception as error:
+        result['error'] = str(error)
+        raise
+    finally:
+        (base/'result.json').write_text(json.dumps(result, ensure_ascii=False, indent=2)+'\n')
+
+
+if __name__ == '__main__':
+    main()

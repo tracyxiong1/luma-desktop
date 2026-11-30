@@ -1294,12 +1294,32 @@ ApplicationWindow {
                                 anchors.fill: parent
                                 anchors.rightMargin: windowChooser.visible ? windowChooser.width : 0
                                 text: (applicationInfo.launch_state === "starting" ? "… " : applicationInfo.launch_state === "failed" ? "! " : applicationInfo.minimized ? "↙ " : "") + applicationInfo.name
-                                Accessible.name: (applicationInfo.minimized ? "Restore " : "Activate ") + applicationInfo.name
-                                Accessible.description: applicationEntry.desktopActions.length > 0
-                                    ? "Press Down for the application menu."
-                                    : applicationInfo.window_count > 0
-                                    ? applicationInfo.window_count + " windows. Press Down to choose a window."
-                                    : applicationInfo.detail
+                                Accessible.name: {
+                                    const name = applicationInfo.name
+                                    switch (applicationInfo.launch_state) {
+                                    case "starting": return qsTr("%1, starting").arg(name)
+                                    case "running_no_window": return qsTr("%1, running without open windows").arg(name)
+                                    case "failed": return qsTr("Retry %1").arg(name)
+                                    default: return (applicationInfo.minimized ? qsTr("Restore %1") : qsTr("Activate %1")).arg(name)
+                                    }
+                                }
+                                Accessible.description: {
+                                    const parts = []
+                                    const count = applicationInfo.window_count
+                                    if (applicationInfo.launch_state === "failed" && applicationInfo.detail) {
+                                        const reason = applicationInfo.detail
+                                        parts.push(/[.!?…]$/.test(reason) ? reason : reason + ".")
+                                    }
+                                    if (count === 1)
+                                        parts.push(qsTr("1 window."))
+                                    else if (count > 1)
+                                        parts.push(qsTr("%1 windows.").arg(count))
+                                    if (applicationEntry.desktopActions.length > 0)
+                                        parts.push(qsTr("Press Down for the application menu."))
+                                    else if (count > 0)
+                                        parts.push(qsTr("Press Down to choose a window."))
+                                    return parts.join(" ")
+                                }
                                 highlighted: applicationInfo.active
                                 property string activationHandle: ""
                                 property string launchHandle: ""
