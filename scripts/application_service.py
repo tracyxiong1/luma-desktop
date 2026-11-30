@@ -1916,9 +1916,15 @@ class ApplicationService(NativeWindowOwners):
             code = process.poll()
             slot.application_ids = [app['id'] for app in self.core_state['applications']
                 if app['desktop_id'] == slot.desktop_id and app['instance'] == slot.instance]
+            # A native setup dialog can be bound to this launch before it has
+            # an app ID. Include it in the lifecycle status without assigning
+            # it to a desktop-entry application group.
             slot.window_ids = [window['id'] for window in self.core_state['windows']
                 if window['role'] == 'application' and window['mapped']
-                and window['application'] in slot.application_ids]
+                and (window['application'] in slot.application_ids
+                     or (slot.instance_generation and window['backend'] == 'wayland'
+                         and window['app_id'] == '' and not window['app_id_truncated']
+                         and window.get('launch_instance_generation') == slot.instance_generation))]
             if code is not None:
                 if slot.execution_state == 'exec_failed':
                     # Keep the gate's actionable failure after its process exits.

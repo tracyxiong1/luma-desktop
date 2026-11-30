@@ -63,6 +63,23 @@ def exercise(desk, result):
     assert not dock['entry_fingerprint'] and not dock['desktop_actions']
     result['checks'].append('the anonymous setup dialog has the launch name and icon, with its own window identity')
 
+    def running():
+        current = snapshot()
+        if current and current[3]['state'] == 'running' and current[2]['state'] == 'running':
+            return current
+
+    _, _, catalog, launch = wait(running, 'Launcher reports an existing Chrome window', 5)
+    assert catalog['detail'] == 'Running' and launch['window_ids'] == [window['id']]
+    assert not launch['application_ids'] and not catalog['application_ids']
+    result['launcher_status'] = {key: launch[key] for key in ('state', 'detail', 'window_ids', 'application_ids')}
+    result['checks'].append('the visible setup window counts as running without desktop-entry grouping')
+
+    activate_window(desk.control, desk.run, notes['id'], desk.send)
+    desk.request_app(DESKTOP_ID)
+    current, _, _, reopened = wait(running, 'Launcher opens the existing setup window')
+    assert current['id'] == window['id'] and reopened['instance'] == launch['instance']
+    result['checks'].append('Launcher returns to the same setup window and process')
+
     activate_window(desk.control, desk.run, notes['id'], desk.send)
     result['reactivation'] = activate_window(desk.control, desk.run, window['id'], desk.send)
     result['reactivation']['input'] = result['input']
