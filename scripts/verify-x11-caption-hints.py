@@ -266,19 +266,29 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote', action='store_true')
     parser.add_argument('--mixed-dpi', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--report-dir', required=True, type=Path)
     args = parser.parse_args()
     report = args.report_dir.resolve()
     report.mkdir(mode=0o700)
     result = dict(passed=False, remote=args.remote, mixed_dpi=args.mixed_dpi, checks={})
-    flags = ('--profile', 'release', '--with-x11')
+    launch = SESSION['launch']
+    profile = 'release'
+    if args.installed_bundle:
+        product, manifest, launch = SESSION['installed_launch'](*args.installed_bundle)
+        profile = manifest['profile']
+        result['installed_bundle'] = {key: manifest[key] for key in ('name', 'commit', 'profile', 'payload')}
+    flags = ('--profile', profile, '--with-x11')
     if args.mixed_dpi:
         flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.5')
     try:
         with tempfile.TemporaryDirectory(prefix='luma-x11-caption-') as home:
-            with SESSION['launch'](report/'session', Path(home), None, demo=False, remote=args.remote,
-                                   extra_args=flags) as (process, session):
+            with launch(report/'session', Path(home), None, demo=False, remote=args.remote,
+                        extra_args=flags) as (process, session):
                 result['core_sha256'] = session['compositor_build']['sha256']
+                if args.installed_bundle:
+                    executable = Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True)
+                    assert executable == product/'target'/profile/'luma-compositor'
                 with ControlClient(session['runtime']) as control:
                     peer = RemoteInput(session, report/'session', control) if args.remote else None
                     client = X11Windows(session['xwayland_display'], session['xwayland_authority'])
