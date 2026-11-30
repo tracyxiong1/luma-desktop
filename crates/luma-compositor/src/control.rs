@@ -668,6 +668,16 @@ impl Control {
                                 reply["reason"] = json!("invalid_menu_bar_material");
                             }
                         }
+                        "set_dock_auto_hide" => {
+                            if !peer.shell {
+                                reply["reason"] = json!("shell_registration_required");
+                            } else if let Some(enabled) = request["enabled"].as_bool() {
+                                state.set_dock_auto_hide(enabled);
+                                reply["status"] = json!("accepted");
+                            } else {
+                                reply["reason"] = json!("invalid_dock_auto_hide");
+                            }
+                        }
                         "set_application_material" => {
                             if !peer.shell {
                                 reply["reason"] = json!("shell_registration_required");
@@ -1420,6 +1430,7 @@ impl Luma {
             .cloned()
             .collect();
         if dock_layout_changed {
+            self.update_dock_reveal(None);
             self.dock_thumbnail = None;
             // A popup is configured against its old Dock position. End its
             // native grab before the root moves to the new output layout.
@@ -1430,6 +1441,7 @@ impl Luma {
             }
         }
         for window in shells {
+            let dock = self.is_dock(&window).then(|| Self::dock_bounds(geometry));
             let bar = self.is_menu_bar(&window);
             let content = self.is_content_dialog(&window);
             let overview = self.is_overview_status(&window);
@@ -1452,7 +1464,7 @@ impl Luma {
                 geometry
             };
             let rail_rect = work_rail.then(|| Self::work_rail_status_rect(geometry));
-            let size = if let Some(rect) = rail_rect {
+            let size = if let Some(rect) = dock.or(rail_rect) {
                 (rect.size.w, rect.size.h)
             } else if background {
                 (geometry.size.w.max(1), geometry.size.h.max(1))
@@ -1475,10 +1487,7 @@ impl Luma {
             } else if overview {
                 self.overview_status_size(geometry.size.w)
             } else {
-                (
-                    520.min(geometry.size.w - 32).max(1),
-                    crate::window_layout::DOCK_HEIGHT,
-                )
+                Self::dock_bounds(geometry).size.into()
             };
             if let Some(top) = window.toplevel() {
                 top.with_pending_state(|s| s.size = Some(size.into()));
@@ -1486,7 +1495,7 @@ impl Luma {
             }
             self.space.map_element(
                 window.clone(),
-                if let Some(rect) = rail_rect {
+                if let Some(rect) = dock.or(rail_rect) {
                     (rect.loc.x, rect.loc.y)
                 } else if bar || background {
                     (geometry.loc.x, geometry.loc.y)
@@ -1710,6 +1719,7 @@ impl Luma {
             "x11_startup_feedback":self.external_startups.feedback(),
             "window_owners":self.window_owners.snapshot(),
             "dock_keyboard":self.dock_keyboard_snapshot(),
+            "dock_auto_hide":self.dock_auto_hide,
             "tile_preview":self.tile_preview_model(),
             "dock_thumbnail":self.dock_thumbnail_model(),
             "dock_folder_drop":self.dock_folder_model(),

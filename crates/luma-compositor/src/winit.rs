@@ -1198,6 +1198,7 @@ pub fn init_winit(
                 WinitEvent::Input(event) => state.process_input_event(event),
                 WinitEvent::PointerGesture(event) => state.host_pointer_gesture(event),
                 WinitEvent::CursorLeft => {
+                    state.update_dock_reveal(None);
                     state.cancel_host_pointer_gesture();
                     state.scrolling.cancel_sequence();
                     state.grouped_work.cancel_rail_input();
@@ -1206,6 +1207,7 @@ pub fn init_winit(
                 }
                 WinitEvent::HostKeyboard(event) => state.observe_native_host_keyboard(event),
                 WinitEvent::Focus(false) => {
+                    state.update_dock_reveal(None);
                     state.screen_keyboard.cancel_pointer();
                     state.cancel_work_rail_keyboard();
                     state.grouped_work.cancel_rail_input();

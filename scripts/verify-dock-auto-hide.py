@@ -1,0 +1,284 @@
+#!/usr/bin/env python3
+"""Verify Dock auto-hide through the live Settings and compositor input paths."""
+import argparse
+import json
+from pathlib import Path
+import runpy
+import sys
+import tempfile
+
+from application_model import install_fixture_entry
+from control_client import ControlClient
+from releasectl import Releases
+from session_profile import SessionProfile
+from validation import wait
+from validation_dock import activate_window_menu
+from validation_remote import RemoteInput
+
+ROOT = Path(__file__).resolve().parents[1]
+SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
+NOTES = 'org.luma.Probe'
+SETTINGS = 'org.luma.Settings'
+CHROME = 'org.luma.DockAutoHideChrome.desktop'
+
+
+def exercise(desk, profile, phase, record, *, chrome):
+    title, app_id, desktop_id = (('Google Chrome', 'google-chrome', CHROME) if chrome
+                                 else ('Luma Notes', NOTES, 'org.luma.Notes.desktop'))
+    def state():
+        return desk.state()
+
+    def output():
+        return state()['outputs'][0]
+
+    def dock():
+        return next((w for w in state()['windows'] if w['shell_panel'] == 'dock' and w['buffer']), {})
+
+    def ui():
+        return SESSION['read'](desk.run/'display-settings.json')['ui']
+
+    def shell_ui():
+        return SESSION['read'](desk.run/'shell-state.json').get('switcher_ui', {})
+
+    def application():
+        return desk.window(app_id) or {}
+
+    def maximize():
+        app = open_app(title, app_id, desktop_id=desktop_id)
+        to_content()
+        desk.send('key', 'Super_L+F6')
+        wait(lambda: state()['dock_keyboard']['active'] and dock().get('visible'),
+             'real keyboard entry reveals the Dock regardless of its preference')
+        desk.send('key', 'Escape')
+        wait(lambda: application().get('active'), 'keyboard leave returns to the original app')
+        # Refresh the original row's presented hitboxes before the shared
+        # menu helper reads them, including on the auto-hide restart.
+        to_edge()
+        wait_dock(True)
+        activate_window_menu(desk.control, desk.run, app['id'], desk.send, operation='maximize')
+        wait(lambda: application().get('maximized') and not application()['layout_pending'],
+             'the original window commits maximize')
+        if state()['dock_keyboard']['active']:
+            desk.send('key', 'Escape')
+            wait(lambda: not state()['dock_keyboard']['active'], 'leave the menu navigation after maximizing')
+        to_content()
+        return app['id']
+
+    def move(x, y):
+        scale = output()['scale']
+        desk.send('mousemove', round(x * scale), round(y * scale))
+
+    def to_edge():
+        out = output()
+        move(out['x'] + out['width']/2, out['y'] + out['height'] - 2)
+
+    def to_content():
+        out = output()
+        move(out['x'] + out['width']/2, out['y'] + 80)
+
+    def wait_dock(visible):
+        return wait(lambda: item if (item := dock()).get('visible') is visible else None,
+                    'Dock is presented' if visible else 'Dock is hidden')
+
+    def open_app(title, app_id, **options):
+        if not dock().get('visible'):
+            to_edge()
+        wait_dock(True)
+        return desk.open_app(title, app_id, **options)
+
+    def work_area(auto_hide, window_id):
+        def current():
+            out, window = output(), application()
+            if state().get('dock_auto_hide') is not auto_hide or window.get('id') != window_id:
+                return None
+            area = out['work_area']
+            expected_bottom = out['y'] + out['height'] - (0 if auto_hide else 120)
+            if (area['y'] + area['height'] == expected_bottom and not window['layout_pending']
+                    and all(window[key] == area[key] for key in ('x', 'y', 'width', 'height'))):
+                return area
+        return wait(current, 'the maximized window matches the actual work area')
+
+    def set_preference(desired):
+        window = open_app('System Settings', SETTINGS)
+        wait(lambda: SESSION['read'](desk.run/'display-settings.json'), 'live Settings diagnostics')
+        desk.click(window, ui()['appearance'])
+        wait(lambda: ui()['section'] == 'appearance', 'real Appearance page')
+        for _ in range(15):
+            view = ui()
+            box = view['dock_auto_hide_control']
+            viewport = view['viewport']
+            if box['y'] >= viewport['y'] and box['y'] + box['height'] <= view['window_height']:
+                break
+            window = desk.window(SETTINGS)
+            move(window['x'] - window['geometry_offset']['x'] + viewport['x'] + viewport['width']/2,
+                 window['y'] - window['geometry_offset']['y'] + viewport['y'] + viewport['height']/2)
+            previous = view['content_y']
+            desk.send('click', 5)
+            wait(lambda: ui()['content_y'] != previous, 'scroll the actual Appearance page')
+            wait(lambda: not ui()['scrolling'], 'Appearance scrolling settles')
+        else:
+            raise AssertionError('Dock setting did not scroll into view')
+        assert ui()['dock_auto_hide'] is not desired
+        desk.click(desk.window(SETTINGS), box)
+        wait(lambda: ui()['dock_auto_hide'] is desired and state()['dock_auto_hide'] is desired,
+             'the saved preference is applied to the compositor')
+        configuration = SESSION['read'](profile/'config/luma/appearance.json')
+        assert configuration.get('dock_auto_hide', False) is desired
+
+    if phase == 'reopen':
+        wait(lambda: state()['dock_auto_hide'], 'the saved setting is read by the new Shell')
+        wait_dock(False)
+    window_id = maximize()
+    if phase == 'reopen':
+        work_area(True, window_id)
+        wait_dock(False)
+        record('a new session restores auto-hide and the expanded maximized work area')
+        set_preference(False)
+        wait_dock(True)
+        work_area(False, window_id)
+        record('turning auto-hide off restores the persistent Dock reservation')
+        return
+
+    work_area(False, window_id)
+    original = wait_dock(True)
+    reply = desk.control.request('set_dock_auto_hide', enabled=True)
+    assert reply['status'] == 'rejected' and reply['reason'] == 'shell_registration_required'
+    record('the existing control observer cannot change the Dock preference')
+    set_preference(True)
+    work_area(True, window_id)
+    wait_dock(False)
+    record('the real Settings checkbox hides the Dock and expands an existing maximized window')
+
+    desk.send('key', 'Super_L+F6')
+    wait(lambda: shell_ui().get('dock_focus') == 'launcher', 'the hidden Dock obtains actual keyboard focus')
+    wait_dock(True)
+    desk.send('key', 'Escape')
+    wait(lambda: desk.window(SETTINGS)['active'], 'the Settings window regains keyboard focus')
+    wait_dock(False)
+    record('Super+F6 reveals the Dock and Escape returns focus to the original application')
+
+    center = (original['x'] + original['width']/2, original['y'] + original['height']/2)
+    move(*center)
+    wait(lambda: desk.control.request('metrics')['pointer_window'] == window_id,
+         'the hidden Dock rectangle is hit-tested against the maximized app')
+    wait_dock(False)
+    to_edge()
+    assert wait_dock(True)['id'] == original['id']
+    move(*center)
+    wait(lambda: desk.control.request('metrics')['pointer_window'] == original['id'],
+         'the original visible Dock receives the pointer')
+    work_area(True, window_id)
+    record('the bottom edge reveals the same hitbox without changing window geometry')
+
+    launcher = shell_ui()['buttons']['launcher']
+    desk.click(dock(), launcher)
+    wait(lambda: shell_ui().get('catalog_popup_native_focused'), 'the actual Launcher popup opens')
+    move(center[0], original['y'] - 80)
+    wait_dock(True)
+    desk.send('key', 'Escape')
+    wait(lambda: not shell_ui().get('catalog_popup_native_focused'), 'actual Launcher dismissal')
+    wait_dock(False)
+    record('the Dock stays visible while its Launcher popup is open and hides after dismissal')
+
+    to_edge()
+    wait_dock(True)
+    activate_window_menu(desk.control, desk.run, window_id, desk.send)
+    to_content()
+    wait_dock(False)
+    desk.send('key', 'F11')
+    wait(lambda: application().get('fullscreen') and not application()['layout_pending'], 'the app is actually fullscreen')
+    to_edge()
+    wait_dock(False)
+    desk.send('key', 'Super_L+F6')
+    wait(lambda: shell_ui().get('dock_focus') == 'launcher', 'keyboard opens the Dock over fullscreen')
+    wait_dock(True)
+    desk.send('key', 'Escape')
+    wait(lambda: application().get('fullscreen') and application()['active'], 'the same fullscreen app gets focus back')
+    wait_dock(False)
+    to_content()
+    desk.send('key', 'F11')
+    wait(lambda: not application().get('fullscreen', True) and not application()['layout_pending'],
+         'the same app exits fullscreen')
+    record('fullscreen leaves the edge to the application while the keyboard Dock still works')
+
+    if desk.remote:
+        desk.remote.configure_output(640, 480, 1.5)
+    else:
+        desk.send('windowsize', '--sync', desk.session['host_window'], 640, 480)
+    wait(lambda: (output()['width'], output()['height']) == (640, 480), 'the new actual output size')
+    wait_dock(False)
+    to_edge()
+    compact = wait_dock(True)
+    assert compact['y'] == 480 - 88 - 16 and compact['id'] == original['id']
+    work_area(True, window_id)
+    record('after resizing the same Dock reveals at the new edge and the work area stays expanded')
+
+    if desk.remote:
+        desk.remote.close(desk.control)
+        wait_dock(False)
+        record('disconnecting the RFB pointer hides the revealed Dock')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--chrome', action='store_true', help='use a dedicated Wayland Google Chrome profile')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    args = parser.parse_args()
+    reports = ROOT/'.local/verification'
+    target = Path(tempfile.mkdtemp(prefix='dock-auto-hide-', dir=reports))
+    print(target, flush=True)
+    result = dict(passed=False, remote_input=args.remote_input, chrome=args.chrome, checks=[], compositor={})
+    launcher, product = None, ROOT
+    if args.installed_bundle:
+        store, name = args.installed_bundle
+        release = Releases(Path(store))
+        product, manifest = release.validate(name)
+        launcher = [sys.executable, '-B', str(ROOT/'scripts/releasectl.py'), '--store', str(release.store),
+                    'launch', '--bundle', name, '--']
+        result['bundle'] = manifest
+
+    def record(label):
+        result['checks'].append(label)
+        print(label, flush=True)
+
+    try:
+        with tempfile.TemporaryDirectory(prefix='profile-', dir=target) as directory:
+            home, profile = Path(directory)/'home', Path(directory)/'profile'
+            home.mkdir(mode=0o700)
+            SessionProfile(profile).close()
+            if args.chrome:
+                install_fixture_entry(profile/'data', CHROME, 'Google Chrome', [
+                    '/usr/bin/google-chrome-stable', '--ozone-platform=wayland', '--no-first-run',
+                    '--no-default-browser-check', '--disable-background-networking', '--disable-gpu',
+                    '--password-store=basic', f'--user-data-dir={profile.parent / "chrome"}', 'about:blank',
+                ], visible=True, app_ids=('google-chrome',))
+            for phase in ('create', 'reopen'):
+                run = target/phase
+                with SESSION['launch'](run, home, profile, remote=args.remote_input, demo=False,
+                                       launcher=launcher, session_root=product,
+                                       extra_args=('--profile', 'release')) as (_, session):
+                    result['compositor'][phase] = session['compositor_build']
+                    if args.installed_bundle:
+                        core = Path('/proc', str(session['compositor_pid']), 'exe').resolve()
+                        assert core.is_relative_to(product), core
+                    with ControlClient(session['runtime']) as control:
+                        remote = RemoteInput(session, run, control) if args.remote_input else None
+                        try:
+                            exercise(SESSION['Desktop'](run, session, control, remote), profile, phase, record,
+                                     chrome=args.chrome)
+                        finally:
+                            if remote:
+                                remote.close(control)
+        if args.installed_bundle:
+            assert release.validate(name) == (product, manifest)
+        result['passed'] = True
+    except Exception as error:
+        result['error'] = str(error)
+        raise
+    finally:
+        (target/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+
+
+if __name__ == '__main__':
+    main()

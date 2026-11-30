@@ -10,6 +10,7 @@ mod cursor;
 mod dock_folder_drop;
 mod dock_keyboard;
 mod dock_thumbnail;
+mod dock_visibility;
 mod focus;
 mod frame_trace;
 mod grouped_work;

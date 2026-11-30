@@ -573,9 +573,10 @@ class Desktop(QObject):
         self._appearance = appearance
         self._menu_bar_material = None
         self._dock_material = None
+        self._dock_auto_hide = None
         self._popup_material = None
         self._application_blur = None
-        appearance.changed.connect(self.sync_materials)
+        appearance.changed.connect(self.sync_preferences)
         self._health = ShellHealth(health_channel, self) if health_channel is not None else None
         self._startup_pending = self._health is not None
         self._applications = ApplicationModel(self)
@@ -972,9 +973,13 @@ class Desktop(QObject):
     def clipboardHistory(self):
         return self._clipboard_history
 
-    def sync_materials(self):
+    def sync_preferences(self):
         if not self.ready:
             return
+        auto_hide = self._appearance.dockAutoHide
+        if auto_hide != self._dock_auto_hide:
+            self._dock_auto_hide = auto_hide
+            self.command("set_dock_auto_hide", enabled=auto_hide)
         enabled = self._appearance.translucentMenuBar and not self._appearance.highContrast
         if enabled != self._menu_bar_material:
             self._menu_bar_material = enabled
@@ -1035,9 +1040,10 @@ class Desktop(QObject):
                     self._registered = True
                     self._menu_bar_material = None
                     self._dock_material = None
+                    self._dock_auto_hide = None
                     self._popup_material = None
                     self._application_blur = None
-                    self.sync_materials()
+                    self.sync_preferences()
                     self._last_dock_entry_generation = 0
                     pending, self._pending_dock_entry_notices = self._pending_dock_entry_notices, []
                     for notice in pending:

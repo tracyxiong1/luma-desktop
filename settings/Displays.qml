@@ -176,7 +176,7 @@ ApplicationWindow {
         const controls = section === "appearance"
             ? [lightAppearance, darkAppearance, autoAppearance, lightStart, darkStart, saveSchedule, resetSchedule,
                accentChoice, contrastCheck, reduceMotionCheck,
-               translucentMenuBarCheck, translucentDockCheck, translucentPopupsCheck, applicationBlurCheck]
+               translucentMenuBarCheck, translucentDockCheck, dockAutoHideCheck, translucentPopupsCheck, applicationBlurCheck]
             : (section === "applications" ? defaultApplicationsPage.focusControls
                 : section === "wallpaper" ? wallpaperPage.focusControls
                 : section === "search" ? searchPage.focusControls
@@ -234,6 +234,7 @@ ApplicationWindow {
             high_contrast: theme.highContrast, contrast_control: box(contrastCheck),
             translucent_menu_bar: theme.translucentMenuBar, material_control: box(translucentMenuBarCheck),
             translucent_dock: theme.translucentDock, dock_material_control: box(translucentDockCheck),
+            dock_auto_hide: theme.dockAutoHide, dock_auto_hide_control: box(dockAutoHideCheck),
             translucent_popups: theme.translucentPopups, popup_material_control: box(translucentPopupsCheck),
             application_blur: theme.applicationBlur, application_blur_control: box(applicationBlurCheck),
             mode: theme.mode, automatic: box(autoAppearance), light_start: box(lightStart), dark_start: box(darkStart),
@@ -476,6 +477,8 @@ ApplicationWindow {
                     keywords: "transparency blur material 菜单栏 透明"},
                 {title: "Translucent Dock", section: "appearance", navigation: appearanceNavigation, destination: translucentDockCheck,
                     keywords: "transparency blur material 程序坞 透明"},
+                {title: "Automatically hide the Dock", section: "appearance", navigation: appearanceNavigation, destination: dockAutoHideCheck,
+                    keywords: "dock bottom edge hide 程序坞 隐藏"},
                 {title: "Translucent popups", section: "appearance", navigation: appearanceNavigation, destination: translucentPopupsCheck,
                     keywords: "transparency blur material 弹窗 透明"},
                 {title: "Application background blur", section: "appearance", navigation: appearanceNavigation, destination: applicationBlurCheck,
@@ -814,6 +817,15 @@ ApplicationWindow {
                     checked: theme.translucentDock
                     nextCheckState: function() { return checkState }
                     onClicked: theme.chooseTranslucentDock(!theme.translucentDock)
+                }
+                CheckBox {
+                    id: dockAutoHideCheck
+                    Layout.leftMargin: theme.tokens.space.page
+                    text: "Automatically hide the Dock"
+                    Accessible.description: "Move the pointer to the bottom center or press Super+F6 to show the Dock."
+                    checked: theme.dockAutoHide
+                    nextCheckState: function() { return checkState }
+                    onClicked: theme.chooseDockAutoHide(!theme.dockAutoHide)
                 }
                 CheckBox {
                     id: translucentPopupsCheck

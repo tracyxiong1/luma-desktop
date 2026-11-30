@@ -259,7 +259,12 @@ impl Luma {
         let mut area = self.space.output_geometry(output)?;
         if self.space.outputs().next() == Some(output) {
             area.loc.y += MENU_BAR_HEIGHT;
-            area.size.h = (area.size.h - MENU_BAR_HEIGHT - DOCK_HEIGHT - 2 * DOCK_MARGIN).max(1);
+            let reserved = if self.dock_auto_hide {
+                0
+            } else {
+                DOCK_HEIGHT + 2 * DOCK_MARGIN
+            };
+            area.size.h = (area.size.h - MENU_BAR_HEIGHT - reserved).max(1);
         }
         Some(area)
     }
@@ -1301,6 +1306,7 @@ impl Luma {
         let fit = self.presentation_fit(window);
         self.window_workspace_admitted(window)
             && self.window_on_desktop_scene(window)
+            && (!self.dock_auto_hide || !self.is_dock(window) || self.dock_admitted(window))
             && (!self.is_wallpaper(window) || self.wallpaper_output(window) == Some(output))
             // A client can attach a wider buffer than the fullscreen configure.
             // Use the assigned output for both scene composition and hit testing.

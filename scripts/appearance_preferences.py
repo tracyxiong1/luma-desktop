@@ -28,6 +28,7 @@ class Preferences:
     translucent_dock: bool = False
     translucent_popups: bool = False
     application_blur: bool = False
+    dock_auto_hide: bool = False
 
     def effective_scheme(self, wall_time):
         if self.mode != 'auto':
@@ -51,6 +52,8 @@ class Preferences:
             value['translucent_popups'] = True
         if self.application_blur:
             value['application_blur'] = True
+        if self.dock_auto_hide:
+            value['dock_auto_hide'] = True
         if (self.light_at, self.dark_at) != (Preferences.light_at, Preferences.dark_at):
             value.update(light_at=self.light_at, dark_at=self.dark_at)
         if self.accent != Preferences.accent:
@@ -86,6 +89,7 @@ def read_preference(path, source):
     translucent_dock = preference.get('translucent_dock', False)
     translucent_popups = preference.get('translucent_popups', False)
     application_blur = preference.get('application_blur', False)
+    dock_auto_hide = preference.get('dock_auto_hide', False)
     light_at = preference.get('light_at', Preferences.light_at)
     dark_at = preference.get('dark_at', Preferences.dark_at)
     accent = preference.get('accent', Preferences.accent)
@@ -93,8 +97,9 @@ def read_preference(path, source):
             or scheme not in MODES or type(reduced) is not bool or type(contrast) is not bool
             or type(translucent_menu_bar) is not bool or type(translucent_dock) is not bool
             or type(translucent_popups) is not bool or type(application_blur) is not bool
+            or type(dock_auto_hide) is not bool
             or not valid_schedule(light_at, dark_at)
             or not isinstance(accent, str) or accent not in source['accents']):
         raise ValueError('Invalid appearance preference')
     return Preferences(scheme, reduced, contrast, light_at, dark_at, accent,
-                       translucent_menu_bar, translucent_dock, translucent_popups, application_blur)
+                       translucent_menu_bar, translucent_dock, translucent_popups, application_blur, dock_auto_hide)

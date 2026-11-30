@@ -85,6 +85,10 @@ class Appearance(QObject):
         return self._preference.translucent_dock
 
     @Property(bool, notify=changed)
+    def dockAutoHide(self):
+        return self._preference.dock_auto_hide
+
+    @Property(bool, notify=changed)
     def translucentPopups(self):
         return self._preference.translucent_popups
 
@@ -199,6 +203,10 @@ class Appearance(QObject):
     @Slot(bool, result=bool)
     def chooseTranslucentDock(self, enabled):
         return self.save_preference(translucent_dock=enabled)
+
+    @Slot(bool, result=bool)
+    def chooseDockAutoHide(self, enabled):
+        return self.save_preference(dock_auto_hide=enabled)
 
     @Slot(bool, result=bool)
     def chooseTranslucentPopups(self, enabled):
