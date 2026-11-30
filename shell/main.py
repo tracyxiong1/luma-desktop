@@ -304,10 +304,26 @@ class ApplicationDirectory(QObject):
         return next((entry['name'] for entry in self.entries
                      if entry['desktop_id'] == self.action_desktop_id), '')
 
+    def dock_pin(self, entry):
+        desktop_id = entry['desktop_id']
+        fingerprint = entry.get('entry_fingerprint', '')
+        pinned = desktop_id in self.parent()._dock_pins.entries
+        if pinned or (fingerprint and not entry.get('launch_blocked')):
+            return dict(desktop_id=desktop_id, fingerprint=fingerprint, pinned=pinned)
+        return {}
+
+    @Property('QVariantMap', notify=changed)
+    def actionPin(self):
+        if not self.ready or not self.action_desktop_id:
+            return {}
+        entry = next((entry for entry in self.entries if entry['desktop_id'] == self.action_desktop_id), None)
+        return self.dock_pin(entry) if entry else {}
+
     @Slot(str, result=bool)
     def showActions(self, desktop_id):
         entry = next((entry for entry in self.entries if entry['desktop_id'] == desktop_id), None)
-        if not entry or not entry.get('actions'):
+        if (not self.ready or not self.popup_visible or self.fileMode or self.systemMode
+                or not entry or not (entry.get('actions') or self.dock_pin(entry))):
             return False
         self.action_desktop_id = desktop_id
         self.filter()
@@ -389,7 +405,8 @@ class ApplicationDirectory(QObject):
             entry = next((entry for entry in self.entries if entry['desktop_id'] == self.action_desktop_id), {})
             entries = [dict(action, desktop_id=self.action_desktop_id) for action in entry.get('actions', [])]
         else:
-            entries = ranked_entries(self.entries, self.query)
+            entries = [dict(entry, can_pin=bool(self.dock_pin(entry)))
+                       for entry in ranked_entries(self.entries, self.query)]
         for entry in entries:
             identity = (entry['desktop_id'], entry.get('desktop_action', ''))
             if identity not in self.identities:
@@ -1398,6 +1415,22 @@ class Desktop(QObject):
         if self.last_snapshot:
             self.update_applications(self.last_snapshot['state'], preferred_pin=(desktop_id, preferred_id))
             self.record_state()
+
+    @Slot(QObject, QObject, str, str, str, bool, result=str)
+    def setLauncherDockPin(self, popup, item, opening, desktop_id, fingerprint, pinned):
+        if (not self.ready or not self._directory.popup_visible
+                or self._directory.fileMode or self._directory.systemMode
+                or not opening or opening != self.launchMenuOpening(popup)
+                or not self._popups.menu_item_context(popup, item)):
+            return 'The Launcher actions are no longer active.'
+        target = self._directory.actionPin
+        if (not target or target['desktop_id'] != desktop_id
+                or target['fingerprint'] != fingerprint or target['pinned'] == pinned):
+            return 'The application entry changed. Choose the updated action.'
+        error = self._dock_pins.set(desktop_id, pinned)
+        if not error:
+            self._directory.search_changed()
+        return error
 
     def menu_input_current(self, popup, item, receipt):
         return (self.ready and bool(receipt) and receipt == self.captureInput()

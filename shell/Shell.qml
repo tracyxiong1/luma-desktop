@@ -425,7 +425,7 @@ ApplicationWindow {
                         onTriggered: applicationDirectory.fileNotice = applicationDirectory.fileAnnouncement
                     }
                     readonly property bool showingActions: desktop.directory.actionDesktop.length > 0
-                    readonly property bool canShowActions: !showingActions && applicationList.currentItem !== null
+                    readonly property bool canShowActions: searchMode === "app" && !showingActions && applicationList.currentItem !== null
                         && applicationList.currentItem.hasActions
                     onActionErrorChanged: Qt.callLater(shellWindow.recordSwitcherUi)
                     onShowingActionsChanged: Qt.callLater(shellWindow.recordSwitcherUi)
@@ -444,6 +444,8 @@ ApplicationWindow {
                             cancel_plan: shellWindow.buttonGeometry(cancelPlan, opened),
                             search_focused: applicationSearch.activeFocus,
                             button: shellWindow.buttonGeometry(catalogActionsButton, opened),
+                            pin_button: Object.assign(shellWindow.buttonGeometry(catalogPinButton, opened),
+                                {text: catalogPinButton.text, focused: catalogPinButton.activeFocus}),
                             error: actionError
                         }
                     }
@@ -615,7 +617,10 @@ ApplicationWindow {
                                     if (applicationDirectory.showingActions) actionBack.forceActiveFocus()
                                     else applicationSearch.forceActiveFocus()
                                 }
-                                Keys.onBacktabPressed: applicationList.focusResult(applicationList.currentIndex)
+                                Keys.onBacktabPressed: {
+                                    if (catalogPinButton.visible && catalogPinButton.enabled) catalogPinButton.forceActiveFocus()
+                                    else applicationList.focusResult(applicationList.currentIndex)
+                                }
                             }
                         }
                         TextField {
@@ -629,7 +634,7 @@ ApplicationWindow {
                             Accessible.description: applicationDirectory.automationMode ? "Edit the instructions to update the preview."
                                 : "Type two greater-than signs for automation, one for desktop actions, one question mark for filenames, or two for document text."
                             readonly property bool emptyResults: applicationDirectory.opened && !applicationDirectory.automationMode
-                                && !desktop.directory.fileMode
+                                && !desktop.directory.fileMode && !applicationDirectory.showingActions
                                 && (desktop.directory.systemMode ? desktop.ready : desktop.directory.ready)
                                 && desktop.directory.count === 0
                             property bool settledEmpty: false
@@ -774,7 +779,8 @@ ApplicationWindow {
                             function focusResult(index) {
                                 applicationDirectory.cancelAttempt()
                                 if (count === 0) {
-                                    if (applicationDirectory.showingActions) actionBack.forceActiveFocus()
+                                    if (catalogPinButton.visible && catalogPinButton.enabled) catalogPinButton.forceActiveFocus()
+                                    else if (applicationDirectory.showingActions) actionBack.forceActiveFocus()
                                     else applicationSearch.forceActiveFocus()
                                     return
                                 }
@@ -819,6 +825,7 @@ ApplicationWindow {
                             }
                             Keys.onTabPressed: {
                                 if (cancelPlan.visible) cancelPlan.forceActiveFocus()
+                                else if (catalogPinButton.visible && catalogPinButton.enabled) catalogPinButton.forceActiveFocus()
                                 else directoryClose.forceActiveFocus()
                             }
                             Keys.onBacktabPressed: {
@@ -859,7 +866,7 @@ ApplicationWindow {
                                 readonly property string fileResult: catalogInfo.file_result || ""
                                 readonly property string systemAction: catalogInfo.system_action || ""
                                 readonly property string launchDesktopAction: catalogInfo.desktop_action || ""
-                                readonly property bool hasActions: Boolean(catalogInfo.actions && catalogInfo.actions.length)
+                                readonly property bool hasActions: Boolean(catalogInfo.can_pin || (catalogInfo.actions && catalogInfo.actions.length))
                                 readonly property string launchFingerprint: catalogInfo.entry_fingerprint || ""
                                 readonly property string launchOwnerKey: "catalog:" + catalogInfo.id + ":" + launchTarget
                                 property string activationHandle: ""
@@ -944,6 +951,7 @@ ApplicationWindow {
                                 }
                                 Keys.onTabPressed: {
                                     if (applicationDirectory.canShowActions) catalogActionsButton.forceActiveFocus()
+                                    else if (catalogPinButton.visible && catalogPinButton.enabled) catalogPinButton.forceActiveFocus()
                                     else if (cancelPlan.visible) cancelPlan.forceActiveFocus()
                                     else directoryClose.forceActiveFocus()
                                 }
@@ -997,7 +1005,8 @@ ApplicationWindow {
                             }
                             Label {
                                 anchors.centerIn: parent
-                                visible: !desktop.directory.fileMode && !applicationDirectory.automationMode && desktop.directory.count === 0
+                                visible: !desktop.directory.fileMode && !applicationDirectory.automationMode
+                                    && !catalogPinButton.visible && desktop.directory.count === 0
                                 text: applicationDirectory.showingActions ? "No actions available"
                                     : desktop.directory.systemMode ? "No desktop actions found" : applicationDirectory.emptyMessage
                                 color: theme.tokens.colors.muted
@@ -1017,7 +1026,7 @@ ApplicationWindow {
                                         : desktop.directory.fileMode ? desktop.directory.fileFeedback
                                         : desktop.directory.systemMode ? desktop.directory.systemFeedback
                                         : desktop.directory.message || (applicationDirectory.showingActions
-                                        ? (desktop.directory.count ? "" : "No actions available") : desktop.directory.count === 0
+                                        ? (desktop.directory.count || catalogPinButton.visible ? "" : "No actions available") : desktop.directory.count === 0
                                         ? applicationDirectory.emptyMessage : desktop.directory.count + (desktop.directory.count === 1 ? " application" : " applications"))
                                     wrapMode: Text.Wrap
                                     color: desktop.directory.message ? theme.tokens.colors.error : theme.tokens.colors.muted
@@ -1068,6 +1077,67 @@ ApplicationWindow {
                                         if (standardAnnouncement)
                                             Accessible.announce(catalogFeedback.speechText, Accessible.Polite)
                                     }
+                                }
+                            }
+                            ToolButton {
+                                id: catalogPinButton
+                                readonly property var target: desktop.directory.actionPin
+                                property var armedPin: null
+                                visible: applicationDirectory.showingActions && Boolean(target.desktop_id)
+                                enabled: !applicationDirectory.pendingAction.length
+                                text: target.pinned ? qsTr("Remove from Dock") : qsTr("Pin to Dock")
+                                Accessible.name: text
+                                function capturePin() {
+                                    return {opening: applicationDirectory.openingKey, desktop_id: target.desktop_id,
+                                            fingerprint: target.fingerprint, pinned: Boolean(target.pinned)}
+                                }
+                                function applyPin(intent) {
+                                    if (!intent || !visible || !enabled) return
+                                    applicationDirectory.actionError = desktop.setLauncherDockPin(applicationDirectory,
+                                        catalogPinButton, intent.opening, intent.desktop_id, intent.fingerprint, !intent.pinned)
+                                }
+                                function finishPin() {
+                                    const intent = armedPin
+                                    armedPin = null
+                                    applyPin(intent)
+                                }
+                                onPressed: armedPin = capturePin()
+                                onClicked: finishPin()
+                                onCanceled: armedPin = null
+                                onEnabledChanged: if (!enabled) armedPin = null
+                                onVisibleChanged: {
+                                    if (!visible) armedPin = null
+                                    Qt.callLater(shellWindow.recordSwitcherUi)
+                                }
+                                onActiveFocusChanged: {
+                                    if (!activeFocus) armedPin = null
+                                    Qt.callLater(shellWindow.recordSwitcherUi)
+                                }
+                                onTextChanged: Qt.callLater(shellWindow.recordSwitcherUi)
+                                onXChanged: if (visible) Qt.callLater(shellWindow.recordSwitcherUi)
+                                onYChanged: if (visible) Qt.callLater(shellWindow.recordSwitcherUi)
+                                Accessible.onPressAction: {
+                                    armedPin = null
+                                    applyPin(capturePin())
+                                }
+                                Keys.priority: Keys.BeforeItem
+                                Keys.onPressed: event => {
+                                    if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                                        event.accepted = true
+                                        if (!event.isAutoRepeat) armedPin = capturePin()
+                                    } else event.accepted = false
+                                }
+                                Keys.onReleased: event => {
+                                    if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                                        event.accepted = true
+                                        if (!event.isAutoRepeat) finishPin()
+                                    } else event.accepted = false
+                                }
+                                Keys.onLeftPressed: applicationDirectory.showApplications()
+                                Keys.onTabPressed: directoryClose.forceActiveFocus()
+                                Keys.onBacktabPressed: {
+                                    if (applicationList.count) applicationList.focusResult(applicationList.currentIndex)
+                                    else actionBack.forceActiveFocus()
                                 }
                             }
                             ToolButton {

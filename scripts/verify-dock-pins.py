@@ -27,7 +27,7 @@ PROBE_ENTRY = PROBE+'.desktop'
 NOTES_ENTRY = 'org.luma.Notes.desktop'
 
 
-def exercise(desk, profile, entry, phase, record):
+def exercise(desk, profile, entry, phase, record, *, from_launcher=False, accessibility=None):
     pin_file = profile/'config/luma/dock-pins.json'
 
     def shell():
@@ -123,6 +123,18 @@ def exercise(desk, profile, entry, phase, record):
         command.write_text(json.dumps(dict(sequence=probe['command_sequence']+1, command=kind, **arguments)))
         command.replace(directory/'command.json')
 
+    def launch_entry_from_dock(desktop_id, app_id):
+        focus_button(desktop_id)
+        desk.send('key', 'space')
+        return wait(lambda: window if (window := desk.window(app_id)) and window['active'] else None,
+                    'ordinary Space launches and activates the stopped Dock entry')
+
+    if phase == 'create' and from_launcher:
+        exercise_launcher(desk, entry, pin_file, shell, saved, record, accessibility)
+        launch_entry_from_dock(PROBE_ENTRY, PROBE)
+        record('a pin created without launching can later open the ordinary app from the Dock')
+        return
+
     if phase == 'create':
         desk.open_app('Luma Notes', NOTES, desktop_id=NOTES_ENTRY)
         desk.open_app('Launcher Probe', PROBE)
@@ -143,10 +155,7 @@ def exercise(desk, profile, entry, phase, record):
         assert stopped['id'] == probe_id and stopped['window_count'] == 0
         record('the pinned delegate survives a two-window group closing and retains its place')
 
-        focus_button(PROBE_ENTRY)
-        desk.send('key', 'space')
-        wait(lambda: (window := desk.window(PROBE)) and window['active'],
-             'ordinary Space launches and activates the stopped Dock entry')
+        launch_entry_from_dock(PROBE_ENTRY, PROBE)
         assert state(PROBE_ENTRY, 'running')['id'] == probe_id
         assert [item['id'] for item in rows() if item['pin_id'] == PROBE_ENTRY] == [probe_id]
         record('Space from the stopped pin launches and activates a single live Dock group')
@@ -183,14 +192,120 @@ def exercise(desk, profile, entry, phase, record):
         record('removing a stopped or running pin updates the record and preserves the open window')
 
 
+def exercise_launcher(desk, entry, pin_file, shell, saved, record, accessibility):
+    if desk.remote:
+        desk.remote.configure_output(640, 480, 1)
+    else:
+        desk.send('windowsize', '--sync', desk.session['host_window'], 640, 480)
+    wait(lambda: [desk.state()['outputs'][0][key] for key in ('width', 'height')] == [640, 480],
+         'the private desktop really uses the compact output')
+
+    def view():
+        return shell().get('switcher_ui', {})
+
+    def action():
+        return view().get('catalog_actions', {})
+
+    def dock():
+        return next(window for window in desk.state()['windows'] if window.get('shell_panel') == 'dock')
+
+    def search(text):
+        wait(lambda: action().get('search_focused'), 'the Launcher search keeps real input focus')
+        desk.send('key', 'ctrl+a')
+        desk.send('type', '--clearmodifiers', '--', text)
+        wait(lambda: shell().get('catalog_query') == text, 'the actual Launcher search uses the new query')
+
+    def ready(entry_id, title, *, keyboard=True):
+        def observed():
+            view = action()
+            pin = view.get('pin_button', {})
+            if (view.get('desktop_id') == entry_id and pin.get('visible') and pin.get('enabled')
+                    and pin.get('text') == title and (pin.get('focused') or not keyboard)):
+                return pin
+            return None
+        return wait(observed, 'the exact Launcher pin control for '+entry_id)
+
+    def result_entry(entry_id):
+        rows = shell().get('filtered_catalog', [])
+        return len(rows) == 1 and rows[0]['desktop_id'] == entry_id
+
+    original_launch_count = desk.state()['launch_intents']['total_accepted']
+    box = wait(lambda: view().get('buttons', {}).get('launcher'), 'the real Launcher button')
+    desk.click(dock(), box)
+    wait(lambda: view().get('catalog_popup_native_focused'), 'the original Launcher is focused')
+    search(PROBE_ENTRY)
+    wait(lambda: result_entry(PROBE_ENTRY), 'one matching installed application')
+    original_fingerprint = shell()['filtered_catalog'][0]['entry_fingerprint']
+    desk.send('key', 'Down')
+    desk.send('key', 'Right')
+    ready(PROBE_ENTRY, 'Pin to Dock')
+    assert not shell()['filtered_catalog']
+
+    desk.send('keydown', 'Return')
+    try:
+        updated = entry.with_suffix('.new')
+        lines = entry.read_text().splitlines()
+        updated.write_text('\n'.join(line+' "fixture revision 2"' if line.startswith('Exec=') else line
+                                      for line in lines)+'\n')
+        updated.replace(entry)
+        wait(lambda: any(item['desktop_id'] == PROBE_ENTRY and item['entry_fingerprint'] != original_fingerprint
+                         for item in shell().get('application_catalog', [])), 'the live catalog replaces the held entry')
+    finally:
+        desk.send('keyup', 'Return')
+    wait(lambda: 'application entry changed' in action().get('error', ''), 'the stale pin is rejected')
+    assert not pin_file.exists() and desk.state()['launch_intents']['total_accepted'] == original_launch_count
+    record('a held confirmation cannot pin a changed catalog entry')
+
+    desk.send('key', 'Return')
+    saved([PROBE_ENTRY])
+    ready(PROBE_ENTRY, 'Remove from Dock')
+    assert not desk.window(PROBE) and desk.state()['launch_intents']['total_accepted'] == original_launch_count
+    record('keyboard pins an app with no desktop actions without launching it')
+
+    desk.click(dock(), ready(PROBE_ENTRY, 'Remove from Dock', keyboard=False))
+    saved([])
+    ready(PROBE_ENTRY, 'Pin to Dock', keyboard=False)
+    desk.send('key', 'space')
+    saved([PROBE_ENTRY])
+    ready(PROBE_ENTRY, 'Remove from Dock')
+    if accessibility:
+        accessibility.press('Remove from Dock', 'push button')
+        saved([])
+        accessibility.press('Pin to Dock', 'push button')
+        saved([PROBE_ENTRY])
+        assert desk.state()['launch_intents']['total_accepted'] == original_launch_count
+        record('native AT-SPI presses change only the pin in the original Launcher')
+    desk.send('key', 'Left')
+    wait(lambda: result_entry(PROBE_ENTRY) and not action()['desktop_id'], 'return to the same application result')
+    assert shell()['catalog_query'] == PROBE_ENTRY
+    record('pointer unpin and Space pin keep Launcher open and Back preserves the search')
+
+    desk.send('key', 'Up')
+    for query in ('> show desktop', '? launcher-probe-no-file'):
+        search(query)
+        assert not action()['pin_button']['visible'] and not action()['button']['visible']
+    search(NOTES_ENTRY)
+    wait(lambda: result_entry(NOTES_ENTRY), 'select the other stopped installed app')
+    actions = wait(lambda: box if (box := action().get('button', {})).get('visible') and box['width'] > 0 else None,
+                   'the compact Actions button can be clicked')
+    desk.click(dock(), actions)
+    desk.click(dock(), ready(NOTES_ENTRY, 'Pin to Dock', keyboard=False))
+    saved([PROBE_ENTRY, NOTES_ENTRY])
+    assert desk.state()['launch_intents']['total_accepted'] == original_launch_count and not desk.window(NOTES)
+    desk.send('key', 'Escape')
+    wait(lambda: not shell().get('catalog_popup_visible'), 'the same compact Launcher closes')
+    record('the compact pointer route pins another stopped app and never offers pinning for other search modes')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--from-launcher', action='store_true', help='also check pinning from Launcher before launch')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     target = Path(tempfile.mkdtemp(prefix='dock-pins-', dir=ROOT/'.local/verification'))
     print(target, flush=True)
-    result = dict(passed=False, checks=[], remote_input=args.remote_input)
+    result = dict(passed=False, checks=[], remote_input=args.remote_input, from_launcher=args.from_launcher)
     launcher, product = None, ROOT
     if args.installed_bundle:
         store, name = args.installed_bundle
@@ -220,13 +335,21 @@ def main():
                 live = target/phase
                 with SESSION['launch'](live, home, profile, demo=False, remote=args.remote_input,
                                        launcher=launcher, session_root=product,
-                                       extra_args=('--profile', 'release')) as (process, session):
+                                       extra_args=('--profile', 'release'),
+                                       extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}
+                                       if args.from_launcher and not args.remote_input else None) as (process, session):
                     result['compositor'] = session['compositor_build']
                     with ControlClient(session['runtime']) as control, ExitStack() as cleanup:
                         remote = RemoteInput(session, live, control) if args.remote_input else None
                         if remote:
                             cleanup.callback(remote.close, control)
-                        exercise(SESSION['Desktop'](live, session, control, remote), profile, entry, phase, record)
+                        accessibility = None
+                        if args.from_launcher and not args.remote_input and phase == 'create':
+                            probe = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+                            accessibility = probe(session, live)
+                            cleanup.callback(accessibility.close)
+                        exercise(SESSION['Desktop'](live, session, control, remote), profile, entry, phase, record,
+                                 from_launcher=args.from_launcher, accessibility=accessibility)
                 assert process.returncode == 0
                 if phase == 'create':
                     checkpoint = Path(directory)/'checkpoint'
