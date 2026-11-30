@@ -1,0 +1,52 @@
+--- a/src/screen.c
++++ b/src/screen.c
+@@ -4176,7 +4176,7 @@
+ 	int dx0, dy0, dx1, dy1, dm, i, msec = waitms;
+ 	double cut1 = 0.15, cut2 = 0.075, cut3 = 0.25;
+ 	double bogdown_time = 0.25, bave = 0.0;
+-	int bogdown = 1, bcnt = 0;
++	int bogdown = 1, bcnt = 0, recent_pointer_click;
+ 	int ndt = 8, nave = 3;
+ 	double fac = 1.0;
+ 	static int db = 0, did_set_defer = 0;
+@@ -4209,6 +4209,7 @@
+ 	}
+ 
+ 	now = dnow();
++	recent_pointer_click = now < last_pointer_click_time + cut3;
+ 
+ 	if (now > last_link + 30.0 || link == LR_UNSET) {
+ 		link = link_rate(&latency, &netrate);
+@@ -4225,9 +4226,10 @@
+ 	if (! wait_bog) {
+ 		bogdown = 0;
+ 
+-	} else if (button_mask || now < last_keyboard_time + 2*bogdown_time) {
++	} else if (button_mask || recent_pointer_click ||
++	    now < last_keyboard_time + 2*bogdown_time) {
+ 		/*
+-		 * let scrolls & keyboard input through the normal way
++		 * let pointer and keyboard input through the normal way
+ 		 * otherwise, it will likely just annoy them.
+ 		 */
+ 		bogdown = 0;
+@@ -4285,7 +4287,7 @@
+ 		return msec;
+ 	}
+ 
+-	/* next check for pointer motion, keystrokes, to speed up */
++	/* next check whether recent input should speed up updates */
+ 	t2 = dnow();
+ 	x2 = cursor_x;
+ 	y2 = cursor_y;
+@@ -4322,8 +4324,8 @@
+ 		fac = wait_ui;
+ 	}
+ 
+-	if (fac == 1.0 && t2 < last_keyboard_time + cut3) {
+-		/* if typed in last 0.25s set wait_ui */
++	if (fac == 1.0 && (recent_pointer_click || t2 < last_keyboard_time + cut3)) {
++		/* Keep updates responsive after a button transition or a keystroke. */
+ 		fac = wait_ui;
+ 	}
+ 	if (fac != 1.0) {

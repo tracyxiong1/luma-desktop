@@ -76,7 +76,8 @@ class ExporterBuild:
                 '0003-modifier-owner-reset.patch',
                 '0004-preserve-explicit-shift-tab.patch',
                 '0005-forward-horizontal-wheel-buttons.patch',
-                '0006-preserve-function-key-modifiers.patch']:
+                '0006-preserve-function-key-modifiers.patch',
+                '0007-fast-updates-after-pointer-click.patch']:
             raise RuntimeError('Remote exporter requires the complete locked patch set')
         inputs = [DEPENDENCY / 'source.json', DEPENDENCY / 'build.py',
                   ROOT / 'scripts/bootstrap-remote-exporter.sh']
@@ -91,7 +92,7 @@ class ExporterBuild:
         required_sources = {'src/x11vnc/config.h', 'sysroot/usr/include/rfb/rfbconfig.h',
                             *['src/x11vnc/src/' + name for name in (
                                 'connections.c', 'connections.h', 'pointer.c', 'pointer.h',
-                                'xwrappers.c', 'inet.c', 'keyboard.c', 'keyboard.h', 'params.h')]}
+                                'xwrappers.c', 'inet.c', 'keyboard.c', 'keyboard.h', 'params.h', 'screen.c')]}
         if set(manifest.get('built_sources', {})) != required_sources:
             raise RuntimeError('Remote exporter build lacks the complete source manifest')
         for name, expected in manifest['built_sources'].items():
