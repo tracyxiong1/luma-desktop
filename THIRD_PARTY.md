@@ -191,7 +191,8 @@ to check event ordering is the same tag's
 [`gdk/wayland/gdkwindow-wayland.c`](https://github.com/GNOME/gtk/blob/3.24.38/gdk/wayland/gdkwindow-wayland.c).
 
 The optional session GTK3 runtime builds GTK and GDK from GTK 3.24.38 with
-Debian's `3.24.38-2~deb12u3` patches and Luma's Wayland transient-parent fix.
+Debian's `3.24.38-2~deb12u3` patches and Luma's transient-parent, symbolic
+icon cache, Wayland input context, and X11 clipboard lifetime fixes.
 The source and build-dependency SHA-256 locks are under `dependencies/gtk3/`.
 `scripts/bootstrap-gtk3.sh` extracts the build packages privately and keeps
 GTK's LGPL license beside the built libraries. The source archives and exact

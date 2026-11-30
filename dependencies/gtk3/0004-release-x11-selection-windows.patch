@@ -1,0 +1,52 @@
+--- a/gdk/x11/gdkwindow-x11.c
++++ b/gdk/x11/gdkwindow-x11.c
+@@ -1263,6 +1263,17 @@
+   screen = _gdk_x11_display_screen_for_xrootwin (display, root);
+   if (screen == NULL)
+     return NULL;
++
++  /* The XID table holds a reference until DestroyNotify. Keep existing
++   * subscriptions, including those already selected for the clipboard. */
++  if (!(attrs.your_event_mask & StructureNotifyMask))
++    {
++      gdk_x11_display_error_trap_push (display);
++      XSelectInput (display_x11->xdisplay, window,
++                    attrs.your_event_mask | StructureNotifyMask);
++      if (gdk_x11_display_error_trap_pop (display))
++        return NULL;
++    }
+ 
+   win = _gdk_display_create_window (display);
+   win->impl = g_object_new (GDK_TYPE_WINDOW_IMPL_X11, NULL);
+--- a/gtk/gtkselection.c
++++ b/gtk/gtkselection.c
+@@ -2543,8 +2543,10 @@
+ 						 GDK_NONE, 
+ 						 event->time);
+ 	  g_free (mult_atoms);
++	  g_object_unref (info->requestor);
+ 	  g_slice_free (GtkIncrInfo, info);
+           gdk_error_trap_pop_ignored ();
++	  g_object_unref (widget);
+ 	  return TRUE;
+ 	}
+       gdk_error_trap_pop_ignored ();
+@@ -2731,6 +2733,7 @@
+   if (info->num_incrs == 0)
+     {
+       g_free (info->conversions);
++      g_object_unref (info->requestor);
+       g_slice_free (GtkIncrInfo, info);
+     }
+ 
+@@ -2898,9 +2901,7 @@
+ 	}
+       
+       g_free (info->conversions);
+-      /* FIXME: we should check if requestor window is still in use,
+-	 and if not, remove it? */
+-      
++      g_object_unref (info->requestor);
+       g_slice_free (GtkIncrInfo, info);
+       
+       retval =  FALSE;		/* remove timeout */
