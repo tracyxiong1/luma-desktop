@@ -331,6 +331,12 @@ def prepare_runtime(candidate, work):
         directory = Path(qt_override).expanduser() if name == 'qt-wayland' and qt_override else runtime/name
         if name in REQUIRED_RUNTIME or directory.is_dir():
             shutil.copytree(directory.resolve(strict=True), local/name, symlinks=True, ignore=python_cache)
+    if (local/'terminal-ime').is_dir():
+        try:
+            work.run([str(local/'terminal-ime/bin/foot'), '--version'], cwd=candidate,
+                     env=bundle_environment(), check=True, stdout=sys.stderr)
+        except (OSError, subprocess.CalledProcessError) as error:
+            raise ValueError('The packaged foot launcher could not start') from error
     qt = local/'qt-wayland'
     for link in qt.rglob('*'):
         if link.is_symlink() and not link.resolve(strict=True).is_relative_to(qt):

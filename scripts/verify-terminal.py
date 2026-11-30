@@ -6,11 +6,13 @@ import json
 import os
 from pathlib import Path
 import runpy
+import sys
 import time
 
 from application_model import process_start
 from capture import capture
 from control_client import ControlClient
+from releasectl import Releases
 from terminal_session import APP_ID
 from validation import path_identity, wait
 from validation_dock import activate_window_menu, open_window_menu
@@ -19,14 +21,13 @@ from validation_remote import RemoteInput
 ROOT = Path(__file__).resolve().parents[1]
 helpers = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 DESKTOP_ID = APP_ID + '.desktop'
-FOOT = ROOT/'.local/terminal-ime/foot'
 BASH_RC = """PS1='luma$ '
 { printf '%s\\n' "$$" "$PPID" "$PWD" "$TERM"; tty; } > "$HOME/terminal-init.tmp"
 mv -- "$HOME/terminal-init.tmp" "$HOME/terminal-init"
 """
 
 
-def exercise(desk, home, record):
+def exercise(desk, home, product, foot, record):
     run, send = desk.run, desk.send
     init = home/'terminal-init'
 
@@ -73,14 +74,14 @@ def exercise(desk, home, record):
     assert initial_size == '26 88', initial_size
     assert window['title'] == 'Luma Terminal'
     mappings = Path(f'/proc/{slot["pid"]}/maps').read_text()
-    assert any(line.endswith(' '+str(FOOT.resolve())) and 'r-xp' in line for line in mappings.splitlines())
+    assert any(line.endswith(' '+str(foot.resolve())) and 'r-xp' in line for line in mappings.splitlines())
     log = run/'applications'/slot['instance']/'output.log'
     pinned = Path(desk.session['font_profile']).resolve()
     bundled_font = pinned/'fonts-noto-cjk/NotoSansCJK-Regular.ttc'
     assert str(bundled_font) in mappings or str(bundled_font) in log.read_text(), log.read_text()
-    assert str(ROOT/'ui/foot/foot.ini') in log.read_text()
+    assert str(product/'ui/foot/foot.ini') in log.read_text()
     record('the normal Launcher opens the pinned foot client and CJK font with the user shell on a PTY in HOME',
-           initial_size=initial_size, foot_sha256=hashlib.sha256(FOOT.read_bytes()).hexdigest(),
+           initial_size=initial_size, foot_sha256=hashlib.sha256(foot.read_bytes()).hexdigest(),
            font_sha256=hashlib.sha256(bundled_font.read_bytes()).hexdigest())
 
     enter('printf "%s\\n" input-ok > typed.txt')
@@ -203,14 +204,25 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    product, launcher = ROOT, None
+    flags = ('--with-ime', '--profile', args.profile)
+    if args.installed_bundle:
+        store, name = args.installed_bundle
+        releases = Releases(Path(store))
+        product, bundle = releases.validate(name)
+        launcher = [sys.executable, str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
+                    'launch', '--bundle', name, '--']
+        flags = ('--with-ime',)
+    foot = product/'.local/terminal-ime/foot'
     base = ROOT/'.local/verification'/f'terminal-application-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
     (home/'.bashrc').write_text(BASH_RC)
     references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in references]
-    paths = [Path(__file__), ROOT/'ui/foot/foot.ini', ROOT/'dependencies/fonts/source.json',
+    paths = [ROOT/'ui/foot/foot.ini', ROOT/'dependencies/fonts/source.json',
              ROOT/'dependencies/terminal-packages.sha256', ROOT/'dependencies/smithay/source.json',
              *sorted((ROOT/'dependencies/terminal').iterdir()),
              ROOT/'dependencies/smithay/0022-text-input-keep-ime-serial-on-cursor-only.patch',
@@ -219,29 +231,37 @@ def main():
                 'desktop_catalog.py', 'application_service.py', 'application_model.py', 'application_process.py',
                 'verify-session-profile.py', 'validation_remote.py', 'validation_dock.py', 'launch-ime.py')],
              *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
+    source_files = {str(path.relative_to(ROOT)): product/path.relative_to(ROOT) for path in paths}
+    fixtures = (Path(__file__), *[ROOT/'scripts'/name for name in
+                                 ('verify-session-profile.py', 'validation_remote.py', 'validation_dock.py')])
+    source_files.update((str(path.relative_to(ROOT)), path) for path in fixtures)
     result = dict(passed=False, remote=args.remote_input, checks=[], source_sha256={
-        str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths})
+        name: hashlib.sha256(path.read_bytes()).hexdigest() for name, path in source_files.items()})
+    if args.installed_bundle:
+        result['installed_bundle'] = {key: bundle[key] for key in ('name', 'commit', 'payload')}
 
     def record(name, **details):
         result['checks'].append(dict(name=name, passed=True, **details))
         print(name, flush=True)
 
     try:
-        assert FOOT.is_file(), 'Prepare the patched foot runtime before testing'
+        assert foot.is_file(), 'Prepare the patched foot runtime before testing'
         with helpers['launch'](run, home, None, demo=False, remote=args.remote_input,
-                               extra_args=('--profile', args.profile, '--with-ime'),
+                               extra_args=flags, session_root=product, launcher=launcher,
                                extra_env={'SHELL': '/bin/bash', 'XDG_DATA_DIRS': str(base/'empty')}) as (proc, session):
             result['running_core_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
-                    running = exercise(helpers['Desktop'](run, session, control, remote), home, record)
+                    running = exercise(helpers['Desktop'](run, session, control, remote), home, product, foot, record)
                 finally:
                     if remote:
                         remote.close(control)
         assert proc.returncode == 0
         assert all(ticks and process_start(pid) != ticks for pid, ticks in running.items()), running
         assert [path_identity(path) for path in references] == before
+        if args.installed_bundle:
+            assert releases.validate(name) == (product, bundle)
         record('stopping the isolated session reaps its foot and shell without changing the reference display')
         result['passed'] = True
     finally:

@@ -87,7 +87,11 @@ if [[ ! -d "$terminal_bundle" ]]; then
 #!/usr/bin/env bash
 set -euo pipefail
 bundle=$(cd -- "$(dirname -- "$0")/.." && pwd -P)
-runtime=$(cd -- "$bundle/../../terminal" && pwd -P)
+runtime="$bundle/../terminal"
+if [[ ! -d "$runtime" ]]; then
+    runtime="$bundle/../../terminal"
+fi
+runtime=$(cd -- "$runtime" && pwd -P)
 export TERMINFO_DIRS="$runtime/usr/share/terminfo:${TERMINFO_DIRS:-}"
 exec /lib64/ld-linux-x86-64.so.2 --library-path "$runtime/usr/lib/x86_64-linux-gnu${LD_LIBRARY_PATH:+:$LD_LIBRARY_PATH}" "$bundle/foot" "$@"
 WRAPPER
