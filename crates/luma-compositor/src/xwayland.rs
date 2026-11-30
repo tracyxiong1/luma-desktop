@@ -31,6 +31,7 @@ use smithay::{
 };
 mod caption;
 pub(crate) use caption::CaptionPress;
+mod caption_text;
 mod lifecycle;
 pub(crate) use lifecycle::XwaylandRuntime;
 

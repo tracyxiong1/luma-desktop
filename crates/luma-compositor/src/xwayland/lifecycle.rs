@@ -88,6 +88,7 @@ impl Luma {
                     display_number,
                 } => match X11Wm::start_wm(wm_handle.clone(), x11_socket, client.clone()) {
                     Ok(mut wm) => {
+                        wm.set_caption_renderer(super::caption_text::rasterize);
                         if xim {
                             let settings = std::iter::once((
                                 "Gtk/IMModule".into(),

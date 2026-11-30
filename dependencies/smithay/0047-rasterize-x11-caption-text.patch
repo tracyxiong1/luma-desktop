@@ -1,0 +1,196 @@
+--- a/src/xwayland/xwm/frame.rs
++++ b/src/xwayland/xwm/frame.rs
+@@ -1,12 +1,25 @@
+ use x11rb::{
+     connection::Connection,
+-    protocol::xproto::{ConnectionExt, CreateGCAux, Font, Rectangle, Segment, Window},
++    protocol::xproto::{
++        ConnectionExt, CreateGCAux, Font, ImageFormat, ImageOrder, Rectangle, Segment, Window,
++    },
+     rust_connection::{ConnectionError, RustConnection},
+ };
+ 
+ pub(super) const HEIGHT: i32 = 30;
+ pub(super) const BACKGROUND: u32 = 0xdbe1e9;
+ const FOREGROUND: u32 = 0x202838;
++
++/// A renderer of a tightly packed, native-endian RGB24 Cairo-style title image.
++/// The background and foreground are supplied as 0x00RRGGBB.
++pub type X11CaptionRenderer =
++    fn(title: &str, width: u16, height: u16, background: u32, foreground: u32) -> Option<Vec<u8>>;
++
++#[derive(Clone, Copy, Debug)]
++pub(super) struct CaptionPainter {
++    pub(super) core_font: Option<Font>,
++    pub(super) renderer: Option<X11CaptionRenderer>,
++}
+ 
+ /// A hit in a window manager frame, outside the X11 client's content.
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+@@ -78,7 +91,7 @@
+         self,
+         conn: &RustConnection,
+         frame: Window,
+-        font: Option<Font>,
++        painter: CaptionPainter,
+         width: i32,
+         height: i32,
+         title: &str,
+@@ -89,7 +102,7 @@
+         conn.clear_area(false, frame, 0, 0, width as u16, height as u16)?
+             .ignore_error();
+         let mut options = CreateGCAux::new().foreground(FOREGROUND).background(BACKGROUND);
+-        if let Some(font) = font {
++        if let Some(font) = painter.core_font {
+             options = options.font(font);
+         }
+         conn.create_gc(gc, frame, &options)?.ignore_error();
+@@ -140,15 +153,51 @@
+                 X11CaptionAction::Move => unreachable!(),
+             }
+         }
+-        let title: Vec<_> = title
+-            .chars()
+-            .filter(|ch| !ch.is_control())
+-            .take(((title_end - 16) / 7).clamp(0, 255) as usize)
+-            .map(|ch| if ch.is_ascii() { ch as u8 } else { b'?' })
+-            .collect();
+-        if font.is_some() && !title.is_empty() && height >= 17 {
+-            conn.image_text8(frame, gc, 8, (height / 2 + 4) as i16, &title)?
++        let setup = conn.setup();
++        let byte_limit = (usize::from(setup.maximum_request_length) * 4).saturating_sub(64);
++        let pixel_width = ((title_end - 16).clamp(0, 4096) as usize).min(byte_limit / 4) as u16;
++        let rgb24 = cfg!(target_endian = "little")
++            && setup.image_byte_order == ImageOrder::LSB_FIRST
++            && setup.roots[0].root_depth == 24
++            && setup
++                .pixmap_formats
++                .iter()
++                .any(|format| format.depth == 24 && format.bits_per_pixel == 32 && format.scanline_pad == 32);
++        let bitmap = painter
++            .renderer
++            .filter(|_| rgb24 && pixel_width > 0 && (17..=120).contains(&height))
++            .and_then(|render| render(title, pixel_width, height as u16, BACKGROUND, FOREGROUND))
++            .filter(|image| image.len() == usize::from(pixel_width) * (height as usize) * 4);
++        if let Some(bitmap) = bitmap {
++            let stride = usize::from(pixel_width) * 4;
++            // Keep even wide titles within the server's core request limit.
++            let rows_per_request = (byte_limit / stride).min(height as usize);
++            for (chunk, pixels) in bitmap.chunks(rows_per_request * stride).enumerate() {
++                conn.put_image(
++                    ImageFormat::Z_PIXMAP,
++                    frame,
++                    gc,
++                    pixel_width,
++                    (pixels.len() / stride) as u16,
++                    8,
++                    (chunk * rows_per_request) as i16,
++                    0,
++                    24,
++                    pixels,
++                )?
+                 .ignore_error();
++            }
++        } else if painter.core_font.is_some() && height >= 17 {
++            let title: Vec<_> = title
++                .chars()
++                .filter(|ch| !ch.is_control())
++                .take(((title_end - 16) / 7).clamp(0, 255) as usize)
++                .map(|ch| if ch.is_ascii() { ch as u8 } else { b'?' })
++                .collect();
++            if !title.is_empty() {
++                conn.image_text8(frame, gc, 8, (height / 2 + 4) as i16, &title)?
++                    .ignore_error();
++            }
+         }
+         conn.free_gc(gc)?.ignore_error();
+         conn.flush()
+--- a/src/xwayland/xwm/mod.rs
++++ b/src/xwayland/xwm/mod.rs
+@@ -144,7 +144,7 @@
+ };
+ 
+ mod frame;
+-pub use frame::X11CaptionAction;
++pub use frame::{X11CaptionAction, X11CaptionRenderer};
+ pub mod settings;
+ use settings::{NameError, Value, XSettings};
+ mod birth;
+@@ -481,7 +481,7 @@
+ /// The runtime state of an reparenting XWayland window manager.
+ #[derive(Debug)]
+ pub struct X11Wm {
+-    caption_font: Option<u32>,
++    caption_painter: frame::CaptionPainter,
+     id: XwmId,
+     conn: Arc<RustConnection>,
+     client_scale: Arc<AtomicF64>,
+@@ -994,6 +994,11 @@
+ }
+ 
+ impl X11Wm {
++    /// Set the caption renderer for subsequently managed X11 surfaces.
++    pub fn set_caption_renderer(&mut self, renderer: X11CaptionRenderer) {
++        self.caption_painter.renderer = Some(renderer);
++    }
++
+     /// Start a new window manager for a given Xwayland connection
+     ///
+     /// ## Arguments
+@@ -1182,7 +1187,7 @@
+ 
+         drop(_guard);
+         let mut wm = Self {
+-            caption_font,
++            caption_painter: frame::CaptionPainter { core_font: caption_font, renderer: None },
+             id,
+             conn,
+             client_scale,
+--- a/src/xwayland/xwm/surface.rs
++++ b/src/xwayland/xwm/surface.rs
+@@ -37,7 +37,7 @@
+ };
+ 
+ use super::{
+-    frame::{self, Caption, X11CaptionAction},
++    frame::{self, Caption, CaptionPainter, X11CaptionAction},
+     prepared::Properties,
+     send_configure_notify, X11Wm, XwmId,
+ };
+@@ -52,7 +52,7 @@
+     atoms: super::Atoms,
+     pub(crate) state: Arc<Mutex<SharedSurfaceState>>,
+     user_data: Arc<UserDataMap>,
+-    caption_font: Option<u32>,
++    caption_painter: CaptionPainter,
+ }
+ 
+ /// Client-supplied GTK menu addresses from the original X11 window.
+@@ -224,7 +224,8 @@
+                 xdnd_version: None,
+             })),
+             user_data: Arc::new(UserDataMap::new()),
+-            caption_font: xwm.and_then(|wm| wm.caption_font),
++            caption_painter: xwm.map(|wm| wm.caption_painter)
++                .unwrap_or(CaptionPainter { core_font: None, renderer: None }),
+         }
+     }
+ 
+@@ -363,7 +364,7 @@
+         {
+             if height > 0 {
+                 let width = (f64::from(state.geometry.size.w) * self.client_scale()).round() as i32;
+-                caption.draw(&conn, frame, self.caption_font, width, height, &state.title)?;
++                caption.draw(&conn, frame, self.caption_painter, width, height, &state.title)?;
+             }
+         }
+         Ok(())
+@@ -420,7 +421,7 @@
+                 }
+                 if let Some(caption) = state.caption.filter(|_| top > 0) {
+                     if changed || state.geometry.size.w != logical_rect.size.w {
+-                        caption.draw(&conn, frame, self.caption_font, rect.size.w, top, &state.title)?;
++                        caption.draw(&conn, frame, self.caption_painter, rect.size.w, top, &state.title)?;
+                     }
+                 }
+                 send_configure_notify(&conn, &self.window, child, false)?;

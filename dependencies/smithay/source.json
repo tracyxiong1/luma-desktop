@@ -187,6 +187,10 @@
     {
       "path": "dependencies/smithay/0046-draw-requested-x11-window-captions.patch",
       "sha256": "f7f7bc08a88b75d2eed0cda15cb371b95cd7bf8288482edb00fec369f460e08e"
+    },
+    {
+      "path": "dependencies/smithay/0047-rasterize-x11-caption-text.patch",
+      "sha256": "8ed96110292526106474a5138b1aa9cd949b65ead1fe6ed12ab4ac757f217458"
     }
   ]
 }

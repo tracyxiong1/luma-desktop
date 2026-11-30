@@ -52,7 +52,7 @@ def configure_scale(desk, scale):
 
 
 def caption_pixels(image, window, inset, scale):
-    x = round((window['x'] + window['width']/2) * scale)
+    x = round((window['x'] + 4) * scale)
     top = round(window['y'] * scale)
     content = round((window['y'] + inset) * scale)
     color = (219, 225, 233)
@@ -63,7 +63,68 @@ def caption_pixels(image, window, inset, scale):
     return len(rows)
 
 
-def exercise(desk, electron, backend, report, directory, *, cycle_scales=False):
+def unicode_caption(desk, window, scale, inset, current, directory):
+    session = desk.session
+    env = dict(os.environ, DISPLAY=session['xwayland_display'], XAUTHORITY=session['xwayland_authority'])
+    left, top = round(window['x']*scale), round(window['y']*scale)
+    right = round((window['x']+window['width'])*scale)
+    bottom = round((window['y']+inset)*scale)
+    button_left = round((window['x']+window['width']-3*inset)*scale)
+    controls = (button_left-left+2, 2, right-left-2, bottom-top-2)
+
+    def snapshot():
+        image = capture(session['display'], session['xauthority'], None, session['host_window'])
+        return image.crop((left, top, right, bottom))
+
+    def painted_caption():
+        image = snapshot()
+        strip = image.crop(controls)
+        background = (219, 225, 233)
+        if image.getpixel((4, 3)) == background and strip.getpixel((0, 0)) == background:
+            if any(max(strip.getpixel((x, y))) <= 180 for y in range(strip.height) for x in range(strip.width)):
+                return image
+        return None
+
+    def set_title(title, previous):
+        subprocess.run(['xprop', '-id', str(window['x11_id']), '-f', '_NET_WM_NAME', '8u',
+                        '-set', '_NET_WM_NAME', title], env=env, check=True, capture_output=True, timeout=5)
+        wait(lambda: current()['title'] == title[:512], 'the current X11 window publishes its UTF-8 title')
+        candidate = previous
+
+        def settled():
+            nonlocal candidate
+            image = snapshot()
+            pixels = image.tobytes()
+            ready = pixels != previous and pixels == candidate
+            candidate = pixels
+            return image if ready else None
+
+        try:
+            return wait(settled, 'the title pixels change and settle', 2)
+        except AssertionError:
+            return snapshot()
+
+    original = wait(painted_caption, 'the caption and control glyphs have reached the framebuffer')
+    first = set_title('中文标题', original.tobytes())
+    second = set_title('窗口文件', first.tobytes())
+    mixed = '中文标题 — Ελληνικά — مرحبا — 📝'
+    mixed_image = set_title(mixed, second.tobytes())
+    mixed_image.save(directory/'unicode-title.png')
+    long_image = set_title(mixed * 48, mixed_image.tobytes())
+    long_image.save(directory/'unicode-long-title.png')
+    original_buttons = original.crop(controls).tobytes()
+    return {
+        'distinct_ideographs': first.tobytes() != second.tobytes(),
+        'mixed_title_repainted': mixed_image.tobytes() != second.tobytes(),
+        'long_title_repainted': long_image.tobytes() != mixed_image.tobytes(),
+        'button_pixels_preserved': all(image.crop(controls).tobytes() == original_buttons
+                                       for image in (first, second, mixed_image, long_image)),
+        'title_sha256': [hashlib.sha256(image.tobytes()).hexdigest()
+                         for image in (first, second, mixed_image, long_image)],
+    }
+
+
+def exercise(desk, electron, backend, report, directory, *, cycle_scales=False, verify_unicode=False):
     original, state = ELECTRON_PROBE['open_probe'](
         desk, electron, backend, 'org.luma.ElectronFrame.' + backend)
     identity = original['id']
@@ -147,6 +208,10 @@ def exercise(desk, electron, backend, report, directory, *, cycle_scales=False):
             assert initial['content']['y'] == original['y'] + inset
             assert initial['content']['height'] + inset == original['height']
             report['presented_caption_pixels'] = caption_pixels(image, original, inset, scale)
+            if verify_unicode:
+                text = unicode_caption(desk, original, scale, inset, current, directory)
+                check('multilingual caption repaints and fits before the original buttons',
+                      passed=all(value for key, value in text.items() if key != 'title_sha256'), **text)
             floating = drag_caption()
             caption_click(floating, 1.5)
         else:
@@ -236,10 +301,13 @@ def main():
     parser.add_argument('--scale', type=float, choices=(1, 1.25, 1.5, 2), default=1,
                         help='output scale for the isolated session')
     parser.add_argument('--cycle-scales', action='store_true', help='exercise live scale changes on the same X11 window')
+    parser.add_argument('--verify-unicode', action='store_true', help='check live multilingual X11 titles')
     parser.add_argument('--report-dir', type=Path, help='new directory for evidence and the isolated session')
     args = parser.parse_args()
     if args.cycle_scales and (args.scale != 1 or args.backend == 'wayland'):
         parser.error('--cycle-scales requires the X11 backend at an initial scale of 1')
+    if args.verify_unicode and args.backend == 'wayland':
+        parser.error('--verify-unicode requires the X11 backend')
     electron = args.electron.resolve(strict=True)
     if args.report_dir is None:
         directory = Path(tempfile.mkdtemp(dir=ROOT/'.local', prefix='electron-window-frame-'))
@@ -268,7 +336,8 @@ def main():
                         configure_scale(desk, args.scale)
                     for backend in ('wayland', 'x11') if args.backend == 'both' else (args.backend,):
                         report = result['backends'][backend] = {'checks': []}
-                        exercise(desk, electron, backend, report, directory, cycle_scales=args.cycle_scales)
+                        exercise(desk, electron, backend, report, directory, cycle_scales=args.cycle_scales,
+                                 verify_unicode=args.verify_unicode)
                 finally:
                     if peer:
                         assert peer.close(control)['phase'] == 'fenced'

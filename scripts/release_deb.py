@@ -15,9 +15,10 @@ from release_archive import check_link
 SYSTEM_ROOT = Path('/usr/lib/luma-desktop')
 LAUNCHER_PACKAGE = 'luma-desktop-launcher'
 LAUNCHER_VERSION = '0.1.0'
-HOST_RUNTIME = ('bash', 'coreutils', 'dbus-bin', 'dbus-daemon', 'libegl1', 'libgl1',
-                'libgl1-mesa-dri', 'libxkbcommon0', 'libxkbcommon-x11-0', 'libxres1', 'util-linux',
-                'x11-xkb-utils', 'xauth', 'xdotool', 'xvfb')
+HOST_RUNTIME = ('bash', 'coreutils', 'dbus-bin', 'dbus-daemon', 'libcairo2', 'libegl1',
+                'libfontconfig1', 'libgl1', 'libgl1-mesa-dri',
+                'libpango-1.0-0', 'libpangocairo-1.0-0', 'libpangoft2-1.0-0', 'libxkbcommon0',
+                'libxkbcommon-x11-0', 'libxres1', 'util-linux', 'x11-xkb-utils', 'xauth', 'xdotool', 'xvfb')
 REMOTE_HOST_RUNTIME = ('liblzo2-2', 'libsasl2-2', 'x11-xserver-utils')
 MEDIA_HOST_RUNTIME = ('libc6 (>= 2.34)', 'libglib2.0-0 (>= 2.70.0)')
 VIDEO_HOST_RUNTIME = ('libbrotli1', 'libdw1', 'libffi8',
@@ -100,12 +101,12 @@ def bundle_deb(directory, manifest, output, version, *, fingerprint):
         raise ValueError('Could not identify the sealed Python runtime for Debian dependencies')
     major, minor = map(int, match.groups())
     python = (f'python3 (>= {major}.{minor})', f'python3 (<< {major}.{minor + 1})')
-    locker = ('libcairo2', 'libpam0g', 'libwayland-client0') if (
+    locker = ('libpam0g', 'libwayland-client0') if (
         directory/'.local/session-lock/luma-lock').is_file() else ()
     with_video = 'video' in manifest.get('remote', {})
     with_screencast = 'screencast' in manifest
     remote = REMOTE_HOST_RUNTIME if 'remote' in manifest else ()
-    media = MEDIA_HOST_RUNTIME if with_video or with_screencast else ()
+    media = MEDIA_HOST_RUNTIME if with_video or with_screencast else ('libglib2.0-0',)
     video = VIDEO_HOST_RUNTIME if with_video else ()
     screencast = SCREENCAST_HOST_RUNTIME if with_screencast else ()
     gtk3 = ('libgtk-3-0',) if 'gtk3' in manifest else ()

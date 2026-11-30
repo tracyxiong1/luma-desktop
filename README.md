@@ -161,7 +161,8 @@ Qt 应用可以在首次进入子菜单时生成条目。等待较久时，Orca 
 
 已验证主机为 veLinux 2 / Debian 12 兼容 x86_64。需要主机已有 C/C++ 编译器、patch、
 pkg-config、Python 3.11 与 pip、Xvfb、xauth、xdotool、xwd、dbus-daemon、dbus-send、setpriv、
-Mesa 软件渲染库；截图验证使用系统 Python Pillow。脚本不替换现有桌面或安装系统包。
+Mesa 软件渲染库，以及 Cairo、PangoCairo、PangoFT2、Fontconfig 和 GLib 运行库。
+截图验证使用系统 Python Pillow。脚本不替换现有桌面或安装系统包。
 
 ```bash
 scripts/bootstrap.sh
