@@ -34,7 +34,7 @@ def main():
     cli = BUNDLE['cli']
     name = args.source_bundle
     producer = Releases(args.source_store)
-    paths = ('scripts/releasectl.py', 'scripts/verify-release-removal.py',
+    paths = ('scripts/releasectl.py', 'scripts/profile_record.py', 'scripts/verify-release-removal.py',
              'scripts/verify-release-bundle.py', 'scripts/verify-session-profile.py')
     result = dict(passed=False, checks=[], source_sha256={
         path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths})
@@ -189,6 +189,28 @@ main()
         assert producer.validate(name)[1] == manifest
         assert set(inventory()) == {'current', 'previous', 'manual-note'}
         record('rollback launches from the retained version with the original source bundle intact')
+
+        cli(store, 'forget-rollback', 'previous', failure='Bundle is not the rollback selection')
+        assert cli(store, 'status') == final
+        record('forgetting an unexpected rollback name leaves the current and previous selections intact')
+
+        retiring_run = base/'retiring-session'
+        with BUNDLE['launch'](store, retiring_run, home, base/'retiring-profile', bundle='current') as session:
+            released = cli(store, 'forget-rollback', 'current')
+            assert released == dict(final, previous=None)
+            cli(store, 'rollback', failure='No previous desktop bundle is selected')
+            assert inventory()['current']['protection'] == ['in_use']
+            cli(store, 'remove', 'current', failure='Bundle is in use')
+            with ControlClient(session['runtime']) as control:
+                desk = SESSION['Desktop'](retiring_run, session, control)
+                assert desk.open_app('Luma Notes', 'org.luma.Probe', desktop_id='org.luma.Notes.desktop')['visible']
+            record('forgetting the rollback keeps a running version protected and its session usable')
+        assert cli(store, 'remove', 'current')['removed']
+        cli(store, 'remove', 'previous', failure='selected or retained for rollback')
+        assert cli(store, 'status') == released
+        assert set(inventory()) == {'previous', 'manual-note'}
+        assert producer.validate(name)[1] == manifest
+        record('once the rollback session exits, its bundle can be removed while the current selection stays protected')
         result['passed'] = True
     except Exception as error:
         result['error'] = repr(error)

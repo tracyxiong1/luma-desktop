@@ -16,6 +16,7 @@ import sys
 import tarfile
 import tempfile
 
+from profile_record import write_private_json
 from release_archive import archive_checksum, export_target, pack, unpack, verify_archive
 from release_deb import LAUNCHER_VERSION, SYSTEM_ROOT, bundle_deb, launcher_deb, system_slot
 
@@ -816,17 +817,17 @@ class Releases:
             if name == state['active']:
                 return state
             state.update(active=name, previous=state['active'])
-            fd, temporary = tempfile.mkstemp(prefix='.selection-', dir=self.store)
-            try:
-                with os.fdopen(fd, 'w') as output:
-                    json.dump(state, output)
-                    output.write('\n')
-                    output.flush()
-                    os.fsync(output.fileno())
-                os.replace(temporary, self.selection)
-                sync_directory(self.store)
-            finally:
-                Path(temporary).unlink(missing_ok=True)
+            write_private_json(self.selection, state)
+            return state
+
+    def forget_rollback(self, name):
+        release_reference(name)
+        with self.locked():
+            state = self.state()
+            if state['previous'] != name:
+                raise ValueError(f'Bundle is not the rollback selection: {name}')
+            state['previous'] = None
+            write_private_json(self.selection, state)
             return state
 
     def launch(self, selected, arguments):
@@ -885,6 +886,8 @@ def main():
     activate = commands.add_parser('activate', help='select the bundle for the next desktop launch')
     activate.add_argument('name', type=release_reference)
     commands.add_parser('rollback', help='select the previous complete bundle')
+    forget = commands.add_parser('forget-rollback', help='clear the named rollback selection')
+    forget.add_argument('name', type=release_reference)
     commands.add_parser('status', help='show the active and previous selections')
     commands.add_parser('list', help='list local versions and their protection from removal')
     remove = commands.add_parser('remove', help='remove one unused local version by name')
@@ -919,6 +922,8 @@ def main():
             result = releases.state()
         elif args.command == 'list':
             result = releases.inventory()
+        elif args.command == 'forget-rollback':
+            result = releases.forget_rollback(args.name)
         elif args.command == 'remove':
             result = releases.remove(args.name)
         elif args.command == 'launch':
