@@ -26,8 +26,7 @@ class Desktop(SUPPORT['Desktop']):
                      if w['title'] == title and w['mapped'] and w['visible'] and w['buffer']), None)
 
 
-def exercise(desk, electron, backend, record):
-    title = 'org.luma.ElectronProbe.' + backend
+def open_probe(desk, electron, backend, title, *, ime=False):
     desktop_id = title + '.desktop'
     state_path = desk.run / (title + '.json')
 
@@ -35,7 +34,7 @@ def exercise(desk, electron, backend, record):
         return SUPPORT['read'](state_path)
 
     flags = ['--disable-gpu', '--disable-setuid-sandbox', '--ozone-platform='+backend]
-    if backend == 'wayland':
+    if ime and backend == 'wayland':
         flags += ['--enable-wayland-ime', '--wayland-text-input-version=3']
     entry = install_fixture_entry(desk.run/'data', desktop_id, title,
         ['/usr/bin/env', 'LUMA_ELECTRON_PROBE_TITLE='+title, 'LUMA_ELECTRON_PROBE_STATE='+str(state_path),
@@ -49,6 +48,14 @@ def exercise(desk, electron, backend, record):
     assert editor['pid'] == window['pid']
     assert Path(f"/proc/{window['pid']}/exe").resolve() == electron
     assert window['backend'] == backend
+    return window, state
+
+
+def exercise(desk, electron, backend, record):
+    title = 'org.luma.ElectronProbe.' + backend
+    desktop_id = title + '.desktop'
+    window, state = open_probe(desk, electron, backend, title, ime=True)
+    editor = state()
     (desk.run/(title+'-mapped.json')).write_text(json.dumps(window, indent=2)+'\n')
     application = wait(lambda: next((row for row in desk.state()['applications']
                                      if row.get('desktop_id') == desktop_id and window['id'] in row['window_ids']),
