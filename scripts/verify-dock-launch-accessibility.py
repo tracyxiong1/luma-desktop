@@ -45,8 +45,24 @@ def exercise(desk, accessibility, orca, result, record, *, position):
         return wait(lambda: row if (row := app()) and row['launch_state'] == name else None, 'Dock '+name)
 
     def node(boundary, key):
+        previous = result['observations'].get('background') if boundary == 'failure' else None
+        entry_events = accessibility.request('events') if previous else []
+        after = entry_events[-1]['sequence'] if entry_events else 0
         desk.send('key', 'Super_L+F6')
         wait(lambda: view().get('dock_focus') == 'launcher', 'real Dock keyboard entry')
+        if previous:
+            launcher = accessibility.node('Applications', 'push button', focused=True)
+
+            def entry_focus():
+                focused = [event for event in accessibility.request('events', after=after)
+                           if event['sender'] == launcher['service']
+                           and event['member'] == 'StateChanged' and event['args'][:2] == ['focused', 1]]
+                if any(event['path'] == launcher['path'] for event in focused):
+                    return focused
+
+            focused = wait(entry_focus, 'AT-SPI sees the new Dock entry focus')
+            assert not any(event['path'] == previous['path'] for event in focused), focused
+            record('reentering the Dock focuses Applications without publishing focus on the old app button')
         focus = 'launcher'
         checkpoint = None
         for _ in view()['dock_controls']:
