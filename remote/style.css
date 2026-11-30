@@ -81,7 +81,8 @@ dialog::backdrop { background: rgb(24 29 44 / 55%); }
 .dialog-heading { flex: none; justify-content: space-between; margin-bottom: 14px; }
 .dialog-heading h2 { margin: 0; font-size: 18px; }
 .dialog-body { min-height: 0; overflow: auto; overscroll-behavior: contain; padding: 5px; margin: -5px; }
-#fixed-size-form { display: flex; flex-direction: column; min-height: 0; }
+#fixed-size-panel[open] { display: block; overflow: auto; overscroll-behavior: contain; }
+#fixed-size-form .dialog-body { overflow: visible; }
 #fixed-size-form .text-actions { flex-wrap: wrap; gap: 8px; }
 #fixed-size-apply { margin-inline-start: auto; }
 #fixed-size-help { margin-block-start: 0; color: #526079; }

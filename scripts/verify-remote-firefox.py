@@ -21,7 +21,7 @@ from urllib.parse import urlsplit
 from PIL import Image, ImageChops
 from playwright.sync_api import expect, sync_playwright
 
-from browser_fixture import BrowserFixture, dialog_action_layout, scroll_toolbar_with_wheel
+from browser_fixture import BrowserFixture, apply_short_preview_size, dialog_action_layout, scroll_toolbar_with_wheel
 from capture import capture
 from control_client import ControlClient
 from releasectl import Releases
@@ -522,6 +522,18 @@ def exercise_firefox(desk, browser, run, browser_home, record):
     page.wait_for_timeout(450)
     assert display_state(desk, 2240, 1760, 1.25)['configuration_id'] == custom['configuration_id']
     record('Firefox fills the presented logical dimensions rather than the HiDPI canvas size', output=custom)
+
+    page.set_viewport_size({'width': 220, 'height': 125})
+    active_lease = desk.leases[-1]
+    short = apply_short_preview_size(page, 760, 548)
+    display_state(desk, 760, 548, DPR)
+    expect(panel).to_be_hidden()
+    expect(opener).to_be_focused()
+    assert desk.leases[-1] == active_lease and desk.window(APP)['id'] == first_window
+    assert notes().get('text') == transferred
+    record('Firefox can edit and apply fixed dimensions in the short preview', layout=short)
+
+    page.set_viewport_size(viewport)
     opener.click()
     panel.get_by_role('button', name='恢复默认').click()
     panel.get_by_role('button', name='应用').click()

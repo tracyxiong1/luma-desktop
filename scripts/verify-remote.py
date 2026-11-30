@@ -27,7 +27,7 @@ import uuid
 from PIL import Image, ImageChops
 from playwright.sync_api import Error as PlaywrightError, expect, sync_playwright
 
-from browser_fixture import scroll_toolbar_with_wheel
+from browser_fixture import apply_short_preview_size, scroll_toolbar_with_wheel
 from capture import capture
 from control_client import ControlClient
 from releasectl import Releases
@@ -747,6 +747,22 @@ try:
             wait(lambda: output_ready([1280, 800]), 'restore the default fixed desktop')
             record('manual fixed size validates drafts, survives follow mode and reload, and keeps original Notes',
                    custom=custom, followed=follow_extent, restored=[1280, 800])
+
+            result['stage'] = 'fixed-size-in-short-preview'
+            page.set_viewport_size({'width': 220, 'height': 125})
+            active_lease = leases[-1]
+            short = apply_short_preview_size(page, 760, 548)
+            view = wait(lambda: output_ready([760, 548]), 'short preview applies the entered dimensions')
+            assert panel.is_hidden() and leases[-1] == active_lease and window()['id'] == original_window
+            expect(opener).to_be_focused()
+            record('the short preview scrolls to each dimension and applies it in the same connection',
+                   layout=short, view=view)
+
+            page.set_viewport_size({'width': 1440, 'height': 1040})
+            opener.click()
+            panel.get_by_role('button', name='恢复默认').click()
+            apply.click()
+            wait(lambda: output_ready([1280, 800]), 'restore the default after the short preview')
         assert page.locator('#fit').is_checked()
 
         if args.follow_window:

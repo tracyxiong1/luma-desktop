@@ -23,6 +23,34 @@ def dialog_action_layout(action):
     }""")
 
 
+def apply_short_preview_size(page, width, height):
+    page.get_by_role('button', name='桌面尺寸').click()
+    panel = page.get_by_role('dialog', name='固定桌面尺寸')
+
+    def pointer_reachable(control):
+        return control.evaluate('''element => {
+          const box = element.getBoundingClientRect();
+          const x = box.left + box.width / 2;
+          return [box.top + 3, box.bottom - 3].every(y => document.elementFromPoint(x, y) === element);
+        }''')
+
+    for label, value in (('宽度', width), ('高度', height)):
+        field = panel.get_by_label(label)
+        field.scroll_into_view_if_needed()
+        assert pointer_reachable(field), f'{label} is clipped in the short preview'
+        field.click()
+        field.fill(str(value))
+    box = panel.bounding_box()
+    page.mouse.move(box['x'] + box['width'] / 2, box['y'] + box['height'] / 2)
+    page.mouse.wheel(0, 480)
+    apply = panel.get_by_role('button', name='应用')
+    wait(lambda: pointer_reachable(apply), 'the wheel reveals Apply in the short preview', 3)
+    layout = panel.evaluate('panel => ({viewport: [innerWidth, innerHeight], scroll: panel.scrollTop})')
+    assert layout['scroll'] > 0
+    apply.click()
+    return layout
+
+
 def scroll_toolbar_with_wheel(page):
     toolbar = page.locator('header .actions')
     toolbar.evaluate('element => element.scrollLeft = 0')
