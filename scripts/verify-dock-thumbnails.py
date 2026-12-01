@@ -8,11 +8,13 @@ import json
 import os
 from pathlib import Path
 import subprocess
+import sys
 import time
 
 from application_model import install_fixture_entry
 from capture import capture
 from control_client import ControlClient
+from releasectl import Releases
 from session_profile import SessionProfile
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
@@ -504,21 +506,34 @@ def main():
     parser.add_argument('--with-material', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--compact-menu', action='store_true', help='exercise a large Wayland window menu on a compact dual output')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     if args.compact_menu and (args.xwayland or args.dual_output):
         parser.error('--compact-menu supplies its own Wayland dual-output fixture')
+    product, launcher, manifest = ROOT, None, None
+    if args.installed_bundle:
+        store, name = args.installed_bundle
+        releases = Releases(Path(store))
+        product, manifest = releases.validate(name)
+        launcher = [sys.executable, '-B', str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
+                    'launch', '--bundle', name, '--']
+    profile = manifest['profile'] if manifest else args.profile
     base = ROOT/'.local/verification'/f'dock-thumbnails-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
-    source_paths = [Path(__file__), ROOT/'tests/clients/dock_thumbnail_probe.py', ROOT/'tests/clients/launcher_probe.py',
-                    ROOT/'shell/Shell.qml',
-                    ROOT/'shell/main.py', ROOT/'shell/popup_authority.py', ROOT/'scripts/validation_dock.py',
-                    ROOT/'scripts/capture.py', *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
-    result = dict(passed=False, checks=[], source_sha256={str(path.relative_to(ROOT)):
-        hashlib.sha256(path.read_bytes()).hexdigest() for path in source_paths},
+    harness = [Path(__file__), ROOT/'tests/clients/dock_thumbnail_probe.py', ROOT/'tests/clients/launcher_probe.py',
+               ROOT/'scripts/validation_dock.py', ROOT/'scripts/capture.py']
+    sources = [product/'shell'/name for name in ('Shell.qml', 'main.py', 'popup_authority.py')]
+    sources.extend(sorted((product/'crates/luma-compositor/src').rglob('*.rs')))
+    result = dict(passed=False, checks=[], source_sha256={
+        **{str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in harness},
+        **{str(path.relative_to(product)): hashlib.sha256(path.read_bytes()).hexdigest() for path in sources},
+    },
         input_mode='authenticated RFB' if args.remote_input else 'native XTEST',
         window_backend='x11' if args.xwayland else 'wayland', dual_output=args.dual_output,
         with_material=args.with_material, compact_menu=args.compact_menu, compact_bounds={})
+    if manifest:
+        result['bundle'] = manifest
 
     def record(name, **details):
         result['checks'].append(dict(name=name, passed=True, **details))
@@ -527,7 +542,7 @@ def main():
     references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in references]
     try:
-        flags = ['--profile', args.profile]
+        flags = ['--profile', profile]
         if args.xwayland:
             flags += ['--with-x11']
         if args.dual_output or args.compact_menu:
@@ -541,8 +556,12 @@ def main():
                 (config/'appearance.json').write_text(
                     '{"version":1,"scheme":"light","translucent_dock":true,"translucent_popups":true}\n')
         with helpers.launch(run, home, base/'profile', remote=args.remote_input, demo=False,
-                            extra_args=flags) as (_, session):
+                            session_root=product, launcher=launcher, extra_args=flags) as (_, session):
             result['running_core_sha256'] = session['compositor_build']['sha256']
+            if manifest:
+                core = Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True)
+                shell_root = Path('/proc', str(session['shell_pid']), 'cwd').resolve(strict=True)
+                assert core == product/'target'/profile/'luma-compositor' and shell_root == product
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 desk = helpers.Desktop(run, session, control, remote)
@@ -570,6 +589,8 @@ def main():
                     if desk.remote:
                         desk.remote.close(control)
         assert [path_identity(path) for path in references] == before
+        if manifest:
+            assert releases.validate(name) == (product, manifest)
         record('isolated session retires and reference display identity remains intact')
         result['passed'] = True
     finally:

@@ -8,12 +8,14 @@ import os
 from pathlib import Path
 import runpy
 import subprocess
+import sys
 import tempfile
 
 from playwright.sync_api import Error as BrowserError, expect, sync_playwright
 
 from browser_fixture import BrowserFixture, dialog_action_layout
 from control_client import ControlClient
+from releasectl import Releases
 from validation import path_identity, wait
 from validation_dock import activate_window
 
@@ -405,7 +407,16 @@ def main():
     mode.add_argument('--cdp', action='store_true', help='exercise Chromium composition without local Fcitx')
     mode.add_argument('--firefox-executable', type=Path, help='exercise system IME in Playwright Firefox')
     parser.add_argument('--profile', choices=('debug','release'), default='debug')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    product, launcher, manifest = ROOT, None, None
+    if args.installed_bundle:
+        store, name = args.installed_bundle
+        releases = Releases(Path(store))
+        product, manifest = releases.validate(name)
+        launcher = [sys.executable, '-B', str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
+                    'launch', '--bundle', name, '--']
+    profile = manifest['profile'] if manifest else args.profile
     base = Path(tempfile.mkdtemp(prefix='browser-local-ime-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     home, run, browser_run = (base/name for name in ('home','session','chromium'))
@@ -413,12 +424,16 @@ def main():
     browser_run.mkdir(mode=0o700)
     ref = [Path('/tmp/.X11-unix/X1'),Path('/tmp/.X1-lock')]
     identities = [path_identity(path) for path in ref]
-    sources = ('scripts/verify-browser-local-ime.py','scripts/browser_fixture.py','remote/text-input.js',
-               'remote/index.html','remote/style.css','remote/viewer.js','remote/connection-health.js',
+    harness = ('scripts/verify-browser-local-ime.py','scripts/browser_fixture.py')
+    sources = ('remote/text-input.js','remote/index.html','remote/style.css','remote/viewer.js','remote/connection-health.js',
                'remote/gateway.py','remote/input_owner.py',
                'crates/luma-compositor/src/remote_text_input.rs','crates/luma-compositor/src/handlers/text_input.rs')
     result = dict(passed=False, checks=[], sources={
-        file: hashlib.sha256((ROOT/file).read_bytes()).hexdigest() for file in sources})
+        **{file: hashlib.sha256((ROOT/file).read_bytes()).hexdigest() for file in harness},
+        **{file: hashlib.sha256((product/file).read_bytes()).hexdigest() for file in sources},
+    })
+    if manifest:
+        result['bundle'] = manifest
 
     def record(name, **more):
         result['checks'].append(dict(name=name, **more))
@@ -426,11 +441,15 @@ def main():
 
     try:
         with SUPPORT['launch'](run, home, None, remote=True, extra_env={'LUMA_GTK_SECOND_ENTRY':'password'},
+                               session_root=product, launcher=launcher,
                                extra_args=('--with-gtk','--with-x11','--with-chromium','--with-ime',
-                                           '--profile',args.profile)) as (
+                                           '--profile',profile)) as (
             process, session
         ):
             result['core_sha256'] = session['compositor_build']['sha256']
+            if manifest:
+                core = Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True)
+                assert core == product/'target'/profile/'luma-compositor'
             with sync_playwright() as driver, ControlClient(session['runtime']) as control, ExitStack() as stack:
                 if args.cdp:
                     browser = BrowserFixture(browser_run, driver)
@@ -444,6 +463,13 @@ def main():
                 try:
                     browser.page.goto((run/'remote-url').read_text().strip())
                     viewer.ready()
+                    if manifest:
+                        files = {'/': 'remote/index.html', '/text-input.js': 'remote/text-input.js',
+                                 '/style.css': 'remote/style.css'}
+                        for route, file in files.items():
+                            response = browser.page.request.get(viewer.base+route)
+                            assert response.ok and hashlib.sha256(response.body()).hexdigest() == result['sources'][file]
+                        record('the browser receives the exact input assets from the installed bundle')
                     browser.focus()
                     exercise(viewer, browser, record, not args.cdp)
                 except Exception:
@@ -458,6 +484,8 @@ def main():
                         failure['phase'] = viewer.owner()['phase']
                     raise
         assert process.returncode==0 and [path_identity(path) for path in ref]==identities
+        if manifest:
+            assert releases.validate(name) == (product, manifest)
         record('owned browser, input method and session clean up and preserve the reference display')
         result['passed']=True
     except Exception as error:
