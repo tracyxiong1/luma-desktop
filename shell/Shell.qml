@@ -892,7 +892,8 @@ ApplicationWindow {
                                 font.pixelSize: theme.tokens.font.title
                                 font.bold: true
                                 color: theme.tokens.colors.text
-                                Accessible.ignored: true
+                                Accessible.role: Accessible.Heading
+                                Accessible.name: text
                             }
                             ToolButton {
                                 id: directoryClose

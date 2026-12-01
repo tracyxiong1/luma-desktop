@@ -46,11 +46,14 @@ def exercise(desk, home, atspi, orca, record):
     keyboard_launcher()
     atspi.node('Search applications', 'text', focused=True)
     hear(mark, 'Search applications')
+    heading = atspi.node('Applications', 'heading')
     mark = checkpoint()
     query(desk, '? no-match')
     search_view(desk, ALL, [])
     empty = hear(mark, 'No files found')
     atspi.node('Search filenames', 'text', focused=True)
+    files_heading = atspi.node('Search Files', 'heading')
+    assert files_heading['path'] == heading['path']
     standard = any(value.casefold().rstrip(':') == 'object:announcement'
                    for value in atspi.request('registered_event_types'))
     atspi.node('Search filenames. No files found', 'label' if standard else 'notification')
@@ -61,6 +64,10 @@ def exercise(desk, home, atspi, orca, record):
     search_view(desk, ALL, [NAME])
     assert len(state()['filtered_catalog']) == 2
     atspi.node('Search document text', 'text', focused=True)
+    content_heading = atspi.node('Search File Contents', 'heading')
+    assert content_heading['path'] == heading['path']
+    record('the visible Launcher heading exposes each search mode on the same accessible object',
+           headings=[node['name'] for node in (heading, files_heading, content_heading)], path=heading['path'])
     count = hear(mark, 'Search document text. 2 results')
     atspi.node('Document text results', 'list')
     record('document mode exposes its own search field, result list and settled count', speech=count)
@@ -126,6 +133,7 @@ def exercise(desk, home, atspi, orca, record):
     record('releasing the first Enter focuses Open and a fresh Enter confirms the exact document', speech=confirm_speech)
 
     query(desk, '> show desktop')
+    actions_heading = atspi.node('Desktop Actions', 'heading')
     wait(lambda: any(row.get('system_action') == 'system:desktop.show'
                      for row in state()['filtered_catalog']), 'real Show Desktop command')
     desk.send('key', 'Return')
@@ -139,7 +147,8 @@ def exercise(desk, home, atspi, orca, record):
     desk.send('key', 'Escape')
     wait(lambda: not state()['content_open']['request'] and desk.state()['workspaces']['desktop_shown'],
          'Escape closes the search dialog and returns to Show Desktop')
-    record('search confirmation receives focus on Show Desktop and Escape returns to that scene')
+    record('search confirmation receives focus on Show Desktop and Escape returns to that scene',
+           command_heading=actions_heading['name'])
 
 
 def main():
@@ -147,6 +156,7 @@ def main():
     parser.add_argument('--orca-runtime', type=Path)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     if not args.orca_runtime and not args.remote_input:
         parser.error('select --orca-runtime or --remote-input')
@@ -169,6 +179,13 @@ def main():
                'shell/Shell.qml', 'shell/ContentOpenWindow.qml', 'shell/main.py', 'shell/file_search.py')
     result = dict(passed=False, remote=args.remote_input, orca=bool(args.orca_runtime), checks=[], source_sha256={
         path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in sources})
+    launch = SESSION['launch']
+    flags = ('--profile', args.profile)
+    if args.installed_bundle:
+        product, bundle, launch = SESSION['installed_launch'](*args.installed_bundle)
+        flags = ()
+        result['installed_bundle'] = {field: bundle[field] for field in ('name', 'commit', 'profile')}
+        result['installed_bundle']['payload_sha256'] = bundle['payload']['sha256']
 
     def record(name, **details):
         result['checks'].append(dict(name=name, passed=True, **details))
@@ -176,9 +193,14 @@ def main():
 
     try:
         environment = {'QT_LINUX_ACCESSIBILITY_ALWAYS_ON':'1', 'GSETTINGS_BACKEND':'memory'}
-        with SESSION['launch'](run, home, profile, demo=True, remote=args.remote_input,
-                               extra_env=environment, extra_args=('--profile', args.profile)) as (proc, session):
+        with launch(run, home, profile, demo=True, remote=args.remote_input,
+                    extra_env=environment, extra_args=flags) as (proc, session):
             result['compositor_sha256'] = session['compositor_build']['sha256']
+            if args.installed_bundle:
+                image = Path('/proc', str(session['compositor_pid']), 'exe')
+                assert image.resolve(strict=True) == product/'target'/bundle['profile']/'luma-compositor'
+                assert hashlib.sha256(image.read_bytes()).hexdigest() == result['compositor_sha256']
+                assert Path('/proc', str(session['shell_pid']), 'cwd').resolve(strict=True) == product
             DOCUMENTS['install_reader'](base, profile)
             actor = ACCESSIBILITY(session, run)
             orca = OrcaSpeech(args.orca_runtime, session, run) if args.orca_runtime else None
@@ -202,6 +224,8 @@ def main():
                         result['orca_cleaned'] = orca.close()
         assert actor.process.returncode == 0 and result.get('orca_cleaned', True)
         assert proc.returncode == 0 and [path_identity(path) for path in refs] == before
+        assert all(hashlib.sha256((ROOT/path).read_bytes()).hexdigest() == digest
+                   for path, digest in result['source_sha256'].items())
         record('the isolated session and accessibility processes shut down with the reference display untouched')
         result['passed'] = True
     except Exception as error:
