@@ -279,10 +279,26 @@ def exercise_compact_menus(desk, record, result, profile):
     boxes = result['compact_popup_bounds'] = {}
     open_bar()
     boxes['bar'] = wait(popup, 'the actual top bar popup geometry')
+    desk.send('key', 'Down')
+    wait(lambda: bar_menu()['focused_action'] == 'Show Desktop',
+         'Down moves to the next enabled action in the desktop menu')
+    desk.send('key', 'End')
+    wait(lambda: bar_menu()['focused_action'] == 'Switch to Desktop 1',
+         'End skips disabled actions to reach the last enabled action')
+    desk.send('key', 'Up')
+    wait(lambda: bar_menu()['focused_action'] == WINDOWS,
+         'Up skips the unavailable application overview')
+    desk.send('key', 'Home')
+    wait(lambda: bar_menu()['focused_action'] == 'New Desktop',
+         'Home returns to the first enabled action')
+    record('the top bar Desktops popup navigates enabled actions with arrows, Home and End')
     close_menu()
     for (button, view), shortcut in zip(dock_entries, ('Down', 'shift+F10')):
         open_dock(button, view, shortcut=shortcut)
         boxes[button] = wait(popup, 'the actual Dock popup geometry')
+        desk.send('key', 'Down')
+        wait(lambda: dock_ui()[view]['focused_action'] == 'Show Desktop',
+             'Down navigates each open Dock desktop menu')
         close_menu()
     assert all(0 <= box['x'] < box['x']+box['width'] <= 320
                and 28 <= box['y'] < box['y']+box['height'] <= dock['y'] for box in boxes.values()), (boxes, dock['y'])
@@ -324,6 +340,9 @@ def exercise_compact_menus(desk, record, result, profile):
              'the actual Dock popup creates its workspace and closes')
     record('the bar and both Dock menu entrances each execute the real New Desktop action')
     open_bar()
+    desk.send('key', 'End')
+    wait(lambda: bar_menu()['focused_action'] == 'Close current Desktop',
+         'End reaches the final desktop action without stepping through the list')
     bottom = focus_action('Close current Desktop')
     if not desk.remote:
         shot = desk.run/'compact-workspace-menu.png'

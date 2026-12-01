@@ -84,12 +84,39 @@ Popup {
     readonly property string title: alternatePage ? alternateTitle : "Desktops"
     signal navigate(int direction)
     function handleMenuKey(event) {
-        if (!navigationEnabled || (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) return false
-        if (event.key !== Qt.Key_Left && event.key !== Qt.Key_Right) return false
+        if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return false
+        const key = event.key
+        const pageKey = navigationEnabled && (key === Qt.Key_Left || key === Qt.Key_Right)
+        const actionKey = !alternatePage && (key === Qt.Key_Up || key === Qt.Key_Down
+            || key === Qt.Key_Home || key === Qt.Key_End)
+        if (!pageKey && !actionKey) return false
         event.accepted = true
         pointerGestureActive = false
-        if (!pendingAction.length) navigate(event.key === Qt.Key_Left ? -1 : 1)
+        if (!pendingAction.length) {
+            if (pageKey) navigate(key === Qt.Key_Left ? -1 : 1)
+            else moveDesktopFocus(key)
+        }
         return true
+    }
+    function moveDesktopFocus(key) {
+        const actions = []
+        function addActions(item) {
+            if (!item.visible || !item.enabled) return
+            if (item.operation !== undefined) {
+                actions.push(item)
+                return
+            }
+            for (const child of item.children) addActions(child)
+        }
+        addActions(desktopsPage)
+        if (!actions.length) return
+        const previous = key === Qt.Key_Up || key === Qt.Key_End
+        let index = actions.indexOf(focusedItem)
+        if (key === Qt.Key_Home) index = 0
+        else if (key === Qt.Key_End) index = actions.length - 1
+        else if (index < 0) index = previous ? actions.length - 1 : 0
+        else index = (index + (previous ? -1 : 1) + actions.length) % actions.length
+        actions[index].forceActiveFocus(previous ? Qt.BacktabFocusReason : Qt.TabFocusReason)
     }
     function focusEntry() {
         if (!visible || pendingAction.length) return
@@ -291,6 +318,7 @@ Popup {
             width: parent.width
             spacing: theme.tokens.space.none
             ColumnLayout {
+                id: desktopsPage
                 Layout.fillWidth: true
                 visible: !menu.alternatePage
                 onVisibleChanged: if (visible) menu.preparePageFocus()
