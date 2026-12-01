@@ -2036,9 +2036,7 @@ ApplicationWindow {
                                     heightLimit - topPadding - bottomPadding)
                                 readonly property bool explicitPosition: true
                                 readonly property bool trackNativePointer: true
-                                // Keep the top in place as the list and action page lay out.
-                                readonly property point parentPosition: shellWindow.popupAlongDockButton(
-                                    applicationEntry, shellWindow.dockWindowMenuWidth, heightLimit)
+                                property point parentPosition: Qt.point(0, 0)
                                 readonly property real footerHeight: (dockActionToggle.visible
                                     ? dockActionToggle.implicitHeight + windowMenuContent.spacing : 0)
                                     + (dockFailureText.visible ? dockFailureText.implicitHeight + windowMenuContent.spacing : 0)
@@ -2161,17 +2159,24 @@ ApplicationWindow {
                                     Qt.callLater(shellWindow.recordSwitcherUi)
                                 }
                                 Component.onCompleted: desktop.registerPopup(windowsMenu)
+                                function openAtEntry() {
+                                    // Read the live position after any strip scrolling. On the side,
+                                    // let Wayland constrain the requested top using the actual size.
+                                    parentPosition = shellWindow.popupAlongDockButton(applicationEntry,
+                                        shellWindow.dockWindowMenuWidth, shellWindow.verticalDock ? 0 : heightLimit)
+                                    open()
+                                }
                                 function openKey() {
-                                    if (desktop.beginPopupInput(windowsMenu, 1, desktop.capturePopupInput(), "")) open()
+                                    if (desktop.beginPopupInput(windowsMenu, 1, desktop.capturePopupInput(), "")) openAtEntry()
                                 }
                                 function openPair(press, release) {
-                                    if (desktop.beginPopupInput(windowsMenu, 0, press, release)) open()
+                                    if (desktop.beginPopupInput(windowsMenu, 0, press, release)) openAtEntry()
                                 }
                                 function openHeld(press) {
-                                    if (desktop.beginPopupInput(windowsMenu, 5, press, "")) open()
+                                    if (desktop.beginPopupInput(windowsMenu, 5, press, "")) openAtEntry()
                                 }
                                 function openAccessible() {
-                                    if (desktop.beginPopupAccessible(windowsMenu)) open()
+                                    if (desktop.beginPopupAccessible(windowsMenu)) openAtEntry()
                                 }
                                 function cancelPresses() {
                                     if (dockRetry) dockRetry.cancelActivation()

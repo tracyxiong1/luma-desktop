@@ -50,6 +50,59 @@ def exercise(desk, accessibility, orca, result, record, *, position, retry_menu)
         rows = launches()
         return rows[-1] if rows else None
 
+    def sidebar_menu_geometry(key, *, changed_from=None):
+        def placed():
+            frame = desk.control.request('metrics')['shell_popup_geometry']
+            if not frame or frame['width'] <= 0 or frame['height'] <= 0:
+                return None
+            if changed_from and frame['height'] == changed_from['frame']['height']:
+                return None
+            desktop = desk.state()
+            output = desktop['outputs'][0]
+            panel = next(w for w in desktop['windows'] if w['shell_panel'] == 'dock')
+            row = next(item['geometry'] for item in view()['dock_buttons'] if item['key'] == key)
+            anchor_y = panel['y']-panel['geometry_offset']['y']+row['y']
+            expected_y = min(anchor_y, output['height']-frame['height'])
+            if abs(frame['y']-expected_y) <= 1:
+                return dict(frame=frame, anchor_y=anchor_y, expected_y=expected_y)
+
+        return wait(placed, 'native popup aligns with the selected sidebar row or the output bottom')
+
+    def verify_sidebar_action_page(application, window):
+        key = f'application:{application["id"]}'
+
+        def menu():
+            return next((item for item in view()['window_menus'] if item['dock_id'] == application['id']), {})
+
+        def focused_window():
+            current = menu()
+            if current.get('native_focused') and any(
+                    item['window'] == str(window['id']) and item['focused'] for item in current['items']):
+                return current
+
+        desk.send('key', 'shift+F10')
+        opened = wait(focused_window, 'the selected sidebar window has native menu focus')
+        windows = sidebar_menu_geometry(key)
+        desk.send('key', 'Tab')
+        wait(lambda: menu()['desktop_action_toggle']['focused'], 'Tab reaches the Actions control')
+        desk.send('key', 'Return')
+        wait(lambda: any(item['name'] == 'Run Helper' and item['focused']
+                         for item in menu()['desktop_actions']), 'the Actions page focuses Run Helper')
+        actions = sidebar_menu_geometry(key, changed_from=windows)
+        desk.send('key', 'Tab')
+        back = wait(lambda: button if (button := menu()['desktop_action_toggle'])['focused'] else None,
+                    'Tab reaches the Back control')
+        dock = next(w for w in desk.state()['windows'] if w['shell_panel'] == 'dock')
+        desk.click(dock, back)
+        returned = wait(focused_window, 'clicking Back restores the selected window')
+        assert returned['opening'] == opened['opening']
+        restored = sidebar_menu_geometry(key, changed_from=actions)
+        assert restored == windows, (windows, restored)
+        desk.send('key', 'Escape')
+        wait(lambda: not menu().get('visible') and view()['dock_focus'] == key, 'Escape returns to the sidebar row')
+        record('window and Actions pages fit beside the same sidebar row, and Back restores the original layout',
+               windows=windows, actions=actions, restored=restored)
+
     def retry_from_menu(failed, original):
         def menu():
             return next((item for item in view()['window_menus'] if item['dock_id'] == failed['id']), {})
@@ -67,6 +120,10 @@ def exercise(desk, accessibility, orca, result, record, *, position, retry_menu)
             assert popup['launch_failure'] == 'Application exited with code 28'
             control = accessibility.node('Retry', 'menu item', focused=True)
             assert popup['launch_failure'] in control['description']
+            if vertical:
+                placement = sidebar_menu_geometry(f'application:{failed["id"]}')
+                if capture_menu:
+                    record('the short Retry menu opens beside its original sidebar row', placement=placement)
             if capture_menu:
                 from capture import capture
 
@@ -278,6 +335,8 @@ def exercise(desk, accessibility, orca, result, record, *, position, retry_menu)
     assert running['name'] == f'Activate {NAME}' and '1 window.' in running['description'], running
     visual('running')
     spoken = orca.hear(checkpoint, f'Activate {NAME}')
+    if vertical and retry_menu:
+        verify_sidebar_action_page(ready, window)
     desk.send('key', 'space')
     wait(lambda: desk.window('org.luma.LauncherProbe')['active'] and not desk.state()['dock_keyboard']['active'],
          'the running Dock item activates the retried window')
