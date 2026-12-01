@@ -141,9 +141,10 @@ impl Luma {
             }
             window.clone()
         });
+        let held_resize = self.held_x11_resize_window();
         let windows: Vec<_> = self.space.elements().cloned().collect();
         for window in windows {
-            if held_window.as_ref() == Some(&window) {
+            if held_window.as_ref() == Some(&window) || held_resize.as_ref() == Some(&window) {
                 self.update_window_scale(&window);
                 continue;
             }

@@ -26,7 +26,7 @@ CLOSE_DISABLED_COLOR = (135, 146, 163)
 
 
 def exercise(desk, client, result, *, mixed_dpi=False, resize_edges=False,
-             resize_cancel=False, resize_hints=False):
+             resize_cancel=False, resize_hints=False, resize_reflow=False):
     session = desk.session
     x11 = dict(os.environ, DISPLAY=session['xwayland_display'], XAUTHORITY=session['xwayland_authority'])
     xid = client.create('Luma Live Decoration Probe')
@@ -370,6 +370,67 @@ def exercise(desk, client, result, *, mixed_dpi=False, resize_edges=False,
     input_letter('b', 30)
     frame().crop((*position, position[0]+width, position[1]+32)).save(desk.run.parent/'caption.png')
 
+    if resize_reflow:
+        def change_output(w, h):
+            dimensions = dict(width=w, height=h, scale=1.0)
+            reply = (desk.remote.configure_output(**dimensions) if desk.remote else
+                     desk.control.request('configure_output', **dimensions))
+            assert reply['status'] == 'accepted', reply
+            output = wait(lambda: o if (o := desk.state()['outputs'][0])['presented_configuration_id']
+                          == reply['configuration_id'] else None, f'the {w}x{h} output is presented')
+            outputs[:] = [output]
+            return output['work_area']
+
+        def resize(rect, dw, dh):
+            x, y, w, h = rect
+            px, py = pixel(x+w+2, y+h+2)
+            desk.send('mousemove', px, py, 'mousedown', 1)
+            wait(lambda: desk.control.request('metrics')['pointer_grabbed'], 'the outer grip owns the drag')
+            desk.send('mousemove', *pixel(x+w+2+dw, y+h+2+dh))
+            target = [x, y, w+dw, h+dh]
+            presented(30, target, f'the held grip paints {target[2:]}')
+            return target
+
+        change_output(1280, 800)
+        x, y = position
+        desk.send('mousemove', *pixel(x+100, y+15), 'mousedown', 1)
+        try:
+            wait(lambda: desk.control.request('metrics')['pointer_grabbed'], 'the title drag begins')
+            desk.send('mousemove', *pixel(460, 245))
+            position[:] = [360, 230]
+            floating(30, 'the real Xlib title drag positions the resize fixture')
+        finally:
+            desk.send('mouseup', 1)
+        wait(lambda: not desk.control.request('metrics')['pointer_grabbed'], 'the title drag ends')
+        start = [*position, width, height+30]
+
+        for w, h, action in ((640, 480, 'release'), (940, 700, 'release'), (640, 480, 'cancel')):
+            dw, dh = (420, 180) if start[2] == width else (32, 20)
+            try:
+                dragged = resize(start, dw, dh)
+                work = change_output(w, h)
+                assert desk.control.request('metrics')['pointer_grabbed']
+                if action == 'cancel':
+                    desk.send('key', 'Escape')
+            finally:
+                desk.send('mouseup', 1)
+            wait(lambda: not desk.control.request('metrics')['pointer_grabbed'], 'the resize press is drained')
+            wanted = start if action == 'cancel' else dragged
+            fit_w = min(wanted[2], work['width'])
+            fit_h = min(wanted[3], work['height'])
+            final = [min(wanted[0], work['x']+work['width']-fit_w),
+                     min(wanted[1], work['y']+work['height']-fit_h), fit_w, fit_h]
+            result.setdefault('resize_output_changes', []).append(dict(
+                action=action, work_area=work, preferred=wanted, fit=final, actual=current()))
+            presented(30, final, f'{action} fits the frame within the {w}x{h} output')
+            change_output(1280, 800)
+            presented(30, wanted, f'wide output restores the {wanted[2:]} frame after {action}')
+            start = wanted
+
+        width, height = start[2], start[3]-30
+        input_letter('r', 30)
+        return
+
     if mixed_dpi:
         assert [o['scale'] for o in outputs] == [1, 1.5]
         assert all(o['y'] == 0 and o['rotation'] == 0 for o in outputs)
@@ -603,9 +664,12 @@ def main():
     parser.add_argument('--resize-edges', action='store_true')
     parser.add_argument('--resize-cancel', action='store_true')
     parser.add_argument('--resize-hints', action='store_true')
+    parser.add_argument('--resize-reflow', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--report-dir', required=True, type=Path)
     args = parser.parse_args()
+    if args.resize_reflow and args.mixed_dpi:
+        parser.error('--resize-reflow requires a single output')
     report = args.report_dir.resolve()
     report.mkdir(mode=0o700)
     result = dict(passed=False, remote=args.remote, mixed_dpi=args.mixed_dpi, checks={})
@@ -634,7 +698,8 @@ def main():
                         desk = SESSION['Desktop'](report/'session', session, control, peer)
                         exercise(desk, client, result, mixed_dpi=args.mixed_dpi,
                                  resize_edges=args.resize_edges or args.resize_cancel or args.resize_hints,
-                                 resize_cancel=args.resize_cancel, resize_hints=args.resize_hints)
+                                 resize_cancel=args.resize_cancel, resize_hints=args.resize_hints,
+                                 resize_reflow=args.resize_reflow)
                     finally:
                         client.close()
                         peer = desk.remote if desk is not None else peer

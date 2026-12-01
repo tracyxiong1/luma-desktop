@@ -65,22 +65,31 @@ pub struct ResizeSurfaceGrab {
     initial_rect: Rectangle<i32, Logical>,
     presentation_scale: f64,
     last_window_size: Size<i32, Logical>,
+    initial_x11_work_area: Option<Rectangle<i32, Logical>>,
 }
 
 impl Luma {
+    pub(crate) fn held_x11_resize_window(&self) -> Option<Window> {
+        self.seat.get_pointer()?.with_grab(|_, grab| {
+            let resize = grab.downcast_ref::<ResizeSurfaceGrab>()?;
+            resize.window.x11_surface()?;
+            Some(resize.window.clone())
+        })?
+    }
+
     pub(crate) fn cancel_interactive_resize(&mut self) -> bool {
         let Some(pointer) = self.seat.get_pointer() else {
             return false;
         };
-        let Some((window, initial_rect, edges, x11_resized)) = pointer
+        let Some((window, initial_rect, edges, resized, initial_x11_work_area)) = pointer
             .with_grab(|_, grab| {
                 let resize = grab.downcast_ref::<ResizeSurfaceGrab>()?;
                 Some((
                     resize.window.clone(),
                     resize.initial_rect,
                     resize.edges,
-                    resize.window.x11_surface().is_some()
-                        && resize.last_window_size != resize.initial_rect.size,
+                    resize.last_window_size != resize.initial_rect.size,
+                    resize.initial_x11_work_area,
                 ))
             })
             .flatten()
@@ -120,8 +129,11 @@ impl Luma {
                 });
                 self.needs_redraw = true;
             }
-        } else if x11_resized {
-            self.restore_cancelled_x11_resize(&window, initial_rect);
+        } else {
+            let refit = self.window_work_area(&window) != initial_x11_work_area;
+            if resized || refit {
+                self.finish_x11_resize(&window, initial_rect, true, refit);
+            }
         }
         true
     }
@@ -149,6 +161,7 @@ impl ResizeSurfaceGrab {
         edges: ResizeEdge,
         initial_window_rect: Rectangle<i32, Logical>,
         presentation_scale: f64,
+        initial_x11_work_area: Option<Rectangle<i32, Logical>>,
     ) -> Self {
         let initial_rect = initial_window_rect;
 
@@ -169,6 +182,7 @@ impl ResizeSurfaceGrab {
             initial_rect,
             presentation_scale,
             last_window_size: initial_rect.size,
+            initial_x11_work_area,
         }
     }
 }
@@ -294,10 +308,14 @@ impl PointerGrab<Luma> for ResizeSurfaceGrab {
             handle.unset_grab(self, data, event.serial, event.time, true);
 
             let Some(xdg) = self.window.toplevel() else {
-                if self.last_window_size != self.initial_rect.size {
-                    data.checkpoint_x11_document_resize(
+                let refit = data.window_work_area(&self.window) != self.initial_x11_work_area;
+                let resized = self.last_window_size != self.initial_rect.size;
+                if resized || refit {
+                    data.finish_x11_resize(
                         &self.window,
                         self.x11_rect(self.last_window_size),
+                        !resized,
+                        refit,
                     );
                 }
                 return;

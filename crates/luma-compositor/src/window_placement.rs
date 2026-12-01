@@ -1209,24 +1209,6 @@ impl Luma {
         }
     }
 
-    pub(crate) fn checkpoint_x11_document_resize(
-        &mut self,
-        window: &Window,
-        rect: Rectangle<i32, Logical>,
-    ) {
-        let Some((key, _)) = self.placement_key(window) else {
-            return;
-        };
-        if self.window_placements.owners.get(&key) != Some(window) {
-            return;
-        }
-        // Use the same X11 configure and buffer acknowledgement as a tile.
-        let mut layout = WindowLayout::restored(rect, (false, false), false, None);
-        layout.save_on_commit = true;
-        self.window_layouts.insert(window.clone(), layout);
-        self.configure_x11_layout(window);
-    }
-
     pub(crate) fn save_window_workspace(&mut self, window: &Window) {
         let Some((key, identity)) = self.placement_key(window) else {
             return;

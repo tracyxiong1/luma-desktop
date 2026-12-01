@@ -370,10 +370,12 @@ impl Luma {
         self.send_x11_layout(window, surface, target.rect);
     }
 
-    pub(crate) fn restore_cancelled_x11_resize(
+    pub(crate) fn finish_x11_resize(
         &mut self,
         window: &Window,
-        original: Rectangle<i32, Logical>,
+        preferred: Rectangle<i32, Logical>,
+        restore: bool,
+        refit: bool,
     ) {
         let Some(surface) = window.x11_surface() else {
             return;
@@ -387,13 +389,20 @@ impl Luma {
         {
             return;
         }
-        // Wait for the restored buffer and X11 geometry. Neither a late
-        // intermediate resize nor the drained release may save a placement.
-        self.window_layouts.insert(
-            window.clone(),
-            WindowLayout::restored(original, (false, false), false, None),
-        );
-        self.send_x11_layout(window, surface, original);
+        let save = !restore && self.owns_window_placement(window);
+        if !restore && !save && !refit {
+            return;
+        }
+        // The fit and the placement checkpoint both wait for confirmed X11
+        // geometry and a matching buffer. The floating rectangle stays preferred.
+        let mut layout = WindowLayout::restored(preferred, (false, false), false, None);
+        layout.save_on_commit = save;
+        self.window_layouts.insert(window.clone(), layout);
+        if refit || !restore {
+            self.configure_x11_layout(window);
+        } else {
+            self.send_x11_layout(window, surface, preferred);
+        }
     }
 
     pub(crate) fn move_x11_floating_window(

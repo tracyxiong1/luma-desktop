@@ -346,7 +346,8 @@ impl Luma {
         self.window_placements.cancel_secondary_restore(&window);
         self.floating_position_offsets.remove(&window);
         self.cancel_output_fit(&window);
-        let grab = ResizeSurfaceGrab::start(start_data, window, edges, rect, scale);
+        let work_area = self.window_work_area(&window);
+        let grab = ResizeSurfaceGrab::start(start_data, window, edges, rect, scale, work_area);
         self.seat.get_pointer().unwrap().set_grab(
             self,
             grab,

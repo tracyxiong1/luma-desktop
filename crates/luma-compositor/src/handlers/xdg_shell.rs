@@ -266,6 +266,7 @@ impl XdgShellHandler for Luma {
                 edges,
                 Rectangle::new(initial_window_location, initial_window_size),
                 scale,
+                None,
             );
 
             pointer.set_grab(self, grab, serial, Focus::Clear);
