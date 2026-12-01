@@ -22,13 +22,13 @@ APP_ID = 'org.luma.Settings'
 DESKTOP_ID = APP_ID + '.desktop'
 
 
-def delay_settings_connection(run, hold):
+def delay_settings_connection(run, hold, product):
     wrapper = run/'settings-layout-fixture.py'
     wrapper.write_text(f"""
 from pathlib import Path
 import sys
 
-sys.path.insert(0, {str(ROOT/'settings')!r})
+sys.path.insert(0, {str(product/'settings')!r})
 from main import Displays, QTimer, main
 
 hold = Path({str(hold)!r})
@@ -52,12 +52,12 @@ raise SystemExit(main())
     data = run/'data'
     entry = data/'applications'/DESKTOP_ID
     argv = read_entry(DESKTOP_ID, entry, {}).argv({})
-    argv[argv.index(str(ROOT/'settings/main.py'))] = str(wrapper)
+    argv[argv.index(str(product/'settings/main.py'))] = str(wrapper)
     install_fixture_entry(data, DESKTOP_ID, 'System Settings', argv,
                           visible=True, app_ids=[APP_ID])
 
 
-def exercise(desk, remote, result, record):
+def exercise(desk, remote, result, record, product):
     if remote:
         reply = remote.configure_output(640, 480, 1.5)
     else:
@@ -69,7 +69,7 @@ def exercise(desk, remote, result, record):
     area = output['work_area']
     result['work_area'] = area
     hold = desk.run/'settings-layout.hold'
-    delay_settings_connection(desk.run, hold)
+    delay_settings_connection(desk.run, hold, product)
 
     def view():
         return SESSION['read'](desk.run/'display-settings.json')
@@ -178,6 +178,9 @@ def exercise_compact(desk, result, record, accessibility=None):
     shown = wait(lambda: state if (state := ui())['compact_width'] and state['viewport']['width'] == window['width']
                  and len(state['display_output_lines']) == 2 and '320 × 480' in state['display_output_lines'][0]
                  else None, 'display summaries and compact layout commit')
+    model = view()['model']
+    assert (model['output']['width'], model['output']['height'], model['dirty']) == (320, 480, False)
+    assert not any(event['event'] == 'queued' for event in view()['events'])
     assert inside(shown['viewport'], client) and inside(shown['sections_button'], client)
     assert inside(shown['finder']['field'], client) and all(inside(box, shown['viewport']) for box in shown['display_output_boxes'])
     assert '256 × 384 · 125%' in shown['display_output_lines'][1]
@@ -394,6 +397,7 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--compact-primary', action='store_true')
     parser.add_argument('--arrangement-atspi', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     if args.arrangement_atspi and not args.compact_primary:
         parser.error('--arrangement-atspi requires --compact-primary')
@@ -402,25 +406,33 @@ def main():
     run = report/'live'
     home = report/'home'
     home.mkdir()
-    paths = ('settings/main.py', 'settings/Displays.qml', 'settings/DisplayArrangement.qml',
-             'settings/SettingsFinder.qml', 'scripts/output_observer.py', 'scripts/capture.py',
-             'scripts/verify-settings-initial-layout.py', 'scripts/verify-shell-accessibility.py',
-             'tests/clients/atspi_probe.py')
+    product_paths = ('settings/main.py', 'settings/Displays.qml', 'settings/DisplayArrangement.qml',
+                     'settings/SettingsFinder.qml', 'scripts/output_observer.py')
+    harness_paths = ('scripts/capture.py', 'scripts/verify-settings-initial-layout.py',
+                     'scripts/verify-shell-accessibility.py', 'tests/clients/atspi_probe.py')
+    product, bundle, launch = ROOT, None, SESSION['launch']
+    if args.installed_bundle:
+        product, bundle, launch = SESSION['installed_launch'](*args.installed_bundle)
+    sources = {path: hashlib.sha256((product/path).read_bytes()).hexdigest() for path in product_paths}
+    sources.update({path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in harness_paths})
     result = dict(passed=False, remote=args.remote_input, compact_primary=args.compact_primary,
-                  atspi=args.arrangement_atspi, checks=[],
-                  sources={path:hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths})
+                  atspi=args.arrangement_atspi, checks=[], sources=sources)
+    if bundle:
+        result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
 
     def record(name):
         result['checks'].append(name)
         print(name, flush=True)
 
     try:
-        flags = ('--profile','release') if args.remote_input else ('--profile','release','--max-output-size','3200x2400')
+        flags = ('--profile', bundle['profile'] if bundle else 'release')
+        if not args.remote_input:
+            flags += ('--max-output-size', '3200x2400')
         if args.compact_primary:
             flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
         environment = {'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'} if args.arrangement_atspi else None
-        with SESSION['launch'](run, home, None, remote=args.remote_input, demo=False,
-                               extra_args=flags, extra_env=environment) as (process, session):
+        with launch(run, home, None, remote=args.remote_input, demo=False,
+                    extra_args=flags, extra_env=environment) as (process, session):
             result['core'] = session['compositor_build']
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
@@ -433,7 +445,7 @@ def main():
                     if args.compact_primary:
                         exercise_compact(desk, result, record, accessibility)
                     else:
-                        exercise(desk, remote, result, record)
+                        exercise(desk, remote, result, record, product)
                 finally:
                     if accessibility:
                         accessibility.close()
@@ -443,6 +455,17 @@ def main():
         assert process.returncode == 0
         if args.arrangement_atspi:
             assert result['atspi_exit'] == 0
+        if args.compact_primary:
+            launches = SESSION['read'](run/'application-service-state.json')['launches']
+            logs = [run/'applications'/row['instance']/'output.log' for row in launches
+                    if row['desktop_id'] == DESKTOP_ID and row['pid']]
+            assert logs and all(path.is_file() for path in logs)
+            warnings = [line for path in logs for line in path.read_text().splitlines()
+                        if 'Binding loop detected for property' in line]
+            result['binding_warnings'] = warnings
+            draft_warnings = [line for line in warnings if 'property "displayState"' in line]
+            assert not draft_warnings, draft_warnings
+            record('host resizing synchronizes the display draft without a displayState binding loop')
         result['passed'] = True
     except Exception:
         result['error'] = traceback.format_exc()

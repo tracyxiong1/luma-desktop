@@ -96,6 +96,32 @@ ApplicationWindow {
         }
     }
     readonly property var displayState: displays.model
+    component DisplayDimension: SpinBox {
+        required property string axis
+        required property int minimum
+        Layout.fillWidth: true
+        from: minimum
+        to: Math.max(minimum, window.displayState["max_" + axis])
+        stepSize: 4
+        editable: true
+        value: draftValue()
+        enabled: window.displayState.can_edit
+        Component.onCompleted: displays.watchEditor(contentItem)
+
+        function draftValue() {
+            return Math.max(from, Math.min(to, window.displayState.draft[axis]))
+        }
+        function submitValue() {
+            if (value === draftValue()) return
+            const draft = window.displayState.draft
+            displays.edit(axis === "width" ? value : draft.width,
+                          axis === "height" ? value : draft.height, draft.scale)
+        }
+        onValueModified: submitValue()
+        // The AT-SPI Value setter also changes value. Wait for the bound
+        // range and draft to settle before treating a difference as an edit.
+        onValueChanged: Qt.callLater(submitValue)
+    }
     function outputEncoding(output) {
         if (!output || output.color_encoding !== "srgb") return ""
         const refresh = output.refresh_millihz ? " · " + (output.refresh_millihz / 1000) + " Hz virtual mode" : ""
@@ -1021,32 +1047,18 @@ ApplicationWindow {
                     Layout.leftMargin: theme.tokens.space.page; Layout.rightMargin: theme.tokens.space.page
                     columnSpacing: theme.tokens.space.section; rowSpacing: theme.tokens.space.control
                     Label { text: "Desktop width" }
-                    SpinBox {
+                    DisplayDimension {
                         id: desktopWidth
-                        Layout.fillWidth: true
-                        from: 640; to: Math.max(640, window.displayState.max_width); stepSize: 4; editable: true
-                        value: window.displayState.draft.width
-                        enabled: window.displayState.can_edit
-                        Component.onCompleted: displays.watchEditor(contentItem)
+                        axis: "width"
+                        minimum: 640
                         Accessible.name: "Desktop width"
-                        onValueChanged: {
-                            if (value !== window.displayState.draft.width)
-                                displays.edit(value, window.displayState.draft.height, window.displayState.draft.scale)
-                        }
                     }
                     Label { text: "Desktop height" }
-                    SpinBox {
+                    DisplayDimension {
                         id: desktopHeight
-                        Layout.fillWidth: true
-                        from: 480; to: Math.max(480, window.displayState.max_height); stepSize: 4; editable: true
-                        value: window.displayState.draft.height
-                        enabled: window.displayState.can_edit
-                        Component.onCompleted: displays.watchEditor(contentItem)
+                        axis: "height"
+                        minimum: 480
                         Accessible.name: "Desktop height"
-                        onValueChanged: {
-                            if (value !== window.displayState.draft.height)
-                                displays.edit(window.displayState.draft.width, value, window.displayState.draft.scale)
-                        }
                     }
                     Label { text: "Scale" }
                     ComboBox {
