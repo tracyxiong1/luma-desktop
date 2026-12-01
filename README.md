@@ -574,6 +574,7 @@ Dock 现按应用实例显示，主按钮激活最近使用的窗口；数量按
 在 Launcher 中选中搜索结果后，可打开 **Actions**，直接固定或移除应用。键盘按 → 进入 **Actions**，按 ← 返回原搜索结果。
 应用按钮放不下时，把指针移到应用条上，往下滚动鼠标滚轮可查看后续应用，往上滚动可返回开头。[Dock 滚轮验证](docs/verification/2026-11-21-m1-dock-scroll-settle.md#用普通鼠标滚轮浏览溢出的应用)
 窗口菜单支持方向键、Enter 和 Escape；Dock 的完整键盘导航与无障碍仍未验收。
+Dock 与顶栏的窗口菜单按当前窗口状态启用操作。应用自行改变状态时，已经失效的按键会取消，Dock 将焦点交回同一个窗口行。
 逐窗菜单从 Dock 向主屏内侧展开。窗口列表可以滚动，按方向键会把当前窗口滚入视野。空间足够时显示所选窗口的预览。[窄屏逐窗菜单验证](docs/verification/2026-11-06-m1-dock-applications.md#窄屏逐窗菜单)
 对声明桌面动作的应用，右键 Dock 按钮或用键盘打开应用菜单，再选择 **Actions**。有窗口时可从最后一个窗口项按 ↓ 到达 **Actions**，进入后按 ← 或选 **Back** 返回原窗口列表。仍在运行但没有窗口的应用会直接显示动作。[Dock 桌面动作验证](docs/verification/2026-11-19-m1-dock-desktop-actions.md)
 逐窗菜单选择原父窗口，再由合成器把焦点交给其模态窗口。新对话框晚于首帧取得 Wayland 窗口归属时，也会重新检查焦点。原生与认证 RFB 的 Qt 模态专项各通过 14 项，包括后台对话框和 Dock 期间的归属变化。`python3 scripts/verify-modal.py` 与附加 `--remote-input` 分别运行相同矩阵。[模态焦点验证](docs/verification/2026-11-19-m1-native-modal-admission.md)
