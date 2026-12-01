@@ -25,7 +25,8 @@ CLOSE_COLOR = (32, 40, 56)
 CLOSE_DISABLED_COLOR = (135, 146, 163)
 
 
-def exercise(desk, client, result, *, mixed_dpi=False, resize_edges=False, resize_cancel=False):
+def exercise(desk, client, result, *, mixed_dpi=False, resize_edges=False,
+             resize_cancel=False, resize_hints=False):
     session = desk.session
     x11 = dict(os.environ, DISPLAY=session['xwayland_display'], XAUTHORITY=session['xwayland_authority'])
     xid = client.create('Luma Live Decoration Probe')
@@ -220,6 +221,69 @@ def exercise(desk, client, result, *, mixed_dpi=False, resize_edges=False, resiz
             return expected
 
         base = [*position, width, height+30]
+        if resize_hints:
+            x, y, w, h = base
+
+            def hints(tag, **limits):
+                client.set_size_hints(xid, **limits)
+                command('xprop', '-id', str(xid), '-f', '_NET_WM_NAME', '8u', '-set', '_NET_WM_NAME', tag)
+                wait(lambda: current()['title'] == tag, 'the XWM applies the earlier size hints')
+
+            def begin(point):
+                desk.send('mousemove', *pixel(*point), 'mousedown', 1)
+                wait(lambda: desk.control.request('metrics')['pointer_grabbed'], 'the constrained drag starts')
+
+            def end():
+                desk.send('mouseup', 1)
+                wait(lambda: not desk.control.request('metrics')['pointer_grabbed'], 'the constrained drag releases')
+
+            limits = dict(minimum=(100, 100), maximum=(340, 240), base=(0, 0))
+            hints('Resize increments', **limits, increments=(20, 10))
+            point = (x+w+2, y+h//2)
+            begin(point)
+            try:
+                for dx, expected, name in ((14, 320, 'step up'), (6, 300, 'same step'),
+                                           (44, 340, 'maximum'), (-240, 100, 'minimum')):
+                    desk.send('mousemove', *pixel(point[0]+dx, point[1]))
+                    presented(30, [x, y, expected, h], f'live X11 width matches its {name}')
+                hints('Updated increments', **limits, increments=(30, 10))
+                desk.send('mousemove', *pixel(point[0]+24, point[1]))
+                presented(30, [x, y, 330, h], 'the held resize uses the new width increment')
+                desk.send('mousemove', *pixel(*point))
+                floating(30, 'the original width is reachable on the new grid')
+            finally:
+                result['last_hinted_frame'] = current()
+                end()
+
+            limits['base'] = (100, 0)
+            hints('Resize base and aspect', **limits, increments=(20, 10), aspect=(1, 1, 1, 1))
+            begin(point)
+            try:
+                desk.send('mousemove', *pixel(point[0]+24, point[1]), 'sleep', .15)
+                floating(30, 'one edge preserves its other axis at the exact aspect ratio')
+            finally:
+                end()
+            point = (x-2, y-2)
+            begin(point)
+            try:
+                desk.send('mousemove', *pixel(point[0]-38, point[1]-24))
+                presented(30, [x-40, y-40, w+40, h+40],
+                          'the corner follows the base-adjusted aspect and both increments')
+                desk.send('mousemove', *pixel(*point))
+                floating(30, 'the opposite corner stays anchored while returning on the hinted grid')
+            finally:
+                end()
+            point = (x+w+2, y+h//2)
+            begin(point)
+            try:
+                hints('Contradictory resize limits', minimum=(360, 100), maximum=(340, 240))
+                desk.send('mousemove', *pixel(point[0]+24, point[1]), 'sleep', .15)
+                floating(30, 'contradictory bounds retain the last usable frame')
+            finally:
+                end()
+            hints('Luma Live Decoration Probe')
+            input_letter('m', 30)
+
         if resize_cancel:
             x, y, w, h = base
             point = (x-2, y-2)
@@ -538,6 +602,7 @@ def main():
     parser.add_argument('--mixed-dpi', action='store_true')
     parser.add_argument('--resize-edges', action='store_true')
     parser.add_argument('--resize-cancel', action='store_true')
+    parser.add_argument('--resize-hints', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--report-dir', required=True, type=Path)
     args = parser.parse_args()
@@ -568,8 +633,8 @@ def main():
                     try:
                         desk = SESSION['Desktop'](report/'session', session, control, peer)
                         exercise(desk, client, result, mixed_dpi=args.mixed_dpi,
-                                 resize_edges=args.resize_edges or args.resize_cancel,
-                                 resize_cancel=args.resize_cancel)
+                                 resize_edges=args.resize_edges or args.resize_cancel or args.resize_hints,
+                                 resize_cancel=args.resize_cancel, resize_hints=args.resize_hints)
                     finally:
                         client.close()
                         peer = desk.remote if desk is not None else peer

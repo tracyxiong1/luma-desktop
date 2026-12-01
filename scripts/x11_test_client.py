@@ -24,6 +24,13 @@ class Event(C.Union):
                 ('padding', C.c_long * 24)]
 
 
+class SizeHints(C.Structure):
+    _fields_ = [('flags', C.c_long), ('geometry', C.c_int * 4),
+                ('minimum', C.c_int * 2), ('maximum', C.c_int * 2),
+                ('increments', C.c_int * 2), ('aspect', C.c_int * 4),
+                ('base', C.c_int * 2), ('gravity', C.c_int)]
+
+
 class X11Windows:
     def __init__(self, display, authority):
         self.x = C.CDLL('libX11.so.6')
@@ -42,6 +49,7 @@ class X11Windows:
             'XInternAtom': ([C.c_void_p, C.c_char_p, C.c_int], C.c_ulong),
             'XSetWMProtocols': ([C.c_void_p, C.c_ulong, C.POINTER(C.c_ulong), C.c_int], C.c_int),
             'XDeleteProperty': ([C.c_void_p, C.c_ulong, C.c_ulong], C.c_int),
+            'XSetWMNormalHints': ([C.c_void_p, C.c_ulong, C.POINTER(SizeHints)], None),
             'XKeysymToKeycode': ([C.c_void_p, C.c_ulong], C.c_uint8),
             'XCloseDisplay': ([C.c_void_p], C.c_int),
         }
@@ -77,6 +85,15 @@ class X11Windows:
             assert self.x.XSetWMProtocols(self.display, window, C.byref(atom), 1)
         else:
             self.x.XDeleteProperty(self.display, window, self.protocols)
+        self.x.XSync(self.display, 0)
+
+    def set_size_hints(self, window, **limits):
+        hints = SizeHints()
+        flags = dict(minimum=4, maximum=5, increments=6, aspect=7, base=8)
+        for name, values in limits.items():
+            hints.flags |= 1 << flags[name]
+            getattr(hints, name)[:] = values
+        self.x.XSetWMNormalHints(self.display, window, C.byref(hints))
         self.x.XSync(self.display, 0)
 
     def events(self):

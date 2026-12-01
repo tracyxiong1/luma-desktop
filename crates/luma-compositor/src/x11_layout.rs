@@ -14,6 +14,9 @@ use crate::tiling::size_refusal;
 use crate::window_layout::WindowLayout;
 use crate::Luma;
 
+mod resize;
+pub(crate) use resize::constrain_x11_resize;
+
 struct X11LayoutTarget {
     rect: Rectangle<i32, Logical>,
     fitted: bool,

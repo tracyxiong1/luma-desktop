@@ -98,15 +98,15 @@ impl ResizeSurfaceGrab {
         &self.window
     }
 
-    fn x11_rect(&self) -> Rectangle<i32, Logical> {
+    fn x11_rect(&self, size: Size<i32, Logical>) -> Rectangle<i32, Logical> {
         let mut location = self.initial_rect.loc;
         if self.edges.intersects(ResizeEdge::LEFT) {
-            location.x += self.initial_rect.size.w - self.last_window_size.w;
+            location.x += self.initial_rect.size.w - size.w;
         }
         if self.edges.intersects(ResizeEdge::TOP) {
-            location.y += self.initial_rect.size.h - self.last_window_size.h;
+            location.y += self.initial_rect.size.h - size.h;
         }
-        Rectangle::new(location, self.last_window_size)
+        Rectangle::new(location, size)
     }
 
     pub fn start(
@@ -174,33 +174,32 @@ impl PointerGrab<Luma> for ResizeSurfaceGrab {
             new_window_height = (self.initial_rect.size.h as f64 + delta.y) as i32;
         }
 
-        let (min_size, max_size) = if let Some(top) = self.window.toplevel() {
-            compositor::with_states(top.wl_surface(), |states| {
-                let mut guard = states.cached_state.get::<SurfaceCachedState>();
-                let data = guard.current();
-                (data.min_size, data.max_size)
-            })
-        } else {
-            let caption = self
-                .window
-                .x11_surface()
-                .map_or(0, |x| x.server_caption_height());
-            let hints = self
-                .window
-                .x11_surface()
-                .and_then(|x| x.size_hints())
-                .unwrap_or_default();
-            (
-                hints
-                    .min_size
-                    .map(|(w, h)| (w, h.saturating_add(caption)).into())
-                    .unwrap_or_else(|| (0, caption + 1).into()),
-                hints
-                    .max_size
-                    .map(|(w, h)| (w, if h > 0 { h.saturating_add(caption) } else { h }).into())
-                    .unwrap_or_default(),
-            )
-        };
+        if let Some(x11) = self.window.x11_surface() {
+            let Some(size) = crate::x11_layout::constrain_x11_resize(
+                x11,
+                (new_window_width.max(1), new_window_height.max(1)).into(),
+                self.last_window_size,
+                self.edges.intersects(ResizeEdge::LEFT | ResizeEdge::RIGHT),
+                self.edges.intersects(ResizeEdge::TOP | ResizeEdge::BOTTOM),
+            ) else {
+                return;
+            };
+            let rect = self.x11_rect(size);
+            if x11.geometry() != rect {
+                if x11.configure(rect).is_err() {
+                    return;
+                }
+                data.map_window_with_scale(&self.window, rect.loc);
+            }
+            self.last_window_size = size;
+            return;
+        }
+        let xdg = self.window.toplevel().unwrap();
+        let (min_size, max_size) = compositor::with_states(xdg.wl_surface(), |states| {
+            let mut guard = states.cached_state.get::<SurfaceCachedState>();
+            let data = guard.current();
+            (data.min_size, data.max_size)
+        });
 
         let min_width = min_size.w.max(1);
         let min_height = min_size.h.max(1);
@@ -221,13 +220,6 @@ impl PointerGrab<Luma> for ResizeSurfaceGrab {
             new_window_height.max(min_height).min(max_height),
         ));
 
-        if let Some(x11) = self.window.x11_surface() {
-            let rect = self.x11_rect();
-            let _ = x11.configure(rect);
-            data.map_window_with_scale(&self.window, rect.loc);
-            return;
-        }
-        let xdg = self.window.toplevel().unwrap();
         xdg.with_pending_state(|state| {
             state.states.set(xdg_toplevel::State::Resizing);
             state.size = Some(self.last_window_size);
@@ -264,7 +256,10 @@ impl PointerGrab<Luma> for ResizeSurfaceGrab {
 
             let Some(xdg) = self.window.toplevel() else {
                 if self.last_window_size != self.initial_rect.size {
-                    data.checkpoint_x11_document_resize(&self.window, self.x11_rect());
+                    data.checkpoint_x11_document_resize(
+                        &self.window,
+                        self.x11_rect(self.last_window_size),
+                    );
                 }
                 return;
             };
