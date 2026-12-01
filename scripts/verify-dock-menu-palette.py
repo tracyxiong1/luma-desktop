@@ -61,7 +61,8 @@ def exercise(desk, preference, source, base, result):
                   'the same Notes process opens a second window')
     assert first['pid'] == second['pid']
     menu, opened, _ = open_window_menu(desk.control, desk.run, first['id'], desk.send)
-    selected = next(row for row in opened['items'] if row['focused'])['window']
+    selected = wait(lambda: next((row['window'] for row in (menu() or {}).get('items', []) if row['focused']), None),
+                    'the opened Dock menu focuses its original window row')
     desk.send('key', 'Right')
 
     def focused_menu():

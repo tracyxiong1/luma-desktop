@@ -2644,7 +2644,8 @@ ApplicationWindow {
                                             onCurrentIndexChanged: windowsMenu.refreshSelectedWindow()
                                             Repeater {
                                                 id: windowItems
-                                                model: applicationInfo.windowsModel
+                                                // Hidden menus need no live delegates or focus targets.
+                                                model: windowsMenu.visible ? applicationInfo.windowsModel : null
                                                 delegate: ItemDelegate {
                                                     id: windowItem
                                                     required property int index
@@ -2788,13 +2789,14 @@ ApplicationWindow {
                                         rowSpacing: theme.tokens.space.xs
                                         Repeater {
                                             id: windowStateItems
-                                            model: [{operation: "minimize", label: "Minimize"},
+                                            model: windowsMenu.visible ? [{operation: "minimize", label: "Minimize"},
                                                 {operation: "maximize", label: "Fill"},
                                                 {operation: "unmaximize", label: "Restore from Fill"},
                                                 {operation: "fullscreen", label: "Full Screen"},
                                                 {operation: "unfullscreen", label: "Exit Full Screen"},
                                                 {operation: "move_to_other_display", label: "Move to Other Display"}]
                                                 .concat(Array.from(desktop.tileMenuActions), [{operation: "close", label: qsTr("Close Window")}])
+                                                : []
                                             delegate: DockMenuButton {
                                                 id: windowStateButton
                                                 required property var modelData
