@@ -17,6 +17,21 @@ const modifierFlags = new Map([
 ]);
 // DOM orders right before middle in buttons. RFB orders them by button number.
 const mouseButtonBits = [1, 4, 2];
+// Inverse of the rotation already applied to each output in the RFB canvas.
+const previewTransforms = {
+  0: [1, 0, 0, 1],
+  90: [0, -1, 1, 0],
+  180: [-1, 0, 0, -1],
+  270: [0, 1, -1, 0],
+};
+
+function rotatedBoundsOrigin([a, b, c, d], x, width, height) {
+  return [
+    a * x + Math.min(0, a * width) + Math.min(0, c * height),
+    b * x + Math.min(0, b * width) + Math.min(0, d * height),
+  ];
+}
+
 const SLOW_RFB_ROUND_TRIP_MS = 120;
 const NARROW_DOWNLOAD_BITS_PER_SECOND = 3_000_000;
 const CONNECTION_END_MESSAGES = {
@@ -224,13 +239,18 @@ class ClearRFB extends RFB {
     const region = this.previewRegions?.[this.previewView];
     const native = 1 / (region?.scale || this.framebufferScale || 1);
     if (region) {
+      const matrix = previewTransforms[region.rotation];
+      const sideways = matrix[0] === 0;
+      const width = sideways ? region.height : region.width;
+      const height = sideways ? region.width : region.height;
       const size = this._screenSize();
-      const scale = this._scaleViewport ? Math.min(native, size.w / region.width, size.h / region.height) : native;
+      const scale = this._scaleViewport ? Math.min(native, size.w / width, size.h / height) : native;
       this._display.scale = scale;
       this.previewFrame.toggleAttribute('data-cropped', true);
-      this.previewFrame.style.width = `${region.width * scale}px`;
-      this.previewFrame.style.height = `${region.height * scale}px`;
-      this.previewContent.style.left = `${-region.x * scale}px`;
+      this.previewFrame.style.width = `${width * scale}px`;
+      this.previewFrame.style.height = `${height * scale}px`;
+      const [left, top] = rotatedBoundsOrigin(matrix, region.x, region.width, region.height);
+      this.previewContent.style.transform = `matrix(${matrix.join(',')},${-left * scale},${-top * scale})`;
     } else if (this._scaleViewport) {
       const size = this._screenSize();
       this._display.autoscale(size.w, size.h);
@@ -241,10 +261,11 @@ class ClearRFB extends RFB {
     this._fixScrollbars();
   }
   updatePreviewRegions(primary, secondary) {
+    const region = (output, x) => ({
+      x, width: output.physical_width, height: output.physical_height, scale: output.scale, rotation: output.rotation,
+    });
     this.previewRegions = secondary ? {
-      primary: { x: 0, width: primary.physical_width, height: primary.physical_height, scale: primary.scale },
-      secondary: { x: primary.physical_width, width: secondary.physical_width,
-        height: secondary.physical_height, scale: secondary.scale },
+      primary: region(primary, 0), secondary: region(secondary, primary.physical_width),
     } : {};
   }
   selectPreview(view) {
@@ -253,7 +274,7 @@ class ClearRFB extends RFB {
       this.previewView = view;
       if (view === 'all') {
         this.previewFrame.removeAttribute('data-cropped');
-        this.previewFrame.style.width = this.previewFrame.style.height = this.previewContent.style.left = '';
+        this.previewFrame.style.width = this.previewFrame.style.height = this.previewContent.style.transform = '';
       }
     }
     this._updateScale();
@@ -277,9 +298,18 @@ class ClearRFB extends RFB {
   _sendMouse(x, y, mask) {
     const region = this.previewRegions[this.previewView];
     if (region) {
+      const scale = this._display.scale;
+      if (region.rotation) {
+        const matrix = previewTransforms[region.rotation];
+        const [a, b, c, d] = matrix;
+        // noVNC supplies the point relative to the rotated canvas's bounding box.
+        const [left, top] = rotatedBoundsOrigin(matrix, 0, this._fbWidth, this._fbHeight);
+        const u = x + left * scale;
+        const v = y + top * scale;
+        [x, y] = [a * u + b * v, c * u + d * v];
+      }
       // Captured drags can leave the visible crop while the canvas still has
       // coordinates for the hidden screen. Keep their endpoint in view.
-      const scale = this._display.scale;
       x = Math.max((region.x + 0.5) * scale, Math.min(x, (region.x + region.width - 0.5) * scale));
       y = Math.max(0.5 * scale, Math.min(y, (region.height - 0.5) * scale));
     }

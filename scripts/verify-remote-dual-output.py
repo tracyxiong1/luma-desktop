@@ -493,10 +493,11 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result):
     record('browser drag moves the original window across the seam and updates Qt DPR',
            dpr=right['scale'], rect=dual.rect(shifted), initial_qt_screens=initial_qt['screens'])
 
-    def click_probe(output, x, y):
-        page.mouse.click(*desk.window_point(desk.window(dual.APP), output, x, y))
-        return wait(lambda: pos if (pos := helpers.read(report).get('click')) and abs(pos[0] - x) <= 2
-                    and abs(pos[1] - y) <= 2 else None, 'browser click reaches the intended Qt logical coordinate')
+    def click_probe(output, x, y, *, at=None, tolerance=2):
+        point = at or desk.window_point(desk.window(dual.APP), output, x, y)
+        page.mouse.click(*point)
+        return wait(lambda: pos if (pos := helpers.read(report).get('click')) and abs(pos[0] - x) <= tolerance
+                    and abs(pos[1] - y) <= tolerance else None, 'browser click reaches the intended Qt logical coordinate')
 
     position = click_probe(right, 75, 115)
     record('browser pointer hits the correct right logical coordinate', click=position)
@@ -598,10 +599,12 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result):
             preview.press('ArrowUp')
             assert preview.input_value() == 'primary'
         visible = page.locator('.preview-frame').bounding_box()
-        factor = min(1 / output['scale'], compact_area['width'] / output['physical_width'],
-                     compact_area['height'] / output['physical_height'])
-        assert all(abs(visible[axis] - factor * output[f'physical_{axis}']) <= 1
-                   for axis in ('width', 'height')), visible
+        width, height = output['physical_width'], output['physical_height']
+        if output['rotation'] in (90, 270):
+            width, height = height, width
+        factor = min(1 / output['scale'], compact_area['width'] / width, compact_area['height'] / height)
+        assert abs(visible['width'] - factor * width) <= 1 and abs(visible['height'] - factor * height) <= 1, (
+            view_name, output['rotation'], visible)
         assert visible['height'] > compact_frame['height']
         assert page.locator('.preview-frame').evaluate("""crop => {
           const bounds = crop.getBoundingClientRect();
@@ -613,16 +616,30 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result):
         }""")
         views[view_name] = visible
         if view_name == 'secondary':
-            views['click'] = click_probe(rotated_right, 156, 160)
-            x, y = desk.window_point(desk.window(dual.APP), rotated_right, 156, 160)
+            logical_x, logical_y = 156, 160
+            pixels_per_unit = factor * output['scale']
+            x = visible['x'] + logical_x * pixels_per_unit
+            y = visible['y'] + logical_y * pixels_per_unit
+            # Chromium reports whole CSS pixels for its actual browser events.
+            tolerance = math.ceil(1 / pixels_per_unit)
+            views['click'] = click_probe(rotated_right, logical_x, logical_y, at=(x, y), tolerance=tolerance)
             page.mouse.move(x, y)
+            with sockets[-1].expect_event('framesent', lambda frame: isinstance(frame, bytes)
+                    and len(frame) == 6 and frame[:2] == b'\x05\x10', timeout=3000) as wheel:
+                page.mouse.wheel(0, 120)
+            wheel_point = [int.from_bytes(wheel.value[start:start + 2], 'big') for start in (2, 4)]
+            expected_wheel = [rotated_left['physical_width'] + output['physical_width'] - logical_y * output['scale'],
+                              logical_x * output['scale']]
+            assert all(abs(actual - expected) <= math.ceil(1 / factor)
+                       for actual, expected in zip(wheel_point, expected_wheel)), (wheel_point, expected_wheel)
+            views['wheel'] = wheel_point
             page.mouse.down()
             try:
                 seam = rotated_left['physical_width']
                 with sockets[-1].expect_event('framesent', lambda frame:
                         isinstance(frame, bytes) and len(frame) == 6 and frame[:2] == b'\x05\x01'
                         and int.from_bytes(frame[2:4], 'big') == seam, timeout=3000):
-                    page.mouse.move(1, y)
+                    page.mouse.move(x, visible['y'] + visible['height'] + 10)
             finally:
                 page.mouse.up()
             views['drag_min_x'] = seam

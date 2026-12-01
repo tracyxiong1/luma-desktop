@@ -1,8 +1,10 @@
 #!/usr/bin/env python3
 """Rotate a real virtual Wayland output through the authenticated Chromium toolbar."""
 import argparse
+import base64
 import hashlib
 import importlib.util
+from io import BytesIO
 import json
 import os
 from pathlib import Path
@@ -10,6 +12,7 @@ import signal
 import time
 from urllib.parse import parse_qs, urlsplit
 
+from PIL import Image
 from playwright.sync_api import sync_playwright
 
 from browser_fixture import BrowserFixture
@@ -31,6 +34,7 @@ def exercise(desk, report, fixed_scale, record):
     page = desk.page
     select = page.locator('#secondary-rotation')
     button = page.locator('#secondary-display')
+    preview = page.locator('#preview-output')
     metrics = page.context.new_cdp_session(page)
     leases, input_events, requests, errors = [], [], [], []
 
@@ -72,6 +76,42 @@ def exercise(desk, report, fixed_scale, record):
                      for i in rotation_fixture.CORNER_ORDER[degrees])]
         return wait(lambda: sample if (sample := desk.pixels(*points)) == expected else None,
                     f'Chromium decodes all oriented wallpaper quadrants at {degrees} degrees')
+
+    def upright_pixels(output):
+        preview.select_option('secondary')
+        try:
+            box = page.locator('.preview-frame').bounding_box()
+            assert box
+            x, y, width, height = (box[key] for key in ('x', 'y', 'width', 'height'))
+            assert abs(width * output['height'] / output['width'] - height) <= 2, box
+            points = [(round(x + width * fx), round(y + height * fy))
+                      for fy in (0.08, 0.92) for fx in (0.08, 0.92)]
+            viewport_width, viewport_height = page.evaluate('() => [innerWidth, innerHeight]')
+
+            def painted():
+                data = metrics.send('Page.captureScreenshot', {'format': 'png', 'captureBeyondViewport': False})
+                with Image.open(BytesIO(base64.b64decode(data['data']))) as image:
+                    colors = [image.getpixel((round(px * image.width / viewport_width),
+                                              round(py * image.height / viewport_height)))[:3]
+                              for px, py in points]
+                if colors == rotation_fixture.QUADRANTS:
+                    return colors
+
+            return wait(painted, 'the browser paints all four upright quadrants inside the selected view')
+        finally:
+            preview.select_option('all')
+
+    def upright_click(output, x, y):
+        preview.select_option('secondary')
+        try:
+            box = page.locator('.preview-frame').bounding_box()
+            pixels_per_unit = box['width'] / output['width']
+            page.mouse.click(box['x'] + x * pixels_per_unit, box['y'] + y * pixels_per_unit)
+            return wait(lambda: point if (point := helpers.read(report).get('click'))
+                        and abs(point[0]-x) <= 2 and abs(point[1]-y) <= 2 else None,
+                        'the upright preview reaches the same fullscreen window')
+        finally:
+            preview.select_option('all')
 
     def click_probe(output, x, y):
         page.mouse.click(*desk.window_point(desk.window(dual.APP), output, x, y))
@@ -138,20 +178,29 @@ def exercise(desk, report, fixed_scale, record):
         wait(lambda: (w := desk.window(dual.APP)) and not w['fullscreen'] and not w['layout_pending'],
              'original client exits rotated fullscreen')
         colors = pixels(90, canvas)
+        upright = {90: upright_pixels(right)}
         repeated = next(body for path, body in requests if path == ROTATE and body['rotation'] == 90 and body['sequence'] < 10000)
         assert post(ROTATE, repeated) == 409
         assert post('/output/secondary', dict(lease=repeated['lease'], sequence=repeated['sequence'], connected=False)) == 409
 
+        preview.select_option('secondary')
         choose(180)
         canvas, left, right = remote.wait_mode(desk, 1280, 800, 1.25, fixed_scale or 1.25, 180)
+        assert preview.input_value() == 'secondary'
         screen_modes((left, right))
         upside_down = pixels(180, canvas)
+        upright[180] = upright_pixels(right)
         point = click_probe(right, 82, 110)
         record('decoded quadrant pixels and logical clicks match both quarter and half turns',
                pixels_90=colors, pixels_180=upside_down, click=point)
         page.keyboard.press('F11')
         fullscreen(right)
+        oriented_clicks = {180: upright_click(right, 103, 124)}
+        # The view switch returns focus to the toolbar. Keep the original
+        # fullscreen client focused before the next output operation.
+        click_probe(right, 82, 111)
 
+        preview.select_option('secondary')
         signal.pidfd_send_signal(process, signal.SIGSTOP)
         try:
             count = len(requests)
@@ -169,6 +218,8 @@ def exercise(desk, report, fixed_scale, record):
         screen_modes((left, right))
         assert canvas['configuration_id'] > serial and fullscreen(right)['id'] == original['id']
         assert [path for path, _ in requests[count:]] == [ROTATE, '/output']
+        assert preview.input_value() == 'secondary'
+        oriented_clicks[270] = upright_click(right, 121, 130)
         point = click_probe(right, 112, 135)
         record('viewport and DPR changes queued during a 270 degree rotation preserve fullscreen and input',
                canvas=canvas, outputs=[dual.rect(o) for o in (left, right)], click=point)
@@ -197,6 +248,7 @@ def exercise(desk, report, fixed_scale, record):
     canvas, left, right = remote.wait_mode(desk, width, height, 1.5, fixed_scale or 1.5, 270)
     screen_modes((left, right))
     colors = pixels(270, canvas)
+    upright[270] = upright_pixels(right)
     assert select.input_value() == '270' and desk.window(dual.APP)['id'] == original['id']
     record('new lease and output hotplug preserve 270 degrees while stale and detached requests are rejected',
            pixels=colors, output=dual.rect(right))
@@ -204,8 +256,11 @@ def exercise(desk, report, fixed_scale, record):
     canvas, left, right = remote.wait_mode(desk, width, height, 1.5, fixed_scale or 1.5)
     screen_modes((left, right))
     colors = pixels(0, canvas)
+    upright[0] = upright_pixels(right)
     assert not errors, errors
     record('selecting zero restores upright decoded pixels without changing the left output', pixels=colors)
+    record('the browser paints the selected monitor upright at every angle and maps clicks to the original app',
+           quadrants=upright, clicks=oriented_clicks)
 
     assert page.locator('#resize').is_checked()
     active_lease = leases[-1]

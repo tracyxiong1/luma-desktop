@@ -46,7 +46,6 @@ export class RemoteVideo {
     if (!attempt) return;
     attempt.controller.abort();
     clearInterval(attempt.timer);
-    attempt.geometry?.disconnect();
     attempt.peer?.close();
     attempt.video.srcObject = null;
     attempt.video.remove();
@@ -70,7 +69,8 @@ export class RemoteVideo {
     video.setAttribute('aria-hidden', 'true');
     const container = canvas.parentElement;
     Object.assign(video.style, {
-      position: 'absolute', opacity: '0', pointerEvents: 'none', zIndex: '1',
+      position: 'absolute', inset: '0', width: '100%', height: '100%',
+      opacity: '0', pointerEvents: 'none', zIndex: '1',
     });
     container.append(video);
 
@@ -85,26 +85,12 @@ export class RemoteVideo {
     this.button.textContent = '返回无损画面';
     this.status.textContent = '正在连接实时画面…';
 
-    const align = () => {
-      const bounds = canvas.getBoundingClientRect();
-      const parent = container.getBoundingClientRect();
-      Object.assign(video.style, {
-        left: `${bounds.left - parent.left + container.scrollLeft}px`,
-        top: `${bounds.top - parent.top + container.scrollTop}px`,
-        width: `${bounds.width}px`, height: `${bounds.height}px`,
-      });
-    };
-    attempt.geometry = new ResizeObserver(align);
-    attempt.geometry.observe(canvas);
-    attempt.geometry.observe(container);
-    align();
     const matchingSize = () => video.videoWidth === canvas.width && video.videoHeight === canvas.height;
     const present = (now) => {
       if (!active()) return;
       if (attempt.peer?.connectionState === 'connected' && matchingSize()) {
         attempt.lastFrame = now;
         if (video.style.opacity !== '1') {
-          align();
           video.style.opacity = '1';
           this.button.setAttribute('aria-pressed', 'true');
           this.button.textContent = '返回无损画面';

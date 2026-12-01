@@ -36,7 +36,7 @@ button:focus-visible, input:focus-visible, select:focus-visible, textarea:focus-
 .preview-frame { display: flex; flex: none; margin: auto; position: relative; }
 .preview-frame > div { display: flex; position: relative; }
 .preview-frame[data-cropped] { overflow: clip; }
-.preview-frame[data-cropped] > div { position: absolute; top: 0; }
+.preview-frame[data-cropped] > div { position: absolute; top: 0; left: 0; transform-origin: top left; }
 footer { display: grid; grid-template-columns: min(12em, 54%) minmax(0, 1fr); gap: 8px;
   padding: 7px 24px; color: #657087; font-size: 12px; }
 .display-info { display: flex; align-items: start; gap: 8px; overflow: hidden; white-space: nowrap;

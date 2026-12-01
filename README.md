@@ -432,7 +432,7 @@ scripts/run-session.sh --with-demo --with-remote --remote-port 18442 --remote-ht
 
 启动时合用 `--with-remote --with-virtual-dual-output` 可在同一个浏览器画布中使用并排的两个 Wayland 输出。浏览器 DPR 默认应用到两屏，`--virtual-secondary-scale 2` 可把副屏固定在 2×。双屏的最小画布为 1280×480 逻辑像素。窄窗口可勾选「缩放预览」查看整个画布。[远程虚拟双屏验证](docs/verification/2026-11-19-m1-remote-virtual-dual-output.md)
 
-用「预览显示器」可切换两块屏幕、主屏或副屏。选择单屏时，浏览器用可用空间显示该屏，远端应用和双屏布局保持原位。关闭「缩放预览」后，可独立滚动每个视图。同一标签页刷新或重连后恢复所选视图。
+用「预览显示器」可切换两块屏幕、主屏或副屏。选择单屏时，浏览器按该屏的逻辑方向等比显示画面，竖置副屏可在浏览器里直接正向阅读。关闭「缩放预览」后，可独立滚动每个视图。同一标签页刷新或重连后恢复所选视图。
 
 认证后，浏览器工具栏可以点击“断开副屏”或“连接副屏”。断开后主屏铺满画布，副屏窗口移到主屏。浏览器重连保留当前副屏状态，可再用工具栏接回。[远程热插拔验证](docs/verification/2026-11-19-m1-remote-virtual-output-hotplug.md)
 
