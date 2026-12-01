@@ -123,6 +123,7 @@ impl Luma {
                 };
                 let position =
                     self.host_to_logical(event.position_transformed(size).to_physical(1.0));
+                self.x11_title_clicks.moved(position);
                 self.overview_motion(position);
                 self.update_dock_reveal(position);
                 let Some(pos) = position else {
@@ -248,6 +249,7 @@ impl Luma {
                 pointer.frame(self);
             }
             InputEvent::TouchDown { event, .. } => {
+                self.x11_title_clicks = Default::default();
                 if let Some(size) = self.host_canvas_size() {
                     let position =
                         self.host_to_logical(event.position_transformed(size).to_physical(1.0));
@@ -281,6 +283,7 @@ impl Luma {
         if button == 0x110
             && self.screen_keyboard_pointer(button_state, pointer.current_location(), time)
         {
+            self.x11_title_clicks = Default::default();
             return;
         }
         let pressed = button_state == ButtonState::Pressed;
@@ -298,10 +301,12 @@ impl Luma {
         }
 
         if self.grouped_work_pointer(button, button_state, pointer.current_location()) {
+            self.x11_title_clicks = Default::default();
             self.refresh_modal_pointer();
             return;
         }
         if self.overview_pointer(button, button_state, pointer.current_location()) {
+            self.x11_title_clicks = Default::default();
             self.refresh_modal_pointer();
             return;
         }
@@ -399,7 +404,7 @@ impl Luma {
             );
         };
 
-        if self.x11_caption_button(button, button_state, origin) {
+        if self.x11_caption_button(button, button_state, time, origin) {
             return;
         }
 
@@ -438,6 +443,9 @@ impl Luma {
             },
         );
         pointer.frame(self);
+        if button == 0x110 && !pressed {
+            self.finish_x11_title_click(time, origin);
+        }
         if dismiss_menu {
             if let Some(grab) = self.popup_grab.as_mut() {
                 grab.ungrab(smithay::desktop::PopupUngrabStrategy::All);

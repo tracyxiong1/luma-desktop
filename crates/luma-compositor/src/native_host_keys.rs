@@ -198,6 +198,7 @@ impl crate::Luma {
                 self.native_host_keys.focus(epoch, focused);
                 if !focused {
                     self.x11_caption_press = None;
+                    self.x11_title_clicks = Default::default();
                 }
             }
             HostKeyboardObservation::RawKey {

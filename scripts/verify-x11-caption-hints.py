@@ -113,6 +113,43 @@ def exercise(desk, client, result, *, mixed_dpi=False):
         desk.send('key', character)
         wait(lambda: client.keys(xid, character) == 1, 'the original X11 client receives the trusted key')
 
+    def title_zoom(work):
+        def title(rect):
+            point = pixel(rect[0]+100, rect[1]+15)
+            desk.send('mousemove', *point)
+            wait(lambda: desk.control.request('metrics')['pointer_window'] == original['id'],
+                 'the pointer enters the original title')
+            return point
+
+        def released():
+            wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 0,
+                 'the last title release reaches Luma')
+
+        rect = [*position, width, height+30]
+        x, y = title(rect)
+        desk.send('mousedown', 1, 'mousemove', x+2, y, 'mouseup', 1, 'sleep', .08, 'click', 1)
+        presented(30, work, 'double-clicking the title fills its output', maximized=True)
+        title(work)
+        desk.send('sleep', .5, 'click', 1, 'sleep', .08, 'click', 1)
+        floating(30, 'double-clicking the filled title restores the same client')
+        x, y = title(rect)
+        desk.send('click', 1, 'sleep', .5, 'click', 1)
+        released()
+        floating(30, 'two separate clicks outside the interval leave the window floating')
+
+        desk.send('sleep', .5, 'mousedown', 1)
+        try:
+            wait(lambda: desk.control.request('metrics')['pointer_grabbed'], 'the title press starts a grab')
+            desk.send('mousemove', x+24, y)
+            wait(lambda: current()['x'] >= position[0]+12, 'the held title actually moves the frame')
+            desk.send('mousemove', x, y)
+            wait(lambda: current()['x'] == position[0], 'the same drag returns to its starting point')
+        finally:
+            desk.send('mouseup', 1)
+        desk.send('click', 1)
+        released()
+        floating(30, 'a drag that returns to its starting point cannot start a double-click')
+
     floating(0, 'initial borderless window is painted')
     input_letter('a', 0)
     decorations(1)
@@ -176,6 +213,7 @@ def exercise(desk, client, result, *, mixed_dpi=False):
 
         work = secondary['work_area']
         work_rect = [work[k] for k in ('x', 'y', 'width', 'height')]
+        title_zoom(work_rect)
         click_maximize([*position, width, height+30], 'the floating secondary maximize glyph is painted')
         presented(30, work_rect, 'the secondary maximize button fills only its output', maximized=True)
         desk.send('mousemove', *pixel(work['x']+100, work['y']+90))
@@ -197,6 +235,7 @@ def exercise(desk, client, result, *, mixed_dpi=False):
     output = desk.state()['outputs'][0]
     work = output['work_area']
     work_rect = [work[k] for k in ('x', 'y', 'width', 'height')]
+    title_zoom(work_rect)
     button = position[0]+width-45, position[1]+15
 
     def button_ink():
@@ -205,6 +244,15 @@ def exercise(desk, client, result, *, mixed_dpi=False):
         return sum(count for count, pixel in crop.getcolors(169) if pixel != CAPTION_COLOR)
 
     wait(lambda: button_ink() > 0, 'the original maximize button is visible')
+    decorations(8)
+    wait(lambda: button_ink() == 0, 'the title-only hint has removed the maximize glyph')
+    desk.send('mousemove', *pixel(position[0]+100, position[1]+15),
+              'click', 1, 'sleep', .08, 'click', 1)
+    wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 0,
+         'the title-only click pair reaches Luma')
+    floating(30, 'a title-only hint disallows maximizing by double-click')
+    decorations(1)
+    wait(lambda: button_ink() > 0, 'the full hint restores the maximize glyph')
     desk.send('mousemove', *button)
     wait(lambda: desk.control.request('metrics')['pointer_window'] == original['id'], 'pointer enters caption')
     desk.send('mousedown', 1)

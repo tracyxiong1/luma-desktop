@@ -127,6 +127,9 @@ impl PointerGrab<Luma> for MoveSurfaceGrab {
             data.clear_tile_preview();
             return;
         };
+        if data.x11_title_clicks.holding(window) {
+            return;
+        }
         data.move_window_from_title(
             window,
             self.initial_window_rect,

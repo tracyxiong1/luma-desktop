@@ -560,6 +560,7 @@ impl Luma {
 
     /// Remove focus, stacking and interactive operations for unmap or destruction.
     fn withdraw_window(&mut self, window: &Window) {
+        self.x11_title_clicks.forget(window);
         self.cancel_startup_fit(window);
         self.window_placements.cancel_secondary_restore(window);
         self.floating_position_offsets.remove(window);

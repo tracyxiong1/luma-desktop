@@ -203,6 +203,10 @@
     {
       "path": "dependencies/smithay/0050-graceful-x11-close-request.patch",
       "sha256": "fb38f0c89834a95ffb52a35e8d8150ef2c84d62b32425db6df7330913379ecec"
+    },
+    {
+      "path": "dependencies/smithay/0051-expose-x11-caption-maximize-policy.patch",
+      "sha256": "4db93e0413c7541543c5ea7092bbf9cc6f45c545fc2344b867ac98413bf13b8c"
     }
   ]
 }

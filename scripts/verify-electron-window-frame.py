@@ -213,7 +213,7 @@ def exercise(desk, electron, backend, report, directory, *, cycle_scales=False, 
                 check('multilingual caption repaints and fits before the original buttons',
                       passed=all(value for key, value in text.items() if key != 'title_sha256'), **text)
             floating = drag_caption()
-            caption_click(floating, 1.5)
+            double_click(floating['x']+72, floating['y']+inset//2)
         else:
             floating = original
             activate_window_menu(desk.control, desk.run, identity, desk.send, operation='maximize')
@@ -227,7 +227,7 @@ def exercise(desk, electron, backend, report, directory, *, cycle_scales=False, 
         filled_inset = filled_app['content']['y'] - filled_app['frame']['y']
         double_click(filled['x']+72, filled['y']+filled_inset//2)
     elif inset:
-        caption_click(filled, 1.5)
+        double_click(filled['x']+72, filled['y']+inset//2)
     else:
         activate_window_menu(desk.control, desk.run, identity, desk.send, operation='unmaximize')
     restored = wait(lambda: (w if not (w:=current())['maximized'] and not w['layout_pending']

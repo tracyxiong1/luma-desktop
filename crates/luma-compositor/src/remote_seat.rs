@@ -132,6 +132,7 @@ impl Luma {
         }
         self.pressed_pointer_buttons.clear();
         self.x11_caption_press = None;
+        self.x11_title_clicks = Default::default();
         self.needs_redraw = true;
     }
 }
