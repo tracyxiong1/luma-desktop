@@ -1,4 +1,6 @@
 //! Fixed-order previews; only confirmation goes through the normal activation path.
+use std::collections::HashSet;
+
 use serde::Serialize;
 use serde_json::Value;
 
@@ -202,21 +204,40 @@ impl Luma {
             .iter()
             .position(|entry| Some(entry.id) == self.switcher.selected)
             .unwrap_or(0);
+        let app_mode = self.switcher.mode == "applications";
+        let mut regrouped = false;
         self.switcher.entries.retain_mut(|entry| {
-            let Some(app) = self
+            let application = self.applications.application_for(entry.window);
+            let app = self
                 .applications
                 .model
                 .iter()
-                .find(|app| app.id == entry.application)
-            else {
+                .find(|app| app.id == entry.application && !app.mapped_window_ids.is_empty());
+            // The session can name an existing window after the round starts.
+            // Follow that exact window into its verified group, keeping its
+            // round-local entry ID for input already aimed at the selection.
+            let app = app.or_else(|| {
+                self.applications.model.iter().find(|app| {
+                    Some(app.id) == application
+                        && app.identity_source == "session_launch"
+                        && app.mapped_window_ids.contains(&entry.window)
+                })
+            });
+            let Some(app) = app else {
                 return false;
             };
-            if self.switcher.mode == "applications" {
-                // A closed MRU window may fall back within this same application.
-                let Some(window) = self.applications.activation_target(app.id) else {
-                    return false;
-                };
-                entry.window = window;
+            if app_mode {
+                // A withdrawn window may fall back within its original app.
+                if !app.mapped_window_ids.contains(&entry.window) {
+                    let Some(window) = self.applications.activation_target(app.id) else {
+                        return false;
+                    };
+                    entry.window = window;
+                }
+                if entry.application != app.id {
+                    entry.name = app.name.chars().take(256).collect();
+                    regrouped = true;
+                }
                 entry.minimized = app.minimized;
             } else if !app.root_window_ids.contains(&entry.window) {
                 return false;
@@ -225,8 +246,26 @@ impl Luma {
                     .iter()
                     .any(|w| w["id"] == entry.window && w["minimized"] == true);
             }
+            entry.application = app.id;
             true
         });
+        if regrouped {
+            let selected = self.switcher.selected;
+            let selected_app = self
+                .switcher
+                .entries
+                .iter()
+                .find(|entry| Some(entry.id) == selected)
+                .map(|entry| entry.application);
+            let mut seen = HashSet::new();
+            self.switcher.entries.retain(|entry| {
+                if Some(entry.application) == selected_app {
+                    Some(entry.id) == selected
+                } else {
+                    seen.insert(entry.application)
+                }
+            });
+        }
         if self.switcher.entries.is_empty() || self.shell_pid.is_none() {
             self.cancel_switcher();
         } else if !self
