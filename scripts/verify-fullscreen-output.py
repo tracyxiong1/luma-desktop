@@ -228,6 +228,65 @@ def exercise(desk, fixture, result, record):
         right_tile = same_size_tile('top_right',floating,expected_tile)
         work_x,work_y = rect(output['work_area'])[:2]
         same_size_tile('top_left',right_tile,[work_x,work_y,width//2,height//2])
+
+        def resize_output(width, height):
+            dimensions = dict(width=width,height=height,scale=1)
+            change = (desk.remote.configure_output(**dimensions) if desk.remote else
+                      desk.control.request('configure_output',**dimensions))
+            assert change['status'] == 'accepted', change
+            return wait(lambda: current if (current := desk.state()['outputs'][0])
+                        and current['configuration_id'] == change['configuration_id']
+                        and rect(current)[2:] == [width,height] else None,
+                        'the resized desktop applies its new output')
+
+        def resize_without_frame(label, width, height, fullscreen, target):
+            send('hold 0')
+            before = client()['windows'][0]['configures']
+            resized = resize_output(width,height)
+            wait(lambda: client()['windows'][0]['configures'] > before,
+                 'the app receives the resize configure')
+            previous = window(0)
+            assert previous['layout_pending'], previous
+            send('ack_without_buffer 0')
+            held = result.setdefault('output_resize_acks',{})[label] = window(0)
+            assert held['layout_pending'], held
+            assert desk.state()['outputs'][0]['presented_configuration_id'] != resized['configuration_id']
+            keys = ('id','pid','fullscreen','maximized','buffer',*RECTANGLE)
+            assert all(held[key] == previous[key] for key in keys), (previous, held)
+            if fullscreen:
+                capture_layout('resizing-fullscreen-waiting.png',held)
+            send('draw_held 0')
+            committed = result.setdefault('output_resize_frames',{})[label] = layout(0,fullscreen)
+            expected = target(resized)
+            assert committed['id'] == original['id'] and rect(committed) == expected, committed
+            assert [committed['buffer'][axis] for axis in ('width','height')] == expected[2:], committed
+            wait(lambda: desk.state()['outputs'][0]['presented_configuration_id'] == resized['configuration_id'],
+                 'the output is presented after the app provides its frame')
+            if fullscreen:
+                capture_layout('resizing-fullscreen-applied.png',committed)
+            record(f'{label} waits for the new buffer after a desktop resize with unchanged window mode')
+
+        small_width,small_height = 960,640
+        send('fullscreen 0')
+        smaller = resize_output(small_width,small_height)
+        wait(lambda: rect(layout(0,True)) == rect(smaller), 'fullscreen starts at the smaller size')
+        resize_without_frame('fullscreen expansion',output['width'],output['height'],True,rect)
+
+        send('unfullscreen 0')
+        send('maximize 0')
+        assert rect(layout(0,False)) == rect(output['work_area'])
+        resize_without_frame('fill shrink',small_width,small_height,False,lambda area: rect(area['work_area']))
+
+        send('unmaximize 0')
+        layout(0,False)
+        resize_output(output['width'],output['height'])
+        send('draw_size 0 1000 640')
+        wide = layout(0,False)
+        assert rect(wide)[2:] == [1000,640], wide
+        resize_without_frame('floating shrink',small_width,small_height,False,lambda area: rect(area['work_area']))
+        resize_output(output['width'],output['height'])
+        assert rect(layout(0,False))[2:] == rect(wide)[2:]
+        record('the fitted floating window recovers its preferred dimensions after widening again')
         return
 
     left, right = outputs

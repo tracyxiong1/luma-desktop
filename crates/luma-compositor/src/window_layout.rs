@@ -149,6 +149,7 @@ fn tiled_edges(states: &ToplevelStateSet) -> [bool; 4] {
 #[derive(Clone)]
 struct LayoutFrame {
     source: ToplevelState,
+    source_size: Size<i32, Logical>,
     keeps_source_output: bool,
 }
 
@@ -167,7 +168,7 @@ impl LayoutFrame {
     ) -> bool {
         layout_mode(&self.source.states) == layout_mode(&acknowledged.states)
             && tiled_edges(&self.source.states) == tiled_edges(&acknowledged.states)
-            && self.source.size.unwrap_or(current_size) == acknowledged.size.unwrap_or(current_size)
+            && self.source_size == acknowledged.size.unwrap_or(current_size)
     }
 }
 
@@ -1130,13 +1131,22 @@ impl Luma {
         ];
         if self.mapped_windows.contains(window) {
             let source = top.current_state();
+            let current_size = window.geometry().size;
+            let source_size = source.size.unwrap_or(current_size);
+            let size_changes = source_size != rect.map_or(current_size, |target| target.size);
             let moving = layout.transfer_output.is_some();
             let mode_changes = layout_mode(&source.states)
                 != (layout.maximized == (true, true), layout.fullscreen);
             let edges_change = tiled_edges(&source.states) != edges;
-            if layout.layout_frame.is_some() || moving || mode_changes || edges_change {
+            if layout.layout_frame.is_some()
+                || moving
+                || mode_changes
+                || edges_change
+                || size_changes
+            {
                 let frame = layout.layout_frame.get_or_insert(LayoutFrame {
                     source,
+                    source_size,
                     keeps_source_output: false,
                 });
                 // Superseding or canceling a transfer keeps the source output
@@ -1310,6 +1320,7 @@ impl Luma {
             if !latest_committed {
                 // The client drew for an earlier same-output configure.
                 // Compare subsequent commits against what is now presented.
+                frame.source_size = acknowledged.size.unwrap_or(size);
                 frame.source = acknowledged;
                 layout.layout_frame = Some(frame);
             }
