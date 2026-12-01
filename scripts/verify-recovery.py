@@ -6,6 +6,7 @@ import json
 import math
 import os
 from pathlib import Path
+import re
 import signal
 import socket
 import statistics
@@ -36,12 +37,25 @@ def original_windows(state, pids):
             if w['pid'] in pids and w['role'] == 'application' and w['mapped'] and w['buffer']}
 
 
+def startup_phases(log, started):
+    points = {stage: int(stamp) for stage, stamp in
+              re.findall(r'^Shell startup (\w+) (\d+)$', log.read_text(), re.MULTILINE)}
+    order = ('entry', 'imports', 'gui', 'qml_begin', 'qml_loaded', 'ready')
+    stamps = [started, *(points[name] for name in order)]
+    # The child can enter Python before the supervisor stamps the completed spawn.
+    assert stamps[1:] == sorted(stamps[1:]), points
+    return {name: round((stamp - previous) / 1e9, 6)
+            for name, stamp, previous in zip(order, stamps[1:], stamps[:-1], strict=True)}
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--cycles', type=int, default=3)
     parser.add_argument('--toolkits', action='store_true')
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--startup-trace', action='store_true', help='measure the startup phases of each replacement Shell')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     scenario = parser.add_mutually_exclusive_group()
     scenario.add_argument('--large-snapshot', action='store_true',
                           help='preserve 22 long-title windows across replacement and cancel a held switcher')
@@ -69,9 +83,20 @@ def main():
     flags = ['--with-gtk', '--with-chromium', '--with-x11'] if args.toolkits else []
     if args.remote_input:
         flags.append('--with-remote')
-    process = subprocess.Popen([str(ROOT/'scripts/run-session.sh'), '--profile', args.profile,
-                                '--with-demo', *flags, '--output-dir', str(run)],
-                               cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+    product = ROOT
+    launch = [str(ROOT/'scripts/run-session.sh'), '--profile', args.profile]
+    if args.installed_bundle:
+        from releasectl import Releases
+        store, name = args.installed_bundle
+        releases = Releases(Path(store))
+        product, bundle = releases.validate(name)
+        launch = ['/usr/bin/python3', '-B', str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
+                  'launch', '--bundle', name, '--']
+        result['installed_bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
+        result['bundle_shell_sha256'] = digest(product/'shell/Shell.qml')
+    launch_env = os.environ | ({'LUMA_SHELL_STARTUP_TRACE': '1'} if args.startup_trace else {})
+    process = subprocess.Popen([*launch, '--with-demo', *flags, '--output-dir', str(run)],
+                               cwd=product, env=launch_env, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     session = remote = fixture = None
     replaced = []
     held_switcher = False
@@ -96,6 +121,9 @@ def main():
         result['core'] = session['compositor_build']
         result['qt'] = session['qt_build']
         assert digest(Path('/proc', str(session['compositor_pid']), 'exe')) == result['core']['sha256']
+        if args.installed_bundle:
+            assert Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True) == (
+                product/'target'/bundle['profile']/'luma-compositor')
         pids = {session[name+'_pid'] for name in ('demo', 'gtk', 'chromium', 'x11') if session.get(name+'_pid')}
         assert len(pids) == (4 if args.toolkits else 1)
         env = dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority'])
@@ -210,6 +238,8 @@ def main():
                 details, roots, ui, shell_generation = wait(
                     lambda: presented_shell(control, run, previous=previous),
                     f'generation {cycle} authenticated and presented', 5)
+                if args.installed_bundle:
+                    assert Path('/proc', str(details['shell_pid']), 'cwd').resolve(strict=True) == product
                 panels_checked_ns = time.monotonic_ns()
                 exit_record = details['shell_last_exit']
                 assert exit_record['pid'] == previous and exit_record['exit_code'] == -signal.SIGKILL
@@ -240,6 +270,9 @@ def main():
                     ready_ns=details['shell_ready_ns'], panels_checked_ns=panels_checked_ns,
                     pixels_ns=painted_ns, detected_to_pixels_seconds=duration,
                     dock=dock['id'], menu_bar=menu['id'], pixels=pixels))
+                if args.startup_trace:
+                    result['cycles'][-1]['startup_phases_seconds'] = startup_phases(
+                        run/f"shell-{details['shell_restarts']}.log", details['shell_started_ns'])
                 if early is None and duration >= 2:
                     print(f'Recovery {cycle} exceeded the 2 second budget ({duration:.4f} s)', flush=True)
                     image.save(run/'over-budget.png')

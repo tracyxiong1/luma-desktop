@@ -1,4 +1,9 @@
 """Independent Qt Quick process; Wayland owns all native surfaces and input."""
+from time import monotonic_ns
+
+# Take the sample before the standard library and Qt startup imports.
+_STARTUP_ENTRY_NS = monotonic_ns()
+
 import argparse
 from dataclasses import replace
 import hashlib
@@ -42,6 +47,11 @@ from control_frames import ControlFrames
 from file_search import FileSearch
 from gtk_menu import ApplicationMenu
 from output_observer import OutputObserver
+
+
+def trace_startup(stage, timestamp=None):
+    if os.environ.get('LUMA_SHELL_STARTUP_TRACE') == '1':
+        print(f'Shell startup {stage} {timestamp if timestamp is not None else monotonic_ns()}', flush=True)
 
 
 class ShellHealth(QObject):
@@ -1213,6 +1223,7 @@ class Desktop(QObject):
                       if window['pid'] == os.getpid() and window['mapped'] and window['buffer']}
             if {'dock', 'menu_bar'} <= panels:
                 self._startup_pending = False
+                trace_startup('ready')
                 self._health.send(b'R')
         if self.last_snapshot and os.environ.get('LUMA_SHELL_STATE_LOG'):
             destination = Path(os.environ['LUMA_SHELL_STATE_LOG'])
@@ -2483,6 +2494,9 @@ def main():
     parser = argparse.ArgumentParser()
     parser.add_argument("--demo", action="store_true")
     args = parser.parse_args()
+    if not args.demo:
+        trace_startup('entry', _STARTUP_ENTRY_NS)
+        trace_startup('imports')
     health_value = os.environ.pop('LUMA_SHELL_HEALTH_FD', None)
     notification_value = os.environ.pop('LUMA_NOTIFICATION_FD', None)
     notification_fd = None
@@ -2502,6 +2516,7 @@ def main():
         os.environ['LUMA_SHELL_INPUT_RECEIPTS'] = '1'
         app = ReceiptApplication(sys.argv)
         app.install_input_receipts()
+        trace_startup('gui')
     app.setDesktopFileName("org.luma.Probe" if args.demo else "org.luma.Shell")
     app.setApplicationName("Luma Notes" if args.demo else "Luma")
     appearance = Appearance(app)
@@ -2554,7 +2569,11 @@ def main():
         engine.rootContext().setContextProperty("powerStatus", PowerStatus(desktop))
         engine.rootContext().setContextProperty("powerProfiles", PowerProfiles(desktop))
         engine.rootContext().setContextProperty("notifications", notifications)
+    if desktop:
+        trace_startup('qml_begin')
     engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name("Probe.qml" if args.demo else "Shell.qml"))))
+    if desktop:
+        trace_startup('qml_loaded')
     if not engine.rootObjects() or (not args.demo and app.input_receipts_failed()):
         return 1
     if note_outputs:
