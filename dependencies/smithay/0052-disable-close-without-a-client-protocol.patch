@@ -1,0 +1,83 @@
+--- a/src/xwayland/xwm/surface.rs
++++ b/src/xwayland/xwm/surface.rs
+@@ -319,7 +319,10 @@
+         if state.transient_for.is_some() {
+             return None;
+         }
+-        Caption::from_motif(&state.motif_hints)
++        Caption::from_motif(
++            &state.motif_hints,
++            state.protocols.contains(&WMProtocol::DeleteWindow),
++        )
+     }
+ 
+     pub(super) fn prepare_server_frame(&self, client_height: u16) {
+--- a/src/xwayland/xwm/frame.rs
++++ b/src/xwayland/xwm/frame.rs
+@@ -1,7 +1,7 @@
+ use x11rb::{
+     connection::Connection,
+     protocol::xproto::{
+-        ConnectionExt, CreateGCAux, Font, ImageFormat, ImageOrder, Rectangle, Segment, Window,
++        ChangeGCAux, ConnectionExt, CreateGCAux, Font, ImageFormat, ImageOrder, Rectangle, Segment, Window,
+     },
+     rust_connection::{ConnectionError, RustConnection},
+ };
+@@ -9,6 +9,7 @@
+ pub(super) const HEIGHT: i32 = 30;
+ pub(super) const BACKGROUND: u32 = 0xdbe1e9;
+ const FOREGROUND: u32 = 0x202838;
++const DISABLED_FOREGROUND: u32 = 0x8792a3;
+ 
+ /// A renderer of a tightly packed, native-endian RGB24 Cairo-style title image.
+ /// The background and foreground are supplied as 0x00RRGGBB.
+@@ -38,12 +39,13 @@
+ pub(super) struct Caption {
+     movable: bool,
+     close: bool,
++    close_enabled: bool,
+     maximize: bool,
+     minimize: bool,
+ }
+ 
+ impl Caption {
+-    pub(super) fn from_motif(hints: &[u32]) -> Option<Self> {
++    pub(super) fn from_motif(hints: &[u32], can_close: bool) -> Option<Self> {
+         const FUNCTIONS: u32 = 1;
+         const DECORATIONS: u32 = 2;
+         const ALL: u32 = 1;
+@@ -59,9 +61,11 @@
+             return None;
+         }
+         let function = |bit| flags & FUNCTIONS == 0 || allows(functions, bit);
++        let close = allows(decorations, MENU) && function(1 << 5);
+         Some(Self {
+             movable: function(1 << 2),
+-            close: allows(decorations, MENU) && function(1 << 5),
++            close,
++            close_enabled: close && can_close,
+             maximize: allows(decorations, MAXIMIZE) && function(1 << 4),
+             minimize: allows(decorations, MINIMIZE) && function(1 << 3),
+         })
+@@ -127,6 +131,10 @@
+             };
+             match action {
+                 X11CaptionAction::Close => {
++                    if !self.close_enabled {
++                        conn.change_gc(gc, &ChangeGCAux::new().foreground(DISABLED_FOREGROUND))?
++                            .ignore_error();
++                    }
+                     conn.poly_segment(
+                         frame,
+                         gc,
+@@ -136,6 +144,10 @@
+                         ],
+                     )?
+                     .ignore_error();
++                    if !self.close_enabled {
++                        conn.change_gc(gc, &ChangeGCAux::new().foreground(FOREGROUND))?
++                            .ignore_error();
++                    }
+                 }
+                 X11CaptionAction::Minimize => {
+                     conn.poly_segment(frame, gc, &[line(-radius, radius, radius, radius)])?

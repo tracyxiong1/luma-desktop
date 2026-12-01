@@ -21,6 +21,8 @@ ROOT = Path(__file__).resolve().parents[1]
 SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 CLIENT_COLOR = (34, 102, 153)
 CAPTION_COLOR = (219, 225, 233)
+CLOSE_COLOR = (32, 40, 56)
+CLOSE_DISABLED_COLOR = (135, 146, 163)
 
 
 def exercise(desk, client, result, *, mixed_dpi=False):
@@ -308,6 +310,75 @@ def exercise(desk, client, result, *, mixed_dpi=False):
         desk.send('mouseup', 1)
     floating(0, 'the decoration update takes effect at the new position after release')
     input_letter('e', 0)
+
+    decorations(1)
+    floating(30, 'a decorated client without a close protocol is painted')
+    close = pixel(position[0]+width-15, position[1]+15)
+
+    def close_ink(color):
+        x, y = close
+        colors = frame().crop((x-6, y-6, x+7, y+7)).getcolors(169)
+        return any(pixel == color for _, pixel in colors)
+
+    def set_close(enabled):
+        client.set_close_protocol(xid, enabled)
+        color = CLOSE_COLOR if enabled else CLOSE_DISABLED_COLOR
+        wait(lambda: (w := current()) and w['can_close'] == enabled and close_ink(color),
+             f'the same caption repaints Close enabled={enabled}')
+
+    def capture_close(label):
+        x, y = close
+        frame().crop((x-76, y-15, x+15, y+15)).save(desk.run.parent/f'close-{label}.png')
+
+    def press_close():
+        desk.send('mousemove', *close)
+        wait(lambda: desk.control.request('metrics')['pointer_window'] == original['id'],
+             'the original caption is under the pointer')
+        desk.send('mousedown', 1)
+        wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 1,
+             'the caption press reaches Luma')
+
+    def release_close():
+        desk.send('mouseup', 1)
+        wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 0,
+             'the caption release reaches Luma')
+
+    press_close()
+    release_close()
+    desk.send('sleep', .4)
+    result['legacy_after_caption_click'] = current()
+    floating(30, 'clicking unavailable Close leaves the original X11 window open')
+    assert close_ink(CLOSE_DISABLED_COLOR)
+    capture_close('disabled')
+    assert client.close_requests(xid) == 0
+    input_letter('f', 30)
+
+    press_close()
+    try:
+        set_close(True)
+    finally:
+        release_close()
+    desk.send('sleep', .15)
+    assert client.close_requests(xid) == 0
+    floating(30, 'a press started on disabled Close cannot be applied after enabling it')
+    capture_close('enabled')
+
+    press_close()
+    try:
+        set_close(False)
+        set_close(True)
+    finally:
+        release_close()
+    desk.send('sleep', .15)
+    assert client.close_requests(xid) == 0
+    floating(30, 'revoking then restoring Close invalidates the held press')
+
+    press_close()
+    release_close()
+    wait(lambda: client.close_requests(xid) == 1, 'the original client receives one WM_DELETE_WINDOW')
+    floating(30, 'a new Close click leaves closure to the client after sending the request')
+    client.destroy(xid)
+    wait(lambda: current() is None, 'the window exits when the client closes it')
 
 
 def main():

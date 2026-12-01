@@ -13,8 +13,15 @@ class KeyEvent(C.Structure):
                 ('keycode', C.c_uint), ('same_screen', C.c_int)]
 
 
+class ClientMessage(C.Structure):
+    _fields_ = [('type', C.c_int), ('serial', C.c_ulong), ('send_event', C.c_int),
+                ('display', C.c_void_p), ('window', C.c_ulong), ('message_type', C.c_ulong),
+                ('format', C.c_int), ('data', C.c_long * 5)]
+
+
 class Event(C.Union):
-    _fields_ = [('type', C.c_int), ('key', KeyEvent), ('padding', C.c_long * 24)]
+    _fields_ = [('type', C.c_int), ('key', KeyEvent), ('client', ClientMessage),
+                ('padding', C.c_long * 24)]
 
 
 class X11Windows:
@@ -32,6 +39,9 @@ class X11Windows:
             'XSync': ([C.c_void_p, C.c_int], C.c_int),
             'XPending': ([C.c_void_p], C.c_int),
             'XNextEvent': ([C.c_void_p, C.POINTER(Event)], C.c_int),
+            'XInternAtom': ([C.c_void_p, C.c_char_p, C.c_int], C.c_ulong),
+            'XSetWMProtocols': ([C.c_void_p, C.c_ulong, C.POINTER(C.c_ulong), C.c_int], C.c_int),
+            'XDeleteProperty': ([C.c_void_p, C.c_ulong, C.c_ulong], C.c_int),
             'XKeysymToKeycode': ([C.c_void_p, C.c_ulong], C.c_uint8),
             'XCloseDisplay': ([C.c_void_p], C.c_int),
         }
@@ -45,6 +55,8 @@ class X11Windows:
             else: os.environ['XAUTHORITY'] = previous
         if not self.display: raise RuntimeError('Cannot connect to the private XWayland display')
         self.root = self.x.XDefaultRootWindow(self.display)
+        self.protocols = self.x.XInternAtom(self.display, b'WM_PROTOCOLS', 0)
+        self.delete_window = self.x.XInternAtom(self.display, b'WM_DELETE_WINDOW', 0)
 
     def create(self, title):
         window = self.x.XCreateSimpleWindow(self.display, self.root, 0, 0, 300, 200, 0, 0, 0x226699)
@@ -59,15 +71,31 @@ class X11Windows:
     def destroy(self, window):
         self.x.XDestroyWindow(self.display, window); self.x.XSync(self.display, 0)
 
+    def set_close_protocol(self, window, enabled):
+        if enabled:
+            atom = C.c_ulong(self.delete_window)
+            assert self.x.XSetWMProtocols(self.display, window, C.byref(atom), 1)
+        else:
+            self.x.XDeleteProperty(self.display, window, self.protocols)
+        self.x.XSync(self.display, 0)
+
+    def events(self):
+        while self.x.XPending(self.display):
+            event = Event()
+            self.x.XNextEvent(self.display, C.byref(event))
+            yield event
+
+    def close_requests(self, window):
+        return sum(event.type == 33 and event.client.window == window
+                   and event.client.message_type == self.protocols and event.client.format == 32
+                   and event.client.data[0] == self.delete_window for event in self.events())
+
     def keys(self, window, character):
         keycode = self.x.XKeysymToKeycode(self.display, ord(character))
         assert keycode, f'Cannot locate X11 key for {character!r}'
-        count = 0
-        while self.x.XPending(self.display):
-            event = Event(); self.x.XNextEvent(self.display, C.byref(event))
-            count += (event.type == 2 and not event.key.send_event
-                      and event.key.window == window and event.key.keycode == keycode)
-        return count
+        return sum(event.type == 2 and not event.key.send_event
+                   and event.key.window == window and event.key.keycode == keycode
+                   for event in self.events())
 
     def close(self):
         if self.display:

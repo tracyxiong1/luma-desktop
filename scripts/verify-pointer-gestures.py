@@ -539,9 +539,27 @@ def exercise_caption_touch(send, move, keyboard, host, control, session, result,
         wait(lambda: settled(visible=True, minimized=False), 'the original X11 client requests deiconification')
         record('the native minimize button hides the original client and it can be restored')
 
-        tap(110, button(current(), 15))
-        wait(lambda: current() is None, 'native touch closes the original X11 client')
-        record('the native close button retires the original X11 client')
+        point = button(current(), 15)
+        tap(110, point)
+        key('j')
+        assert settled(visible=True, minimized=False, can_close=False)
+        record('touching disabled Close keeps the legacy X11 client editable')
+
+        client.set_close_protocol(xid, True)
+        wait(lambda: settled(can_close=True), 'the X11 client gains Close support')
+        contact('touch_down', 117, point)
+        client.set_close_protocol(xid, False)
+        wait(lambda: settled(can_close=False), 'the X11 client revokes Close support while pressed')
+        client.set_close_protocol(xid, True)
+        wait(lambda: settled(can_close=True), 'the X11 client restores Close support')
+        send('touch_up', id=117)
+        assert client.close_requests(xid) == 0
+        tap(118, point)
+        wait(lambda: client.close_requests(xid) == 1, 'native touch requests a client-owned Close')
+        assert settled(visible=True, can_close=True)
+        client.destroy(xid)
+        wait(lambda: current() is None, 'the X11 client completes closure itself')
+        record('only a new touch requests graceful closure after the protocol changes')
     finally:
         client.close()
 

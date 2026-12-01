@@ -207,6 +207,10 @@
     {
       "path": "dependencies/smithay/0051-expose-x11-caption-maximize-policy.patch",
       "sha256": "4db93e0413c7541543c5ea7092bbf9cc6f45c545fc2344b867ac98413bf13b8c"
+    },
+    {
+      "path": "dependencies/smithay/0052-disable-close-without-a-client-protocol.patch",
+      "sha256": "0bc22bf5f2dc964e3cae83b6789c0c9a12e1c045fa1b33a1ef178b08adf73752"
     }
   ]
 }

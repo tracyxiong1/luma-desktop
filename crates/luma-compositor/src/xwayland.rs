@@ -639,7 +639,9 @@ impl XwmHandler for Luma {
                 self.refresh_x11_caption(&window);
             } else if matches!(
                 property,
-                WmWindowProperty::MotifHints | WmWindowProperty::WindowType
+                WmWindowProperty::MotifHints
+                    | WmWindowProperty::WindowType
+                    | WmWindowProperty::Protocols
             ) {
                 self.refresh_x11_caption(&window);
             } else if property == WmWindowProperty::Hints {

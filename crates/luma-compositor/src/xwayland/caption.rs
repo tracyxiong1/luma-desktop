@@ -158,11 +158,7 @@ impl Luma {
     pub(super) fn activate_x11_caption(&mut self, window: &Window, action: X11CaptionAction) {
         match action {
             X11CaptionAction::Close => {
-                if let Some(surface) = window.x11_surface() {
-                    if let Err(error) = surface.close() {
-                        tracing::warn!(%error, "X11 caption close failed");
-                    }
-                }
+                self.request_window_close(window);
             }
             X11CaptionAction::Maximize => {
                 let action = if self.window_is_maximized(window) {
