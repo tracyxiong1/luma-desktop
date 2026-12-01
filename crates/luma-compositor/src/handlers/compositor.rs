@@ -67,6 +67,7 @@ impl CompositorHandler for Luma {
                     .filter(|top| top.wl_surface() == surface && !top.is_initial_configure_sent())
                 {
                     self.prepare_window_placement(&window);
+                    self.update_window_scale(&window);
                     if !self.is_shell(&window) {
                         let bounds = self
                             .window_layouts

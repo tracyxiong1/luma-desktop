@@ -25,7 +25,7 @@ from control_client import ControlClient
 from releasectl import Releases
 from validation import wait
 from validation_dock import activate_window_menu
-from validation_launch import launch_fifo_fixture
+from validation_launch import build_fixture, launch_fifo_fixture
 from validation_remote import _transport
 from x11_test_client import X11Windows
 
@@ -60,27 +60,6 @@ def source_hashes():
              *sorted((ROOT/'dependencies/smithay').glob('*.patch')),
              *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
     return {str(path.relative_to(ROOT)): digest(path) for path in paths}
-
-
-def build_fixture(build):
-    build.mkdir(parents=True, mode=0o700)
-    scanner = ROOT/'.local/sysroot/usr/bin/wayland-scanner'
-    sdk = ROOT/'.local/qt-sdk/share/qt6/wayland/protocols'
-    protocols = {
-        'xdg-shell': sdk/'xdg-shell/xdg-shell.xml',
-        'xdg-dialog': sdk/'xdg-dialog/xdg-dialog-v1.xml',
-        'xdg-foreign': ROOT/'protocols/xdg-foreign-unstable-v2.xml',
-    }
-    for name, protocol in protocols.items():
-        for mode, suffix in [('client-header', '-client.h'), ('private-code', '.c')]:
-            subprocess.run([str(scanner), mode, str(protocol), str(build/(name+suffix))], check=True)
-    binary = build/'modal-protocol'
-    subprocess.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
-                    '-I'+str(ROOT/'.local/sysroot/usr/include'), '-I'+str(build),
-                    str(ROOT/'tests/clients/modal_protocol.c'),
-                    *(str(build/(name+'.c')) for name in protocols),
-                    '-l:libwayland-client.so.0', '-o', str(binary)], check=True)
-    return binary, {str(path.relative_to(ROOT)): digest(path) for path in protocols.values()}
 
 
 def path_identity(path):

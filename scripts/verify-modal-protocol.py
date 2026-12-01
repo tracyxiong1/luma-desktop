@@ -19,6 +19,7 @@ from releasectl import Releases
 from validation import path_identity, wait
 from validation_dock import activate_window_menu, open_window_menu
 from validation_remote import RemoteInput
+from validation_launch import build_fixture
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -40,20 +41,8 @@ def main():
     process = fixture = session = None
     sources = [ROOT / 'tests/clients/modal_protocol.c', Path(__file__)]
     try:
-        scanner = ROOT / '.local/sysroot/usr/bin/wayland-scanner'
-        sdk = ROOT / '.local/qt-sdk/share/qt6/wayland/protocols'
-        for name, protocol in [('xdg-shell', sdk/'xdg-shell/xdg-shell.xml'),
-                               ('xdg-dialog', sdk/'xdg-dialog/xdg-dialog-v1.xml'),
-                               ('xdg-foreign', ROOT/'protocols/xdg-foreign-unstable-v2.xml')]:
-            sources.append(protocol)
-            subprocess.run([str(scanner), 'client-header', str(protocol), str(build / (name + '-client.h'))], check=True)
-            subprocess.run([str(scanner), 'private-code', str(protocol), str(build / (name + '.c'))], check=True)
-        binary = build / 'modal-protocol'
-        subprocess.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
-                        '-I' + str(ROOT / '.local/sysroot/usr/include'), '-I' + str(build),
-                        str(sources[0]), str(build/'xdg-shell.c'), str(build/'xdg-dialog.c'),
-                        str(build/'xdg-foreign.c'),
-                        '-l:libwayland-client.so.0', '-o', str(binary)], check=True)
+        binary, protocol_hashes = build_fixture(build)
+        sources.extend(ROOT/path for path in protocol_hashes)
         result['client_sha256'] = hashlib.sha256(binary.read_bytes()).hexdigest()
         flags = ['--with-remote'] if args.remote_input else []
         if args.foreign_parent:

@@ -1041,7 +1041,6 @@ impl Luma {
             return;
         };
         let floating = placement.floating_rect_on(&output, area);
-        self.update_window_scale(window);
         if let Some(layout) = self.window_layouts.get_mut(window) {
             if layout.fullscreen || layout.maximized == (true, true) {
                 layout.floating = Some(floating);

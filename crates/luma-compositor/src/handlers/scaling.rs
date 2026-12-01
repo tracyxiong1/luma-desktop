@@ -34,9 +34,19 @@ impl Luma {
             return scale;
         }
         let output = if window.toplevel().is_some() {
+            // A window with no committed placement can already draw its
+            // first buffer at the destination's scale.
+            let startup_output = self
+                .window_layouts
+                .get(window)
+                .and_then(|layout| layout.transfer_output.as_ref())
+                .filter(|output| {
+                    !self.mapped_windows.contains(window)
+                        && self.space.output_geometry(output).is_some()
+                });
             // A fitted native window can have more raw overlap with a different
             // output. Use the output that actually presents its committed layout.
-            self.window_output(window)
+            startup_output.or_else(|| self.window_output(window))
         } else {
             self.retained_geometry(window)
                 .and_then(|rect| self.output_for_window_rect(window, rect))

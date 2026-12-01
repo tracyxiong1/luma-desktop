@@ -424,13 +424,14 @@ impl Luma {
             return;
         }
         self.finish_window_restore(window);
-        if !self.mapped_windows.insert(window.clone()) {
+        if self.mapped_windows.contains(window) {
             return;
         }
         if let Some(location) = self.unmapped_windows.remove(window) {
             self.space.map_element(window.clone(), location, false);
         }
         self.send_scale(&surface);
+        self.mapped_windows.insert(window.clone());
         if self.is_shell(window) {
             self.layout_shell();
             if self.is_search_content_dialog(window)

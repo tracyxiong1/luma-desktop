@@ -15,7 +15,7 @@ from capture import capture
 from control_client import ControlClient
 from validation import wait
 from validation_dock import activate_window_menu
-from validation_launch import launch_fifo_fixture
+from validation_launch import build_fixture, launch_fifo_fixture
 
 ROOT=Path(__file__).resolve().parents[1]
 
@@ -108,15 +108,8 @@ def main():
             result['checks'].append(dict(name='legitimate service metadata and real original editors recover',passed=True))
             if not args.baseline:
                 build=ROOT/'.local'/('build-'+run.name);build.mkdir()
-                scanner=ROOT/'.local/sysroot/usr/bin/wayland-scanner'
-                for name,relative in [('xdg-shell','xdg-shell/xdg-shell.xml'),('xdg-dialog','xdg-dialog/xdg-dialog-v1.xml')]:
-                    protocol=ROOT/'.local/qt-sdk/share/qt6/wayland/protocols'/relative
-                    sources.append(protocol);result['source_sha256'][str(protocol.relative_to(ROOT))]=sha(protocol)
-                    for mode,suffix in [('client-header','-client.h'),('private-code','.c')]:
-                        subprocess.run([str(scanner),mode,str(protocol),str(build/(name+suffix))],check=True)
-                binary=build/'protocol'
-                subprocess.run(['cc','-std=c11','-O2','-Wall','-Wextra','-Werror','-I'+str(ROOT/'.local/sysroot/usr/include'),'-I'+str(build),
-                    str(ROOT/'tests/clients/modal_protocol.c'),str(build/'xdg-shell.c'),str(build/'xdg-dialog.c'),'-l:libwayland-client.so.0','-o',str(binary)],check=True)
+                binary, protocol_hashes = build_fixture(build)
+                result['source_sha256'].update(protocol_hashes)
                 result['client_sha256']=sha(binary)
                 fixture=launch_fifo_fixture(control,session,run,ev,desktop_id='org.luma.MetadataProbe.desktop',name='Metadata Probe',
                     argv=[binary],app_ids=['org.luma.ModalProtocol'],environment={'LUMA_MODAL_PROTOCOL_LOG':str(run/'protocol.json')})

@@ -1,13 +1,38 @@
 """Launch validation clients through the ordinary Shell and application worker."""
+import hashlib
 import json
 import os
 from pathlib import Path
 import signal
+import subprocess
 
 from application_model import install_fixture_entry, process_start
 from validation import wait
 
 ROOT=Path(__file__).resolve().parents[1]
+
+
+def build_fixture(build):
+    build.mkdir(parents=True, exist_ok=True, mode=0o700)
+    scanner = ROOT/'.local/sysroot/usr/bin/wayland-scanner'
+    sdk = ROOT/'.local/qt-sdk/share/qt6/wayland/protocols'
+    protocols = {
+        'xdg-shell': sdk/'xdg-shell/xdg-shell.xml',
+        'xdg-dialog': sdk/'xdg-dialog/xdg-dialog-v1.xml',
+        'xdg-foreign': ROOT/'protocols/xdg-foreign-unstable-v2.xml',
+        'fractional-scale': sdk/'fractional-scale/fractional-scale-v1.xml',
+        'viewporter': sdk/'viewporter/viewporter.xml',
+    }
+    for name, protocol in protocols.items():
+        for mode, suffix in [('client-header', '-client.h'), ('private-code', '.c')]:
+            subprocess.run([str(scanner), mode, str(protocol), str(build/(name+suffix))], check=True)
+    binary = build/'modal-protocol'
+    subprocess.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror',
+                    '-I'+str(ROOT/'.local/sysroot/usr/include'), '-I'+str(build),
+                    str(ROOT/'tests/clients/modal_protocol.c'),
+                    *(str(build/(name+'.c')) for name in protocols),
+                    '-l:libwayland-client.so.0', '-o', str(binary)], check=True)
+    return binary, {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in protocols.values()}
 
 
 class LaunchedFixture:

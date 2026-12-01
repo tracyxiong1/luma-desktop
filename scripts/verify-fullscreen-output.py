@@ -11,12 +11,11 @@ from capture import capture
 from control_client import ControlClient
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
-from validation_launch import launch_fifo_fixture
+from validation_launch import build_fixture, launch_fifo_fixture
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
 SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
-BUILD = runpy.run_path(str(ROOT/'scripts/verify-switcher-input.py'))['build_fixture']
 RECTANGLE = ('x', 'y', 'width', 'height')
 
 
@@ -48,7 +47,7 @@ def exercise(desk, fixture, result, record):
 
     left, right = desk.state()['outputs']
     assert (left['name'], right['name']) == ('winit', 'winit-right')
-    assert left['scale'] == right['scale'] == 1
+    assert left['scale'] == 1 and right['scale'] == result['secondary_scale']
     result['outputs'] = [left, right]
     original = layout(0, False)
     assert original['x']+original['width'] <= right['x'], original
@@ -60,6 +59,76 @@ def exercise(desk, fixture, result, record):
             send(command)
             after = client()['windows'][index]['configures']
             assert after == before, f'{command}: configure before initial commit ({before} -> {after})'
+
+    if right['scale'] != 1:
+        expected = round(right['scale']*120)
+
+        def client_window(index=2):
+            return client()['windows'][index]
+
+        def hold_first_configure(index):
+            send(f'hold {index}')
+            before = client_window(index)['configures']
+            send(f'show {index} -1 0')
+            wait(lambda: client_window(index)['configures'] > before, 'initial configure after empty commit')
+            assert client_window(index)['configures'] == before+1 and window(index) is None
+
+        send('prepare 2')
+        assert client_window()['preferred_scale'] == 120
+        ready_for_first_commit(2, ('fullscreen_on 2 '+right['name'],))
+        hold_first_configure(2)
+        first = result['first_scale_configure'] = client_window()
+        assert first['configure_scale'] == expected, (expected, first)
+        send('ack_latest 2')
+        full = result['first'] = layout(2, True)
+        assert rect(full) == rect(right), full
+        pixels = [int(right[axis]*right['scale']+0.5) for axis in ('width','height')]
+        assert [full['buffer'][axis] for axis in ('width','height')] == pixels, full
+        send('sync 2')
+        painted = result['first_scale_buffer'] = client_window()
+        assert painted['first_buffer_scale'] == expected and painted['scale_updates'] == first['scale_updates'], painted
+        target = (right['x']+pixels[0]//2, right['y']+pixels[1]//2)
+        wait(lambda: capture(desk.session['display'], desk.session['xauthority'], desk.run/'fullscreen-output.png',
+                             desk.session['host_window']).getpixel(target) == (128,96,112),
+             'a native-resolution first buffer is visible on the named output')
+        desk.send('mousemove', *target, 'click', 1)
+        wait(lambda: client()['pointer'] == 2 and client_window()['presses'] == painted['presses']+1,
+             'the original fractionally scaled surface receives the pointer event')
+        record('the first configure and displayed buffer use the named fractional output without a source-scale reset')
+
+        send('hide 2')
+        wait(lambda: window(2) is None, 'the surface has unmapped')
+        ready_for_first_commit(2, ('fullscreen_on 2 '+right['name'],))
+        hold_first_configure(2)
+        assert client_window()['configure_scale'] == expected
+        send('unfullscreen 2')
+        canceled = result['canceled_scale_configure'] = client_window()
+        assert canceled['configure_scale'] == canceled['preferred_scale'] == 120, canceled
+        send('ack_latest 2')
+        reopened = result['remapped_floating'] = layout(2, False)
+        assert reopened['id'] == full['id'] and rect(reopened)[2:] == [320,200], reopened
+        assert client_window()['first_buffer_scale'] == 120
+        record('canceling fullscreen after a remap configure restores primary scale before the first buffer')
+
+        send('prepare 3')
+        send('fullscreen_on 3 '+right['name'])
+        hold_first_configure(3)
+        first = client_window(3)
+        assert first['configure_scale'] == expected, first
+        detached = (desk.remote.set_secondary_connected(False) if desk.remote else
+                    desk.control.request('set_virtual_secondary_connected', connected=False))
+        assert detached['status'] == 'accepted', detached
+        remaining = wait(lambda: outputs[0] if len(outputs := desk.state()['outputs']) == 1 and
+                         outputs[0]['presented_configuration_id'] == detached['configuration_id'] else None,
+                         'the desktop presents the remaining output')
+        send('sync 3')
+        fallback = result['unplugged_scale_configure'] = client_window(3)
+        assert fallback['configures'] > first['configures'] and fallback['configure_scale'] == 120, fallback
+        send('ack_latest 3')
+        full = result['unplugged_fullscreen'] = layout(3, True)
+        assert rect(full) == rect(remaining) and client_window(3)['first_buffer_scale'] == 120, full
+        record('disconnecting the requested output before its first buffer reconfigures fullscreen at primary scale')
+        return
 
     send('prepare 2')
     ready_for_first_commit(2, ('maximize 2', 'fullscreen_on 2 '+right['name']))
@@ -177,13 +246,14 @@ def exercise(desk, fixture, result, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--secondary-scale', type=float, choices=(1, 1.25, 1.5, 2), default=1)
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE','NAME'))
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='fullscreen-output-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     home, run = base/'home', base/'live'
     home.mkdir(mode=0o700)
-    result = dict(passed=False, remote_input=args.remote_input, checks=[])
+    result = dict(passed=False, remote_input=args.remote_input, secondary_scale=args.secondary_scale, checks=[])
     refs = [Path('/tmp/.X11-unix/X1'),Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in refs]
 
@@ -197,15 +267,17 @@ def main():
             product, result['bundle'], launch = SESSION['installed_launch'](*args.installed_bundle)
         result['source_sha256'] = {
             name: hashlib.sha256((product/name).read_bytes()).hexdigest()
-            for name in ('crates/luma-compositor/src/window_layout.rs','crates/luma-compositor/src/handlers/xdg_shell.rs')
+            for name in ('crates/luma-compositor/src/window_layout.rs','crates/luma-compositor/src/handlers/xdg_shell.rs',
+                         'crates/luma-compositor/src/handlers/scaling.rs','crates/luma-compositor/src/focus.rs')
         }
         result['verifier_sha256'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
         result['client_source_sha256'] = hashlib.sha256((ROOT/'tests/clients/modal_protocol.c').read_bytes()).hexdigest()
         with tempfile.TemporaryDirectory(prefix='client-',dir=base) as directory:
-            binary, result['protocol_sha256'] = BUILD(Path(directory)/'build')
+            binary, result['protocol_sha256'] = build_fixture(Path(directory)/'build')
             result['client_sha256'] = hashlib.sha256(binary.read_bytes()).hexdigest()
             with launch(run,home,None,remote=args.remote_input,
-                        extra_args=('--profile','release','--with-virtual-dual-output','--virtual-secondary-scale','1')) as (process,session):
+                        extra_args=('--profile','release','--with-virtual-dual-output',
+                                    '--virtual-secondary-scale',str(args.secondary_scale))) as (process,session):
                 core = Path('/proc',str(session['compositor_pid']),'exe').resolve()
                 result['running_core_sha256'] = hashlib.sha256(core.read_bytes()).hexdigest()
                 if args.installed_bundle:
@@ -215,12 +287,15 @@ def main():
                     fixture = None
                     try:
                         desk = SESSION['Desktop'](run,session,control,remote)
+                        environment = {'LUMA_MODAL_PROTOCOL_LOG':str(run/'fullscreen-client.json'),
+                                       'LUMA_MODAL_PROTOCOL_FIT_CONFIGURES':'1'}
+                        if args.secondary_scale != 1:
+                            environment['LUMA_MODAL_PROTOCOL_FRACTIONAL_SCALE'] = '1'
                         fixture = launch_fifo_fixture(control,session,run,desk.send,
                                                       desktop_id='org.luma.FullscreenOutputProbe.desktop',
                                                       name='Fullscreen Output Probe',argv=[binary],
                                                       app_ids=['org.luma.ModalProtocol'],
-                                                      environment={'LUMA_MODAL_PROTOCOL_LOG':str(run/'fullscreen-client.json'),
-                                                                   'LUMA_MODAL_PROTOCOL_FIT_CONFIGURES':'1'})
+                                                      environment=environment)
                         exercise(desk,fixture,result,record)
                         fixture.stdin.write(b'quit\n')
                         assert fixture.wait() == 0

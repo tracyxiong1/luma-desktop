@@ -10,6 +10,8 @@
 #include <sys/mman.h>
 #include <unistd.h>
 #include <wayland-client.h>
+#include "fractional-scale-client.h"
+#include "viewporter-client.h"
 #include "xdg-shell-client.h"
 #include "xdg-dialog-client.h"
 #include "xdg-foreign-client.h"
@@ -20,12 +22,16 @@ struct window {
     struct xdg_toplevel *top;
     struct xdg_dialog_v1 *dialog;
     struct wl_buffer *buffer;
+    struct wp_fractional_scale_v1 *fractional_scale;
+    struct wp_viewport *viewport;
     struct zxdg_exported_v2 *export;
     struct zxdg_imported_v2 *import;
     char handle[64];
     bool revoked;
     unsigned keys, key_releases, presses, releases, configures;
     uint32_t first_held, last_held;
+    uint32_t preferred_scale, configure_scale, first_buffer_scale;
+    unsigned scale_updates;
     bool hold_configures;
     int width, height;
     int configured_width, configured_height;
@@ -35,6 +41,8 @@ static struct window windows[4];
 static struct wl_display *display;
 static struct wl_compositor *compositor;
 static struct wl_shm *shm;
+static struct wp_fractional_scale_manager_v1 *fractional_scale_manager;
+static struct wp_viewporter *viewporter;
 static struct xdg_wm_base *wm;
 static struct xdg_wm_dialog_v1 *dialogs;
 static struct zxdg_exporter_v2 *exporter;
@@ -47,6 +55,7 @@ static int keyboard_focus = -1, pointer_focus = -1, sequence;
 static const char *destination;
 static const char *title_prefix;
 static bool fit_configures;
+static bool track_fractional_scale;
 
 struct output {
     struct wl_output *wl;
@@ -101,11 +110,16 @@ static void save(void) {
     if (!out) abort();
     fprintf(out, "{\"sequence\":%d,\"keyboard\":%d,\"pointer\":%d,\"windows\":[", sequence, keyboard_focus, pointer_focus);
     for (int i = 0; i < 4; i++) {
-        fprintf(out, "%s{\"keys\":%u,\"key_releases\":%u,\"presses\":%u,\"releases\":%u,\"active\":%s,\"visible\":%s,\"resizing\":%s,\"configures\":%u,\"handle\":\"%s\",\"revoked\":%s}",
+        fprintf(out, "%s{\"keys\":%u,\"key_releases\":%u,\"presses\":%u,\"releases\":%u,\"active\":%s,\"visible\":%s,\"resizing\":%s,\"configures\":%u,\"handle\":\"%s\",\"revoked\":%s",
                 i ? "," : "", windows[i].keys, windows[i].key_releases, windows[i].presses, windows[i].releases,
                 windows[i].active ? "true" : "false", windows[i].visible ? "true" : "false",
                 windows[i].resizing ? "true" : "false", windows[i].configures,
                 windows[i].handle, windows[i].revoked ? "true" : "false");
+        if (track_fractional_scale)
+            fprintf(out, ",\"preferred_scale\":%u,\"configure_scale\":%u,\"first_buffer_scale\":%u,\"scale_updates\":%u",
+                    windows[i].preferred_scale, windows[i].configure_scale,
+                    windows[i].first_buffer_scale, windows[i].scale_updates);
+        fputc('}', out);
     }
     fputs("]}\n", out); fclose(out);
     if (rename(temporary, destination) != 0) abort();
@@ -189,10 +203,25 @@ static void import_revoked(void *data, struct zxdg_imported_v2 *imported) {
     save();
 }
 static const struct zxdg_imported_v2_listener import_listener = { .destroyed=import_revoked };
+static void preferred_scale(void *data, struct wp_fractional_scale_v1 *fractional_scale, uint32_t scale) {
+    (void)fractional_scale;
+    struct window *w = data;
+    w->preferred_scale = scale;
+    w->scale_updates++;
+    save();
+}
+static const struct wp_fractional_scale_v1_listener fractional_scale_listener = {
+    .preferred_scale=preferred_scale,
+};
+
 static void global(void *d, struct wl_registry *registry, uint32_t id, const char *name, uint32_t version) {
     (void)d; (void)version;
     if (!strcmp(name,"wl_compositor")) compositor = wl_registry_bind(registry,id,&wl_compositor_interface,4);
     else if (!strcmp(name,"wl_shm")) shm = wl_registry_bind(registry,id,&wl_shm_interface,1);
+    else if (track_fractional_scale && !strcmp(name,"wp_fractional_scale_manager_v1"))
+        fractional_scale_manager = wl_registry_bind(registry,id,&wp_fractional_scale_manager_v1_interface,1);
+    else if (track_fractional_scale && !strcmp(name,"wp_viewporter"))
+        viewporter = wl_registry_bind(registry,id,&wp_viewporter_interface,1);
     else if (!strcmp(name,"xdg_wm_base")) {
         wm = wl_registry_bind(registry,id,&xdg_wm_base_interface,1); xdg_wm_base_add_listener(wm,&wm_listener,NULL);
     } else if (!strcmp(name,"xdg_wm_dialog_v1")) dialogs = wl_registry_bind(registry,id,&xdg_wm_dialog_v1_interface,1);
@@ -223,9 +252,17 @@ static void make_buffer(struct window *w, uint32_t color);
 
 static void draw(struct window *w) {
     int id = (int)(w - windows);
+    int logical_width = w->width, logical_height = w->height;
     if (fit_configures) {
-        int width = w->configured_width > 0 ? w->configured_width : (id < 2 ? 520 : 320);
-        int height = w->configured_height > 0 ? w->configured_height : (id < 2 ? 360 : 200);
+        logical_width = w->configured_width > 0 ? w->configured_width : (id < 2 ? 520 : 320);
+        logical_height = w->configured_height > 0 ? w->configured_height : (id < 2 ? 360 : 200);
+        uint32_t scale = w->preferred_scale ? w->preferred_scale : 120;
+        int width = (logical_width * scale + 60) / 120;
+        int height = (logical_height * scale + 60) / 120;
+        if (w->viewport) {
+            wp_viewport_set_destination(w->viewport, logical_width, logical_height);
+            if (!w->first_buffer_scale) w->first_buffer_scale = scale;
+        }
         if (width != w->width || height != w->height) {
             wl_buffer_destroy(w->buffer);
             w->width = width;
@@ -234,11 +271,12 @@ static void draw(struct window *w) {
         }
     }
     wl_surface_attach(w->surface, w->buffer, 0, 0);
-    wl_surface_damage(w->surface, 0, 0, w->width, w->height);
+    wl_surface_damage(w->surface, 0, 0, logical_width, logical_height);
     wl_surface_commit(w->surface);
 }
 static void configure(void *data, struct xdg_surface *surface, uint32_t serial) {
     struct window *w = data;
+    w->configure_scale = w->preferred_scale;
     if (w->hold_configures) {
         if (!w->first_held) w->first_held = serial;
         w->last_held = serial; w->configures++; save(); return;
@@ -266,6 +304,7 @@ static const struct xdg_toplevel_listener top_listener = {.configure=top_configu
 static void show(int id, int parent, int modal) {
     struct window *w = &windows[id];
     w->visible = true;
+    w->first_buffer_scale = 0;
     char title[64]; snprintf(title,sizeof title,"%s %d",title_prefix,id);
     xdg_toplevel_set_title(w->top,title); xdg_toplevel_set_app_id(w->top,"org.luma.ModalProtocol");
     xdg_toplevel_set_parent(w->top,parent < 0 ? NULL : windows[parent].top);
@@ -293,6 +332,11 @@ static void prepare(int id) {
     w->surface = wl_compositor_create_surface(compositor);
     w->xdg = xdg_wm_base_get_xdg_surface(wm,w->surface); xdg_surface_add_listener(w->xdg,&surface_listener,w);
     w->top = xdg_surface_get_toplevel(w->xdg); xdg_toplevel_add_listener(w->top,&top_listener,w);
+    if (track_fractional_scale) {
+        w->viewport = wp_viewporter_get_viewport(viewporter,w->surface);
+        w->fractional_scale = wp_fractional_scale_manager_v1_get_fractional_scale(fractional_scale_manager,w->surface);
+        wp_fractional_scale_v1_add_listener(w->fractional_scale,&fractional_scale_listener,w);
+    }
 }
 static void create_on(int id, int parent, int modal, struct wl_output *fullscreen_output) {
     if (parent >= 4) abort();
@@ -305,11 +349,13 @@ int main(void) {
     destination = getenv("LUMA_MODAL_PROTOCOL_LOG"); if (!destination) return 2;
     title_prefix = getenv("LUMA_MODAL_PROTOCOL_TITLE");
     fit_configures = getenv("LUMA_MODAL_PROTOCOL_FIT_CONFIGURES") != NULL;
+    track_fractional_scale = getenv("LUMA_MODAL_PROTOCOL_FRACTIONAL_SCALE") != NULL;
     if (!title_prefix) title_prefix = "Luma Protocol";
     display = wl_display_connect(NULL); if (!display) return 3;
     struct wl_registry *registry = wl_display_get_registry(display);
     wl_registry_add_listener(registry,&registry_listener,NULL);
     if (wl_display_roundtrip(display) < 0 || !compositor || !shm || !wm || !dialogs) return 4;
+    if (track_fractional_scale && (!fit_configures || !fractional_scale_manager || !viewporter)) return 4;
     create(0,-1,0); save();
     for (;;) {
         while (wl_display_prepare_read(display) != 0) if (wl_display_dispatch_pending(display) < 0) return 5;
@@ -387,6 +433,9 @@ int main(void) {
             else if (!strcmp(op,"resize")) xdg_toplevel_resize(w->top,input_seat,press_serial,XDG_TOPLEVEL_RESIZE_EDGE_TOP_LEFT);
             else if (!strcmp(op,"destroy")) {
                 if (w->dialog) xdg_dialog_v1_destroy(w->dialog);
+                if (w->fractional_scale) wp_fractional_scale_v1_destroy(w->fractional_scale);
+                if (w->viewport) wp_viewport_destroy(w->viewport);
+                w->fractional_scale=NULL; w->viewport=NULL;
                 xdg_toplevel_destroy(w->top); xdg_surface_destroy(w->xdg);
                 wl_surface_destroy(w->surface); wl_buffer_destroy(w->buffer);
                 w->dialog=NULL; w->top=NULL; w->xdg=NULL; w->surface=NULL; w->buffer=NULL; w->visible=false;

@@ -14,6 +14,7 @@ from application_model import SessionApplications, install_fixture_entry
 from capture import capture
 from control_client import ControlClient
 from validation import wait
+from validation_launch import build_fixture
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -28,15 +29,8 @@ def main():
         ROOT/'tests/clients/modal_protocol.c', *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
     result['source_sha256'] = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}
     try:
-        scanner = ROOT/'.local/sysroot/usr/bin/wayland-scanner'
-        for name, relative in [('xdg-shell', 'xdg-shell/xdg-shell.xml'), ('xdg-dialog', 'xdg-dialog/xdg-dialog-v1.xml')]:
-            protocol = ROOT/'.local/qt-sdk/share/qt6/wayland/protocols'/relative
-            for mode, suffix in [('client-header', '-client.h'), ('private-code', '.c')]:
-                subprocess.run([str(scanner), mode, str(protocol), str(build/(name+suffix))], check=True)
-        binary = build/'protocol'
-        subprocess.run(['cc', '-std=c11', '-O2', '-Wall', '-Wextra', '-Werror', '-I'+str(ROOT/'.local/sysroot/usr/include'),
-            '-I'+str(build), str(ROOT/'tests/clients/modal_protocol.c'), str(build/'xdg-shell.c'), str(build/'xdg-dialog.c'),
-            '-l:libwayland-client.so.0', '-o', str(binary)], check=True)
+        binary, protocol_hashes = build_fixture(build)
+        result['protocol_sha256'] = protocol_hashes
         result['client_sha256'] = hashlib.sha256(binary.read_bytes()).hexdigest()
         process = subprocess.Popen([str(ROOT/'scripts/run-session.sh'), '--with-demo', '--with-remote', '--output-dir', str(run)],
             env=dict(os.environ, WAYLAND_DEBUG='client'), stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
