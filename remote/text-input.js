@@ -2,10 +2,12 @@ const errors = {
   text_input_unavailable: '当前远端控件不支持本机输入。请选择支持的应用文本框。',
   text_input_locked: '远端桌面已锁定。',
   text_input_busy: '请先完成或取消远端正在组合的文本。',
-  text_input_changed: '远端输入框已变化。请选择输入框后重新打开。',
+  text_input_changed: '远端输入框已失效。',
   stale_connection: '远端连接已变化。请重新打开。',
   text_input_invalid: '请输入字节限额内的纯文本。',
 };
+
+const reselectErrors = new Set(['text_input_changed', 'text_input_unavailable', 'text_input_busy']);
 
 export class TextInputPanel {
   constructor(release, refocus, healthy) {
@@ -19,16 +21,17 @@ export class TextInputPanel {
     this.status = document.querySelector('#local-text-status');
     this.result = document.querySelector('#local-text-result');
     this.submit = document.querySelector('#local-text-submit');
+    this.reselect = document.querySelector('#local-text-reselect');
     this.lease = null;
     this.limit = 0;
     this.ready = false;
     this.edit = null;
     this.composing = false;
     this.button.addEventListener('click', () => this.open());
-    document.querySelector('#local-text-close').addEventListener('click', () => this.close(true));
+    document.querySelector('#local-text-close').addEventListener('click', () => this.close({ refocus: true }));
     this.dialog.addEventListener('cancel', event => {
       event.preventDefault();
-      this.close(true);
+      this.close({ refocus: true });
     });
     this.field.addEventListener('input', () => this.render());
     this.field.addEventListener('compositionstart', () => {
@@ -40,6 +43,11 @@ export class TextInputPanel {
       this.render();
     });
     this.submit.addEventListener('click', () => this.commit());
+    this.reselect.addEventListener('click', () => {
+      if (this.reselect.hidden || this.reselect.disabled) return;
+      this.close({ refocus: true, keepDraft: true });
+      this.result.textContent = '草稿已保留。选好远端输入框后，再打开「本机输入」。';
+    });
   }
 
   get isOpen() {
@@ -66,6 +74,8 @@ export class TextInputPanel {
     this.field.readOnly = this.edit?.submitting === true;
     this.submit.disabled = !this.ready || !this.edit?.ticket || this.edit.submitting || this.composing ||
       bytes === 0 || bytes > this.limit;
+    this.reselect.hidden = !this.edit?.canReselect || bytes === 0;
+    this.reselect.disabled = !this.ready || this.composing;
   }
 
   async request(edit, operation, text) {
@@ -76,13 +86,14 @@ export class TextInputPanel {
       signal: AbortSignal.any([edit.controller.signal, AbortSignal.timeout(3500)]),
     });
     const body = await response.json();
-    if (!response.ok) throw new Error(body.error);
+    if (!response.ok) throw new Error(response.status < 500 ? body.error : undefined);
     return body;
   }
 
   async open() {
     if (!this.ready || this.edit || !this.healthy() || !this.release()) return;
-    const edit = { lease: this.lease, controller: new AbortController(), ticket: null, submitting: false };
+    const edit = { lease: this.lease, controller: new AbortController(), ticket: null,
+      submitting: false, canReselect: false };
     this.edit = edit;
     this.result.textContent = '';
     this.status.textContent = '正在确认远端输入框…';
@@ -96,7 +107,10 @@ export class TextInputPanel {
       this.render();
       this.field.focus();
     } catch (error) {
-      if (this.edit === edit) this.status.textContent = errors[error.message] ?? '无法打开远端输入框。';
+      if (this.edit !== edit) return;
+      edit.canReselect = reselectErrors.has(error.message);
+      this.status.textContent = errors[error.message] ?? '无法打开远端输入框。';
+      this.render();
     }
   }
 
@@ -110,24 +124,24 @@ export class TextInputPanel {
       await this.request(edit, 'commit', this.field.value);
       if (this.edit !== edit) return;
       edit.ticket = null;
-      this.close(true);
+      this.close({ refocus: true });
       this.result.textContent = '已插入远端输入框。';
     } catch (error) {
       if (this.edit !== edit) return;
       const known = errors[error.message];
       if (error.message !== 'text_input_invalid') edit.ticket = null;
       edit.submitting = false;
+      edit.canReselect = reselectErrors.has(error.message);
       this.status.textContent = known ?? '无法确认是否已插入，请核对远端文本。';
       this.render();
     }
   }
 
-  close(refocus = false) {
+  close({ refocus = false, keepDraft = false } = {}) {
     const edit = this.edit;
-    if (!edit) return;
     this.edit = null;
-    edit.controller.abort();
-    if (edit.ticket) {
+    edit?.controller.abort();
+    if (edit?.ticket) {
       void fetch('/text-input', {
         method: 'POST', headers: { 'Content-Type': 'application/json' },
         body: JSON.stringify({ lease: edit.lease, operation: 'cancel', ticket: edit.ticket }),
@@ -135,8 +149,8 @@ export class TextInputPanel {
       }).catch(() => {});
     }
     this.composing = false;
-    this.field.value = '';
-    this.dialog.close();
+    if (!keepDraft) this.field.value = '';
+    if (this.dialog.open) this.dialog.close();
     if (refocus) this.refocus();
   }
 }

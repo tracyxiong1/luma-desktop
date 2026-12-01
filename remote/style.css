@@ -100,6 +100,7 @@ dialog::backdrop { background: rgb(24 29 44 / 55%); }
 #clipboard-image { max-width: 100%; max-height: 132px; margin: 10px auto 0; object-fit: contain; }
 #clipboard-image:not([hidden]) { display: block; }
 #clipboard-status, #local-text-status { min-height: 1.25em; margin-bottom: 0; }
+#local-text-reselect { margin-top: 8px; }
 .text-actions { display: flex; justify-content: space-between; align-items: center; margin-top: 12px; }
 .files-upload-row, .files-section, .files-download-actions, #files-outbox li { display: flex; align-items: center; gap: 8px; }
 .files-upload-row { margin-top: 6px; flex-wrap: wrap; }

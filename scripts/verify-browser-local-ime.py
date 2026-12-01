@@ -69,6 +69,15 @@ class Viewer(CLIPBOARD['Viewer']):
         expect(self.page.locator('#local-text-panel')).to_be_hidden()
         expect(self.page.locator('#local-text-result')).to_have_text('已插入远端输入框。')
 
+    def submit_with_changed_ticket(self):
+        # Preparing a fresh ticket supersedes the open dialog's ticket.
+        assert self.text_input('prepare')[0] == 200
+        with self.page.expect_response(lambda reply: reply.request.method == 'POST' and
+                                       reply.url.endswith('/text-input')) as response:
+            self.page.locator('#local-text-submit').click()
+        reply = response.value
+        assert (reply.status, reply.json()) == (409, {'error': 'text_input_changed'})
+
 
 def desktop_process(stack, command, environment, log):
     with log.open('wb') as stream:
@@ -149,11 +158,14 @@ def exercise(view, browser, record, use_system_ime):
             action()
         assert response.value.ok
         view.ready()
+        return output_size()
+
+    def output_size():
         output = view.control.state()['state']['outputs'][0]
         return [output['physical_width'], output['physical_height']]
 
     viewport = page.viewport_size
-    original_size = resize_output(resize.check)
+    original_size = output_size() if resize.is_checked() else resize_output(resize.check)
     focus(QT_NOTE, None)
     original_window = view.window(QT_NOTE)['id']
     original_lease = view.leases[-1]
@@ -277,6 +289,39 @@ def exercise(view, browser, record, use_system_ime):
     read(gtk_log,'文字🙂好')
     record('switching away and back does not reactivate an old text ticket')
 
+    focus(QT_NOTE, None)
+    field = view.open_editor()
+    field.fill('改选🙂')
+    view.submit_with_changed_ticket()
+    expect(field).to_have_value('改选🙂')
+    expect(submit).to_be_disabled()
+    read(qt_log, '你好')
+    reselect = page.get_by_role('button', name='选输入框并保留草稿')
+    expect(reselect).to_be_visible()
+    reselect.focus()
+    page.keyboard.press('Enter')
+    expect(page.locator('#local-text-panel')).to_be_hidden()
+    expect(page.locator('canvas')).to_be_focused()
+
+    focus(GTK_EDITOR, ('gtk-geometry.json','second_entry'))
+    page.locator('#local-text-open').click()
+    expect(page.locator('#local-text-status')).to_contain_text('当前远端控件不支持本机输入')
+    expect(field).to_have_value('改选🙂')
+    expect(submit).to_be_disabled()
+    reselect.click()
+    read(gtk_log, '', field='second_text')
+
+    focus(GTK_EDITOR, ('gtk-geometry.json','entry'))
+    page.keyboard.press('End')
+    field = view.open_editor()
+    expect(field).to_have_value('改选🙂')
+    read(gtk_log, '文字🙂好')
+    view.submit()
+    read(gtk_log, '文字🙂好改选🙂')
+    read(qt_log, '你好')
+    expect(field).to_have_value('')
+    record('a rejected browser draft survives reselecting a target and inserts only after explicit confirmation')
+
     focus(X11_EDITOR, ('x11-geometry.json','entry'))
     assert view.text_input('prepare') == (409,{'error':'text_input_unavailable'})
     record('an XWayland editor leaves local composition on the browser side')
@@ -315,6 +360,41 @@ def exercise(view, browser, record, use_system_ime):
     assert view.leases[-1]!=old_lease
     assert view.text_input('prepare',lease=old_lease)==(409,{'error':'stale_connection'})
     read(qt_log,'你好')
+    field = view.open_editor()
+    field.fill('返回桌面后的草稿')
+    view.submit_with_changed_ticket()
+    reselect.click()
+    expect(page.locator('#local-text-panel')).to_be_hidden()
+    old_lease = view.leases[-1]
+    page.locator('#disconnect').click()
+    expect(page.locator('#reconnect')).to_be_visible()
+    page.locator('#reconnect').click()
+    view.ready()
+    assert view.leases[-1] != old_lease
+    field = view.open_editor()
+    expect(field).to_have_value('')
+    page.keyboard.press('Escape')
+    read(qt_log, '你好')
+    record('retiring a lease discards a draft held while selecting a new remote field')
+
+    # The compositor accepts the commit, but its acknowledgement is lost.
+    def lose_acknowledgement(route):
+        assert route.fetch().ok
+        route.fulfill(status=503, json={'error': 'text_input_unavailable'})
+
+    page.keyboard.press('End')
+    field = view.open_editor()
+    field.fill('核对🙂')
+    page.route('**/text-input', lose_acknowledgement, times=1)
+    submit.click()
+    expect(page.locator('#local-text-status')).to_have_text('无法确认是否已插入，请核对远端文本。')
+    expect(field).to_have_value('核对🙂')
+    expect(submit).to_be_disabled()
+    expect(reselect).to_be_hidden()
+    page.locator('#local-text-close').click()
+    read(qt_log, '你好核对🙂')
+    record('an unconfirmed response leaves the draft visible without offering to insert it again')
+
     assert view.generation()==clipboard_generation and not view.errors, view.errors
     record('retirement clears the browser draft and the new lease preserves the original editor')
 
