@@ -504,7 +504,24 @@ def exercise_compact(base, desk, record, result):
         return wait(lambda: item if (item := menu()['items'][index])['in_view'] else None,
                     'the focused row fits in both viewports')
 
-    last = select_row(count-1)
+    opening = menu()['opening']
+    select_row(2)
+    desk.send('keydown', 'Return')
+    try:
+        desk.send('key', 'End')
+        wait(lambda: (row := menu()) and row['items'][-1]['focused'] and row['items'][-1]['in_view'],
+             'End focuses and reveals the last real window while Return is held')
+    finally:
+        desk.send('keyup', 'Return')
+    desk.send('key', 'Home')
+    wait(lambda: (row := menu()) and row['opening'] == opening
+         and row['items'][0]['focused'] and row['items'][0]['in_view'],
+         'Home returns to the first row in the same menu after the stale release')
+    desk.send('key', 'End')
+    last = wait(lambda: (row := menu()) and row['opening'] == opening and
+                (item := row['items'][-1])['focused'] and item['in_view'] and item,
+                'End reveals the original last window again')
+    record('Home and End reveal the first and last windows without triggering the held confirmation')
     rect = last['geometry']
     assert compact['y'] <= tray['y']+rect['y'] <= compact['y']+compact['height']-rect['height'], last
     assert not any(str(row['id']) == last['window'] and row['active'] for row in windows())
@@ -512,10 +529,14 @@ def exercise_compact(base, desk, record, result):
         shot = desk.run/'compact-window-menu.png'
         capture(desk.session['display'], desk.session['xauthority'], shot, desk.session['host_window'])
         result['compact_screenshot'] = str(shot.relative_to(ROOT))
-    desk.click(tray, rect)
+    if desk.remote:
+        desk.send('key', 'KP_Enter')
+    else:
+        desk.click(tray, rect)
     wait(lambda: not popup() and any(str(row['id']) == last['window'] and row['active'] for row in windows()),
          'the final visible row activates its exact window')
-    record('the last scrolled row accepts a real click and activates the original window', window=last['window'])
+    record('the last scrolled row activates the original window',
+           window=last['window'], confirmation='KP_Enter' if desk.remote else 'click')
 
     current = open_menu()
     index = next(item['index'] for item in current['items'] if item['window'] == last['window'])
@@ -528,6 +549,11 @@ def exercise_compact(base, desk, record, result):
                       f'{key} focuses the visible {operation} action')
         assert action['window'] == last['window']
 
+    focused_action('Tab', 'minimize')
+    desk.send('key', 'Home')
+    wait(lambda: (row := menu()) and row['items'][0]['focused'] and row['items'][0]['in_view'],
+         'Home returns from the action grid to the first window')
+    select_row(index)
     focused_action('Tab', 'minimize')
     desk.send('key', 'shift+Tab')
     wait(lambda: (row := menu()) and row['items'][index]['focused'] and row['items'][index]['in_view'],

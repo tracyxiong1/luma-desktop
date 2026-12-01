@@ -2587,6 +2587,13 @@ ApplicationWindow {
                                         return true
                                     }
                                     if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return false
+                                    if (!showingDesktopActions && windowItems.count
+                                            && (event.key === Qt.Key_Home || event.key === Qt.Key_End)) {
+                                        event.accepted = true
+                                        if (!pendingAction.length)
+                                            choose(event.key === Qt.Key_Home ? 0 : windowItems.count - 1)
+                                        return true
+                                    }
                                     if (!showingDesktopActions && (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab)) {
                                         const backward = event.key === Qt.Key_Backtab || (event.modifiers & Qt.ShiftModifier)
                                         event.accepted = tabWindows(backward ? -1 : 1)
@@ -2968,10 +2975,6 @@ ApplicationWindow {
                                                 }
                                                 Keys.priority: Keys.BeforeItem
                                                 Keys.onPressed: event => {
-                                                    if (event.key === Qt.Key_Escape || event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
-                                                        event.accepted = windowsMenu.handleKey(event)
-                                                        return
-                                                    }
                                                     if (event.key === Qt.Key_Left || event.key === Qt.Key_Up) {
                                                         event.accepted = true
                                                         if (index === 0) windowsMenu.choose(windowList.currentIndex)
@@ -2982,7 +2985,7 @@ ApplicationWindow {
                                                     } else if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                                                         event.accepted = true
                                                         if (!event.isAutoRepeat && !stateHandle.length) beginState(event.key)
-                                                    } else event.accepted = false
+                                                    } else event.accepted = windowsMenu.handleKey(event)
                                                 }
                                                 Keys.onReleased: event => {
                                                     if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
