@@ -16,11 +16,13 @@ import re
 import runpy
 import signal
 import subprocess
+import sys
 import time
 import traceback
 
 from capture import capture
 from control_client import ControlClient
+from releasectl import Releases
 from validation import wait
 from validation_dock import activate_window_menu
 from validation_launch import launch_fifo_fixture
@@ -94,7 +96,18 @@ def main():
     parser.add_argument('--output-dir', type=Path)
     parser.add_argument('--expected-compositor-sha256')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    product = ROOT
+    profile = args.profile
+    launcher = [str(ROOT/'scripts/run-session.sh'), '--profile', profile]
+    if args.installed_bundle:
+        store, name = args.installed_bundle
+        releases = Releases(Path(store))
+        product, manifest = releases.validate(name)
+        profile = manifest['profile']
+        launcher = [sys.executable, '-B', str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
+                    'launch', '--bundle', name, '--']
     run = (args.output_dir or ROOT/'.local/verification'/
            f'switcher-input-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}').resolve()
     if run.exists():
@@ -104,6 +117,9 @@ def main():
                   gpu_validation=False, checks=[], source_sha256=source_hashes(),
                   limitations=['US layout; native clients only; no browser shortcut delivery claim',
                                'No stalled-IME/client fault injection or complete third-party matrix'])
+    if args.installed_bundle:
+        result['installed_bundle'] = dict(name=name, commit=manifest['commit'], profile=profile,
+                                          payload_sha256=manifest['payload']['sha256'])
     references = _transport.reference_processes()
     process = fixture = control = host_peer = session = None
     supervisor_fd = None
@@ -126,8 +142,8 @@ def main():
         result.update(client_sha256=digest(binary), protocol_sha256=protocols)
         # run-session creates its own output directory with exist_ok=False.
         with (build/'launcher.log').open('wb') as log:
-            process = subprocess.Popen([str(ROOT/'scripts/run-session.sh'), '--with-demo', '--with-gtk',
-                                        '--with-ime', '--profile', args.profile, '--output-dir', str(run)], cwd=ROOT,
+            process = subprocess.Popen([*launcher, '--with-demo', '--with-gtk', '--with-ime',
+                                        '--output-dir', str(run)], cwd=ROOT,
                                        stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         def ready():
             if process.poll() is not None:
@@ -137,7 +153,9 @@ def main():
         session = read_json(run/'session.json')
         result.update(compositor_build=session['compositor_build'], qt_build=session['qt_build'],
                       ime_versions=session['ime_versions'], reference_process_start=references)
-        result['running_compositor_sha256'] = digest(Path('/proc', str(session['compositor_pid']), 'exe'))
+        running_exe = Path('/proc', str(session['compositor_pid']), 'exe')
+        assert running_exe.resolve(strict=True) == (product/'target'/profile/'luma-compositor').resolve(strict=True)
+        result['running_compositor_sha256'] = digest(running_exe)
         assert result['running_compositor_sha256'] == session['compositor_build']['sha256']
         if args.expected_compositor_sha256:
             assert session['compositor_build']['sha256'] == args.expected_compositor_sha256

@@ -15,6 +15,7 @@ import signal
 import socket
 import struct
 import subprocess
+import sys
 import time
 import traceback
 from urllib.parse import parse_qs, urlsplit
@@ -23,6 +24,7 @@ from playwright.sync_api import sync_playwright
 
 from control_client import ControlClient
 from display_lease import DisplayLease, wait_xserver
+from releasectl import Releases
 from validation import wait
 from validation_launch import launch_fifo_fixture
 from validation_remote import _transport
@@ -50,14 +52,26 @@ def path_identity(path):
         return None
 
 
-def remote_directory():
-    return {path.name: digest(path) for path in sorted((ROOT / 'remote').iterdir()) if path.is_file()}
+def remote_directory(root):
+    return {path.name: digest(path) for path in sorted((root / 'remote').iterdir()) if path.is_file()}
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    product = ROOT
+    profile = args.profile
+    launcher = [str(ROOT / 'scripts/run-session.sh'), '--profile', profile]
+    if args.installed_bundle:
+        store, name = args.installed_bundle
+        releases = Releases(Path(store))
+        product, manifest = releases.validate(name)
+        profile = manifest['profile']
+        launcher = [sys.executable, '-B', str(ROOT / 'scripts/releasectl.py'), '--store', str(releases.store),
+                    'launch', '--bundle', name, '--']
+    compositor = product / 'target' / profile / 'luma-compositor'
     run = ROOT / '.local/verification' / f'switcher-remote-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     build = ROOT / '.local' / ('build-' + run.name)
     sources = [Path(__file__), ROOT / 'scripts/run-session.py', ROOT / 'scripts/control_client.py',
@@ -81,15 +95,18 @@ def main():
                *sorted((ROOT / 'crates/luma-compositor/src').rglob('*.rs')),
                *sorted((ROOT / 'dependencies/smithay').glob('*.patch'))]
     result = dict(scope='healthy, continuously connected RFB cancellation before synthetic keyup',
-                  command=['.local/venv/bin/python', 'scripts/verify-switcher-remote.py', '--profile', args.profile],
+                  command=['.local/venv/bin/python', 'scripts/verify-switcher-remote.py', *sys.argv[1:]],
                   gpu_validation=False, checks=[],
                   unverified=['broken stream cancellation', 'old input already in exporter/kernel queues',
                               'cross-stream drain', 'browser reserved shortcuts and non-US layouts'],
                   source_sha256={str(p.relative_to(ROOT)): digest(p)
                                  for p in sources},
                   reference_processes=_transport.reference_processes(),
-                  remote_directory_before=remote_directory(),
+                  remote_directory_before=remote_directory(product),
                   git_head=subprocess.check_output(['git', 'rev-parse', 'HEAD'], cwd=ROOT, text=True).strip())
+    if args.installed_bundle:
+        result['installed_bundle'] = dict(name=name, commit=manifest['commit'], profile=profile,
+                                          payload_sha256=manifest['payload']['sha256'])
     process = session = browser = browser_lease = control = fixture = None
     exporter_identity = None
     display_paths = {}
@@ -131,9 +148,8 @@ def main():
         build_fixture = runpy.run_path(str(ROOT / 'scripts/verify-switcher-input.py'))['build_fixture']
         fixture_binary, protocol_sources = build_fixture(build)
         result.update(fixture_binary_sha256=digest(fixture_binary), protocol_sha256=protocol_sources)
-        process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-demo', '--with-gtk',
-                                    '--with-ime', '--with-remote', '--profile', args.profile,
-                                    '--output-dir', str(run)], cwd=ROOT,
+        process = subprocess.Popen([*launcher, '--with-demo', '--with-gtk', '--with-ime',
+                                    '--with-remote', '--output-dir', str(run)], cwd=ROOT,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
         def ready():
             if process.poll() is not None:
@@ -149,7 +165,9 @@ def main():
                 display_paths[path] = identity
         result['session'] = {key: session[key] for key in ('display', 'compositor_pid', 'demo_pid', 'gtk_pid')}
         result['binary'] = session['compositor_build']
-        with Path(f"/proc/{session['compositor_pid']}/exe").open('rb') as exe:
+        running_exe = Path(f"/proc/{session['compositor_pid']}/exe")
+        assert running_exe.resolve(strict=True) == compositor.resolve(strict=True)
+        with running_exe.open('rb') as exe:
             result['running_binary_sha256'] = hashlib.file_digest(exe, 'sha256').hexdigest()
         assert result['running_binary_sha256'] == result['binary']['sha256']
         exporter_identity = session['remote_exporter']
@@ -605,9 +623,8 @@ def main():
             for pid, original in result['reference_processes'].items())
         result['protocol_sources_unchanged'] = all(digest(ROOT / name) == expected
                                                  for name, expected in result.get('protocol_sha256', {}).items())
-        result['core_artifact_unchanged'] = (digest(ROOT / 'target' / args.profile / 'luma-compositor')
-                                            == result.get('running_binary_sha256'))
-        result['remote_directory_after'] = remote_directory()
+        result['core_artifact_unchanged'] = digest(compositor) == result.get('running_binary_sha256')
+        result['remote_directory_after'] = remote_directory(product)
         result['remote_directory_unchanged'] = result['remote_directory_before'] == result['remote_directory_after']
         if exporter_identity:
             paths = {exporter_identity['binary']: exporter_identity['binary_sha256'],
