@@ -53,7 +53,8 @@ ColumnLayout {
                 {operation: "unmaximize", label: "Restore from Fill"},
                 {operation: "fullscreen", label: "Full Screen"},
                 {operation: "unfullscreen", label: "Exit Full Screen"},
-                {operation: "move_to_other_display", label: "Move to Other Display"}].concat(Array.from(content.bridge.tileMenuActions))
+                {operation: "move_to_other_display", label: "Move to Other Display"}]
+                .concat(Array.from(content.bridge.tileMenuActions), [{operation: "close", label: qsTr("Close Window")}])
         Button {
             id: action
             required property var modelData

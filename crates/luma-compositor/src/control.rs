@@ -1636,6 +1636,7 @@ impl Luma {
                 "tile":self.window_tile(window).map(|tile| tile.name()),
                 "can_tile":self.can_tile(window),
                 "can_move_to_other_display": self.other_display(window).is_some(),
+                "can_close": self.can_request_window_close(window),
                 "tile_left_refusal": tile_refusals["left"],
                 "tile_right_refusal": tile_refusals["right"],
                 "layout_pending":self.window_layouts.get(window).is_some_and(|layout| layout.is_pending()),

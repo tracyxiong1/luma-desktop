@@ -56,6 +56,14 @@ class WindowStateTests(unittest.TestCase):
 
 
 class WindowMenuAvailabilityTests(unittest.TestCase):
+    def test_graceful_close_requires_a_live_capable_window(self):
+        window = dict(mapped=True, minimized=False, restoring=False, layout_pending=True,
+                      fullscreen=False, can_close=True)
+        self.assertIn('close', menu_window_operations(window, {}))
+        for unavailable in ({'can_close': False}, {'mapped': False}, {'minimized': True}, {'restoring': True}):
+            with self.subTest(unavailable=unavailable):
+                self.assertNotIn('close', menu_window_operations(window | unavailable, {}))
+
     def test_only_applicable_operations_are_available(self):
         normal = dict(mapped=True, minimized=False, layout_pending=False, fullscreen=False)
         floating = {'activate', 'minimize', 'maximize', 'fullscreen'}

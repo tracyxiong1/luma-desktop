@@ -2733,7 +2733,8 @@ ApplicationWindow {
                                                 {operation: "unmaximize", label: "Restore from Fill"},
                                                 {operation: "fullscreen", label: "Full Screen"},
                                                 {operation: "unfullscreen", label: "Exit Full Screen"},
-                                                {operation: "move_to_other_display", label: "Move to Other Display"}].concat(Array.from(desktop.tileMenuActions))
+                                                {operation: "move_to_other_display", label: "Move to Other Display"}]
+                                                .concat(Array.from(desktop.tileMenuActions), [{operation: "close", label: qsTr("Close Window")}])
                                             delegate: Button {
                                                 id: windowStateButton
                                                 required property var modelData
@@ -2746,7 +2747,7 @@ ApplicationWindow {
                                                 readonly property var tileState: windowsMenu.windowInfo.window
                                                 readonly property string tileRestriction: (windowsMenu.windowInfo.tile_restrictions || {})[operation] || ""
                                                 Layout.fillWidth: true
-                                                Layout.columnSpan: operation === "move_to_other_display" ? 2 : 1
+                                                Layout.columnSpan: operation === "move_to_other_display" || operation === "close" ? 2 : 1
                                                 Layout.preferredHeight: 30
                                                 text: modelData.label
                                                 focusPolicy: Qt.StrongFocus

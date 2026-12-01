@@ -1,0 +1,54 @@
+--- a/src/xwayland/xwm/surface.rs
++++ b/src/xwayland/xwm/surface.rs
+@@ -933,23 +933,37 @@
+         &self.user_data
+     }
+ 
++    /// Whether this window accepts a graceful close request.
++    pub fn supports_close_request(&self) -> bool {
++        self.state.lock().unwrap().protocols.contains(&WMProtocol::DeleteWindow)
++    }
++
++    /// Post WM_DELETE_WINDOW and report whether the request was submitted.
++    pub fn request_close(&self) -> Result<bool, ConnectionError> {
++        let state = self.state.lock().unwrap();
++        if !state.protocols.contains(&WMProtocol::DeleteWindow) {
++            return Ok(false);
++        }
++        let conn = self.conn.upgrade().ok_or(ConnectionError::UnknownError)?;
++        let event = ClientMessageEvent::new(
++            32,
++            self.window,
++            self.atoms.WM_PROTOCOLS,
++            [self.atoms.WM_DELETE_WINDOW, 0, 0, 0, 0],
++        );
++        conn.send_event(false, self.window, EventMask::NO_EVENT, event)?;
++        conn.flush()?;
++        Ok(true)
++    }
++
+     /// Send a close request to this window.
+-    ///
+-    /// Will outright destroy windows that don't support the `NET_DELETE_WINDOW` protocol.
++    /// Will outright destroy windows that don't support WM_DELETE_WINDOW.
+     pub fn close(&self) -> Result<(), ConnectionError> {
++        if self.request_close()? {
++            return Ok(());
++        }
+         let conn = self.conn.upgrade().ok_or(ConnectionError::UnknownError)?;
+-        let state = self.state.lock().unwrap();
+-        if state.protocols.contains(&WMProtocol::DeleteWindow) {
+-            let event = ClientMessageEvent::new(
+-                32,
+-                self.window,
+-                self.atoms.WM_PROTOCOLS,
+-                [self.atoms.WM_DELETE_WINDOW, 0, 0, 0, 0],
+-            );
+-            conn.send_event(false, self.window, EventMask::NO_EVENT, event)?;
+-        } else {
+-            conn.destroy_window(self.window)?;
+-        }
++        conn.destroy_window(self.window)?;
+         conn.flush()
+     }
+ 

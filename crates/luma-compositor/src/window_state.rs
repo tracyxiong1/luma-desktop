@@ -1,4 +1,4 @@
-//! Minimization preserves window identity and transient relationships.
+//! Window lifecycle operations preserve identity and transient relationships.
 use smithay::{
     desktop::Window,
     reexports::wayland_protocols::xdg::shell::server::xdg_toplevel,
@@ -67,6 +67,35 @@ impl Luma {
         }
         self.save_window_minimization(&self.window_group_root(window));
         true
+    }
+
+    pub(crate) fn can_request_window_close(&self, window: &Window) -> bool {
+        self.mapped_windows.contains(window)
+            && !self.is_shell(window)
+            && !self.minimized_windows.contains_key(window)
+            && !self.restoring_windows.contains_key(window)
+            && self.modal_target(window) == *window
+            && window.x11_surface().map_or_else(
+                || window.toplevel().is_some(),
+                |surface| !surface.is_override_redirect() && surface.supports_close_request(),
+            )
+    }
+
+    pub(crate) fn request_window_close(&self, window: &Window) -> bool {
+        if !self.can_request_window_close(window) {
+            return false;
+        }
+        if let Some(surface) = window.x11_surface() {
+            return surface.request_close().unwrap_or_else(|error| {
+                tracing::warn!(%error, "X11 window close request failed");
+                false
+            });
+        }
+        if let Some(surface) = window.toplevel() {
+            surface.send_close();
+            return true;
+        }
+        false
     }
 
     pub(crate) fn minimize_window_state(&mut self, window: &Window) -> bool {

@@ -94,6 +94,7 @@ enum Action {
 }
 #[derive(Clone, Copy, Debug, PartialEq, Eq)]
 enum WindowOperation {
+    Close,
     Minimize,
     Maximize,
     Unmaximize,
@@ -106,6 +107,7 @@ enum WindowOperation {
 impl WindowOperation {
     fn parse(value: &Value) -> Result<Self, &'static str> {
         match value.as_str() {
+            Some("close") => Ok(Self::Close),
             Some("minimize") => Ok(Self::Minimize),
             Some("maximize") => Ok(Self::Maximize),
             Some("unmaximize") => Ok(Self::Unmaximize),
@@ -122,6 +124,7 @@ impl WindowOperation {
     }
     fn command(self) -> &'static str {
         match self {
+            Self::Close => "close",
             Self::Minimize => "minimize",
             Self::Maximize => "maximize",
             Self::Unmaximize => "unmaximize",
@@ -894,6 +897,16 @@ impl Luma {
                 {
                     return Err("target_unavailable");
                 }
+                if matches!(
+                    action,
+                    Action::SetWindowState {
+                        operation: WindowOperation::Close,
+                        ..
+                    }
+                ) && !self.can_request_window_close(&w)
+                {
+                    return Err("close_unavailable");
+                }
                 Some(w)
             }
         };
@@ -1156,24 +1169,31 @@ impl Luma {
             return Ok((id, state, false));
         }
         if let Action::SetWindowState { operation, .. } = &request.action {
-            // The immutable request is consumed before issuing its configure.
-            // Client commit is a separate transaction; "submitted" never
-            // claims the pending buffer or geometry has already been applied.
+            // Consume the original request before sending a client event.
+            // "Submitted" only acknowledges delivery to the client protocol.
             self.continue_dock_context(origin, order);
             self.cancel_pending_activation();
             self.shell_actions.focus_order = order;
             self.launch_intents.note_choice();
             let window = target.as_ref().expect("window state target");
-            let state = if *operation == WindowOperation::Minimize {
-                if self.minimize_window(window) {
-                    ActionState::Applied
-                } else {
-                    ActionState::Failed
+            let state = match operation {
+                WindowOperation::Close if self.request_window_close(window) => {
+                    // Hand keyboard focus back to the selected client so it
+                    // can present and handle its own close confirmation.
+                    let target = if self.popup_return_target_valid(window) {
+                        Some(window.clone())
+                    } else {
+                        self.remote_focus_target()
+                    };
+                    if let Some(target) = target {
+                        self.restore_remote_focus(target);
+                    }
+                    ActionState::Submitted
                 }
-            } else if self.set_window_layout(window, operation.command()) {
-                ActionState::Submitted
-            } else {
-                ActionState::Failed
+                WindowOperation::Minimize if self.minimize_window(window) => ActionState::Applied,
+                WindowOperation::Close | WindowOperation::Minimize => ActionState::Failed,
+                _ if self.set_window_layout(window, operation.command()) => ActionState::Submitted,
+                _ => ActionState::Failed,
             };
             let id = request.id.clone();
             self.shell_actions.results.push_back(ResultEntry {
@@ -1391,6 +1411,8 @@ mod tests {
         let mut value = request();
         value["action"] =
             json!({"type":"set_window_state", "window":"9007199254740993", "operation":"maximize"});
+        assert!(Request::parse(&value).is_ok());
+        value["action"]["operation"] = json!("close");
         assert!(Request::parse(&value).is_ok());
         for operation in [json!("toggle"), json!("activate"), json!(1), Value::Null] {
             value["action"]["operation"] = operation;

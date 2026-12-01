@@ -199,6 +199,10 @@
     {
       "path": "dependencies/smithay/0049-serve-xdnd-uris-to-the-hovered-window.patch",
       "sha256": "765327b7eda1db7fc8b6473064208cf21ede0d6f4babef720450a956a8a774ab"
+    },
+    {
+      "path": "dependencies/smithay/0050-graceful-x11-close-request.patch",
+      "sha256": "fb38f0c89834a95ffb52a35e8d8150ef2c84d62b32425db6df7330913379ecec"
     }
   ]
 }
