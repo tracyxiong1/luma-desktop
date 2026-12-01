@@ -210,7 +210,9 @@ def main():
         paths = ('remote/viewer.js', 'shell/DesktopItemsWindow.qml', 'shell/desktop_items.py',
                  'scripts/browser_fixture.py', 'scripts/verify-browser-desktop-menu.py')
         result['sources'] = {name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in paths}
-        with LAUNCH(run, home, profile, remote=True, extra_args=('--profile', 'release')) as (process, session), \
+        # The expected Page Down target belongs to the 1280×800 icon grid.
+        with LAUNCH(run, home, profile, remote=True,
+                    extra_args=('--profile', 'release', '--remote-fixed-size')) as (process, session), \
                 ControlClient(session['runtime']) as control, sync_playwright() as playwright, \
                 tempfile.TemporaryDirectory(dir=base, prefix='browsers-') as temporary:
             result['core'] = session['compositor_build']['sha256']
