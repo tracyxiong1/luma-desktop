@@ -14,6 +14,7 @@ import traceback
 
 from capture import capture
 from control_client import ControlClient
+from releasectl import Releases
 from validation import wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
@@ -61,7 +62,18 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    product, manifest = ROOT, None
+    profile = args.profile
+    launcher = [str(ROOT / 'scripts/run-session.sh')]
+    if args.installed_bundle:
+        store, bundle_name = args.installed_bundle
+        releases = Releases(Path(store))
+        product, manifest = releases.validate(bundle_name)
+        profile = manifest['profile']
+        launcher = [sys.executable, '-B', str(ROOT / 'scripts/releasectl.py'), '--store', str(releases.store),
+                    'launch', '--bundle', bundle_name, '--']
     run = ROOT / '.local/verification' / f'x11-tiling-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     sources = [Path(__file__), ROOT / 'tests/clients/gtk_probe.py',
                ROOT / 'scripts/x11-modal-state.py',
@@ -74,12 +86,16 @@ def main():
     def digest(path):
         return hashlib.sha256(path.read_bytes()).hexdigest()
 
+    source_paths = {str(path.relative_to(ROOT)): product / path.relative_to(ROOT) for path in sources}
+    source_paths[str(Path(__file__).relative_to(ROOT))] = Path(__file__)
     result = dict(mode='RFB' if args.remote_input else 'Native XTEST', checks=[], actions=[],
-                  source_sha256={str(path.relative_to(ROOT)): digest(path) for path in sources})
+                  source_sha256={name: digest(path) for name, path in source_paths.items()})
+    if manifest:
+        result['bundle'] = manifest
     process = session = remote = None
     try:
         flags = ['--with-remote'] if args.remote_input else ['--max-output-size', '3200x2400']
-        process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-x11', '--profile', args.profile,
+        process = subprocess.Popen([*launcher, '--with-x11', '--profile', profile,
                                     *flags, '--output-dir', str(run)], start_new_session=True)
 
         def started():
@@ -89,8 +105,12 @@ def main():
 
         wait(started, 'isolated XWayland desktop', 40)
         session = json.loads((run / 'session.json').read_text())
-        result['core_sha256'] = digest(Path(f'/proc/{session["compositor_pid"]}/exe'))
+        core = Path(f'/proc/{session["compositor_pid"]}/exe')
+        result['core_sha256'] = digest(core)
         assert result['core_sha256'] == session['compositor_build']['sha256']
+        if manifest:
+            shell = Path(f'/proc/{session["shell_pid"]}/cwd').resolve(strict=True)
+            assert core.resolve(strict=True) == product/'target'/profile/'luma-compositor' and shell == product
         result['qt_build'] = session['qt_build']
         x11_env = dict(os.environ, DISPLAY=session['xwayland_display'], XAUTHORITY=session['xwayland_authority'])
         host_env = dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority'])
@@ -314,7 +334,7 @@ def main():
 
             action('tile_right')
             layout('right', targets[1][2])
-            state_request = [sys.executable, str(ROOT / 'scripts/x11-modal-state.py'), xid]
+            state_request = [sys.executable, str(product / 'scripts/x11-modal-state.py'), xid]
             query(*state_request, 'add', '--state', 'horizontal')
             horizontal = [x, floating[1], width, floating[3]]
             layout(None, horizontal, axes=(True, False))
@@ -462,9 +482,9 @@ def main():
             anchor = round((tx - tiled['x']) / tiled['width'] * (fitted_size[0] - 1))
             destination = (wx + (ww - fitted_size[0])//2 + anchor, ty)
             move(*destination)
-            detached = layout(None)
+            # The exporter can deliver the last motion after the detached buffer commits.
+            detached = layout(None, [destination[0] - anchor, wy, *fitted_size])
             result['narrow_detach'] = rect(detached)
-            assert rect(detached) == [destination[0] - anchor, wy, *fitted_size], detached
             send('mouseup', 1)
             clear()
             change = (remote.configure_output(1280, 800, 1) if remote
@@ -502,7 +522,13 @@ def main():
                 number = display[1:].split('.')[0]
                 result['cleanup'] &= not Path(f'/tmp/.X11-unix/X{number}').exists()
                 result['cleanup'] &= not Path(f'/tmp/.X{number}-lock').exists()
-        result['sources_unchanged'] = all(digest(ROOT / p) == sha for p, sha in result['source_sha256'].items())
+        result['sources_unchanged'] = all(digest(source_paths[p]) == sha for p, sha in result['source_sha256'].items())
+        if manifest:
+            try:
+                result['sealed_after_run'] = releases.validate(bundle_name) == (product, manifest)
+            except (OSError, ValueError) as error:
+                result.update(sealed_after_run=False, seal_error=str(error))
+            result['passed'] = result.get('passed', False) and result['sealed_after_run']
         result['passed'] = result.get('passed', False) and result.get('cleanup', False) and result['sources_unchanged']
         run.mkdir(parents=True, exist_ok=True)
         (run / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
