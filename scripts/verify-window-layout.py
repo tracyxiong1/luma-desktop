@@ -242,6 +242,45 @@ def main():
                 assert note()['layout_pending'] and rect(note())==original_rect
                 result['paused_superseded_observation']=note()
             paused(superseded);mode(False,False,original_rect)
+
+            def undo_from_bar():
+                def diagnostic():
+                    return json.loads((run/'shell-state.json').read_bytes())
+
+                def menu():
+                    return diagnostic()['top_panel']['menu']
+
+                def click_box(box):
+                    scale = output()['scale']
+                    ev('mousemove', round((box['x']+box['width']/2)*scale),
+                       round((box['y']+box['height']/2)*scale), 'click', 1)
+
+                command('maximize',pointer=True)
+                click_box(diagnostic()['top_panel']['window_button'])
+                opened = wait(lambda: panel if (panel:=menu())['visible'] and panel['native_focused']
+                              and panel['page']=='window' and panel['window']==str(original['id']) else None,
+                              'the top Window menu opens on the original paused window')
+                enabled = {item['name'] for item in opened['actions'] if item['enabled']}
+                modes = {'Fill', 'Restore from Fill', 'Full Screen', 'Exit Full Screen', 'Minimize'}
+                assert enabled.intersection(modes)=={'Restore from Fill', 'Full Screen'}, enabled
+                restore = next(item for item in opened['actions'] if item['name']=='Restore from Fill')
+                assert restore['visible'] and restore['window']==str(original['id']), restore
+                click_box(restore['geometry'])
+
+                def submitted():
+                    current = diagnostic()
+                    reply = current['window_actions'].get('last') or {}
+                    return reply if (not current['top_panel']['menu']['visible'] and reply.get('event')=='reply'
+                                     and reply.get('operation')=='unmaximize'
+                                     and reply.get('window')==str(original['id']) and reply.get('consumed')
+                                     and reply.get('action_state')=='submitted') else None
+
+                result['top_panel_pending_restore'] = wait(submitted, 'the top Window menu submits the inverse request')
+                window = note()
+                assert window['layout_pending'] and 'requested_mode' not in window and rect(window)==original_rect, window
+
+            paused(undo_from_bar);mode(False,False,original_rect)
+            record('the top Window menu cancels a pending Dock Fill on the original paused window')
             cycle_started=time.monotonic_ns()
             for _ in range(5):
                 for name in ['maximize','fullscreen','unfullscreen','unmaximize']:command(name)
