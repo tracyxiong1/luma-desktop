@@ -568,6 +568,7 @@ X11 还支持独立方向的最大化和初始布局提示，详见 [原生验�
 当前应用元数据 bind/unbind 仅由已注册 worker 的原连接维护；普通 control peer 不再具有写入权限。验证客户端应通过真实 Launcher/应用服务启动，详见[调用主体验证](docs/verification/2026-11-16-m1-metadata-subject.md)。部分历史准备脚本尚待迁移。
 Dock 现按应用实例显示，主按钮激活最近使用的窗口；数量按钮或右键打开逐窗菜单，菜单可还原最小化窗口。
 右键点按 Dock 应用，选择 **Pin to Dock** 可保留启动入口。键盘用 **Super+F6** 进入 Dock。在侧边 Dock 用 ↑、↓ 逐行移动，Tab 可进入同一行的菜单按钮。选中应用后可按 **Shift+F10** 或 **Menu** 打开菜单。底部 Dock 也可按 ↓ 打开。固定入口按固定顺序排在运行中应用之前，应用退出后可从原入口重新打开。选择 **Remove from Dock** 可移除固定状态，已打开的窗口继续运行。使用同一个 `--session-profile` 启动时会恢复固定顺序。
+也可以用六点手柄把固定项拖向桌面，看到 **Remove from Dock** 后松手。拖回 Dock 附近可取消，正在运行的应用仍显示在运行区。
 拖动固定项左侧的六点手柄可以调整顺序。拖到应用条边缘时，固定项会自动滚动。也可以从菜单选择 **Move Left**、**Move Right**，或在侧边 Dock 选择 **Move Up**、**Move Down** 与相邻项交换。更新后的顺序保存在会话配置中。
 
 在 **System Settings → Appearance** 的 **Dock position** 选 **Left、Bottom、Right**，可即时切换主屏 Dock 的位置。常驻 Dock 会为最大化窗口划定工作区。打开 **Automatically hide the Dock** 后，工作区会延伸到所选边缘。把指针移到该边缘中段或按 **Super+F6** 可唤出 Dock。全屏期间用键盘唤出。设置随会话配置保存。

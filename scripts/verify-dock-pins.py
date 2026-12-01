@@ -11,9 +11,12 @@ import subprocess
 import sys
 import tempfile
 
+from PIL import ImageChops
+
 from application_model import install_fixture_entry
+from capture import capture
 from control_client import ControlClient
-from profile_record import read_private_json
+from profile_record import read_private_json, write_private_json
 from releasectl import Releases
 from session_profile import SessionProfile
 from validation import path_identity, wait
@@ -37,7 +40,7 @@ def compact_output(desk):
 
 
 def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorder=False, drag=False,
-             accessibility=None):
+             drag_remove=None, accessibility=None):
     pin_file = profile/'config/luma/dock-pins.json'
 
     def shell():
@@ -186,6 +189,144 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
         running_probe()
         return focus_button(PROBE_ENTRY)
 
+    def remove_pins_by_drag(side):
+        def drag_state():
+            return view().get('dock_pin_drag', {})
+
+        def frame():
+            session = desk.session
+            return capture(session['display'], session['xauthority'], None, session['host_window'])
+
+        def grip(entry_id):
+            focus_button(entry_id)
+            desk.send('key', 'Escape')
+            wait(lambda: not desk.state()['dock_keyboard']['active'], 'leave keyboard navigation for pointer drag')
+            box = wait(lambda: next((item['pin_grip'] for item in view()['dock_buttons']
+                                    if item['pin_id'] == entry_id and item['pin_grip']['visible']), None),
+                       'the pinned application shows a real drag grip')
+            panel = next(w for w in desk.state()['windows'] if w['shell_panel'] == 'dock')
+            offset = panel['geometry_offset']
+            x = round(panel['x']-offset['x']+box['x']+box['width']/2)
+            y = round(panel['y']-offset['y']+box['y']+box['height']/2)
+            desk.send('mousemove', x, y, 'mousedown', 1)
+            if side == 'bottom':
+                return panel, lambda distance: (x, panel['y']-distance)
+            edge = panel['x']+panel['width'] if side == 'left' else panel['x']
+            return panel, lambda distance: (edge+distance if side == 'left' else edge-distance, y)
+
+        def preview(panel, original_frame):
+            hint = wait(lambda: h if (h := view().get('dock_name_hint', {})).get('text') == 'Remove from Dock'
+                        and drag_state().get('remove') else None, 'a removal preview is shown during the original drag')
+            x = panel['x'] + hint['x']
+            y = panel['y'] + hint['y']
+            crop = tuple(round(value) for value in (x, y, x+hint['width'], y+hint['height']))
+
+            def painted():
+                delta = ImageChops.difference(original_frame.crop(crop), frame().crop(crop)).getbbox()
+                return delta and delta[2]-delta[0] > hint['width']/2 and delta[3]-delta[1] >= 12
+
+            wait(painted, 'the removal preview has actual pixels on the private output')
+
+        if phase == 'reopen':
+            saved([])
+            assert row(NOTES_ENTRY) is None and row(PROBE_ENTRY) is None
+            record('reopening the same profile does not restore either removed pin')
+            return
+
+        compact_output(desk)
+        wait(lambda: desk.state()['dock_position'] == side
+             and view().get('dock_scroll', {}).get('vertical') == (side != 'bottom'),
+             'the requested Dock edge is presented')
+        probe = desk.open_app('Launcher Probe', PROBE)
+        instance = running_probe()['instance']
+        saved([PROBE_ENTRY, NOTES_ENTRY])
+        original = pin_file.read_bytes(), pin_file.stat().st_ino
+
+        panel, destination = grip(PROBE_ENTRY)
+        try:
+            desk.send('mousemove', *destination(32))
+            wait(lambda: drag_state().get('active') and not drag_state().get('anchor'),
+                 'a short move outside the strip is a real drag')
+            assert not drag_state().get('remove')
+        finally:
+            desk.send('mouseup', 1)
+        wait(lambda: not drag_state().get('active'), 'short release ends the original drag')
+        assert (pin_file.read_bytes(), pin_file.stat().st_ino) == original
+        record('releasing a short distance outside the Dock preserves both pins')
+
+        panel, destination = grip(PROBE_ENTRY)
+        try:
+            before = frame()
+            desk.send('mousemove', *destination(100))
+            preview(panel, before)
+            assert (pin_file.read_bytes(), pin_file.stat().st_ino) == original
+            desk.send('mousemove', *destination(32))
+            wait(lambda: drag_state().get('active') and not drag_state().get('remove'),
+                 'moving back towards the Dock clears the removal target')
+        finally:
+            desk.send('mouseup', 1)
+        wait(lambda: not drag_state().get('active'), 'returning towards the Dock ends the drag')
+        assert (pin_file.read_bytes(), pin_file.stat().st_ino) == original
+        record('the removal preview is painted and moving back cancels it without rewriting pins')
+
+        panel, destination = grip(PROBE_ENTRY)
+        try:
+            before = frame()
+            desk.send('mousemove', *destination(100))
+            preview(panel, before)
+            dimensions = dict(width=720, height=540, scale=1.0)
+            reply = (desk.remote.configure_output(**dimensions) if desk.remote else
+                     desk.control.request('configure_output', **dimensions))
+            assert reply['status'] == 'accepted', reply
+            wait(lambda: desk.state()['outputs'][0]['presented_configuration_id'] == reply['configuration_id'],
+                 'the newly sized output is presented')
+            wait(lambda: not drag_state().get('active') and not view().get('dock_name_hint', {}),
+                 'moving the Dock with the button held cancels the removal preview')
+        finally:
+            desk.send('mouseup', 1)
+        assert (pin_file.read_bytes(), pin_file.stat().st_ino) == original
+        compact_output(desk)
+        record('changing the Dock layout during an armed drag preserves the pins after release')
+
+        if desk.remote:
+            panel, destination = grip(PROBE_ENTRY)
+            before = frame()
+            desk.send('mousemove', *destination(100))
+            preview(panel, before)
+            desk.remote.close(desk.control)
+            wait(lambda: not drag_state().get('active') and not view().get('dock_name_hint', {}),
+                 'retiring the RFB pointer clears the removal preview')
+            assert (pin_file.read_bytes(), pin_file.stat().st_ino) == original
+            desk.remote = RemoteInput(desk.session, desk.run, desk.control)
+            record('disconnecting over the removal target keeps both pins')
+
+        panel, destination = grip(PROBE_ENTRY)
+        try:
+            before = frame()
+            desk.send('mousemove', *destination(100))
+            preview(panel, before)
+        finally:
+            desk.send('mouseup', 1)
+        saved([NOTES_ENTRY])
+        running = wait(lambda: r if (r := row(PROBE_ENTRY)) and not r['pinned'] and r['instance'] == instance
+                       else None, 'the same running instance remains in the running section')
+        assert running['window_count'] == 1 and desk.window(PROBE)['id'] == probe['id']
+        wait(lambda: not drag_state().get('active') and not view().get('dock_name_hint', {}),
+             'confirming removal clears the preview')
+        record('dropping a running pin removes its shortcut and keeps the same application and window')
+
+        panel, destination = grip(NOTES_ENTRY)
+        try:
+            before = frame()
+            desk.send('mousemove', *destination(100))
+            preview(panel, before)
+        finally:
+            desk.send('mouseup', 1)
+        saved([])
+        assert row(NOTES_ENTRY) is None and desk.window(NOTES) is None
+        assert desk.window(PROBE)['id'] == probe['id']
+        record('the sole stopped pin can be removed by the same gesture without launching it')
+
     def drag_pins():
         settings_entry = 'org.luma.Settings.desktop'
         files_entry = 'org.luma.Files.desktop'
@@ -317,6 +458,10 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
         record('the main Dock button still activates the original window with a pointer click')
         change_pin(settings_entry, False)
         saved([NOTES_ENTRY, PROBE_ENTRY])
+
+    if drag_remove:
+        remove_pins_by_drag(drag_remove)
+        return
 
     if phase == 'create' and from_launcher:
         exercise_launcher(desk, entry, pin_file, shell, saved, record, accessibility)
@@ -714,12 +859,13 @@ def main():
     mode.add_argument('--from-launcher', action='store_true', help='check pinning from Launcher before launch')
     mode.add_argument('--reorder', action='store_true', help='also check changing the order of existing Dock pins')
     mode.add_argument('--drag', action='store_true', help='check direct pointer reordering in the compact Dock')
+    mode.add_argument('--drag-remove', choices=('bottom','left','right'), help='check pointer removal on this Dock edge')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     target = Path(tempfile.mkdtemp(prefix='dock-pins-', dir=ROOT/'.local/verification'))
     print(target, flush=True)
     result = dict(passed=False, checks=[], remote_input=args.remote_input,
-                  from_launcher=args.from_launcher, reorder=args.reorder, drag=args.drag)
+                  from_launcher=args.from_launcher, reorder=args.reorder, drag=args.drag, drag_remove=args.drag_remove)
     launcher, product = None, ROOT
     if args.installed_bundle:
         store, name = args.installed_bundle
@@ -742,6 +888,12 @@ def main():
             home, profile = Path(directory)/'home', Path(directory)/'profile'
             home.mkdir(mode=0o700)
             SessionProfile(profile).close()
+            if args.drag_remove:
+                settings = profile/'config/luma'
+                settings.mkdir(mode=0o700)
+                write_private_json(settings/'appearance.json',
+                                   dict(version=1, scheme='light', dock_position=args.drag_remove))
+                write_private_json(settings/'dock-pins.json', dict(version=1, entries=[PROBE_ENTRY, NOTES_ENTRY]))
             command = [ROOT/'.local/venv/bin/python', ROOT/'tests/clients/launcher_probe.py']
             entry = install_fixture_entry(profile/'data', PROBE_ENTRY, 'Launcher Probe', command,
                 visible=True, app_ids=(PROBE,),
@@ -765,7 +917,8 @@ def main():
                             accessibility = probe(session, live)
                             cleanup.callback(accessibility.close)
                         exercise(desk, profile, entry, phase, record, from_launcher=args.from_launcher,
-                                 reorder=args.reorder, drag=args.drag, accessibility=accessibility)
+                                 reorder=args.reorder, drag=args.drag, drag_remove=args.drag_remove,
+                                 accessibility=accessibility)
                 assert process.returncode == 0
                 if phase == 'create':
                     checkpoint = Path(directory)/'checkpoint'

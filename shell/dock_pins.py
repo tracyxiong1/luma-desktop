@@ -57,6 +57,11 @@ class DockPins:
         updated.insert(updated.index(anchor) + int(after), entry)
         return self._save(updated) if updated != self.entries else ''
 
+    def remove_dragged(self, entry, original):
+        if tuple(self.entries) != original:
+            return 'The pinned order changed. Drag the item again.'
+        return self.set(entry, False)
+
     def _save(self, updated):
         try:
             self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)

@@ -1183,6 +1183,9 @@ class Desktop(QObject):
                 lock_available = self.sessionLockAvailable
                 self.revision = message["revision"]
                 self.last_snapshot = message
+                if (self._dock_pin_drag
+                        and self._dock_pin_drag['layout'] != (self.dockPosition, self.dockGeometry)):
+                    self.abort_dock_pin_drag()
                 self._connected = True
                 if old_workspaces != self.workspaces or lock_available != self.sessionLockAvailable:
                     self.refresh_system_results()
@@ -1511,12 +1514,13 @@ class Desktop(QObject):
     @Slot(QObject, str, str, result=str)
     def beginDockPinDrag(self, item, row_id, desktop_id):
         press = self.captureInput()
-        if (not canonical_u64(press) or len(self._dock_pins.entries) < 2
+        if (not canonical_u64(press) or not self.dockGeometry['visible']
                 or not self.pinned_dock_grip(item, row_id, desktop_id)):
             return ''
         handle = secrets.token_hex(16)
         self._dock_pin_drag = dict(handle=handle, item=item, row_id=row_id, desktop_id=desktop_id,
-                                   order=tuple(self._dock_pins.entries), epoch=self.epoch, press=press)
+                                   order=tuple(self._dock_pins.entries), epoch=self.epoch, press=press,
+                                   layout=(self.dockPosition, self.dockGeometry))
         return handle
 
     @Slot(str)
@@ -1524,8 +1528,8 @@ class Desktop(QObject):
         if self._dock_pin_drag and self._dock_pin_drag['handle'] == handle:
             self._dock_pin_drag = None
 
-    @Slot(QObject, str, str, bool, result=str)
-    def completeDockPinDrag(self, item, handle, anchor, after):
+    @Slot(QObject, str, str, bool, bool, result=str)
+    def completeDockPinDrag(self, item, handle, anchor, after, remove):
         drag = self._dock_pin_drag
         if not drag or drag['handle'] != handle or drag['item'] != item:
             return ''
@@ -1534,7 +1538,10 @@ class Desktop(QObject):
         if (drag['epoch'] != self.epoch or not canonical_u64(release) or drag['press'] == release
                 or not self.pinned_dock_grip(item, drag['row_id'], drag['desktop_id'])):
             return ''
-        error = self._dock_pins.place(drag['desktop_id'], anchor, after, drag['order'])
+        if remove:
+            error = self._dock_pins.remove_dragged(drag['desktop_id'], drag['order'])
+        else:
+            error = self._dock_pins.place(drag['desktop_id'], anchor, after, drag['order'])
         if not error and tuple(self._dock_pins.entries) != drag['order']:
             QTimer.singleShot(0, lambda: self.refresh_dock_pins(drag['desktop_id'], int(drag['row_id'])))
         return error
