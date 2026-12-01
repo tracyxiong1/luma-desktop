@@ -13,6 +13,7 @@ ROOT=Path(__file__).resolve().parents[1]
 class LaunchedFixture:
     def __init__(self,run,launch,fifo):
         self.run,self.launch,self.pid=run,launch,launch['pid']
+        self.fifo = fifo
         assert process_start(self.pid)==launch['start_ticks']
         self.pidfd=os.pidfd_open(self.pid)
         def opened():
@@ -37,7 +38,9 @@ class LaunchedFixture:
         except ProcessLookupError:pass
 
     def close(self):
-        self.stdin.close();os.close(self.pidfd)
+        self.stdin.close()
+        os.close(self.pidfd)
+        self.fifo.unlink(missing_ok=True)
 
     def wait_for_claims(self,control):
         def claimed():
