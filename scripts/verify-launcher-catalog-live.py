@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import runpy
 import signal
 import time
 
@@ -176,11 +177,131 @@ def exercise(desk, process, external, record, evidence):
     record('Launcher retains its query and exact selected result across a new popup opening')
 
 
+def exercise_accessible_context(desk, record, evidence):
+    def view():
+        return helpers.read(desk.run/'shell-state.json')
+
+    def popup():
+        return view().get('switcher_ui', {})
+
+    def open_by_pointer():
+        dock = wait(lambda: next((w for w in desk.state()['windows']
+                                  if w['shell_panel'] == 'dock' and w['visible'] and w['buffer']), None),
+                    'the real Dock is visible')
+        box = wait(lambda: popup().get('buttons', {}).get('launcher'), 'the Launcher button is laid out')
+        desk.click(dock, box)
+        wait(lambda: popup().get('catalog_popup_native_focused'), 'the actual popup takes focus')
+
+    def open_by_keyboard():
+        desk.send('key', 'Super_L+F6')
+        wait(lambda: popup().get('dock_focus') == 'launcher', 'the Applications button has keyboard focus')
+        desk.send('key', 'space')
+        wait(lambda: popup().get('catalog_popup_native_focused'), 'Space opens the actual Launcher')
+
+    def replace_query(query):
+        desk.send('key', 'ctrl+a')
+        if query:
+            desk.send('type', '--clearmodifiers', '--', query)
+        else:
+            desk.send('key', 'BackSpace')
+
+    a11y = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility'](desk.session, desk.run)
+    try:
+        wait(lambda: a11y.request('locate'), 'real Shell accessibility is registered')
+        notes = wait(lambda: desk.window('org.luma.Probe'), 'the original Notes window is visible')
+        desk.click(notes, dict(x=100, y=120, width=16, height=16))
+        wait(lambda: desk.window('org.luma.Probe')['active'], 'the original Notes window has focus')
+        open_by_pointer()
+        evidence['contexts'] = contexts = []
+        opening = wait(lambda: popup().get('catalog_actions', {}).get('opening'), 'the original popup opening')
+
+        def last_event():
+            events = a11y.request('events')
+            return events[-1]['sequence'] if events else 0
+
+        def observe(heading_name, field_name, after=None):
+            def tree():
+                nodes = {node['path']: node for node in a11y.snapshot() if not node.get('error')}
+                headings = [node for node in nodes.values() if node['role'] == 'heading'
+                            and node['name'] == heading_name and 'showing' in node['states']]
+                if not headings:
+                    return None
+                node = headings[0]
+                visited = set()
+                while node['role'] != 'dialog' and node['path'] not in visited:
+                    visited.add(node['path'])
+                    parent = nodes.get(node['parent'][1])
+                    if not parent or [node['service'], node['path']] not in parent['children']:
+                        return None
+                    node = parent
+                if node['role'] == 'dialog' and 'showing' in node['states']:
+                    return node
+            dialog = wait(tree, 'the real heading belongs to the visible Launcher dialog')
+            contexts.append(dict(heading=heading_name,name=dialog['name'],path=dialog['path'],
+                                 opening=popup()['catalog_actions']['opening']))
+            assert dialog['name'] == heading_name, contexts[-1]
+            if after is not None:
+                event = wait(lambda: next((event for event in a11y.request('events', after=after)
+                                           if (event['sender'], event['path']) == (dialog['service'], dialog['path'])
+                                           and event['member'] == 'PropertyChange'
+                                           and event['args'][:4] == ['accessible-name', 0, 0, heading_name]), None),
+                             'AT-SPI signals the updated name on the original dialog')
+                contexts[-1]['name_event'] = event['sequence']
+            if field_name:
+                a11y.node(field_name, 'text', focused=True)
+            return dialog['path']
+
+        original = observe('Applications','Search applications')
+        for query, heading, field in (
+            ('?', 'Search Files', 'Search filenames'),
+            ('??', 'Search File Contents', 'Search document text'),
+            ('>', 'Desktop Actions', 'Search applications'),
+            ('>>', 'Review Automation', 'Edit automation instructions'),
+            ('', 'Applications', 'Search applications'),
+        ):
+            mark = last_event()
+            replace_query(query)
+            assert observe(heading, field, mark) == original
+            assert popup()['catalog_actions']['opening'] == opening
+        record('the same accessible Launcher dialog names each mode and keeps search focused')
+
+        replace_query('System Settings')
+        wait(lambda: any(row['desktop_id'] == 'org.luma.Settings.desktop' for row in view()['filtered_catalog']),
+             'the live catalog has the original Settings entry')
+        desk.send('key', 'Down')
+        a11y.node('System Settings', 'list item', focused=True)
+        mark = last_event()
+        desk.send('key', 'Right')
+        assert observe('System Settings', None, mark) == original
+        a11y.node('Back to applications', 'push button')
+        desk.send('key', 'Escape')
+        wait(lambda: not view().get('catalog_popup_visible'), 'the original Launcher closes')
+        wait(lambda: (w := desk.window('org.luma.Probe')) and w['id'] == notes['id'] and w['active'],
+             'the original Notes receives focus again')
+        record('the application actions page names the selected application and Escape restores the original editor')
+
+        open_by_keyboard()
+        replace_query('')
+        observe('Applications','Search applications')
+        assert popup()['catalog_actions']['opening'] != opening
+        desk.send('key', 'Escape')
+        wait(lambda: not view().get('catalog_popup_visible'), 'Escape closes the new keyboard opening')
+        if desk.state()['dock_keyboard']['active']:
+            desk.send('key', 'Escape')
+        wait(lambda: (w := desk.window('org.luma.Probe')) and w['id'] == notes['id'] and w['active'],
+             'keyboard dismissal restores the original editor')
+        record('keyboard reopening exposes the normal name and restores the original editor on dismissal')
+    finally:
+        a11y.close()
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--accessible-context', action='store_true',
+                        help='verify the Launcher dialog title while changing pages')
     args = parser.parse_args()
     base = ROOT/'.local/verification'/f'launcher-catalog-live-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
@@ -192,6 +313,7 @@ def main():
                     'scripts/desktop_catalog.py', 'scripts/application_service.py', 'shell/Shell.qml',
                     'shell/main.py', 'scripts/verify-session-profile.py', 'scripts/validation_remote.py')
     output = dict(passed=False, checks=[], stale_activation={},
+                  accessible_context=args.accessible_context,
                   input_mode='authenticated RFB' if args.remote_input else 'native XTEST',
                   source_sha256={name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest()
                                  for name in source_paths if (ROOT/name).is_file()})
@@ -204,9 +326,12 @@ def main():
     if args.installed_bundle:
         product, bundle, launch = helpers.installed_launch(*args.installed_bundle)
         output['installed_bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
+    output['shell_sha256'] = hashlib.sha256((product/'shell/Shell.qml').read_bytes()).hexdigest()
+    environment = ({'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'} if args.accessible_context
+                   else {'XDG_DATA_DIRS': str(external)})
     try:
-        with launch(run, home, None, remote=args.remote_input, demo=False,
-                            extra_env={'XDG_DATA_DIRS': str(external)},
+        with launch(run, home, None, remote=args.remote_input, demo=args.accessible_context,
+                            extra_env=environment,
                             extra_args=('--profile', bundle['profile'] if bundle else args.profile)) as (process, session):
             output['running_core_sha256'] = session['compositor_build']['sha256']
             if bundle:
@@ -214,12 +339,21 @@ def main():
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
-                    exercise(helpers.Desktop(run, session, control, remote), process, external, record,
-                             output['stale_activation'])
+                    desk = helpers.Desktop(run, session, control, remote)
+                    if args.accessible_context:
+                        evidence = output['context_observations'] = {}
+                        exercise_accessible_context(desk, record, evidence)
+                    else:
+                        exercise(desk, process, external, record, output['stale_activation'])
                 finally:
                     if remote:
                         remote.close(control)
         assert [path_identity(path) for path in references] == before
+        if args.accessible_context:
+            warnings = [line for line in (run/'shell.log').read_text().splitlines()
+                        if 'QML Popup: Accessible attached property must be attached' in line]
+            output['popup_accessibility_warnings'] = warnings
+            assert not warnings, warnings
         record('the isolated session cleans up and leaves the reference display intact')
         output['passed'] = True
     except Exception as error:

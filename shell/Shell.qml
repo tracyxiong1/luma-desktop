@@ -726,9 +726,19 @@ ApplicationWindow {
                 Component.onDestruction: cancelPopupPress()
                 Popup {
                     id: applicationDirectory
-                    readonly property string title: "Applications"
+                    readonly property string title: showingActions
+                        ? desktop.directory.actionAppName || qsTr("Application actions")
+                        : desktop.directory.contentSearch ? qsTr("Search File Contents")
+                        : desktop.directory.fileMode ? qsTr("Search Files")
+                        : automationMode ? qsTr("Review Automation")
+                        : desktop.directory.systemMode ? qsTr("Desktop Actions") : qsTr("Applications")
                     readonly property string emptyMessage: "No applications found"
-                    Accessible.name: title
+                    // The content item's parent exposes the popup's dialog role.
+                    Binding {
+                        target: applicationDirectory.contentItem?.parent?.Accessible ?? null
+                        property: "name"
+                        value: applicationDirectory.title
+                    }
                     parent: launcherButton
                     popupType: Popup.Window
                     palette: Luma.ControlPalette { appearance: theme }
@@ -950,12 +960,7 @@ ApplicationWindow {
                                 Keys.onBacktabPressed: directoryClose.forceActiveFocus()
                             }
                             Label {
-                                text: applicationDirectory.showingActions
-                                    ? desktop.directory.actionAppName || "Application actions"
-                                    : desktop.directory.contentSearch ? "Search File Contents"
-                                    : desktop.directory.fileMode ? "Search Files"
-                                    : applicationDirectory.automationMode ? "Review Automation"
-                                    : desktop.directory.systemMode ? "Desktop Actions" : applicationDirectory.title
+                                text: applicationDirectory.title
                                 Layout.fillWidth: true
                                 elide: Text.ElideRight
                                 textFormat: Text.PlainText
