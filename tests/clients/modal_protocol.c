@@ -35,6 +35,7 @@ struct window {
     bool hold_configures;
     int width, height;
     int configured_width, configured_height;
+    int first_width, first_height;
     bool active, visible, resizing;
 };
 static struct window windows[4];
@@ -278,7 +279,11 @@ static void configure(void *data, struct xdg_surface *surface, uint32_t serial) 
     struct window *w = data;
     w->configure_scale = w->preferred_scale;
     if (w->hold_configures) {
-        if (!w->first_held) w->first_held = serial;
+        if (!w->first_held) {
+            w->first_held = serial;
+            w->first_width = w->configured_width;
+            w->first_height = w->configured_height;
+        }
         w->last_held = serial; w->configures++; save(); return;
     }
     xdg_surface_ack_configure(surface, serial);
@@ -418,7 +423,14 @@ int main(void) {
                 if (!serial) abort();
                 if (latest) w->hold_configures = false;
                 xdg_surface_ack_configure(w->xdg,serial);
+                int width = w->configured_width, height = w->configured_height;
+                if (!latest) {
+                    w->configured_width = w->first_width;
+                    w->configured_height = w->first_height;
+                }
                 draw(w);
+                w->configured_width = width;
+                w->configured_height = height;
             }
             else if (!strcmp(op,"maximize")) xdg_toplevel_set_maximized(w->top);
             else if (!strcmp(op,"unmaximize")) xdg_toplevel_unset_maximized(w->top);

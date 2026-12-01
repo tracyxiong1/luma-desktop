@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Exercise the named wl_output in real xdg_toplevel fullscreen requests."""
+"""Exercise committed Wayland window layouts on one or two displays."""
 import argparse
 import hashlib
 import json
@@ -45,13 +45,72 @@ def exercise(desk, fixture, result, record):
         return wait(lambda: w if (w := window(index)) and not w['layout_pending']
                     and w['fullscreen'] is fullscreen else None, 'real client commits requested layout')
 
-    left, right = desk.state()['outputs']
+    outputs = result['outputs'] = desk.state()['outputs']
+    original = layout(0, False)
+    result['original'] = original
+
+    if result['single_output']:
+        output, = outputs
+        assert output['name'] == 'winit' and output['scale'] == 1
+
+        def capture_fill(name, window):
+            center = (window['x']+window['width']//2, window['y']+window['height']//2)
+            wait(lambda: capture(desk.session['display'],desk.session['xauthority'],desk.run/name,
+                                 desk.session['host_window']).getpixel(center) == (32,64,96),
+                 'the protocol client is drawn in its presented rectangle')
+
+        def change(command, previous, maximized, fullscreen, target):
+            send('hold 0')
+            if command == 'maximize':
+                result['fill_action'] = activate_window_menu(
+                    desk.control,desk.run,original['id'],desk.send,operation=command)['window_action']
+                wait(lambda: window(0)['layout_pending'], 'the Dock submits its Fill configure')
+                send('sync 0')
+            else:
+                send(command+' 0')
+            send('ack_without_buffer 0')
+            held = result.setdefault('single_output_acks', {})[command] = window(0)
+            assert held['layout_pending'], held
+            keys = ('id','pid','maximized','fullscreen','buffer',*RECTANGLE)
+            assert all(held[key] == previous[key] for key in keys), (previous, held)
+            if command == 'maximize':
+                capture_fill('fill-waiting.png', held)
+            send('draw_held 0')
+            committed = layout(0, fullscreen)
+            assert committed['id'] == original['id'] and committed['maximized'] is maximized, committed
+            assert rect(committed) == rect(target), (rect(committed), rect(target))
+            assert [committed['buffer'][axis] for axis in ('width','height')] == rect(target)[2:], committed
+            if command == 'maximize':
+                capture_fill('fill-applied.png', committed)
+            record(f'{command} preserves the old presentation until the client draws for the configure')
+            return committed
+
+        filled = change('maximize',original,True,False,output['work_area'])
+        full = change('fullscreen',filled,True,True,output)
+        filled = change('unfullscreen',full,True,False,output['work_area'])
+        change('unmaximize',filled,False,False,original)
+
+        send('hold 0')
+        send('maximize 0')
+        send('fullscreen 0')
+        send('ack_first 0')
+        earlier = result['earlier_fill'] = wait(
+            lambda: w if (w := window(0)) and w['layout_pending'] and w['maximized'] and not w['fullscreen'] else None,
+            'an earlier Fill frame is shown while Full Screen remains pending')
+        assert earlier['id'] == original['id'] and rect(earlier) == rect(output['work_area']), earlier
+        send('ack_without_buffer 0')
+        held = result['superseded_empty_ack'] = window(0)
+        assert held['layout_pending'] and held['maximized'] and not held['fullscreen'], held
+        assert (held['id'],rect(held),held['buffer']) == (earlier['id'],rect(earlier),earlier['buffer'])
+        send('draw_held 0')
+        assert rect(layout(0, True)) == rect(output)
+        record('an older rendered Fill is presented until a frame for the newer fullscreen configure follows')
+        return
+
+    left, right = outputs
     assert (left['name'], right['name']) == ('winit', 'winit-right')
     assert left['scale'] == 1 and right['scale'] == result['secondary_scale']
-    result['outputs'] = [left, right]
-    original = layout(0, False)
     assert original['x']+original['width'] <= right['x'], original
-    result['original'] = original
 
     def ready_for_first_commit(index, commands):
         before = client()['windows'][index]['configures']
@@ -332,14 +391,17 @@ def exercise(desk, fixture, result, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
-    parser.add_argument('--secondary-scale', type=float, choices=(1, 1.25, 1.5, 2), default=1)
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--secondary-scale', type=float, choices=(1, 1.25, 1.5, 2), default=1)
+    mode.add_argument('--single-output', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE','NAME'))
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='fullscreen-output-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     home, run = base/'home', base/'live'
     home.mkdir(mode=0o700)
-    result = dict(passed=False, remote_input=args.remote_input, secondary_scale=args.secondary_scale, checks=[])
+    result = dict(passed=False, remote_input=args.remote_input, secondary_scale=args.secondary_scale,
+                  single_output=args.single_output, checks=[])
     refs = [Path('/tmp/.X11-unix/X1'),Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in refs]
 
@@ -361,9 +423,10 @@ def main():
         with tempfile.TemporaryDirectory(prefix='client-',dir=base) as directory:
             binary, result['protocol_sha256'] = build_fixture(Path(directory)/'build')
             result['client_sha256'] = hashlib.sha256(binary.read_bytes()).hexdigest()
-            with launch(run,home,None,remote=args.remote_input,
-                        extra_args=('--profile','release','--with-virtual-dual-output',
-                                    '--virtual-secondary-scale',str(args.secondary_scale))) as (process,session):
+            flags = ('--profile','release')
+            if not args.single_output:
+                flags += ('--with-virtual-dual-output','--virtual-secondary-scale',str(args.secondary_scale))
+            with launch(run,home,None,remote=args.remote_input,extra_args=flags) as (process,session):
                 core = Path('/proc',str(session['compositor_pid']),'exe').resolve()
                 result['running_core_sha256'] = hashlib.sha256(core.read_bytes()).hexdigest()
                 if args.installed_bundle:

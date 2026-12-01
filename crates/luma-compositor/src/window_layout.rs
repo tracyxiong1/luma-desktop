@@ -135,9 +135,28 @@ fn has_tiled_edge(states: &ToplevelStateSet) -> bool {
 }
 
 #[derive(Clone)]
-struct TransferFrame {
+struct LayoutFrame {
     source: ToplevelState,
-    needs_contents: bool,
+    keeps_source_output: bool,
+}
+
+fn layout_mode(states: &ToplevelStateSet) -> (bool, bool) {
+    (
+        states.contains(xdg_toplevel::State::Maximized),
+        states.contains(xdg_toplevel::State::Fullscreen),
+    )
+}
+
+impl LayoutFrame {
+    fn can_reuse_contents(
+        &self,
+        acknowledged: &ToplevelState,
+        current_size: Size<i32, Logical>,
+    ) -> bool {
+        layout_mode(&self.source.states) == layout_mode(&acknowledged.states)
+            && has_tiled_edge(&self.source.states) == has_tiled_edge(&acknowledged.states)
+            && self.source.size.unwrap_or(current_size) == acknowledged.size.unwrap_or(current_size)
+    }
 }
 
 #[derive(Clone, Default)]
@@ -158,7 +177,7 @@ pub struct WindowLayout {
     pub(crate) output: Option<Output>,
     pub(crate) transfer_output: Option<Output>,
     pub(crate) fullscreen_transfer: bool,
-    transfer_frame: Option<TransferFrame>,
+    layout_frame: Option<LayoutFrame>,
     pub(crate) before_output_fit: Option<Size<i32, Logical>>,
 }
 
@@ -708,7 +727,7 @@ impl Luma {
         Some(
             self.window_layouts
                 .get(window)
-                .and_then(|layout| layout.transfer_frame.as_ref())
+                .and_then(|layout| layout.layout_frame.as_ref())
                 .map_or_else(
                     || top.current_state().states,
                     |frame| frame.source.states.clone(),
@@ -1050,30 +1069,20 @@ impl Luma {
                 .or(configured_floating_fit)
                 .or(floating)
         };
-        let source = self.window_output(window);
-        if layout.transfer_output.is_some() && self.mapped_windows.contains(window) {
-            let frame = layout.transfer_frame.get_or_insert_with(|| TransferFrame {
-                source: top.current_state(),
-                needs_contents: false,
-            });
-            let scale_changes = source
-                .zip(output.as_ref())
-                .is_some_and(|(source, destination)| {
-                    source.current_scale().fractional_scale()
-                        != destination.current_scale().fractional_scale()
+        if self.mapped_windows.contains(window) {
+            let source = top.current_state();
+            let moving = layout.transfer_output.is_some();
+            let mode_changes = layout_mode(&source.states)
+                != (layout.maximized == (true, true), layout.fullscreen);
+            if layout.layout_frame.is_some() || moving || mode_changes {
+                let frame = layout.layout_frame.get_or_insert(LayoutFrame {
+                    source,
+                    keeps_source_output: false,
                 });
-            let source_states = &frame.source.states;
-            let source_size = frame.source.size.unwrap_or_else(|| window.geometry().size);
-            frame.needs_contents = scale_changes
-                || rect.is_some_and(|target| target.size != source_size)
-                || source_states.contains(xdg_toplevel::State::Fullscreen) != layout.fullscreen
-                || source_states.contains(xdg_toplevel::State::Maximized)
-                    != (layout.maximized == (true, true))
-                || has_tiled_edge(source_states) != configured_tile.is_some();
-        } else if let Some(frame) = layout.transfer_frame.as_mut() {
-            // Keep presenting the source states until the superseding
-            // configure commits even after canceling the destination.
-            frame.needs_contents = false;
+                // Superseding or canceling a transfer keeps the source output
+                // authoritative until the replacement configure is applied.
+                frame.keeps_source_output |= moving;
+            }
         }
         top.with_pending_state(|state| {
             if layout.maximized == (true, true) {
@@ -1142,14 +1151,14 @@ impl Luma {
         if layout.before_output_fit.is_some() && layout.pending.is_none() {
             return;
         }
-        let current = with_states(top.wl_surface(), |states| {
-            states
+        let (current, acknowledged) = with_states(top.wl_surface(), |states| {
+            let attributes = states
                 .data_map
                 .get::<XdgToplevelSurfaceData>()
                 .unwrap()
                 .lock()
-                .unwrap()
-                .current_serial
+                .unwrap();
+            (attributes.current_serial, attributes.current.clone())
         });
         // A client may commit an older configure before acknowledging the most
         // recent request. Present that committed state with its correct geometry
@@ -1158,23 +1167,37 @@ impl Luma {
             .pending
             .is_none_or(|pending| current.is_some_and(|current| current >= pending));
         let transferring = layout.transfer_output.is_some();
-        if (transferring || layout.transfer_frame.is_some()) && !latest_committed {
+        let keeps_source_output = layout
+            .layout_frame
+            .as_ref()
+            .is_some_and(|frame| frame.keeps_source_output);
+        if (transferring || keeps_source_output) && !latest_committed {
             return;
         }
-        if layout
-            .transfer_frame
+        let size = window.geometry().size;
+        if let Some(frame) = layout
+            .layout_frame
             .as_ref()
-            .is_some_and(|frame| frame.needs_contents)
-            && !root_contents_committed
+            .filter(|_| !root_contents_committed)
         {
-            return;
+            let scale_changes = self
+                .window_output(window)
+                .zip(layout.transfer_output.as_ref())
+                .is_some_and(|(source, destination)| {
+                    self.space.output_geometry(destination).is_some()
+                        && source.current_scale().fractional_scale()
+                            != destination.current_scale().fractional_scale()
+                });
+            if !latest_committed || scale_changes || !frame.can_reuse_contents(&acknowledged, size)
+            {
+                return;
+            }
         }
         let layout_committed = latest_committed && layout.pending.is_some();
         let remember = layout_committed && layout.save_on_commit;
         if !self.window_has_buffer(window) {
             return;
         }
-        let size = window.geometry().size;
         if latest_committed {
             if layout
                 .configured_tile
@@ -1219,9 +1242,15 @@ impl Luma {
             layout.applied_tile = layout.configured_tile;
             layout.pending = None;
             layout.waiting_for_tile_buffer = false;
-            if layout.transfer_frame.take().is_some() {
-                self.window_layouts.get_mut(window).unwrap().transfer_frame = None;
+        }
+        if let Some(mut frame) = layout.layout_frame.take() {
+            if !latest_committed {
+                // The client drew for an earlier same-output configure.
+                // Compare subsequent commits against what is now presented.
+                frame.source = acknowledged;
+                layout.layout_frame = Some(frame);
             }
+            self.window_layouts.get_mut(window).unwrap().layout_frame = layout.layout_frame.clone();
         }
         if transferring {
             self.commit_display_transfer(window, &mut layout);
