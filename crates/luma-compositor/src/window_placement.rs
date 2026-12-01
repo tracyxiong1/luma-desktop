@@ -15,10 +15,12 @@ use std::{
 
 use crate::{
     placement_protocol::{valid_identity, ProfileSlot, MAX_PROFILE_SLOTS},
-    profile_storage::{self, Writer},
+    profile_storage::{self, SaveBarrier, Writer},
     tiling::{fit_wayland_size, size_refusal, Tile},
     window_layout::WindowLayout,
     winit::SECONDARY_NAME,
+    workspace_storage::Layout,
+    workspaces::Workspaces,
     Luma,
 };
 
@@ -640,11 +642,17 @@ impl Default for Document {
 pub(crate) struct WindowPlacements {
     profile_enabled: bool,
     document: Document,
-    writer: Option<Writer<Document>>,
+    writer: Option<Writer<PlacementWrite>>,
+    topology: Option<SaveBarrier<Layout>>,
     owners: BTreeMap<Key, Window>,
     first_map: HashMap<Window, Placement>,
     awaiting_secondary: HashMap<Window, Placement>,
     revision: u64,
+}
+
+struct PlacementWrite {
+    document: Document,
+    topology: Option<SaveBarrier<Layout>>,
 }
 
 impl WindowPlacements {
@@ -664,21 +672,23 @@ impl WindowPlacements {
         self.document = document;
         let needs_migration = storage.needs_migration();
         let mut legacy_snapshot = needs_migration.then(|| self.document.clone());
-        match Writer::start_with(path, move |state, path| {
+        match Writer::start_with(path, move |write: &PlacementWrite, path| {
+            if let Some(topology) = &write.topology {
+                topology.wait()?;
+            }
             // Finish the conversion before writing edits that could be masked by
             // the still-readable legacy records after an interrupted migration.
             if let Some(snapshot) = &legacy_snapshot {
                 storage.save(snapshot, path)?;
                 legacy_snapshot = None;
             }
-            storage.save(state, path)
+            storage.save(&write.document, path)
         }) {
             Ok(writer) => {
-                if needs_migration {
-                    self.revision += 1;
-                    writer.submit(self.revision, self.document.clone());
-                }
                 self.writer = Some(writer);
+                if needs_migration {
+                    self.submit();
+                }
             }
             Err(error) => tracing::warn!(%error, "Could not start window placement storage"),
         }
@@ -716,7 +726,13 @@ impl WindowPlacements {
         self.submit();
     }
 
-    pub(crate) fn migrate_workspace(&mut self, closed: u64, successor: u64) {
+    pub(crate) fn migrate_workspace(
+        &mut self,
+        closed: u64,
+        successor: u64,
+        topology: Option<SaveBarrier<Layout>>,
+    ) {
+        self.topology = topology;
         let mut changed = false;
         for placement in self.document.placements_mut() {
             if placement.workspace == closed {
@@ -738,10 +754,30 @@ impl WindowPlacements {
         }
     }
 
+    pub(crate) fn reconcile_workspaces(&mut self, workspaces: &Workspaces) {
+        let mut changed = false;
+        for placement in self.document.placements_mut() {
+            if let Some(destination) = workspaces.closed_workspace_destination(placement.workspace)
+            {
+                placement.workspace = destination;
+                changed = true;
+            }
+        }
+        if changed {
+            self.submit();
+        }
+    }
+
     fn submit(&mut self) {
         self.revision += 1;
         if let Some(writer) = &self.writer {
-            writer.submit(self.revision, self.document.clone());
+            writer.submit(
+                self.revision,
+                PlacementWrite {
+                    document: self.document.clone(),
+                    topology: self.topology.clone(),
+                },
+            );
         }
     }
 }
@@ -1341,13 +1377,13 @@ mod tests {
         placements.store(other, None, unaffected);
         let revision = placements.revision;
 
-        placements.migrate_workspace(2, 1);
+        placements.migrate_workspace(2, 1, None);
         for (key, identity) in saved {
             assert!(placements.document.get(key, identity) == Some(migrated));
         }
         assert!(placements.document.get(other, None) == Some(unaffected));
         assert_eq!(placements.revision, revision + 1);
-        placements.migrate_workspace(2, 1);
+        placements.migrate_workspace(2, 1, None);
         assert_eq!(placements.revision, revision + 1);
     }
 

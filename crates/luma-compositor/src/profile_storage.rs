@@ -94,8 +94,48 @@ pub(crate) struct Writer<T> {
     thread: Option<JoinHandle<()>>,
 }
 
-impl<T: Serialize + Send + 'static> Writer<T> {
-    pub(crate) fn start(path: PathBuf) -> io::Result<Self> {
+pub(crate) struct SaveBarrier<T> {
+    queue: Arc<(Mutex<Writes<T>>, Condvar)>,
+    revision: u64,
+}
+
+impl<T> Clone for SaveBarrier<T> {
+    fn clone(&self) -> Self {
+        Self {
+            queue: Arc::clone(&self.queue),
+            revision: self.revision,
+        }
+    }
+}
+
+impl<T> SaveBarrier<T> {
+    pub(crate) fn wait(&self) -> io::Result<()> {
+        let (writes, wake) = &*self.queue;
+        let state = wake
+            .wait_while(writes.lock().unwrap(), |state| {
+                state
+                    .completed
+                    .is_none_or(|revision| revision < self.revision)
+            })
+            .unwrap();
+        if state
+            .saved
+            .is_some_and(|revision| revision >= self.revision)
+        {
+            Ok(())
+        } else {
+            Err(io::Error::other(
+                "required profile revision could not be saved",
+            ))
+        }
+    }
+}
+
+impl<T: Send + 'static> Writer<T> {
+    pub(crate) fn start(path: PathBuf) -> io::Result<Self>
+    where
+        T: Serialize,
+    {
         Self::start_with(path, save::<T>)
     }
 
@@ -141,6 +181,7 @@ impl<T: Serialize + Send + 'static> Writer<T> {
             if result.is_ok() {
                 state.saved = Some(revision);
             }
+            wake.notify_all();
         }
     }
 
@@ -151,7 +192,14 @@ impl<T: Serialize + Send + 'static> Writer<T> {
         // lock and the queue cannot grow with repeated workspace switches.
         state.pending = Some((revision, layout));
         state.requested = Some(revision);
-        wake.notify_one();
+        wake.notify_all();
+    }
+
+    pub(crate) fn barrier(&self, revision: u64) -> SaveBarrier<T> {
+        SaveBarrier {
+            queue: Arc::clone(&self.queue),
+            revision,
+        }
     }
 
     pub(crate) fn model(&self) -> Value {
@@ -175,7 +223,7 @@ impl<T> Drop for Writer<T> {
     fn drop(&mut self) {
         let (writes, wake) = &*self.queue;
         writes.lock().unwrap().stopping = true;
-        wake.notify_one();
+        wake.notify_all();
         // Finish the freshest pending state on normal compositor shutdown.
         let _ = self.thread.take().unwrap().join();
     }

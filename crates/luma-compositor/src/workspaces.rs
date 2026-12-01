@@ -1,7 +1,10 @@
 //! Session-wide desktops for the current single-output backend. Window identity,
 //! buffers and geometry survive switching; rendering and seat focus are separate.
 use crate::Luma;
-use crate::{profile_storage::Writer, workspace_storage::Layout};
+use crate::{
+    profile_storage::{SaveBarrier, Writer},
+    workspace_storage::Layout,
+};
 use serde_json::{json, Value};
 use smithay::desktop::Window;
 use std::{collections::HashMap, path::PathBuf};
@@ -109,6 +112,28 @@ impl Workspaces {
     }
     pub fn contains(&self, id: u64) -> bool {
         self.ids.contains(&id)
+    }
+    pub(crate) fn closed_workspace_destination(&self, id: u64) -> Option<u64> {
+        if id == 0 || id >= self.next || self.contains(id) {
+            return None;
+        }
+        // Closing prefers the preceding desktop. Creation only appends newer
+        // IDs, so repeated closures leave the largest surviving predecessor,
+        // or the first desktop if the predecessor chain was removed entirely.
+        Some(
+            self.ids
+                .iter()
+                .rev()
+                .copied()
+                .find(|candidate| *candidate < id)
+                .unwrap_or(self.ids[0]),
+        )
+    }
+    fn layout_barrier(&self) -> Option<SaveBarrier<Layout>> {
+        match &self.storage {
+            Storage::Active(writer) => Some(writer.barrier(self.revision)),
+            _ => None,
+        }
     }
     pub(crate) fn ids(&self) -> &[u64] {
         &self.ids
@@ -543,7 +568,8 @@ impl Luma {
         let Some(successor) = self.workspaces.close(id) else {
             return false;
         };
-        self.window_placements.migrate_workspace(id, successor);
+        self.window_placements
+            .migrate_workspace(id, successor, self.workspaces.layout_barrier());
         self.retarget_launch_workspace(id, successor);
         self.workspace_scene_boundary();
         self.restore_workspace_focus();
@@ -593,6 +619,22 @@ mod tests {
         assert!(spaces.contains(three));
         assert!(!spaces.contains(two));
         assert_eq!(spaces.close(two), None);
+    }
+    #[test]
+    fn an_issued_desktop_resolves_through_successive_closures() {
+        let mut spaces = Workspaces::default();
+        let two = spaces.create().unwrap();
+        let three = spaces.create().unwrap();
+        assert_eq!(spaces.close(two), Some(1));
+        assert_eq!(spaces.closed_workspace_destination(two), Some(1));
+        assert_eq!(spaces.close(1), Some(three));
+        let four = spaces.create().unwrap();
+        assert_eq!(spaces.active, four);
+        assert_eq!(spaces.closed_workspace_destination(two), Some(three));
+        assert_eq!(spaces.closed_workspace_destination(1), Some(three));
+        for id in [0, three, four, four + 1] {
+            assert_eq!(spaces.closed_workspace_destination(id), None);
+        }
     }
     #[test]
     fn active_membership_bounds_focus_and_capacity() {
