@@ -133,8 +133,9 @@ class ClearRFB extends RFB {
     this.touchButtonMask = 0;
     this._mouseButtonMask &= ~touch;
     if (touch && this.lastPointer && this.inputConnected() && this.health?.check()) {
-      this.cancelInputGesture(Boolean(touch & 1));
-      RFB.messages.pointerEvent(this._sock, ...this.lastPointer, this._mouseButtonMask);
+      this.sendInputCleanup(Boolean(touch & 1), () => {
+        RFB.messages.pointerEvent(this._sock, ...this.lastPointer, this._mouseButtonMask);
+      });
     }
     this.resumeViewportResize();
   }
@@ -333,18 +334,18 @@ class ClearRFB extends RFB {
       scheduleOutput(true);
     }
   }
-  cancelInputGesture(releaseLeft = false, releaseKeys = () => {}) {
+  sendInputCleanup(releaseLeft, release) {
     if (releaseLeft) {
       // F22 explicitly withdraws a held drag. A key-only recovery must not
       // cancel the user's still-held pointer or a later physical drop.
       RFB.messages.keyEvent(this._sock, 0xffd3, 1);
       RFB.messages.keyEvent(this._sock, 0xffd3, 0);
     }
-    // Bracket only synthetic key releases with the private F24 marker.
-    // The core can drain those keys without treating them as confirmation.
+    // Bracket synthetic key and button releases with the private F24 marker.
+    // The core can drain exactly those inputs without confirming an action.
     RFB.messages.keyEvent(this._sock, 0xffd5, 1);
     try {
-      releaseKeys();
+      release();
     } finally {
       RFB.messages.keyEvent(this._sock, 0xffd5, 0);
     }
@@ -383,14 +384,17 @@ class ClearRFB extends RFB {
     }
     if (!stale.length && mask === this._mouseButtonMask) return;
     if (!this.health?.check()) return;
-    this.cancelInputGesture(Boolean(this._mouseButtonMask & 1) && !(mask & 1), () => {
+    const pointerChanged = mask !== this._mouseButtonMask;
+    this.sendInputCleanup(Boolean(this._mouseButtonMask & 1) && !(mask & 1), () => {
       for (const code of stale) this._keyboard._sendKeyEvent(keys[code], code, false);
+      if (pointerChanged) {
+        this.clearPendingMouseMove();
+        this._mouseButtonMask = mask;
+        // Release at the last sent position before the new physical movement.
+        if (this.lastPointer) RFB.messages.pointerEvent(this._sock, ...this.lastPointer, mask);
+      }
     });
-    if (mask !== this._mouseButtonMask) {
-      this.clearPendingMouseMove();
-      this._mouseButtonMask = mask;
-      // Release at the last sent position before the new physical movement.
-      if (this.lastPointer) RFB.messages.pointerEvent(this._sock, ...this.lastPointer, mask);
+    if (pointerChanged) {
       if (mask === 0) releaseCapture();
       this.resumeViewportResize();
     }
@@ -398,20 +402,23 @@ class ClearRFB extends RFB {
   releaseInput(cancelTouch = true) {
     if (cancelTouch && this._gestures.contactsRemain) this.resetTouchGestures();
     const canSend = this.inputConnected() && this.health?.check();
+    const release = () => {
+      this._keyboard._allKeysUp();
+      this.clearPendingMouseMove();
+      this.touchButtonMask = 0;
+      this._mouseButtonMask = 0;
+      if (canSend && this.inputConnected() && Number.isFinite(this._mousePos.x)) {
+        this._sendMouse(this._mousePos.x, this._mousePos.y, 0);
+      }
+    };
     if (canSend) {
-      this.cancelInputGesture(Boolean(this._mouseButtonMask & 1), () => this._keyboard._allKeysUp());
+      this.sendInputCleanup(Boolean(this._mouseButtonMask & 1), release);
     } else {
       // A lost/view-only client must clear local state without queuing input.
       const onkeyevent = this._keyboard.onkeyevent;
       this._keyboard.onkeyevent = () => {};
-      try { this._keyboard._allKeysUp(); }
+      try { release(); }
       finally { this._keyboard.onkeyevent = onkeyevent; }
-    }
-    this.clearPendingMouseMove();
-    this.touchButtonMask = 0;
-    this._mouseButtonMask = 0;
-    if (canSend && this.inputConnected() && Number.isFinite(this._mousePos.x)) {
-      this._sendMouse(this._mousePos.x, this._mousePos.y, 0);
     }
     releaseCapture();
     this.resumeViewportResize();

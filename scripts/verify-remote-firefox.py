@@ -108,6 +108,7 @@ def observe_releases(page):
 
 def recover_missed_releases(page, held, notes, defer_resize, record):
     x, y = page.evaluate('window.releaseProbe.canvasPoint')
+    first_omission = page.evaluate('window.releaseProbe.omitted.length')
     # Keep the held press in the editor, away from the preceding focus click.
     x += 24
     original_text = notes()['text']
@@ -145,7 +146,7 @@ def recover_missed_releases(page, held, notes, defer_resize, record):
     page.mouse.move(x+12, y)
     pointer_repaired = expect_held(0, 0, 'a real move clears the stale button')
     resized = finish_resize()
-    omitted = page.evaluate('window.releaseProbe.omitted')
+    omitted = page.evaluate('start => window.releaseProbe.omitted.slice(start)', first_omission)
     assert omitted == [['keyup', 'ControlLeft'], ['pointerup', 0], ['mouseup', 0]], omitted
 
     assert notes().get('focused') and notes().get('text') == original_text
@@ -373,10 +374,10 @@ def exercise_firefox(desk, browser, run, browser_home, record):
         return (canvas['x'] + (box['x'] + box['width']/2) * canvas['width']/output['width'],
                 canvas['y'] + (box['y'] + box['height']/2) * canvas['height']/output['height'])
 
-    def fill_point():
+    def fill_geometry():
         row = next(row for row in window_menu()['actions'] if row['name'] == 'Fill')
         assert row['visible'] and row['enabled']
-        return pointer_center(row['geometry'])
+        return row['geometry']
 
     def restore_from_fill(actor):
         wait(lambda: not window_menu()['visible'] and desk.window(APP)['maximized']
@@ -392,7 +393,7 @@ def exercise_firefox(desk, browser, run, browser_home, record):
 
     pointer_lease = desk.leases[-1]
     opening = focus_window_action('Fill')
-    position = fill_point()
+    position = pointer_center(fill_geometry())
     page.mouse.move(*position)
     page.mouse.down()
     pressed = wait(lambda: state if (state := shell_state()['window_actions'])['pending'] == 1
@@ -407,6 +408,15 @@ def exercise_firefox(desk, browser, run, browser_home, record):
     assert desk.leases[-1] == pointer_lease and notes()['text'] == '你好-fox'
     record('Firefox toolbar focus cancels a held Window menu click, and a fresh click confirms')
 
+    private_display = dict(os.environ, DISPLAY=desk.session['display'], XAUTHORITY=desk.session['xauthority'])
+
+    def x11_position(*command):
+        info = subprocess.check_output(['xdotool', *command], env=private_display, text=True, timeout=5)
+        fields = dict(line.split('=', 1) for line in info.splitlines() if '=' in line)
+        return int(fields['X']), int(fields['Y'])
+
+    host_x, host_y = x11_position('getwindowgeometry', '--shell', str(desk.session['host_window']))
+
     def drag_to_fill():
         editor()
         header = pointer_center(shell_state()['top_panel']['window_button'])
@@ -417,11 +427,19 @@ def exercise_firefox(desk, browser, run, browser_home, record):
              and menu['pointer_gesture'] and menu['page'] == 'window'
              and any(action['name'] == 'Fill' for action in menu['actions']),
              'the real header press arms a Window menu drag')
-        position = fill_point()
+        box = fill_geometry()
+        position = pointer_center(box)
         page.mouse.move(*position, steps=3)
+
+        def reached_target():
+            x, y = x11_position('getmouselocation', '--shell')
+            scale = control.state()['state']['outputs'][0]['scale']
+            x, y = (x-host_x)/scale, (y-host_y)/scale
+            return (box['x'] <= x < box['x']+box['width'] and box['y'] <= y < box['y']+box['height']
+                    and window_menu()['pointer_gesture'] and held() == [0, 1])
+
         try:
-            wait(lambda: window_menu()['focused_action'] == 'Fill' and held() == [0, 1],
-                 'the original held header gesture reaches Fill')
+            wait(reached_target, 'the original held header gesture reaches Fill in the private display')
         except AssertionError:
             trace = dict(header=header, target=position, held=held(), menu=window_menu(),
                          browser_focus=page.evaluate('document.activeElement.tagName'),
@@ -440,6 +458,75 @@ def exercise_firefox(desk, browser, run, browser_home, record):
     restore_from_fill('pointer_menu_release')
     assert desk.leases[-1] == pointer_lease and notes()['text'] == '你好-fox'
     record('Firefox toolbar focus cancels a header-to-Fill drag, and a fresh drag confirms')
+
+    editor()
+    entry = wait(lambda: next((row for row in shell_state()['switcher_ui']['dock_buttons']
+                               if row['desktop_id'] == 'org.luma.Notes.desktop' and row['geometry']['visible']), None),
+                 'the active Notes icon is visible in the Dock')
+    dock_entry = entry['geometry']
+
+    def dock_menu():
+        return next(row for row in shell_state()['switcher_ui']['window_menus'] if row['application'] == entry['application'])
+
+    dock = wait(lambda: next((window for window in control.state()['state']['windows']
+                             if window['shell_panel'] == 'dock' and window['visible'] and window['buffer']), None),
+                'the original Dock is presented')
+    icon = dict(dock_entry, x=dock_entry['x']+dock['x']-dock['geometry_offset']['x'],
+                y=dock_entry['y']+dock['y']-dock['geometry_offset']['y'])
+    position = pointer_center(icon)
+
+    def hold_dock_right():
+        page.mouse.move(*position)
+        wait(lambda: control.request('metrics')['pointer_window'] == dock['id'],
+             'the real pointer reaches the visible Dock')
+        page.mouse.down(button='right')
+        wait(lambda: held() == [0, 1],
+             'Firefox holds a real secondary press on the Notes Dock icon')
+        assert not dock_menu()['visible']
+
+    def expect_dock_right_cancelled(frame_start):
+        wait(lambda: held() == [0, 0], 'browser cleanup clears the held secondary button')
+        page.keyboard.press('End')
+        page.keyboard.type('z')
+        wait(lambda: notes()['text'] == '你好-foxz' or dock_menu()['visible'],
+             'the original editor receives the next key or the old press opens its menu')
+        assert not dock_menu()['visible'], dock_menu()
+        assert notes()['text'] == '你好-foxz'
+        page.keyboard.press('Backspace')
+        wait(lambda: notes()['text'] == '你好-fox', 'restore the original Notes content')
+        frames = input_frames[frame_start:]
+        start = frames.index(_transport.key(0xffd5, True).hex())
+        end = frames.index(_transport.key(0xffd5, False).hex(), start+1)
+        assert any(frame.startswith('0500') for frame in frames[start+1:end]), frames
+        assert _transport.key(0xffd3, True).hex() not in frames
+        return frames[start:end+1]
+
+    hold_dock_right()
+    frame_start = len(input_frames)
+    page.locator('#fit').focus()
+    page.mouse.up(button='right')
+    page.locator('canvas').focus()
+    blur_frames = expect_dock_right_cancelled(frame_start)
+
+    hold_dock_right()
+    page.evaluate("window.releaseProbe.omit = ['pointerup', 'mouseup']")
+    page.mouse.up(button='right')
+    assert held() == [0, 1] and not dock_menu()['visible']
+    page.evaluate("window.releaseProbe.omit = []")
+    assert page.evaluate('window.releaseProbe.omitted.slice(-2)') == [['pointerup', 2], ['mouseup', 2]]
+    frame_start = len(input_frames)
+    page.mouse.move(position[0]+3, position[1])
+    repair_frames = expect_dock_right_cancelled(frame_start)
+
+    page.mouse.click(*position, button='right')
+    wait(lambda: (menu := dock_menu())['visible'] and menu['native_focused']
+         and any(row['window'] == str(first_window) for row in menu['items']),
+         'a fresh secondary click opens the actual Notes Dock menu')
+    page.keyboard.press('Escape')
+    wait(lambda: not dock_menu()['visible'], 'Escape closes the new Dock menu')
+    assert desk.leases[-1] == pointer_lease and desk.window(APP)['id'] == first_window and notes()['text'] == '你好-fox'
+    record('Firefox blur and missed-release repair cancel a held Dock right click, and a fresh click opens the original menu',
+           blur_frames=blur_frames, repair_frames=repair_frames)
 
     def viewport_geometry():
         return page.locator('#desktop').evaluate('''desktop => {

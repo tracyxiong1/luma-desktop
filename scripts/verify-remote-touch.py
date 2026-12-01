@@ -193,9 +193,13 @@ def exercise(desk, browser, uri, args, result, record):
             touch.send('touchCancel')
             wait(lambda: metrics()['pointer_buttons_pressed'] == 0, 'canceled long press releases the held button')
             page.evaluate('document.visibilityState')
-            assert not any(p.get('key') == 0xffd3 for p in packets[offset:])
+            cancellation = packets[offset:]
+            assert not any(p.get('key') == 0xffd3 for p in cancellation)
+            marker = next(i for i, p in enumerate(cancellation) if p.get('key') == 0xffd5 and p['pressed'])
+            end = next(i for i, p in enumerate(cancellation) if p.get('key') == 0xffd5 and not p['pressed'])
+            assert any(p.get('pointer') == 0 for p in cancellation[marker+1:end]), cancellation
             assert not gtk(WAYLAND)['dialog_open']
-            record('right-button long press cancels without a left-button drag marker')
+            record('right-button long press releases inside F24 without a left-button drag marker', frames=cancellation)
 
             offset = len(packets)
             events = len(page.evaluate('window.touchTrace'))

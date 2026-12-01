@@ -9,6 +9,7 @@ use smithay::{
 };
 
 use crate::scrolling::Scrolling;
+use crate::shell_gestures::GestureKind;
 use crate::state::Luma;
 
 impl Luma {
@@ -39,10 +40,9 @@ impl Luma {
                 return;
             }
             self.system_keys
-                .track_remote_key_cleanup(event.key_code(), event.state());
+                .track_remote_input_cleanup(event.key_code(), event.state());
         }
         if self.session_locked() {
-            use crate::shell_gestures::GestureKind;
             let origin = self.capture_shell_input_origin();
             match event {
                 InputEvent::Keyboard { event, .. } => {
@@ -92,16 +92,12 @@ impl Luma {
                         return;
                     }
                 }
-                if !pressed && self.system_keys.remote_key_cleanup {
-                    self.shell_input
-                        .cancel_held(crate::shell_gestures::GestureKind::Key, code);
+                if !pressed && self.system_keys.remote_input_cleanup {
+                    self.shell_input.cancel_held(GestureKind::Key, code);
                 }
-                let gesture = self.shell_input.observe(
-                    origin,
-                    crate::shell_gestures::GestureKind::Key,
-                    code,
-                    pressed,
-                );
+                let gesture = self
+                    .shell_input
+                    .observe(origin, GestureKind::Key, code, pressed);
                 if origin.is_some() && code == 1 && pressed {
                     // Cancel delayed launches even after their accepted popup
                     // has closed. This is the original host Escape, before IME.
@@ -287,13 +283,14 @@ impl Luma {
         {
             return;
         }
-        let gesture = self.shell_input.observe(
-            origin,
-            crate::shell_gestures::GestureKind::Button,
-            button,
-            button_state == ButtonState::Pressed,
-        );
-        if button_state == ButtonState::Pressed {
+        let pressed = button_state == ButtonState::Pressed;
+        if !pressed && self.system_keys.remote_input_cleanup {
+            self.shell_input.cancel_held(GestureKind::Button, button);
+        }
+        let gesture = self
+            .shell_input
+            .observe(origin, GestureKind::Button, button, pressed);
+        if pressed {
             self.cancel_work_rail_keyboard();
             self.pressed_pointer_buttons.insert(button);
         } else {
