@@ -495,6 +495,34 @@ impl Luma {
         target.rect.loc
     }
 
+    fn refit_painted_wayland_position(&mut self, window: &Window, top: &ToplevelSurface) {
+        if !self.can_restore_floating_position(window) {
+            return;
+        }
+        let Some((location, area)) = self
+            .space
+            .element_location(window)
+            .zip(self.window_work_area(window))
+        else {
+            return;
+        };
+        let rect = Rectangle::new(location, window.geometry().size);
+        if self
+            .fit_floating_position(window, rect, area, area.loc)
+            .rect
+            .loc
+            == location
+            || crate::grabs::resize_grab::in_progress(top.wl_surface())
+            || self.with_held_floating_move(|_, held| held == window) == Some(true)
+        {
+            return;
+        }
+        let location = self.restore_floating_position(window, rect, area);
+        self.relocate_window(window, location);
+        self.refresh_modal_pointer();
+        self.needs_redraw = true;
+    }
+
     fn wayland_fill_keeps_origin(
         &self,
         window: &Window,
@@ -1244,6 +1272,11 @@ impl Luma {
             return;
         };
         if layout.before_output_fit.is_some() && layout.pending.is_none() {
+            // A client can complete the fit with a cropped frame and expand
+            // its viewport on a later commit without another configure.
+            if root_contents_committed {
+                self.refit_painted_wayland_position(window, top);
+            }
             return;
         }
         let (current, acknowledged) = with_states(top.wl_surface(), |states| {

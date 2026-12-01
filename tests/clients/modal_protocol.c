@@ -425,9 +425,20 @@ int main(void) {
                 w->configured_height = height;
             } else if (!strcmp(op,"viewport_held")) {
                 if (!w->hold_configures || w->last_held || !w->viewport ||
-                    w->configured_width < 1 || w->configured_height < 1) abort();
+                    w->configured_width < 1 || w->configured_height < 1 ||
+                    value < 0 || value > 128 || modal < 0 || modal > 128) abort();
                 w->hold_configures = false;
-                wp_viewport_set_destination(w->viewport,w->configured_width,w->configured_height);
+                wp_viewport_set_destination(w->viewport,w->configured_width+value,w->configured_height+modal);
+                wl_surface_commit(w->surface);
+            } else if (!strcmp(op,"ack_offset_geometry")) {
+                if (!w->hold_configures || !w->last_held || !w->viewport ||
+                    w->configured_width < 1 || w->configured_height < 1 ||
+                    value < 0 || value > 128 || modal < 0 || modal > 128) abort();
+                xdg_surface_set_window_geometry(w->xdg,value,modal,w->configured_width,w->configured_height);
+                xdg_surface_ack_configure(w->xdg,w->last_held);
+                w->first_held = w->last_held = 0;
+                wl_surface_attach(w->surface,w->buffer,0,0);
+                wl_surface_damage(w->surface,0,0,w->configured_width,w->configured_height);
                 wl_surface_commit(w->surface);
             } else if (!strcmp(op,"ack_first") || !strcmp(op,"ack_latest")) {
                 bool latest = !strcmp(op,"ack_latest");

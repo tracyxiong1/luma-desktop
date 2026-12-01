@@ -464,7 +464,14 @@ def exercise(desk, fixture, result, record):
 
         send('fullscreen 0')
         move_fullscreen(right)
+        send('hold 0')
         send('unfullscreen 0')
+        send('ack_offset_geometry 0 16 10')
+        cropped = result['compact_transfer_cropped_frame'] = layout(0, False)
+        assert cropped['id'] == original['id'] and cropped['tile'] is None, cropped
+        assert cropped['width'] == destination_work['width']-16, cropped
+        assert cropped['geometry_offset'] == {'x':16,'y':10}, cropped
+        send('viewport_held 0 32 32')
         floated = result['compact_transfer_floating_fallback'] = layout(0, False)
         assert floated['id'] == original['id'] and floated['tile'] is None, floated
         assert rect(floated)[2:] == [min(original[axis],destination_work[axis])
@@ -473,7 +480,14 @@ def exercise(desk, fixture, result, record):
             destination_work['x'] + destination_work['width'] - floated['width']), floated
         assert destination_work['y'] <= floated['y'] <= (
             destination_work['y'] + destination_work['height'] - floated['height']), floated
-        record('exiting fullscreen on the compact output restores the same window at a fitting floating size')
+        # Keep the viewport frame in place while checking pointer delivery.
+        send('hold 0')
+        expect_drawn_on(0,(right['x']+round(right['scale']*8),
+                           round((floated['y']+floated['height']//2)*right['scale'])),
+                        (32,64,96),'floating-after-late-viewport.png')
+        assert rect(window(0)) == rect(floated)
+        send('hide 0')
+        record('a late viewport expansion keeps the restored floating window fitted on the compact output')
 
         send('prepare 2')
         assert client_window()['preferred_scale'] == 120
