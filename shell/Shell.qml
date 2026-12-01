@@ -131,11 +131,15 @@ ApplicationWindow {
         if (desktop.rootFocused && !switcherState.active)
             revealDockEntry(dockControls().find(control => control.activeFocus))
     }
-    function moveDockFocus(current, direction) {
+    function moveDockFocus(current, direction, betweenRows = false) {
         if (!desktop.rootFocused || switcherState.active) return false
-        const controls = dockControls()
+        // Tab and the horizontal keys also reach each app's inline menu
+        // button. Vertical arrows visit the primary control in each row.
+        const controls = dockControls().filter(control =>
+            !betweenRows || !control.dockEntry || control === control.parent.activationButton)
         if (!controls.length) return false
-        const index = controls.indexOf(current)
+        const row = betweenRows && current.dockEntry ? current.parent.activationButton : current
+        const index = controls.indexOf(row)
         const next = index < 0 ? (direction < 0 ? controls.length - 1 : 0)
             : (index + direction + controls.length) % controls.length
         const control = controls[next]
@@ -144,19 +148,30 @@ ApplicationWindow {
         desktop.recordDockKeyboardFocus(control.activeFocus ? control.dockKey : "", true)
         return true
     }
-    function handleDockKey(control, event) {
+    function handleDockKey(control, event, openMenu = null) {
         // Qt's repeat release is not the end of a physical Space gesture.
         if (event.key === Qt.Key_Space && event.isAutoRepeat) {
             event.accepted = true
             return
         }
-        let direction = 0
-        if (!(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) {
-            if (event.key === Qt.Key_Tab) direction = event.modifiers & Qt.ShiftModifier ? -1 : 1
-            else if (event.key === Qt.Key_Backtab || event.key === Qt.Key_Left) direction = -1
-            else if (event.key === Qt.Key_Right) direction = 1
+        if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) {
+            event.accepted = false
+            return
         }
-        event.accepted = direction !== 0 && moveDockFocus(control, direction)
+        const key = event.key
+        const shifted = event.modifiers & Qt.ShiftModifier
+        if (openMenu && (key === Qt.Key_Menu || (shifted && key === Qt.Key_F10)
+                || (!verticalDock && key === Qt.Key_Down))) {
+            event.accepted = true
+            if (!event.isAutoRepeat) openMenu()
+            return
+        }
+        const betweenRows = verticalDock && (key === Qt.Key_Up || key === Qt.Key_Down)
+        let direction = 0
+        if (key === Qt.Key_Tab) direction = shifted ? -1 : 1
+        else if (key === Qt.Key_Backtab || key === Qt.Key_Left || (betweenRows && key === Qt.Key_Up)) direction = -1
+        else if (key === Qt.Key_Right || betweenRows) direction = 1
+        event.accepted = direction !== 0 && moveDockFocus(control, direction, betweenRows)
     }
     function recordDockKeyboardFocus() {
         const control = desktop.rootFocused && dockControls().find(item => item.activeFocus)
@@ -300,9 +315,10 @@ ApplicationWindow {
         id: dockButton
         property string dockKey: ""
         property bool dockEntry: false
+        property var keyboardMenu: null
         focusPolicy: Qt.StrongFocus
         Keys.priority: Keys.BeforeItem
-        Keys.onPressed: event => shellWindow.handleDockKey(dockButton, event)
+        Keys.onPressed: event => shellWindow.handleDockKey(dockButton, event, dockButton.keyboardMenu)
         Keys.onReleased: event => {
             event.accepted = event.key === Qt.Key_Space && event.isAutoRepeat
         }
@@ -1578,6 +1594,10 @@ ApplicationWindow {
                                 id: applicationButton
                                 dockKey: "application:" + applicationInfo.id
                                 dockEntry: true
+                                keyboardMenu: function() {
+                                    applicationButton.cancelActivation()
+                                    if (applicationEntry.hasMenu) windowsMenu.openKey()
+                                }
                                 anchors.fill: parent
                                 anchors.rightMargin: windowChooser.visible ? windowChooser.width : 0
                                 leftPadding: pinGrip.visible ? pinGrip.width + shellWindow.dockMetric(theme.tokens.space.xxs) : padding
@@ -1611,10 +1631,13 @@ ApplicationWindow {
                                         parts.push(qsTr("%1 windows.").arg(count))
                                     if (applicationInfo.pinned)
                                         parts.push(qsTr("Pinned to Dock."))
-                                    if (applicationEntry.desktopActions.length > 0 || applicationInfo.can_pin)
-                                        parts.push(qsTr("Press Down for the application menu."))
-                                    else if (count > 0)
-                                        parts.push(qsTr("Press Down to choose a window."))
+                                    if (applicationEntry.desktopActions.length > 0 || applicationInfo.can_pin) {
+                                        parts.push(shellWindow.verticalDock ? qsTr("Press Shift+F10 for the application menu.")
+                                            : qsTr("Press Down for the application menu."))
+                                    } else if (count > 0) {
+                                        parts.push(shellWindow.verticalDock ? qsTr("Press Shift+F10 to choose a window.")
+                                            : qsTr("Press Down to choose a window."))
+                                    }
                                     return parts.join(" ")
                                 }
                                 highlighted: applicationInfo.active
@@ -1746,16 +1769,6 @@ ApplicationWindow {
                                     cancelActivation()
                                     if (applicationEntry.hasMenu) windowsMenu.openHeld(press)
                                     else desktop.releasePopupCapture(press)
-                                }
-                                Keys.onDownPressed: event => {
-                                    if (event.isAutoRepeat) return
-                                    cancelActivation()
-                                    if (applicationEntry.hasMenu) windowsMenu.openKey()
-                                }
-                                Keys.onMenuPressed: event => {
-                                    if (event.isAutoRepeat) return
-                                    cancelActivation()
-                                    if (applicationEntry.hasMenu) windowsMenu.openKey()
                                 }
                                 TapHandler {
                                     acceptedButtons: Qt.RightButton

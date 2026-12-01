@@ -12,7 +12,7 @@ from profile_record import read_private_json, write_private_json
 from releasectl import Releases
 from session_profile import SessionProfile
 from validation import wait
-from validation_dock import activate_window_menu, open_window_menu
+from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -91,8 +91,11 @@ def exercise(desk, profile, phase, record, *, position=False):
         return wait(check, f'{size} {side} Dock and its actual work area settle')
 
     def native_popup(panel, side):
-        frame = wait(lambda: desk.control.request('metrics')['shell_popup_geometry'],
-                     'the actual focused popup has presented geometry')
+        def committed():
+            frame = desk.control.request('metrics')['shell_popup_geometry']
+            return frame if frame and frame['width'] > 0 and frame['height'] > 0 else None
+
+        frame = wait(committed, 'the actual focused popup has presented geometry')
         out = output()
         assert frame['x'] >= 0 and frame['x']+frame['width'] <= out['width'], frame
         assert frame['y'] >= 0 and frame['y']+frame['height'] <= out['height'], frame
@@ -160,6 +163,63 @@ def exercise(desk, profile, phase, record, *, position=False):
         assert settings()[preference+'_highlighted'] == target
         desk.send('key', 'Return')
         wait(lambda: settings()[preference] == value, f'Settings saves {value}')
+
+    def side_navigation(panel, note):
+        def ui():
+            return shell()['switcher_ui']
+
+        def focus(target):
+            def ready():
+                view = ui()
+                return view['dock_focus'] == target and any(
+                    row['key'] == target and row['focused'] and row['in_view'] for row in view['dock_controls'])
+            wait(ready, f'{target} has actual focus and is visible')
+
+        def step(key, target):
+            desk.send('key', key)
+            focus(target)
+            assert not any(menu['visible'] for menu in ui()['window_menus'])
+
+        desk.send('key', 'Super_L+F6')
+        focus('launcher')
+        buttons = {item['pin_id']: item['key'] for item in ui()['dock_buttons']}
+        first, second, third, last = (buttons[entry] for entry in PINS)
+        rows = ('apps', 'windows', 'desktops', 'top-menus', first)
+        for target in rows:
+            step('Down', target)
+        step('Tab', first.replace('application:', 'chooser:'))
+        step('Down', second)
+        step('Down', third)
+        step('Down', last)
+        assert ui()['dock_scroll']['position'] > 0
+        for target in (third, second, first):
+            step('Up', target)
+        assert ui()['dock_scroll']['position'] == 0
+        record('vertical arrows visit clipped rows while Tab can enter the inline chooser')
+
+        def active_menu():
+            return next((menu for menu in ui()['window_menus'] if menu['visible'] and menu['native_focused']
+                         and any(item['window'] == str(note) for item in menu['items'])), None)
+
+        before = desk.control.request('metrics')['shell_input']['popup_authority']['accepted']
+        for key in ('F10', 'ctrl+shift+F10'):
+            desk.send('key', key)
+        step('Down', second)
+        step('Up', first)
+        assert desk.control.request('metrics')['shell_input']['popup_authority']['accepted'] == before
+        openings = []
+        for key in ('shift+F10', 'Menu'):
+            desk.send('key', key)
+            menu = wait(active_menu, f'{key} opens a native menu for the original window')
+            assert menu['opening'] and menu['opening'] not in openings
+            openings.append(menu['opening'])
+            native_popup(panel, 'right')
+            desk.send('key', 'Escape')
+            focus(first)
+            assert not any(menu['visible'] for menu in ui()['window_menus'])
+        desk.send('key', 'Escape')
+        wait(lambda: not desk.state()['dock_keyboard']['active'], 'leave the real Dock navigation')
+        record('only the menu shortcuts open native window menus and Escape returns to the selected row')
 
     def vertical_reorder(panel):
         def ui():
@@ -240,11 +300,7 @@ def exercise(desk, profile, phase, record, *, position=False):
         panel = layout('medium', side='right', note=note)
         assert panel['height'] == 420
         real_launcher(panel, 'medium', 'right')
-        menu, _, _ = open_window_menu(desk.control, desk.run, note, desk.send)
-        native_popup(panel, 'right')
-        desk.send('key', 'Escape')
-        wait(lambda: menu() is None, 'the Window menu closes normally')
-        record('the compact desktop limits sidebar height and the real Wayland popup opens inward')
+        side_navigation(panel, note)
         vertical_reorder(panel)
 
         if not desk.remote:

@@ -178,7 +178,8 @@ def open_window_menu(control, run, window_id, send_input):
     else:
         raise AssertionError('Original application is not reachable in the Dock')
     previous_openings = {m['opening'] for m in ui().get('window_menus', []) if m['opening']}
-    send_input('key', 'Down')
+    position = shell_state()['state'].get('dock_position', 'bottom')
+    send_input('key', 'Down' if position == 'bottom' else 'Menu')
 
     def menu():
         # The application association can change while Qt opens the popup.
@@ -284,7 +285,7 @@ def activate_window_menu(control, run, window_id, send_input, *, expected_window
             return dict(window=window_id, expected_focus=expected, application=application,
                         opening=opening, dock_visited=visited, menu_visited=selected,
                         operation=operation, pointer=pointer,
-                        method='Dock keyboard Super+F6/Right/Down/Return',
+                        method='Dock keyboard Super+F6 and native window menu',
                         window_action=diagnostic.get('window_actions',{}).get('last'))
         previous = focused['window']
         send_input('key', 'Down')

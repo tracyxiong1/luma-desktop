@@ -514,8 +514,9 @@ impl Luma {
         }) else {
             return Err("popup_root_unavailable");
         };
-        let desktop_items =
-            self.is_desktop_items(root) && &binding.parent == binding.root.wl_surface();
+        let root_parent = &binding.parent == binding.root.wl_surface();
+        let desktop_items = root_parent && self.is_desktop_items(root);
+        let dock_root = root_parent && self.is_dock(root);
         if &binding.seat != seat
             || Seat::<Luma>::from_resource(seat).as_ref() != Some(&self.seat)
             || popup.get_parent_surface().as_ref() != Some(&binding.parent)
@@ -577,7 +578,8 @@ impl Luma {
                     return Err("popup_trigger_mismatch");
                 }
                 let now = Instant::now();
-                let menu_key = matches!(p.event.code, 108 | 127) || (desktop_items && p.shift_f10);
+                let menu_key = matches!(p.event.code, 108 | 127)
+                    || ((desktop_items || dock_root) && p.shift_f10);
                 match (kind, p.event.kind, p.event.code) {
                     (1, InputKind::Key, _) if release == 0 && menu_key => {
                         input

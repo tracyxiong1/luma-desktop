@@ -27,6 +27,8 @@ ENTRY = 'org.luma.LauncherProbe.desktop'
 
 def exercise(desk, accessibility, orca, result, record, *, position):
     run = desk.run
+    vertical = position != 'bottom'
+    menu_hint = 'Press Shift+F10 for the application menu.' if vertical else 'Press Down for the application menu.'
 
     def shell():
         return SESSION['read'](run/'shell-state.json')
@@ -69,7 +71,7 @@ def exercise(desk, accessibility, orca, result, record, *, position):
             if focus == key:
                 break
             checkpoint = orca.checkpoint()
-            desk.send('key', 'Tab')
+            desk.send('key', 'Down' if vertical else 'Tab')
             focus = wait(lambda: current if (current := view().get('dock_focus')) and current != focus else None,
                          'focus advances to the next visible Dock control')
         assert focus == key and checkpoint is not None
@@ -122,10 +124,10 @@ def exercise(desk, accessibility, orca, result, record, *, position):
     background, checkpoint = node('background', key)
     if position != 'bottom':
         assert view()['dock_scroll']['position'] > 0
-        record('Tab reaches and reveals an initially clipped sidebar entry')
+        record('Down reaches and reveals an initially clipped sidebar entry')
     assert starting_node['path'] == background['path'] and starting_node['service'] == background['service']
     assert background['name'] == f'{NAME}, running without open windows', background
-    assert 'Press Down for the application menu.' in background['description'], background
+    assert menu_hint in background['description'], background
     record('Dock speaks that the running application has no open windows and exposes its menu',
            node=background, speech=orca.hear(checkpoint, 'running without open windows'))
 
@@ -137,7 +139,7 @@ def exercise(desk, accessibility, orca, result, record, *, position):
     failure, checkpoint = node('failure', key)
     assert failure['path'] == background['path'] and failure['service'] == background['service']
     assert failure['name'] == f'Retry {NAME}' and 'Application exited with code 28' in failure['description'], failure
-    assert 'Press Down for the application menu.' in failure['description'], failure
+    assert menu_hint in failure['description'], failure
     record('Dock exposes retry and the real failure reason on the same accessible object',
            node=failure, speech=orca.hear(checkpoint, f'Retry {NAME}'),
            reason=orca.hear(checkpoint, 'Application exited with code 28'))
