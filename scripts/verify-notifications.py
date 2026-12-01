@@ -762,23 +762,60 @@ async def exercise_recovery(desk, a11y, record, notify, close, event, banner, sh
     open_center()
     toggle(False)
     leave_center()
-    visible = await notify('Visible before orderly restart')
-    shown('Visible before orderly restart')
-    queued = await notify('Waiting through orderly restart', timeout=1100)
+    visible_title = 'Visible before orderly restart'
+    queued_title = 'Waiting through orderly restart'
+    timeout_ms = 1100
+    visible = await notify(visible_title)
+    shown(visible_title)
+    queued = await notify(queued_title, timeout=timeout_ms)
     assert helpers.command(run, 'restart-shell').returncode == 0
     newest = wait_replacement(fresh['shell_pid'])
     assert newest['shell_last_exit']['reason'] == 'restart_requested'
     assert await bus_owner() == sender
-    shown('Visible before orderly restart')
+    window = shown(visible_title)
+    label = a11y.node(visible_title, 'label')
+    frame = a11y.node('Luma Notification', 'frame')
+    x, y, width, height = label['rect']
+    x += window['x'] - frame['rect'][0]
+    y += window['y'] - frame['rect'][1]
+    ratio = state()['outputs'][0]['scale']
+    bounds = tuple(round(edge*ratio) for edge in (x, y, x+width, y+height))
+    assert width > 0 and height > 0
+
+    def title_pixels():
+        return capture(desk.session['display'], desk.session['xauthority'], None,
+                       desk.session['host_window']).crop(bounds)
+
+    previous = title_pixels().tobytes()
+    closed_at = time.monotonic()
     await close(visible)
+
+    def queued_frame():
+        # Walking the full accessibility tree can outlast this banner.
+        node = a11y.request('node', path=label['path'])
+        if (node.get('error') or node.get('name') != queued_title
+                or not {'visible', 'showing'}.issubset(node['states'])):
+            return None
+        if not (current := banner()) or current['pid'] != newest['shell_pid']:
+            return None
+        pixels = title_pixels()
+        if pixels.tobytes() != previous and banner() == current:
+            return pixels
+        return None
+
+    pixels = wait(queued_frame, 'the queued title is accessible and painted before expiry')
+    presented_ms = round((time.monotonic()-closed_at)*1000, 1)
+    pixels.save(run/'orderly-queued-notification.png')
     await event(('NotificationClosed', visible, 3))
-    shown('Waiting through orderly restart')
     await event(('NotificationClosed', queued, 1))
     wait(lambda: banner() is None and note(), 'resumed queued banner expires without taking focus')
     open_center()
+    a11y.node(queued_title, 'label')
     toggle(True)
     leave_center()
-    record('orderly restart resumes the live banner and queued timeout under the original D-Bus owner')
+    record('orderly restart presents the queued title before expiry and archives it under the original D-Bus owner',
+           timeout_ms=timeout_ms, observed_ms_after_close=presented_ms,
+           title_pixel_sha256=hashlib.sha256(pixels.tobytes()).hexdigest())
 
 
 async def exercise_orca(desk, a11y, orca, record, notify, close, event, banner, shown, note):

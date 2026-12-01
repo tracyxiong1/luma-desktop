@@ -192,6 +192,8 @@ class Probe:
             return self.locate()
         if command == 'snapshot':
             return self.snapshot()
+        if command == 'node':
+            return self.node(request['path'])
         if command == 'events':
             return [e for e in self.events if e['sequence'] > request.get('after', 0)]
         if command == 'registered_event_types':
