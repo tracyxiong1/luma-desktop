@@ -11,6 +11,46 @@ from validation import wait
 from display_lease import DisplayLease, wait_xserver
 
 
+def focus_window_menu_action(page, shell_state, window_id, label):
+    page.keyboard.press('Meta+F2')
+    wait(lambda: (panel := shell_state()['top_panel'])['native_focused'] and panel['desktop_focused'],
+         'the real browser shortcut focuses the desktop menu bar')
+    page.keyboard.press('ArrowRight')
+    wait(lambda: shell_state()['top_panel']['window_focused'], 'the Window menu button has focus')
+    page.keyboard.press('Space')
+
+    def window_menu():
+        return shell_state()['top_panel']['menu']
+
+    menu = wait(lambda: current if (current := window_menu())['visible'] and current['native_focused']
+                and current['page'] == 'window' and current['focused_action'] == 'Activate Window' else None,
+                'the desktop Window menu opens with its actual keyboard focus')
+    assert menu['window'] == str(window_id)
+    for _ in menu['actions']:
+        current = window_menu()
+        assert current['opening'] == menu['opening']
+        if current['focused_action'] == label:
+            return current['opening']
+        page.keyboard.press('Tab')
+        wait(lambda: window_menu()['focused_action'] != current['focused_action'],
+             'the desktop Window menu advances to its next action')
+    raise AssertionError(f'Desktop Window menu cannot reach {label}')
+
+
+def return_from_window_menu(page, shell_state, editor_focused):
+    if shell_state()['top_panel']['menu']['visible']:
+        page.keyboard.press('Escape')
+
+    def focus_returned():
+        panel = shell_state()['top_panel']
+        return not panel['menu']['visible'] and (panel['native_focused'] or editor_focused())
+
+    wait(focus_returned, 'the menu closes and hands keyboard focus back')
+    if shell_state()['top_panel']['native_focused']:
+        page.keyboard.press('Escape')
+    wait(editor_focused, 'keyboard focus returns to the original Notes editor')
+
+
 def dialog_action_layout(action):
     return action.evaluate("""action => {
         const dialog = action.closest('dialog');

@@ -22,8 +22,8 @@ from PIL import Image, ImageChops
 from playwright.sync_api import expect, sync_playwright
 
 from browser_fixture import (
-    BrowserFixture, apply_short_preview_size, dialog_action_layout, file_transfer_keyboard_focus, scroll_toolbar_with_wheel,
-    upload_long_folder_in_short_preview,
+    BrowserFixture, apply_short_preview_size, dialog_action_layout, file_transfer_keyboard_focus,
+    focus_window_menu_action, return_from_window_menu, scroll_toolbar_with_wheel, upload_long_folder_in_short_preview,
 )
 from capture import capture
 from control_client import ControlClient
@@ -302,6 +302,70 @@ def exercise_firefox(desk, browser, run, browser_home, record):
     page.keyboard.up('Control')
     assert desk.window(APP)['id']==first_window
     record('moving Firefox focus from the canvas to the toolbar clears the real held modifier and pointer button')
+
+    def shell_state():
+        return READ(run/'shell-state.json')
+
+    def window_menu():
+        return shell_state()['top_panel']['menu']
+
+    def focus_window_action(label):
+        editor()
+        return focus_window_menu_action(page, shell_state, first_window, label)
+
+    def leave_window_menu():
+        return_from_window_menu(page, shell_state, lambda: desk.window(APP)['active'] and notes()['focused'])
+
+    def hold_fill(key):
+        opening = focus_window_action('Fill')
+        page.keyboard.down(key)
+        action_state = wait(lambda: state if (state := shell_state()['window_actions'])['pending'] == 1
+                            and held() == [1, 0] else None, f'{key} holds the Firefox window action')
+        return opening, action_state['last']
+
+    def wait_for_cancellation(previous):
+        wait(lambda: held() == [0, 0] and shell_state()['window_actions']['pending'] == 0,
+             'Firefox clears the held key and the pending window confirmation')
+        assert shell_state()['window_actions']['last'] == previous, shell_state()['window_actions']['last']
+        current = desk.window(APP)
+        assert current['id'] == first_window and not current['maximized'] and not current['layout_pending']
+        assert notes()['text'] == '你好-fox'
+
+    lease_before_blur = desk.leases[-1]
+    opening, previous = hold_fill('Space')
+    page.locator('#fit').focus()
+    wait_for_cancellation(previous)
+    assert desk.owner()['browser_lease'] == lease_before_blur and desk.leases[-1] == lease_before_blur
+    assert window_menu()['visible'] and window_menu()['opening'] == opening
+    page.keyboard.up('Space')
+    page.locator('canvas').focus()
+    page.keyboard.press('Space')
+    wait(lambda: not window_menu()['visible'] and desk.window(APP)['maximized'] and not desk.window(APP)['layout_pending'],
+         'a fresh Space fills the original window in the same Firefox menu')
+    leave_window_menu()
+    focus_window_action('Restore from Fill')
+    page.keyboard.press('NumpadEnter')
+    wait(lambda: not window_menu()['visible'] and not desk.window(APP)['maximized']
+         and not desk.window(APP)['layout_pending'], 'numeric Enter restores the original window from Firefox')
+    leave_window_menu()
+    assert desk.window(APP)['id'] == first_window and notes()['text'] == '你好-fox'
+    record('Firefox blur cancels held Space and a fresh Space still confirms in the same Window menu')
+
+    opening, previous = hold_fill('Enter')
+    page.locator('#disconnect').click()
+    expect(page.locator('body')).to_have_attribute('data-state', 'disconnected')
+    wait(lambda: not window_menu()['visible'] and desk.owner()['phase'] == 'fenced',
+         'Firefox disconnect dismisses its menu and retires the original connection')
+    wait_for_cancellation(previous)
+    page.locator('#reconnect').click()
+    desk.ready()
+    assert desk.leases[-1] != lease_before_blur
+    assert focus_window_action('Fill') != opening
+    page.keyboard.up('Enter')
+    wait_for_cancellation(previous)
+    assert window_menu()['visible']
+    leave_window_menu()
+    record('Firefox disconnect clears held Enter and reconnect returns to the original Notes and its menu')
 
     def viewport_geometry():
         return page.locator('#desktop').evaluate('''desktop => {

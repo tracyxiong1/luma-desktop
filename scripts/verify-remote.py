@@ -27,7 +27,9 @@ import uuid
 from PIL import Image, ImageChops
 from playwright.sync_api import Error as PlaywrightError, expect, sync_playwright
 
-from browser_fixture import apply_short_preview_size, scroll_toolbar_with_wheel
+from browser_fixture import (
+    apply_short_preview_size, focus_window_menu_action, return_from_window_menu, scroll_toolbar_with_wheel,
+)
 from capture import capture
 from control_client import ControlClient
 from releasectl import Releases
@@ -2398,25 +2400,7 @@ try:
 
             def focus_window_action(label):
                 editor()
-                page.keyboard.press('Meta+F2')
-                wait(lambda: (panel := shell_state()['top_panel'])['native_focused'] and panel['desktop_focused'],
-                     'the real browser shortcut focuses the desktop menu bar')
-                page.keyboard.press('ArrowRight')
-                wait(lambda: shell_state()['top_panel']['window_focused'], 'the Window menu button has focus')
-                page.keyboard.press('Space')
-                menu = wait(lambda: current if (current := window_menu())['visible'] and current['native_focused']
-                            and current['page'] == 'window' and current['focused_action'] == 'Activate Window' else None,
-                            'the desktop Window menu opens with its actual keyboard focus')
-                assert menu['window'] == str(identity[0])
-                for _ in menu['actions']:
-                    current = window_menu()
-                    assert current['opening'] == menu['opening']
-                    if current['focused_action'] == label:
-                        return current['opening']
-                    page.keyboard.press('Tab')
-                    wait(lambda: window_menu()['focused_action'] != current['focused_action'],
-                         'the desktop Window menu advances to its next action')
-                raise AssertionError(f'Desktop Window menu cannot reach {label}')
+                return focus_window_menu_action(page, shell_state, identity[0], label)
 
             def hold_window_fill(key):
                 opening = focus_window_action('Fill')
@@ -2433,16 +2417,8 @@ try:
                 assert not window()['maximized'] and not window()['layout_pending']
                 assert (window()['id'], window()['pid']) == identity and client_state()['text'] == expected
 
-            def return_from_window_menu():
-                if window_menu()['visible']:
-                    page.keyboard.press('Escape')
-                wait(lambda: not window_menu()['visible'] and (
-                    shell_state()['top_panel']['native_focused'] or client_state()['focused']),
-                    'the menu closes and hands keyboard focus back')
-                if shell_state()['top_panel']['native_focused']:
-                    page.keyboard.press('Escape')
-                wait(lambda: window()['active'] and client_state()['focused'],
-                     'keyboard focus returns to the original Notes editor')
+            def leave_window_menu():
+                return_from_window_menu(page, shell_state, lambda: window()['active'] and client_state()['focused'])
 
             result['stage'] = 'window-menu-browser-blur'
             blur_lease = leases[-1]
@@ -2457,7 +2433,7 @@ try:
             assert (window()['id'], window()['pid']) == identity and client_state()['text'] == expected
             page.keyboard.up('Enter')
             page.locator('canvas').focus()
-            return_from_window_menu()
+            leave_window_menu()
             record('browser toolbar focus cancels the held Window menu Enter on the same lease')
 
             result['stage'] = 'window-menu-toolbar-disconnect'
@@ -2473,7 +2449,7 @@ try:
             page.keyboard.up('Enter')
             assert window_menu()['visible'] and shell_state()['window_actions']['pending'] == 0
             assert shell_state()['window_actions']['last'] == previous and not window()['maximized']
-            return_from_window_menu()
+            leave_window_menu()
             record('browser toolbar disconnect cancels the held Window menu Enter and reconnect keeps the original app')
 
             result['stage'] = 'window-menu-websocket-close'
@@ -2507,12 +2483,12 @@ try:
             page.keyboard.press('NumpadEnter')
             wait(lambda: window()['maximized'] and not window()['layout_pending'] and not window_menu()['visible'],
                  'a fresh numeric Enter fills the same window after transport close')
-            return_from_window_menu()
+            leave_window_menu()
             focus_window_action('Restore from Fill')
             page.keyboard.press('Enter')
             wait(lambda: not window()['maximized'] and not window()['layout_pending'] and not window_menu()['visible'],
                  'the original window restores its floating layout after reconnect')
-            return_from_window_menu()
+            leave_window_menu()
             assert (window()['id'], window()['pid']) == identity and client_state()['text'] == expected
             record('actual browser socket close retires the held numeric Enter and a new confirmation fills the same window',
                    peer_close=terminal['peer_close'])
