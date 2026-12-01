@@ -177,7 +177,7 @@ ApplicationWindow {
             ? [lightAppearance, darkAppearance, autoAppearance, lightStart, darkStart, saveSchedule, resetSchedule,
                accentChoice, contrastCheck, reduceMotionCheck,
                translucentMenuBarCheck, translucentDockCheck, dockAutoHideCheck, dockSizeChoice, dockPositionChoice,
-               translucentPopupsCheck, applicationBlurCheck]
+               dockMagnificationCheck, translucentPopupsCheck, applicationBlurCheck]
             : (section === "applications" ? defaultApplicationsPage.focusControls
                 : section === "wallpaper" ? wallpaperPage.focusControls
                 : section === "search" ? searchPage.focusControls
@@ -241,6 +241,8 @@ ApplicationWindow {
             dock_size_highlighted: dockSizeChoice.highlightedIndex,
             dock_position: theme.dockPosition, dock_position_control: box(dockPositionChoice),
             dock_position_popup: dockPositionChoice.popup.visible, dock_position_highlighted: dockPositionChoice.highlightedIndex,
+            dock_magnification: theme.dockMagnification,
+            dock_magnification_control: box(dockMagnificationCheck),
             translucent_popups: theme.translucentPopups, popup_material_control: box(translucentPopupsCheck),
             application_blur: theme.applicationBlur, application_blur_control: box(applicationBlurCheck),
             mode: theme.mode, automatic: box(autoAppearance), light_start: box(lightStart), dark_start: box(darkStart),
@@ -489,6 +491,8 @@ ApplicationWindow {
                     keywords: "dock small medium large 程序坞 大小"},
                 {title: "Dock position", section: "appearance", navigation: appearanceNavigation, destination: dockPositionChoice,
                     keywords: "dock left bottom right 程序坞 位置 左侧 底部 右侧"},
+                {title: "Magnify Dock icons", section: "appearance", navigation: appearanceNavigation,
+                    destination: dockMagnificationCheck, keywords: "dock hover enlarge 程序坞 放大 悬停"},
                 {title: "Translucent popups", section: "appearance", navigation: appearanceNavigation, destination: translucentPopupsCheck,
                     keywords: "transparency blur material 弹窗 透明"},
                 {title: "Application background blur", section: "appearance", navigation: appearanceNavigation, destination: applicationBlurCheck,
@@ -892,6 +896,15 @@ ApplicationWindow {
                         }
                     }
                     Item { Layout.fillWidth: true }
+                }
+                CheckBox {
+                    id: dockMagnificationCheck
+                    Layout.leftMargin: theme.tokens.space.page
+                    text: qsTr("Magnify Dock icons")
+                    Accessible.description: qsTr("Enlarge each application icon when the pointer rests over its Dock button.")
+                    checked: theme.dockMagnification
+                    nextCheckState: function() { return checkState }
+                    onClicked: theme.chooseDockMagnification(!theme.dockMagnification)
                 }
                 CheckBox {
                     id: translucentPopupsCheck

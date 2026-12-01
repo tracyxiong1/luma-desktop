@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Window
 import QtQml.Models
 import "../ui/Luma" as Luma
 
@@ -284,6 +285,9 @@ ApplicationWindow {
                     pin_grip: buttonGeometry(item.reorderGrip, !switcherState.active),
                     desktop_id: item.applicationInfo.desktop_id || "", drop_active: item.dropActive,
                     window_count: item.applicationInfo.window_count,
+                    icon_scale: item.icon.scale,
+                    icon_bottom: theme.dockMagnification
+                        ? item.icon.mapToItem(shellWindow.contentItem, 0, item.icon.height).y : null,
                     status_mark: {kind: item.statusMark.kind, color: item.statusMark.ink.toString(),
                                   geometry: buttonGeometry(item.statusMark, !switcherState.active)},
                     geometry: buttonGeometry(item, !switcherState.active)})
@@ -325,6 +329,7 @@ ApplicationWindow {
                 pending: workspaceMenu.pendingAction, error: workspaceMenu.actionError,
                 storage_error: workspaceMenu.storageError},
             dock_focus: (controls.find(control => control.focused) || {}).key || "",
+            dock_magnification: theme.dockMagnification,
             dock_controls: controls,
             dock_area: buttonGeometry(dockApplications, !switcherState.active),
             dock_scroll: {position: dockApplications.scrollPosition, vertical: verticalDock,
@@ -1724,6 +1729,7 @@ ApplicationWindow {
                             property alias chooserButton: windowChooser
                             property alias reorderGrip: pinGrip
                             property alias statusMark: dockStatus
+                            property alias icon: dockIcon
                             property alias dropActive: applicationDrop.containsDrag
                             readonly property bool hasMenu: applicationInfo.window_count > 0 || desktopActions.length > 0
                                 || applicationInfo.can_pin || applicationInfo.launch_state === "failed"
@@ -1792,16 +1798,24 @@ ApplicationWindow {
                                 dockKey: "application:" + applicationInfo.id
                                 dockEntry: true
                                 hoverEnabled: true
-                                readonly property bool showNameHint: hovered && !down && visible
-                                    && (shellWindow.verticalDock || dockLabel.truncated)
+                                readonly property bool showPointerFeedback: !down && visible
                                     && desktop.dockGeometry.visible && !desktop.rootFocused
                                     && !shellWindow.switcherState.active && !windowsMenu.visible
                                     && !applicationDirectory.visible && !workspaceMenu.visible && !keyboardTopMenu.visible
                                     && !dockApplications.moving && !dockApplications.pinDragActive
                                     && !applicationDrop.containsDrag && !pinGrip.containsMouse
+                                readonly property bool showNameHint: hovered && showPointerFeedback
+                                    && (shellWindow.verticalDock || dockLabel.truncated)
+                                readonly property int iconHeadroom: theme.dockMagnification ? shellWindow.dockMetric(10) : 0
                                 onHoveredChanged: {
                                     if (hovered) dockNameHint.anchorItem = applicationButton
                                     else if (dockNameHint.anchorItem === applicationButton) dockNameHint.anchorItem = null
+                                }
+                                HoverHandler {
+                                    id: dockIconHover
+                                    enabled: theme.dockMagnification
+                                    blocking: false
+                                    acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
                                 }
                                 keyboardMenu: function() {
                                     applicationButton.cancelActivation()
@@ -1811,7 +1825,9 @@ ApplicationWindow {
                                 anchors.rightMargin: windowChooser.visible ? windowChooser.width : 0
                                 leftPadding: pinGrip.visible ? pinGrip.width + shellWindow.dockMetric(theme.tokens.space.xxs) : padding
                                 rightPadding: shellWindow.verticalDock ? 2 : padding
-                                topPadding: shellWindow.verticalDock ? Math.max(0, (height - shellWindow.dockMetric(41)) / 2) : padding
+                                topPadding: shellWindow.verticalDock
+                                    ? Math.max(0, (height - shellWindow.dockMetric(41) - iconHeadroom) / 2)
+                                    : iconHeadroom ? shellWindow.dockMetric(2) : padding
                                 text: applicationInfo.name
                                 Accessible.name: {
                                     const name = applicationInfo.name
@@ -1882,10 +1898,23 @@ ApplicationWindow {
                                 contentItem: Column {
                                     id: dockButtonContent
                                     spacing: 1
+                                    topPadding: applicationButton.iconHeadroom
                                     Luma.PlatformIcon {
+                                        id: dockIcon
                                         anchors.horizontalCenter: parent.horizontalCenter
                                         width: Math.min(shellWindow.dockMetric(26), parent.width)
                                         height: shellWindow.dockMetric(26)
+                                        readonly property real maximumScale: width > 0 && height > 0
+                                            ? Math.min(1 + applicationButton.iconHeadroom / height, parent.width / width)
+                                            : 1
+                                        transformOrigin: Item.Bottom
+                                        scale: dockIconHover.hovered && applicationButton.showPointerFeedback ? maximumScale : 1
+                                        sourceSize.width: Math.max(1, Math.ceil(width * maximumScale * Screen.devicePixelRatio))
+                                        sourceSize.height: Math.max(1, Math.ceil(height * maximumScale * Screen.devicePixelRatio))
+                                        Behavior on scale {
+                                            enabled: theme.dockMagnification && !theme.reduceMotion
+                                            NumberAnimation { duration: theme.tokens.motion.control; easing.type: Easing.OutCubic }
+                                        }
                                         source: applicationInfo.icon_url
                                     }
                                     Row {

@@ -97,6 +97,10 @@ class Appearance(QObject):
         return self._preference.dock_position
 
     @Property(bool, notify=changed)
+    def dockMagnification(self):
+        return self._preference.dock_magnification
+
+    @Property(bool, notify=changed)
     def translucentPopups(self):
         return self._preference.translucent_popups
 
@@ -223,6 +227,10 @@ class Appearance(QObject):
     @Slot(str, result=bool)
     def chooseDockPosition(self, position):
         return position in DOCK_POSITIONS and self.save_preference(dock_position=position)
+
+    @Slot(bool, result=bool)
+    def chooseDockMagnification(self, enabled):
+        return self.save_preference(dock_magnification=enabled)
 
     @Slot(bool, result=bool)
     def chooseTranslucentPopups(self, enabled):

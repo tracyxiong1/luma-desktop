@@ -1,0 +1,222 @@
+#!/usr/bin/env python3
+"""Verify Dock magnification with actual pointer input and presented icon pixels."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import runpy
+import tempfile
+
+from PIL import Image, ImageChops
+
+from application_model import install_fixture_entry
+from capture import capture
+from control_client import ControlClient
+from profile_record import write_private_json
+from session_profile import SessionProfile
+from validation import path_identity, wait
+from validation_remote import RemoteInput
+
+
+ROOT = Path(__file__).resolve().parents[1]
+SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
+APP = 'org.luma.MagnificationProbe.desktop'
+SETTINGS = 'org.luma.Settings'
+COLOR = (226, 39, 161)
+
+
+def exercise(desk, scale, preference, marker, record, *, settings_round_trip):
+    def ui():
+        return SESSION['read'](desk.run/'shell-state.json').get('switcher_ui', {})
+
+    def entry():
+        return next((entry for entry in ui().get('dock_buttons', []) if entry['desktop_id'] == APP), {})
+
+    def dock():
+        return next((w for w in desk.state()['windows']
+                     if w['shell_panel'] == 'dock' and w['visible'] and w['buffer']), None)
+
+    def move(x, y):
+        desk.send('mousemove', round(x*scale), round(y*scale))
+
+    request = desk.remote.configure_output if desk.remote else lambda w, h, s: desk.control.request(
+        'configure_output', width=w, height=h, scale=s)
+    width, height = (640, 480) if scale == 2 else (800, 600)
+    response = request(width, height, scale)
+    assert response['status'] == 'accepted', response
+    wait(lambda: desk.state()['outputs'][0]['presented_configuration_id'] == response['configuration_id'],
+         'the compositor presents the requested scale')
+    notes_id = 'org.luma.Probe'
+    notes = wait(lambda: desk.window(notes_id), 'the original Notes is visible')
+    desk.click(notes, dict(x=96, y=102, width=8, height=8))
+    wait(lambda: desk.window(notes_id)['active'], 'Notes owns the original application focus')
+
+    panel = wait(lambda: dock() if entry().get('geometry', {}).get('visible') else None, 'mapped Dock and icon')
+    box = entry()['geometry']
+    work_area = desk.state()['outputs'][0]['work_area']
+    offset = panel['geometry_offset']
+    x, y = panel['x']-offset['x']+box['x'], panel['y']-offset['y']+box['y']
+    hover = (x + box['width']/2, y + box['height']/2)
+    outside = (notes['x']+100, notes['y']+106)
+    crop = tuple(round(value*scale) for value in (x, y, x+box['width'], y+box['height']))
+
+    def icon_pixels():
+        frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+        rgb = frame.crop(crop).convert('RGB')
+        diff = ImageChops.difference(rgb, Image.new('RGB', rgb.size, COLOR))
+        red, green, blue = diff.split()
+        return ImageChops.lighter(red, ImageChops.lighter(green, blue)).point(
+            lambda value: 255 if value <= 4 else 0).getbbox()
+
+    if settings_round_trip:
+        assert 'dock_magnification' not in SESSION['read'](preference)
+        move(*hover)
+        assert entry()['icon_scale'] == 1
+        desk.open_app('System Settings', SETTINGS)
+
+        def settings():
+            return SESSION['read'](desk.run/'display-settings.json').get('ui', {})
+
+        def toggle():
+            for _ in range(18):
+                wait(lambda: not settings().get('scrolling'), 'Appearance stops scrolling')
+                view = settings()
+                control, viewport = view['dock_magnification_control'], view['viewport']
+                window = desk.window(SETTINGS)
+                if viewport['y'] <= control['y'] and control['y']+control['height'] <= view['window_height']:
+                    desk.click(window, control)
+                    return
+                direction = 4 if control['y'] < viewport['y'] else 5
+                offset = window['geometry_offset']
+                move(window['x']-offset['x']+viewport['x']+viewport['width']/2,
+                     window['y']-offset['y']+viewport['y']+viewport['height']/2)
+                desk.send('click', direction)
+                wait(lambda: settings()['content_y'] != view['content_y'], 'scroll to the magnification setting')
+            raise AssertionError('Magnify Dock icons was not visible after scrolling')
+
+        desk.click(desk.window(SETTINGS), wait(lambda: settings().get('appearance'), 'Appearance navigation'))
+        wait(lambda: settings()['section'] == 'appearance', 'the Appearance page opens')
+        toggle()
+        wait(lambda: settings()['dock_magnification'] and SESSION['read'](preference).get('dock_magnification'),
+             'Settings applies and saves the preference')
+        record('an old profile defaults to off and Appearance can turn magnification on')
+
+    move(*outside)
+    wait(lambda: ui().get('dock_magnification'), 'the independent Shell adopts the preference')
+    bottom = round((panel['y']-offset['y']+entry()['icon_bottom'])*scale)-crop[1]
+    normal = wait(lambda: pixels if (pixels := icon_pixels()) and abs(pixels[3]-bottom) <= 1 else None,
+                  'the real unscaled fixture icon is painted at its updated position')
+    assert entry()['icon_scale'] == 1
+    move(*hover)
+    wait(lambda: entry().get('icon_scale', 0) >= 1.3, 'the hovered icon grows')
+    large = wait(lambda: pixels if (pixels := icon_pixels()) and pixels[2]-pixels[0] >=
+                 1.25*(normal[2]-normal[0]) else None, 'the actual icon pixels become wider')
+    assert large[3]-large[1] >= 1.25*(normal[3]-normal[1]), (normal, large)
+    assert abs(large[3]-normal[3]) <= 1, (normal, large)
+    assert entry()['geometry'] == box and desk.state()['outputs'][0]['work_area'] == work_area
+    record('the rendered icon grows above its caption with stable hit target and work area',
+           normal=normal, magnified=large, dock_button=box)
+
+    desk.send('click', 3)
+    menu_id = int(entry()['key'].split(':')[1])
+    def active_menu():
+        return next((menu for menu in ui().get('window_menus', []) if menu['dock_id'] == menu_id), {})
+
+    wait(lambda: active_menu().get('native_focused')
+         and entry()['icon_scale'] == 1, 'the actual Dock menu opens and dismisses magnification')
+    desk.send('key', 'Escape')
+    wait(lambda: not active_menu().get('visible'), 'Escape closes the actual menu')
+    wait(lambda: desk.control.request('metrics').get('shell_popup_geometry') is None, 'the native popup is retired')
+    move(*outside)
+    wait(lambda: desk.control.request('metrics')['pointer_window'] != panel['id'],
+         'the compositor moves the pointer out of the Dock')
+    wait(lambda: icon_pixels() == normal, 'the original icon pixels return')
+    move(hover[0]-4, hover[1]+5)
+    wait(lambda: desk.control.request('metrics')['pointer_window'] == panel['id'],
+         'the compositor routes the pointer back to the Dock')
+    move(*hover)
+    wait(lambda: entry()['icon_scale'] >= 1.3, 'moving back to the same icon reenables magnification')
+    desk.send('click', 1)
+    wait(marker.is_file, 'a real click on the same icon launches its fixture application')
+    record('right click, Escape and left click work at the original Dock coordinates')
+
+    if settings_round_trip:
+        wait(lambda: desk.window(SETTINGS)['active'], 'Settings keeps focus after the fixture exits')
+        toggle()
+        wait(lambda: not settings()['dock_magnification'] and 'dock_magnification' not in SESSION['read'](preference),
+             'Settings turns the effect off and removes the optional key')
+        wait(lambda: ui().get('dock_magnification') is False, 'the independent Shell sees the off setting')
+        move(*hover)
+        wait(lambda: entry()['icon_scale'] == 1, 'the icon returns to its normal size with the setting off')
+        record('the same setting disables magnification again')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--dock-position', choices=('bottom', 'left', 'right'), default='bottom')
+    parser.add_argument('--scale', choices=(1, 1.5, 2), type=float, default=1)
+    parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--settings', action='store_true', help='enable and disable through the Appearance UI')
+    parser.add_argument('--reduced-motion', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    args = parser.parse_args()
+    result = dict(args=vars(args), passed=False, checks=[])
+    base = Path(tempfile.mkdtemp(prefix='dock-magnification-', dir=ROOT/'.local/verification'))
+    print(base, flush=True)
+
+    def record(name, **details):
+        result['checks'].append(dict(name=name, **details))
+        print(name, flush=True)
+
+    references = (Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock'))
+    before = tuple(map(path_identity, references))
+    try:
+        product, bundle, launch = ROOT, None, SESSION['launch']
+        if args.installed_bundle:
+            product, bundle, launch = SESSION['installed_launch'](*args.installed_bundle)
+            result['installed_bundle'] = {k: bundle[k] for k in ('name', 'commit', 'profile')}
+        profile_name = bundle['profile'] if bundle else 'release'
+        result['shell_sha256'] = hashlib.sha256((product/'shell/Shell.qml').read_bytes()).hexdigest()
+        with tempfile.TemporaryDirectory(prefix='luma-dock-magnification-') as private:
+            home, profile, icon, marker = (Path(private)/name for name in ('home', 'profile', 'icon.png', 'launched'))
+            home.mkdir(mode=0o700)
+            SessionProfile(profile).close()
+            config = profile/'config/luma'
+            config.mkdir(mode=0o700)
+            appearance = dict(version=1, scheme='light', dock_position=args.dock_position, reduce_motion=args.reduced_motion)
+            if not args.settings:
+                appearance['dock_magnification'] = True
+            preference = config/'appearance.json'
+            write_private_json(preference, appearance)
+            write_private_json(config/'dock-pins.json', dict(version=1, entries=[APP]))
+            Image.new('RGB', (96, 96), COLOR).save(icon)
+            install_fixture_entry(profile/'data', APP, 'Magnification Probe', ['/usr/bin/touch', marker],
+                                  visible=True, icon=str(icon))
+            run = base/'session'
+            extra_args = ('--profile', profile_name)
+            if not args.remote_input and args.scale == 2:
+                extra_args += ('--max-output-size', '3200x2400')
+            with launch(run, home, profile, remote=args.remote_input, extra_args=extra_args) as (proc, session), \
+                    ControlClient(session['runtime']) as control:
+                if bundle:
+                    assert Path('/proc', str(session['shell_pid']), 'cwd').resolve(strict=True) == product
+                result['compositor'] = session['compositor_build']
+                remote = RemoteInput(session, run, control) if args.remote_input else None
+                try:
+                    exercise(SESSION['Desktop'](run, session, control, remote), args.scale, preference, marker,
+                             record, settings_round_trip=args.settings)
+                finally:
+                    if remote:
+                        remote.close(control)
+            assert proc.returncode == 0
+        assert tuple(map(path_identity, references)) == before
+        result['passed'] = True
+    except Exception as error:
+        result['error'] = str(error)
+        raise
+    finally:
+        (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+
+
+if __name__ == '__main__':
+    main()
