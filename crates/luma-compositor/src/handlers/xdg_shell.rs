@@ -9,6 +9,7 @@ use smithay::{
         pointer::{Focus, GrabStartData as PointerGrabStartData},
         Seat,
     },
+    output::Output,
     reexports::{
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::{
@@ -95,16 +96,21 @@ impl XdgShellHandler for Luma {
     }
 
     fn maximize_request(&mut self, surface: ToplevelSurface) {
-        self.request_layout(&surface, "maximize");
+        self.request_layout(&surface, "maximize", None);
     }
     fn unmaximize_request(&mut self, surface: ToplevelSurface) {
-        self.request_layout(&surface, "unmaximize");
+        self.request_layout(&surface, "unmaximize", None);
     }
-    fn fullscreen_request(&mut self, surface: ToplevelSurface, _: Option<wl_output::WlOutput>) {
-        self.request_layout(&surface, "fullscreen");
+    fn fullscreen_request(
+        &mut self,
+        surface: ToplevelSurface,
+        output: Option<wl_output::WlOutput>,
+    ) {
+        let output = output.as_ref().and_then(Output::from_resource);
+        self.request_layout(&surface, "fullscreen", output);
     }
     fn unfullscreen_request(&mut self, surface: ToplevelSurface) {
-        self.request_layout(&surface, "unfullscreen");
+        self.request_layout(&surface, "unfullscreen", None);
     }
 
     fn new_popup(&mut self, surface: PopupSurface, _positioner: PositionerState) {
@@ -423,14 +429,14 @@ pub fn handle_commit<'a>(
 }
 
 impl Luma {
-    fn request_layout(&mut self, surface: &ToplevelSurface, command: &str) {
+    fn request_layout(&mut self, surface: &ToplevelSurface, command: &str, output: Option<Output>) {
         if let Some(window) = self
             .window_ids
             .keys()
             .find(|w| w.toplevel() == Some(surface))
             .cloned()
         {
-            if !self.set_window_layout(&window, command) {
+            if !self.set_window_layout_on_output(&window, command, output) {
                 crate::gtk_shell::send_configure(surface);
             }
         }

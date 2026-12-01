@@ -1,0 +1,213 @@
+#!/usr/bin/env python3
+"""Exercise the named wl_output in real xdg_toplevel fullscreen requests."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import runpy
+import tempfile
+
+from capture import capture
+from control_client import ControlClient
+from validation import path_identity, wait
+from validation_dock import activate_window_menu
+from validation_launch import launch_fifo_fixture
+from validation_remote import RemoteInput
+
+ROOT = Path(__file__).resolve().parents[1]
+SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
+BUILD = runpy.run_path(str(ROOT/'scripts/verify-switcher-input.py'))['build_fixture']
+RECTANGLE = ('x', 'y', 'width', 'height')
+
+
+def rect(item):
+    return [item[key] for key in RECTANGLE]
+
+
+def exercise(desk, fixture, result, record):
+    result['fixture_pid'] = fixture.pid
+    sequence = 0
+
+    def client():
+        return SESSION['read'](desk.run/'fullscreen-client.json')
+
+    def send(command):
+        nonlocal sequence
+        fixture.stdin.write((command+'\n').encode())
+        sequence += 1
+        wait(lambda: client().get('sequence') == sequence, 'Wayland roundtrip for '+command)
+
+    def window(index):
+        title = f'Luma Protocol {index}'
+        return next((w for w in desk.state()['windows']
+                     if w['pid'] == fixture.pid and w['title'] == title and w['mapped'] and w['buffer']), None)
+
+    def layout(index, fullscreen):
+        return wait(lambda: w if (w := window(index)) and not w['layout_pending']
+                    and w['fullscreen'] is fullscreen else None, 'real client commits requested layout')
+
+    left, right = desk.state()['outputs']
+    assert (left['name'], right['name']) == ('winit', 'winit-right')
+    assert left['scale'] == right['scale'] == 1
+    result['outputs'] = [left, right]
+    original = layout(0, False)
+    assert original['x']+original['width'] <= right['x'], original
+    result['original'] = original
+
+    def pinned(previous):
+        current = wait(lambda: w if (w := window(0)) and w['layout_pending'] else None,
+                       'the named-output configure waits for a buffer')
+        assert (current['id'],current['pid'],rect(current),current['fullscreen']) == (
+            previous['id'],previous['pid'],rect(previous),previous['fullscreen'])
+        return current
+
+    send('hold 0')
+    send('fullscreen_on 0 '+right['name'])
+    result['pending'] = pinned(original)
+    send('ack_latest 0')
+    full = result['full'] = layout(0, True)
+    image = capture(desk.session['display'], desk.session['xauthority'], desk.run/'fullscreen-output.png',
+                    desk.session['host_window'])
+    assert rect(full) == rect(right), (rect(full), rect(right))
+    assert (full['id'],full['pid']) == (original['id'],original['pid'])
+    assert (full['buffer']['width'],full['buffer']['height']) == (right['width'],right['height'])
+    target = (right['x']+right['width']//2, right['y']+right['height']//2)
+    wait(lambda: capture(desk.session['display'], desk.session['xauthority'], desk.run/'fullscreen-output.png',
+                         desk.session['host_window']).getpixel(target) == (32,64,96),
+         'the named output actually paints the client buffer')
+    assert image.size == (left['width']+right['width'],max(left['height'],right['height']))
+    presses = client()['windows'][0]['presses']
+    desk.send('mousemove', *target, 'click', 1)
+    wait(lambda: client()['pointer'] == 0 and client()['windows'][0]['presses'] == presses+1,
+         'input on the named output reaches the original surface')
+    record('the original surface commits fullscreen and receives input on the requested output')
+
+    send('unfullscreen 0')
+    restored = result['restored'] = layout(0, False)
+    source, destination = left['work_area'], right['work_area']
+    x, y = [max(destination[axis],min(destination[axis]+destination[extent]-original[extent],
+                destination[axis]+original[axis]-source[axis])) for axis,extent in (('x','width'),('y','height'))]
+    assert rect(restored) == [x,y,original['width'],original['height']], restored
+    record('leaving fullscreen restores the original size and relative position on the chosen output')
+
+    send('hold 0')
+    send('fullscreen_on 0 '+left['name'])
+    pinned(restored)
+    result['canceled_action'] = activate_window_menu(desk.control,desk.run,original['id'],desk.send,
+                                                    operation='unfullscreen')['window_action']
+    wait(lambda: (w := window(0)) and w['layout_pending'] and 'requested_mode' not in w,
+         'the real menu cancels the proposed fullscreen mode')
+    send('ack_latest 0')
+    canceled = result['canceled'] = layout(0, False)
+    assert (canceled['id'],rect(canceled)) == (original['id'],rect(restored)), canceled
+    record('the Dock cancels an outstanding fullscreen request without moving the original window')
+
+    activate_window_menu(desk.control,desk.run,original['id'],desk.send,operation='maximize')
+    filled = wait(lambda: w if (w:=window(0)) and w['maximized'] and not w['layout_pending'] else None,
+                  'the original window fills the right work area')
+    assert rect(filled) == rect(destination), filled
+    send('fullscreen_on 0 '+left['name'])
+    full = layout(0, True)
+    assert full['maximized'] and rect(full) == rect(left), full
+    send('unfullscreen 0')
+    returned = result['returned_fill'] = layout(0, False)
+    assert returned['maximized'] and rect(returned) == rect(source), returned
+    activate_window_menu(desk.control,desk.run,original['id'],desk.send,operation='unmaximize')
+    floated = wait(lambda: w if (w:=window(0)) and not (w['maximized'] or w['layout_pending']) else None,
+                   'the original window restores from fill on the left')
+    assert (floated['id'],rect(floated)) == (original['id'],rect(original)), floated
+    record('a filled window keeps its base layout across named fullscreen and restores its floating rectangle')
+
+    send('hold 0')
+    activate_window_menu(desk.control,desk.run,original['id'],desk.send,operation='move_to_other_display')
+    pinned(floated)
+    send('fullscreen_on 0 '+left['name'])
+    pinned(floated)
+    send('ack_latest 0')
+    transferred = result['user_transfer'] = layout(0, True)
+    assert rect(transferred) == rect(right) and transferred['id'] == original['id'], transferred
+    send('unfullscreen 0')
+    assert rect(layout(0, False)) == rect(restored)
+    record('an explicit Dock display move keeps its destination when the client also requests fullscreen')
+
+    send('create_fullscreen 1 '+right['name'])
+    cold = result['first'] = layout(1, True)
+    assert rect(cold) == rect(right), (rect(cold),rect(right))
+    send('unfullscreen 1')
+    cold_restored = result['first_restored'] = layout(1, False)
+    assert cold_restored['id'] == cold['id'] and rect(cold_restored)[2:] == [520,360]
+    assert destination['x'] <= cold_restored['x'] <= destination['x']+destination['width']-520
+    assert destination['y'] <= cold_restored['y'] <= destination['y']+destination['height']-360
+    record('a window can request a named fullscreen output before its first buffer and then leave fullscreen')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE','NAME'))
+    args = parser.parse_args()
+    base = Path(tempfile.mkdtemp(prefix='fullscreen-output-', dir=ROOT/'.local/verification'))
+    print(base, flush=True)
+    home, run = base/'home', base/'live'
+    home.mkdir(mode=0o700)
+    result = dict(passed=False, remote_input=args.remote_input, checks=[])
+    refs = [Path('/tmp/.X11-unix/X1'),Path('/tmp/.X1-lock')]
+    before = [path_identity(path) for path in refs]
+
+    def record(name):
+        result['checks'].append(name)
+        print(name, flush=True)
+
+    try:
+        product, launch = ROOT, SESSION['launch']
+        if args.installed_bundle:
+            product, result['bundle'], launch = SESSION['installed_launch'](*args.installed_bundle)
+        result['source_sha256'] = {
+            name: hashlib.sha256((product/name).read_bytes()).hexdigest()
+            for name in ('crates/luma-compositor/src/window_layout.rs','crates/luma-compositor/src/handlers/xdg_shell.rs')
+        }
+        result['verifier_sha256'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+        result['client_source_sha256'] = hashlib.sha256((ROOT/'tests/clients/modal_protocol.c').read_bytes()).hexdigest()
+        with tempfile.TemporaryDirectory(prefix='client-',dir=base) as directory:
+            binary, result['protocol_sha256'] = BUILD(Path(directory)/'build')
+            result['client_sha256'] = hashlib.sha256(binary.read_bytes()).hexdigest()
+            with launch(run,home,None,remote=args.remote_input,
+                        extra_args=('--profile','release','--with-virtual-dual-output','--virtual-secondary-scale','1')) as (process,session):
+                core = Path('/proc',str(session['compositor_pid']),'exe').resolve()
+                result['running_core_sha256'] = hashlib.sha256(core.read_bytes()).hexdigest()
+                if args.installed_bundle:
+                    assert core.is_relative_to(product)
+                with ControlClient(session['runtime']) as control:
+                    remote = RemoteInput(session,run,control) if args.remote_input else None
+                    fixture = None
+                    try:
+                        desk = SESSION['Desktop'](run,session,control,remote)
+                        fixture = launch_fifo_fixture(control,session,run,desk.send,
+                                                      desktop_id='org.luma.FullscreenOutputProbe.desktop',
+                                                      name='Fullscreen Output Probe',argv=[binary],
+                                                      app_ids=['org.luma.ModalProtocol'],
+                                                      environment={'LUMA_MODAL_PROTOCOL_LOG':str(run/'fullscreen-client.json'),
+                                                                   'LUMA_MODAL_PROTOCOL_FIT_CONFIGURES':'1'})
+                        exercise(desk,fixture,result,record)
+                        fixture.stdin.write(b'quit\n')
+                        assert fixture.wait() == 0
+                    finally:
+                        if fixture:
+                            if fixture.poll() is None:
+                                fixture.terminate()
+                                fixture.wait()
+                            fixture.close()
+                        if remote:
+                            remote.close(control)
+            assert process.returncode == 0 and [path_identity(path) for path in refs] == before
+        record('the private display exits while the reference display is intact')
+        result['passed'] = True
+    except Exception as error:
+        result['error'] = str(error) or repr(error)
+        raise
+    finally:
+        (base/'result.json').write_text(json.dumps(result,indent=2)+'\n')
+
+
+if __name__ == '__main__':
+    main()

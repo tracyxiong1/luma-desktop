@@ -28,6 +28,7 @@ struct window {
     uint32_t first_held, last_held;
     bool hold_configures;
     int width, height;
+    int configured_width, configured_height;
     bool active, visible, resizing;
 };
 static struct window windows[4];
@@ -45,6 +46,49 @@ static uint32_t press_serial;
 static int keyboard_focus = -1, pointer_focus = -1, sequence;
 static const char *destination;
 static const char *title_prefix;
+static bool fit_configures;
+
+struct output {
+    struct wl_output *wl;
+    uint32_t global;
+    char name[64];
+};
+static struct output outputs[8];
+static size_t output_count;
+
+static void output_geometry(void *data, struct wl_output *output, int32_t x, int32_t y,
+                            int32_t width, int32_t height, int32_t subpixel, const char *make,
+                            const char *model, int32_t transform) {
+    (void)data; (void)output; (void)x; (void)y; (void)width; (void)height;
+    (void)subpixel; (void)make; (void)model; (void)transform;
+}
+static void output_mode(void *data, struct wl_output *output, uint32_t flags,
+                        int32_t width, int32_t height, int32_t refresh) {
+    (void)data; (void)output; (void)flags; (void)width; (void)height; (void)refresh;
+}
+static void output_done(void *data, struct wl_output *output) { (void)data; (void)output; }
+static void output_scale(void *data, struct wl_output *output, int32_t scale) {
+    (void)data; (void)output; (void)scale;
+}
+static void output_name(void *data, struct wl_output *output, const char *name) {
+    (void)output;
+    struct output *item = data;
+    snprintf(item->name, sizeof item->name, "%s", name);
+}
+static void output_description(void *data, struct wl_output *output, const char *description) {
+    (void)data; (void)output; (void)description;
+}
+static const struct wl_output_listener output_listener = {
+    .geometry=output_geometry, .mode=output_mode, .done=output_done, .scale=output_scale,
+    .name=output_name, .description=output_description,
+};
+
+static struct wl_output *output_named(const char *name) {
+    for (size_t i = 0; i < output_count; i++)
+        if (outputs[i].wl && !strcmp(outputs[i].name, name)) return outputs[i].wl;
+    fprintf(stderr, "Output is not available: %s\n", name);
+    abort();
+}
 
 static int index_of(struct wl_surface *surface) {
     for (int i = 0; i < 4; i++) if (windows[i].surface == surface) return i;
@@ -157,10 +201,42 @@ static void global(void *d, struct wl_registry *registry, uint32_t id, const cha
     else if (!strcmp(name,"wl_seat")) {
         input_seat = wl_registry_bind(registry,id,&wl_seat_interface,4);
         wl_seat_add_listener(input_seat,&seat_listener,NULL);
+    } else if (fit_configures && !strcmp(name,"wl_output")) {
+        if (version < 4 || output_count >= sizeof outputs / sizeof outputs[0]) abort();
+        struct output *item = &outputs[output_count++];
+        item->global = id;
+        item->wl = wl_registry_bind(registry,id,&wl_output_interface,4);
+        wl_output_add_listener(item->wl,&output_listener,item);
     }
 }
-static void removed(void *d, struct wl_registry *r, uint32_t id) { (void)d; (void)r; (void)id; }
+static void removed(void *d, struct wl_registry *r, uint32_t id) {
+    (void)d; (void)r;
+    for (size_t i = 0; i < output_count; i++) {
+        if (outputs[i].global == id && outputs[i].wl) {
+            wl_output_release(outputs[i].wl);
+            outputs[i].wl = NULL;
+        }
+    }
+}
 static const struct wl_registry_listener registry_listener = {.global=global, .global_remove=removed};
+static void make_buffer(struct window *w, uint32_t color);
+
+static void draw(struct window *w) {
+    int id = (int)(w - windows);
+    if (fit_configures) {
+        int width = w->configured_width > 0 ? w->configured_width : (id < 2 ? 520 : 320);
+        int height = w->configured_height > 0 ? w->configured_height : (id < 2 ? 360 : 200);
+        if (width != w->width || height != w->height) {
+            wl_buffer_destroy(w->buffer);
+            w->width = width;
+            w->height = height;
+            make_buffer(w, 0xff204060 + id * 0x00301008);
+        }
+    }
+    wl_surface_attach(w->surface, w->buffer, 0, 0);
+    wl_surface_damage(w->surface, 0, 0, w->width, w->height);
+    wl_surface_commit(w->surface);
+}
 static void configure(void *data, struct xdg_surface *surface, uint32_t serial) {
     struct window *w = data;
     if (w->hold_configures) {
@@ -171,14 +247,14 @@ static void configure(void *data, struct xdg_surface *surface, uint32_t serial) 
     w->configures++;
     save();
     if (!w->visible) return;
-    wl_surface_attach(w->surface, w->buffer, 0, 0);
-    wl_surface_damage(w->surface, 0, 0, w->width, w->height);
-    wl_surface_commit(w->surface);
+    draw(w);
 }
 static const struct xdg_surface_listener surface_listener = {.configure=configure};
 static void top_configure(void *data, struct xdg_toplevel *top, int32_t width, int32_t height, struct wl_array *states) {
-    (void)top; (void)width; (void)height;
+    (void)top;
     struct window *w = data; w->active = w->resizing = false; uint32_t *s;
+    w->configured_width = width;
+    w->configured_height = height;
     wl_array_for_each(s, states) {
         if (*s == XDG_TOPLEVEL_STATE_ACTIVATED) w->active = true;
         if (*s == XDG_TOPLEVEL_STATE_RESIZING) w->resizing = true;
@@ -208,7 +284,7 @@ static void make_buffer(struct window *w, uint32_t color) {
     w->buffer = wl_shm_pool_create_buffer(pool,0,w->width,w->height,w->width*4,WL_SHM_FORMAT_ARGB8888);
     wl_shm_pool_destroy(pool); munmap(pixels,size); close(fd);
 }
-static void create(int id, int parent, int modal) {
+static void create_on(int id, int parent, int modal, struct wl_output *fullscreen_output) {
     if (id < 0 || id >= 4 || windows[id].surface || parent >= 4) abort();
     struct window *w = &windows[id];
     w->width = id < 2 ? 520 : 320;
@@ -217,11 +293,14 @@ static void create(int id, int parent, int modal) {
     w->surface = wl_compositor_create_surface(compositor);
     w->xdg = xdg_wm_base_get_xdg_surface(wm,w->surface); xdg_surface_add_listener(w->xdg,&surface_listener,w);
     w->top = xdg_surface_get_toplevel(w->xdg); xdg_toplevel_add_listener(w->top,&top_listener,w);
+    if (fullscreen_output) xdg_toplevel_set_fullscreen(w->top, fullscreen_output);
     show(id,parent,modal);
 }
+static void create(int id, int parent, int modal) { create_on(id, parent, modal, NULL); }
 int main(void) {
     destination = getenv("LUMA_MODAL_PROTOCOL_LOG"); if (!destination) return 2;
     title_prefix = getenv("LUMA_MODAL_PROTOCOL_TITLE");
+    fit_configures = getenv("LUMA_MODAL_PROTOCOL_FIT_CONFIGURES") != NULL;
     if (!title_prefix) title_prefix = "Luma Protocol";
     display = wl_display_connect(NULL); if (!display) return 3;
     struct wl_registry *registry = wl_display_get_registry(display);
@@ -273,11 +352,16 @@ int main(void) {
                 if (!serial) abort();
                 if (latest) w->hold_configures = false;
                 xdg_surface_ack_configure(w->xdg,serial);
-                wl_surface_attach(w->surface,w->buffer,0,0);
-                wl_surface_damage(w->surface,0,0,w->width,w->height);
-                wl_surface_commit(w->surface);
+                draw(w);
             }
             else if (!strcmp(op,"fullscreen")) xdg_toplevel_set_fullscreen(w->top,NULL);
+            else if (!strcmp(op,"fullscreen_on") || !strcmp(op,"create_fullscreen")) {
+                char name[64];
+                if (sscanf(line,"%31s %d %63s",op,&id,name) != 3) return 13;
+                struct wl_output *output = output_named(name);
+                if (!strcmp(op,"create_fullscreen")) create_on(id,-1,0,output);
+                else xdg_toplevel_set_fullscreen(w->top,output);
+            }
             else if (!strcmp(op,"unfullscreen")) xdg_toplevel_unset_fullscreen(w->top);
             else if (!strcmp(op,"alpha")) {
                 wl_buffer_destroy(w->buffer);

@@ -1611,8 +1611,8 @@ impl Luma {
                 // Menus can supersede an outstanding mode change. Transfers
                 // and size-only configures keep their existing restrictions.
                 let requested_mode = pending_layout.filter(|layout| {
-                    layout.transfer_output.is_none()
-                        && (layout.maximized != maximized_axes || layout.fullscreen != fullscreen)
+                    layout.fullscreen_transfer || (layout.transfer_output.is_none()
+                        && (layout.maximized != maximized_axes || layout.fullscreen != fullscreen))
                 }).map(|layout| json!({
                     "maximized_horizontal":layout.maximized.0,
                     "maximized_vertical":layout.maximized.1,

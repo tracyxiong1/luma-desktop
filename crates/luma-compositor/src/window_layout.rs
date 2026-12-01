@@ -152,6 +152,7 @@ pub struct WindowLayout {
     pub(crate) minimize_on_commit: bool,
     pub(crate) output: Option<Output>,
     pub(crate) transfer_output: Option<Output>,
+    pub(crate) fullscreen_transfer: bool,
     pub(crate) before_output_fit: Option<Size<i32, Logical>>,
 }
 
@@ -438,6 +439,7 @@ impl Luma {
     // Keep the source output authoritative until the destination configure commits.
     pub(crate) fn commit_display_transfer(&mut self, window: &Window, layout: &mut WindowLayout) {
         let target = self.floating_transfer_target(window, layout);
+        layout.fullscreen_transfer = false;
         if let Some(output) = layout
             .transfer_output
             .take()
@@ -508,6 +510,7 @@ impl Luma {
         destination: Output,
     ) {
         layout.transfer_output = Some(destination);
+        layout.fullscreen_transfer = false;
         self.window_layouts.insert(window.clone(), layout);
         self.configure_window_layout(window);
     }
@@ -841,6 +844,15 @@ impl Luma {
 
     /// A configure is sent even for repeated requests, as required by xdg-shell.
     pub fn set_window_layout(&mut self, window: &Window, command: &str) -> bool {
+        self.set_window_layout_on_output(window, command, None)
+    }
+
+    pub(crate) fn set_window_layout_on_output(
+        &mut self,
+        window: &Window,
+        command: &str,
+        output: Option<Output>,
+    ) -> bool {
         if command == "move_to_other_display" {
             return self.move_to_other_display(window);
         }
@@ -876,8 +888,25 @@ impl Luma {
                 layout.tile = None;
             }
             "unmaximize" => layout.maximized = (false, false),
-            "fullscreen" => layout.fullscreen = true,
-            "unfullscreen" => layout.fullscreen = false,
+            "fullscreen" => {
+                layout.fullscreen = true;
+                // A user-initiated display move retains its destination.
+                if let Some(output) = output.filter(|output| {
+                    (layout.transfer_output.is_none() || layout.fullscreen_transfer)
+                        && self.space.output_geometry(output).is_some()
+                }) {
+                    layout.transfer_output =
+                        (self.window_output(window) != Some(&output)).then_some(output);
+                    layout.fullscreen_transfer = layout.transfer_output.is_some();
+                }
+            }
+            "unfullscreen" => {
+                layout.fullscreen = false;
+                if layout.fullscreen_transfer {
+                    layout.transfer_output = None;
+                    layout.fullscreen_transfer = false;
+                }
+            }
             "untile" if layout.tile.is_some() && !layout.fullscreen => layout.tile = None,
             _ => return false,
         }

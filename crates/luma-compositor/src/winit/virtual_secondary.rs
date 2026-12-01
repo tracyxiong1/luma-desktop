@@ -223,6 +223,7 @@ impl Luma {
                 .is_some_and(|disconnected| layout.transfer_output.as_ref() == Some(disconnected))
             {
                 layout.transfer_output = None;
+                layout.fullscreen_transfer = false;
             }
             if right.is_some() && affected_ids.contains(id) {
                 layout.output = layout.before_output_fit.is_none().then(|| primary.clone());
