@@ -5,14 +5,16 @@ import json
 import os
 from pathlib import Path
 import runpy
+import signal
 import subprocess
 import tempfile
 import traceback
 
 from control_client import ControlClient
 from validation import wait
-from validation_dock import activate_window_menu
+from validation_dock import activate_window_menu, open_window_menu
 from validation_remote import RemoteInput
+from validation_shell_supervision import presented_shell, send_owned
 
 ROOT = Path(__file__).resolve().parents[1]
 RECOVERY = runpy.run_path(str(ROOT/'scripts/verify-notes-window-recovery.py'))
@@ -20,7 +22,7 @@ HELPERS, NOTES = RECOVERY['helpers'], RECOVERY['notes']
 ROOTS, FOCUS_NOTES = RECOVERY['roots'], RECOVERY['focused']
 
 
-def exercise(desk, record, desktop_contexts):
+def exercise(desk, record, desktop_contexts, shell_recovery):
     def shell():
         return HELPERS.read(desk.run/'shell-state.json')
 
@@ -72,6 +74,48 @@ def exercise(desk, record, desktop_contexts):
                 return reply
 
         return wait(submitted, 'the original menu submits an application close for the selected window')
+
+    def focus_dock_close(window_id, *, pointer_entry=False):
+        if pointer_entry:
+            # Super+F6 requires a clean key chord. A real pointer can open the
+            # next popup while the original Return is still physically down.
+            state = desk.state()
+            dock = next(w for w in state['windows'] if w['shell_panel'] == 'dock' and w['visible'])
+            app = find_window(window_id)['application']
+            entry = next(row['geometry'] for row in shell()['switcher_ui']['dock_buttons']
+                         if row['application'] == app and row['geometry']['visible'])
+            offset, scale = dock['geometry_offset'], state['outputs'][0]['scale']
+            desk.send('mousemove', round((dock['x']-offset['x']+entry['x']+entry['width']/2)*scale),
+                      round((dock['y']-offset['y']+entry['y']+entry['height']/2)*scale), 'click', 3)
+
+            def menu():
+                return next((row for row in shell()['switcher_ui']['window_menus']
+                             if row['visible'] and row['native_focused'] and row['application'] == app), None)
+            opened = wait(menu, 'the replacement window menu opens with a real right click')
+        else:
+            menu, opened, _ = open_window_menu(desk.control, desk.run, window_id, desk.send)
+        for _ in opened['items']:
+            row = wait(lambda: next((item for item in menu()['items'] if item['focused']), None),
+                       'an original window row is focused')
+            if row['window'] == str(window_id):
+                break
+            desk.send('key', 'Down')
+            wait(lambda: any(item['focused'] and item['window'] != row['window'] for item in menu()['items']),
+                 'the focused window row advances')
+        else:
+            raise AssertionError('the original window is absent from the Dock menu')
+        desk.send('key', 'Right')
+        for _ in opened['state_controls']:
+            control = wait(lambda: next((item for item in menu()['state_controls'] if item['focused']), None),
+                           'an original window control is focused')
+            assert control['window'] == str(window_id)
+            if control['operation'] == 'close':
+                assert control['in_view'] and control['geometry']['enabled']
+                return menu, opened
+            desk.send('key', 'Right')
+            wait(lambda: any(item['focused'] and item['operation'] != control['operation']
+                             for item in menu()['state_controls']), 'the focused window control advances')
+        raise AssertionError('the original Close Window control is absent')
 
     first = desk.open_app('Luma Notes', NOTES.APP, desktop_id=NOTES.DESKTOP)
     FOCUS_NOTES(desk, first, 1)
@@ -131,6 +175,61 @@ def exercise(desk, record, desktop_contexts):
         wait(lambda: find_window(second['id'])['active'] and desk.state()['workspaces']['active'] == '2',
              'the other draft has focus on Desktop 2')
         assert find_window(first['id'])['workspace'] == '1' and not find_window(first['id'])['visible']
+        if shell_recovery:
+            menu, old = focus_dock_close(first['id'])
+            manifest, _, _, generation = wait(lambda: presented_shell(desk.control, desk.run),
+                                               'the original Shell generation is presented')
+            original_workspaces = desk.state()['workspaces']
+            epoch = desk.control.epoch
+            desk.send('keydown', 'Return')
+            try:
+                wait(lambda: shell()['window_actions']['pending'] == 1,
+                     'the original Dock owns a pending Close Window press')
+                assert menu()['opening'] == old['opening'] and not discard_visible()
+                send_owned(manifest['shell_pid'], signal.SIGKILL)
+                replacement, _, diagnostic, new_generation = wait(
+                    lambda: presented_shell(desk.control, desk.run, previous=manifest['shell_pid']),
+                    'the replacement Shell authenticates and presents both panels', 20)
+                assert replacement['shell_last_exit']['pid'] == manifest['shell_pid']
+                assert replacement['shell_last_exit']['exit_code'] == -signal.SIGKILL
+                assert replacement['compositor_pid'] == manifest['compositor_pid']
+                assert int(new_generation) > int(generation) and desk.control.epoch == epoch
+                assert not any(row['visible'] for row in diagnostic['switcher_ui']['window_menus'])
+                assert diagnostic['window_actions']['pending'] == 0 and not discard_visible()
+                assert desk.state()['workspaces'] == original_workspaces
+                wait(lambda: find_window(second['id'])['active'] and not desk.state()['dock_keyboard']['active'],
+                     'actual focus returns to the other draft on Desktop 2')
+                record('replacing the Shell retires a held Close Window action and restores the original workspace focus',
+                       old_shell=manifest['shell_pid'], new_shell=replacement['shell_pid'],
+                       old_generation=generation, new_generation=new_generation,
+                       workspace=original_workspaces['active'], focused_window=second['id'])
+                assert desk.control.request('metrics')['keyboard_pressed_count'] == 1
+                fresh, reopened = focus_dock_close(first['id'], pointer_entry=True)
+                assert reopened['opening'] != old['opening']
+            finally:
+                desk.send('keyup', 'Return')
+            wait(lambda: desk.control.request('metrics')['keyboard_pressed_count'] == 0,
+                 'the physical Return release drains in the replacement Shell')
+            desk.send('key', 'Left')
+            wait(lambda: (current := fresh()) and any(item['focused'] and item['operation'] != 'close'
+                 for item in current['state_controls']), 'the replacement popup processes a new key after the old release')
+            assert fresh()['opening'] == reopened['opening'] and shell()['window_actions']['pending'] == 0
+            assert not shell()['window_actions']['last'] and not discard_visible()
+            if desk.remote:
+                lease = desk.control.request('remote_input_status')['remote_input']
+                assert lease['phase'] == 'active' and lease['browser_lease'] == desk.remote.lease
+            desk.send('key', 'Escape')
+            wait(lambda: fresh() is None, 'Escape closes only the replacement popup')
+            if desk.state()['dock_keyboard']['active']:
+                desk.send('key', 'Escape')
+            wait(lambda: find_window(second['id'])['active'], 'the original draft receives input after recovery')
+            NOTES.note_state(desk.run, first, 'First unsaved note', dirty=True)
+            desk.send('key', 'End', 'type', '--clearmodifiers', '--', '!')
+            NOTES.note_state(desk.run, second, 'Second unsaved note!', dirty=True, slot=2)
+            desk.send('key', 'BackSpace')
+            NOTES.note_state(desk.run, second, 'Second unsaved note', dirty=True, slot=2)
+            record('releasing the old key cannot close a window from the replacement popup',
+                   old_opening=old['opening'], new_opening=reopened['opening'])
         for source in ('another desktop', 'Show Desktop'):
             if source == 'Show Desktop':
                 desk.send('key', 'Super_L+d')
@@ -200,11 +299,14 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--desktop-contexts', action='store_true')
+    parser.add_argument('--shell-recovery', action='store_true', help='replace the Shell while holding Close Window across workspaces')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='window-menu-close-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
-    result = dict(passed=False, remote=args.remote_input, desktop_contexts=args.desktop_contexts, checks=[])
+    desktop_contexts = args.desktop_contexts or args.shell_recovery
+    result = dict(passed=False, remote=args.remote_input, desktop_contexts=desktop_contexts,
+                  shell_recovery=args.shell_recovery, checks=[])
 
     def record(name, **details):
         result['checks'].append(dict(name=name, **details))
@@ -231,7 +333,7 @@ def main():
                     assert Path('/proc', str(session['shell_pid']), 'cwd').resolve(strict=True) == product
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
-                    exercise(HELPERS.Desktop(run, session, control, remote), record, args.desktop_contexts)
+                    exercise(HELPERS.Desktop(run, session, control, remote), record, desktop_contexts, args.shell_recovery)
                 finally:
                     if remote:
                         remote.close(control)
