@@ -25,7 +25,7 @@ SETTINGS = 'org.luma.Settings'
 COLOR = (226, 39, 161)
 
 
-def exercise(desk, scale, preference, marker, record, *, settings_round_trip):
+def exercise(desk, scale, preference, marker, record, *, settings_round_trip, empty_desktop):
     def ui():
         return SESSION['read'](desk.run/'shell-state.json').get('switcher_ui', {})
 
@@ -46,10 +46,15 @@ def exercise(desk, scale, preference, marker, record, *, settings_round_trip):
     assert response['status'] == 'accepted', response
     wait(lambda: desk.state()['outputs'][0]['presented_configuration_id'] == response['configuration_id'],
          'the compositor presents the requested scale')
-    notes_id = 'org.luma.Probe'
-    notes = wait(lambda: desk.window(notes_id), 'the original Notes is visible')
-    desk.click(notes, dict(x=96, y=102, width=8, height=8))
-    wait(lambda: desk.window(notes_id)['active'], 'Notes owns the original application focus')
+    if empty_desktop:
+        assert not any(w['role'] == 'application' and w['visible'] for w in desk.state()['windows'])
+        outside = (width/2, height/2)
+    else:
+        notes_id = 'org.luma.Probe'
+        notes = wait(lambda: desk.window(notes_id), 'the original Notes is visible')
+        desk.click(notes, dict(x=96, y=102, width=8, height=8))
+        wait(lambda: desk.window(notes_id)['active'], 'Notes owns the original application focus')
+        outside = (notes['x']+100, notes['y']+106)
 
     panel = wait(lambda: dock() if entry().get('geometry', {}).get('visible') else None, 'mapped Dock and icon')
     box = entry()['geometry']
@@ -57,7 +62,6 @@ def exercise(desk, scale, preference, marker, record, *, settings_round_trip):
     offset = panel['geometry_offset']
     x, y = panel['x']-offset['x']+box['x'], panel['y']-offset['y']+box['y']
     hover = (x + box['width']/2, y + box['height']/2)
-    outside = (notes['x']+100, notes['y']+106)
     crop = tuple(round(value*scale) for value in (x, y, x+box['width'], y+box['height']))
 
     def icon_pixels():
@@ -139,6 +143,16 @@ def exercise(desk, scale, preference, marker, record, *, settings_round_trip):
     desk.send('click', 1)
     wait(marker.is_file, 'a real click on the same icon launches its fixture application')
     record('right click, Escape and left click work at the original Dock coordinates')
+    move(*outside)
+    wait(lambda: entry()['icon_scale'] == 1, 'the pointer leaves the icon after app launch')
+    move(*hover)
+    wait(lambda: entry()['icon_scale'] >= 1.3, 'the icon magnifies before keyboard entry')
+    desk.send('key', 'Super_L+F6')
+    wait(lambda: desk.state()['dock_keyboard']['active'] and entry()['icon_scale'] == 1,
+         'real Dock keyboard navigation restores the normal icon size')
+    desk.send('key', 'Escape')
+    wait(lambda: not desk.state()['dock_keyboard']['active'], 'Escape leaves Dock keyboard navigation')
+    record('keyboard navigation suppresses the pointer effect until Escape')
 
     if settings_round_trip:
         wait(lambda: desk.window(SETTINGS)['active'], 'Settings keeps focus after the fixture exits')
@@ -156,7 +170,9 @@ def main():
     parser.add_argument('--dock-position', choices=('bottom', 'left', 'right'), default='bottom')
     parser.add_argument('--scale', choices=(1, 1.5, 2), type=float, default=1)
     parser.add_argument('--remote-input', action='store_true')
-    parser.add_argument('--settings', action='store_true', help='enable and disable through the Appearance UI')
+    scenario = parser.add_mutually_exclusive_group()
+    scenario.add_argument('--settings', action='store_true', help='enable and disable through the Appearance UI')
+    scenario.add_argument('--empty-desktop', action='store_true', help='start with no open application window')
     parser.add_argument('--reduced-motion', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
@@ -196,7 +212,8 @@ def main():
             extra_args = ('--profile', profile_name)
             if not args.remote_input and args.scale == 2:
                 extra_args += ('--max-output-size', '3200x2400')
-            with launch(run, home, profile, remote=args.remote_input, extra_args=extra_args) as (proc, session), \
+            with launch(run, home, profile, remote=args.remote_input, demo=not args.empty_desktop,
+                        extra_args=extra_args) as (proc, session), \
                     ControlClient(session['runtime']) as control:
                 if bundle:
                     assert Path('/proc', str(session['shell_pid']), 'cwd').resolve(strict=True) == product
@@ -204,7 +221,7 @@ def main():
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
                     exercise(SESSION['Desktop'](run, session, control, remote), args.scale, preference, marker,
-                             record, settings_round_trip=args.settings)
+                             record, settings_round_trip=args.settings, empty_desktop=args.empty_desktop)
                 finally:
                     if remote:
                         remote.close(control)

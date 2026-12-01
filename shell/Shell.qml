@@ -1799,7 +1799,10 @@ ApplicationWindow {
                                 dockEntry: true
                                 hoverEnabled: true
                                 readonly property bool showPointerFeedback: !down && visible
-                                    && desktop.dockGeometry.visible && !desktop.rootFocused
+                                    && desktop.dockGeometry.visible
+                                    // An empty desktop can return Qt focus to the Dock after
+                                    // closing a menu without entering Dock keyboard navigation.
+                                    && !(desktop.rootFocused && desktop.dockKeyboard.active)
                                     && !shellWindow.switcherState.active && !windowsMenu.visible
                                     && !applicationDirectory.visible && !workspaceMenu.visible && !keyboardTopMenu.visible
                                     && !dockApplications.moving && !dockApplications.pinDragActive
