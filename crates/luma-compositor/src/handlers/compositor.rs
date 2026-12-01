@@ -68,9 +68,16 @@ impl CompositorHandler for Luma {
                 {
                     self.prepare_window_placement(&window);
                     if !self.is_shell(&window) {
-                        let bounds = self.window_work_area(&window).map(|area| area.size);
+                        let bounds = self
+                            .window_layouts
+                            .get(&window)
+                            .and_then(|layout| self.layout_output(&window, layout))
+                            .and_then(|output| self.output_work_area(&output))
+                            .or_else(|| self.window_work_area(&window))
+                            .map(|area| area.size);
                         top.with_pending_state(|state| state.bounds = bounds);
                     }
+                    self.configure_initial_window_layout(&window, top);
                 }
                 if window.toplevel().is_some()
                     && (self.mapped_windows.contains(&window)

@@ -865,6 +865,9 @@ impl Luma {
             return false;
         }
         let mut layout = self.window_layouts.get(window).cloned().unwrap_or_default();
+        let awaiting_initial_commit = window
+            .toplevel()
+            .is_some_and(|top| !top.is_initial_configure_sent());
         layout.retain_floating_preference(self.retained_geometry(window));
         layout.drag_restore = None;
         if let Some(tile) = Tile::from_command(command) {
@@ -895,8 +898,9 @@ impl Luma {
                     (layout.transfer_output.is_none() || layout.fullscreen_transfer)
                         && self.space.output_geometry(output).is_some()
                 }) {
-                    layout.transfer_output =
-                        (self.window_output(window) != Some(&output)).then_some(output);
+                    layout.transfer_output = (awaiting_initial_commit
+                        || self.window_output(window) != Some(&output))
+                    .then_some(output);
                     layout.fullscreen_transfer = layout.transfer_output.is_some();
                 }
             }
@@ -916,7 +920,7 @@ impl Luma {
         {
             layout.floating = self.retained_geometry(window);
         }
-        if layout.output.is_none() {
+        if layout.output.is_none() && !awaiting_initial_commit {
             layout.output = self.window_output(window).cloned();
         }
         self.cancel_window_interactions(window);
@@ -931,7 +935,45 @@ impl Luma {
             self.configure_x11_layout(window);
             return;
         }
-        let Some(top) = window.toplevel() else { return };
+        if let Some(top) = window
+            .toplevel()
+            .filter(|top| top.is_initial_configure_sent())
+        {
+            self.send_wayland_layout(window, top);
+        }
+    }
+
+    pub(crate) fn configure_initial_window_layout(
+        &mut self,
+        window: &Window,
+        top: &ToplevelSurface,
+    ) {
+        let output = self.window_output(window).cloned();
+        if let Some(layout) = self.window_layouts.get_mut(window) {
+            // A fitted saved floating window already has an initial size.
+            if layout.before_output_fit.is_some() && !layout.save_on_commit {
+                return;
+            }
+            if !layout.fullscreen
+                && layout.maximized == (false, false)
+                && layout.tile.is_none()
+                && layout.floating.is_none()
+            {
+                self.window_layouts.remove(window);
+                return;
+            }
+            // A saved placement can identify the source display only at the
+            // initial commit, once the client has set its app ID and title.
+            layout.output = output;
+            if layout.fullscreen_transfer && layout.transfer_output == layout.output {
+                layout.transfer_output = None;
+                layout.fullscreen_transfer = false;
+            }
+            self.send_wayland_layout(window, top);
+        }
+    }
+
+    fn send_wayland_layout(&mut self, window: &Window, top: &ToplevelSurface) {
         let Some(mut layout) = self.window_layouts.get(window).cloned() else {
             return;
         };

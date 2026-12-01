@@ -54,6 +54,39 @@ def exercise(desk, fixture, result, record):
     assert original['x']+original['width'] <= right['x'], original
     result['original'] = original
 
+    def ready_for_first_commit(index, commands):
+        before = client()['windows'][index]['configures']
+        for command in commands:
+            send(command)
+            after = client()['windows'][index]['configures']
+            assert after == before, f'{command}: configure before initial commit ({before} -> {after})'
+
+    send('prepare 2')
+    ready_for_first_commit(2, ('maximize 2', 'fullscreen_on 2 '+right['name']))
+    send('hold 2')
+    before = client()['windows'][2]['configures']
+    send('show 2 -1 0')
+    wait(lambda: client()['windows'][2]['configures'] > before, 'initial configure after empty commit')
+    assert client()['windows'][2]['configures'] == before+1 and window(2) is None
+    send('ack_latest 2')
+    initial = result['initial_fill_fullscreen'] = layout(2, True)
+    assert initial['maximized'] and rect(initial) == rect(right), initial
+    send('unfullscreen 2')
+    filled = layout(2, False)
+    assert filled['maximized'] and rect(filled) == rect(right['work_area']), filled
+    record('the first empty commit configures the requested fullscreen and base fill on the named output')
+
+    send('hide 2')
+    wait(lambda: window(2) is None, 'the surface has unmapped')
+    ready_for_first_commit(2, ('maximize 2', 'fullscreen_on 2 '+left['name'],
+                               'unfullscreen 2', 'unmaximize 2'))
+    send('show 2 -1 0')
+    reopened = result['remapped_floating'] = layout(2, False)
+    assert reopened['id'] == initial['id'] and not reopened['maximized'], reopened
+    assert rect(reopened)[2:] == [320, 200], reopened
+    send('destroy 2')
+    record('a remapped surface waits for its empty commit and opens floating after mode cancellation')
+
     def pinned(previous):
         current = wait(lambda: w if (w := window(0)) and w['layout_pending'] else None,
                        'the named-output configure waits for a buffer')

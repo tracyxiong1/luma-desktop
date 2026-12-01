@@ -284,8 +284,8 @@ static void make_buffer(struct window *w, uint32_t color) {
     w->buffer = wl_shm_pool_create_buffer(pool,0,w->width,w->height,w->width*4,WL_SHM_FORMAT_ARGB8888);
     wl_shm_pool_destroy(pool); munmap(pixels,size); close(fd);
 }
-static void create_on(int id, int parent, int modal, struct wl_output *fullscreen_output) {
-    if (id < 0 || id >= 4 || windows[id].surface || parent >= 4) abort();
+static void prepare(int id) {
+    if (id < 0 || id >= 4 || windows[id].surface) abort();
     struct window *w = &windows[id];
     w->width = id < 2 ? 520 : 320;
     w->height = id < 2 ? 360 : 200;
@@ -293,7 +293,11 @@ static void create_on(int id, int parent, int modal, struct wl_output *fullscree
     w->surface = wl_compositor_create_surface(compositor);
     w->xdg = xdg_wm_base_get_xdg_surface(wm,w->surface); xdg_surface_add_listener(w->xdg,&surface_listener,w);
     w->top = xdg_surface_get_toplevel(w->xdg); xdg_toplevel_add_listener(w->top,&top_listener,w);
-    if (fullscreen_output) xdg_toplevel_set_fullscreen(w->top, fullscreen_output);
+}
+static void create_on(int id, int parent, int modal, struct wl_output *fullscreen_output) {
+    if (parent >= 4) abort();
+    prepare(id);
+    if (fullscreen_output) xdg_toplevel_set_fullscreen(windows[id].top, fullscreen_output);
     show(id,parent,modal);
 }
 static void create(int id, int parent, int modal) { create_on(id, parent, modal, NULL); }
@@ -322,6 +326,7 @@ int main(void) {
             if (id < 0 || id >= 4) return 10;
             struct window *w = &windows[id];
             if (!strcmp(op,"create")) create(id,value,modal);
+            else if (!strcmp(op,"prepare")) prepare(id);
             else if (!strcmp(op,"export")) {
                 if (!exporter || !w->surface || w->export) abort();
                 w->export = zxdg_exporter_v2_export_toplevel(exporter, w->surface);
@@ -354,6 +359,8 @@ int main(void) {
                 xdg_surface_ack_configure(w->xdg,serial);
                 draw(w);
             }
+            else if (!strcmp(op,"maximize")) xdg_toplevel_set_maximized(w->top);
+            else if (!strcmp(op,"unmaximize")) xdg_toplevel_unset_maximized(w->top);
             else if (!strcmp(op,"fullscreen")) xdg_toplevel_set_fullscreen(w->top,NULL);
             else if (!strcmp(op,"fullscreen_on") || !strcmp(op,"create_fullscreen")) {
                 char name[64];

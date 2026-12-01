@@ -436,7 +436,9 @@ impl Luma {
             .find(|w| w.toplevel() == Some(surface))
             .cloned()
         {
-            if !self.set_window_layout_on_output(&window, command, output) {
+            if !self.set_window_layout_on_output(&window, command, output)
+                && surface.is_initial_configure_sent()
+            {
                 crate::gtk_shell::send_configure(surface);
             }
         }

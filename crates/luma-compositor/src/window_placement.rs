@@ -1042,6 +1042,15 @@ impl Luma {
         };
         let floating = placement.floating_rect_on(&output, area);
         self.update_window_scale(window);
+        if let Some(layout) = self.window_layouts.get_mut(window) {
+            if layout.fullscreen || layout.maximized == (true, true) {
+                layout.floating = Some(floating);
+            } else if let Some(size) = fit_wayland_size(window, floating.size, area.size) {
+                layout.floating = Some(Rectangle::new(floating.loc, size));
+                layout.before_output_fit = (size != floating.size).then_some(floating.size);
+            }
+            return;
+        }
         let saved = placement.layout;
         if self.restores_window_layout(window)
             && !saved.is_floating()
@@ -1068,7 +1077,6 @@ impl Luma {
                 );
                 layout.output = Some(output);
                 self.window_layouts.insert(window.clone(), layout);
-                self.configure_window_layout(window);
                 return;
             }
         }
