@@ -50,7 +50,7 @@ def exercise(desk, accessibility, orca, result, record, *, position, retry_menu)
         rows = launches()
         return rows[-1] if rows else None
 
-    def sidebar_menu_geometry(key, *, changed_from=None):
+    def sidebar_menu_geometry(key, *, changed_from=None, matching=None):
         def placed():
             frame = desk.control.request('metrics')['shell_popup_geometry']
             if not frame or frame['width'] <= 0 or frame['height'] <= 0:
@@ -64,7 +64,9 @@ def exercise(desk, accessibility, orca, result, record, *, position, retry_menu)
             anchor_y = panel['y']-panel['geometry_offset']['y']+row['y']
             expected_y = min(anchor_y, output['height']-frame['height'])
             if abs(frame['y']-expected_y) <= 1:
-                return dict(frame=frame, anchor_y=anchor_y, expected_y=expected_y)
+                geometry = dict(frame=frame, anchor_y=anchor_y, expected_y=expected_y)
+                if matching is None or geometry == matching:
+                    return geometry
 
         return wait(placed, 'native popup aligns with the selected sidebar row or the output bottom')
 
@@ -76,22 +78,65 @@ def exercise(desk, accessibility, orca, result, record, *, position, retry_menu)
 
         def focused_window():
             current = menu()
-            if current.get('native_focused') and any(
+            if current.get('native_focused') and current['opening'] and any(
                     item['window'] == str(window['id']) and item['focused'] for item in current['items']):
                 return current
 
+        def focus_actions(opening):
+            operations = [item['operation'] for item in opening['state_controls']
+                          if item['visible'] and item['geometry']['enabled']]
+            for operation in operations:
+                desk.send('key', 'Tab')
+                wait(lambda: any(item['operation'] == operation and item['focused'] and item['in_view']
+                                 for item in menu()['state_controls']), f'Tab reaches the visible {operation} control')
+            desk.send('key', 'Tab')
+            wait(lambda: menu()['desktop_action_toggle']['focused'], 'Tab reaches the Actions control')
+
         desk.send('key', 'shift+F10')
         opened = wait(focused_window, 'the selected sidebar window has native menu focus')
-        windows = sidebar_menu_geometry(key)
         assert len(opened['items']) == 1
-        operations = [item['operation'] for item in opened['state_controls']
-                      if item['visible'] and item['geometry']['enabled']]
-        for operation in operations:
-            desk.send('key', 'Tab')
-            wait(lambda: any(item['operation'] == operation and item['focused'] and item['in_view']
-                             for item in menu()['state_controls']), f'Tab reaches the visible {operation} control')
-        desk.send('key', 'Tab')
-        wait(lambda: menu()['desktop_action_toggle']['focused'], 'Tab reaches the Actions control')
+        result['menu_reopen_focus'] = observations = []
+
+        def focus_events(node, after):
+            return [event for event in accessibility.request('events', after=after)
+                    if event['sender'] == node['service'] and event['member'] == 'StateChanged'
+                    and event['args'][:2] == ['focused', 1]]
+
+        for attempt in range(3):
+            focus_actions(opened)
+            previous = accessibility.node('Application actions', 'push button', focused=True)
+            events = accessibility.request('events')
+            closing = events[-1]['sequence'] if events else 0
+            desk.send('key', 'Escape')
+            wait(lambda: not menu().get('visible') and view()['dock_focus'] == key,
+                 'Escape closes the popup and keeps the original Dock row')
+            anchor = accessibility.node(f'Activate {NAME}', 'push button', focused=True)
+            returned = wait(lambda: next((event for event in focus_events(anchor, closing)
+                                          if event['path'] == anchor['path']), None),
+                            'AT-SPI sees focus return to the Dock before reopening')
+            after = returned['sequence']
+            speech = orca.checkpoint()
+            desk.send('key', 'shift+F10')
+            reopened = wait(focused_window, 'the reopened menu focuses the original window')
+            assert reopened['opening'] != opened['opening']
+            item = reopened['items'][0]
+            name = ', '.join(filter(None, (item['title'], item['workspace_label'])))
+            selected = accessibility.node(name, 'menu item', focused=True)
+
+            def reported_focus():
+                focus = focus_events(selected, after)
+                if any(event['path'] == selected['path'] for event in focus):
+                    return focus
+
+            focus = wait(reported_focus, 'AT-SPI reports focus on the original window row')
+            observations.append(dict(previous=previous['path'], selected=selected['path'], focus=focus))
+            assert not any(event['path'] == previous['path'] for event in focus), observations[-1]
+            if attempt == 0:
+                observations[-1]['speech'] = orca.hear(speech, item['title'])
+            opened = reopened
+        record('reopening the sidebar menu focuses and speaks the window without refocusing the old action')
+        focus_actions(opened)
+        windows = sidebar_menu_geometry(key)
         desk.send('key', 'Return')
         wait(lambda: any(item['name'] == 'Run Helper' and item['focused']
                          for item in menu()['desktop_actions']), 'the Actions page focuses Run Helper')
@@ -103,8 +148,7 @@ def exercise(desk, accessibility, orca, result, record, *, position, retry_menu)
         desk.click(dock, back)
         returned = wait(focused_window, 'clicking Back restores the selected window')
         assert returned['opening'] == opened['opening']
-        restored = sidebar_menu_geometry(key, changed_from=actions)
-        assert restored == windows, (windows, restored)
+        restored = sidebar_menu_geometry(key, matching=windows)
         desk.send('key', 'Escape')
         wait(lambda: not menu().get('visible') and view()['dock_focus'] == key, 'Escape returns to the sidebar row')
         record('window and Actions pages fit beside the same sidebar row, and Back restores the original layout',

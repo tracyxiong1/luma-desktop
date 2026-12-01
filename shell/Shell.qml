@@ -2492,6 +2492,17 @@ ApplicationWindow {
                                     return [dockRetry, dockActionToggle, dockPinButton, dockPinLeftButton, dockPinRightButton]
                                         .filter(control => control.visible)
                                 }
+                                function clearRememberedFocus() {
+                                    for (const repeater of [windowItems, windowStateItems, desktopActionItems]) {
+                                        for (let i = 0; i < repeater.count; ++i) {
+                                            const item = repeater.itemAt(i)
+                                            if (item?.focus) item.focus = false
+                                        }
+                                    }
+                                    for (const control of footerControls()) {
+                                        if (control.focus) control.focus = false
+                                    }
+                                }
                                 function focusMenuControl(control) {
                                     control.forceActiveFocus(Qt.TabFocusReason)
                                     reveal(control, windowMenuViewport)
@@ -2666,6 +2677,9 @@ ApplicationWindow {
                                 onAboutToHide: {
                                     desktop.clearDockThumbnail(windowsMenu)
                                     cancelPresses()
+                                    // The next opening selects its own initial row. Retire the
+                                    // previous item before Qt can restore it on native focus.
+                                    clearRememberedFocus()
                                     cancelPendingLaunch()
                                     desktop.cancelWindowMenu(windowsMenu)
                                     dockActionRow = ""
