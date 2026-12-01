@@ -32,7 +32,7 @@ from gtk3_runtime import (apply as apply_gtk3, destination as gtk3_destination,
                           input_hashes as gtk3_inputs, load as load_gtk3)
 from logind_supervision import LogindMonitor
 from qt_runtime import prepare as prepare_qt
-from font_profile import CURRENT as FONT_PROFILE
+from font_profile import CURRENT as FONT_PROFILE, VERIFIED_FONTS_FD_ENV, prepare_verified_profile
 from remote_audio import MICROPHONE_SOURCE, AudioRuntime, AudioUnavailable
 from remote_exporter import ExporterBuild, RemoteSupervisor, SourceFailure, default_exporter_build
 from remote_files import FileTransfer
@@ -563,6 +563,7 @@ def launch_generation(parser, args, core_recovery=None):
     env.pop(WORKER_CAPABILITY, None)
     env.pop('LUMA_CORE_HEALTH_FD', None)
     env.pop('LUMA_SHELL_HEALTH_FD', None)
+    env.pop(VERIFIED_FONTS_FD_ENV, None)
     env.pop('LUMA_SESSION_LOCKER', None)
     env.pop('LUMA_BUILTIN_LOCKER_WATCHDOG', None)
     env.pop('LUMA_RECOVERY_START_LOCKED', None)
@@ -639,6 +640,7 @@ def launch_generation(parser, args, core_recovery=None):
     session_bus = None
     appmenu = None
     notification_broker = None
+    verified_fonts_fd = None
     core_health = None
     screenshot_portal = None
     cast_portal = None
@@ -1030,6 +1032,11 @@ def launch_generation(parser, args, core_recovery=None):
         for key in ('LUMA_QT_GUI_LIBRARY', 'LUMA_QT_GUI_LIBRARY_SHA256',
                     'LUMA_QT_XDG_SHELL_PLUGIN', 'LUMA_QT_XDG_SHELL_PLUGIN_SHA256'):
             shell_env[key] = shell_qt_environment[key]
+        # The first validation hashes every locked asset. Replacement Shells
+        # can reuse it only while the exact on-disk profile still matches.
+        with suppress(OSError, ValueError, KeyError, TypeError):
+            verified_fonts_fd = prepare_verified_profile(env['LUMA_FONT_PROFILE'])
+
         def launch_shell(name):
             nonlocal shell_health, shell_started_ns, shell_stop_reason
             parent, child = socket.socketpair(socket.AF_UNIX, socket.SOCK_SEQPACKET | socket.SOCK_NONBLOCK)
@@ -1037,9 +1044,13 @@ def launch_generation(parser, args, core_recovery=None):
             try:
                 fd = child.fileno()
                 notification_fd = notification_child.fileno()
+                child_env = dict(shell_env, LUMA_SHELL_HEALTH_FD=str(fd), LUMA_NOTIFICATION_FD=str(notification_fd))
+                child_fds = (fd, notification_fd)
+                if verified_fonts_fd is not None:
+                    child_env[VERIFIED_FONTS_FD_ENV] = str(verified_fonts_fd)
+                    child_fds += (verified_fonts_fd,)
                 process = launch([str(ROOT / ".local/venv/bin/python"), "shell/main.py"], name,
-                                 dict(shell_env, LUMA_SHELL_HEALTH_FD=str(fd),
-                                      LUMA_NOTIFICATION_FD=str(notification_fd)), pass_fds=(fd, notification_fd))
+                                 child_env, pass_fds=child_fds)
             except BaseException:
                 parent.close()
                 notification_peer.close()
@@ -1826,6 +1837,8 @@ def launch_generation(parser, args, core_recovery=None):
     finally:
         signal.signal(signal.SIGTERM, core_recovery.request_stop if core_recovery else signal.SIG_IGN)
         signal.signal(signal.SIGINT, core_recovery.request_stop if core_recovery else signal.SIG_IGN)
+        if verified_fonts_fd is not None:
+            os.close(verified_fonts_fd)
         gateway_signalled = False
         if gateway is not None:
             try:

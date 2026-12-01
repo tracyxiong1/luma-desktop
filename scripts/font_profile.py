@@ -1,11 +1,17 @@
 """Locked, process-local font assets; no host fontconfig changes."""
+from contextlib import suppress
+import fcntl
 import hashlib
 import json
+import os
 from pathlib import Path
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCK = ROOT / 'dependencies/fonts/source.json'
 CURRENT = ROOT / '.local/fonts-current'
+VERIFIED_FONTS_FD_ENV = 'LUMA_SHELL_VERIFIED_FONTS_FD'
+_PROFILE_SEALS = fcntl.F_SEAL_WRITE | fcntl.F_SEAL_GROW | fcntl.F_SEAL_SHRINK | fcntl.F_SEAL_SEAL
+_MAX_PROFILE_RECORD = 64 * 1024
 
 
 def file_info(path):
@@ -29,20 +35,82 @@ def source_lock():
     return lock, hashlib.sha256(raw).hexdigest()
 
 
-def validate(directory):
-    directory = Path(directory).resolve(strict=True)
+def _locked_profile(directory):
     lock, digest = source_lock()
-    files = {}
-    for archive in lock['archives']:
-        for member in archive['members']:
-            path = directory / member['path']
-            if path.is_symlink() or not path.resolve().is_relative_to(directory):
-                raise ValueError('Font assets must be regular profile files')
-            actual = file_info(path)
-            if actual != {key: member[key] for key in ('bytes', 'sha256')}:
-                raise ValueError('Font asset differs from lock: ' + member['path'])
-            files[member['path']] = actual
+    files = {member['path']: {key: member[key] for key in ('bytes', 'sha256')}
+             for archive in lock['archives'] for member in archive['members']}
     manifest = json.loads((directory / 'profile.json').read_text())
     if manifest != dict(schema='luma.font-profile.v1', lock_sha256=digest, files=files):
         raise ValueError('Font profile differs from lock')
     return dict(directory=str(directory), **manifest)
+
+
+def _asset_paths(directory, files):
+    paths = {}
+    for name in files:
+        path = directory / name
+        if path.is_symlink() or not path.resolve().is_relative_to(directory):
+            raise ValueError('Font assets must be regular profile files')
+        paths[name] = path
+    return paths
+
+
+def _file_identity(path):
+    info = path.stat()
+    return [info.st_dev, info.st_ino, info.st_mode, info.st_size, info.st_mtime_ns, info.st_ctime_ns]
+
+
+def _profile_identities(directory, paths):
+    return {str(path): _file_identity(path)
+            for path in (LOCK, directory / 'profile.json', *paths.values())}
+
+
+def validate(directory, verified=None):
+    directory = Path(directory).resolve(strict=True)
+    profile = _locked_profile(directory)
+    paths = _asset_paths(directory, profile['files'])
+    if verified is not None and verified == dict(profile=profile, identities=_profile_identities(directory, paths)):
+        return profile
+    for name, path in paths.items():
+        if file_info(path) != profile['files'][name]:
+            raise ValueError('Font asset differs from lock: ' + name)
+    return profile
+
+
+def prepare_verified_profile(directory):
+    """Seal a fully validated profile record for the session's Shell children."""
+    directory = Path(directory).resolve(strict=True)
+    profile = _locked_profile(directory)
+    paths = _asset_paths(directory, profile['files'])
+    before = _profile_identities(directory, paths)
+    if validate(directory) != profile or _profile_identities(directory, paths) != before:
+        return None
+    record = json.dumps(dict(profile=profile, identities=before)).encode()
+    if len(record) > _MAX_PROFILE_RECORD:
+        return None
+    fd = os.memfd_create('luma-verified-fonts', os.MFD_CLOEXEC | os.MFD_ALLOW_SEALING)
+    try:
+        if os.write(fd, record) != len(record):
+            raise OSError('Incomplete verified font profile')
+        fcntl.fcntl(fd, fcntl.F_ADD_SEALS, _PROFILE_SEALS)
+        return fd
+    except BaseException:
+        os.close(fd)
+        raise
+
+
+def read_verified_profile(fd):
+    """Read and close an inherited profile record, falling back on invalid input."""
+    try:
+        size = os.fstat(fd).st_size
+        if not 0 < size <= _MAX_PROFILE_RECORD:
+            return None
+        seals = fcntl.fcntl(fd, fcntl.F_GET_SEALS)
+        if seals & _PROFILE_SEALS != _PROFILE_SEALS:
+            return None
+        return json.loads(os.pread(fd, size, 0))
+    except (OSError, ValueError, OverflowError, RecursionError):
+        return None
+    finally:
+        with suppress(OSError, OverflowError):
+            os.close(fd)

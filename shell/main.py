@@ -20,6 +20,7 @@ from qt_runtime import preload_python_gui
 preload_python_gui()
 
 from appearance import Appearance
+from font_profile import VERIFIED_FONTS_FD_ENV, read_verified_profile
 
 from PySide6.QtCore import QAbstractListModel, QEvent, QModelIndex, QObject, QPointF, Slot, SIGNAL, QMetaObject, QUrl, Property, Signal, QSocketNotifier, QTimer, Qt
 from PySide6.QtGui import QGuiApplication, QWindow
@@ -2499,6 +2500,7 @@ def main():
         trace_startup('imports')
     health_value = os.environ.pop('LUMA_SHELL_HEALTH_FD', None)
     notification_value = os.environ.pop('LUMA_NOTIFICATION_FD', None)
+    font_profile_value = os.environ.pop(VERIFIED_FONTS_FD_ENV, None)
     notification_fd = None
     if notification_value is not None and not args.demo:
         notification_fd = int(notification_value)
@@ -2519,7 +2521,16 @@ def main():
         trace_startup('gui')
     app.setDesktopFileName("org.luma.Probe" if args.demo else "org.luma.Shell")
     app.setApplicationName("Luma Notes" if args.demo else "Luma")
-    appearance = Appearance(app)
+    verified_fonts = None
+    if health_channel is not None and font_profile_value is not None:
+        try:
+            font_profile_fd = int(font_profile_value)
+        except ValueError:
+            pass
+        else:
+            if font_profile_fd > 2 and font_profile_fd not in (health_fd, notification_fd):
+                verified_fonts = read_verified_profile(font_profile_fd)
+    appearance = Appearance(app, verified_fonts=verified_fonts)
     if not args.demo:
         trace_startup('appearance')
     note_outputs = OutputObserver(app) if args.demo else None

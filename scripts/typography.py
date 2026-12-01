@@ -8,7 +8,7 @@ from PySide6.QtGui import QFont, QFontDatabase
 from font_profile import CURRENT, validate
 
 
-def configure(app, tokens):
+def configure(app, tokens, *, verified_fonts=None):
     # Appearance reloads only colors; fonts stay on this process's original
     # validated profile. Never substitute a different profile mid-edit.
     if hasattr(app, '_luma_typography'):
@@ -16,7 +16,7 @@ def configure(app, tokens):
     ids = []
     diagnostics = dict(status='degraded', error='', registered=[])
     try:
-        profile = validate(Path(os.environ.get('LUMA_FONT_PROFILE', str(CURRENT))))
+        profile = validate(Path(os.environ.get('LUMA_FONT_PROFILE', str(CURRENT))), verified_fonts)
         diagnostics['profile'] = profile
         # Initialize the host family database before adding application faces.
         # Otherwise Qt's later lazy initialization can replace same-family

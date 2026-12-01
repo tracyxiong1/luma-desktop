@@ -22,7 +22,7 @@ class Appearance(QObject):
     changed = Signal()
     windowMaterialChanged = Signal()
 
-    def __init__(self, app):
+    def __init__(self, app, *, verified_fonts=None):
         super().__init__(app)
         self.app = app
         self._window_material = None
@@ -38,7 +38,7 @@ class Appearance(QObject):
                 set(contrast[scheme]) != set(palette) for scheme, palette in self.source['colors'].items()):
             raise ValueError('High contrast palettes must expose the same schemes and roles')
         self._accents = self.source['accents']
-        self.fonts, self.typography_state = configure(app, self.source)
+        self.fonts, self.typography_state = configure(app, self.source, verified_fonts=verified_fonts)
         self.path = preference_path()
         self.path.parent.mkdir(parents=True, exist_ok=True)
         self._preference = Preferences()
