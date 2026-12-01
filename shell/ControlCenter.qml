@@ -53,7 +53,8 @@ Popup {
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     focus: true
     width: Math.min(360, bridge.outputWidth - 24)
-    height: Math.min(implicitHeight, Math.max(1, bottomLimit - parentPosition.y - theme.tokens.space.sm))
+    readonly property real heightLimit: Math.max(1, bottomLimit - parentPosition.y - theme.tokens.space.sm)
+    height: Math.min(implicitHeight, heightLimit)
     padding: theme.tokens.space.lg
     Component.onCompleted: bridge.registerPopup(controls)
 
@@ -1768,18 +1769,26 @@ Popup {
             text: controls.devicesExpanded ? qsTr("Hide output devices") : qsTr("Show output devices")
             operation: "devices"
         }
-        ScrollView {
+        Flickable {
             id: deviceScroll
+            readonly property int listHeightLimit: 128
             visible: controls.devicesExpanded && controls.sound.count > 0
             Layout.fillWidth: true
-            Layout.preferredHeight: Math.min(128, deviceRows.implicitHeight)
-            contentWidth: availableWidth
+            // If the device list would fill the entire popup, scroll it with
+            // the page so the wheel can always reach the surrounding controls.
+            Layout.preferredHeight: controls.heightLimit - controls.topPadding - controls.bottomPadding <= listHeightLimit
+                ? deviceRows.implicitHeight : Math.min(listHeightLimit, deviceRows.implicitHeight)
+            contentWidth: width
+            contentHeight: deviceRows.implicitHeight
             clip: true
-            focusPolicy: Qt.NoFocus
-            ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            interactive: contentHeight > height
+            acceptedButtons: Qt.NoButton
+            boundsBehavior: Flickable.StopAtBounds
+            flickableDirection: Flickable.VerticalFlick
+            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
             Column {
                 id: deviceRows
-                width: deviceScroll.availableWidth
+                width: deviceScroll.width
                 spacing: theme.tokens.space.xs
                 Repeater {
                     model: controls.audio.outputs
@@ -1795,8 +1804,8 @@ Popup {
                         Accessible.role: Accessible.RadioButton
                         Accessible.name: audioDevice.name
                         Accessible.checkable: true
-                        onActiveFocusChanged: if (activeFocus && deviceScroll.visible) {
-                            const flick = deviceScroll.contentItem
+                        onActiveFocusChanged: if (activeFocus && deviceScroll.visible && deviceScroll.interactive) {
+                            const flick = deviceScroll
                             if (y < flick.contentY) flick.contentY = y
                             else if (y + height > flick.contentY + flick.height) flick.contentY = y + height - flick.height
                         }

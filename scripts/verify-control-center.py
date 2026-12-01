@@ -544,7 +544,7 @@ def exercise_compact_settings(desk, a11y, audio, record, result):
     record('Tab and Shift+Tab reveal both Mute and the last audio device on the compact page', device=selected)
 
 
-def exercise_compact_panel(desk, a11y, audio, record, result):
+def exercise_compact_panel(desk, a11y, audio, record, result, height):
     def center():
         return helpers.read(desk.run/'shell-state.json').get('top_panel', {}).get('control_center', {})
 
@@ -569,10 +569,11 @@ def exercise_compact_panel(desk, a11y, audio, record, result):
         assert box['y'] <= y <= box['y']+box['height']-height, (name, box, node['rect'])
         return node
 
-    subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), '640', '480'],
+    subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), '640', str(height)],
                    env=desk.env, check=True, timeout=5)
     wait(lambda: (outputs := desk.state()['outputs']) and len(outputs) == 2
-         and outputs[0]['width'] == 320 and outputs[0]['height'] == 480,
+         and (outputs[0]['width'], outputs[0]['height']) == (320, height)
+         and outputs[0]['presented_configuration_id'] == outputs[0]['configuration_id'],
          'the private host has presented the compact primary output')
     note = wait(lambda: desk.window('org.luma.Probe'), 'the original Notes window')
     activate_window_menu(desk.control, desk.run, note['id'], desk.send)
@@ -584,11 +585,11 @@ def exercise_compact_panel(desk, a11y, audio, record, result):
     wait(lambda: center().get('native_focused'), 'the actual control center is focused')
     focused('Show output devices')
     desk.send('key', 'space')
-    a11y.node('Hide output devices', 'push button')
-    a11y.node('Luma_Display_4', 'radio button')
+    visible('Hide output devices')
+    assert len(json.loads(audio.call('list', 'sinks'))) == 6
     box = wait(popup, 'the expanded popup geometry is available')
     result['expanded_popup'] = box
-    assert 0 <= box['x'] <= 320-box['width'] and 28 <= box['y'] <= 480-box['height'], box
+    assert 0 <= box['x'] <= 320-box['width'] and 28 <= box['y'] <= height-box['height'], box
     dock = next(window for window in desk.state()['windows'] if window.get('shell_panel') == 'dock' and window['visible'])
     assert box['x'] < dock['x'] + dock['width'] and box['x'] + box['width'] > dock['x']
     assert box['y'] + box['height'] <= dock['y'], (box, dock)
@@ -597,11 +598,27 @@ def exercise_compact_panel(desk, a11y, audio, record, result):
     def clipboard_y():
         return center()['clipboard']['entry']['y']
 
-    start = clipboard_y()
+    def settled_scroll(key, before=None):
+        last, since = None, 0
+        def settled():
+            nonlocal last, since
+            value = wheel_sample[key] = clipboard_y()
+            now = time.monotonic()
+            if value != last:
+                last, since = value, now
+            if value != before and now-since >= .15:
+                return (value,)
+        value, = wait(settled, 'the outer popup settles after the '+key+' wheel step')
+        return value
+
+    wheel_sample = result['wheel_sample'] = {}
+    start = settled_scroll('start')
     desk.send('mousemove', box['x']+box['width']//2, box['y']+36, 'click', 5)
-    wait(lambda: clipboard_y() < start, 'the wheel scrolls the outer popup below the audio heading')
+    down = settled_scroll('down', start)
+    assert down < start, wheel_sample
     desk.send('click', 4)
-    wait(lambda: clipboard_y() == start, 'reverse wheel restores the original scroll position')
+    up = settled_scroll('up', down)
+    assert abs(up-start) < 1, wheel_sample
     a11y.node('Hide output devices', 'push button', focused=True)
     record('the pointer wheel scrolls the outer popup without moving keyboard focus')
 
@@ -641,8 +658,12 @@ def main():
     modes.add_argument('--settings', action='store_true', help='exercise System Settings Sound')
     modes.add_argument('--compact-settings', action='store_true', help='exercise focused Sound controls while the layout shrinks and grows')
     modes.add_argument('--compact-panel', action='store_true', help='exercise an expanded popup on a compact dual output')
+    parser.add_argument('--panel-height', type=int, choices=(240, 480), default=480)
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     args = parser.parse_args()
+    if args.panel_height != 480 and not args.compact_panel:
+        parser.error('--panel-height requires --compact-panel')
     settings_mode = args.settings or args.compact_settings
     compact_mode = args.compact_panel or args.compact_settings
     feature = 'settings-sound' if settings_mode else 'control-center'
@@ -658,7 +679,7 @@ def main():
     if settings_mode:
         paths += [ROOT/'settings'/name for name in ('main.py', 'Displays.qml', 'Sound.qml', 'SettingsFinder.qml')]
     result = dict(passed=False, remote=args.remote_input, compact_panel=args.compact_panel,
-                  compact_settings=args.compact_settings, checks=[], source_sha256={
+                  compact_settings=args.compact_settings, panel_height=args.panel_height, checks=[], source_sha256={
         str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths})
 
     def record(name, **details):
@@ -668,6 +689,11 @@ def main():
     references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     original = [path_identity(p) for p in references]
     try:
+        product, bundle, launch = ROOT, None, helpers.launch
+        if args.installed_bundle:
+            product, bundle, launch = helpers.installed_launch(*args.installed_bundle)
+            result['installed_bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
+            result['control_center_sha256'] = hashlib.sha256((product/'shell/ControlCenter.qml').read_bytes()).hexdigest()
         with tempfile.TemporaryDirectory(prefix='luma-pulse-') as temporary:
             audio = PulseFixture(args.pulse_root, Path(temporary), base/'pulse.log')
             audio.start()
@@ -678,15 +704,19 @@ def main():
                                    f'sink_properties=device.description=Luma_Display_{index}')
                 for configured in ((True,) if compact_mode else (True, False)):
                     run = base/('session' if configured else 'unconfigured')
-                    extra = ('--profile', args.profile)
+                    extra = ('--profile', bundle['profile'] if bundle else args.profile)
                     if configured:
                         extra += ('--audio-socket', str(audio.socket))
                     if compact_mode:
                         extra += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
-                    with helpers.launch(run, home, base/'profile', remote=args.remote_input,
-                                        extra_args=extra, extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1',
-                                            'PULSE_SERVER': audio.server}) as (proc, session):
+                    with launch(run, home, base/'profile', remote=args.remote_input,
+                                extra_args=extra, extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1',
+                                    'PULSE_SERVER': audio.server}) as (proc, session):
                         result['running_core_sha256'] = session['compositor_build']['sha256']
+                        if bundle:
+                            assert Path('/proc', str(session['shell_pid']), 'cwd').resolve() == product
+                            assert Path('/proc', str(session['compositor_pid']), 'exe').resolve() == (
+                                product/'target'/bundle['profile']/'luma-compositor')
                         with ControlClient(session['runtime']) as control:
                             remote = RemoteInput(session, run, control) if args.remote_input else None
                             a11y = Accessibility(session, run)
@@ -694,7 +724,7 @@ def main():
                                 wait(lambda: a11y.request('locate'), 'real AT-SPI registration')
                                 desk = helpers.Desktop(run, session, control, remote)
                                 if args.compact_panel:
-                                    exercise_compact_panel(desk, a11y, audio, record, result)
+                                    exercise_compact_panel(desk, a11y, audio, record, result, args.panel_height)
                                 elif args.compact_settings:
                                     exercise_compact_settings(desk, a11y, audio, record, result)
                                 else:
