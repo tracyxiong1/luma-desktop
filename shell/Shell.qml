@@ -1713,6 +1713,9 @@ ApplicationWindow {
                                     const item = windowItems.itemAt(i)
                                     if (item) items.push({window: item.windowTarget,
                                         focused: item.activeFocus, index: i,
+                                        title: item.text, workspace_label: item.workspaceLabel.text,
+                                        workspace_truncated: item.workspaceLabel.truncated,
+                                        workspace_geometry: shellWindow.buttonGeometry(item.workspaceLabel, windowsMenu.visible),
                                         in_view: windowsMenu.itemInView(item, windowFlick)
                                             && windowsMenu.itemInView(item, windowMenuViewport),
                                         geometry: shellWindow.buttonGeometry(item, true)})
@@ -2226,7 +2229,10 @@ ApplicationWindow {
                                     target: desktop
                                     function onChanged() {
                                         windowsMenu.refreshWindowInfo()
-                                        if (windowsMenu.visible) Qt.callLater(windowsMenu.refreshThumbnail)
+                                        if (windowsMenu.visible) {
+                                            Qt.callLater(windowsMenu.refreshThumbnail)
+                                            Qt.callLater(shellWindow.recordSwitcherUi)
+                                        }
                                     }
                                     function onPopupPointerMoved(popup, x, y, held) {
                                         if (popup !== windowsMenu || held || windowsMenu.pendingAction.length
@@ -2618,16 +2624,44 @@ ApplicationWindow {
                                                     required property int index
                                                     required property var windowInfo
                                                     required property string windowTarget
+                                                    property alias workspaceLabel: windowWorkspace
                                                     width: windowList.width
-                                                    text: (windowInfo.minimized ? "↙ " : "") + (windowInfo.title || "Untitled window")
+                                                    text: (windowInfo.minimized ? "↙ " : "") + (windowInfo.title || qsTr("Untitled window"))
                                                     focusPolicy: Qt.StrongFocus
                                                     hoverEnabled: false
                                                     highlighted: activeFocus || windowList.currentIndex === index
                                                     Accessible.role: Accessible.MenuItem
-                                                    Accessible.name: text
+                                                    Accessible.name: windowWorkspace.text.length
+                                                        ? qsTr("%1, %2").arg(text).arg(windowWorkspace.text) : text
                                                     Accessible.description: windowTarget === windowsMenu.selectedWindowTarget
                                                         ? (windowsMenu.windowInfo.tile_size_summary || "") : ""
                                                     Accessible.selected: windowList.currentIndex === index
+                                                    contentItem: RowLayout {
+                                                        spacing: theme.tokens.space.sm
+                                                        Label {
+                                                            Layout.fillWidth: true
+                                                            Layout.minimumWidth: 1
+                                                            text: windowItem.text
+                                                            textFormat: Text.PlainText
+                                                            font: windowItem.font
+                                                            elide: Text.ElideRight
+                                                            color: windowItem.highlighted ? windowItem.palette.highlightedText
+                                                                : windowItem.palette.text
+                                                            Accessible.ignored: true
+                                                        }
+                                                        Label {
+                                                            id: windowWorkspace
+                                                            visible: text.length > 0
+                                                            Layout.maximumWidth: Math.floor(windowItem.availableWidth / 2)
+                                                            text: windowItem.windowInfo.workspace_label || ""
+                                                            textFormat: Text.PlainText
+                                                            font.pixelSize: theme.tokens.font.small
+                                                            elide: Text.ElideRight
+                                                            color: windowItem.highlighted ? windowItem.palette.highlightedText
+                                                                : windowItem.palette.text
+                                                            Accessible.ignored: true
+                                                        }
+                                                    }
                                                     property string activationHandle: ""
                                                     property int activationKey: 0
                                                     function cancelActivation() {

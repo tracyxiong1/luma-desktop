@@ -2128,7 +2128,11 @@ class Desktop(QObject):
         return pinned_rows + sorted(pending.values(), key=lambda row: row['id'])
 
     def update_applications(self, state, preferred_pin=None):
-        self._workspaces_model.update([dict(row,id=int(row['id'])) for row in state.get('workspaces',{}).get('entries',[])])
+        workspaces = state.get('workspaces', {})
+        entries = workspaces.get('entries', [])
+        self._workspaces_model.update([dict(row, id=int(row['id'])) for row in entries])
+        workspace_names = {row['id']: row['name'] for row in entries}
+        current_workspace = workspaces.get('active')
         windows = {w['id']: w for w in state['windows'] if w['role'] == 'application' and w['mapped']}
         rows, used = [], set()
         # Preserve the button when a previously unregistered window acquires a
@@ -2218,7 +2222,10 @@ class Desktop(QObject):
             if dock_id not in self._window_models:
                 self._window_models[dock_id] = WindowModel(self)
             model = self._window_models[dock_id]
-            model.update(row.pop('members'))
+            members = row.pop('members')
+            if any(w.get('workspace') in workspace_names and w['workspace'] != current_workspace for w in members):
+                members = [dict(w, workspace_label=workspace_names.get(w.get('workspace'), '')) for w in members]
+            model.update(members)
             row['windowsModel'] = model
         self._applications.update(rows)
         for identity in list(self._window_models):
