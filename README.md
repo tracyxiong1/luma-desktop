@@ -339,7 +339,7 @@ scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-x11
 
 控制中心可切换 power-profiles-daemon 提供的电源模式。认证 RFB 默认只显示当前模式，启动时配置 `--power-profiles-socket PATH` 可为该会话启用切换。[电源模式验证](docs/verification/2026-11-20-m3-power-profiles.md)
 
-点击菜单栏 **Notifications** 打开通知中心。键盘可按 **Super+F2**，用左右方向键选中 **Notifications** 后按 **↓**，用 **Tab** 选择控件、**Space** 执行。通知按应用名称分组，仍有效的通知可在中心执行动作。**Do Not Disturb** 会收起横幅并保留可回看的通知。**Clear history** 清除已关闭的记录。Shell 重启会恢复当前会话的通知与历史。复用同一会话 profile 时可恢复勿扰偏好。Orca 会读出横幅和勿扰状态。在中心按 **Tab** 可逐条听取通知摘要并选择动作。[通知中心验证](docs/verification/2026-11-19-m3-notification-center.md) · [通知恢复验证](docs/verification/2026-11-19-m3-notification-recovery.md) · [通知 Orca 验证](docs/verification/2026-11-19-m3-notification-orca.md)
+点击菜单栏 **Notifications** 打开通知中心。键盘可按 **Super+F2**，用左右方向键选中 **Notifications** 后按 **↓**，用 **Tab** 选择控件、**Space** 执行。通知按应用名称分组，仍有效的通知可在中心执行动作。**Do Not Disturb** 会收起横幅并保留可回看的通知。**Clear history** 清除所有已关闭的记录。应用组标题旁的 **Clear** 只清理该应用的已关闭记录。Shell 重启会恢复当前会话的通知与历史。复用同一会话 profile 时可恢复勿扰偏好。Orca 会读出横幅和勿扰状态。在中心按 **Tab** 可逐条听取通知摘要并选择动作。[通知中心验证](docs/verification/2026-11-19-m3-notification-center.md) · [通知恢复验证](docs/verification/2026-11-19-m3-notification-recovery.md) · [通知 Orca 验证](docs/verification/2026-11-19-m3-notification-orca.md)
 
 窄屏通知中心在 Dock 上方显示，较长的操作标题可换行。按 Tab 会将当前操作滚入视野。[窄屏通知验证](docs/verification/2026-11-24-m3-notification-focus.md#窄屏长通知的操作)
 
