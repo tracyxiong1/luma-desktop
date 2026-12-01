@@ -1421,6 +1421,9 @@ window.addEventListener('pagehide', () => {
   reconnect.disabled = false;
   void retireLease(lease);
 }, true);
+window.addEventListener('pageshow', event => {
+  if (event.persisted) offerReconnect();
+});
 
 async function connectFromLink(event) {
   const token = new URLSearchParams(location.hash.slice(1)).get('token');

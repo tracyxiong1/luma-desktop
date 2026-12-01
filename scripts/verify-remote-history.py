@@ -117,19 +117,25 @@ def history_case(desk, destination, label, expected_cache, reasons):
     assert restored == expected_cache, (after['events'], reasons)
     assert after['events'][-1] == ['pageshow', restored, True]
     assert not desk.panel.is_visible() and not desk.field.input_value()
+    focus_on_return = page.evaluate('''() => ({
+        element: document.activeElement.id || document.activeElement.tagName,
+        has_focus: document.hasFocus(),
+    })''')
     if restored:
         assert after['events'][-2] == ['pagehide', True, True]
         assert state == 'disconnected' and desk.leases[-1] == old_lease
         assert page.locator('#desktop').evaluate('node => node.inert')
         assert page.locator('#desktop canvas, #desktop video').count() == 0
         assert page.locator('#reconnect').is_enabled()
+        assert focus_on_return == {'element': 'reconnect', 'has_focus': True}, (label, focus_on_return)
 
     if peer:
         assert state == ('disconnected' if restored else 'busy')
         stale_clipboard(desk, old_lease)
         if restored:
-            page.locator('#reconnect').click()
+            page.keyboard.press('Enter')
             page.locator('body[data-state=busy]').wait_for(timeout=15000)
+            assert desk.leases[-1] == old_lease
         assert peer.owner()['browser_lease'] == peer.leases[-1]
         assert peer.owner()['phase'] == 'active'
         peer.page.bring_to_front()
@@ -137,10 +143,14 @@ def history_case(desk, destination, label, expected_cache, reasons):
         fenced(peer)
         peer.page.close()
         page.bring_to_front()
-        page.locator('#reconnect').click()
+        if restored:
+            assert page.evaluate("document.activeElement.id === 'reconnect'")
+            page.keyboard.press('Enter')
+        else:
+            page.locator('#reconnect').click()
     elif restored:
         assert desk.owner()['phase'] == 'fenced'
-        page.locator('#reconnect').click()
+        page.keyboard.press('Enter')
     else:
         assert state == 'connected'
 
@@ -148,16 +158,19 @@ def history_case(desk, destination, label, expected_cache, reasons):
     assert desk.leases[-1] != old_lease
     stale_clipboard(desk, old_lease)
     return dict(restored=restored, events=after['events'], state_on_return=state,
-                cache_miss_reasons=reasons.copy(), peer_lease_checked=peer is not None)
+                focus_on_return=focus_on_return, cache_miss_reasons=reasons.copy(),
+                peer_lease_checked=peer is not None)
 
 
 def exercise(base, args, result):
     product = ROOT
     launcher = None
+    profile = args.profile
     if args.bundle_store:
         releases = Releases(args.bundle_store.resolve(strict=True))
         product, manifest = releases.validate(args.bundle)
         result['commit'] = manifest['commit']
+        profile = manifest['profile']
         launcher = [sys.executable, str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
                     'launch', '--bundle', args.bundle, '--']
     result['product_sha256'] = {name: hashlib.sha256((product/name).read_bytes()).hexdigest()
@@ -165,7 +178,7 @@ def exercise(base, args, result):
     home, run = base/'home', base/'session'
     home.mkdir(mode=0o700)
     with away_page() as destination, CLIPBOARD['LAUNCH'](
-            run, home, None, remote=True, extra_args=['--with-remote-clipboard'],
+            run, home, None, remote=True, extra_args=['--with-remote-clipboard', '--profile', profile],
             session_root=product, launcher=launcher) as (_, session), \
             ControlClient(session['runtime']) as control, sync_playwright() as playwright:
         browser = BrowserFixture(run, playwright, firefox=args.firefox_executable is not None,
@@ -228,6 +241,7 @@ def main():
     parser.add_argument('--bundle-store', type=Path)
     parser.add_argument('--bundle')
     parser.add_argument('--firefox-executable', type=Path)
+    parser.add_argument('--profile', choices=['debug', 'release'], default='debug')
     parser.add_argument('--expect', choices=['restored', 'reloaded'], required=True)
     parser.add_argument('--legacy-no-store', action='store_true', help='expect the previous root cache policy')
     args = parser.parse_args()
