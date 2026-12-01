@@ -2349,18 +2349,17 @@ ApplicationWindow {
                                     if (desktop.beginPopupAccessible(windowsMenu)) openAtEntry()
                                 }
                                 function cancelPresses() {
-                                    if (dockRetry) dockRetry.cancelActivation()
+                                    // The repeater can still reference a delegate whose QML methods
+                                    // have already been cleared during menu teardown.
+                                    dockRetry?.cancelActivation?.()
                                     for (let i = 0; i < windowItems.count; ++i) {
-                                        const item = windowItems.itemAt(i)
-                                        if (item) item.cancelActivation()
+                                        windowItems.itemAt(i)?.cancelActivation?.()
                                     }
                                     for (let i = 0; i < windowStateItems.count; ++i) {
-                                        const item = windowStateItems.itemAt(i)
-                                        if (item) item.cancelState()
+                                        windowStateItems.itemAt(i)?.cancelState?.()
                                     }
                                     for (let i = 0; i < desktopActionItems.count; ++i) {
-                                        const item = desktopActionItems.itemAt(i)
-                                        if (item) item.cancelActivation()
+                                        desktopActionItems.itemAt(i)?.cancelActivation?.()
                                     }
                                 }
                                 function cancelPendingLaunch() {

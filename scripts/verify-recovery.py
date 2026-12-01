@@ -323,6 +323,13 @@ def main():
             send('type', '--clearmodifiers', '--', '-still-editable')
             wait(lambda: text_path.read_text() == text + '-still-editable', 'same Notes resumes after real Dock activation')
             record('replacement Dock can activate every original application')
+            if args.large_snapshot:
+                teardown_error = re.compile(
+                    r"Shell\.qml:\d+: TypeError: Property 'cancel(?:Activation|State)'.*is not a function")
+                broken_menus = [log.name for log in sorted(run.glob('shell*.log'))
+                                if teardown_error.search(log.read_text())]
+                assert not broken_menus, broken_menus
+                record('Dock menu teardown finishes without calling retired delegate methods')
 
             reply = control.request('activate', window=note['id'], epoch='previous-session')
             assert reply.get('reason') == 'stale_epoch', reply
