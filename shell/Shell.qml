@@ -2044,9 +2044,17 @@ ApplicationWindow {
                                     + (dockPinButton.visible ? dockPinButton.implicitHeight + windowMenuContent.spacing : 0)
                                     + (dockPinMoves.visible ? dockPinMoves.implicitHeight + windowMenuContent.spacing : 0)
                                     + (windowMenuError.visible ? windowMenuError.implicitHeight + windowMenuContent.spacing : 0)
-                                readonly property real windowBodyHeight: contentHeightLimit - footerHeight
-                                    - windowActionHeading.implicitHeight - windowStateGrid.implicitHeight
-                                    - 2 * windowMenuContent.spacing
+                                readonly property real preferredWindowListHeight: Math.min(96, windowList.implicitHeight)
+                                readonly property real previewHeight: Math.max(0, Math.min(116,
+                                    Math.floor(contentHeightLimit / 3),
+                                    contentHeightLimit - preferredWindowListHeight - windowMenuContent.spacing))
+                                // Keep the preview and window list together. The outer viewport
+                                // can scroll longer sets of actions and footer controls into view.
+                                readonly property real windowBodyHeight: Math.max(
+                                    preferredWindowListHeight + (windowThumbnail.visible
+                                        ? previewHeight + windowMenuContent.spacing : 0),
+                                    contentHeightLimit - footerHeight - windowActionHeading.implicitHeight
+                                        - windowStateGrid.implicitHeight - 2 * windowMenuContent.spacing)
                                 focus: true
                                 closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
                                 property string openingKey: ""
@@ -2256,7 +2264,8 @@ ApplicationWindow {
                                     if (item) {
                                         item.forceActiveFocus(Qt.TabFocusReason)
                                         reveal(item, windowFlick)
-                                        reveal(item, windowMenuViewport)
+                                        if (windowThumbnail.visible) windowMenuViewport.contentY = 0
+                                        else reveal(item, windowMenuViewport)
                                     }
                                     Qt.callLater(shellWindow.recordSwitcherUi)
                                 }
@@ -2426,11 +2435,7 @@ ApplicationWindow {
                                     Rectangle {
                                         id: windowThumbnail
                                         Layout.fillWidth: true
-                                        Layout.preferredHeight: {
-                                            const listReserve = Math.min(windowItems.count <= 2 ? 40 : 96, windowList.implicitHeight)
-                                            return Math.max(0, Math.min(116, desktop.outputHeight - 400,
-                                                windowsMenu.windowBodyHeight - listReserve - windowMenuContent.spacing))
-                                        }
+                                        Layout.preferredHeight: windowsMenu.previewHeight
                                         visible: !windowsMenu.showingDesktopActions
                                             && Layout.preferredHeight >= 50 && windowsMenu.selectedWindowTarget.length > 0
                                         color: theme.tokens.colors.surface
@@ -2438,6 +2443,7 @@ ApplicationWindow {
                                         onYChanged: Qt.callLater(windowsMenu.refreshThumbnail)
                                         onWidthChanged: Qt.callLater(windowsMenu.refreshThumbnail)
                                         onHeightChanged: Qt.callLater(windowsMenu.refreshThumbnail)
+                                        onVisibleChanged: Qt.callLater(windowsMenu.refreshThumbnail)
                                         Label {
                                             anchors.centerIn: parent
                                             visible: desktop.dockThumbnailWindow !== windowsMenu.selectedWindowTarget

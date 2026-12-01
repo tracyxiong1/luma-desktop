@@ -191,6 +191,32 @@ def exercise(base, run, desk, record, backend, dual_output=False):
     assert not frame['viewport']['minimized']
     record('the first Dock selection contains its actual fitted window pixels', **frame)
 
+    if desk.remote and backend == 'x11' and not dual_output:
+        actions = [item['operation'] for item in menu()['state_controls']
+                   if item['visible'] and item['geometry']['enabled']]
+        assert any(action.startswith('tile_') for action in actions), actions
+
+        def tab_to_action(key, action):
+            desk.send('key', key)
+            focused = wait(lambda: next((item for item in (menu() or {}).get('state_controls', [])
+                                        if item['operation'] == action and item['focused'] and item['in_view']), None),
+                           f'{key} focuses the visible {action} action in the short menu')
+            assert focused['window'] == str(first['id'])
+
+        tab_to_action('Right', actions[0])
+        for action in actions[1:]:
+            tab_to_action('Tab', action)
+        wait(lambda: state().get('dock_thumbnail') is None, 'the clipped preview retires while the focused action is visible')
+        for action in reversed(actions[:-1]):
+            tab_to_action('shift+Tab', action)
+        desk.send('key', 'Left')
+        wait(lambda: (row := menu()) and any(item['window'] == str(first['id']) and item['focused']
+             and item['in_view'] for item in row['items']), 'the original row returns to view')
+        restored = pixels('after-returning-from-actions', first, 0)
+        assert menu()['opening'] == opening
+        record('the short XWayland menu scrolls through all actions and returns to the same live thumbnail',
+               actions=actions, **restored)
+
     command('paint', 0, palette=2)
     frame = pixels('repainted-preview', first, 2)
     assert menu()['opening'] == opening
@@ -384,9 +410,6 @@ def exercise_compact(base, desk, record, result):
     tray = dock()
     record('the native Dock window menu fits above the Dock on the primary', **result['compact_bounds']['compact'])
 
-    # Current window actions can leave space for one row at this height.
-    # Scroll the second row into view before exercising its pointer hitbox.
-    desk.send('key', 'Down')
     second = wait(lambda: row['items'][1] if (row := menu()) and row['items'][1]['in_view'] else None,
                   'the second row is an actual visible pointer target')
     rect = second['geometry']
@@ -398,7 +421,7 @@ def exercise_compact(base, desk, record, result):
     desk.send('key', 'Up')
     wait(lambda: (row := menu()) and row['items'][0]['focused'],
          'keyboard control returns to the first row with the pointer still in the list')
-    record('keyboard scrolling and real pointer motion preserve the intended original rows')
+    record('real pointer motion and keyboard input each select the intended original row')
 
     def select_row(index):
         for step in range(1, index+1):
