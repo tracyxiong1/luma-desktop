@@ -1178,15 +1178,27 @@ impl Luma {
             let window = target.as_ref().expect("window state target");
             let state = match operation {
                 WindowOperation::Close if self.request_window_close(window) => {
-                    // Hand keyboard focus back to the selected client so it
-                    // can present and handle its own close confirmation.
-                    let target = if self.popup_return_target_valid(window) {
-                        Some(window.clone())
-                    } else {
-                        self.remote_focus_target()
+                    // Reuse the consumed gesture to reveal the exact client,
+                    // including on another desktop or behind Show Desktop.
+                    let return_target = self.remote_focus_target();
+                    let authority = ActivationAuthority {
+                        origin,
+                        action_id: request.id.clone(),
+                        order,
+                        started,
+                        choice: self.launch_intents.choice,
+                        launch_id: None,
                     };
-                    if let Some(target) = target {
-                        self.restore_remote_focus(target);
+                    let focus = self.activate_with_authority(window, Some(authority));
+                    if focus == ActionState::Deferred {
+                        // The close result describes protocol delivery. A
+                        // later restore must not change it or take focus.
+                        self.cancel_pending_activation();
+                    }
+                    if focus != ActionState::Applied {
+                        if let Some(target) = return_target {
+                            self.restore_remote_focus(target);
+                        }
                     }
                     ActionState::Submitted
                 }

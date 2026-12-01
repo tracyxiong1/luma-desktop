@@ -20,7 +20,7 @@ HELPERS, NOTES = RECOVERY['helpers'], RECOVERY['notes']
 ROOTS, FOCUS_NOTES = RECOVERY['roots'], RECOVERY['focused']
 
 
-def exercise(desk, record):
+def exercise(desk, record, desktop_contexts):
     def shell():
         return HELPERS.read(desk.run/'shell-state.json')
 
@@ -119,6 +119,42 @@ def exercise(desk, record):
     NOTES.note_state(desk.run, second, 'Second unsaved note', dirty=True, slot=2)
     record('the Dock requests close for the selected Notes window and cancel keeps both drafts', reply=reply)
 
+    if desktop_contexts:
+        create_workspace = runpy.run_path(str(ROOT/'scripts/verify-window-overview.py'))['create_workspace']
+        create_workspace(desk)
+        desk.send('key', 'Super_L+Left')
+        wait(lambda: desk.state()['workspaces']['active'] == '1', 'return to the original Notes desktop')
+        FOCUS_NOTES(desk, second, 2)
+        desk.send('key', 'Super_L+Shift_L+Right')
+        wait(lambda: find_window(second['id'])['workspace'] == '2', 'move only the other Notes window')
+        desk.send('key', 'Super_L+Right')
+        wait(lambda: find_window(second['id'])['active'] and desk.state()['workspaces']['active'] == '2',
+             'the other draft has focus on Desktop 2')
+        assert find_window(first['id'])['workspace'] == '1' and not find_window(first['id'])['visible']
+        for source in ('another desktop', 'Show Desktop'):
+            if source == 'Show Desktop':
+                desk.send('key', 'Super_L+d')
+                wait(lambda: desk.state()['workspaces']['desktop_shown'] and not find_window(first['id'])['visible'],
+                     'Show Desktop hides the original draft')
+            before = desk.state()['workspaces']
+            reply = activate_window_menu(desk.control, desk.run, first['id'], desk.send, operation='close',
+                                         pointer=not desk.remote)['window_action']
+            assert reply['action_state'] == 'submitted'
+            wait(discard_visible, f'Notes receives its real unsaved document prompt from {source}')
+            wait(lambda: desk.state()['workspaces']['active'] == '1'
+                 and not desk.state()['workspaces']['desktop_shown']
+                 and find_window(first['id'])['active'] and find_window(first['id'])['visible']
+                 and first['id'] in desk.control.request('metrics')['presented_windows']
+                 and not desk.state()['dock_keyboard']['active'], f'the prompt is visible and receives focus from {source}')
+            desk.send('key', 'Escape')
+            wait(lambda: not discard_visible(), f'Escape reaches the original draft after closing from {source}')
+            NOTES.note_state(desk.run, first, 'First unsaved note', dirty=True)
+            NOTES.note_state(desk.run, second, 'Second unsaved note', dirty=True, slot=2)
+            assert find_window(first['id'])['workspace'] == '1' and find_window(second['id'])['workspace'] == '2'
+            record(f'Close Window from {source} reveals the selected draft and allows cancellation', reply=reply,
+                   from_workspace=before['active'], desktop_was_shown=before['desktop_shown'],
+                   target_workspace=find_window(first['id'])['workspace'], other_window=second['id'])
+
     FOCUS_NOTES(desk, first, 1)
     reply = close_from_top(first['id'])
     wait(discard_visible, 'the Window menu also reaches the original application prompt')
@@ -163,11 +199,12 @@ def exercise(desk, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--desktop-contexts', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='window-menu-close-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
-    result = dict(passed=False, remote=args.remote_input, checks=[])
+    result = dict(passed=False, remote=args.remote_input, desktop_contexts=args.desktop_contexts, checks=[])
 
     def record(name, **details):
         result['checks'].append(dict(name=name, **details))
@@ -194,7 +231,7 @@ def main():
                     assert Path('/proc', str(session['shell_pid']), 'cwd').resolve(strict=True) == product
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
-                    exercise(HELPERS.Desktop(run, session, control, remote), record)
+                    exercise(HELPERS.Desktop(run, session, control, remote), record, args.desktop_contexts)
                 finally:
                     if remote:
                         remote.close(control)
