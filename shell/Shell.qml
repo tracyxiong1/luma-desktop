@@ -223,13 +223,17 @@ ApplicationWindow {
         const controls = dockControls().filter(control =>
             !betweenRows || !control.dockEntry || control === control.parent.activationButton)
         if (!controls.length) return false
-        const row = betweenRows && current.dockEntry ? current.parent.activationButton : current
+        const row = betweenRows && current?.dockEntry ? current.parent.activationButton : current
         const index = controls.indexOf(row)
         const next = index < 0 ? (direction < 0 ? controls.length - 1 : 0)
             : (index + direction + controls.length) % controls.length
         const control = controls[next]
         pendingUnpinRow = ""
         clearRemovedDockFocus()
+        if (current === null && direction > 0) {
+            dockApplications.cancelFlick()
+            dockApplications.scrollTo(0)
+        }
         revealDockEntry(control)
         control.forceActiveFocus(direction < 0 ? Qt.BacktabFocusReason : Qt.TabFocusReason)
         desktop.recordDockKeyboardFocus(control.activeFocus ? control.dockKey : "", true)
@@ -247,6 +251,11 @@ ApplicationWindow {
         }
         const key = event.key
         const shifted = event.modifiers & Qt.ShiftModifier
+        if (!shifted && (key === Qt.Key_Home || key === Qt.Key_End)) {
+            // With no current row, the direction selects the first or last row.
+            event.accepted = moveDockFocus(null, key === Qt.Key_Home ? 1 : -1, true)
+            return
+        }
         if (openMenu && (key === Qt.Key_Menu || (shifted && key === Qt.Key_F10)
                 || (!verticalDock && key === Qt.Key_Down))) {
             event.accepted = true

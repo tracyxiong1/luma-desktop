@@ -164,26 +164,51 @@ def exercise(desk, profile, phase, record, *, position=False):
         desk.send('key', 'Return')
         wait(lambda: settings()[preference] == value, f'Settings saves {value}')
 
-    def side_navigation(panel, note):
-        def ui():
-            return shell()['switcher_ui']
+    def ui():
+        return shell()['switcher_ui']
 
-        def focus(target):
-            def ready():
-                view = ui()
-                return view['dock_focus'] == target and any(
-                    row['key'] == target and row['focused'] and row['in_view'] for row in view['dock_controls'])
-            wait(ready, f'{target} has actual focus and is visible')
+    def focus(target):
+        def ready():
+            view = ui()
+            return view['dock_focus'] == target and any(
+                row['key'] == target and row['focused'] and row['in_view'] for row in view['dock_controls'])
+        wait(ready, f'{target} has actual focus and is visible')
 
-        def step(key, target):
-            desk.send('key', key)
-            focus(target)
-            assert not any(menu['visible'] for menu in ui()['window_menus'])
+    def step(key, target):
+        desk.send('key', key)
+        focus(target)
+        assert not any(menu['visible'] for menu in ui()['window_menus'])
 
+    def pin_keys():
+        keys = {item['pin_id']: item['key'] for item in ui()['dock_buttons']}
+        return [keys[pin] for pin in PINS]
+
+    def dock_boundaries(side):
         desk.send('key', 'Super_L+F6')
         focus('launcher')
-        buttons = {item['pin_id']: item['key'] for item in ui()['dock_buttons']}
-        first, second, third, last = (buttons[entry] for entry in PINS)
+        last = pin_keys()[-1]
+        step('End', last)
+        step('Home', 'launcher')
+        assert ui()['dock_scroll']['position'] == 0
+        desk.send('key', 'space')
+        wait(lambda: ui()['catalog_popup_native_focused'], 'Space opens the Launcher reached with Home')
+        desk.send('key', 'Escape')
+        focus('launcher')
+        desk.send('key', 'Escape')
+        wait(lambda: not desk.state()['dock_keyboard']['active'], 'leave the real Dock navigation')
+        record(f'{side} Dock Home and End jump to the first and last controls and Space opens Launcher')
+
+    def side_navigation(panel, note):
+        desk.send('key', 'Super_L+F6')
+        focus('launcher')
+        first, second, third, last = pin_keys()
+        assert ui()['dock_scroll']['position'] == 0
+        assert not next(row['in_view'] for row in ui()['dock_controls'] if row['key'] == last)
+        step('End', last)
+        assert ui()['dock_scroll']['position'] > 0
+        step('Home', 'launcher')
+        assert ui()['dock_scroll']['position'] == 0
+        record('compact sidebar Home and End reveal the first and last rows without opening a menu')
         rows = ('apps', 'windows', 'desktops', 'top-menus', first)
         for target in rows:
             step('Down', target)
@@ -291,6 +316,8 @@ def exercise(desk, profile, phase, record, *, position=False):
                 wait(lambda: not shell()['switcher_ui']['workspace_menu']['visible'],
                      'the Workspaces menu closes normally')
             record(f'{side} updates the reserved space, same Dock and real popup hitboxes')
+            if side != 'right':
+                dock_boundaries(side)
 
         if desk.remote:
             desk.remote.configure_output(640, 480, 1.5)

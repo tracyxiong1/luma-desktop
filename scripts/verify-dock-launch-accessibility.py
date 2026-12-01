@@ -316,6 +316,24 @@ def exercise(desk, accessibility, orca, result, record, *, position, retry_menu)
     record('Dock speaks that the running application has no open windows and exposes its menu',
            node=background, speech=orca.hear(checkpoint, 'running without open windows'))
 
+    if vertical:
+        assert key == [row['key'] for row in view()['dock_controls']
+                       if row['key'].startswith('application:')][-1]
+        checkpoint = orca.checkpoint()
+        desk.send('key', 'Home')
+        first = accessibility.node('Applications', 'push button', focused=True)
+        first_speech = orca.hear(checkpoint, 'Applications')
+
+        checkpoint = orca.checkpoint()
+        desk.send('key', 'End')
+        wait(lambda: any(row['key'] == key and row['focused'] and row['in_view']
+                         for row in view()['dock_controls']), 'End reveals the final app row')
+        last = accessibility.node(background['name'], 'push button', focused=True)
+        assert (last['service'], last['path']) == (background['service'], background['path'])
+        record('Home and End focus and speak Applications and the original last app',
+               first=first, first_speech=first_speech, last=last,
+               last_speech=orca.hear(checkpoint, 'running without open windows'))
+
     desk.send('key', 'Escape')
     wait(lambda: not desk.state()['dock_keyboard']['active'], 'Dock returns keyboard access')
     command(original, 'exit', code=28)
