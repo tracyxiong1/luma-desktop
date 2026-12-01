@@ -346,10 +346,70 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
         probe_command('new_window')
         wait(lambda: row(PROBE_ENTRY)['window_count'] == 2, 'two real windows share the pinned app row')
         assert [item['id'] for item in rows() if item['pin_id'] == PROBE_ENTRY] == [probe_id]
-        probe_command('exit', code=0)
-        stopped = state(PROBE_ENTRY, 'stopped')
+        pinned = focus_button(PROBE_ENTRY)
+        original_pid = desk.window(PROBE)['pid']
+        desk.send('key', 'Down')
+
+        def pin_menu():
+            return next((item for item in view()['window_menus'] if item['dock_id'] == probe_id
+                         and item['visible'] and item['native_focused']), None)
+
+        opening = wait(lambda: current['opening'] if (current := pin_menu()) and current['opening']
+                       and any(item['focused'] for item in current['items']) else None,
+                       'the pinned app window menu has real keyboard focus')
+
+        def empty_pin_menu():
+            current = pin_menu()
+            if current and current['opening'] == opening and not current['items']:
+                return current
+
+        def stopped_focus():
+            current = empty_pin_menu()
+            if not current:
+                return False
+            if reorder:
+                return any(item['action'] == 'OpenProbe' and item['focused'] for item in current['desktop_actions'])
+            return current['pin_action']['focused'] and current['pin_action']['in_view']
+
+        desk.send('keydown', 'Return')
+        try:
+            probe_command('exit', code=0)
+            stopped = state(PROBE_ENTRY, 'stopped')
+            wait(stopped_focus, 'the same menu focuses an available control after the pinned app stops')
+        finally:
+            desk.send('keyup', 'Return')
         assert stopped['id'] == probe_id and stopped['window_count'] == 0
-        record('the pinned delegate survives a two-window group closing and retains its place')
+        if reorder:
+            desk.send('key', 'Tab')
+            wait(lambda: (current := empty_pin_menu()) and current['pin_action']['focused'],
+                 'the old Enter release leaves the pin menu available for navigation')
+            desk.send('key', 'shift+Tab')
+            wait(stopped_focus, 'reverse Tab returns to the action for the stopped app')
+            assert not desk.window(PROBE)
+            desk.send('key', 'Return')
+            launched = state(PROBE_ENTRY, 'running')
+            assert launched['id'] == probe_id
+            window = wait(lambda: item if (item := desk.window(PROBE)) and item['active'] else None,
+                          'the fresh action activates a new window')
+            assert window['pid'] != original_pid
+            process = wait(lambda: next((item for item in SESSION['read'](desk.run/'application-service-state.json').get('launches', [])
+                                         if item['desktop_id'] == PROBE_ENTRY and item['pid'] == window['pid']), None),
+                           'the new window belongs to an application-service launch')
+            assert process['instance'] != pinned['instance']
+            wait(lambda: pin_menu() is None, 'the fresh action closes the original menu')
+            desk.send('key', 'ctrl+q')
+            state(PROBE_ENTRY, 'stopped')
+            record('closing the final pinned window keeps the same menu open and a fresh desktop action launches the app')
+        else:
+            move = next(key for key in ('pin_move_left', 'pin_move_right') if empty_pin_menu()[key]['visible'])
+            desk.send('key', 'Tab')
+            wait(lambda: (current := empty_pin_menu()) and current[move]['focused'],
+                 'the old Enter release leaves the pin in place and navigation continues')
+            desk.send('key', 'shift+Tab')
+            wait(stopped_focus, 'reverse Tab returns to Remove from Dock')
+            desk.send('key', 'Escape')
+            wait(lambda: pin_menu() is None, 'Escape closes the original stopped pin menu')
+            record('closing the final pinned window focuses Remove from Dock and an old Enter release keeps the pin')
 
         launch_entry_from_dock(PROBE_ENTRY, PROBE)
         assert state(PROBE_ENTRY, 'running')['id'] == probe_id
@@ -529,9 +589,10 @@ def main():
             home, profile = Path(directory)/'home', Path(directory)/'profile'
             home.mkdir(mode=0o700)
             SessionProfile(profile).close()
-            entry = install_fixture_entry(profile/'data', PROBE_ENTRY, 'Launcher Probe',
-                [ROOT/'.local/venv/bin/python', ROOT/'tests/clients/launcher_probe.py'],
-                visible=True, app_ids=(PROBE,))
+            command = [ROOT/'.local/venv/bin/python', ROOT/'tests/clients/launcher_probe.py']
+            entry = install_fixture_entry(profile/'data', PROBE_ENTRY, 'Launcher Probe', command,
+                visible=True, app_ids=(PROBE,),
+                desktop_actions=(('OpenProbe', 'Open Probe Window', command),) if args.reorder else ())
             for phase in ('create', 'reopen'):
                 live = target/phase
                 with SESSION['launch'](live, home, profile, demo=False, remote=args.remote_input,

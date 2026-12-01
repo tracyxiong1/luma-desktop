@@ -2063,9 +2063,16 @@ ApplicationWindow {
                                 property string pendingLaunchError: ""
                                 property string actionError: ""
                                 property string dockActionRow: ""
-                                property string dockActionInstance: ""
+                                property string openingInstance: ""
                                 property string dockActionDesktop: ""
                                 property string dockActionFingerprint: ""
+                                readonly property bool samePinnedApplication: dockPinWasPinned && applicationInfo.pinned
+                                    && dockActionRow === String(applicationInfo.id) && dockPinId === applicationInfo.pin_id
+                                    && dockActionDesktop === (applicationInfo.desktop_id || "")
+                                // The original instance can retire while its pinned row stays live.
+                                // A fresh action can target the stopped pin, or the captured instance.
+                                readonly property string dockActionInstance: samePinnedApplication
+                                    && !applicationInfo.window_count && !applicationInfo.instance ? "" : openingInstance
                                 readonly property bool failedLaunch: applicationInfo.launch_state === "failed"
                                     && String(applicationInfo.id) === dockActionRow
                                     && (applicationInfo.instance || "") === dockActionInstance
@@ -2153,10 +2160,12 @@ ApplicationWindow {
                                             windowList.currentIndex = windowItems.count - 1
                                         refreshSelectedWindow()
                                         const row = windowItems.itemAt(windowList.currentIndex)
-                                        if (lostSelection && row && !row.activeFocus && visible && openingKey === original
+                                        if (lostSelection && visible && openingKey === original
                                                 && !showingDesktopActions && desktop.windowMenuFocused(windowsMenu)
-                                                && !footerControls().some(control => control.activeFocus))
-                                            choose(windowList.currentIndex)
+                                                && !footerControls().some(control => control.activeFocus)) {
+                                            if (row && !row.activeFocus) choose(windowList.currentIndex)
+                                            else if (!windowItems.count && samePinnedApplication) focusEmptyPin()
+                                        }
                                         shellWindow.recordSwitcherUi()
                                     })
                                 }
@@ -2220,6 +2229,14 @@ ApplicationWindow {
                                     control.forceActiveFocus(Qt.TabFocusReason)
                                     reveal(control, windowMenuViewport)
                                     Qt.callLater(shellWindow.recordSwitcherUi)
+                                }
+                                function focusEmptyPin() {
+                                    if (dockRetry.visible && dockRetry.enabled) focusMenuControl(dockRetry)
+                                    else if (applicationEntry.desktopActions.length) showDesktopActions(true)
+                                    else {
+                                        const control = footerControls().find(item => item.enabled)
+                                        if (control) focusMenuControl(control)
+                                    }
                                 }
                                 function focusDesktopAction(index) {
                                     cancelPresses()
@@ -2352,7 +2369,7 @@ ApplicationWindow {
                                     actionError = applicationInfo.launch_state === "unavailable" ? applicationInfo.detail : ""
                                     windowMenuViewport.contentY = 0
                                     dockActionRow = String(applicationInfo.id)
-                                    dockActionInstance = applicationInfo.instance || ""
+                                    openingInstance = applicationInfo.instance || ""
                                     dockActionDesktop = applicationInfo.desktop_id || ""
                                     dockActionFingerprint = applicationInfo.entry_fingerprint || ""
                                     dockPinId = applicationInfo.pin_id || ""
@@ -2378,6 +2395,7 @@ ApplicationWindow {
                                     cancelPendingLaunch()
                                     desktop.cancelWindowMenu(windowsMenu)
                                     dockActionRow = ""
+                                    openingInstance = ""
                                     dockActionFingerprint = ""
                                     dockPinId = ""
                                     dockPinLeft = ""
