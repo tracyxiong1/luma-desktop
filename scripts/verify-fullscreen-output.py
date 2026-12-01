@@ -53,7 +53,7 @@ def exercise(desk, fixture, result, record):
         output, = outputs
         assert output['name'] == 'winit' and output['scale'] == 1
 
-        def capture_fill(name, window):
+        def capture_layout(name, window):
             center = (window['x']+window['width']//2, window['y']+window['height']//2)
             wait(lambda: capture(desk.session['display'],desk.session['xauthority'],desk.run/name,
                                  desk.session['host_window']).getpixel(center) == (32,64,96),
@@ -74,14 +74,14 @@ def exercise(desk, fixture, result, record):
             keys = ('id','pid','maximized','fullscreen','buffer',*RECTANGLE)
             assert all(held[key] == previous[key] for key in keys), (previous, held)
             if command == 'maximize':
-                capture_fill('fill-waiting.png', held)
+                capture_layout('fill-waiting.png', held)
             send('draw_held 0')
             committed = layout(0, fullscreen)
             assert committed['id'] == original['id'] and committed['maximized'] is maximized, committed
             assert rect(committed) == rect(target), (rect(committed), rect(target))
             assert [committed['buffer'][axis] for axis in ('width','height')] == rect(target)[2:], committed
             if command == 'maximize':
-                capture_fill('fill-applied.png', committed)
+                capture_layout('fill-applied.png', committed)
             record(f'{command} preserves the old presentation until the client draws for the configure')
             return committed
 
@@ -105,6 +105,40 @@ def exercise(desk, fixture, result, record):
         send('draw_held 0')
         assert rect(layout(0, True)) == rect(output)
         record('an older rendered Fill is presented until a frame for the newer fullscreen configure follows')
+
+        send('unfullscreen 0')
+        send('unmaximize 0')
+        assert rect(layout(0, False)) == rect(original)
+        result['tile_action'] = activate_window_menu(
+            desk.control,desk.run,original['id'],desk.send,operation='tile_top_right',
+            inspect_action=lambda _: send('hold 0'))['window_action']
+        wait(lambda: window(0)['layout_pending'], 'the Dock submits the top-right tile')
+        send('sync 0')
+        send('maximize 0')
+        send('ack_first 0')
+        tile = result['earlier_tile'] = window(0)
+        x,y,width,height = rect(output['work_area'])
+        expected_tile = [x+width//2,y,width-width//2,height//2]
+        assert tile['layout_pending'] and not tile['maximized'] and tile['tile'] == 'top_right', tile
+        assert (tile['id'],rect(tile)) == (original['id'],expected_tile), tile
+        capture_layout('earlier-tile.png',tile)
+        presses = client()['windows'][0]['presses']
+        desk.send('mousemove',tile['x']+tile['width']//2,tile['y']+tile['height']//2,'click',1)
+        wait(lambda: client()['pointer'] == 0 and client()['windows'][0]['presses'] == presses+1,
+             'the earlier tile receives input in its configured quarter')
+        record('the earlier tiled buffer paints and receives input in its requested quarter while Fill is pending')
+
+        send('ack_without_buffer 0')
+        held = result['tile_after_fill_ack'] = window(0)
+        assert held['layout_pending'] and held['tile'] == 'top_right' and not held['maximized'], held
+        assert (held['id'],rect(held),held['buffer']) == (tile['id'],rect(tile),tile['buffer']), held
+        send('draw_held 0')
+        filled = layout(0,False)
+        assert filled['id'] == tile['id'] and filled['maximized'] and filled['tile'] is None, filled
+        assert rect(filled) == rect(output['work_area']), filled
+        send('unmaximize 0')
+        assert rect(layout(0,False)) == rect(original)
+        record('bare Fill acknowledgement keeps the earlier tile until the client draws Fill')
         return
 
     left, right = outputs

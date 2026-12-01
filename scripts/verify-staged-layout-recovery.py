@@ -22,6 +22,7 @@ APP = 'org.luma.Settings'
 DESKTOP = APP+'.desktop'
 FILL = dict(base='maximized',fullscreen=False)
 FULL = dict(base='maximized',fullscreen=True)
+TILE = dict(base={'tiled':'top_right'},fullscreen=False)
 
 
 def rect(window):
@@ -81,6 +82,25 @@ def exercise(launch, base, home, profile, binary, remote_input, result):
                 send('unmaximize')
                 assert rect(checkpoint(None)) == rect(original)
                 geometry = desk.state()['outputs'][0]['work_area']
+
+                activate_window_menu(control,run,original['id'],desk.send,operation='tile_top_right',
+                                     inspect_action=lambda _: send('hold'))
+                wait(lambda: window()['layout_pending'], 'the top-right tile is configured')
+                send('sync')
+                send('maximize')
+                send('ack_first')
+                x,y,width,height = rect(geometry)
+                applied_tile = result['presented_tile'] = wait(
+                    lambda: w if (w := window()) and w['layout_pending'] and w['tile'] == 'top_right'
+                    and not w['maximized'] else None,
+                    'the earlier tile is presented while Fill is pending')
+                assert rect(applied_tile) == [x+width//2,y,width-width//2,height//2]
+                assert rect(checkpoint(TILE)) == rect(original)
+                send('ack_latest')
+                assert rect(checkpoint(FILL)) == rect(original)
+                send('unmaximize')
+                assert rect(checkpoint(None)) == rect(original)
+                result['checks'].append('the presented earlier tile reaches durable storage before the newer Fill')
 
                 def present_earlier_fill():
                     send('hold')

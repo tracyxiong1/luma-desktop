@@ -160,6 +160,12 @@ impl LayoutFrame {
     }
 }
 
+#[derive(Clone, Copy, Default, PartialEq, Eq)]
+struct LayoutConfigure {
+    tile: Option<(Tile, Rectangle<i32, Logical>)>,
+    checkpoint: Option<LayoutCheckpoint>,
+}
+
 #[derive(Clone, Default)]
 pub struct WindowLayout {
     pub maximized: (bool, bool),
@@ -179,11 +185,33 @@ pub struct WindowLayout {
     pub(crate) transfer_output: Option<Output>,
     pub(crate) fullscreen_transfer: bool,
     layout_frame: Option<LayoutFrame>,
-    layout_checkpoints: VecDeque<(Serial, LayoutCheckpoint)>,
+    layout_configures: VecDeque<(Serial, LayoutConfigure)>,
     pub(crate) before_output_fit: Option<Size<i32, Logical>>,
 }
 
 impl WindowLayout {
+    fn remember_configure(&mut self, serial: Serial, configure: LayoutConfigure) {
+        let previous = self
+            .layout_configures
+            .back()
+            .map_or_else(LayoutConfigure::default, |(_, previous)| *previous);
+        if configure != previous {
+            self.layout_configures.push_back((serial, configure));
+        }
+    }
+
+    fn earlier_configure(&mut self, serial: Serial) -> Option<&mut LayoutConfigure> {
+        let covered = self
+            .layout_configures
+            .partition_point(|(sent, _)| *sent <= serial);
+        // A retry can attach the correct tile buffer after an initial commit
+        // with the same serial. Keep the matching configure until superseded.
+        self.layout_configures.drain(..covered.checked_sub(1)?);
+        self.layout_configures
+            .front_mut()
+            .map(|(_, configure)| configure)
+    }
+
     pub fn is_pending(&self) -> bool {
         self.pending.is_some() || self.x11.as_ref().is_some_and(|x11| x11.pending.is_some())
     }
@@ -1137,17 +1165,18 @@ impl Luma {
         layout.configured_tile = configured_tile;
         layout.configured_floating_fit = configured_floating_fit;
         layout.waiting_for_tile_buffer = false;
-        if layout.save_on_commit && self.owns_window_placement(window) {
-            if let Some(checkpoint) = LayoutCheckpoint::for_layout(&layout) {
-                if layout
-                    .layout_checkpoints
-                    .back()
-                    .is_none_or(|(_, previous)| *previous != checkpoint)
-                {
-                    layout.layout_checkpoints.push_back((serial, checkpoint));
-                }
-            }
-        }
+        let checkpoint = if layout.save_on_commit && self.owns_window_placement(window) {
+            LayoutCheckpoint::for_layout(&layout)
+        } else {
+            None
+        };
+        layout.remember_configure(
+            serial,
+            LayoutConfigure {
+                tile: configured_tile,
+                checkpoint,
+            },
+        );
         self.window_layouts.insert(window.clone(), layout);
         self.needs_redraw = true;
     }
@@ -1211,6 +1240,7 @@ impl Luma {
         if !self.window_has_buffer(window) {
             return;
         }
+        let mut earlier_checkpoint = None;
         if latest_committed {
             if layout
                 .configured_tile
@@ -1255,7 +1285,20 @@ impl Luma {
             layout.applied_tile = layout.configured_tile;
             layout.pending = None;
             layout.waiting_for_tile_buffer = false;
-            layout.layout_checkpoints.clear();
+            layout.layout_configures.clear();
+        } else if root_contents_committed {
+            let stored = self.window_layouts.get_mut(window).unwrap();
+            if let Some(configure) = current.and_then(|serial| stored.earlier_configure(serial)) {
+                let tile = configure
+                    .tile
+                    .filter(|_| has_tiled_edge(&acknowledged.states));
+                if tile.is_some_and(|(_, target)| target.size != size) {
+                    return;
+                }
+                earlier_checkpoint = configure.checkpoint.take();
+                layout.applied_tile = tile;
+                stored.applied_tile = tile;
+            }
         }
         if let Some(mut frame) = layout.layout_frame.take() {
             if !latest_committed {
@@ -1337,19 +1380,8 @@ impl Luma {
         if remember {
             self.save_committed_window_layout(window, &layout);
             layout.save_on_commit = false;
-        } else if !latest_committed && root_contents_committed {
-            let checkpoints = &mut self
-                .window_layouts
-                .get_mut(window)
-                .unwrap()
-                .layout_checkpoints;
-            // One frame may acknowledge several queued configures. Checkpoint
-            // the last layout covered by that frame and retire its predecessors.
-            let covered = checkpoints
-                .partition_point(|(serial, _)| current.is_some_and(|ack| *serial <= ack));
-            if let Some((_, checkpoint)) = checkpoints.drain(..covered).last() {
-                self.save_presented_layout_checkpoint(window, checkpoint);
-            }
+        } else if let Some(checkpoint) = earlier_checkpoint {
+            self.save_presented_layout_checkpoint(window, checkpoint);
         }
         if latest_committed {
             layout.commit_floating_fit();
