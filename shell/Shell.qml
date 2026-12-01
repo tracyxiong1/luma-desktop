@@ -428,6 +428,8 @@ ApplicationWindow {
             textFormat: Text.PlainText
             elide: Text.ElideRight
             verticalAlignment: Text.AlignVCenter
+            color: !menuLaunch.enabled ? theme.tokens.colors.disabled
+                : menuLaunch.highlighted ? menuLaunch.palette.highlightedText : menuLaunch.palette.text
         }
         function cancelActivation() {
             if (launchHandle.length) desktop.cancelLaunchAction(launchHandle)
@@ -502,7 +504,36 @@ ApplicationWindow {
             }
         }
     }
-    component DockPreferenceButton: Button {
+    component DockMenuButton: Button {
+        id: menuButton
+        readonly property var colors: theme.tokens.colors
+        hoverEnabled: true
+        padding: theme.tokens.space.xs
+        leftPadding: theme.tokens.space.sm
+        rightPadding: theme.tokens.space.sm
+        contentItem: Label {
+            text: menuButton.text
+            textFormat: Text.PlainText
+            font: menuButton.font
+            horizontalAlignment: Text.AlignHCenter
+            verticalAlignment: Text.AlignVCenter
+            elide: Text.ElideRight
+            color: !menuButton.enabled ? menuButton.colors.disabled
+                : menuButton.down ? menuButton.colors.onAccent : menuButton.colors.text
+            Accessible.ignored: true
+        }
+        background: Rectangle {
+            implicitHeight: 28
+            radius: theme.tokens.radius.small
+            color: !menuButton.enabled ? menuButton.colors.panel
+                : menuButton.down ? menuButton.colors.accentPressed
+                : menuButton.hovered ? menuButton.colors.selection : menuButton.colors.surface
+            border.color: menuButton.activeFocus ? menuButton.colors.focus : menuButton.colors.border
+            border.width: menuButton.activeFocus ? 2 : 1
+        }
+    }
+
+    component DockPreferenceButton: DockMenuButton {
         required property var menu
         required property var submit
         property string confirmOpening: ""
@@ -1745,6 +1776,7 @@ ApplicationWindow {
                                     visible: windowsMenu.visible, opening: windowsMenu.openingKey,
                                     native_focused: desktop.windowMenuFocused(windowsMenu),
                                     current_index: windowList.currentIndex, items: items,
+                                    action_heading: shellWindow.buttonGeometry(windowActionHeading, windowsMenu.visible),
                                     thumbnail_enabled: windowThumbnail.visible,
                                     error: windowsMenu.actionError, state_controls: stateControls,
                                     desktop_actions: desktopActions,
@@ -2120,6 +2152,7 @@ ApplicationWindow {
                                 id: windowsMenu
                                 parent: applicationEntry
                                 popupType: Popup.Window
+                                palette: Luma.ControlPalette { appearance: theme }
                                 width: shellWindow.dockWindowMenuWidth
                                 padding: theme.tokens.space.md
                                 readonly property int heightLimit: Math.min(520, shellWindow.availableDockPopupHeight)
@@ -2769,7 +2802,7 @@ ApplicationWindow {
                                                 {operation: "unfullscreen", label: "Exit Full Screen"},
                                                 {operation: "move_to_other_display", label: "Move to Other Display"}]
                                                 .concat(Array.from(desktop.tileMenuActions), [{operation: "close", label: qsTr("Close Window")}])
-                                            delegate: Button {
+                                            delegate: DockMenuButton {
                                                 id: windowStateButton
                                                 required property var modelData
                                                 required property int index
@@ -2929,7 +2962,7 @@ ApplicationWindow {
                                             + ":" + windowsMenu.dockActionInstance
                                         launchError: qsTr("Could not retry the application.")
                                     }
-                                    Button {
+                                    DockMenuButton {
                                         id: dockActionToggle
                                         Layout.fillWidth: true
                                         visible: windowsMenu.showingDesktopActions ? windowItems.count > 0
