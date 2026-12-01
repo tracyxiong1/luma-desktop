@@ -202,7 +202,8 @@ def exercise(base, run, desk, record, backend, dual_output=False):
         def docking_actions():
             return helpers.read(run/'shell-state.json')['window_actions']
 
-        assert available_operations() == ['minimize', 'maximize', 'fullscreen']
+        close_operation = ['close'] if windows()[first['title']].get('can_close') else []
+        assert available_operations() == ['minimize', 'maximize', 'fullscreen'] + close_operation
         desk.send('key', 'Right', 'key', 'Right')
         wait(lambda: any(item['operation'] == 'maximize' and item['focused'] for item in menu()['state_controls']),
              'the real Fill action has focus')
@@ -214,7 +215,7 @@ def exercise(base, run, desk, record, backend, dual_output=False):
             wait(lambda: (window := windows()[first['title']])['maximized'] and not window['layout_pending'],
                  'the actual application fills itself while the menu is open')
             wait(lambda: menu() and menu()['opening'] == opening and available_operations() ==
-                 ['minimize', 'unmaximize', 'fullscreen'] and docking_actions()['pending'] == 0
+                 ['minimize', 'unmaximize', 'fullscreen'] + close_operation and docking_actions()['pending'] == 0
                  and any(item['focused'] and item['window'] == str(first['id']) for item in menu()['items']),
                  'the disabled Fill returns focus to the same window and cancels the held press')
         finally:
