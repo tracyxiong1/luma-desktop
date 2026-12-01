@@ -380,7 +380,8 @@ ApplicationWindow {
                 target: switcherProgress.targetValue, running: switcherProgress.running,
                 start: switcherProgress.startValue,
                 track: buttonGeometry(switcherTrack, switcherState.active)},
-            scopeText: switcherScope.text, dock_buttons: dockButtons, window_menus: windowMenus,
+            scopeText: switcherScope.text, scopeTruncated: switcherScope.truncated,
+            dock_buttons: dockButtons, window_menus: windowMenus,
             root_focused: desktop.rootFocused, dock_keyboard: desktop.dockKeyboard,
             top_menu: {visible: keyboardTopMenu.visible, native_focused: desktop.windowMenuFocused(keyboardTopMenu),
                 opening: desktop.launchMenuOpening(keyboardTopMenu), focused_action: keyboardTopMenu.focusedAction,
@@ -3184,39 +3185,51 @@ ApplicationWindow {
                 }
             }
             GridLayout {
+                id: switcherLayout
                 visible: shellWindow.switcherState.active
                 Layout.fillWidth: true
-                Layout.preferredHeight: shellWindow.dockMetric(shellWindow.verticalDock ? 184
+                Layout.preferredHeight: shellWindow.dockMetric(shellWindow.verticalDock
+                    ? (shellWindow.shortSidebar ? 128 : 184)
                     : shellWindow.compactSwitcher ? 72 : 54)
-                columns: shellWindow.verticalDock ? 1 : shellWindow.compactSwitcher ? 4 : 5
+                columns: shellWindow.verticalDock ? (shellWindow.shortSidebar ? 2 : 1)
+                    : shellWindow.compactSwitcher ? 4 : 5
                 columnSpacing: shellWindow.dockMetric(theme.tokens.space.sm)
                 rowSpacing: shellWindow.dockMetric(theme.tokens.space.xs)
                 ColumnLayout {
-                    Layout.columnSpan: shellWindow.compactSwitcher && !shellWindow.verticalDock ? 4 : 1
+                    Layout.columnSpan: shellWindow.compactSwitcher ? switcherLayout.columns : 1
                     Layout.fillWidth: true
                     Layout.minimumWidth: 0
                     spacing: theme.tokens.space.hairline
                     Label {
                         id: switcherScope
-                        Layout.fillWidth: true
-                        elide: Text.ElideRight
-                        font.pixelSize: shellWindow.dockMetric(theme.tokens.font.caption)
-                        color: theme.tokens.colors.muted
-                        text: (shellWindow.switcherState.mode === "windows" ? "Windows" : "Applications")
-                            + " · " + (shellWindow.selectedIndex + 1) + " / " + shellWindow.switcherState.entries.length
+                        readonly property bool windowMode: shellWindow.switcherState.mode === "windows"
+                        readonly property int currentPosition: shellWindow.selectedIndex + 1
+                        readonly property int entryCount: shellWindow.switcherState.entries.length
+                        readonly property string detail: (windowMode ? "Windows" : "Applications")
+                            + " · " + currentPosition + " / " + entryCount
                             + (shellWindow.switcherState.truncated ? " · Recent subset" : "")
                             + (shellWindow.compactSwitcher ? " · " + shellWindow.switcherHint : "")
+                        Layout.fillWidth: true
+                        elide: Text.ElideRight
+                        font.pixelSize: shellWindow.dockMetric(shellWindow.verticalDock
+                            ? theme.tokens.font.micro : theme.tokens.font.caption)
+                        color: theme.tokens.colors.muted
+                        text: shellWindow.verticalDock
+                            ? (windowMode ? "Windows" : "Apps") + " · " + currentPosition + "/" + entryCount : detail
+                        Accessible.name: detail
                     }
                     Label {
                         Layout.fillWidth: true
                         elide: Text.ElideRight
+                        wrapMode: shellWindow.shortSidebar ? Text.Wrap : Text.NoWrap
+                        maximumLineCount: shellWindow.shortSidebar ? 2 : 1
                         font.pixelSize: shellWindow.dockMetric(theme.tokens.font.subtitle)
                         font.bold: true
                         color: theme.tokens.colors.text
                         text: shellWindow.selectedEntry.name || "No window available"
                         textFormat: Text.PlainText
                         Accessible.name: text
-                        Accessible.description: switcherScope.text
+                        Accessible.description: switcherScope.detail
                     }
                     Label {
                         Layout.fillWidth: true
@@ -3273,7 +3286,7 @@ ApplicationWindow {
                 }
                 SwitcherButton {
                     id: switchConfirm
-                    Layout.preferredWidth: shellWindow.dockMetric(58)
+                    Layout.preferredWidth: shellWindow.dockMetric(shellWindow.shortSidebar ? 32 : 58)
                     text: "Switch"
                     font.pixelSize: shellWindow.dockMetric(theme.tokens.font.small)
                     enabled: shellWindow.selectedIndex >= 0

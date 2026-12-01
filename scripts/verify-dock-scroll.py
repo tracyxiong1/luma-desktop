@@ -7,11 +7,15 @@ import json
 from pathlib import Path
 import runpy
 import subprocess
+import sys
 import tempfile
 import time
 
 from capture import capture
 from control_client import ControlClient
+from profile_record import write_private_json
+from releasectl import Releases
+from session_profile import SessionProfile
 from validation import path_identity, wait
 from validation_dock import activate_window
 from validation_remote import RemoteInput
@@ -207,7 +211,7 @@ def exercise_keyboard_resize(desk, record, result):
     record('Space activates the original application after the layout roundtrip', window=window['id'])
 
 
-def exercise_compact_switcher(desk, record, result):
+def exercise_compact_switcher(desk, record, result, *, sidebar=None):
     def view():
         return SESSION['read'](desk.run/'shell-state.json').get('switcher_ui', {})
 
@@ -220,9 +224,10 @@ def exercise_compact_switcher(desk, record, result):
                        env=desk.env, check=True, timeout=5)
         wait(lambda: (out := desk.state()['outputs'][0])['width'] == width and out['height'] == height,
              'the private output resizes')
-        dock_width = min(520, width - 32)
-        return wait(lambda: dock if (dock := dock_frame()) and dock['width'] == dock_width
-                    and dock['buffer']['width'] == dock_width else None, 'the Dock presents its new width')
+        size = (104, min(616, height - 60)) if sidebar else (min(520, width - 32), 88)
+        return wait(lambda: dock if (dock := dock_frame()) and (dock['width'], dock['height']) == size
+                    and (dock['buffer']['width'], dock['buffer']['height']) == size else None,
+                    'the Dock presents at the new dimensions')
 
     def click(name):
         box = wait(lambda: box if (box := view().get('buttons', {}).get(name))
@@ -232,10 +237,18 @@ def exercise_compact_switcher(desk, record, result):
     def switcher():
         return desk.state()['switcher']
 
-    def start():
-        click('apps')
-        return wait(lambda: state if (state := switcher())['active'] and len(state['entries']) >= 3 else None,
-                    'the real app switcher opens with several choices')
+    def start(button='apps', minimum=3):
+        click(button)
+        mode = 'applications' if button == 'apps' else 'windows'
+
+        def started():
+            state = switcher()
+            if not state['active'] or state['mode'] != mode:
+                return None
+            result['last_preview_start'] = state
+            return state if len(state['entries']) >= minimum else None
+
+        return wait(started, f'the real {mode} switcher opens with several choices')
 
     def active_application_window():
         return next((w['id'] for w in desk.state()['windows'] if w['role'] == 'application' and w['active']), None)
@@ -253,8 +266,8 @@ def exercise_compact_switcher(desk, record, result):
     def application(window):
         return next(row for row in desk.state()['applications'] if row['id'] == window['application'])
 
-    wait(lambda: len(view().get('dock_buttons', [])) == 4, 'four real apps populate the Dock')
     notes = wait(lambda: desk.window('org.luma.Probe'), 'the original Notes window is mapped')
+    wait(lambda: len(view().get('dock_buttons', [])) == 4, 'four real apps populate the Dock')
     chromium = wait(lambda: next((w for w in desk.state()['windows'] if w['title'] == 'Luma Chromium Probe'
                                      and w['visible'] and w['buffer']), None), 'the original Chromium window is mapped')
     browser_application = application(chromium)
@@ -264,26 +277,51 @@ def exercise_compact_switcher(desk, record, result):
     activate_window(desk.control, desk.run, origin, desk.send)
     wait(lambda: active_application_window() == origin, 'the original Notes window has focus')
     original = choose_window(start(), chromium['id'])
-    dock = resize(320, 360)
+    original_dock = dock_frame()
+    dock = resize(320, 240 if sidebar else 360)
+    assert (dock['id'], dock['pid']) == (original_dock['id'], original_dock['pid'])
+    if sidebar:
+        assert dock['x'] == (16 if sidebar == 'left' else 320 - 104 - 16)
     names = ('previous', 'next', 'confirm', 'cancel')
 
-    def fit():
+    def fit(preview, *, two_rows=False, single_column=False):
         current = view()
-        if not current.get('active') or current['generation'] != original['generation']:
+        if (not current.get('active') or current['generation'] != preview['generation']
+                or current['selected'] != preview['selected']):
             return None
         controls = {name: current['buttons'][name] for name in names}
         track = current['motion']['track']
         result['compact_switcher'] = dict(track=track, controls=controls, dock_width=dock['width'],
+                                          dock_height=dock['height'], dock_id=dock['id'],
                                           selected_name=current['name'], scope=current['scopeText'],
+                                          scope_truncated=current.get('scopeTruncated'),
                                           generation=current['generation'], selected=current['selected'])
-        return (current['name'] and track['width'] >= 160 and all(box['enabled'] and box['visible']
-                and 0 <= box['x'] < box['x']+box['width'] <= dock['width']
-                and 0 <= box['y'] < box['y']+box['height'] <= dock['height']
-                and track['y']+track['height'] <= box['y'] for box in controls.values()))
+        if not (current['name'] and track['width'] >= (70 if sidebar else 160)
+                and all(box['enabled'] and box['visible']
+                        and 0 <= box['x'] < box['x']+box['width'] <= dock['width']
+                        and 0 <= box['y'] < box['y']+box['height'] <= dock['height']
+                        and track['y']+track['height'] <= box['y'] for box in controls.values())):
+            return False
+        if sidebar:
+            mode = 'Windows' if preview['mode'] == 'windows' else 'Apps'
+            position = f"{current['position']}/{len(preview['entries'])}"
+            if current.get('scopeTruncated') is not False or current['scopeText'] != f'{mode} · {position}':
+                return False
+        previous, following, confirm, cancel = controls.values()
+        if two_rows:
+            return (previous['y'] == following['y'] < confirm['y'] == cancel['y']
+                    and previous['x'] == confirm['x'] < following['x'] == cancel['x']
+                    and previous['x'] + previous['width'] <= following['x']
+                    and previous['y'] + previous['height'] <= confirm['y'])
+        if single_column:
+            return (len({box['x'] for box in controls.values()}) == 1
+                    and previous['y'] < following['y'] < confirm['y'] < cancel['y'])
+        return True
 
     shot = desk.run/'compact-switcher.png'
     try:
-        wait(fit, 'the compact switcher has a readable status row and four visible actions', 5)
+        wait(lambda: fit(original, two_rows=bool(sidebar)),
+             'the compact switcher has a readable status row and four visible actions', 5)
         assert view()['name'] == browser_application['name'] == chromium['title'], (
             view()['name'], browser_application['name'], chromium['title'])
     except (AssertionError, KeyError):
@@ -292,6 +330,13 @@ def exercise_compact_switcher(desk, record, result):
     assert switcher()['selected'] == original['selected']
     record('the same switcher selection survives narrowing with a full-width status and four fitted actions',
            **result['compact_switcher'])
+    if sidebar:
+        dock = resize(320, 360)
+        wait(lambda: fit(original, single_column=True), 'the taller sidebar returns to one column')
+        dock = resize(320, 240)
+        wait(lambda: fit(original, two_rows=True), 'the shorter sidebar returns to two rows')
+        assert (dock['id'], dock['pid']) == (original_dock['id'], original_dock['pid'])
+        record('the same active Dock and selection survive a height roundtrip', **result['compact_switcher'])
 
     click('next')
     wait(lambda: switcher()['selected'] != original['selected'], 'real Next advances the compact selection')
@@ -340,14 +385,39 @@ def exercise_compact_switcher(desk, record, result):
     record('renaming an unregistered Chromium window updates the Shell labels without changing application identity',
            title=title, application=chromium['application'])
 
+    if sidebar:
+        dock = resize(320, 240)
+        first = desk.open_app('Files', 'org.luma.Files')
+        wait(lambda: active_application_window() == first['id'], 'the original Files window has focus')
+        desk.send('key', 'ctrl+n')
+        second = wait(lambda: next((w for w in desk.state()['windows'] if w['pid'] == first['pid']
+                                    and w['id'] != first['id'] and w['active'] and w['buffer']), None),
+                      'the Files shortcut opens a second window')
+        roots = {first['id'], second['id']}
+        group = wait(lambda: next((app for app in desk.state()['applications']
+                                   if set(app['root_window_ids']) == roots), None),
+                     'both Files roots are registered under the same live application')
+        result['window_preview_app'] = dict(id=group['id'], windows=group['root_window_ids'])
+        preview = start('windows', 2)
+        assert {entry['window'] for entry in preview['entries']} == roots
+        preview = choose_window(preview, first['id'])
+        wait(lambda: fit(preview, two_rows=True), 'the same-application preview fits in the short Dock')
+        click('confirm')
+        wait(lambda: not switcher()['active'] and active_application_window() == first['id'],
+             'the compact window switcher activates the original Files window')
+        record('the short sidebar also switches between two windows of one application', target=first['id'],
+               **result['compact_switcher'])
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--keyboard-resize', action='store_true', help='verify the focused Dock while resizing a dual output')
     modes.add_argument('--compact-switcher', action='store_true', help='verify the active switcher at 320×360')
+    modes.add_argument('--short-sidebar', choices=('left', 'right'), help='verify a Large side Dock switcher at 320×240')
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='dock-scroll-', dir=ROOT / '.local/verification'))
     print(base, flush=True)
@@ -357,7 +427,7 @@ def main():
     before = [path_identity(path) for path in refs]
     files = [Path(__file__), *(ROOT/path for path in ('shell/Shell.qml', 'shell/main.py',
              'scripts/capture.py', 'scripts/validation_dock.py', 'scripts/validation_remote.py', 'scripts/run-session.py'))]
-    result = dict(passed=False, remote_input=args.remote_input, checks=[],
+    result = dict(passed=False, remote_input=args.remote_input, sidebar=args.short_sidebar, checks=[],
                   source_sha256={str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
                                  for path in files})
 
@@ -369,8 +439,30 @@ def main():
     if args.keyboard_resize:
         flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
     try:
-        with SESSION['launch'](run, home, None, remote=args.remote_input, extra_args=flags) as (process, session):
+        launcher, product = None, ROOT
+        if args.installed_bundle:
+            store, name = args.installed_bundle
+            release = Releases(Path(store))
+            product, result['bundle'] = release.validate(name)
+            launcher = [sys.executable, '-B', str(ROOT/'scripts/releasectl.py'), '--store', str(release.store),
+                        'launch', '--bundle', name, '--']
+        result['product_shell_sha256'] = hashlib.sha256((product/'shell/Shell.qml').read_bytes()).hexdigest()
+        profile = None
+        if args.short_sidebar:
+            profile = base/'profile'
+            SessionProfile(profile).close()
+            config = profile/'config/luma'
+            config.mkdir(mode=0o700)
+            write_private_json(config/'appearance.json', dict(version=1, scheme='light', dock_size='large',
+                                                               dock_position=args.short_sidebar))
+        with SESSION['launch'](run, home, profile, remote=args.remote_input, extra_args=flags,
+                               launcher=launcher, session_root=product) as (process, session):
             result['compositor_build'] = session['compositor_build']
+            if args.installed_bundle:
+                assert Path('/proc', str(session['shell_pid']), 'cwd').resolve() == product
+                core = Path('/proc', str(session['compositor_pid']), 'exe').resolve()
+                assert core.is_relative_to(product)
+                result['running_core_sha256'] = hashlib.sha256(core.read_bytes()).hexdigest()
             with ControlClient(session['runtime']) as control, ExitStack() as stack:
                 remote = None
                 if args.remote_input:
@@ -379,8 +471,8 @@ def main():
                 desk = SESSION['Desktop'](run, session, control, remote)
                 if args.keyboard_resize:
                     exercise_keyboard_resize(desk, record, result)
-                elif args.compact_switcher:
-                    exercise_compact_switcher(desk, record, result)
+                elif args.compact_switcher or args.short_sidebar:
+                    exercise_compact_switcher(desk, record, result, sidebar=args.short_sidebar)
                 else:
                     exercise(desk, record, result)
         assert process.returncode == 0 and [path_identity(path) for path in refs] == before
