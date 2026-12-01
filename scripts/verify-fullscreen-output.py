@@ -188,6 +188,46 @@ def exercise(desk, fixture, result, record):
         finally:
             desk.send('mouseup',1)
         record('dragging a tile waits for floating contents and then follows the latest pointer position')
+
+        before = client()['windows'][0]['configures']
+        activate_window_menu(desk.control,desk.run,original['id'],desk.send,operation='tile_top_right',
+                             inspect_action=lambda _: send('hold 0'))
+        send('sync 0')
+        assert client()['windows'][0]['configures'] > before
+        send('ack_without_buffer 0')
+        mismatched = result['mismatched_tile_ack'] = window(0)
+        assert mismatched['layout_pending'] and mismatched['tile'] is None, mismatched
+        assert rect(mismatched) == rect(detached)
+        before = client()['windows'][0]['configures']
+        wait(lambda: client()['windows'][0]['configures'] > before, 'tile grace period expires')
+        send('ack_latest 0')
+        assert layout(0,False)['tile'] is None
+        record('a bare acknowledgement at the wrong size preserves the tile grace period and fallback')
+
+        def same_size_tile(operation, previous, destination):
+            activate_window_menu(desk.control,desk.run,original['id'],desk.send,operation='tile_'+operation,
+                                 inspect_action=lambda _: send('hold 0'))
+            send('sync 0')
+            send('ack_without_buffer 0')
+            held = result.setdefault('same_size_tile_acks',{})[operation] = window(0)
+            assert held['layout_pending'] and held['tile'] == previous['tile'], held
+            assert (held['id'],rect(held),held['buffer']) == (previous['id'],rect(previous),previous['buffer'])
+            capture_layout('same-size-'+operation+'-waiting.png',held)
+            send('draw_held 0')
+            committed = layout(0,False)
+            assert committed['id'] == previous['id'] and committed['tile'] == operation, committed
+            assert rect(committed) == destination, committed
+            capture_layout('same-size-'+operation+'-applied.png',committed)
+            record(f'a same-size {operation} request preserves the old presentation until the client draws')
+            return committed
+
+        send(f'draw_size 0 {expected_tile[2]} {expected_tile[3]}')
+        floating = layout(0,False)
+        assert floating['tile'] is None and rect(floating)[2:] == expected_tile[2:], floating
+        assert rect(floating)[:2] != expected_tile[:2], floating
+        right_tile = same_size_tile('top_right',floating,expected_tile)
+        work_x,work_y = rect(output['work_area'])[:2]
+        same_size_tile('top_left',right_tile,[work_x,work_y,width//2,height//2])
         return
 
     left, right = outputs

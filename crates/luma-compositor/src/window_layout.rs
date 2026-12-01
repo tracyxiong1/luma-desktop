@@ -135,6 +135,17 @@ fn has_tiled_edge(states: &ToplevelStateSet) -> bool {
         || states.contains(xdg_toplevel::State::TiledRight)
 }
 
+const TILED_EDGES: [xdg_toplevel::State; 4] = [
+    xdg_toplevel::State::TiledLeft,
+    xdg_toplevel::State::TiledRight,
+    xdg_toplevel::State::TiledTop,
+    xdg_toplevel::State::TiledBottom,
+];
+
+fn tiled_edges(states: &ToplevelStateSet) -> [bool; 4] {
+    TILED_EDGES.map(|edge| states.contains(edge))
+}
+
 #[derive(Clone)]
 struct LayoutFrame {
     source: ToplevelState,
@@ -155,7 +166,7 @@ impl LayoutFrame {
         current_size: Size<i32, Logical>,
     ) -> bool {
         layout_mode(&self.source.states) == layout_mode(&acknowledged.states)
-            && has_tiled_edge(&self.source.states) == has_tiled_edge(&acknowledged.states)
+            && tiled_edges(&self.source.states) == tiled_edges(&acknowledged.states)
             && self.source.size.unwrap_or(current_size) == acknowledged.size.unwrap_or(current_size)
     }
 }
@@ -1099,15 +1110,26 @@ impl Luma {
                 .or(configured_floating_fit)
                 .or(floating)
         };
+        let tile = configured_tile.map(|(tile, _)| tile);
+        let edges = [
+            matches!(tile, Some(Tile::Left | Tile::TopLeft | Tile::BottomLeft)),
+            matches!(tile, Some(Tile::Right | Tile::TopRight | Tile::BottomRight)),
+            matches!(
+                tile,
+                Some(Tile::Left | Tile::Right | Tile::TopLeft | Tile::TopRight)
+            ),
+            matches!(
+                tile,
+                Some(Tile::Left | Tile::Right | Tile::BottomLeft | Tile::BottomRight)
+            ),
+        ];
         if self.mapped_windows.contains(window) {
             let source = top.current_state();
             let moving = layout.transfer_output.is_some();
             let mode_changes = layout_mode(&source.states)
                 != (layout.maximized == (true, true), layout.fullscreen);
-            let leaving_tile = configured_tile.is_none()
-                && layout.applied_tile.is_some()
-                && has_tiled_edge(&source.states);
-            if layout.layout_frame.is_some() || moving || mode_changes || leaving_tile {
+            let edges_change = tiled_edges(&source.states) != edges;
+            if layout.layout_frame.is_some() || moving || mode_changes || edges_change {
                 let frame = layout.layout_frame.get_or_insert(LayoutFrame {
                     source,
                     keeps_source_output: false,
@@ -1128,32 +1150,7 @@ impl Luma {
             } else {
                 state.states.unset(xdg_toplevel::State::Fullscreen);
             }
-            use xdg_toplevel::State::{TiledBottom, TiledLeft, TiledRight, TiledTop};
-            let tile = configured_tile.map(|(tile, _)| tile);
-            for (flag, tiled) in [
-                (
-                    TiledLeft,
-                    matches!(tile, Some(Tile::Left | Tile::TopLeft | Tile::BottomLeft)),
-                ),
-                (
-                    TiledRight,
-                    matches!(tile, Some(Tile::Right | Tile::TopRight | Tile::BottomRight)),
-                ),
-                (
-                    TiledTop,
-                    matches!(
-                        tile,
-                        Some(Tile::Left | Tile::Right | Tile::TopLeft | Tile::TopRight)
-                    ),
-                ),
-                (
-                    TiledBottom,
-                    matches!(
-                        tile,
-                        Some(Tile::Left | Tile::Right | Tile::BottomLeft | Tile::BottomRight)
-                    ),
-                ),
-            ] {
+            for (flag, tiled) in TILED_EDGES.into_iter().zip(edges) {
                 if tiled {
                     state.states.set(flag);
                 } else {
@@ -1220,6 +1217,50 @@ impl Luma {
             return;
         }
         let size = window.geometry().size;
+        if !self.window_has_buffer(window) {
+            return;
+        }
+        if latest_committed
+            && layout
+                .configured_tile
+                .is_some_and(|(_, rect)| rect.size != size)
+        {
+            // A matching configure can be acknowledged with the old
+            // buffer still attached. Geometry is clipped to that buffer,
+            // so allow the render pipeline to supply the new buffer.
+            if let Some(serial) = layout.pending {
+                if layout.waiting_for_tile_buffer {
+                    return;
+                }
+                let target = window.clone();
+                if self
+                    .loop_handle
+                    .insert_source(
+                        Timer::from_duration(TILE_BUFFER_GRACE),
+                        move |_, _, state| {
+                            if let Some(current) = state.window_layouts.get_mut(&target) {
+                                if current.pending == Some(serial)
+                                    && current.waiting_for_tile_buffer
+                                {
+                                    current.tile = None;
+                                    state.configure_window_layout(&target);
+                                }
+                            }
+                            TimeoutAction::Drop
+                        },
+                    )
+                    .is_ok()
+                {
+                    layout.waiting_for_tile_buffer = true;
+                    self.window_layouts.insert(window.clone(), layout);
+                    return;
+                }
+            }
+            layout.tile = None;
+            self.window_layouts.insert(window.clone(), layout);
+            self.configure_window_layout(window);
+            return;
+        }
         if let Some(frame) = layout
             .layout_frame
             .as_ref()
@@ -1240,51 +1281,8 @@ impl Luma {
         }
         let layout_committed = latest_committed && layout.pending.is_some();
         let remember = layout_committed && layout.save_on_commit;
-        if !self.window_has_buffer(window) {
-            return;
-        }
         let mut earlier_checkpoint = None;
         if latest_committed {
-            if layout
-                .configured_tile
-                .is_some_and(|(_, rect)| rect.size != size)
-            {
-                // A matching configure can be acknowledged with the old
-                // buffer still attached. Geometry is clipped to that buffer,
-                // so allow the render pipeline to supply the new buffer.
-                if let Some(serial) = layout.pending {
-                    if layout.waiting_for_tile_buffer {
-                        return;
-                    }
-                    let target = window.clone();
-                    if self
-                        .loop_handle
-                        .insert_source(
-                            Timer::from_duration(TILE_BUFFER_GRACE),
-                            move |_, _, state| {
-                                if let Some(current) = state.window_layouts.get_mut(&target) {
-                                    if current.pending == Some(serial)
-                                        && current.waiting_for_tile_buffer
-                                    {
-                                        current.tile = None;
-                                        state.configure_window_layout(&target);
-                                    }
-                                }
-                                TimeoutAction::Drop
-                            },
-                        )
-                        .is_ok()
-                    {
-                        layout.waiting_for_tile_buffer = true;
-                        self.window_layouts.insert(window.clone(), layout);
-                        return;
-                    }
-                }
-                layout.tile = None;
-                self.window_layouts.insert(window.clone(), layout);
-                self.configure_window_layout(window);
-                return;
-            }
             layout.applied_tile = layout.configured_tile;
             layout.pending = None;
             layout.waiting_for_tile_buffer = false;

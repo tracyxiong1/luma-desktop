@@ -414,6 +414,15 @@ int main(void) {
                 if (!w->hold_configures || w->last_held) abort();
                 w->hold_configures = false;
                 draw(w);
+            } else if (!strcmp(op,"draw_size")) {
+                if (!fit_configures || value < 1 || value > 4096 || modal < 1 || modal > 4096)
+                    abort();
+                int width = w->configured_width, height = w->configured_height;
+                w->configured_width = value;
+                w->configured_height = modal;
+                draw(w);
+                w->configured_width = width;
+                w->configured_height = height;
             } else if (!strcmp(op,"viewport_held")) {
                 if (!w->hold_configures || w->last_held || !w->viewport ||
                     w->configured_width < 1 || w->configured_height < 1) abort();
