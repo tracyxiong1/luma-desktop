@@ -10,6 +10,7 @@ import runpy
 import signal
 import subprocess
 import tempfile
+import time
 
 from control_client import ControlClient
 from releasectl import MANIFEST, REMOVE_PREFIX, Releases, bundle_lock
@@ -18,6 +19,85 @@ from validation import wait
 ROOT = Path(__file__).resolve().parents[1]
 BUNDLE = runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))
 SESSION = BUNDLE['SESSION']
+
+
+def exercise_candidate_prune(base, home, source, manifest, record):
+    store = base/'candidate-store'
+    versions = Releases(store).versions
+    commit = manifest['commit']
+    active, rollback, stale, fresh, held, pinned, legacy, invalid, symlink = (
+        f'candidate-{commit[:length]}' for length in range(7, 16))
+    mismatch = 'candidate-0000000' if not commit.startswith('0000000') else 'candidate-1111111'
+    cli = BUNDLE['cli']
+
+    def manifest_for(name, fields):
+        path = versions/name
+        path.chmod(0o755)
+        (path/MANIFEST).unlink()
+        (path/MANIFEST).write_text(json.dumps(dict(fields, name=name), indent=2)+'\n')
+        (path/MANIFEST).chmod(0o444)
+        path.chmod(0o555)
+
+    for name in (active, rollback, stale, fresh, held, pinned, legacy, invalid, mismatch, 'manual-archive'):
+        path = versions/name
+        subprocess.run(['cp', '-al', '--', str(source), str(path)], check=True, timeout=30)
+        manifest_for(name, manifest if name != invalid else dict(manifest, payload={}))
+        timestamp = time.time() - (2 if name == fresh else 96) * 3600
+        os.utime(path, (timestamp, timestamp))
+    path = versions/symlink
+    path.symlink_to('manual-archive')
+    old = time.time() - 96 * 3600
+    os.utime(path, (old, old), follow_symlinks=False)
+
+    cli(store, 'prune-candidates', '--older-than-hours', '0', failure='at least one hour')
+    unselected = cli(store, 'prune-candidates', '--apply')
+    assert unselected['kept'][stale] == 'no_active' and not unselected['removed']
+    assert (versions/stale).is_dir()
+    cli(store, 'activate', rollback)
+    selected = cli(store, 'activate', active)
+    manifest_for(active, dict(manifest, payload={}))
+    broken = cli(store, 'prune-candidates', '--apply')
+    assert not broken['removed'] and broken['kept'][stale] == 'invalid_active'
+    manifest_for(active, manifest)
+    record('pruning requires a valid default selection before retiring a candidate')
+
+    with BUNDLE['launch'](store, base/'prune-session', home, base/'prune-profile', bundle=held) as session:
+        BUNDLE['verify_compositor'](session, versions/held, manifest)
+        with subprocess.Popen(['/usr/bin/sleep', '120'], cwd=versions/legacy) as old_client:
+            try:
+                assert old_client.poll() is None
+                preview = cli(store, 'prune-candidates', '--keep', pinned)
+                assert preview['mode'] == 'preview' and preview['selection'] == selected
+                assert preview['candidates'] == [stale] and not preview['removed']
+                assert preview['kept'] == {
+                    active: 'active', rollback: 'previous', fresh: 'recent', held: 'in_use',
+                    pinned: 'explicit', legacy: 'in_use', invalid: 'invalid', mismatch: 'invalid',
+                    symlink: 'invalid', 'manual-archive': 'named',
+                }
+                assert all((versions/name).is_dir() for name in (held, stale, fresh, legacy))
+                shorter = cli(store, 'prune-candidates', '--older-than-hours', '1', '--keep', pinned)
+                assert set(shorter['candidates']) == {stale, fresh} and not shorter['removed']
+                applied = cli(store, 'prune-candidates', '--apply', '--keep', pinned)
+                assert applied['removed'] == [stale] and applied['kept'] == preview['kept']
+                assert not (versions/stale).exists() and cli(store, 'status') == selected
+                with ControlClient(session['runtime']) as control:
+                    desk = SESSION['Desktop'](base/'prune-session', session, control)
+                    assert desk.open_app('Luma Notes', 'org.luma.Probe', desktop_id='org.luma.Notes.desktop')['visible']
+                record('pruning preserves the real desktop lease, legacy process, recent candidate, explicit hold and named bundle',
+                       preview=preview, shorter=shorter, applied=applied)
+            finally:
+                old_client.terminate()
+
+    applied = cli(store, 'prune-candidates', '--apply', '--keep', pinned)
+    assert set(applied['removed']) == {held, legacy}
+    assert cli(store, 'prune-candidates', '--apply', '--keep', pinned)['removed'] == []
+    assert cli(store, 'status') == selected
+    assert set(item.name for item in versions.iterdir()) == {
+        active, rollback, fresh, pinned, invalid, mismatch, symlink, 'manual-archive'}
+    assert not list(versions.glob(REMOVE_PREFIX+'*'))
+    with BUNDLE['launch'](store, base/'prune-default', home, base/'prune-default-profile') as session:
+        BUNDLE['verify_compositor'](session, versions/active, manifest)
+    record('a later prune retires the exited versions and the default bundle still launches', applied=applied)
 
 
 def main():
@@ -211,6 +291,7 @@ main()
         assert set(inventory()) == {'previous', 'manual-note'}
         assert producer.validate(name)[1] == manifest
         record('once the rollback session exits, its bundle can be removed while the current selection stays protected')
+        exercise_candidate_prune(base, home, versions/'previous', manifest, record)
         result['passed'] = True
     except Exception as error:
         result['error'] = repr(error)

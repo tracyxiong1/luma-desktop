@@ -15,6 +15,7 @@ import subprocess
 import sys
 import tarfile
 import tempfile
+import time
 
 from profile_record import write_private_json
 from release_archive import archive_checksum, export_target, pack, unpack, verify_archive
@@ -39,6 +40,7 @@ INSTALL_PREFIX = '.install-'
 INSTALL_LEASE = b'luma.release-install.v1\n'
 REMOVE_PREFIX = '.retired-release-'
 REMOVE_LEASE = b'luma.release-remove.v1\n'
+CANDIDATE_NAME = re.compile(r'candidate-([0-9a-f]{7,54})')
 
 
 def stage_identity(info):
@@ -727,6 +729,24 @@ class Releases:
                     versions.append(dict(name=name, protection=labels+['invalid'], removable=False))
             return dict(selection=state, versions=versions)
 
+    def _retire(self, directory):
+        # Record the original inode before moving it out of the selectable
+        # namespace. A later removal can finish cleanup after interruption.
+        with tempfile.NamedTemporaryFile(prefix=REMOVE_PREFIX, suffix='.lease', dir=self.versions,
+                                         delete=False) as lease:
+            fcntl.flock(lease, fcntl.LOCK_EX)
+            marker = Path(lease.name)
+            retired = marker.with_suffix('')
+            lease.write(REMOVE_LEASE + stage_identity(directory.lstat()))
+            lease.flush()
+            os.fsync(lease.fileno())
+            sync_directory(self.versions)
+            directory.rename(retired)
+            sync_directory(self.versions)
+            remove_worktree(retired)
+            marker.unlink()
+            sync_directory(self.versions)
+
     def remove(self, name):
         version_name(name)
         with self.locked('.stage.lock'), self.locked('.install.lock'), self.locked():
@@ -744,23 +764,76 @@ class Releases:
                     raise ValueError(f'Bundle is in use: {name}') from None
                 if name in running_bundles(self.versions):
                     raise ValueError(f'Bundle is in use: {name}')
-                # Record the original inode before moving it out of the
-                # selectable namespace. A later removal can finish cleanup.
-                with tempfile.NamedTemporaryFile(prefix=REMOVE_PREFIX, suffix='.lease', dir=self.versions,
-                                                 delete=False) as lease:
-                    fcntl.flock(lease, fcntl.LOCK_EX)
-                    marker = Path(lease.name)
-                    retired = marker.with_suffix('')
-                    lease.write(REMOVE_LEASE + stage_identity(directory.lstat()))
-                    lease.flush()
-                    os.fsync(lease.fileno())
-                    sync_directory(self.versions)
-                    directory.rename(retired)
-                    sync_directory(self.versions)
-                    remove_worktree(retired)
-                    marker.unlink()
-                    sync_directory(self.versions)
+                self._retire(directory)
             return dict(name=name, commit=manifest['commit'], removed=True)
+
+    def prune_candidates(self, older_than_hours, keep, *, apply=False):
+        if older_than_hours < 1:
+            raise ValueError('Candidate retention must be at least one hour')
+        keep = {version_name(name) for name in keep}
+        with ExitStack() as locks:
+            if apply:
+                locks.enter_context(self.locked('.stage.lock'))
+                locks.enter_context(self.locked('.install.lock'))
+            locks.enter_context(self.locked())
+            if apply:
+                BundleWork().recover(self.versions, REMOVE_PREFIX, REMOVE_LEASE)
+            selection = self.state()
+            cutoff = time.time_ns() - older_than_hours * 3_600_000_000_000
+            result = dict(mode='apply' if apply else 'preview', selection=selection,
+                          older_than_hours=older_than_hours, candidates=[], removed=[], kept={})
+            active_valid = None
+            for directory in sorted(self.versions.iterdir()):
+                name = directory.name
+                if name.startswith('.'):
+                    continue
+                reason = None
+                if name == selection['active']:
+                    reason = 'active'
+                elif name == selection['previous']:
+                    reason = 'previous'
+                elif name in keep:
+                    reason = 'explicit'
+                elif not (candidate := CANDIDATE_NAME.fullmatch(name)):
+                    reason = 'named'
+                elif selection['active'] is None:
+                    reason = 'no_active'
+                elif directory.lstat().st_mtime_ns >= cutoff:
+                    reason = 'recent'
+                if reason:
+                    result['kept'][name] = reason
+                    continue
+                with ExitStack() as lease:
+                    try:
+                        lease.enter_context(bundle_lock(directory, fcntl.LOCK_EX | fcntl.LOCK_NB))
+                        _, manifest = self.validate(name)
+                    except BlockingIOError:
+                        result['kept'][name] = 'in_use'
+                        continue
+                    except (OSError, ValueError):
+                        result['kept'][name] = 'invalid'
+                        continue
+                    if not manifest['commit'].startswith(candidate[1]):
+                        result['kept'][name] = 'invalid'
+                        continue
+                    if name in running_bundles(self.versions):
+                        result['kept'][name] = 'in_use'
+                        continue
+                    if active_valid is None:
+                        try:
+                            self.validate(selection['active'])
+                        except (OSError, ValueError):
+                            active_valid = False
+                        else:
+                            active_valid = True
+                    if not active_valid:
+                        result['kept'][name] = 'invalid_active'
+                        continue
+                    if apply:
+                        self._retire(directory)
+                        result['removed'].append(name)
+                    result['candidates'].append(name)
+            return result
 
     def export(self, name, output, *, work=None):
         work = work if work is not None else BundleWork()
@@ -927,6 +1000,10 @@ def main():
     commands.add_parser('list', help='list local versions and their protection from removal')
     remove = commands.add_parser('remove', help='remove one unused local version by name')
     remove.add_argument('name', type=version_name)
+    prune = commands.add_parser('prune-candidates', help='preview removal of old, unused Git-named candidates')
+    prune.add_argument('--older-than-hours', type=int, default=72)
+    prune.add_argument('--keep', type=version_name, action='append', default=[], metavar='NAME')
+    prune.add_argument('--apply', action='store_true', help='retire the eligible candidates')
     launch = commands.add_parser('launch', help='launch a bundle with normal session options')
     launch.add_argument('--bundle', type=release_reference)
     launch.add_argument('options', nargs=argparse.REMAINDER)
@@ -961,6 +1038,8 @@ def main():
             result = releases.forget_rollback(args.name)
         elif args.command == 'remove':
             result = releases.remove(args.name)
+        elif args.command == 'prune-candidates':
+            result = releases.prune_candidates(args.older_than_hours, args.keep, apply=args.apply)
         elif args.command == 'launch':
             options = args.options[1:] if args.options[:1] == ['--'] else args.options
             releases.launch(args.bundle, options)
