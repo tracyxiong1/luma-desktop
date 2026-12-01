@@ -278,10 +278,6 @@ class ApplicationDirectory(QObject):
     def count(self):
         return len(self._model.rows)
 
-    @Slot(str, result=int)
-    def resultIndex(self, identity):
-        return next((index for index, row in enumerate(self._model.rows) if str(row['id']) == identity), -1)
-
     @Property(bool, notify=changed)
     def systemMode(self):
         return self.query.lstrip().startswith('>')
