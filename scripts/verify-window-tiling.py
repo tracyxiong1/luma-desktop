@@ -13,6 +13,7 @@ import traceback
 
 from capture import capture
 from control_client import ControlClient
+from releasectl import Releases
 from validation import wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
@@ -24,6 +25,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE','NAME'))
     args = parser.parse_args()
     run = ROOT / '.local/verification' / f'window-tiling-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     result = {'mode': 'RFB' if args.remote_input else 'native XTEST', 'checks': [], 'actions': []}
@@ -42,10 +44,19 @@ def main():
     result['sources'] = {str(path.relative_to(ROOT)): digest(path) for path in sources}
     session = remote = process = None
     try:
+        product = ROOT
+        launcher = [str(ROOT/'scripts/run-session.sh'),'--profile',args.profile]
+        if args.installed_bundle:
+            store, name = args.installed_bundle
+            releases = Releases(Path(store))
+            product, manifest = releases.validate(name)
+            result['bundle'] = {key:manifest[key] for key in ('name','commit','profile')}
+            launcher = ['/usr/bin/python3',str(ROOT/'scripts/releasectl.py'),'--store',str(releases.store),
+                        'launch','--bundle',name,'--']
         flags = ['--with-remote'] if args.remote_input else ['--max-output-size', '3200x2400']
-        process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-demo', '--profile', args.profile,
+        process = subprocess.Popen([*launcher, '--with-demo',
                                     *flags, '--output-dir', str(run)], start_new_session=True,
-                                   env=dict(os.environ, WAYLAND_DEBUG='client'))
+                                   cwd=product,env=dict(os.environ, WAYLAND_DEBUG='client'))
 
         def ready():
             if process.poll() is not None:
@@ -60,8 +71,14 @@ def main():
 
         session = wait(ready, 'independent session and interactive Shell', 40)
         result['compositor_build'], result['qt_build'] = session['compositor_build'], session['qt_build']
-        result['running_core_sha256'] = digest(Path(f'/proc/{session["compositor_pid"]}/exe'))
+        core = Path(f'/proc/{session["compositor_pid"]}/exe').resolve(strict=True)
+        assert core.is_relative_to(product)
+        result['running_core_sha256'] = digest(core)
         assert result['running_core_sha256'] == session['compositor_build']['sha256']
+
+        def host_input(*values):
+            subprocess.run(['xdotool', *map(str, values)], check=True, timeout=5,
+                           env=dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority']))
 
         def send(*values):
             with (run / 'input.jsonl').open('a') as log:
@@ -69,8 +86,7 @@ def main():
             if remote:
                 remote.input(*values)
             else:
-                subprocess.run(['xdotool', *map(str, values)], check=True, timeout=5,
-                               env=dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority']))
+                host_input(*values)
 
         def record(name, **details):
             result['checks'].append(dict(name=name, passed=True, **details))
@@ -236,12 +252,7 @@ def main():
                 wait(lambda: preview() is None and not control.request('metrics')['pointer_grabbed'],
                      'preview and move grab clear')
 
-            def configure(width, height, scale):
-                reply = (remote.configure_output(width, height, scale) if remote
-                         else control.request('configure_output', width=width, height=height, scale=scale))
-                applied = wait(lambda: (o if (o := output())['configuration_id'] == reply['configuration_id']
-                                     and (o['width'], o['height'], o['scale']) == (width, height, scale) else None),
-                            'actual isolated output reconfigure')
+            def wait_exporter_resize(applied):
                 if remote:
                     # The exporter detects subwindow changes on its own
                     # X11 polling cycle, after Core's output publication.
@@ -251,6 +262,14 @@ def main():
                                               if re.search(r'rfbNewFramebuffer\([^,]+, [^,]+, ' + physical, line)),
                                              None), 'actual RFB framebuffer resize')
                     result['exporter_resize'] = found
+
+            def configure(width, height, scale):
+                reply = (remote.configure_output(width, height, scale) if remote
+                         else control.request('configure_output', width=width, height=height, scale=scale))
+                applied = wait(lambda: (o if (o := output())['configuration_id'] == reply['configuration_id']
+                                     and (o['width'], o['height'], o['scale']) == (width, height, scale) else None),
+                            'actual isolated output reconfigure')
+                wait_exporter_resize(applied)
                 return applied
 
             desktop = output()
@@ -422,11 +441,22 @@ def main():
             action('tile_right')
             layout('right', destinations[1][2])
 
-            small = configure(640, 480, 1.5)
+            compact = configure(640, 480, 1.5)
+            cx, cy, cw, ch = rect(compact['work_area'])
+            compact_tile = layout('right', [cx+cw//2,cy,cw-cw//2,ch])
+            assert compact_tile['id'] == original['id'] and compact_tile['tile_refusals']['right'] is None
+            record('compact Notes stays tiled on a 640-pixel logical output', tiled=rect(compact_tile))
+
+            # The output request API starts at 640 logical pixels. Resize the
+            # isolated host to exercise a narrower half and its refusal UI.
+            host_input('windowsize','--sync',session['host_window'],516,720)
+            small = wait(lambda: o if ((o := output())['width'],o['height'],o['scale']) == (344,480,1.5)
+                         else None, 'the narrower host output is applied')
+            wait_exporter_resize(small)
             sx, sy, sw, sh = rect(small['work_area'])
             restored = layout(None)
             assert rect(restored)[2:] == [min(floating[2], sw), min(floating[3], sh)]
-            assert restored['id'] == original['id'], restored
+            assert restored['id'] == original['id'] and restored['tile_refusals']['left'] == 'minimum_size', restored
             record('output shrink restores a tile that no longer fits application limits', restored=rect(restored))
 
             begin_drag()
