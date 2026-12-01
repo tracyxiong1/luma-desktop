@@ -248,9 +248,9 @@ ApplicationWindow {
         const control = dockControls().find(item => item.focus)
         if (control && control !== launcherButton) control.focus = false
     }
-    // Qt can restore the previous app button before the next native entry.
-    // Drop the remembered item after the window has finished deactivating.
-    onActiveChanged: if (!active) Qt.callLater(shellWindow.clearInactiveDockFocus)
+    // Retire the remembered item on deactivation. A deferred scan can find
+    // and clear focus already assigned by the next physical pointer press.
+    onActiveChanged: clearInactiveDockFocus()
     onActiveFocusItemChanged: Qt.callLater(shellWindow.recordDockKeyboardFocus)
     Connections {
         target: desktop

@@ -140,19 +140,16 @@ def exercise(desk, scale, preference, marker, record, *, settings_round_trip, em
          'the compositor routes the pointer back to the Dock')
     move(*hover)
     wait(lambda: entry()['icon_scale'] >= 1.3, 'moving back to the same icon reenables magnification')
-    desk.send('click', 1)
-    wait(marker.is_file, 'a real click on the same icon launches its fixture application')
-    record('right click, Escape and left click work at the original Dock coordinates')
-    move(*outside)
-    wait(lambda: entry()['icon_scale'] == 1, 'the pointer leaves the icon after app launch')
-    move(*hover)
-    wait(lambda: entry()['icon_scale'] >= 1.3, 'the icon magnifies before keyboard entry')
     desk.send('key', 'Super_L+F6')
     wait(lambda: desk.state()['dock_keyboard']['active'] and entry()['icon_scale'] == 1,
          'real Dock keyboard navigation restores the normal icon size')
     desk.send('key', 'Escape')
     wait(lambda: not desk.state()['dock_keyboard']['active'], 'Escape leaves Dock keyboard navigation')
     record('keyboard navigation suppresses the pointer effect until Escape')
+    assert desk.control.request('metrics')['pointer_window'] == panel['id']
+    desk.send('click', 1)
+    wait(marker.is_file, 'the first click without moving after Escape launches the pinned target')
+    record('the first stationary pointer click after Escape launches the pinned target')
 
     if settings_round_trip:
         wait(lambda: desk.window(SETTINGS)['active'], 'Settings keeps focus after the fixture exits')
@@ -176,7 +173,8 @@ def main():
     parser.add_argument('--reduced-motion', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
-    result = dict(args=vars(args), passed=False, checks=[])
+    result = dict(args=vars(args), passed=False, checks=[],
+                  verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
     base = Path(tempfile.mkdtemp(prefix='dock-magnification-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
 
