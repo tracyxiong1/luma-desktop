@@ -162,6 +162,7 @@ def main():
     parser.add_argument('--narrow', action='store_true', help='use a 320×360 native output')
     parser.add_argument('--scheme', default='light', choices=('light', 'dark'))
     parser.add_argument('--scale', default=1.5, type=float, choices=(1, 1.5, 2))
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     if args.narrow and args.remote_input:
         parser.error('--narrow uses a native output below the remote size minimum')
@@ -176,6 +177,11 @@ def main():
         print(name, flush=True)
 
     try:
+        product, bundle, launch = ROOT, None, SESSION['launch']
+        if args.installed_bundle:
+            product, bundle, launch = SESSION['installed_launch'](*args.installed_bundle)
+            result['installed_bundle'] = {name: bundle[name] for name in ('name', 'commit', 'profile')}
+        profile_name = bundle['profile'] if bundle else 'release'
         with tempfile.TemporaryDirectory(prefix='dock-name-profile-') as temporary:
             home, profile = (Path(temporary)/name for name in ('home', 'profile'))
             home.mkdir(mode=0o700)
@@ -188,11 +194,15 @@ def main():
             for identity, name in (SHORT, LONG):
                 install_fixture_entry(profile/'data', identity, name, ['/usr/bin/true'], visible=True)
             run = base/'session'
-            with SESSION['launch'](run, home, profile, remote=args.remote_input,
-                                   extra_args=('--profile', 'release')) as (process, session), \
+            with launch(run, home, profile, remote=args.remote_input,
+                        extra_args=('--profile', profile_name)) as (process, session), \
                     ControlClient(session['runtime']) as control:
                 result['compositor'] = session['compositor_build']
-                result['shell_sha256'] = hashlib.sha256((ROOT/'shell/Shell.qml').read_bytes()).hexdigest()
+                result['shell_sha256'] = hashlib.sha256((product/'shell/Shell.qml').read_bytes()).hexdigest()
+                if bundle:
+                    assert Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True) == (
+                        product/'target'/profile_name/'luma-compositor')
+                    assert Path('/proc', str(session['shell_pid']), 'cwd').resolve(strict=True) == product
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
                     exercise(SESSION['Desktop'](run, session, control, remote), args.dock_position,
