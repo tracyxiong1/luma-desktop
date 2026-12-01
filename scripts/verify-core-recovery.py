@@ -25,9 +25,17 @@ from validation_remote import RemoteInput
 ROOT = Path(__file__).resolve().parents[1]
 LOCK = runpy.run_path(str(ROOT/'scripts/verify-session-lock.py'))
 EXIT = runpy.run_path(str(ROOT/'scripts/verify-core-session-exit.py'))
+LAYOUT = runpy.run_path(str(ROOT/'scripts/verify-window-layout-recovery.py'))
 HELPERS = LOCK['HELPERS']
 FILES = 'org.luma.Files'
 BLACK = ((0, 0),) * 3
+
+
+def source_hashes():
+    paths = (Path(__file__), ROOT/'scripts/core_recovery.py', ROOT/'scripts/verify-session-lock.py',
+             ROOT/'scripts/verify-core-session-exit.py', ROOT/'scripts/sessionctl.py')
+    return LAYOUT['sources']() | {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
+                                 for path in paths}
 
 
 def ready(process, run, generation):
@@ -54,6 +62,31 @@ def private_display(session):
     return backend
 
 
+def submit_fullscreen_exit(desk, window, journal, stack, remote_input):
+    previous_layout = dict(tile='right') if remote_input else dict(maximized=True)
+    operation = 'tile_right' if remote_input else 'maximize'
+    LAYOUT['action'](desk, window, operation)
+    LAYOUT['mode'](desk, window['id'], **previous_layout)
+    LAYOUT['action'](desk, window, 'fullscreen')
+    fullscreen = LAYOUT['mode'](desk, window['id'], maximized=not remote_input, fullscreen=True)
+    expected = dict(base={'tiled': 'right'} if remote_input else 'maximized', fullscreen=True)
+    LAYOUT['checkpoint'](desk, journal, 1, expected)
+    saved = journal.read_bytes()
+
+    stack.enter_context(LAYOUT['pause_files'](window['pid']))
+    reply = LAYOUT['action'](desk, fullscreen, 'unfullscreen')['window_action']
+    assert reply['action_state'] == 'submitted', reply
+    return fullscreen, saved, previous_layout
+
+
+def pending_fullscreen_exit(desk, fullscreen, journal, saved):
+    state = LAYOUT['files'].by_id(desk.control, fullscreen['id'])
+    fields = ('pid', 'window_generation', 'workspace', 'maximized', 'fullscreen', 'tile',
+              'x', 'y', 'width', 'height', 'buffer')
+    assert state['layout_pending'] and all(state[field] == fullscreen[field] for field in fields), state
+    assert journal.read_bytes() == saved
+
+
 def protected_recovery(base, binary, remote_input, fault, record, options, built):
     run, home, profile, commands = (base/name for name in ('run', 'home', 'profile', 'commands'))
     home.mkdir(parents=True, mode=0o700)
@@ -64,6 +97,8 @@ def protected_recovery(base, binary, remote_input, fault, record, options, built
     locker.write_text('#!/bin/sh\nexec '+shlex.join([str(binary), str(commands)])+'\n')
     locker.chmod(0o700)
     flags = ('--recover-core', '--session-locker', str(locker), '--with-x11')
+    layout_journal = profile/'state/window-placements.json'
+    layout = None
 
     with HELPERS['launch'](run, home, profile, remote=remote_input, restore_apps=True,
                            demo=False, extra_args=flags, **options) as (process, first), ExitStack() as pids:
@@ -97,12 +132,17 @@ def protected_recovery(base, binary, remote_input, fault, record, options, built
                  'real Files navigates')
             wait(lambda: FILES+'.desktop' in HELPERS['read'](profile/'state/applications.json').get('applications', []),
                  'mapped Files profile saved')
+            if fault == 'compositor':
+                layout = submit_fullscreen_exit(desk, window, layout_journal, pids, remote_input)
             desk.send('keydown', 'Super_L', 'key', 'l', 'keyup', 'Super_L')
             wait(lambda: control.request('metrics')['session_lock'] == 'locked', 'initial Core locks')
             wait(lambda: (commands/'locked').is_file(), 'initial client receives the locked event')
             old_locker = int((commands/'pid').read_text())
             locker_descriptor = pidfd(pids, old_locker)
             (commands/'locked').unlink()
+            if layout:
+                fullscreen, saved, previous_layout = layout
+                pending_fullscreen_exit(desk, fullscreen, layout_journal, saved)
             signal.pidfd_send_signal(old_display if fault == 'display_backend' else old_core, signal.SIGKILL)
 
         second = ready(process, run, 2)
@@ -114,6 +154,9 @@ def protected_recovery(base, binary, remote_input, fault, record, options, built
         failed = HELPERS['read'](first_dir/'session.json')
         assert failed['session_status'] == 'failed' and failed['session_failure']['component'] == fault
         assert failed['session_failure']['exit_code'] == -signal.SIGKILL
+        if layout:
+            assert layout_journal.read_bytes() == saved
+            assert not Path('/proc', str(fullscreen['pid'])).exists()
         for descriptor in (old_core, old_shell, old_xwayland, old_display, locker_descriptor):
             wait(lambda: select.select([descriptor], [], [], 0)[0], 'old Core, Shell, displays and locker retired')
         assert all(path_identity(path) != identity for path, identity in old_paths.items())
@@ -174,6 +217,24 @@ def protected_recovery(base, binary, remote_input, fault, record, options, built
                                 'restored Files reopens the persisted folder')
                 wait(lambda: restored['id'] in control.request('metrics')['presented_windows'],
                      'restored Files is presented after unlock')
+                if layout:
+                    restored = LAYOUT['mode'](desk, restored['id'], maximized=not remote_input, fullscreen=True)
+                    assert layout_journal.read_bytes() == saved
+                    record('automatic Core recovery presents the last committed fullscreen after unlock')
+                    LAYOUT['action'](desk, restored, 'unfullscreen')
+                    LAYOUT['mode'](desk, restored['id'], **previous_layout)
+                    base_layout = {'tiled': 'right'} if remote_input else 'maximized'
+                    LAYOUT['checkpoint'](desk, layout_journal, 1, dict(base=base_layout, fullscreen=False))
+                    destination = target/'After'
+                    destination.mkdir()
+                    LAYOUT['files'].activate(desk, restored)
+                    desk.send('key', 'ctrl+l', 'type', '--clearmodifiers', '--', str(destination))
+                    wait(lambda: HELPERS['read'](run/'files-state.json').get('ui', {}).get('addressText') == str(destination),
+                         'replacement Files receives the new folder address')
+                    desk.send('key', 'Return')
+                    LAYOUT['application'].expect_tabs(run, [destination], 0)
+                    assert LAYOUT['files'].by_id(control, restored['id'])['pid'] == restored['pid']
+                    record('fresh input exits to the saved underlying layout and navigates the replacement Files')
                 wait(lambda: any(w['backend'] == 'x11' and w['pid'] == second['x11_pid'] and w['visible']
                                  for w in desk.state()['windows']), 'replacement XWayland presents its own client')
                 record('after the new lock authorizes access the restored Files window shows its original folder')
@@ -186,6 +247,12 @@ def protected_recovery(base, binary, remote_input, fault, record, options, built
         assert not Path(second['runtime']).exists() and not (run/'remote-url').exists()
         assert not (run/'generation-003').exists()
         record('an operator stop retires the replacement and ends recovery without another Core')
+        if layout:
+            return dict(input='authenticated RFB' if remote_input else 'native XTEST',
+                        underlying_layout=base_layout, journal_sha256=hashlib.sha256(saved).hexdigest(),
+                        supervisor_pid=second['session_pid'], old_core=first['compositor_pid'],
+                        new_core=second['compositor_pid'], exit_code=failed['session_failure']['exit_code'],
+                        old_files=fullscreen['pid'], new_files=restored['pid'])
 
 
 def circuit(base, record, options, built):
@@ -260,9 +327,10 @@ def main():
         ])
     base = Path(tempfile.mkdtemp(prefix='core-recovery-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
-    result = dict(passed=False, checks=[], core_builds=[])
+    result = dict(passed=False, checks=[], core_builds=[], source_sha256=source_hashes(), gpu_validation=False)
     if bundle:
         result['bundle_commit'] = bundle['commit']
+        result['bundle_payload_sha256'] = bundle['payload']['sha256']
 
     def record(name):
         result['checks'].append(name)
@@ -282,13 +350,17 @@ def main():
         assert invalid.returncode == 2 and '--recover-core requires --session-profile' in invalid.stderr
         record('automatic recovery requires a private profile')
         binary, _ = LOCK['build_fixture'](base)
-        protected_recovery(base/'native', binary, False, 'compositor', record, options, built)
-        protected_recovery(base/'rfb', binary, True, 'compositor', record, options, built)
+        result['pending_layouts'] = [
+            protected_recovery(base/'native', binary, False, 'compositor', record, options, built),
+            protected_recovery(base/'rfb', binary, True, 'compositor', record, options, built),
+        ]
         protected_recovery(base/'display-native', binary, False, 'display_backend', record, options, built)
         protected_recovery(base/'display-rfb', binary, True, 'display_backend', record, options, built)
         circuit(base/'circuit', record, options, built)
         terminal_cases(base/'terminal', record, options, built)
         assert len(set(result['core_builds'])) == 1 and reference == EXIT['reference_display']()
+        assert source_hashes() == result['source_sha256']
+        result['reference_unchanged'] = True
         record('all attempts use isolated displays while the reference display is preserved')
         result['passed'] = True
     finally:
