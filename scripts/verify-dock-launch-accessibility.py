@@ -42,9 +42,13 @@ def exercise(desk, accessibility, orca, result, record, *, position, retry_menu)
     def app():
         return next((row for row in shell().get('dock_applications', []) if row['desktop_id'] == ENTRY), None)
 
-    def launch():
+    def launches():
         rows = SESSION['read'](run/'application-service-state.json').get('launches', [])
-        return next((row for row in reversed(rows) if row['desktop_id'] == ENTRY), None)
+        return [row for row in rows if row['desktop_id'] == ENTRY]
+
+    def launch():
+        rows = launches()
+        return rows[-1] if rows else None
 
     def retry_from_menu(failed, original):
         def menu():
@@ -78,7 +82,8 @@ def exercise(desk, accessibility, orca, result, record, *, position, retry_menu)
         desk.send('key', 'Escape', 'keyup', 'Return')
         wait(lambda: not menu().get('visible') and shell()['launch_actions']['presses'] == 0
              and view()['dock_focus'] == f'application:{failed["id"]}', 'dismissal retires the original Retry press')
-        assert launch()['instance'] == original['instance'] and launch()['exit_code'] == 28
+        history = launches()
+        assert len(history) == 1 and history[0]['instance'] == original['instance'] and history[0]['exit_code'] == 28
         record('the real failed menu shows the exit reason and Escape cancels a held Retry without launching')
 
         fresh = open_retry()
@@ -280,6 +285,8 @@ def exercise(desk, accessibility, orca, result, record, *, position, retry_menu)
     probe = run/'applications'/retry['instance']/'probe.json'
     wait(lambda: SESSION['read'](probe).get('windows', [{}])[0].get('text') == 'retry succeeded',
          'actual input reaches the retried window')
+    if retry_menu:
+        assert [item['instance'] for item in launches()] == [original['instance'], retry['instance']]
     record('retry launches a fresh app and its Dock control activates the editable window',
            window=window['id'], node=running, speech=spoken)
     if vertical:
