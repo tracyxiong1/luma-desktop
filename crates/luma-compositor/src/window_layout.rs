@@ -1,5 +1,5 @@
 //! Floating, tiled, work-area fill and fullscreen geometry transactions.
-use std::time::Duration;
+use std::{collections::VecDeque, time::Duration};
 
 use smithay::{
     desktop::{space::SpaceElement, Window, WindowSurfaceType},
@@ -19,6 +19,7 @@ use smithay::{
 
 use crate::{
     tiling::{fit_wayland_size, maximize_wayland_size, size_refusal, Tile, TileDrag},
+    window_placement::LayoutCheckpoint,
     Luma,
 };
 
@@ -178,6 +179,7 @@ pub struct WindowLayout {
     pub(crate) transfer_output: Option<Output>,
     pub(crate) fullscreen_transfer: bool,
     layout_frame: Option<LayoutFrame>,
+    layout_checkpoints: VecDeque<(Serial, LayoutCheckpoint)>,
     pub(crate) before_output_fit: Option<Size<i32, Logical>>,
 }
 
@@ -1135,6 +1137,17 @@ impl Luma {
         layout.configured_tile = configured_tile;
         layout.configured_floating_fit = configured_floating_fit;
         layout.waiting_for_tile_buffer = false;
+        if layout.save_on_commit && self.owns_window_placement(window) {
+            if let Some(checkpoint) = LayoutCheckpoint::for_layout(&layout) {
+                if layout
+                    .layout_checkpoints
+                    .back()
+                    .is_none_or(|(_, previous)| *previous != checkpoint)
+                {
+                    layout.layout_checkpoints.push_back((serial, checkpoint));
+                }
+            }
+        }
         self.window_layouts.insert(window.clone(), layout);
         self.needs_redraw = true;
     }
@@ -1242,6 +1255,7 @@ impl Luma {
             layout.applied_tile = layout.configured_tile;
             layout.pending = None;
             layout.waiting_for_tile_buffer = false;
+            layout.layout_checkpoints.clear();
         }
         if let Some(mut frame) = layout.layout_frame.take() {
             if !latest_committed {
@@ -1323,6 +1337,19 @@ impl Luma {
         if remember {
             self.save_committed_window_layout(window, &layout);
             layout.save_on_commit = false;
+        } else if !latest_committed && root_contents_committed {
+            let checkpoints = &mut self
+                .window_layouts
+                .get_mut(window)
+                .unwrap()
+                .layout_checkpoints;
+            // One frame may acknowledge several queued configures. Checkpoint
+            // the last layout covered by that frame and retire its predecessors.
+            let covered = checkpoints
+                .partition_point(|(serial, _)| current.is_some_and(|ack| *serial <= ack));
+            if let Some((_, checkpoint)) = checkpoints.drain(..covered).last() {
+                self.save_presented_layout_checkpoint(window, checkpoint);
+            }
         }
         if latest_committed {
             layout.commit_floating_fit();

@@ -98,6 +98,33 @@ impl SavedLayout {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) struct LayoutCheckpoint {
+    mode: SavedLayout,
+    floating: Option<Rectangle<i32, Logical>>,
+}
+
+impl LayoutCheckpoint {
+    pub(crate) fn for_layout(layout: &WindowLayout) -> Option<Self> {
+        let base = match layout.maximized {
+            (true, true) => BaseLayout::Maximized,
+            (true, false) => BaseLayout::MaximizedHorizontal,
+            (false, true) => BaseLayout::MaximizedVertical,
+            (false, false) => layout.tile.map_or(BaseLayout::Floating, BaseLayout::Tiled),
+        };
+        let mode = SavedLayout {
+            base,
+            fullscreen: layout.fullscreen,
+        };
+        let floating = if mode.is_floating() && layout.configured_floating_fit.is_none() {
+            None
+        } else {
+            Some(layout.floating?)
+        };
+        Some(Self { mode, floating })
+    }
+}
+
 fn is_false(value: &bool) -> bool {
     !value
 }
@@ -1248,21 +1275,32 @@ impl Luma {
         }
     }
 
+    pub(crate) fn owns_window_placement(&self, window: &Window) -> bool {
+        self.placement_key(window)
+            .is_some_and(|(key, _)| self.window_placements.owners.get(&key) == Some(window))
+    }
+
+    pub(crate) fn save_presented_layout_checkpoint(
+        &mut self,
+        window: &Window,
+        checkpoint: LayoutCheckpoint,
+    ) {
+        let mode = checkpoint.mode;
+        let expected_tile = match mode.base {
+            BaseLayout::Tiled(tile) => Some(tile),
+            _ => None,
+        };
+        if mode.fullscreen == self.window_is_fullscreen(window)
+            && (mode.base == BaseLayout::Maximized) == self.window_is_maximized(window)
+            && (mode.fullscreen || self.window_tile(window) == expected_tile)
+        {
+            self.save_profile_geometry(window, checkpoint.floating, mode);
+        }
+    }
+
     pub(crate) fn save_committed_window_layout(&mut self, window: &Window, layout: &WindowLayout) {
-        let base = match layout.maximized {
-            (true, true) => BaseLayout::Maximized,
-            (true, false) => BaseLayout::MaximizedHorizontal,
-            (false, true) => BaseLayout::MaximizedVertical,
-            (false, false) => layout.tile.map_or(BaseLayout::Floating, BaseLayout::Tiled),
-        };
-        let saved = SavedLayout {
-            base,
-            fullscreen: layout.fullscreen,
-        };
-        if saved.is_floating() && layout.configured_floating_fit.is_none() {
-            self.save_profile_geometry(window, None, saved);
-        } else if let Some(floating) = layout.floating {
-            self.save_profile_geometry(window, Some(floating), saved);
+        if let Some(checkpoint) = LayoutCheckpoint::for_layout(layout) {
+            self.save_profile_geometry(window, checkpoint.floating, checkpoint.mode);
         }
     }
 

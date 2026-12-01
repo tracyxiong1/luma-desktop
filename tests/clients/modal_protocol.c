@@ -55,6 +55,7 @@ static uint32_t press_serial;
 static int keyboard_focus = -1, pointer_focus = -1, sequence;
 static const char *destination;
 static const char *title_prefix;
+static const char *app_id;
 static bool fit_configures;
 static bool track_fractional_scale;
 
@@ -311,7 +312,7 @@ static void show(int id, int parent, int modal) {
     w->visible = true;
     w->first_buffer_scale = 0;
     char title[64]; snprintf(title,sizeof title,"%s %d",title_prefix,id);
-    xdg_toplevel_set_title(w->top,title); xdg_toplevel_set_app_id(w->top,"org.luma.ModalProtocol");
+    xdg_toplevel_set_title(w->top,title); xdg_toplevel_set_app_id(w->top,app_id);
     xdg_toplevel_set_parent(w->top,parent < 0 ? NULL : windows[parent].top);
     if (!w->dialog) w->dialog = xdg_wm_dialog_v1_get_xdg_dialog(dialogs,w->top);
     if (modal) xdg_dialog_v1_set_modal(w->dialog); else xdg_dialog_v1_unset_modal(w->dialog);
@@ -353,9 +354,11 @@ static void create(int id, int parent, int modal) { create_on(id, parent, modal,
 int main(void) {
     destination = getenv("LUMA_MODAL_PROTOCOL_LOG"); if (!destination) return 2;
     title_prefix = getenv("LUMA_MODAL_PROTOCOL_TITLE");
+    app_id = getenv("LUMA_MODAL_PROTOCOL_APP_ID");
     fit_configures = getenv("LUMA_MODAL_PROTOCOL_FIT_CONFIGURES") != NULL;
     track_fractional_scale = getenv("LUMA_MODAL_PROTOCOL_FRACTIONAL_SCALE") != NULL;
     if (!title_prefix) title_prefix = "Luma Protocol";
+    if (!app_id) app_id = "org.luma.ModalProtocol";
     display = wl_display_connect(NULL); if (!display) return 3;
     struct wl_registry *registry = wl_display_get_registry(display);
     wl_registry_add_listener(registry,&registry_listener,NULL);

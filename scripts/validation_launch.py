@@ -76,12 +76,12 @@ class LaunchedFixture:
         return wait(claimed,'actual worker claims all original fixture windows')
 
 
-def launch_fifo_fixture(control,session,run,send_input,*,desktop_id,name,argv,app_ids,environment=None):
+def launch_fifo_fixture(control,session,run,send_input,*,desktop_id,name,argv,app_ids,environment=None,data_home=None):
     fifo=run/(desktop_id+'.stdin')
     os.mkfifo(fifo,0o600)
     command=['/usr/bin/env',*[key+'='+str(value)for key,value in(environment or{}).items()],
         '/usr/bin/python3',str(ROOT/'tests/clients/stdin_fixture.py'),str(fifo),*map(str,argv)]
-    install_fixture_entry(run/'data',desktop_id,name,command,visible=True,app_ids=app_ids)
+    install_fixture_entry(data_home or run/'data',desktop_id,name,command,visible=True,app_ids=app_ids)
     def diagnostic():
         path=run/'shell-state.json'
         return json.loads(path.read_text())if path.exists()else{}
