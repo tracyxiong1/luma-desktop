@@ -20,6 +20,7 @@ ROOT = Path(__file__).resolve().parents[1]
 SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 APP_ID = 'org.luma.Settings'
 DESKTOP_ID = APP_ID + '.desktop'
+FIXTURE_DESKTOP_ID = 'org.luma.SettingsFirstFrameProbe.desktop'
 
 
 def delay_settings_connection(run, hold, product):
@@ -53,7 +54,8 @@ raise SystemExit(main())
     entry = data/'applications'/DESKTOP_ID
     argv = read_entry(DESKTOP_ID, entry, {}).argv({})
     argv[argv.index(str(product/'settings/main.py'))] = str(wrapper)
-    install_fixture_entry(data, DESKTOP_ID, 'System Settings', argv,
+    # Keep the real entry available for the connected first-frame check.
+    install_fixture_entry(data, FIXTURE_DESKTOP_ID, 'System Settings first-frame probe', argv,
                           visible=True, app_ids=[APP_ID])
 
 
@@ -69,31 +71,37 @@ def exercise(desk, remote, result, record, product):
     area = output['work_area']
     result['work_area'] = area
     hold = desk.run/'settings-layout.hold'
+    hold.touch()
     delay_settings_connection(desk.run, hold, product)
 
     def view():
         return SESSION['read'](desk.run/'display-settings.json')
 
-    def shown(label, width, height):
-        mapped = desk.open_app('System Settings', APP_ID)
+    def launched(window):
+        return next((row for row in SESSION['read'](desk.run/'application-service-state.json').get('launches', [])
+                     if (row['desktop_id'], row['pid']) == (window['launch_desktop_id'], window['pid'])), None)
+
+    def shown(label, width, height, desktop_id):
+        mapped = desk.open_app('System Settings', APP_ID, desktop_id=desktop_id)
         wait(lambda: mapped['id'] in desk.control.request('metrics')['presented_windows'],
              'the original Settings buffer is presented')
         observed = desk.window(APP_ID)
-        result[label] = {k:observed[k] for k in ('id','pid','x','y','width','height','buffer')}
+        assert (observed['id'], observed['pid']) == (mapped['id'], mapped['pid'])
+        result[label] = view = {k: observed[k] for k in ('id','pid','x','y','width','height','buffer')}
+        view['launch_desktop_id'] = desktop_id
+        wait(lambda: launched(view), 'the worker records the actual Settings launch entry')
         assert (observed['width'], observed['height']) == (width, height), result[label]
         assert area['x'] <= observed['x'] and observed['x'] + width <= area['x'] + area['width']
         assert area['y'] <= observed['y'] and observed['y'] + height <= area['y'] + area['height']
-        return observed
+        return view
 
     def close(window):
         desk.control_click('display-settings.json', APP_ID, 'close')
         wait(lambda: not desk.window(APP_ID), 'the real title-bar Close removes Settings')
-        wait(lambda: any(row.get('pid') == window['pid'] and row.get('exit_code') == 0
-                         for row in SESSION['read'](desk.run/'application-service-state.json').get('launches', [])),
+        wait(lambda: (row := launched(window)) and row['exit_code'] == 0,
              'the application worker sees Settings exit normally')
 
-    hold.touch()
-    fallback = shown('fallback', 320, 300)
+    fallback = shown('fallback', 320, 300, FIXTURE_DESKTOP_ID)
     wait(lambda: hold.with_suffix('.observed').exists() and view().get('model', {}).get('ready') is False,
          'Settings still has no work-area connection')
     record('Settings has a usable compact first frame with its work-area connection withheld')
@@ -107,7 +115,7 @@ def exercise(desk, remote, result, record, product):
     close(fallback)
     record('the compact window reconnects and Appearance and Close remain reachable')
 
-    fitted = shown('observed', area['width'], area['height'])
+    fitted = shown('observed', area['width'], area['height'], DESKTOP_ID)
     wait(lambda: view().get('model', {}).get('ready'), 'fresh Settings reports the actual output')
     close(fitted)
     record('the normal Settings launch presents the actual work-area dimensions and closes normally')
