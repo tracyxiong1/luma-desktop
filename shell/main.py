@@ -2520,6 +2520,8 @@ def main():
     app.setDesktopFileName("org.luma.Probe" if args.demo else "org.luma.Shell")
     app.setApplicationName("Luma Notes" if args.demo else "Luma")
     appearance = Appearance(app)
+    if not args.demo:
+        trace_startup('appearance')
     note_outputs = OutputObserver(app) if args.demo else None
     note_mode = os.environ.get('LUMA_MANAGED_NOTES')
     if args.demo and note_mode in ('save', 'restore'):
@@ -2539,6 +2541,7 @@ def main():
     engine.rootContext().setContextProperty("probe", probe)
     desktop = None if args.demo else Desktop(appearance, health_channel)
     if desktop:
+        trace_startup('desktop')
         engine.addImageProvider(PROVIDER, ApplicationIcons())
         from audio_output import AudioOutput
         from bluetooth_status import BluetoothStatus

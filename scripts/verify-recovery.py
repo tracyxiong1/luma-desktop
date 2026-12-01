@@ -40,7 +40,8 @@ def original_windows(state, pids):
 def startup_phases(log, started):
     points = {stage: int(stamp) for stage, stamp in
               re.findall(r'^Shell startup (\w+) (\d+)$', log.read_text(), re.MULTILINE)}
-    order = ('entry', 'imports', 'gui', 'qml_begin', 'qml_loaded', 'ready')
+    initialization = ('appearance', 'desktop') if 'appearance' in points else ()
+    order = ('entry', 'imports', 'gui', *initialization, 'qml_begin', 'qml_loaded', 'ready')
     stamps = [started, *(points[name] for name in order)]
     # The child can enter Python before the supervisor stamps the completed spawn.
     assert stamps[1:] == sorted(stamps[1:]), points
@@ -67,11 +68,13 @@ def main():
     run = ROOT/'.local/verification'/f'recovery-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     source_files = [Path(__file__), *sorted((ROOT/'shell').glob('*.py')),
                     *sorted((ROOT/'shell').glob('*.qml')), ROOT/'ui/tokens.json',
+                    ROOT/'dependencies/fonts/source.json',
                     *[ROOT/'scripts'/name for name in ('run-session.py', 'run-session.sh', 'control_client.py',
                                                       'control_frames.py', 'validation_launch.py',
                                                       'validation_remote.py', 'validation_dock.py',
                                                       'validation_shell_supervision.py', 'capture.py',
-                                                      'output_observer.py', 'validation.py')],
+                                                      'output_observer.py', 'validation.py',
+                                                      'appearance.py', 'typography.py', 'font_profile.py')],
                     ROOT/'tests/clients/switcher_budget.py', ROOT/'tests/clients/stdin_fixture.py',
                     *[ROOT/'remote'/name for name in ('gateway.py', 'input_owner.py', 'transport.py')],
                     *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
