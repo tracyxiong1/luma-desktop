@@ -8,6 +8,7 @@ import re
 import runpy
 import shutil
 import subprocess
+import sys
 import tempfile
 import traceback
 
@@ -15,6 +16,7 @@ from application_model import install_fixture_entry
 from capture import capture
 from control_client import ControlClient
 from desktop_catalog import read_entry
+from releasectl import Releases
 from terminal_session import APP_ID as TERMINAL
 from validation import wait
 from validation_dock import activate_window_menu
@@ -31,6 +33,66 @@ def install_chrome(desk, home, browser, page):
         '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
         '--disable-component-update', f'--user-data-dir={home/"chrome"}', '--window-size=1100,760', page,
     ], visible=True, app_ids=[CHROME])
+
+
+def exercise_default_chrome(desk, remote, home, browser, result):
+    assert remote.http('/session')[2]['follow_window']
+    sizes = [(1280, 800), (1280, 560), (820, 868), (640, 480), (1280, 800)]
+
+    def resize(width, height):
+        reply = remote.configure_output(width, height, 1)
+
+        def presented():
+            output = desk.state()['outputs'][0]
+            if (output['width'], output['height'], output['presented_configuration_id']) == (
+                    width, height, reply['configuration_id']):
+                return output['work_area']
+
+        return wait(presented, f'default output presents {width}x{height}')
+
+    page = home/'chrome-size.html'
+    page.write_text('''<!doctype html><meta charset="utf-8">
+<script>
+function report() { document.title = 'Chrome size ' + innerWidth + 'x' + innerHeight; }
+addEventListener('load', report);
+addEventListener('resize', report);
+</script><p>Chrome resize check</p>
+''')
+    area = resize(*sizes[0])
+    install_chrome(desk, home, browser, page.as_uri())
+    original = desk.open_app('Google Chrome', CHROME, desktop_id=CHROME_DESKTOP)
+    activate_window_menu(desk.control, desk.run, original['id'], desk.send, operation='maximize')
+    toolbar_height = None
+    result['samples'] = []
+    for index, (width, height) in enumerate(sizes):
+        if index:
+            area = resize(width, height)
+
+        def filled():
+            window = desk.window(CHROME)
+            if not window or (window['id'], window['pid']) != (original['id'], original['pid']):
+                return None
+            if not window['maximized'] or window['layout_pending']:
+                return None
+            if any(window[key] != area[key] for key in ('x', 'y', 'width', 'height')):
+                return None
+            size = re.match(r'Chrome size (\d+)x(\d+) - ', window['title'])
+            if not size:
+                return None
+            viewport = list(map(int, size.groups()))
+            if viewport[0] != width or (toolbar_height is not None and viewport[1] != area['height'] - toolbar_height):
+                return None
+            if window['id'] in desk.control.request('metrics')['presented_windows']:
+                return window, viewport
+
+        window, viewport = wait(filled, f'the same Chrome window presents the {width}x{height} work area and viewport')
+        if toolbar_height is None:
+            toolbar_height = area['height'] - viewport[1]
+            assert 0 < toolbar_height < 200
+        fields = ('id', 'pid', 'title', 'x', 'y', 'width', 'height', 'buffer')
+        result['samples'].append(dict(output=[width, height], work_area=area, viewport=viewport,
+                                      chrome_window={key: window[key] for key in fields}))
+        result['checks'].append(f'the same Chrome window fits the {width}x{height} default output')
 
 
 def exercise(desk, remote, home, browser, live_output, result):
@@ -673,7 +735,10 @@ def main():
     modes.add_argument('--compact-minimum', action='store_true', help='shrink a dual output below the Chrome window minimum')
     modes.add_argument('--compact-fill', action='store_true', help='fill a primary work area below the Chrome minimum size')
     modes.add_argument('--compact-secondary', action='store_true', help='move an oversized fullscreen Chrome window to a 2x secondary')
+    modes.add_argument('--active-bundle', type=Path, metavar='STORE',
+                       help='check Chrome width and height through the selected release and its default remote entry')
     args = parser.parse_args()
+    remote_input = args.remote_input or args.active_bundle is not None
     base = ROOT/'.local/verification'
     report = Path(tempfile.mkdtemp(prefix='floating-window-fit-', dir=base))
     print(report, flush=True)
@@ -687,7 +752,7 @@ def main():
              'crates/luma-compositor/src/pointer_focus.rs', 'scripts/validation_dock.py', 'scripts/capture.py',
              'crates/luma-compositor/src/shell_actions.rs', 'shell/Shell.qml', 'shell/window_actions.py',
              'scripts/verify-floating-window-fit.py')
-    result = dict(passed=False, remote=args.remote_input, live_output=args.live_output,
+    result = dict(passed=False, remote=remote_input, live_output=args.live_output,
                   compact_minimum=args.compact_minimum, compact_fill=args.compact_fill,
                   compact_secondary=args.compact_secondary,
                   checks=[], windows={}, first_mapped={}, after_change={}, observed={},
@@ -701,20 +766,39 @@ def main():
             flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
         if args.compact_secondary:
             flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '2')
-        if not args.remote_input:
+        if not remote_input:
             flags += ('--max-output-size', '3200x2400')
+        product, launcher = ROOT, None
+        if args.active_bundle:
+            releases = Releases(args.active_bundle)
+            selection = releases.state()
+            assert selection['active'], 'Select a complete release before running the default entry check'
+            product, manifest = releases.validate(selection['active'])
+            launcher = [sys.executable, '-B', str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
+                        'launch', '--']
+            flags = ('--with-screen-cast',)
+            result['selection'] = selection
+            result['bundle'] = dict(name=manifest['name'], commit=manifest['commit'],
+                                    payload_sha256=manifest['payload']['sha256'])
         with tempfile.TemporaryDirectory(prefix='luma-floating-window-fit-') as directory:
             home = Path(directory)
             (home/'.bashrc').write_text("PS1='luma$ '\n: > \"$HOME/terminal-ready\"\n")
             run = report/'session'
-            with SESSION['launch'](run, home, None, demo=False, remote=args.remote_input,
-                                   extra_args=flags, extra_env={'SHELL': '/bin/bash'}) as (process, session):
+            with SESSION['launch'](run, home, None, demo=False, remote=remote_input, session_root=product,
+                                   launcher=launcher, extra_args=flags,
+                                   extra_env={'SHELL': '/bin/bash'}) as (process, session):
                 result['core'] = session['compositor_build']
+                if args.active_bundle:
+                    binary = Path('/proc', str(session['compositor_pid']), 'exe')
+                    assert binary.resolve(strict=True) == product/'target'/manifest['profile']/'luma-compositor'
+                    assert hashlib.sha256(binary.read_bytes()).hexdigest() == result['core']['sha256']
                 with ControlClient(session['runtime']) as control:
-                    remote = RemoteInput(session, run, control) if args.remote_input else None
+                    remote = RemoteInput(session, run, control) if remote_input else None
                     try:
                         desk = SESSION['Desktop'](run, session, control, remote)
-                        if args.compact_secondary:
+                        if args.active_bundle:
+                            exercise_default_chrome(desk, remote, home, browser, result)
+                        elif args.compact_secondary:
                             exercise_compact_secondary(desk, home, browser, result)
                         elif args.compact_minimum or args.compact_fill:
                             exercise_compact_minimum(desk, home, browser, result, args.compact_fill)
@@ -724,6 +808,9 @@ def main():
                         if remote:
                             remote.close(control)
             assert process.returncode == 0
+        if args.active_bundle:
+            assert releases.state() == selection
+            assert releases.validate(selection['active']) == (product, manifest)
         result['passed'] = True
     except Exception:
         result['error'] = traceback.format_exc()
