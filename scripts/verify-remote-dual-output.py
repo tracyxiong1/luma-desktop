@@ -243,6 +243,7 @@ def exercise_churn(desk, report, viewport, leases, secondary_scale, click_probe,
 def exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_scale, click_probe, record):
     page = desk.page
     toggle = page.locator('#secondary-display')
+    preview = page.locator('#preview-output')
     requests = []
 
     def track(request):
@@ -285,6 +286,8 @@ def exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_sca
     page.keyboard.press('F11')
     fullscreen(right)
     assert toggle.is_visible() and toggle.inner_text() == '断开副屏'
+    preview.select_option('secondary')
+    assert page.locator('.preview-frame').get_attribute('data-cropped') is not None
     assert desk.control.request('set_virtual_secondary_connected', connected=False)['status'] == 'rejected'
     assert post('/output/secondary', dict(lease=leases[-1], sequence=300000, connected='false')) == 400
 
@@ -317,6 +320,7 @@ def exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_sca
     assert (only['width'], only['height']) == (canvas['width'], canvas['height'])
     assert toggle.inner_text() == '连接副屏'
     assert toggle.evaluate('(element) => document.activeElement === element')
+    assert preview.is_hidden() and page.locator('.preview-frame').get_attribute('data-cropped') is None
     detached_screens = qt_output_geometry(report, only)['screens']
     restored = desk.window(dual.APP)
     assert (restored['id'], restored['pid']) == (original['id'], original['pid']) and not restored['fullscreen']
@@ -386,6 +390,9 @@ def exercise_hotplug(desk, report, viewport, leases, input_frames, secondary_sca
     }
     assert toggle.inner_text() == '断开副屏'
     assert toggle.evaluate('(element) => document.activeElement === element')
+    assert preview.input_value() == 'secondary'
+    assert page.locator('.preview-frame').get_attribute('data-cropped') is not None
+    preview.select_option('all')
     replugged_screens = qt_output_geometry(report, left, right)['screens']
     colors = [list(dual.COLOR), list(mixed.RIGHT)]
     wait(lambda: desk.pixels((65, 65), (final['physical_width'] - 60, 65)) == colors,
@@ -438,6 +445,7 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result):
     page = desk.page
     metrics = page.context.new_cdp_session(page)
     leases = []
+    sockets = []
     errors = []
     input_frames = []
 
@@ -445,6 +453,7 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result):
         lease = parse_qs(urlsplit(socket.url).query).get('lease')
         if lease:
             leases.append(lease[0])
+            sockets.append(socket)
             if hotplug:
                 socket.on('framesent', lambda frame: input_frames.append(frame[0])
                           if isinstance(frame, bytes) and frame and frame[0] in (4, 5, 255) else None)
@@ -572,6 +581,85 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result):
          and not w['layout_pending'] and dual.rect(w) == dual.rect(rotated_right),
          'right fullscreen survives rotation in the compact viewer')
     click = click_probe(rotated_right, 96, 128)
+    preview = page.locator('#preview-output')
+    assert preview.is_enabled() and preview.input_value() == 'all'
+    local_requests = []
+
+    def local_request(request):
+        if request.method == 'POST' and urlsplit(request.url).path.startswith('/output'):
+            local_requests.append(request.url)
+
+    page.on('request', local_request)
+    views = {}
+    preview.press('End')
+    assert preview.input_value() == 'secondary'
+    for view_name, output in (('secondary', rotated_right), ('primary', rotated_left)):
+        if view_name == 'primary':
+            preview.press('ArrowUp')
+            assert preview.input_value() == 'primary'
+        visible = page.locator('.preview-frame').bounding_box()
+        factor = min(1 / output['scale'], compact_area['width'] / output['physical_width'],
+                     compact_area['height'] / output['physical_height'])
+        assert all(abs(visible[axis] - factor * output[f'physical_{axis}']) <= 1
+                   for axis in ('width', 'height')), visible
+        assert visible['height'] > compact_frame['height']
+        assert page.locator('.preview-frame').evaluate("""crop => {
+          const bounds = crop.getBoundingClientRect();
+          const y = bounds.y + bounds.height / 2;
+          const canvas = crop.querySelector('canvas');
+          return document.elementFromPoint(bounds.x + bounds.width / 2, y) === canvas &&
+            document.elementFromPoint(bounds.x - 2, y) !== canvas &&
+            document.elementFromPoint(bounds.right + 2, y) !== canvas;
+        }""")
+        views[view_name] = visible
+        if view_name == 'secondary':
+            views['click'] = click_probe(rotated_right, 156, 160)
+            x, y = desk.window_point(desk.window(dual.APP), rotated_right, 156, 160)
+            page.mouse.move(x, y)
+            page.mouse.down()
+            try:
+                seam = rotated_left['physical_width']
+                with sockets[-1].expect_event('framesent', lambda frame:
+                        isinstance(frame, bytes) and len(frame) == 6 and frame[:2] == b'\x05\x01'
+                        and int.from_bytes(frame[2:4], 'big') == seam, timeout=3000):
+                    page.mouse.move(1, y)
+            finally:
+                page.mouse.up()
+            views['drag_min_x'] = seam
+        else:
+            page.mouse.click(*desk.window_point(desk.window('org.luma.Probe'), rotated_left, 100, 180))
+            page.keyboard.type('primary preview')
+            wait(lambda: helpers.read(desk.run/'qt-ime.json').get('text') == 'primary preview',
+                 'the primary preview sends keyboard input to the original Notes')
+            page.keyboard.press('Control+a')
+            page.keyboard.press('Backspace')
+            wait(lambda: helpers.read(desk.run/'qt-ime.json').get('text') == '',
+                 'clear primary preview fixture input')
+    fit = page.locator('#fit')
+    fit.uncheck()
+    scroll = page.locator('.preview-scroll')
+    scroll_positions = {'primary': [16, 24], 'secondary': [28, 36], 'all': [40, 48]}
+    for view_name, pan in scroll_positions.items():
+        preview.select_option(view_name)
+        assert scroll.evaluate("""view => {
+          const frame = view.querySelector('.preview-frame').getBoundingClientRect();
+          return view.scrollWidth <= Math.ceil(Math.max(frame.width, view.clientWidth)) &&
+            view.scrollHeight <= Math.ceil(Math.max(frame.height, view.clientHeight));
+        }"""), 'native preview scroll is limited to the visible output'
+        scroll.evaluate('(view, point) => view.scrollTo(...point)', pan)
+    for view_name, pan in scroll_positions.items():
+        preview.select_option(view_name)
+        assert scroll.evaluate('view => [view.scrollLeft, view.scrollTop]') == pan, (view_name, pan)
+    views['native_scroll'] = scroll_positions
+    fit.check()
+    preview.select_option('all')
+    assert desk.canvas.bounding_box() == compact_frame
+    assert desk.state()['output_canvas']['configuration_id'] == rotated['configuration_id']
+    assert len(leases) == 1 and not local_requests, local_requests
+    page.remove_listener('request', local_request)
+    record('viewing either monitor enlarges and clips the local picture with rotated input and the same remote layout',
+           viewport=[320, 240], all_displays=compact_frame, views=views, configuration=rotated['configuration_id'])
+
     focus_rotation()
     page.keyboard.press('Home')
     compact, compact_left, compact_right = wait_mode(desk, 1280, 480, 1.5, secondary_scale or 1.5)

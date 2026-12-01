@@ -70,6 +70,19 @@ class BrowserGestures extends GestureHandler {
 // noVNC 1.3 has no public encoding-order option. The pinned exporter keeps
 // Tight lossless when the client omits JPEG quality settings.
 class ClearRFB extends RFB {
+  constructor(...args) {
+    super(...args);
+    this.previewView = 'all';
+    this.previewRegions = {};
+    this.previewFrame = document.createElement('div');
+    this.previewFrame.className = 'preview-frame';
+    this.previewContent = document.createElement('div');
+    this._canvas.replaceWith(this.previewFrame);
+    this.previewFrame.append(this.previewContent);
+    this._canvas.style.margin = '';
+    this.previewContent.append(this._canvas);
+  }
+
   _connect() {
     this._gestures = new BrowserGestures(() => this.cancelTouchInput(), () => this.resumeViewportResize());
     this.touchButtonMask = 0;
@@ -208,8 +221,17 @@ class ClearRFB extends RFB {
     this.unpaintedFrame = [[0, 0, width, height]];
   }
   _updateScale() {
-    const native = 1 / (this.framebufferScale || 1);
-    if (this._scaleViewport) {
+    const region = this.previewRegions?.[this.previewView];
+    const native = 1 / (region?.scale || this.framebufferScale || 1);
+    if (region) {
+      const size = this._screenSize();
+      const scale = this._scaleViewport ? Math.min(native, size.w / region.width, size.h / region.height) : native;
+      this._display.scale = scale;
+      this.previewFrame.toggleAttribute('data-cropped', true);
+      this.previewFrame.style.width = `${region.width * scale}px`;
+      this.previewFrame.style.height = `${region.height * scale}px`;
+      this.previewContent.style.left = `${-region.x * scale}px`;
+    } else if (this._scaleViewport) {
       const size = this._screenSize();
       this._display.autoscale(size.w, size.h);
       this._display.scale = Math.min(native, this._display.scale);
@@ -217,6 +239,24 @@ class ClearRFB extends RFB {
       this._display.scale = native;
     }
     this._fixScrollbars();
+  }
+  updatePreviewRegions(primary, secondary) {
+    this.previewRegions = secondary ? {
+      primary: { x: 0, width: primary.physical_width, height: primary.physical_height, scale: primary.scale },
+      secondary: { x: primary.physical_width, width: secondary.physical_width,
+        height: secondary.physical_height, scale: secondary.scale },
+    } : {};
+  }
+  selectPreview(view) {
+    if (view !== this.previewView) {
+      this.clearPendingMouseMove();
+      this.previewView = view;
+      if (view === 'all') {
+        this.previewFrame.removeAttribute('data-cropped');
+        this.previewFrame.style.width = this.previewFrame.style.height = this.previewContent.style.left = '';
+      }
+    }
+    this._updateScale();
   }
   focus() {
     this._canvas.focus({ preventScroll: true });
@@ -235,6 +275,14 @@ class ClearRFB extends RFB {
     return this.transportConnected && this._rfbConnectionState === 'connected' && !this.viewOnly;
   }
   _sendMouse(x, y, mask) {
+    const region = this.previewRegions[this.previewView];
+    if (region) {
+      // Captured drags can leave the visible crop while the canvas still has
+      // coordinates for the hidden screen. Keep their endpoint in view.
+      const scale = this._display.scale;
+      x = Math.max((region.x + 0.5) * scale, Math.min(x, (region.x + region.width - 0.5) * scale));
+      y = Math.max(0.5 * scale, Math.min(y, (region.height - 0.5) * scale));
+    }
     super._sendMouse(x, y, mask);
     if (this.inputConnected()) {
       this.lastPointer = [this._display.absX(x), this._display.absY(y)];
@@ -384,12 +432,15 @@ const previewPan = document.querySelector('#preview-pan');
 const toolbar = document.querySelector('.actions');
 const displayOptionsKey = 'luma.viewer.display';
 let initialDisplayOptionsApplied = false;
-let nativePreviewScroll = [0, 0];
+const nativePreviewScroll = { all: [0, 0], primary: [0, 0], secondary: [0, 0] };
+let selectedPreview = 'all';
 const bandwidthSaving = document.querySelector('#bandwidth-saving');
 let bandwidthPreference = bandwidthSaving.checked ? true : null;
 const secondaryDisplay = document.querySelector('#secondary-display');
 const secondaryOrientation = document.querySelector('#secondary-orientation');
 const secondaryRotation = document.querySelector('#secondary-rotation');
+const previewOutput = document.querySelector('#preview-output');
+const previewOutputControl = document.querySelector('#preview-output-control');
 const desktop = document.querySelector('#desktop');
 const desktopSize = document.querySelector('#desktop-size');
 const renderScale = document.querySelector('#render-scale');
@@ -445,17 +496,20 @@ function restoreDisplayOptions(followWindow) {
   if ([size?.width, size?.height].every(axis => Number.isSafeInteger(axis) && axis > 0 && axis % 4 === 0)) {
     fixedSize = { width: size.width, height: size.height };
   }
-  if (Array.isArray(saved?.nativeScroll) && saved.nativeScroll.length === 2 &&
-      saved.nativeScroll.every(value => Number.isFinite(value) && value >= 0)) {
-    nativePreviewScroll = saved.nativeScroll;
+  if (Object.hasOwn(nativePreviewScroll, saved?.previewOutput)) selectedPreview = saved.previewOutput;
+  for (const view of Object.keys(nativePreviewScroll)) {
+    const scroll = saved?.previewScroll?.[view] ?? (view === 'all' ? saved?.nativeScroll : null);
+    if (Array.isArray(scroll) && scroll.length === 2 &&
+        scroll.every(value => Number.isFinite(value) && value >= 0)) nativePreviewScroll[view] = scroll;
   }
 }
 
 function rememberNativeScroll(client) {
   if (client.scaleViewport) return;
   const limits = client.previewScrollLimits;
-  nativePreviewScroll = client.previewScroll.map((offset, axis) => {
-    const saved = nativePreviewScroll[axis];
+  const previous = nativePreviewScroll[client.previewView];
+  nativePreviewScroll[client.previewView] = client.previewScroll.map((offset, axis) => {
+    const saved = previous[axis];
     const limit = limits[axis];
     // Resizing can clamp the visible position, including to zero. Scroll
     // metrics are integer CSS pixels, but a scroll offset can be fractional.
@@ -465,8 +519,10 @@ function rememberNativeScroll(client) {
 
 function saveDisplayOptions() {
   try {
+    const { all, ...perOutput } = nativePreviewScroll;
     sessionStorage.setItem(displayOptionsKey, JSON.stringify({
-      fit: fit.checked, resize: resizeDesktop.checked, nativeScroll: nativePreviewScroll, fixedSize,
+      fit: fit.checked, resize: resizeDesktop.checked, fixedSize,
+      nativeScroll: all, previewOutput: selectedPreview, previewScroll: perOutput,
     }));
   } catch { /* The current page can still use the choices. */ }
 }
@@ -498,6 +554,7 @@ function state(name, text, canCancelConnect = false) {
   files.update(activeLease, fileCapability, fileSource);
   secondaryDisplay.disabled = !connected || secondaryDisplay.hidden;
   secondaryRotation.disabled = !connected || secondaryOrientation.hidden;
+  previewOutput.disabled = !connected || previewOutputControl.hidden;
   clipboardOpen.disabled = !connected || !clipboardMax;
   textInput.update(activeLease, textInputCapability, connected);
   if (clipboardEdit && clipboardEdit.lease !== activeLease) clearClipboardPanel();
@@ -865,7 +922,10 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
           client.fullFrameReady &&
           !client._display.pending()) {
         client.framebufferScale = scale;
-        client._updateScale();
+        client.updatePreviewRegions(primary, right);
+        previewOutputControl.hidden = !right;
+        previewOutput.value = right ? selectedPreview : 'all';
+        client.selectPreview(previewOutput.value);
         if (!client.health.check()) return;
         client.outputConfigurationId = output.configuration_id;
         client.viewOnly = false;
@@ -894,7 +954,7 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
             client.focus();
           }
         }
-        if (!client.scaleViewport) client.restorePreviewScroll(nativePreviewScroll);
+        if (!client.scaleViewport) client.restorePreviewScroll(nativePreviewScroll[client.previewView]);
         return;
       }
       await new Promise(resolve => setTimeout(resolve, 100));
@@ -941,7 +1001,7 @@ function watchPixelRatio() {
 }
 watchPixelRatio();
 new ResizeObserver(() => {
-  if (rfb?.inputConnected() && !rfb.scaleViewport) rfb.restorePreviewScroll(nativePreviewScroll);
+  if (rfb?.inputConnected() && !rfb.scaleViewport) rfb.restorePreviewScroll(nativePreviewScroll[rfb.previewView]);
   scheduleOutput();
 }).observe(desktop);
 
@@ -1227,7 +1287,18 @@ fit.addEventListener('change', () => {
   updatePanButton();
   if (!rfb) return;
   rfb.scaleViewport = fit.checked;
-  if (rfb.inputConnected() && !fit.checked) rfb.restorePreviewScroll(nativePreviewScroll);
+  if (rfb.inputConnected() && !fit.checked) rfb.restorePreviewScroll(nativePreviewScroll[rfb.previewView]);
+});
+previewOutput.addEventListener('change', () => {
+  const client = rfb;
+  if (!client?.inputConnected() || previewOutput.disabled) return;
+  rememberNativeScroll(client);
+  if (client.inputInProgress) client.releaseInput();
+  if (rfb !== client) return;
+  selectedPreview = previewOutput.value;
+  client.selectPreview(selectedPreview);
+  if (!client.scaleViewport) client.restorePreviewScroll(nativePreviewScroll[selectedPreview]);
+  saveDisplayOptions();
 });
 previewPan.addEventListener('click', () => {
   if (rfb?.inputConnected() && !rfb.scaleViewport) rfb._screen.focus({ preventScroll: true });

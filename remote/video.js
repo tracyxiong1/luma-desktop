@@ -69,7 +69,6 @@ export class RemoteVideo {
     video.playsInline = true;
     video.setAttribute('aria-hidden', 'true');
     const container = canvas.parentElement;
-    container.style.position = 'relative';
     Object.assign(video.style, {
       position: 'absolute', opacity: '0', pointerEvents: 'none', zIndex: '1',
     });
