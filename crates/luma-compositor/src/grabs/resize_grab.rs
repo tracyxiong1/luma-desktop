@@ -67,6 +67,32 @@ pub struct ResizeSurfaceGrab {
     last_window_size: Size<i32, Logical>,
 }
 
+impl Luma {
+    pub(crate) fn cancel_x11_resize(&mut self) -> bool {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return false;
+        };
+        let Some((window, original)) = pointer
+            .with_grab(|_, grab| {
+                let resize = grab.downcast_ref::<ResizeSurfaceGrab>()?;
+                resize.window.x11_surface()?;
+                let original = (resize.last_window_size != resize.initial_rect.size)
+                    .then_some(resize.initial_rect);
+                Some((resize.window.clone(), original))
+            })
+            .flatten()
+        else {
+            return false;
+        };
+        // The cancelled grab drains the old press with no client focus.
+        self.cancel_window_interactions(&window);
+        if let Some(original) = original {
+            self.restore_cancelled_x11_resize(&window, original);
+        }
+        true
+    }
+}
+
 impl ResizeSurfaceGrab {
     pub fn window(&self) -> &Window {
         &self.window

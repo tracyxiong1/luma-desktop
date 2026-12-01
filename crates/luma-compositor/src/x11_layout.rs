@@ -11,6 +11,7 @@ use smithay::{
 };
 
 use crate::tiling::size_refusal;
+use crate::window_layout::WindowLayout;
 use crate::Luma;
 
 struct X11LayoutTarget {
@@ -364,6 +365,32 @@ impl Luma {
             .unwrap()
             .configured_floating_fit = target.fitted.then_some(target.rect);
         self.send_x11_layout(window, surface, target.rect);
+    }
+
+    pub(crate) fn restore_cancelled_x11_resize(
+        &mut self,
+        window: &Window,
+        original: Rectangle<i32, Logical>,
+    ) {
+        let Some(surface) = window.x11_surface() else {
+            return;
+        };
+        if !self.mapped_windows.contains(window)
+            || self.window_is_constrained(window)
+            || self
+                .window_layouts
+                .get(window)
+                .is_some_and(WindowLayout::is_pending)
+        {
+            return;
+        }
+        // Wait for the restored buffer and X11 geometry. Neither a late
+        // intermediate resize nor the drained release may save a placement.
+        self.window_layouts.insert(
+            window.clone(),
+            WindowLayout::restored(original, (false, false), false, None),
+        );
+        self.send_x11_layout(window, surface, original);
     }
 
     pub(crate) fn move_x11_floating_window(

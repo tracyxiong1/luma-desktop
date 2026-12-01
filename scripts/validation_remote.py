@@ -115,6 +115,10 @@ class RemoteInput:
     def send(self, payload, label):
         self.socket.send(payload,label)
 
+    def cancel_pointer(self):
+        self.send(_transport.key(0xffd3, True) + _transport.key(0xffd3, False),
+                  'the browser pointer-cancel marker')
+
     def input(self, *arguments):
         """Execute the small explicit input vocabulary used by these validators."""
         args = list(arguments)

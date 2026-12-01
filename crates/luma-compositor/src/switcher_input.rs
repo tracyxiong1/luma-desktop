@@ -234,6 +234,7 @@ impl Luma {
                             .cancel_held(GestureKind::Button, FIRST_BUTTON_CODE);
                         self.retire_xwayland_file_drag_input(event.time);
                         self.cancel_client_drag(event.time);
+                        self.cancel_x11_resize();
                         self.cancel_tile_drag();
                         self.clear_dock_folder_release();
                     }
@@ -293,7 +294,8 @@ impl Luma {
             }
             return false;
         }
-        if pressed && event.code.raw() == 9 && self.cancel_tile_drag() {
+        if pressed && event.code.raw() == 9 && (self.cancel_x11_resize() || self.cancel_tile_drag())
+        {
             self.system_keys.consumed.insert(event.code);
             return true;
         }

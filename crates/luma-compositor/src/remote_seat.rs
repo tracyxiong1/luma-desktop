@@ -37,6 +37,7 @@ impl Luma {
         self.cancel_work_rail_keyboard();
         self.cancel_host_pointer_gesture();
         self.cancel_touch_sequence();
+        self.cancel_x11_resize();
         self.clear_clipboard_history();
         self.revoke_remote_clipboard();
         self.remote_text_input.reset();

@@ -25,7 +25,7 @@ CLOSE_COLOR = (32, 40, 56)
 CLOSE_DISABLED_COLOR = (135, 146, 163)
 
 
-def exercise(desk, client, result, *, mixed_dpi=False, resize_edges=False):
+def exercise(desk, client, result, *, mixed_dpi=False, resize_edges=False, resize_cancel=False):
     session = desk.session
     x11 = dict(os.environ, DISPLAY=session['xwayland_display'], XAUTHORITY=session['xwayland_authority'])
     xid = client.create('Luma Live Decoration Probe')
@@ -220,6 +220,60 @@ def exercise(desk, client, result, *, mixed_dpi=False, resize_edges=False):
             return expected
 
         base = [*position, width, height+30]
+        if resize_cancel:
+            x, y, w, h = base
+            point = (x-2, y-2)
+
+            def start_resize(label):
+                desk.send('mousemove', *pixel(*point), 'mousedown', 1)
+                wait(lambda: desk.control.request('metrics')['pointer_grabbed'],
+                     'a top-left resize grab starts')
+                desk.send('mousemove', *pixel(x-22, y-18))
+                presented(30, [x-20, y-16, w+20, h+16], label)
+
+            def drained():
+                wait(lambda: (m := desk.control.request('metrics'))['pointer_buttons_pressed'] == 0
+                     and m['pointer_internal_pressed_count'] == 0 and not m['pointer_grabbed'],
+                     'the old release drains the cancelled resize')
+
+            def cancel_while_held(action, trigger):
+                try:
+                    start_resize(f'the held corner changes the frame before {trigger}')
+                    action()
+                    floating(30, f'{trigger} restores the original frame and X11 client area while held')
+                    desk.send('mousemove', *pixel(x-34, y-30), 'sleep', .15)
+                    floating(30, f'motion after {trigger} cannot change the restored frame')
+                finally:
+                    if trigger == 'Escape':
+                        result['cancelled_frame'] = current()
+                    desk.send('mouseup', 1)
+                drained()
+
+            cancel_while_held(lambda: desk.send('key', 'Escape'), 'Escape')
+            input_letter('p', 30)
+            if desk.remote:
+                cancel_while_held(desk.remote.cancel_pointer, 'browser pointer cancellation')
+                input_letter('q', 30)
+                start_resize('the held corner changes the frame before disconnect')
+                terminal = desk.remote.close(desk.control)
+                assert terminal['phase'] == 'fenced'
+                result['resize_disconnect_terminal'] = terminal['terminal_count']
+                floating(30, 'disconnect restores the original frame before the next lease')
+                drained()
+                desk.remote = RemoteInput(session, desk.run, desk.control)
+                input_letter('r', 30)
+            else:
+                peer = X11Windows(session['display'], session['xauthority'])
+                try:
+                    other = peer.create('Luma isolated resize focus target')
+                    peer.map(other)
+                    cancel_while_held(lambda: desk.send('windowfocus', '--sync', other),
+                                      'host focus loss')
+                finally:
+                    desk.send('windowfocus', '--sync', session['host_window'])
+                    peer.close()
+                input_letter('q', 30)
+
         for name, horizontal, vertical in (
             ('right', 1, 0), ('left', -1, 0), ('top', 0, -1), ('bottom', 0, 1),
             ('top-left', -1, -1), ('top-right', 1, -1),
@@ -483,6 +537,7 @@ def main():
     parser.add_argument('--remote', action='store_true')
     parser.add_argument('--mixed-dpi', action='store_true')
     parser.add_argument('--resize-edges', action='store_true')
+    parser.add_argument('--resize-cancel', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--report-dir', required=True, type=Path)
     args = parser.parse_args()
@@ -509,12 +564,15 @@ def main():
                 with ControlClient(session['runtime']) as control:
                     peer = RemoteInput(session, report/'session', control) if args.remote else None
                     client = X11Windows(session['xwayland_display'], session['xwayland_authority'])
+                    desk = None
                     try:
                         desk = SESSION['Desktop'](report/'session', session, control, peer)
                         exercise(desk, client, result, mixed_dpi=args.mixed_dpi,
-                                 resize_edges=args.resize_edges)
+                                 resize_edges=args.resize_edges or args.resize_cancel,
+                                 resize_cancel=args.resize_cancel)
                     finally:
                         client.close()
+                        peer = desk.remote if desk is not None else peer
                         if peer:
                             peer.close(control)
             assert process.returncode == 0
