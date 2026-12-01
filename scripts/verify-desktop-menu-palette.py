@@ -115,12 +115,47 @@ def exercise(desk, preference, source, base, result, section):
         wait(lambda: (editor := desk.window(NOTES.APP)) and editor['active'] and menu() is None,
              'the same result launches Notes')
     else:
-        desk.send('key', 'space')
-        wait(lambda: desk.state()['workspaces']['active'] == '2' and not shell()['switcher_ui']['workspace_menu']['visible'],
-             'the focused control creates a desktop')
-        desk.send('key', 'Super_L+Left')
-        wait(lambda: (editor := desk.window(NOTES.APP)) and editor['active'] and editor['id'] == note['id'],
-             'the original Notes window is restored')
+        def workspace_menu():
+            return shell()['switcher_ui']['workspace_menu']
+
+        revision = desk.state()['workspaces']['revision']
+        desk.send('keydown', 'Return')
+        try:
+            desk.send('key', 'Tab')
+            wait(lambda: workspace_menu()['focused_action'] == 'Show Desktop',
+                 'Tab moves focus away from the held New Desktop confirmation')
+            assert desk.state()['workspaces']['revision'] == revision
+        finally:
+            desk.send('keyup', 'Return')
+        desk.send('key', 'shift+Tab')
+        wait(menu, 'the original New Desktop control regains focus')
+        assert desk.state()['workspaces']['revision'] == revision
+        result['checks'].append('moving focus cancels the held Return without changing desktops')
+        desk.send('key', 'Return')
+        wait(lambda: [row['id'] for row in desk.state()['workspaces']['entries']] == ['1', '2']
+             and desk.state()['workspaces']['active'] == '2' and not workspace_menu()['visible'],
+             'Return creates exactly one desktop and closes the original menu')
+        result['checks'].append('a fresh Return creates exactly one desktop')
+
+        def top_menu():
+            return shell().get('top_panel', {}).get('menu', {})
+
+        header = wait(lambda: shell().get('top_panel', {}).get('desktop_button'), 'the actual top bar Desktops header')
+        desk.click(window('menu_bar'), header)
+        wait(lambda: (popup := top_menu()).get('native_focused')
+             and popup.get('focused_action') == 'New Desktop', 'the native top bar Desktops menu has keyboard focus')
+        for _ in top_menu()['actions']:
+            focused = top_menu()['focused_action']
+            if focused == 'Switch to Desktop 1':
+                break
+            desk.send('key', 'Tab')
+            wait(lambda: (action := top_menu()['focused_action']) and action != focused,
+                 'keyboard focus moves to the next workspace action')
+        assert top_menu()['focused_action'] == 'Switch to Desktop 1'
+        desk.send('key', 'KP_Enter')
+        wait(lambda: desk.state()['workspaces']['active'] == '1' and not top_menu()['visible']
+             and (editor := desk.window(NOTES.APP)) and editor['active'] and editor['id'] == note['id'],
+             'keypad Enter switches from the top bar and restores the original Notes window')
     result['checks'].append('original menu action works')
 
 

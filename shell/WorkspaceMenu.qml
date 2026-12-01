@@ -215,9 +215,14 @@ Popup {
         property string destination: ""
         property string windowTarget: ""
         property string handle: ""
+        property int confirmKey: 0
         Layout.fillWidth: true
         enabled: menu.currentOpening && !menu.pendingAction.length
-        function cancel() { if (handle.length) menu.bridge.cancelWorkspaceAction(handle); handle = "" }
+        function cancel() {
+            if (handle.length) menu.bridge.cancelWorkspaceAction(handle)
+            handle = ""
+            confirmKey = 0
+        }
         onHoveredChanged: if (hovered && menu.pointerGestureActive) forceActiveFocus(Qt.MouseFocusReason)
         function pointerRelease(receipt) {
             cancel()
@@ -225,16 +230,20 @@ Popup {
                 operation, destination, windowTarget, receipt)
             if (!menu.pendingAction.length) menu.actionError = "Pointer selection is unavailable."
         }
-        onPressed: {
+        function begin(key = 0) {
             cancel()
             handle = menu.bridge.beginWorkspaceAction(operation, destination, windowTarget, menu.bridge.captureInput())
+            if (handle.length) confirmKey = key
         }
-        onClicked: {
+        function complete() {
             const original = handle
             handle = ""
+            confirmKey = 0
             menu.pendingAction = original.length ? menu.bridge.completeWorkspaceAction(original, menu.bridge.captureInput()) : ""
             if (!menu.pendingAction.length) menu.actionError = "Desktop changed. Please choose again."
         }
+        onPressed: begin()
+        onClicked: complete()
         Accessible.onPressAction: {
             if (!enabled || !visible || !menu.currentOpening) return
             cancel()
@@ -242,7 +251,15 @@ Popup {
             if (!menu.pendingAction.length) menu.actionError = "Desktop change is unavailable."
         }
         Keys.priority: Keys.BeforeItem
-        Keys.onPressed: event => { if (!menu.handleMenuKey(event)) event.accepted = false }
+        Keys.onPressed: event => {
+            if (menu.handleMenuKey(event)) return
+            event.accepted = event.key === Qt.Key_Return || event.key === Qt.Key_Enter
+            if (event.accepted && enabled && !event.isAutoRepeat && !handle.length) begin(event.key)
+        }
+        Keys.onReleased: event => {
+            event.accepted = event.key === Qt.Key_Return || event.key === Qt.Key_Enter
+            if (event.accepted && !event.isAutoRepeat && confirmKey === event.key) complete()
+        }
         onCanceled: cancel()
         onVisibleChanged: if (!visible) cancel()
         onEnabledChanged: if (!enabled) cancel()
@@ -250,6 +267,7 @@ Popup {
             if (activeFocus) { menu.pageFocusPending = false; menu.focusedItem = desktopAction }
             else { if (menu.focusedItem === desktopAction) menu.focusedItem = null; cancel() }
         }
+        onOperationChanged: cancel()
         onDestinationChanged: cancel()
         onWindowTargetChanged: cancel()
         Component.onDestruction: cancel()
