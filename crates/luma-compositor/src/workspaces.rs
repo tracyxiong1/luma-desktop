@@ -77,7 +77,7 @@ impl Workspaces {
                 return;
             }
         }
-        self.storage = match Writer::start(path) {
+        self.storage = match Writer::start_retrying(path) {
             Ok(writer) => Storage::Active(writer),
             Err(error) => {
                 tracing::warn!(%error, "Could not start workspace storage");

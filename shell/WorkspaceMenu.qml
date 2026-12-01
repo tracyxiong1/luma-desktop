@@ -186,7 +186,7 @@ Popup {
     readonly property string storageError: {
         const status = (bridge.workspaces.storage || {}).status
         if (status === "unavailable") return "Saved desktops could not be loaded. Changes are temporary."
-        if (status === "write_failed") return "Desktop changes could not be saved. More changes will retry."
+        if (status === "write_failed") return "Desktop changes could not be saved. Retrying…"
         return ""
     }
     onStorageErrorChanged: diagnosticsChanged()

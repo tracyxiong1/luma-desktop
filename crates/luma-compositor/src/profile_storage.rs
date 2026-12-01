@@ -8,7 +8,10 @@ use std::{
     path::{Path, PathBuf},
     sync::{Arc, Condvar, Mutex},
     thread::{self, JoinHandle},
+    time::Duration,
 };
+
+const RETRY_INTERVAL: Duration = Duration::from_secs(1);
 
 pub(crate) fn load<T: DeserializeOwned>(path: &Path, max_bytes: usize) -> io::Result<Option<T>> {
     use rustix::fs::{open, Mode, OFlags};
@@ -136,18 +139,33 @@ impl<T: Send + 'static> Writer<T> {
     where
         T: Serialize,
     {
-        Self::start_with(path, save::<T>)
+        Self::spawn(path, save::<T>, false)
     }
 
-    pub(crate) fn start_with(
+    pub(crate) fn start_retrying(path: PathBuf) -> io::Result<Self>
+    where
+        T: Serialize,
+    {
+        Self::start_retrying_with(path, save::<T>)
+    }
+
+    pub(crate) fn start_retrying_with(
         path: PathBuf,
         persist: impl FnMut(&T, &Path) -> io::Result<()> + Send + 'static,
+    ) -> io::Result<Self> {
+        Self::spawn(path, persist, true)
+    }
+
+    fn spawn(
+        path: PathBuf,
+        persist: impl FnMut(&T, &Path) -> io::Result<()> + Send + 'static,
+        retry_failures: bool,
     ) -> io::Result<Self> {
         let queue = Arc::new((Mutex::new(Writes::default()), Condvar::new()));
         let local = Arc::clone(&queue);
         let thread = thread::Builder::new()
             .name("profile-storage".into())
-            .spawn(move || Self::run(local, path, persist))?;
+            .spawn(move || Self::run(local, path, persist, retry_failures))?;
         Ok(Self {
             queue,
             thread: Some(thread),
@@ -158,30 +176,44 @@ impl<T: Send + 'static> Writer<T> {
         queue: Arc<(Mutex<Writes<T>>, Condvar)>,
         path: PathBuf,
         mut persist: impl FnMut(&T, &Path) -> io::Result<()>,
+        retry_failures: bool,
     ) {
         let (writes, wake) = &*queue;
+        let mut retry = None;
         loop {
-            let next = {
-                let mut state = wake
-                    .wait_while(writes.lock().unwrap(), |state| {
-                        state.pending.is_none() && !state.stopping
-                    })
-                    .unwrap();
-                state.pending.take()
+            let (next, stopping) = {
+                let state = writes.lock().unwrap();
+                let idle = |state: &mut Writes<T>| state.pending.is_none() && !state.stopping;
+                let mut state = if retry.is_some() {
+                    wake.wait_timeout_while(state, RETRY_INTERVAL, idle)
+                        .unwrap()
+                        .0
+                } else {
+                    wake.wait_while(state, idle).unwrap()
+                };
+                (state.pending.take().or(retry.take()), state.stopping)
             };
             let Some((revision, layout)) = next else {
                 return;
             };
             let result = persist(&layout, &path);
-            if let Err(error) = &result {
-                tracing::warn!(%error, path = %path.display(), "Could not save profile state");
-            }
             let mut state = writes.lock().unwrap();
-            state.completed = Some(revision);
+            let first_attempt = state.completed != Some(revision);
             if result.is_ok() {
                 state.saved = Some(revision);
+            } else if retry_failures && !stopping {
+                // Keep the latest failed checkpoint until the next attempt,
+                // a newer submission, or the final flush on shutdown.
+                retry = Some((revision, layout));
             }
+            state.completed = Some(revision);
             wake.notify_all();
+            drop(state);
+            if first_attempt {
+                if let Err(error) = result {
+                    tracing::warn!(%error, path = %path.display(), "Could not save profile state");
+                }
+            }
         }
     }
 
@@ -226,5 +258,36 @@ impl<T> Drop for Writer<T> {
         wake.notify_all();
         // Finish the freshest pending state on normal compositor shutdown.
         let _ = self.thread.take().unwrap().join();
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use std::sync::mpsc;
+
+    #[test]
+    fn pending_revision_supersedes_a_failed_write() {
+        let (attempted, attempts) = mpsc::channel();
+        let (release, blocked) = mpsc::channel();
+        let timeout = Duration::from_secs(5);
+        let writer = Writer::start_retrying_with(PathBuf::from("unused"), move |value, _| {
+            attempted.send(*value).unwrap();
+            if *value == 1 {
+                blocked.recv_timeout(timeout).unwrap();
+                return Err(io::Error::other("blocked write"));
+            }
+            Ok(())
+        })
+        .unwrap();
+        writer.submit(1, 1);
+        assert_eq!(attempts.recv_timeout(timeout).unwrap(), 1);
+        writer.submit(2, 2);
+        writer.submit(3, 3);
+        release.send(()).unwrap();
+        assert_eq!(attempts.recv_timeout(timeout).unwrap(), 3);
+        writer.barrier(3).wait().unwrap();
+        drop(writer);
+        assert_eq!(attempts.try_recv(), Err(mpsc::TryRecvError::Disconnected));
     }
 }

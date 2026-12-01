@@ -47,6 +47,8 @@ def choose(desk, name, *, last=False):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('blocked_write', choices=('topology', 'placement'))
+    parser.add_argument('--resume-writes', action='store_true',
+                        help='verify the live session saves both records after clearing the block')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     product, bundle, launch = ROOT, None, helpers.launch
@@ -63,6 +65,8 @@ def main():
     references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     original_references = [path_identity(path) for path in references]
     result = dict(passed=False, blocked_write=args.blocked_write, checks=[], builds=[])
+    if args.resume_writes:
+        result['resume_writes'] = True
     if bundle:
         result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
 
@@ -123,8 +127,50 @@ def main():
                         workspace.saved(desk, layout, [1, 3], 3, 4)
                     result['interrupted'] = dict(writes=writes, topology=helpers.read(layout),
                                                  placement=helpers.read(positions)['windows']['files'])
-                    record('the live window moves before an actual Core exit with an interrupted write',
-                           blocked=args.blocked_write)
+                    if args.resume_writes:
+                        active = 1 if args.blocked_write == 'topology' else 3
+                        if args.blocked_write == 'topology':
+                            assert writes['topology']['status'] == writes['placement']['status'] == 'write_failed'
+                            assert result['interrupted']['topology']['ids'] == [1, 2, 3]
+                            workspace.open_menu(desk)
+                            result['warning_before_retry'] = wait(
+                                lambda: warning if 'could not be saved' in
+                                (warning := workspace.ui(desk)['workspace_menu']['storage_error']) else None,
+                                'the open menu reports the failed write')
+                        else:
+                            assert writes['topology']['status'] == 'saved'
+                            assert writes['placement']['status'] == 'write_failed'
+                            assert result['interrupted']['topology']['ids'] == [1, 3]
+                        assert result['interrupted']['placement'] == saved
+                        requested = desk.state()['workspaces']['storage']['requested_revision']
+                        obstacle.rmdir()
+
+                        def saved_after_retry():
+                            state = desk.state()
+                            topology = state['workspaces']['storage']
+                            window = state['window_placement_storage']
+                            if topology['status'] == window['status'] == 'saved':
+                                return dict(topology=topology, placement=window)
+
+                        recovered = wait(saved_after_retry, 'the same pending revisions save without new input',
+                                         timeout=8)
+                        assert recovered['topology']['saved_revision'] == requested
+                        assert recovered['placement']['saved_revision'] == writes['placement']['requested_revision']
+                        assert placement.current(desk, original['pid'])['id'] == original['id']
+                        if args.blocked_write == 'topology':
+                            wait(lambda: (menu := workspace.ui(desk)['workspace_menu'])['visible']
+                                 and not menu['storage_error'], 'the open menu clears its saved warning')
+                        topology = dict(version=1, ids=[1, 3], active=active, next=4)
+                        assert helpers.read(layout) == topology
+                        expected_placement = dict(saved, workspace=1)
+                        assert helpers.read(positions)['windows']['files'] == expected_placement
+                        result['recovered_live'] = dict(writes=recovered, topology=topology,
+                                                        placement=expected_placement, active=active)
+                        record('both pending records save in the original Core without more input',
+                               blocked=args.blocked_write)
+                    else:
+                        record('the live window moves before an actual Core exit with an interrupted write',
+                               blocked=args.blocked_write)
                     pinned = os.pidfd_open(session['compositor_pid'])
                     try:
                         signal.pidfd_send_signal(pinned, signal.SIGKILL)
@@ -132,7 +178,8 @@ def main():
                     finally:
                         os.close(pinned)
                 finally:
-                    obstacle.rmdir()
+                    if obstacle.is_dir():
+                        obstacle.rmdir()
 
         run = base/'reopened'
         with launch(run, home, profile, remote=True, demo=False, extra_args=flags) as (_, session):
@@ -145,7 +192,10 @@ def main():
                     configured = client.configure_output(**dimensions)
                     wait(lambda: desk.state()['outputs'][0]['presented_configuration_id']
                          == configured['configuration_id'], 'the reopened output matches the original size')
-                    if args.blocked_write == 'topology':
+                    if args.resume_writes:
+                        workspace.expected(desk, [1, 3], result['recovered_live']['active'], 'ready')
+                        destination = 1
+                    elif args.blocked_write == 'topology':
                         workspace.expected(desk, [1, 2, 3], 2, 'ready')
                         destination = 2
                     else:

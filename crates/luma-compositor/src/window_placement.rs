@@ -672,7 +672,7 @@ impl WindowPlacements {
         self.document = document;
         let needs_migration = storage.needs_migration();
         let mut legacy_snapshot = needs_migration.then(|| self.document.clone());
-        match Writer::start_with(path, move |write: &PlacementWrite, path| {
+        match Writer::start_retrying_with(path, move |write: &PlacementWrite, path| {
             if let Some(topology) = &write.topology {
                 topology.wait()?;
             }
