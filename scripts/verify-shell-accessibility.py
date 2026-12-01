@@ -657,10 +657,18 @@ def main():
                 spoken_result = orca.hear(checkpoint, 'A11y Result 04')
                 checkpoint = orca.checkpoint()
                 ev('key', 'Tab')
+                next_control = wait(lambda: accessibility.find('Application actions', 'push button', focused=True)
+                                    or accessibility.find('Close applications', 'push button', focused=True),
+                                    'the next real Launcher control receives focus')
+                spoken_actions = None
+                if next_control['name'] == 'Application actions':
+                    spoken_actions = orca.hear(checkpoint, 'Application actions')
+                    checkpoint = orca.checkpoint()
+                    ev('key', 'Tab')
                 accessibility.node('Close applications', 'push button', focused=True)
                 spoken_close = orca.hear(checkpoint, 'Close applications')
                 record('Orca speaks the selected application and the close button',
-                       result=spoken_result, close=spoken_close)
+                       result=spoken_result, actions=spoken_actions, close=spoken_close)
                 checkpoint = orca.checkpoint()
                 ev('key', 'space')
 
