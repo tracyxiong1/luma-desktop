@@ -75,6 +75,71 @@ ApplicationWindow {
             : dock.y - popupHeight - theme.tokens.space.md
         return dockPopupPosition(dock.x + point.x, top, popupWidth)
     }
+    function dockNameHintPosition(button, hintWidth, hintHeight) {
+        const dock = desktop.dockGeometry
+        const point = button.mapToItem(shellWindow.contentItem, 0, 0)
+        const left = dock.x + point.x + (button.width - hintWidth) / 2
+        const top = verticalDock ? Math.max(topPanel.height + theme.tokens.space.md,
+            Math.min(dock.y + point.y + (button.height - hintHeight) / 2,
+                     desktop.outputHeight - hintHeight - theme.tokens.space.md))
+            : dock.y - hintHeight - theme.tokens.space.md
+        return dockPopupPosition(left, top, hintWidth)
+    }
+    ToolTip {
+        id: dockNameHint
+        property Item anchorItem: null
+        readonly property point anchorPosition: anchorItem
+            ? shellWindow.dockNameHintPosition(anchorItem, width, height) : Qt.point(0, 0)
+        readonly property var toolTipWindow: contentItem.Window.window
+        parent: shellWindow.contentItem
+        popupType: Popup.Window
+        focus: false
+        delay: 600
+        timeout: -1
+        visible: anchorItem !== null && anchorItem.showNameHint
+        text: anchorItem ? anchorItem.text : ""
+        padding: theme.tokens.space.md
+        topPadding: theme.tokens.space.xs
+        bottomPadding: theme.tokens.space.xs
+        width: shellWindow.dockPopupWidth(Math.min(280,
+            Math.ceil(nameMetrics.advanceWidth) + leftPadding + rightPadding + 1))
+        height: hintText.implicitHeight + topPadding + bottomPadding
+        x: anchorPosition.x
+        y: anchorPosition.y
+        TextMetrics {
+            id: nameMetrics
+            font: hintText.font
+            text: dockNameHint.text
+        }
+        background: Rectangle {
+            color: dockNameHint.palette.toolTipBase
+            border.color: theme.tokens.colors.border
+            border.width: 1
+            radius: theme.tokens.radius.medium
+        }
+        contentItem: Item {
+            Text {
+                id: hintText
+                width: parent.width
+                text: dockNameHint.text
+                textFormat: Text.PlainText
+                wrapMode: Text.Wrap
+                maximumLineCount: 3
+                elide: Text.ElideRight
+                font.pixelSize: theme.tokens.font.small
+                color: dockNameHint.palette.toolTipText
+                Accessible.ignored: true
+            }
+        }
+        onOpened: Qt.callLater(shellWindow.recordSwitcherUi)
+        onClosed: Qt.callLater(shellWindow.recordSwitcherUi)
+        onToolTipWindowChanged: desktop.positionDockToolTip(toolTipWindow, anchorPosition)
+        onAnchorPositionChanged: {
+            desktop.positionDockToolTip(toolTipWindow, anchorPosition)
+            if (opened) Qt.callLater(shellWindow.recordSwitcherUi)
+        }
+        onTextChanged: if (opened) Qt.callLater(shellWindow.recordSwitcherUi)
+    }
     onVerticalDockChanged: if (dockApplications) {
         dockApplications.cancelFlick()
         dockApplications.cancelPinDrag()
@@ -237,6 +302,10 @@ ApplicationWindow {
         desktop.recordSwitcherUi({catalog_popup_native_focused: desktop.windowMenuFocused(applicationDirectory), active: switcherState.active, mode: switcherState.mode,
             catalog_actions: applicationDirectory.actionSnapshot(),
             generation: switcherState.generation, selected: switcherState.selected,
+            dock_name_hint: dockNameHint.opened ? {text: dockNameHint.text,
+                x: dockNameHint.anchorPosition.x, y: dockNameHint.anchorPosition.y,
+                width: dockNameHint.width, height: dockNameHint.height,
+                lines: hintText.lineCount, truncated: hintText.truncated} : {},
             name: selectedEntry.name || "", position: selectedIndex + 1,
             count: switcherState.entries.length, truncated: switcherState.truncated,
             motion: {reduced: theme.reduceMotion, progress: switcherProgress.value,
@@ -1694,6 +1763,18 @@ ApplicationWindow {
                                 id: applicationButton
                                 dockKey: "application:" + applicationInfo.id
                                 dockEntry: true
+                                hoverEnabled: true
+                                readonly property bool showNameHint: hovered && !down && visible
+                                    && (shellWindow.verticalDock || dockLabel.truncated)
+                                    && desktop.dockGeometry.visible && !desktop.rootFocused
+                                    && !shellWindow.switcherState.active && !windowsMenu.visible
+                                    && !applicationDirectory.visible && !workspaceMenu.visible && !keyboardTopMenu.visible
+                                    && !dockApplications.moving && !dockApplications.pinDragActive
+                                    && !applicationDrop.containsDrag && !pinGrip.containsMouse
+                                onHoveredChanged: {
+                                    if (hovered) dockNameHint.anchorItem = applicationButton
+                                    else if (dockNameHint.anchorItem === applicationButton) dockNameHint.anchorItem = null
+                                }
                                 keyboardMenu: function() {
                                     applicationButton.cancelActivation()
                                     if (applicationEntry.hasMenu) windowsMenu.openKey()

@@ -1,0 +1,214 @@
+#!/usr/bin/env python3
+"""Verify the visible Dock name hint and normal input in an isolated session."""
+import argparse
+import hashlib
+import json
+from pathlib import Path
+import runpy
+import tempfile
+import time
+import traceback
+
+from PIL import ImageChops
+
+from application_model import install_fixture_entry
+from capture import capture
+from control_client import ControlClient
+from profile_record import write_private_json
+from session_profile import SessionProfile
+from validation import wait
+from validation_remote import RemoteInput
+
+ROOT = Path(__file__).resolve().parents[1]
+SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
+SHORT = ('org.luma.ShortDockLabel.desktop', 'Canvas')
+LONG = ('org.luma.LongDockLabel.desktop', 'Studio Notebook for Field Recordings')
+NOTES = 'org.luma.Probe'
+
+
+def exercise(desk, position, size, scale, report, record):
+    width, height = size
+
+    def ui():
+        return SESSION['read'](desk.run/'shell-state.json').get('switcher_ui', {})
+
+    def hint():
+        return ui().get('dock_name_hint', {})
+
+    def entry(identity):
+        return next((row for row in ui().get('dock_buttons', []) if row['desktop_id'] == identity), None)
+
+    def dock():
+        return next((window for window in desk.state()['windows']
+                     if window['shell_panel'] == 'dock' and window['visible'] and window['buffer']), None)
+
+    def move(x, y):
+        desk.send('mousemove', round(x*scale), round(y*scale))
+
+    def hover(identity):
+        panel = dock()
+        box = entry(identity)['geometry']
+        assert box['visible'] and box['enabled']
+        viewport = ui()['dock_area']
+        left, top = max(box['x'], viewport['x']), max(box['y'], viewport['y'])
+        right = min(box['x']+box['width'], viewport['x']+viewport['width'])
+        bottom = min(box['y']+box['height'], viewport['y']+viewport['height'])
+        assert right > left and bottom > top, (box, viewport)
+        offset = panel['geometry_offset']
+        move(panel['x']-offset['x']+(left+right)/2, panel['y']-offset['y']+(top+bottom)/2)
+        wait(lambda: desk.control.request('metrics')['pointer_window'] == panel['id'],
+             'the actual pointer reaches the Dock')
+
+    def frame(path=None):
+        return capture(desk.session['display'], desk.session['xauthority'], path, desk.session['host_window'])
+
+    def sample_logical(box):
+        panel = dock()
+        x, y = panel['x']+box['x'], panel['y']+box['y']
+        assert 0 <= x < x+box['width'] <= width and 28 <= y < y+box['height'] <= height, box
+        if position == 'bottom':
+            assert y+box['height'] < panel['y']
+        elif position == 'left':
+            assert x > panel['x']+panel['width']
+        else:
+            assert x+box['width'] < panel['x']
+        return tuple(round(edge*scale) for edge in (x, y, x+box['width'], y+box['height']))
+
+    initial_width, initial_height = max(640, width), max(480, height)
+    response = (desk.remote.configure_output(initial_width, initial_height, scale) if desk.remote else
+                desk.control.request('configure_output', width=initial_width, height=initial_height, scale=scale))
+    assert response['status'] == 'accepted', response
+    wait(lambda: desk.state()['outputs'][0]['presented_configuration_id'] == response['configuration_id'],
+         'the compositor presents the selected scale')
+    if (width, height) != (initial_width, initial_height):
+        desk.send('windowsize', '--sync', desk.session['host_window'], round(width*scale), round(height*scale))
+
+    def presented_size():
+        output = desk.state()['outputs'][0]
+        return ((output['width'], output['height'], output['scale']) == (width, height, scale)
+                and output['presented_configuration_id'] == output['configuration_id'])
+
+    wait(presented_size, 'the compact output is actually presented')
+    wait(lambda: desk.state()['dock_position'] == position
+         and ui().get('dock_scroll', {}).get('vertical') == (position != 'bottom'), 'the configured Dock edge is shown')
+    wait(lambda: dock() and entry(SHORT[0]) and entry(LONG[0]), 'both fixture entries and the Dock are shown')
+    window = wait(lambda: desk.window(NOTES), 'the original Notes presents its buffer')
+    desk.click(window, {'x': 96, 'y': 102, 'width': 8, 'height': 8})
+    wait(lambda: desk.window(NOTES)['active'], 'the real click focuses the original Notes')
+    assert not hint()
+    baseline = frame()
+    hover(LONG[0])
+    shown = wait(lambda: box if (box := hint()).get('text') == LONG[1] else None, 'hover shows the full application name')
+    assert not shown['truncated'], shown
+    if width == 320 and position != 'bottom':
+        assert shown['lines'] >= 2, shown
+    crop = sample_logical(shown)
+
+    def painted():
+        presented = frame()
+        delta = ImageChops.difference(baseline.crop(crop), presented.crop(crop)).getbbox()
+        if delta and delta[2]-delta[0] > (crop[2]-crop[0])/2 and delta[3]-delta[1] >= 12:
+            return presented, delta
+
+    image, delta = wait(painted, 'the expected tooltip rectangle contains real compositor pixels')
+    image.save(report/'dock-name-hint.png')
+    assert desk.window(NOTES)['id'] == window['id'] and desk.window(NOTES)['active']
+    assert not desk.control.request('metrics')['pointer_grabbed']
+    record('the full name is painted beside the compact Dock with no pointer grab or focus change',
+           geometry=shown, pixels=crop, changed_pixels_box=delta)
+
+    hover(SHORT[0])
+    if position == 'bottom':
+        wait(lambda: not hint(), 'the truncated name hint closes when leaving its entry')
+        time.sleep(.7)  # Observe the short label beyond the tooltip's 600 ms delay.
+        assert not hint(), hint()
+        record('a bottom Dock label with room for its full name stays free of a tooltip')
+    else:
+        short = wait(lambda: box if (box := hint()).get('text') == SHORT[1] else None,
+                     'the hint follows the newly hovered sidebar entry')
+        assert not short['truncated'], short
+        assert sample_logical(short) != crop
+        record('the sidebar hint follows the pointer to a different icon', geometry=short)
+
+    hover(LONG[0])
+    wait(lambda: hint().get('text') == LONG[1], 'the original icon can show its hint again')
+    desk.send('click', 3)
+
+    def current_menu():
+        return next((menu for menu in ui().get('window_menus', []) if menu['dock_id'] ==
+                    int(entry(LONG[0])['key'].split(':')[1])), {})
+
+    wait(lambda: current_menu().get('native_focused') and not hint(), 'the real Dock menu replaces the passive hint')
+    desk.send('key', 'Escape')
+    wait(lambda: not current_menu().get('visible'), 'Escape closes the actual menu')
+    move(window['x']+100, window['y']+106)
+    wait(lambda: not hint(), 'leaving the Dock clears its tooltip')
+    assert desk.window(NOTES)['id'] == window['id'] and desk.window(NOTES)['active']
+    record('right click opens the standard menu and leaving the Dock restores the original app context')
+
+    hover(LONG[0])
+    wait(lambda: hint().get('text') == LONG[1], 'the hint is visible before entering the Dock by keyboard')
+    desk.send('key', 'Super_L+F6')
+    wait(lambda: ui()['root_focused'] and not hint(), 'entering the Dock by keyboard clears its pointer hint')
+    desk.send('key', 'Escape')
+    wait(lambda: not ui()['root_focused'] and desk.window(NOTES)['active'], 'Escape returns to the original Notes')
+    record('keyboard entry dismisses the pointer hint and Escape returns to the original Notes window')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--dock-position', required=True, choices=('left', 'bottom', 'right'))
+    parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--narrow', action='store_true', help='use a 320×360 native output')
+    parser.add_argument('--scheme', default='light', choices=('light', 'dark'))
+    parser.add_argument('--scale', default=1.5, type=float, choices=(1, 1.5, 2))
+    args = parser.parse_args()
+    if args.narrow and args.remote_input:
+        parser.error('--narrow uses a native output below the remote size minimum')
+    size = (320, 360) if args.narrow else (640, 480)
+    base = Path(tempfile.mkdtemp(prefix='dock-name-hint-', dir=ROOT/'.local/verification'))
+    print(base, flush=True)
+    result = dict(passed=False, position=args.dock_position, size=size, scale=args.scale, scheme=args.scheme,
+                  remote=args.remote_input, checks=[])
+
+    def record(name, **details):
+        result['checks'].append(dict(name=name, **details))
+        print(name, flush=True)
+
+    try:
+        with tempfile.TemporaryDirectory(prefix='dock-name-profile-') as temporary:
+            home, profile = (Path(temporary)/name for name in ('home', 'profile'))
+            home.mkdir(mode=0o700)
+            SessionProfile(profile).close()
+            config = profile/'config/luma'
+            config.mkdir(mode=0o700)
+            write_private_json(config/'appearance.json',
+                               {'version': 1, 'scheme': args.scheme, 'dock_position': args.dock_position})
+            write_private_json(config/'dock-pins.json', {'version': 1, 'entries': [SHORT[0], LONG[0]]})
+            for identity, name in (SHORT, LONG):
+                install_fixture_entry(profile/'data', identity, name, ['/usr/bin/true'], visible=True)
+            run = base/'session'
+            with SESSION['launch'](run, home, profile, remote=args.remote_input,
+                                   extra_args=('--profile', 'release')) as (process, session), \
+                    ControlClient(session['runtime']) as control:
+                result['compositor'] = session['compositor_build']
+                result['shell_sha256'] = hashlib.sha256((ROOT/'shell/Shell.qml').read_bytes()).hexdigest()
+                remote = RemoteInput(session, run, control) if args.remote_input else None
+                try:
+                    exercise(SESSION['Desktop'](run, session, control, remote), args.dock_position,
+                             size, args.scale, base, record)
+                finally:
+                    if remote:
+                        remote.close(control)
+            assert process.returncode == 0
+        result['passed'] = True
+    except Exception:
+        result['error'] = traceback.format_exc()
+        print(result['error'], flush=True)
+    finally:
+        (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+    return 0 if result['passed'] else 1
+
+
+if __name__ == '__main__':
+    raise SystemExit(main())
