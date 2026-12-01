@@ -312,13 +312,35 @@ def exercise_compact_menus(desk, record, result, profile):
     wait(lambda: bar_menu()['page'] == 'window' and bar_menu()['focused_action'] == 'Activate Window',
          'Window page receives its original first action')
     assert bar_menu()['window'] == str(first['id']) and bar_menu()['opening'] == opening
+    desk.send('keydown', 'Return')
+    try:
+        desk.send('key', 'Down')
+        wait(lambda: bar_menu()['focused_action'] == 'Minimize',
+             'Down selects the next enabled Window action while Return is held')
+    finally:
+        desk.send('keyup', 'Return')
+    desk.send('key', 'Home')
+    wait(lambda: bar_menu()['focused_action'] == 'Activate Window',
+         'Home returns to the first Window action without executing the held action')
+    desk.send('key', 'End')
+    wait(lambda: bar_menu()['focused_action'] == 'Close Window',
+         'End reaches the last enabled Window action')
+    for _ in bar_menu()['actions']:
+        focused = bar_menu()['focused_action']
+        if focused == 'Tile Bottom Right':
+            break
+        desk.send('key', 'Up')
+        wait(lambda: (selected := bar_menu()['focused_action']) and selected != focused,
+             'Up moves to the previous enabled Window action')
+    assert bar_menu()['focused_action'] == 'Tile Bottom Right'
+    assert bar_menu()['opening'] == opening and bar_menu()['window'] == str(first['id'])
     focus_action('Tile Bottom Right')
-    desk.send('key', 'space')
+    desk.send('key', 'KP_Enter')
     tiled = wait(lambda: next((row for row in desk.state()['windows'] if row['id'] == first['id']
                               and row['tile'] == 'bottom_right' and not row['layout_pending']), None),
                  'the lower action tiles the original window')
     wait(lambda: not bar_menu()['visible'], 'successful tile closes its original menu')
-    record('keyboard scroll reaches the bottom-right tile action on the original Window page',
+    record('arrows, Home and End reach the original Window actions and keypad Enter tiles the original window',
            window=tiled['id'], tile=tiled['tile'])
 
     def count():

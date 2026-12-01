@@ -87,28 +87,27 @@ Popup {
         if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return false
         const key = event.key
         const pageKey = navigationEnabled && (key === Qt.Key_Left || key === Qt.Key_Right)
-        const actionKey = !alternatePage && (key === Qt.Key_Up || key === Qt.Key_Down
-            || key === Qt.Key_Home || key === Qt.Key_End)
+        const actionKey = key === Qt.Key_Up || key === Qt.Key_Down || key === Qt.Key_Home || key === Qt.Key_End
         if (!pageKey && !actionKey) return false
         event.accepted = true
         pointerGestureActive = false
         if (!pendingAction.length) {
             if (pageKey) navigate(key === Qt.Key_Left ? -1 : 1)
-            else moveDesktopFocus(key)
+            else moveActionFocus(key)
         }
         return true
     }
-    function moveDesktopFocus(key) {
+    function moveActionFocus(key) {
         const actions = []
         function addActions(item) {
-            if (!item.visible || !item.enabled) return
+            if (!item || !item.visible || !item.enabled) return
             if (item.operation !== undefined) {
                 actions.push(item)
                 return
             }
             for (const child of item.children) addActions(child)
         }
-        addActions(desktopsPage)
+        addActions(alternatePage ? alternateLoader.item : desktopsPage)
         if (!actions.length) return
         const previous = key === Qt.Key_Up || key === Qt.Key_End
         let index = actions.indexOf(focusedItem)
