@@ -1,4 +1,4 @@
-//! Arbitrate a fresh Super prefix before keys reach XKB or the asynchronous IME.
+//! Arbitrate a switcher prefix before keys reach XKB or the asynchronous IME.
 use std::collections::HashSet;
 
 use smithay::{
@@ -33,11 +33,14 @@ fn prefix_modifier(key: Keycode) -> bool {
 pub struct SystemKeys {
     physical: HashSet<Keycode>,
     consumed: HashSet<Keycode>,
+    // Shift can reach the application before it becomes part of a shortcut.
+    // Its release still belongs on the ordinary input path.
+    forwarded_shifts: HashSet<Keycode>,
     prefix: Vec<KeyEvent>,
     // A buffered chord may finish through a verified modal handoff, but its
     // original key edges must never be flushed to the new application surface.
     shortcut_only_prefix: bool,
-    // Once ordinary input has received a modifier, do not take it back later.
+    // Once ordinary input has received a Super press, leave its chord alone.
     passthrough: bool,
     // Claimed modifiers drain without ever entering the seat or IME.
     gesture: bool,
@@ -49,6 +52,7 @@ impl Default for SystemKeys {
         Self {
             physical: HashSet::new(),
             consumed: HashSet::new(),
+            forwarded_shifts: HashSet::new(),
             prefix: Vec::new(),
             shortcut_only_prefix: false,
             passthrough: false,
@@ -107,6 +111,7 @@ impl SystemKeys {
     pub fn reset(&mut self) {
         self.physical.clear();
         self.consumed.clear();
+        self.forwarded_shifts.clear();
         self.clear_prefix();
         self.passthrough = false;
         self.gesture = false;
@@ -115,6 +120,11 @@ impl SystemKeys {
     fn clear_prefix(&mut self) {
         self.prefix.clear();
         self.shortcut_only_prefix = false;
+    }
+
+    fn shift_first_prefix(&self) -> bool {
+        !self.forwarded_shifts.is_empty()
+            || self.prefix.first().is_some_and(|edge| shift(edge.code))
     }
 
     fn cancel_prefix(&mut self) {
@@ -162,14 +172,25 @@ impl Luma {
             .iter()
             .any(|key| prefix_modifier(*key));
         for event in pending {
-            self.receive_ime_key(event);
+            self.forward_ordinary_key(event);
         }
     }
 
     pub fn receive_key(&mut self, event: KeyEvent) {
         if !self.system_key(event) {
-            self.receive_ime_key(event);
+            self.forward_ordinary_key(event);
         }
+    }
+
+    fn forward_ordinary_key(&mut self, event: KeyEvent) {
+        if shift(event.code) {
+            if event.state == KeyState::Pressed {
+                self.system_keys.forwarded_shifts.insert(event.code);
+            } else {
+                self.system_keys.forwarded_shifts.remove(&event.code);
+            }
+        }
+        self.receive_ime_key(event);
     }
 
     fn stop_sharing_in_preview(&mut self, event: KeyEvent, prefix: Option<KeyEvent>) -> bool {
@@ -244,11 +265,21 @@ impl Luma {
         if self.system_keys.consumed.contains(&event.code) {
             if !pressed {
                 self.system_keys.consumed.remove(&event.code);
+                self.system_keys.forwarded_shifts.remove(&event.code);
                 if !prefix_down {
                     self.system_keys.gesture = false;
                 }
             }
             return true;
+        }
+        if !pressed && self.system_keys.forwarded_shifts.contains(&event.code) {
+            // If Super is still undecided, preserve ordinary input order.
+            self.flush_system_prefix();
+            if !prefix_down {
+                self.system_keys.gesture = false;
+                self.system_keys.passthrough = false;
+            }
+            return false;
         }
         if pressed && event.code.raw() == 9 && self.cancel_tile_drag() {
             self.system_keys.consumed.insert(event.code);
@@ -335,6 +366,23 @@ impl Luma {
             }
         }
         if self.system_keys.passthrough && !self.switcher.active {
+            if pressed
+                && logo(event.code)
+                && reverse
+                && self.system_keys.physical.iter().all(|key| {
+                    *key == event.code || self.system_keys.forwarded_shifts.contains(key)
+                })
+                && self.switcher_pointer_ready()
+                && self
+                    .shell_input
+                    .fresh_key_press(event, self.capture_shell_input_origin())
+            {
+                // Keep the existing Shift press in the seat. Only buffer the
+                // new Super press, and admit a switcher trigger below.
+                self.system_keys.passthrough = false;
+                self.system_keys.prefix.push(event);
+                return true;
+            }
             if !prefix_down {
                 self.system_keys.passthrough = false;
             }
@@ -400,10 +448,29 @@ impl Luma {
             && logo(event.code)
             && self.system_keys.physical.iter().all(|key| logo(*key))
             && self.switcher_pointer_ready();
-        if fresh_logo || (!self.system_keys.prefix.is_empty() && prefix_modifier(event.code)) {
+        // A bare Shift pair can toggle an active IME. Delay it until its
+        // shortcut is known, or flush it in order for ordinary keyboard/pointer input.
+        let fresh_ime_shift = pressed
+            && shift(event.code)
+            && self.system_keys.physical.len() == 1
+            && self.switcher_pointer_ready()
+            && self.ime_owns_focused_keyboard()
+            && self
+                .shell_input
+                .fresh_key_press(event, self.capture_shell_input_origin());
+        if fresh_logo
+            || fresh_ime_shift
+            || (!self.system_keys.prefix.is_empty() && prefix_modifier(event.code))
+        {
             self.system_keys.prefix.push(event);
             if self.system_keys.prefix.len() >= PREFIX_LIMIT
                 || (!pressed && logo(event.code) && !logo_down)
+                || (!pressed
+                    && self
+                        .system_keys
+                        .prefix
+                        .first()
+                        .is_some_and(|first| shift(first.code) && first.code == event.code))
             {
                 self.flush_system_prefix();
             }
@@ -486,6 +553,7 @@ impl Luma {
         if pressed
             && logo_down
             && !self.system_keys.prefix.is_empty()
+            && !self.system_keys.shift_first_prefix()
             && (matches!(event.code.raw(), 113 | 114)
                 || (!reverse
                     && (stop_sharing
@@ -542,7 +610,7 @@ impl Luma {
             && logo_down
             && !self.system_keys.prefix.is_empty()
             && matches!(event.code.raw(), 23 | 49)
-            && (!self.system_keys.shortcut_only_prefix
+            && ((!self.system_keys.shortcut_only_prefix && !self.system_keys.shift_first_prefix())
                 || (self
                     .shell_input
                     .fresh_key_press(event, self.capture_shell_input_origin())

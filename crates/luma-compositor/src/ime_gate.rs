@@ -118,6 +118,13 @@ impl ImeGate {
 }
 
 impl Luma {
+    pub(crate) fn ime_owns_focused_keyboard(&self) -> bool {
+        self.seat
+            .get_keyboard()
+            .and_then(|keyboard| keyboard.current_focus())
+            .is_some_and(|focus| self.ime_ready_for(&focus))
+    }
+
     /// Fcitx may still echo a key from the previous focus before processing
     /// deactivate/activate. Its new grab is the pinned frontend's ordered
     /// acknowledgement; virtual keys have no focus epoch of their own.

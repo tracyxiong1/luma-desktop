@@ -3,6 +3,7 @@
 
 This does not certify cancellation after a broken stream or exporter backlog.
 """
+import argparse
 import ctypes
 import hashlib
 import json
@@ -54,6 +55,9 @@ def remote_directory():
 
 
 def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    args = parser.parse_args()
     run = ROOT / '.local/verification' / f'switcher-remote-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     build = ROOT / '.local' / ('build-' + run.name)
     sources = [Path(__file__), ROOT / 'scripts/run-session.py', ROOT / 'scripts/control_client.py',
@@ -77,7 +81,7 @@ def main():
                *sorted((ROOT / 'crates/luma-compositor/src').rglob('*.rs')),
                *sorted((ROOT / 'dependencies/smithay').glob('*.patch'))]
     result = dict(scope='healthy, continuously connected RFB cancellation before synthetic keyup',
-                  command=['.local/venv/bin/python', 'scripts/verify-switcher-remote.py'],
+                  command=['.local/venv/bin/python', 'scripts/verify-switcher-remote.py', '--profile', args.profile],
                   gpu_validation=False, checks=[],
                   unverified=['broken stream cancellation', 'old input already in exporter/kernel queues',
                               'cross-stream drain', 'browser reserved shortcuts and non-US layouts'],
@@ -128,7 +132,8 @@ def main():
         fixture_binary, protocol_sources = build_fixture(build)
         result.update(fixture_binary_sha256=digest(fixture_binary), protocol_sha256=protocol_sources)
         process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-demo', '--with-gtk',
-                                    '--with-ime', '--with-remote', '--output-dir', str(run)], cwd=ROOT,
+                                    '--with-ime', '--with-remote', '--profile', args.profile,
+                                    '--output-dir', str(run)], cwd=ROOT,
                                    stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
         def ready():
             if process.poll() is not None:
@@ -485,6 +490,44 @@ def main():
             assert not any(event['keysym'] == 0xffd5 for event in events), events
             record('real browser Super+grave selects only same-app roots and late grave keyup stays consumed',
                    preview=grave_preview, before=before_native, after=native(), keys=events, metrics=grave_metrics)
+
+            before_native = native()
+            start = len(frames)
+            page.keyboard.down('Shift'); page.keyboard.down('Meta'); page.keyboard.press('Tab')
+            reverse_preview = wait(lambda: (s if (s := state()['switcher'])['active'] else None),
+                                   'browser Shift-first application preview')
+            entries = reverse_preview['entries']
+            assert len(entries) >= 3 and reverse_preview['selected'] == entries[-1]['id'], reverse_preview
+            assert entries[0]['application'] == root(0)['application'] and root(0)['active']
+            page.keyboard.up('Shift')
+            wait(lambda: native()['windows'][0]['key_releases'] == before_native['windows'][0]['key_releases'] + 1,
+                 'the original native root receives the browser Shift release during preview')
+            assert state()['switcher']['active'] and root(0)['active']
+            page.keyboard.press('Escape'); page.keyboard.up('Meta')
+            wait(lambda: not state()['switcher']['active'], 'cancel the browser reverse preview')
+            assert root(0)['active'] and native()['keyboard'] == 0
+            assert native()['windows'][0]['keys'] == before_native['windows'][0]['keys'] + 1
+            record('real browser Shift before Super+Tab reverses MRU and pairs Shift at the original root',
+                   preview=reverse_preview, keys=key_sequence(start), metrics=clean())
+
+            before_native = native()
+            start = len(frames)
+            page.keyboard.down('Shift'); page.keyboard.down('Meta'); page.keyboard.press('Backquote')
+            reverse_preview = wait(lambda: (s if (s := state()['switcher'])['active'] else None),
+                                   'browser Shift-first same-application preview')
+            assert reverse_preview['mode'] == 'windows' and reverse_preview['selected'] == root(1)['id']
+            page.keyboard.up('Meta')
+            wait(lambda: root(1)['active'] and native()['keyboard'] == 1 and not state()['switcher']['active'],
+                 'browser confirms the other root while holding Shift')
+            assert control.request('metrics')['keyboard_pressed_count'] == 1
+            page.keyboard.up('Shift')
+            wait(lambda: native()['windows'][1]['key_releases'] == before_native['windows'][1]['key_releases'] + 1,
+                 'the new native root receives the still-held Shift release')
+            assert native()['windows'][0]['keys'] == before_native['windows'][0]['keys'] + 1
+            assert native()['windows'][1]['keys'] == before_native['windows'][1]['keys']
+            record('real browser Shift before Super+grave changes roots without losing the held modifier',
+                   preview=reverse_preview, keys=key_sequence(start), metrics=clean())
+
             fixture.stdin.write(b'quit\n'); fixture.stdin.flush()
             assert fixture.wait(timeout=5) == 0
             result['lifecycle'] = page.evaluate('inputLifecycle')
@@ -562,7 +605,8 @@ def main():
             for pid, original in result['reference_processes'].items())
         result['protocol_sources_unchanged'] = all(digest(ROOT / name) == expected
                                                  for name, expected in result.get('protocol_sha256', {}).items())
-        result['core_artifact_unchanged'] = digest(ROOT / 'target/debug/luma-compositor') == result.get('running_binary_sha256')
+        result['core_artifact_unchanged'] = (digest(ROOT / 'target' / args.profile / 'luma-compositor')
+                                            == result.get('running_binary_sha256'))
         result['remote_directory_after'] = remote_directory()
         result['remote_directory_unchanged'] = result['remote_directory_before'] == result['remote_directory_after']
         if exporter_identity:

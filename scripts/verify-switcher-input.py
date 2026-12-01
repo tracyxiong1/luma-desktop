@@ -1,18 +1,19 @@
 #!/usr/bin/env python3
 """Real native W09 input checks in one owned Xvfb/Wayland/Fcitx session.
 
-Only Super-first shortcuts belong to this slice. Shift-first combinations must
-continue through the ordinary input path. The unchanged modal protocol fixture
-records focus/presses; its WAYLAND_DEBUG log also proves actual key releases.
+The modal protocol fixture records focus and input. Its WAYLAND_DEBUG log
+also shows which Shift events reached the client while Super was consumed.
 This is functional software-rendering evidence, not a GPU/performance result.
 """
 import argparse
 from collections import Counter
+from contextlib import closing
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import runpy
 import signal
 import subprocess
 import time
@@ -49,6 +50,7 @@ def source_hashes():
              ROOT/'scripts/control_client.py', ROOT/'scripts/validation.py',
              ROOT/'scripts/validation_dock.py', ROOT/'scripts/validation_launch.py', ROOT/'tests/clients/stdin_fixture.py',
              ROOT/'scripts/validation_remote.py', ROOT/'scripts/verify-remote-input-integration.py',
+             ROOT/'scripts/verify-remote-input.py',
              ROOT/'scripts/x11_test_client.py', ROOT/'scripts/capture.py',
              ROOT/'scripts/qt_runtime.py', ROOT/'tests/clients/modal_protocol.c',
              ROOT/'tests/clients/gtk_probe.py', ROOT/'shell/main.py', ROOT/'shell/Shell.qml',
@@ -91,16 +93,16 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--output-dir', type=Path)
     parser.add_argument('--expected-compositor-sha256')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     args = parser.parse_args()
     run = (args.output_dir or ROOT/'.local/verification'/
            f'switcher-input-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}').resolve()
     if run.exists():
         raise FileExistsError(run)
     build = ROOT/'.local'/('build-'+run.name)
-    result = dict(scope='native Super-first application/window switcher; explicit Shift-first fallback',
+    result = dict(scope='native application/window switcher with both modifier orders',
                   gpu_validation=False, checks=[], source_sha256=source_hashes(),
                   limitations=['US layout; native clients only; no browser shortcut delivery claim',
-                               'Shift pressed before Super is an ordinary-input compatibility case',
                                'No stalled-IME/client fault injection or complete third-party matrix'])
     references = _transport.reference_processes()
     process = fixture = control = host_peer = session = None
@@ -125,7 +127,7 @@ def main():
         # run-session creates its own output directory with exist_ok=False.
         with (build/'launcher.log').open('wb') as log:
             process = subprocess.Popen([str(ROOT/'scripts/run-session.sh'), '--with-demo', '--with-gtk',
-                                        '--with-ime', '--output-dir', str(run)], cwd=ROOT,
+                                        '--with-ime', '--profile', args.profile, '--output-dir', str(run)], cwd=ROOT,
                                        stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         def ready():
             if process.poll() is not None:
@@ -222,9 +224,11 @@ def main():
             value = switcher()
             return next(entry for entry in value['entries'] if entry['id'] == value['selected'])
 
-        def begin(mode='applications', reverse=False):
+        def begin(mode='applications', reverse=False, *, shift_first=False):
+            if reverse and shift_first:
+                down('Shift_L')
             down('Super_L')
-            if reverse:
+            if reverse and not shift_first:
                 down('Shift_L')
             tap('Tab' if mode == 'applications' else 'grave')
             value = wait(lambda: (s := switcher())['active'] and s, 'real shortcut preview')
@@ -287,6 +291,20 @@ def main():
         cancel(); unchanged(before, count)
         record('Super then Shift reverses application MRU; Shift added during preview reverses the next step')
 
+        current_check = 'Shift-first reverse preview and ordinary Shift release'
+        before, count = stable_windows(), len(wire())
+        begin(reverse=True, shift_first=True)
+        assert selected()['application'] == gtk['application']
+        wait(lambda: wire()[count:] == [[42, 1]], 'ordinary leading left Shift reaches origin')
+        up('Shift_L')
+        shift_pair = [[42, 1], [42, 0]]
+        wait(lambda: wire()[count:] == shift_pair, 'leading Shift release reaches origin during preview')
+        assert switcher()['active'] and stable_windows() == before
+        cancel()
+        unchanged(before, count+2)
+        record('Shift before Super reverses MRU and keeps both Shift edges paired on the original focus',
+               raw_events=wire()[count:])
+
         current_check = 'Meta release confirmation and updated MRU'
         begin(); assert selected()['application'] == notes['application']
         up('Super_L')
@@ -312,6 +330,30 @@ def main():
         up('grave'); clean_keys()
         assert len(wire()) == count, wire()[count:]
         record('same-application shortcut selects only independent roots; trigger release after confirmation stays consumed')
+
+        current_check = 'Shift-first same-application confirmation'
+        count = len(wire())
+        raw_input = runpy.run_path(str(ROOT/'scripts/verify-remote-input.py'))['Input']
+
+        def record_raw_input(kind, **fields):
+            with (run/'input.jsonl').open('a') as log:
+                log.write(json.dumps(dict(time_ns=time.monotonic_ns(), kind=kind, **fields))+'\n')
+
+        # xdotool can synthesize left Shift to obtain the right Shift keysym.
+        with closing(raw_input(session['display'], session['xauthority'], record_raw_input)) as keyboard:
+            keyboard.key('Shift_R', True)
+            down('Super_L'); tap('grave')
+            wait(lambda: switcher()['active'] and selected()['window'] == raw(1)['id'], 'right Shift before Super+grave')
+            assert raw(0)['active'] and client()['keyboard'] == 0
+            up('Super_L')
+            wait(lambda: raw(1)['active'] and client()['keyboard'] == 1 and not switcher()['active'],
+                 'confirm while the original Shift is held')
+            assert metrics()['keyboard_pressed_count'] == 1
+        clean_keys()
+        wait(lambda: wire()[count:] == [[54, 1], [54, 0]], 'the forwarded right Shift receives its release')
+        record('Shift-first same-app confirmation leaves an ordinary right Shift held until its real release',
+               raw_events=wire()[count:])
+        activate(raw(0)['id'], 0)
 
         current_check = 'both Super keys require the last release'
         count = len(wire())
@@ -360,11 +402,20 @@ def main():
         current_check = 'ordinary modifier compatibility'
         activate(raw(1)['id'], 1)
         count = len(wire())
-        down('Shift_L'); down('Super_L'); tap('Tab'); up('Super_L'); up('Shift_L')
-        wait(lambda: len(wire()) >= count+6, 'ordinary Shift-first combination delivered')
+        down('Shift_L'); down('Super_L'); tap('x'); tap('Tab'); up('Super_L'); up('Shift_L')
+        ordinary_chord = [[42, 1], [125, 1], [45, 1], [45, 0], [15, 1], [15, 0], [125, 0], [42, 0]]
+        wait(lambda: wire()[count:] == ordinary_chord, 'ordinary Shift-first combination delivered in order')
         assert not switcher()['active'] and client()['keyboard'] == 1
         pair_check(wire()[count:]); clean_keys()
-        record('Shift before Super remains ordinary paired input and does not start W09', raw_events=wire()[count:])
+        record('Shift before an ordinary Super combination falls back in order and does not claim a later Tab',
+               raw_events=wire()[count:])
+        count = len(wire())
+        down('Shift_L'); down('Super_L'); up('Shift_L'); tap('Tab'); up('Super_L')
+        ordinary_chord = [[42, 1], [125, 1], [42, 0], [15, 1], [15, 0], [125, 0]]
+        wait(lambda: wire()[count:] == ordinary_chord, 'releasing leading Shift flushes undecided Super first')
+        assert not switcher()['active']
+        clean_keys()
+        record('releasing leading Shift before a trigger preserves ordinary input order', raw_events=wire()[count:])
         count = len(wire())
         down('Super_L'); tap('x'); tap('Tab'); up('Super_L')
         wait(lambda: len(wire()) >= count+6, 'ordinary Super fallback and subsequent Tab')
@@ -431,7 +482,7 @@ def main():
             ev('type', '--delay', 60, '--', 'nihao')
             wait(lambda: read_json(run/filename).get('preedit', '').replace(' ', '') == 'nihao', kind+' real Pinyin')
             before = read_json(run/filename)
-            begin(reverse=True)
+            begin(reverse=True, shift_first=(kind == 'qt'))
             assert window(target['id'])['active']
             assert read_json(run/filename)['preedit'] == before['preedit']
             capture(session['display'], session['xauthority'], run/(kind+'-preedit-preview.png'), session['host_window'])
@@ -442,9 +493,19 @@ def main():
             tap('space')
             wait(lambda: read_json(run/filename).get('text') == '你好' and not read_json(run/filename).get('preedit'),
                  kind+' unchanged composition still commits')
-            ev('key', 'ctrl+space')
-            record(kind+' Super-first reverse preview and Escape preserve Chinese preedit; Space still commits the original phrase',
+            record(kind+' reverse preview and Escape preserve Chinese preedit; Space still commits the original phrase',
                    before=before, after=after, committed=read_json(run/filename))
+            if kind == 'qt':
+                ev('type', '--delay', 60, '--', 'nihao')
+                wait(lambda: read_json(run/filename).get('preedit', '').replace(' ', '') == 'nihao',
+                     'ordinary modifier test starts a new composition')
+                tap('Shift_L')
+                wait(lambda: (value := read_json(run/filename))['text'] == '你好nihao' and not value['preedit'],
+                     'the original standalone Shift still toggles the input method')
+                clean_keys()
+                record('a standalone Shift still reaches the IME and applies its configured mode change')
+            else:
+                ev('key', 'ctrl+space')
 
         current_check = 'ordinary Shift text and pointer selection'
         activate(notes['id'])
