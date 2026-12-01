@@ -197,6 +197,20 @@ ApplicationWindow {
         if (desktop.rootFocused && !switcherState.active)
             revealDockEntry(dockControls().find(control => control.activeFocus))
     }
+    property string pendingUnpinRow: ""
+    property int removedPinIndex: -1
+    function restoreUnpinnedDockFocus() {
+        if (removedPinIndex < 0 || !desktop.rootFocused) return
+        const index = removedPinIndex
+        removedPinIndex = -1
+        if (switcherState.active || dockControls().some(control => control.activeFocus)) return
+        const entry = dockRepeater.count ? dockRepeater.itemAt(Math.min(index, dockRepeater.count - 1)) : null
+        const button = entry?.activationButton
+        const next = button?.enabled && button.visible ? button : launcherButton
+        next.forceActiveFocus(Qt.TabFocusReason)
+        revealDockEntry(next)
+        recordDockKeyboardFocus()
+    }
     function moveDockFocus(current, direction, betweenRows = false) {
         if (!desktop.rootFocused || switcherState.active) return false
         // Tab and the horizontal keys also reach each app's inline menu
@@ -209,6 +223,8 @@ ApplicationWindow {
         const next = index < 0 ? (direction < 0 ? controls.length - 1 : 0)
             : (index + direction + controls.length) % controls.length
         const control = controls[next]
+        pendingUnpinRow = ""
+        removedPinIndex = -1
         revealDockEntry(control)
         control.forceActiveFocus(direction < 0 ? Qt.BacktabFocusReason : Qt.TabFocusReason)
         desktop.recordDockKeyboardFocus(control.activeFocus ? control.dockKey : "", true)
@@ -258,13 +274,18 @@ ApplicationWindow {
             // Only the real window-focus edge enters the Dock. A late control
             // snapshot never moves local focus, even while the root is active.
             if (desktop.rootFocused) {
+                shellWindow.pendingUnpinRow = ""
+                shellWindow.removedPinIndex = -1
                 launcherButton.forceActiveFocus(Qt.TabFocusReason)
                 shellWindow.recordDockKeyboardFocus()
             }
         }
         function onRootFocusChanged() {
             if (!desktop.rootFocused) shellWindow.cancelDockPresses()
-            else Qt.callLater(shellWindow.revealFocusedDockEntry)
+            else {
+                Qt.callLater(shellWindow.restoreUnpinnedDockFocus)
+                Qt.callLater(shellWindow.revealFocusedDockEntry)
+            }
             Qt.callLater(shellWindow.recordDockKeyboardFocus)
         }
     }
@@ -519,14 +540,14 @@ ApplicationWindow {
         required property var submit
         property string confirmOpening: ""
         Accessible.name: text
-        function applyPreference() {
+        function applyPreference(keyboard) {
             if (!visible || !enabled) return
-            const error = submit()
+            const error = submit(keyboard)
             if (error.length) menu.actionError = error
             else menu.close()
         }
-        onClicked: applyPreference()
-        Accessible.onPressAction: applyPreference()
+        onClicked: applyPreference(false)
+        Accessible.onPressAction: applyPreference(false)
         onActiveFocusChanged: {
             if (!activeFocus) confirmOpening = ""
             Qt.callLater(shellWindow.recordSwitcherUi)
@@ -544,7 +565,7 @@ ApplicationWindow {
                 if (!event.isAutoRepeat) {
                     const original = confirmOpening
                     confirmOpening = ""
-                    if (original.length && original === menu.openingKey) applyPreference()
+                    if (original.length && original === menu.openingKey) applyPreference(true)
                 }
             }
         }
@@ -1721,11 +1742,22 @@ ApplicationWindow {
                     Repeater {
                         id: dockRepeater
                         model: desktop.applications
+                        onItemRemoved: (index, item) => {
+                            if (shellWindow.pendingUnpinRow !== String(item.applicationInfo.id)) return
+                            shellWindow.pendingUnpinRow = ""
+                            shellWindow.removedPinIndex = index
+                            Qt.callLater(shellWindow.restoreUnpinnedDockFocus)
+                        }
                         Item {
                             id: applicationEntry
                             required property var applicationInfo
                             required property string applicationTarget
                             required property var desktopActions
+                            onApplicationInfoChanged: {
+                                if (applicationInfo && !applicationInfo.pinned
+                                        && shellWindow.pendingUnpinRow === String(applicationInfo.id))
+                                    shellWindow.pendingUnpinRow = ""
+                            }
                             property alias activationButton: applicationButton
                             property alias chooserButton: windowChooser
                             property alias reorderGrip: pinGrip
@@ -3013,9 +3045,12 @@ ApplicationWindow {
                                         Layout.fillWidth: true
                                         visible: applicationInfo.can_pin && windowsMenu.dockPinId.length > 0
                                         text: windowsMenu.dockPinWasPinned ? qsTr("Remove from Dock") : qsTr("Pin to Dock")
-                                        submit: function() {
-                                            return desktop.setDockPin(windowsMenu, dockPinButton, windowsMenu.openingKey,
+                                        submit: function(keyboard) {
+                                            const error = desktop.setDockPin(windowsMenu, dockPinButton, windowsMenu.openingKey,
                                                 windowsMenu.dockActionRow, windowsMenu.dockPinId, !windowsMenu.dockPinWasPinned)
+                                            if (!error.length && keyboard && windowsMenu.dockPinWasPinned)
+                                                shellWindow.pendingUnpinRow = windowsMenu.dockActionRow
+                                            return error
                                         }
                                     }
                                     RowLayout {

@@ -495,9 +495,12 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
         change_pin(PROBE_ENTRY, False)
         wait(lambda: row(PROBE_ENTRY) is None, 'removing a stopped pin removes its entry')
         saved([NOTES_ENTRY])
-        focus_button(NOTES_ENTRY)
+        notes_key = 'application:'+str(row(NOTES_ENTRY)['id'])
+        wait(lambda: desk.state()['dock_keyboard']['active'] and view().get('dock_focus') == notes_key,
+             'removing the focused pin moves keyboard focus directly to the remaining app')
         desk.send('key', 'space')
         notes = wait(lambda: desk.window(NOTES), 'the remaining pin still launches')
+        record('after the focused pin is removed, the next app can launch with Space without reentering the Dock')
         change_pin(NOTES_ENTRY, False)
         saved([])
         assert desk.window(NOTES)['id'] == notes['id'] and row(NOTES_ENTRY)['window_count'] == 1
