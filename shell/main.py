@@ -28,8 +28,8 @@ from catalog_search import ranked_entries, search_text
 from application_icons import ApplicationIcons, PROVIDER, icon_url
 from popup_authority import PopupAuthority
 from switcher_actions import PreviewActions, SwitcherConfirmations, overview_operation
-from window_actions import (TILE_LABELS, TILE_SIZE_MESSAGES, WindowActions, tile_action_restrictions,
-                            tile_size_summary)
+from window_actions import (TILE_LABELS, TILE_SIZE_MESSAGES, WindowActions, menu_window_operations,
+                            tile_action_restrictions, tile_size_summary)
 from workspace_actions import WorkspaceActions
 from system_actions import SystemActions, UNDO
 from automation import Automation
@@ -948,6 +948,7 @@ class Desktop(QObject):
                 restrictions = tile_action_restrictions(window)
                 summary = tile_size_summary(restrictions) if window.get('can_tile') else ''
                 return dict(window=window, available=window['mapped'],
+                            enabled_operations=menu_window_operations(window, restrictions),
                             tile_restrictions=restrictions, tile_size_summary=summary)
         return dict(available=False)
 

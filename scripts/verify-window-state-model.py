@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Immutable operation/target and actor boundaries before window-state transport."""
+"""Window menu availability and original operation identity before transport."""
 from dataclasses import replace
 from pathlib import Path
 import sys
@@ -7,7 +7,7 @@ import unittest
 
 sys.path.insert(0, str(Path(__file__).resolve().parents[1]/'shell'))
 from actions import ActionError, DockActions
-from window_actions import MenuOwner, WindowActions
+from window_actions import MenuOwner, WindowActions, menu_window_operations
 
 
 class WindowStateTests(unittest.TestCase):
@@ -53,6 +53,34 @@ class WindowStateTests(unittest.TestCase):
         self.registration.native_accessibility = False
         with self.assertRaisesRegex(ActionError, 'native_accessibility_unavailable'):
             self.actions.accessible(self.owner, '19', 'minimize')
+
+
+class WindowMenuAvailabilityTests(unittest.TestCase):
+    def test_only_applicable_operations_are_available(self):
+        normal = dict(mapped=True, minimized=False, layout_pending=False, fullscreen=False)
+        floating = {'activate', 'minimize', 'maximize', 'fullscreen'}
+        cases = (
+            ('floating', {}, floating),
+            ('horizontal', {'maximized_horizontal': True}, floating | {'unmaximize'}),
+            ('vertical', {'maximized_vertical': True}, floating | {'unmaximize'}),
+            ('filled', dict(maximized_horizontal=True, maximized_vertical=True),
+             {'activate', 'minimize', 'unmaximize', 'fullscreen'}),
+            ('fullscreen', dict(fullscreen=True, can_move_to_other_display=True),
+             {'activate', 'minimize', 'unfullscreen', 'move_to_other_display'}),
+            ('minimized', {'minimized': True}, {'activate'}),
+            ('pending', {'layout_pending': True}, {'activate'}),
+            ('withdrawn', {'mapped': False}, set()),
+        )
+        for name, state, expected in cases:
+            with self.subTest(state=name):
+                self.assertEqual(set(menu_window_operations(normal | state, {})), expected)
+
+    def test_tiling_requires_support_and_an_available_slot(self):
+        window = dict(mapped=True, minimized=False, layout_pending=False, fullscreen=False, can_tile=True)
+        restrictions = {'tile_left': '', 'tile_right': 'The window is too large.', 'untile': 'The window is floating.'}
+        available = set(menu_window_operations(window, restrictions))
+        self.assertEqual(available.intersection(restrictions), {'tile_left'})
+        self.assertFalse(set(menu_window_operations(window | {'can_tile': False}, restrictions)).intersection(restrictions))
 
 
 if __name__=='__main__':

@@ -54,6 +54,30 @@ def tile_action_restrictions(window):
     return restrictions
 
 
+def menu_window_operations(window, tile_restrictions):
+    """Actions enabled by the current window state in either Shell menu."""
+    if not window['mapped']:
+        return []
+    enabled = ['activate']
+    if window['minimized'] or window['layout_pending']:
+        return enabled
+    enabled.append('minimize')
+    if window.get('can_move_to_other_display'):
+        enabled.append('move_to_other_display')
+    if window['fullscreen']:
+        return enabled + ['unfullscreen']
+    enabled.append('fullscreen')
+    horizontal = window.get('maximized_horizontal')
+    vertical = window.get('maximized_vertical')
+    if not (horizontal and vertical):
+        enabled.append('maximize')
+    if horizontal or vertical:
+        enabled.append('unmaximize')
+    if window.get('can_tile'):
+        enabled.extend(operation for operation, reason in tile_restrictions.items() if not reason)
+    return enabled
+
+
 def tile_size_summary(restrictions):
     """Describe the size conflicts together when disabled buttons are skipped."""
     blocked = {}

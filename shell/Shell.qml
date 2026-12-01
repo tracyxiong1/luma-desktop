@@ -2095,9 +2095,30 @@ ApplicationWindow {
                                 property string dockPinRight: ""
                                 property bool showingDesktopActions: false
                                 property string selectedWindowTarget: ""
-                                property var tileWindowInfo: ({available: false})
-                                function refreshTileWindow() {
-                                    if (visible) tileWindowInfo = desktop.menuWindowInfo(selectedWindowTarget)
+                                property var windowInfo: ({available: false})
+                                function focusedStateControl() {
+                                    for (let i = 0; i < windowStateItems.count; ++i) {
+                                        const control = windowStateItems.itemAt(i)
+                                        if (control && control.activeFocus) return control
+                                    }
+                                    return null
+                                }
+                                function refreshWindowInfo() {
+                                    if (!visible) return
+                                    const focused = focusedStateControl()
+                                    windowInfo = desktop.menuWindowInfo(selectedWindowTarget)
+                                    if (!focused || (focused.enabled && focused.visible)) return
+                                    const original = openingKey
+                                    const target = selectedWindowTarget
+                                    Qt.callLater(function() {
+                                        if (!visible || openingKey !== original || selectedWindowTarget !== target
+                                                || pendingAction.length || !desktop.windowMenuFocused(windowsMenu)) return
+                                        const current = focusedStateControl()
+                                        if ((current && current.enabled && current.visible)
+                                                || footerControls().some(control => control.activeFocus)) return
+                                        const row = windowItems.itemAt(windowList.currentIndex)
+                                        if (row && !row.activeFocus) choose(windowList.currentIndex)
+                                    })
                                 }
                                 function itemInView(item, viewport) {
                                     const top = item.mapToItem(viewport.contentItem, 0, 0).y
@@ -2117,13 +2138,13 @@ ApplicationWindow {
                                     else desktop.clearDockThumbnail(windowsMenu)
                                 }
                                 onSelectedWindowTargetChanged: {
-                                    refreshTileWindow()
+                                    refreshWindowInfo()
                                     Qt.callLater(refreshThumbnail)
                                 }
                                 Connections {
                                     target: desktop
                                     function onChanged() {
-                                        windowsMenu.refreshTileWindow()
+                                        windowsMenu.refreshWindowInfo()
                                         if (windowsMenu.visible) Qt.callLater(windowsMenu.refreshThumbnail)
                                     }
                                     function onPopupPointerMoved(popup, x, y, held) {
@@ -2391,7 +2412,7 @@ ApplicationWindow {
                                     dockPinLeft = applicationInfo.pin_left || ""
                                     dockPinRight = applicationInfo.pin_right || ""
                                     showingDesktopActions = !windowItems.count && applicationEntry.desktopActions.length > 0
-                                    refreshTileWindow()
+                                    refreshWindowInfo()
                                     openingKey = desktop.windowMenuOpening(windowsMenu)
                                     const original = openingKey
                                     Qt.callLater(function() {
@@ -2524,7 +2545,7 @@ ApplicationWindow {
                                                     Accessible.role: Accessible.MenuItem
                                                     Accessible.name: text
                                                     Accessible.description: windowTarget === windowsMenu.selectedWindowTarget
-                                                        ? (windowsMenu.tileWindowInfo.tile_size_summary || "") : ""
+                                                        ? (windowsMenu.windowInfo.tile_size_summary || "") : ""
                                                     Accessible.selected: windowList.currentIndex === index
                                                     property string activationHandle: ""
                                                     property int activationKey: 0
@@ -2640,8 +2661,8 @@ ApplicationWindow {
                                                 property string stateHandle: ""
                                                 property int stateKey: 0
                                                 readonly property bool tiling: operation.startsWith("tile_") || operation === "untile"
-                                                readonly property var tileState: windowsMenu.tileWindowInfo.window
-                                                readonly property string tileRestriction: (windowsMenu.tileWindowInfo.tile_restrictions || {})[operation] || ""
+                                                readonly property var tileState: windowsMenu.windowInfo.window
+                                                readonly property string tileRestriction: (windowsMenu.windowInfo.tile_restrictions || {})[operation] || ""
                                                 Layout.fillWidth: true
                                                 Layout.columnSpan: operation === "move_to_other_display" ? 2 : 1
                                                 Layout.preferredHeight: 30
@@ -2650,7 +2671,8 @@ ApplicationWindow {
                                                 visible: operation === "move_to_other_display"
                                                     ? !!(tileState && tileState.can_move_to_other_display)
                                                     : !tiling || !!(tileState && tileState.can_tile)
-                                                enabled: visible && windowTarget.length > 0 && !tileRestriction
+                                                enabled: visible && windowsMenu.windowInfo.available
+                                                    && windowsMenu.windowInfo.enabled_operations.includes(operation)
                                                 Accessible.name: text
                                                 Accessible.description: tileRestriction || "Apply to the selected window"
                                                 function cancelState() {

@@ -193,6 +193,43 @@ def exercise(base, run, desk, record, backend, dual_output=False):
     assert not frame['viewport']['minimized']
     record('the first Dock selection contains its actual fitted window pixels', **frame)
 
+    if backend == 'wayland' and not dual_output:
+        def available_operations():
+            return [item['operation'] for item in (menu() or {}).get('state_controls', [])
+                    if item['visible'] and item['geometry']['enabled']
+                    and not item['operation'].startswith('tile_') and item['operation'] != 'untile']
+
+        def docking_actions():
+            return helpers.read(run/'shell-state.json')['window_actions']
+
+        assert available_operations() == ['minimize', 'maximize', 'fullscreen']
+        desk.send('key', 'Right', 'key', 'Right')
+        wait(lambda: any(item['operation'] == 'maximize' and item['focused'] for item in menu()['state_controls']),
+             'the real Fill action has focus')
+        previous_action = docking_actions()['last']
+        desk.send('keydown', 'Return')
+        try:
+            wait(lambda: docking_actions()['pending'] == 1, 'the original Fill press is held')
+            command('maximize', 0)
+            wait(lambda: (window := windows()[first['title']])['maximized'] and not window['layout_pending'],
+                 'the actual application fills itself while the menu is open')
+            wait(lambda: menu() and menu()['opening'] == opening and available_operations() ==
+                 ['minimize', 'unmaximize', 'fullscreen'] and docking_actions()['pending'] == 0
+                 and any(item['focused'] and item['window'] == str(first['id']) for item in menu()['items']),
+                 'the disabled Fill returns focus to the same window and cancels the held press')
+        finally:
+            desk.send('keyup', 'Return')
+        assert docking_actions()['last'] == previous_action
+        desk.send('key', 'Right', 'key', 'Right')
+        wait(lambda: any(item['operation'] == 'unmaximize' and item['focused'] for item in menu()['state_controls']),
+             'keyboard navigation skips the disabled Fill and reaches Restore from Fill')
+        desk.send('key', 'Return')
+        wait(lambda: not menu() and (window := windows()[first['title']])['id'] == first['id']
+             and not window['maximized'] and not window['layout_pending'], 'fresh Restore returns the original window')
+        record('a window that fills itself cancels the old held Fill and stays reachable by keyboard')
+        opening = open_menu()['opening']
+        select(first)
+
     if desk.remote and backend == 'x11' and not dual_output:
         actions = [item['operation'] for item in menu()['state_controls']
                    if item['visible'] and item['geometry']['enabled']]
@@ -298,10 +335,10 @@ def exercise(base, run, desk, record, backend, dual_output=False):
         wait(survivor_focused, 'the surviving original row takes keyboard focus in the same menu')
     finally:
         desk.send('keyup', 'Return')
+    assert all(not item['geometry']['enabled'] for item in menu()['state_controls'])
     desk.send('key', 'Tab')
-    wait(lambda: (row := menu()) and row['opening'] == opening and any(
-        item['operation'] == 'minimize' and item['focused'] for item in row['state_controls']),
-        'navigation still works in the same menu after the old key is released')
+    wait(lambda: (row := menu()) and row['opening'] == opening and row['pin_action']['focused'],
+         'Tab skips disabled operations on the minimized window and reaches Pin to Dock')
     desk.send('key', 'shift+Tab')
     wait(survivor_focused, 'reverse navigation returns to the original surviving row')
     assert windows()[second['title']]['minimized']

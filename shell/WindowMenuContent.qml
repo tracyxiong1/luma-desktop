@@ -10,20 +10,6 @@ ColumnLayout {
     property var targetInfo: ({available: false})
     spacing: theme.tokens.space.md
     function refresh() { targetInfo = bridge.menuWindowInfo(windowTarget) }
-    function permits(operation) {
-        if (!targetInfo.available) return false
-        const state = targetInfo.window
-        if (operation === "activate") return true
-        if (state.minimized || state.layout_pending) return false
-        if (operation === "minimize") return true
-        if (operation === "move_to_other_display") return !!state.can_move_to_other_display
-        if (operation === "unfullscreen") return state.fullscreen
-        if (state.fullscreen) return false
-        if (operation === "fullscreen") return true
-        if (operation === "maximize") return !(state.maximized_horizontal && state.maximized_vertical)
-        if (operation === "unmaximize") return state.maximized_horizontal || state.maximized_vertical
-        return state.can_tile && targetInfo.tile_restrictions[operation] === ""
-    }
     function focusEntry() {
         const first = actions.itemAt(0)
         if (first && first.enabled) first.forceActiveFocus(Qt.TabFocusReason)
@@ -94,7 +80,8 @@ ColumnLayout {
             Accessible.description: tileRestriction
                 || (operation === "activate" ? content.targetInfo.tile_size_summary : "")
                 || "Apply to the window selected when this menu opened"
-            enabled: content.permits(operation) && content.menu.visible
+            enabled: content.targetInfo.available && content.targetInfo.enabled_operations.includes(operation)
+                     && content.menu.visible
                      && content.menu.alternatePage && !content.menu.pendingAction.length
             function cancel() {
                 if (handle.length) content.bridge.cancelWindowActivation(handle)

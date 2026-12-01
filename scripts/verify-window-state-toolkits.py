@@ -23,6 +23,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--tile-drag', action='store_true', help='exercise real GTK and Chromium Wayland title drags')
     args = parser.parse_args()
     scenario = 'wayland-toolkit-tiling' if args.tile_drag else 'window-state-toolkits'
@@ -48,7 +49,8 @@ def main():
             env.update(WAYLAND_DEBUG='client', LUMA_CLIENT_WAYLAND_DEBUG='client')
         else:
             clients += ['--with-demo', '--with-x11']
-        process = subprocess.Popen([str(ROOT/'scripts/run-session.sh'), *clients, *flags, '--output-dir', str(run)],
+        process = subprocess.Popen([str(ROOT/'scripts/run-session.sh'), '--profile', args.profile,
+            *clients, *flags, '--output-dir', str(run)],
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True, env=env)
 
         def ready():
