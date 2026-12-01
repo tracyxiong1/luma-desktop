@@ -322,6 +322,11 @@ async def exercise_compact_center(desk, a11y, record, notify, event, note):
     await event(('NotificationClosed', second, 2))
     wait(lambda: not a11y.find(labels[-1]), 'the completed notice drops its action')
     record('Tab reveals the last wrapped action and Space invokes the original D-Bus key')
+    bounds = focus_action('Clear Luma fixture history')['rect']
+    desk.send('key', 'space')
+    a11y.node('No notifications', 'label')
+    a11y.node('Do Not Disturb', 'check box', focused=True)
+    record('the app history control fits the compact popup and returns focus to Quiet when empty', control=bounds)
     close_keyboard()
     record('leaving the scrolled center returns to the same editor')
 
@@ -435,7 +440,7 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
 
     pin = await notify('Quiet source A', actions=['review', 'Review suppressed'], app='Fixture A')
     second = await notify('Quiet source B', timeout=900, app='Fixture B')
-    latest = await notify('Quiet source A latest', app='Fixture A')
+    latest = await notify('Quiet source A latest', actions=['later', 'Review live member'], app='Fixture A')
     a11y.node('Quiet source A latest', 'label')
     grouped = [node for node in a11y.snapshot() if 'visible' in node.get('states', [])
                and node.get('name') in ('Fixture A', 'Fixture B', 'Quiet source A latest', 'Quiet source A', 'Quiet source B')]
@@ -461,6 +466,37 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
     await event(('NotificationClosed', transient, 1))
     wait(lambda: not a11y.find('Transient quiet notice'), 'transient notice leaves no history after expiry')
     record('transient quiet notification is usable while live and omitted from history after expiry')
+
+    clear_app = 'Clear Fixture A history'
+    send('mousemove', *point(clear_app, 'push button'), 'mousedown', 1)
+    wait(lambda: captured_press(a11y, clear_app), 'the app history button holds the original pointer intent')
+    while_held = await notify('A record closed during the held clear', app='Fixture A')
+    await close(while_held)
+    await event(('NotificationClosed', while_held, 3))
+    a11y.node('A record closed during the held clear', 'label')
+    a11y.node(clear_app, 'push button', focused=True)
+    send('mouseup', 1)
+    wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 0, 'the original group press is released')
+    await asyncio.sleep(.10)
+    a11y.node('Quiet source A', 'label')
+    a11y.node('A record closed during the held clear', 'label')
+    a11y.node('Quiet source B', 'label')
+    record('a new closed record invalidates the held app history action and keeps the group button focused')
+
+    leave_center()
+    open_mouse()
+    send('key', 'Tab', 'Tab')
+    a11y.node(clear_app, 'push button', focused=True)
+    before_clear = len(signals)
+    send('key', 'space')
+    wait(lambda: not a11y.find('Quiet source A', 'label')
+         and not a11y.find('A record closed during the held clear', 'label'),
+         'keyboard clear removes only closed history in the chosen app')
+    a11y.node('Fixture A. Quiet source A latest. Literal <b>body</b>', focused=True)
+    a11y.node('Review live member', 'push button')
+    a11y.node('Quiet source B', 'label')
+    assert len(signals) == before_clear and not a11y.find(clear_app, 'push button')
+    record('keyboard group clear preserves the live action and other apps and focuses the live summary')
 
     if desk.remote:
         a11y.press('Do Not Disturb', 'check box')
@@ -569,6 +605,8 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
     a11y.node('Do Not Disturb', 'check box', focused=True)
     send('key', 'Tab')
     a11y.node('Clear history', 'push button', focused=True)
+    send('key', 'Tab')
+    a11y.node('Clear Luma fixture history', 'push button', focused=True)
     send('key', 'Tab')
     a11y.node('Luma fixture. Archive sample 65. Archive witness', focused=True)
     for index in range(65, 55, -1):
@@ -856,6 +894,15 @@ async def exercise_orca(desk, a11y, orca, record, notify, close, event, banner, 
     await event(('ActionInvoked', held, 'show'))
     await event(('NotificationClosed', held, 2))
     wait(lambda: not a11y.find('Open trail report', 'push button'), 'completed action is gone')
+    a11y.node(quiet, focused=True)
+    checkpoint = orca.checkpoint()
+    send('key', 'Shift_L+Tab')
+    group = 'Clear Park dispatch history'
+    a11y.node(group, 'push button', focused=True)
+    clear_speech = orca.hear(checkpoint, group)
+    send('key', 'space')
+    wait(lambda: not a11y.find(quiet_title, 'label'), 'the announced app action clears its closed record')
+    record('Orca announces the specific app before clearing its history', speech=clear_speech)
     leave_center()
     send('key', 'b')
     wait(lambda: helpers.read(run/'qt-ime.json').get('text') == 'ab', 'original editor receives text after Escape')

@@ -114,7 +114,10 @@ Popup {
         let target = null
         for (let index = 0; index < history.count; ++index) {
             const row = history.itemAt(index)
-            if (row && row.notificationInfo.id === anchor.id) {
+            if (!row) continue
+            const sameGroup = row.notificationInfo.heading
+                && row.notificationInfo.application === anchor.part.application
+            if (anchor.part.operation === "clear_group" ? sameGroup : row.notificationInfo.id === anchor.id) {
                 target = row.focusTarget(anchor.part)
                 break
             }
@@ -257,7 +260,11 @@ Popup {
                         spacing: theme.tokens.space.xs
                         required property var notificationInfo
                         readonly property string title: notificationInfo.title || qsTr("Untitled notification")
+                        readonly property string applicationName: notificationInfo.application || qsTr("Unknown application")
                         function focusPart(item) {
+                            if (item === clearGroup) {
+                                return {operation: "clear_group", application: row.notificationInfo.application}
+                            }
                             if (item === summary) return {operation: "summary"}
                             if (item === removeButton) return {operation: "dismiss"}
                             for (let index = 0; index < noticeActions.count; ++index) {
@@ -267,6 +274,7 @@ Popup {
                             return null
                         }
                         function focusTarget(part) {
+                            if (part.operation === "clear_group" && clearGroup.visible && clearGroup.enabled) return clearGroup
                             if (part.operation === "dismiss" && removeButton.enabled) return removeButton
                             if (part.operation === "invoke") {
                                 for (let index = 0; index < noticeActions.count; ++index) {
@@ -276,16 +284,30 @@ Popup {
                             }
                             return summary
                         }
-                        Label {
+                        RowLayout {
                             Layout.fillWidth: true
                             Layout.topMargin: theme.tokens.space.sm
                             visible: row.notificationInfo.heading
-                            text: row.notificationInfo.application || qsTr("Unknown application")
-                            textFormat: Text.PlainText
-                            elide: Text.ElideRight
-                            Accessible.role: Accessible.Heading
-                            color: theme.tokens.colors.muted
-                            font.bold: true
+                            spacing: theme.tokens.space.sm
+                            Label {
+                                Layout.fillWidth: true
+                                Layout.minimumWidth: 0
+                                text: row.applicationName
+                                textFormat: Text.PlainText
+                                elide: Text.ElideRight
+                                Accessible.role: Accessible.Heading
+                                color: theme.tokens.colors.muted
+                                font.bold: true
+                            }
+                            CenterButton {
+                                id: clearGroup
+                                visible: ticket.length > 0
+                                text: qsTr("Clear")
+                                Accessible.name: qsTr("Clear %1 history").arg(row.applicationName)
+                                inHistory: true
+                                operation: "clear_group"
+                                ticket: row.notificationInfo.history_ticket || ""
+                            }
                         }
                         Rectangle {
                             Layout.fillWidth: true

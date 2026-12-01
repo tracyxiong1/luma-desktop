@@ -160,5 +160,7 @@ class Notifications(QObject):
             self.send('set_quiet', enabled=operation == 'quiet')
         elif operation == 'clear':
             self.send('clear_history')
+        elif operation == 'clear_group':
+            self.send('clear_group_history', ticket=ticket)
         elif operation in ('dismiss', 'invoke'):
             self.send('center_action', ticket=ticket, key=key if operation == 'invoke' else None)

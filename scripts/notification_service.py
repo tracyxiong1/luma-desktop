@@ -1,6 +1,7 @@
 """Session-owned Desktop Notifications and its private Shell connection."""
 import asyncio
 from dataclasses import dataclass
+from hashlib import sha256
 import json
 import os
 import secrets
@@ -81,6 +82,7 @@ class NotificationService:
         self.active = {}
         self.pending = {}
         self.recent = {}
+        self.history_groups = {}
         self.preference = preference
         self.preference_error = ''
         self.quiet_revision = secrets.token_hex(16)
@@ -165,13 +167,22 @@ class NotificationService:
 
     def update_view(self):
         groups = {}
+        closed = {}
         for identity, notice in reversed(self.recent.items()):
             active = identity in self.active
             row = notice.view()
             if not active:
                 row['actions'] = []
+                closed.setdefault(notice.application, []).append(notice)
             rows = groups.setdefault(notice.application, [])
             rows.append(dict(row, id=identity, heading=not rows))
+        self.history_groups = {}
+        for application, notices in closed.items():
+            # A press applies to the closed records it originally displayed.
+            # Arrivals and replacements of live notices do not affect that set.
+            ticket = sha256(''.join(notice.ticket for notice in notices).encode('ascii')).hexdigest()
+            self.history_groups[ticket] = tuple(notice.identity for notice in notices)
+            groups[application][0]['history_ticket'] = ticket
         history = [row for rows in groups.values() for row in rows]
         notice = self.current()
         self.publish(dict(banner=notice.view() if notice else None, history=history, quiet=self.quiet,
@@ -198,6 +209,12 @@ class NotificationService:
     def clear_history(self):
         self.recent = {identity: notice for identity, notice in self.recent.items() if identity in self.active}
         self.update_view()
+
+    def clear_group_history(self, ticket):
+        if identities := self.history_groups.get(ticket):
+            for identity in identities:
+                del self.recent[identity]
+            self.update_view()
 
     def start_timeout(self, notice):
         if notice.timeout and notice.identity not in self.expiry:
@@ -408,6 +425,8 @@ class NotificationBroker:
             return dict(event='quiet_result', id=identity, status=status)
         elif operation == 'clear_history':
             self.service.clear_history()
+        elif operation == 'clear_group_history' and isinstance(ticket, str) and len(ticket) == 64:
+            self.service.clear_group_history(ticket)
         elif isinstance(ticket, str) and len(ticket) == 32 and (key is None or isinstance(key, str)):
             if operation == 'presented':
                 self.service.presented(ticket)
