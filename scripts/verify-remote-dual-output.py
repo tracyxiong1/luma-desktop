@@ -532,6 +532,60 @@ def exercise(desk, report, secondary_scale, record, *, hotplug, result):
            canvas=after_canvas, outputs=[dual.rect(after_left), dual.rect(after_right)], pixels=samples,
            qt_screens=resized_qt['screens'])
 
+    viewport(320, 240, 1.5)
+    compact, compact_left, compact_right = wait_mode(desk, 1280, 480, 1.5, secondary_scale or 1.5)
+    compact_frame = desk.canvas.bounding_box()
+    compact_area = page.locator('#desktop').bounding_box()
+    assert compact_frame and compact_area
+    factor = min(compact_area['width'] / compact['physical_width'],
+                 compact_area['height'] / compact['physical_height'])
+    assert all(abs(compact_frame[axis] - factor * compact[f'physical_{axis}']) <= 1
+               for axis in ('width', 'height')), (compact_frame, compact_area)
+    assert all(compact_area[pos] <= compact_frame[pos] and
+               compact_frame[pos] + compact_frame[extent] <= compact_area[pos] + compact_area[extent]
+               for pos, extent in (('x', 'width'), ('y', 'height'))), (compact_frame, compact_area)
+    # The reduced work area puts Notes over the wider test's wallpaper sample.
+    compact_points = ((18, 72), (compact['physical_width'] - 60, 65))
+    pixels = wait(lambda: colors if (colors := desk.pixels(*compact_points)) == samples else None,
+                  'both outputs remain drawn in the compact viewer')
+    rotation = page.locator('#secondary-rotation')
+
+    def focus_rotation():
+        page.locator('#secondary-display').focus()
+        page.keyboard.press('Tab')
+        assert rotation.evaluate("""control => {
+          const tools = control.closest('.actions').getBoundingClientRect();
+          const box = control.getBoundingClientRect();
+          const hit = document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2);
+          return document.activeElement === control && box.left >= tools.left &&
+            box.right <= tools.right && hit === control;
+        }"""), 'the keyboard-focused rotation control is visible in the compact toolbar'
+
+    focus_rotation()
+    page.keyboard.press('ArrowDown')
+    rotated, rotated_left, rotated_right = wait_mode(desk, 1280, 480, 1.5, secondary_scale or 1.5, 90)
+    assert rotation.evaluate('control => document.activeElement === control')
+    assert rotated['configuration_id'] > compact['configuration_id']
+    assert desk.canvas.bounding_box() == compact_frame
+    qt_output_geometry(report, rotated_left, rotated_right)
+    wait(lambda: (w := desk.window(dual.APP)) and w['id'] == original['id'] and w['fullscreen']
+         and not w['layout_pending'] and dual.rect(w) == dual.rect(rotated_right),
+         'right fullscreen survives rotation in the compact viewer')
+    click = click_probe(rotated_right, 96, 128)
+    focus_rotation()
+    page.keyboard.press('Home')
+    compact, compact_left, compact_right = wait_mode(desk, 1280, 480, 1.5, secondary_scale or 1.5)
+    assert compact['configuration_id'] > rotated['configuration_id']
+    assert rotation.evaluate('control => document.activeElement === control')
+    record('compact dual preview keeps both outputs, keyboard rotation and original fullscreen pointer input',
+           viewport=[320, 240], frame=compact_frame, canvas=compact, rotated_canvas=rotated,
+           outputs=[dual.rect(compact_left), dual.rect(compact_right)], pixels=pixels,
+           rotated_outputs=[dual.rect(rotated_left), dual.rect(rotated_right)], click=click)
+
+    viewport(1132, 825, 1.5)
+    after_canvas, after_left, after_right = wait_mode(desk, 1280, new_height, 1.5, secondary_scale or 1.5)
+    assert after_canvas['configuration_id'] > compact['configuration_id']
+
     note = desk.window('org.luma.Probe')
     assert note and note['x'] < after_right['x']
     page.mouse.click(*desk.window_point(note, after_left, 100, 180))
