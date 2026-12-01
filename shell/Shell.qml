@@ -668,6 +668,8 @@ ApplicationWindow {
                     property string openingKey: ""
                     property string pendingAction: ""
                     property string actionError: ""
+                    property string savedResultId: ""
+                    property string savedResultQuery: ""
                     property string unavailableTarget: ""
                     readonly property var unavailableItem: {
                         const item = unavailableTarget && applicationList.currentItem
@@ -828,11 +830,21 @@ ApplicationWindow {
                         actionError = ""
                         openingKey = desktop.launchMenuOpening(applicationDirectory)
                         desktop.directory.popup(true)
+                        if (savedResultId.length && savedResultQuery === applicationSearch.text) {
+                            const index = desktop.directory.resultIndex(savedResultId)
+                            if (index >= 0) {
+                                applicationList.currentIndex = index
+                                applicationList.positionViewAtIndex(index, ListView.Contain)
+                            }
+                        }
                         desktop.directory.refresh()
                         applicationSearch.forceActiveFocus()
                         catalogFeedbackSpeech.queue()
                     }
                     onAboutToHide: {
+                        const selected = applicationList.currentItem
+                        savedResultId = !showingActions && selected ? String(selected.catalogInfo.id) : ""
+                        savedResultQuery = applicationSearch.text
                         cancelAttempt()
                         unavailableTarget = ""
                         catalogFeedbackSpeech.visible = false
@@ -1117,7 +1129,9 @@ ApplicationWindow {
                                 if (applicationDirectory.showingActions) actionBack.forceActiveFocus()
                                 else applicationSearch.forceActiveFocus()
                             }
-                            delegate: ItemDelegate {
+                            // Keep the model and selection while the native popup is closed.
+                            delegate: applicationDirectory.visible ? resultDelegate : null
+                            readonly property Component resultDelegate: ItemDelegate {
                                 id: applicationResult
                                 required property var catalogInfo
                                 required property int index

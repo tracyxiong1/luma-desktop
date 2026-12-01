@@ -54,11 +54,14 @@ def exercise(desk, process, external, record, evidence):
         assert all(row['desktop_id'] == IDENTITY for row in view['filtered_catalog'])
         return view['filtered_catalog']
 
+    def open_launcher():
+        desk.send('keydown', 'Super_L', 'key', 'F6', 'keyup', 'Super_L')
+        wait(lambda: shell().get('switcher_ui', {}).get('dock_focus') == 'launcher', 'trusted keyboard Launcher entry')
+        desk.send('key', 'space')
+        wait(lambda: shell().get('switcher_ui', {}).get('catalog_popup_native_focused'), 'real search popup focus')
+
     wait(lambda: shell().get('application_service_ready'), 'ready application directory')
-    desk.send('keydown', 'Super_L', 'key', 'F6', 'keyup', 'Super_L')
-    wait(lambda: shell().get('switcher_ui', {}).get('dock_focus') == 'launcher', 'trusted keyboard Launcher entry')
-    desk.send('key', 'space')
-    wait(lambda: shell().get('switcher_ui', {}).get('catalog_popup_native_focused'), 'real search popup focus')
+    open_launcher()
     desk.send('type', '--clearmodifiers', QUERY)
     result([], 'the original search returns no applications')
 
@@ -139,11 +142,45 @@ def exercise(desk, process, external, record, evidence):
     evidence['fresh_launch_window'] = window['id']
     record('fresh input launches only the current result after empty-to-populated recovery')
 
+    other = 'second-live.desktop'
+    install(external/'applications'/other, QUERY+' Z Choice', 'kept-selection')
+    wait(lambda: not shell().get('catalog_popup_visible'), 'first successful launch closes the popup')
+    open_launcher()
+    wait(lambda: len(shell().get('filtered_catalog', [])) == 2, 'the unchanged query now shows both entries')
+    desk.send('key', 'Down', 'key', 'End')
+
+    def selected_other():
+        view = shell()
+        ui = view.get('switcher_ui', {})
+        actions = ui.get('catalog_actions', {})
+        return (view.get('catalog_query') == QUERY and ui.get('catalog_popup_native_focused')
+                and actions.get('result_desktop_id') == other and actions.get('result_in_view')
+                and actions.get('opening'))
+
+    prior = wait(selected_other, 'the second application becomes the selected result')
+    desk.send('key', 'Escape')
+    wait(lambda: not shell().get('catalog_popup_visible'), 'close the menu without launching the selected result')
+    if desk.state()['dock_keyboard']['active']:
+        desk.send('key', 'Escape')
+        wait(lambda: not desk.state()['dock_keyboard']['active'], 'restore the original application focus')
+    assert len(helpers.read(run/'application-service-state.json')['launches']) == 1
+    open_launcher()
+    after = wait(selected_other, 'reopening Launcher restores the query and selected result')
+    assert after != prior
+    desk.send('key', 'Return')
+    second = wait(lambda: next((item for item in helpers.read(run/'application-service-state.json').get('launches', [])
+                               if item['desktop_id'] == other and item['state'] == 'running'), None),
+                  'a fresh Enter launches the previously selected second application')
+    probe = run/'applications'/second['instance']/'probe.json'
+    wait(lambda: helpers.read(probe).get('argv') == ['kept-selection'], 'the real process receives the second entry arguments')
+    record('Launcher retains its query and exact selected result across a new popup opening')
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = ROOT/'.local/verification'/f'launcher-catalog-live-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
@@ -163,11 +200,17 @@ def main():
         output['checks'].append(dict(name=name, passed=True))
         print(name, flush=True)
 
+    product, bundle, launch = ROOT, None, helpers.launch
+    if args.installed_bundle:
+        product, bundle, launch = helpers.installed_launch(*args.installed_bundle)
+        output['installed_bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
     try:
-        with helpers.launch(run, home, None, remote=args.remote_input, demo=False,
+        with launch(run, home, None, remote=args.remote_input, demo=False,
                             extra_env={'XDG_DATA_DIRS': str(external)},
-                            extra_args=('--profile', args.profile)) as (process, session):
+                            extra_args=('--profile', bundle['profile'] if bundle else args.profile)) as (process, session):
             output['running_core_sha256'] = session['compositor_build']['sha256']
+            if bundle:
+                assert Path('/proc', str(session['shell_pid']), 'cwd').resolve(strict=True) == product
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
