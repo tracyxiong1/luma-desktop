@@ -140,9 +140,10 @@ ApplicationWindow {
     }
     Dialog {
         id: confirmDisplay
+        readonly property real layoutWidth: Math.max(0, Math.min(400, window.width - 24))
         parent: Overlay.overlay
         anchors.centerIn: parent
-        width: Math.min(400, parent.width - 24)
+        width: layoutWidth
         title: "Keep these display settings?"
         modal: true
         closePolicy: Popup.NoAutoClose
@@ -152,9 +153,15 @@ ApplicationWindow {
             enabled: confirmDisplay.visible && window.displayState.can_decide
             onActivated: displays.decideDisplay(false)
         }
-        contentItem: Label {
-            wrapMode: Text.WordWrap
-            text: "The previous display settings will return in %1 seconds.".arg(window.displayState.confirmation_seconds)
+        contentItem: Item {
+            implicitHeight: countdown.implicitHeight
+            Label {
+                id: countdown
+                // Measure wrapping from the window width, before the dialog lays out its content.
+                width: Math.max(0, confirmDisplay.layoutWidth - confirmDisplay.leftPadding - confirmDisplay.rightPadding)
+                wrapMode: Text.WordWrap
+                text: "The previous display settings will return in %1 seconds.".arg(window.displayState.confirmation_seconds)
+            }
         }
         footer: DialogButtonBox {
             Button {

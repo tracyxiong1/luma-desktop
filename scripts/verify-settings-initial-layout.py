@@ -306,10 +306,21 @@ def exercise_compact(desk, result, record, accessibility=None):
             result[name] = focused[name]
             desk.send('key', 'space')
             if name == 'apply':
-                confirmation = wait(lambda: state if (state := ui())['confirmation_visible'] else None,
-                                    'the display preview opens in the compact window')
+                confirmation = wait(lambda: state if (state := ui())['confirmation_visible']
+                                    and state['revert_display']['focused'] else None,
+                                    'the compact display preview opens with focus on Revert')
                 assert inside(confirmation['keep_display'], client)
                 assert inside(confirmation['revert_display'], client)
+                if accessibility:
+                    prefix = 'The previous display settings will return in '
+                    countdown = wait(lambda: next((node for node in accessibility.snapshot()
+                                                   if (node.get('name') or node.get('text') or '').startswith(prefix)
+                                                   and 'showing' in node.get('states', [])), None),
+                                     'AT-SPI can read the visible display preview countdown')
+                    result['confirmation_countdown'] = countdown
+                shot = desk.run/'compact-display-confirmation.png'
+                capture(desk.session['display'], desk.session['xauthority'], shot, desk.session['host_window'])
+                result['confirmation_screenshot'] = str(shot.relative_to(ROOT))
                 click('keep_display')
             wait(lambda: not view()['model']['dirty'] and not view()['model']['busy']
                  and not view()['model']['confirming']
@@ -466,6 +477,11 @@ def main():
             draft_warnings = [line for line in warnings if 'property "displayState"' in line]
             assert not draft_warnings, draft_warnings
             record('host resizing synchronizes the display draft without a displayState binding loop')
+            confirmation_warnings = [line for line in warnings
+                                     if 'QML Dialog: Binding loop detected for property "implicitHeight"' in line
+                                     and 'Displays.qml:' in line]
+            assert not confirmation_warnings, confirmation_warnings
+            record('the display confirmation dialog measures its height without a binding loop')
         result['passed'] = True
     except Exception:
         result['error'] = traceback.format_exc()
