@@ -21,6 +21,7 @@ from validation_remote import RemoteInput
 ROOT = Path(__file__).resolve().parents[1]
 SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 RECT = ('x', 'y', 'width', 'height')
+GTK_TRANSFER_MINIMUM = (432, 160)
 
 
 def exercise(desk, remote, result, *, oversized_rotation=False, transfer_position=False, dock_hotplug=False):
@@ -233,6 +234,23 @@ def exercise(desk, remote, result, *, oversized_rotation=False, transfer_positio
         capture(label+'_menu_refitted_primary', original, left, fitted)
     result['checks'].extend(('dock_moves_floating_wayland_and_x11_windows_in_both_directions',
                              'dock_preserves_fill_and_restores_the_preferred_floating_size'))
+
+    primary_tile = left['work_area']['width']//2
+    secondary_tile = right['work_area']['width']//2
+    assert secondary_tile < GTK_TRANSFER_MINIMUM[0] <= primary_tile
+    action(gtk, 'tile_left')
+    tiled_gtk = capture('gtk_tile_before_fullscreen', gtk, left, (primary_tile, left['work_area']['height']))
+    assert tiled_gtk['tile'] == 'left' and not tiled_gtk['can_move_to_other_display'], tiled_gtk
+    action(gtk, 'fullscreen')
+    wait(lambda: (w := state_of(gtk)) and w['fullscreen'] and not w['layout_pending'],
+         'the tiled GTK window commits fullscreen on the primary')
+    action(gtk, 'move_to_other_display')
+    full_gtk = capture('gtk_tile_fullscreen_secondary', gtk, right, (right['width'], right['height']))
+    assert full_gtk['fullscreen'] and full_gtk['tile'] is None, full_gtk
+    action(gtk, 'unfullscreen')
+    floated_gtk = capture('gtk_tile_fullscreen_fallback', gtk, right, sizes['x11'])
+    assert not floated_gtk['fullscreen'] and floated_gtk['tile'] is None, floated_gtk
+    result['checks'].append('a_fullscreen_former_x11_tile_moves_and_restores_floating_on_the_narrower_display')
 
     action(notes, 'fullscreen')
     wait(lambda: state_of(notes)['fullscreen'] and not state_of(notes)['layout_pending'], 'primary full screen')
@@ -743,7 +761,8 @@ def main():
     args = parser.parse_args()
     report = Path(tempfile.mkdtemp(prefix='floating-cross-output-', dir=ROOT/'.local/verification'))
     print(report, flush=True)
-    paths = ('scripts/verify-floating-cross-output.py', 'scripts/validation_dock.py', 'scripts/validation_remote.py',
+    paths = ('scripts/verify-floating-cross-output.py', 'tests/clients/gtk_probe.py',
+             'scripts/validation_dock.py', 'scripts/validation_remote.py',
              'shell/Shell.qml', 'shell/WindowMenuContent.qml', 'shell/window_actions.py',
              'crates/luma-compositor/src/control.rs', 'crates/luma-compositor/src/shell_actions.rs',
              'crates/luma-compositor/src/x11_layout.rs', 'crates/luma-compositor/src/window_state.rs',
@@ -760,6 +779,9 @@ def main():
     flags = ('--profile', 'release', '--with-x11', '--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
     if not args.remote_input:
         flags += ('--max-output-size', '3200x2400')
+    environment = None
+    if not (args.oversized_rotation or args.transfer_position or args.dock_hotplug):
+        environment = {'LUMA_GTK_MIN_SIZE': 'x'.join(map(str, GTK_TRANSFER_MINIMUM))}
     try:
         product, launcher, bundle = ROOT, None, None
         if args.installed_bundle:
@@ -773,7 +795,7 @@ def main():
         with tempfile.TemporaryDirectory(prefix='luma-cross-output-home-') as directory:
             run = report/'session'
             with SESSION['launch'](run, Path(directory), None, remote=args.remote_input, extra_args=flags,
-                                   session_root=product, launcher=launcher) as (process, session):
+                                   session_root=product, launcher=launcher, extra_env=environment) as (process, session):
                 result['core'] = session['compositor_build']
                 if bundle:
                     checks['verify_compositor'](session, product, bundle)

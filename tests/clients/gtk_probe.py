@@ -66,6 +66,10 @@ class Probe(Gtk.Application):
             self.window.add_action(show_menu)
         size = os.environ.get('LUMA_GTK_DEFAULT_SIZE', '540x360').split('x')
         self.window.set_default_size(*map(int, size))
+        if minimum := os.environ.get('LUMA_GTK_MIN_SIZE'):
+            geometry = Gdk.Geometry()
+            geometry.min_width, geometry.min_height = map(int, minimum.split('x'))
+            self.window.set_geometry_hints(None, geometry, Gdk.WindowHints.MIN_SIZE)
         header = Gtk.HeaderBar(title=self.title, show_close_button=True)
         self.window.set_titlebar(header)
         box = Gtk.Box(orientation=Gtk.Orientation.VERTICAL, spacing=16, margin=24)

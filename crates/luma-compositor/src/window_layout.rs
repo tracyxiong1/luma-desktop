@@ -544,7 +544,12 @@ impl Luma {
             return None;
         }
         let area = self.output_work_area(destination)?;
-        if let Some(tile) = layout.and_then(|layout| layout.tile) {
+        // In fullscreen the tile is only a restore target. Check its size
+        // when leaving fullscreen on the destination.
+        if let Some(tile) = layout
+            .filter(|layout| !layout.fullscreen)
+            .and_then(|layout| layout.tile)
+        {
             size_refusal(window, tile.rect(area).size)
                 .is_none()
                 .then_some(destination)

@@ -455,6 +455,10 @@ int main(void) {
                 else xdg_toplevel_set_fullscreen(w->top,output);
             }
             else if (!strcmp(op,"unfullscreen")) xdg_toplevel_unset_fullscreen(w->top);
+            else if (!strcmp(op,"min_size")) {
+                xdg_toplevel_set_min_size(w->top,value,modal);
+                wl_surface_commit(w->surface);
+            }
             else if (!strcmp(op,"alpha")) {
                 wl_buffer_destroy(w->buffer);
                 make_buffer(w, value ? 0x80102030 : 0xff204060);

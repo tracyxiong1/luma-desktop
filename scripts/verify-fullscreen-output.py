@@ -338,6 +338,57 @@ def exercise(desk, fixture, result, record):
         assert rect(layout(0, False)) == rect(original)
         record('a committed viewport can prepare the destination frame while reusing the attached buffer')
 
+        source_work = left['work_area']
+        destination_work = right['work_area']
+        half = source_work['width']//2
+        minimum = min(half, destination_work['width'])
+        assert destination_work['width']//2 < minimum <= half
+        send(f'min_size 0 {minimum} 0')
+        activate_window_menu(desk.control,desk.run,original['id'],desk.send,operation='tile_left')
+        tiled = result['compact_transfer_base_tile'] = layout(0, False)
+        assert tiled['id'] == original['id'] and tiled['tile'] == 'left'
+        assert rect(tiled) == [source_work['x'],source_work['y'],half,source_work['height']]
+        assert not tiled['can_move_to_other_display'], tiled
+
+        def move_fullscreen(output):
+            focused = layout(0, True)
+            assert focused['can_move_to_other_display'], focused
+            action = activate_window_menu(desk.control,desk.run,original['id'],desk.send,
+                                          operation='move_to_other_display')['window_action']
+            assert action['operation'] == 'move_to_other_display', action
+            moved = layout(0, True)
+            assert moved['id'] == original['id'] and rect(moved) == rect(output), moved
+            assert [moved['buffer'][axis] for axis in ('width','height')] == [
+                int(output[axis]*output['scale']+0.5) for axis in ('width','height')], moved
+            return moved
+
+        send('fullscreen 0')
+        assert rect(layout(0, True)) == rect(left)
+        result['compact_transfer_fullscreen'] = move_fullscreen(right)
+        expect_drawn_on(0,(right['x']+pixels[0]//2,right['y']+pixels[1]//2),
+                        (32,64,96),'fullscreen-from-tile-compact.png')
+        record('a fullscreen former tile can move to an output that cannot fit its tile')
+
+        move_fullscreen(left)
+        send('unfullscreen 0')
+        restored = result['compact_transfer_restored_tile'] = layout(0, False)
+        assert restored['id'] == original['id'] and restored['tile'] == tiled['tile'], restored
+        assert rect(restored) == rect(tiled), restored
+        record('returning while fullscreen restores the original tile on its source output')
+
+        send('fullscreen 0')
+        move_fullscreen(right)
+        send('unfullscreen 0')
+        floated = result['compact_transfer_floating_fallback'] = layout(0, False)
+        assert floated['id'] == original['id'] and floated['tile'] is None, floated
+        assert rect(floated)[2:] == [min(original[axis],destination_work[axis])
+                                    for axis in ('width','height')], floated
+        assert destination_work['x'] <= floated['x'] <= (
+            destination_work['x'] + destination_work['width'] - floated['width']), floated
+        assert destination_work['y'] <= floated['y'] <= (
+            destination_work['y'] + destination_work['height'] - floated['height']), floated
+        record('exiting fullscreen on the compact output restores the same window at a fitting floating size')
+
         send('prepare 2')
         assert client_window()['preferred_scale'] == 120
         ready_for_first_commit(2, ('fullscreen_on 2 '+right['name'],))
