@@ -16,7 +16,7 @@ from application_model import install_fixture_entry
 from control_client import ControlClient
 from qt_runtime import prepare
 from validation import wait
-from validation_dock import activate_window_menu
+from validation_dock import activate_window_menu, open_window_menu
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -130,34 +130,7 @@ def main():
                 return next((w for w in windows() if w['id']==identity), None)
 
             def opened_menu(identity):
-                target = by_id(identity)
-                assert target and target['mapped']
-                row = wait(lambda: next((row for row in diagnostic()['switcher_ui']['dock_buttons']
-                    if row['application']==by_id(identity)['application']), None), 'original Dock row')
-                ev('keydown','Super_L','key','F6','keyup','Super_L')
-                def entered():
-                    observed = diagnostic()
-                    current = control.state()['state']['dock_keyboard']
-                    return (current['active'] and observed['shell_root_focused']
-                        and observed['state']['dock_keyboard']==current
-                        and (observed.get('dock_entry',{}).get('last') or {}).get('entry_generation')==current['generation'])
-                wait(entered, 'original native Dock entry')
-                for _ in range(128):
-                    ui = diagnostic()['switcher_ui']
-                    if ui['dock_focus']==row['key']:
-                        break
-                    previous = ui['dock_focus']
-                    ev('key','Right')
-                    wait(lambda: diagnostic()['switcher_ui']['dock_focus']!=previous, 'Dock focus advances')
-                else:
-                    raise AssertionError('Original Dock row not reachable')
-                ev('key','Down')
-
-                def menu():
-                    return next((m for m in diagnostic()['switcher_ui']['window_menus']
-                        if m['application']==row['application'] and m['visible'] and m['opening']), None)
-
-                original = wait(lambda: (m if (m:=menu()) and m['native_focused'] else None), 'native window menu focus')
+                menu, original, _ = open_window_menu(control, run, identity, ev)
                 for _ in range(len(original['items'])+1):
                     selected = wait(lambda: next((item for item in menu()['items'] if item['focused']), None), 'focused window item')
                     if selected['window']==str(identity):
@@ -182,6 +155,7 @@ def main():
                 return {str(w['id']):{key:w[key] for key in keys} for w in windows()
                         if w['pid']==fixture_pid}
 
+            wait((run/'shell-state.json').is_file, 'the Shell publishes its initial diagnostics')
             wait(lambda: diagnostic().get('application_service_ready'), 'application service ready')
             if not remote:
                 ev('windowfocus','--sync',session['host_window'])
@@ -281,7 +255,9 @@ def main():
                         wait(lambda: any(c['focused'] and c['operation']=='minimize' for c in menu()['state_controls']), 'mixed input moves to first state control')
                         ev('key','Up')
                         wait(lambda: any(item['focused'] and item['window']==str(parent['id']) for item in menu()['items']), 'mixed input returns to original row')
-                        ev('key','Down')
+                        current = menu()
+                        other_index = next(item['index'] for item in current['items'] if item['window']==str(other['id']))
+                        ev('key', 'Down' if other_index > current['current_index'] else 'Up')
                         wait(lambda: menu() and any(item['focused'] and item['window']==str(other['id']) for item in menu()['items'])
                              and all(c['window']==str(other['id']) for c in menu()['state_controls']), 'actual keyboard changes selected window during mouse hold')
                         # Return under the still-held mouse button to the same
