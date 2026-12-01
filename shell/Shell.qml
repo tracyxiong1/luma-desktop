@@ -7,6 +7,7 @@ import "../ui/Luma" as Luma
 
 ApplicationWindow {
     id: shellWindow
+    readonly property var launcherPopup: launcherLoader.item
     palette: Luma.ControlPalette { appearance: theme }
     Instantiator {
         model: wallpapers.displays
@@ -303,8 +304,9 @@ ApplicationWindow {
                     && dockAxis(geometry) + dockExtent(geometry) <= dockAxis(area) + dockExtent(area)),
                 geometry: geometry}
         })
-        desktop.recordSwitcherUi({catalog_popup_native_focused: desktop.windowMenuFocused(applicationDirectory), active: switcherState.active, mode: switcherState.mode,
-            catalog_actions: applicationDirectory.actionSnapshot(),
+        desktop.recordSwitcherUi({catalog_popup_native_focused: launcherPopup ? desktop.windowMenuFocused(launcherPopup) : false,
+            active: switcherState.active, mode: switcherState.mode,
+            catalog_actions: launcherPopup ? launcherPopup.actionSnapshot() : {},
             generation: switcherState.generation, selected: switcherState.selected,
             dock_name_hint: dockNameHint.opened ? {text: dockNameHint.text,
                 x: dockNameHint.anchorPosition.x, y: dockNameHint.anchorPosition.y,
@@ -348,7 +350,7 @@ ApplicationWindow {
                 cancel: buttonGeometry(switchCancel, switcherState.active)}})
     }
     onSwitcherStateChanged: {
-        if (switcherState.active && applicationDirectory) applicationDirectory.close()
+        if (switcherState.active) launcherPopup?.close()
     }
     // Publish hit targets only after Qt has polished and presented this layout.
     onFrameSwapped: recordSwitcherUi()
@@ -619,6 +621,10 @@ ApplicationWindow {
                 PopupPress { id: launcherPopupPress }
                 property bool pressedSwitcher: false
                 PreviewGesture { id: launcherCancelGesture; operation: "cancel" }
+                function ensureDirectory() {
+                    launcherLoader.active = true
+                    return launcherLoader.item
+                }
                 function cancelPopupPress() {
                     if (launcherPopupPress) launcherPopupPress.cancel()
                     pressedSwitcher = false
@@ -638,7 +644,13 @@ ApplicationWindow {
                         desktop.releasePopupCapture(press)
                         launcherCancelGesture.complete()
                     } else if (!shellWindow.switcherState.active) {
-                        applicationDirectory.openPair(press, desktop.capturePopupInput())
+                        const release = desktop.capturePopupInput()
+                        const popup = ensureDirectory()
+                        if (popup) popup.openPair(press, release)
+                        else {
+                            desktop.releasePopupCapture(press)
+                            desktop.releasePopupCapture(release)
+                        }
                     } else {
                         desktop.releasePopupCapture(press)
                     }
@@ -647,13 +659,21 @@ ApplicationWindow {
                     cancelPopupPress()
                     if (shellWindow.switcherState.active)
                         launcherCancelGesture.accessible()
-                    else applicationDirectory.openAccessible()
+                    else ensureDirectory()?.openAccessible()
                 }
                 onCanceled: cancelPopupPress()
                 onActiveFocusChanged: if (!activeFocus) cancelPopupPress()
                 onVisibleChanged: if (!visible) cancelPopupPress()
                 onEnabledChanged: if (!enabled) cancelPopupPress()
                 Component.onDestruction: cancelPopupPress()
+                Loader {
+                    id: launcherLoader
+                    active: false
+                    sourceComponent: directoryComponent
+                }
+            }
+            Component {
+                id: directoryComponent
                 Popup {
                     id: applicationDirectory
                     readonly property string title: "Applications"
@@ -1804,7 +1824,7 @@ ApplicationWindow {
                                     // closing a menu without entering Dock keyboard navigation.
                                     && !(desktop.rootFocused && desktop.dockKeyboard.active)
                                     && !shellWindow.switcherState.active && !windowsMenu.visible
-                                    && !applicationDirectory.visible && !workspaceMenu.visible && !keyboardTopMenu.visible
+                                    && !shellWindow.launcherPopup?.visible && !workspaceMenu.visible && !keyboardTopMenu.visible
                                     && !dockApplications.moving && !dockApplications.pinDragActive
                                     && !applicationDrop.containsDrag && !pinGrip.containsMouse
                                 readonly property bool showNameHint: hovered && showPointerFeedback
