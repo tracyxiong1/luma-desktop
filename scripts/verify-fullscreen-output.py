@@ -60,6 +60,13 @@ def exercise(desk, fixture, result, record):
             after = client()['windows'][index]['configures']
             assert after == before, f'{command}: configure before initial commit ({before} -> {after})'
 
+    def pinned(previous):
+        current = wait(lambda: w if (w := window(0)) and w['layout_pending'] else None,
+                       'the named-output configure waits for a buffer')
+        assert (current['id'],current['pid'],rect(current),current['fullscreen'],current['buffer']) == (
+            previous['id'],previous['pid'],rect(previous),previous['fullscreen'],previous['buffer'])
+        return current
+
     if right['scale'] != 1:
         expected = round(right['scale']*120)
 
@@ -72,6 +79,62 @@ def exercise(desk, fixture, result, record):
             send(f'show {index} -1 0')
             wait(lambda: client_window(index)['configures'] > before, 'initial configure after empty commit')
             assert client_window(index)['configures'] == before+1 and window(index) is None
+
+        def expect_drawn_on(index, target, color, label):
+            wait(lambda: capture(desk.session['display'], desk.session['xauthority'], desk.run/label,
+                                 desk.session['host_window']).getpixel(target) == color,
+                 'the expected client buffer is visible')
+            presses = client_window(index)['presses']
+            desk.send('mousemove', *target, 'click', 1)
+            wait(lambda: client()['pointer'] == index and client_window(index)['presses'] == presses+1,
+                 'the original surface receives the pointer event')
+
+        send('hold 0')
+        send('fullscreen_on 0 '+right['name'])
+        result['mapped_pending'] = pinned(original)
+        pending = result['mapped_target_scale'] = client_window(0)
+        assert pending['configure_scale'] == expected, (expected, pending)
+        expect_drawn_on(0, (original['x']+original['width']//2, original['y']+original['height']//2),
+                        (32,64,96), 'fullscreen-pending.png')
+        record('the pending mapped transfer advertises its destination scale while leaving the source interactive')
+
+        send('unfullscreen 0')
+        pinned(original)
+        canceled = result['mapped_canceled_scale'] = client_window(0)
+        assert canceled['configure_scale'] == canceled['preferred_scale'] == 120, canceled
+        send('ack_latest 0')
+        floated = layout(0, False)
+        assert (floated['id'],rect(floated),floated['buffer']) == (original['id'],rect(original),original['buffer'])
+        record('a canceled transfer restores the source scale and keeps the original floating rectangle')
+
+        send('hold 0')
+        send('fullscreen_on 0 '+right['name'])
+        pending = client_window(0)
+        assert pending['configure_scale'] == expected, pending
+        send('ack_latest 0')
+        full = result['mapped_full'] = layout(0, True)
+        pixels = [int(right[axis]*right['scale']+0.5) for axis in ('width','height')]
+        assert full['id'] == original['id'] and rect(full) == rect(right), full
+        assert [full['buffer'][axis] for axis in ('width','height')] == pixels, full
+        expect_drawn_on(0, (right['x']+pixels[0]//2, right['y']+pixels[1]//2),
+                        (32,64,96), 'fullscreen-transfer.png')
+        assert client_window(0)['scale_updates'] == pending['scale_updates']
+        record('the same mapped window moves and receives input with its first scaled destination buffer')
+
+        send('hold 0')
+        result['mapped_return_action'] = activate_window_menu(
+            desk.control,desk.run,original['id'],desk.send,operation='move_to_other_display')['window_action']
+        pinned(full)
+        send('sync 0')
+        reverse = result['mapped_return_scale'] = client_window(0)
+        assert reverse['configure_scale'] == 120, reverse
+        send('ack_latest 0')
+        returned = result['mapped_returned'] = layout(0, True)
+        assert returned['id'] == original['id'] and rect(returned) == rect(left), returned
+        assert [returned['buffer'][axis] for axis in ('width','height')] == [left['width'],left['height']]
+        send('unfullscreen 0')
+        assert rect(layout(0, False)) == rect(original)
+        record('the Dock moves the mapped fullscreen window back at primary scale and preserves its floating rectangle')
 
         send('prepare 2')
         assert client_window()['preferred_scale'] == 120
@@ -155,13 +218,6 @@ def exercise(desk, fixture, result, record):
     assert rect(reopened)[2:] == [320, 200], reopened
     send('destroy 2')
     record('a remapped surface waits for its empty commit and opens floating after mode cancellation')
-
-    def pinned(previous):
-        current = wait(lambda: w if (w := window(0)) and w['layout_pending'] else None,
-                       'the named-output configure waits for a buffer')
-        assert (current['id'],current['pid'],rect(current),current['fullscreen']) == (
-            previous['id'],previous['pid'],rect(previous),previous['fullscreen'])
-        return current
 
     send('hold 0')
     send('fullscreen_on 0 '+right['name'])

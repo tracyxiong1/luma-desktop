@@ -939,9 +939,7 @@ impl Luma {
             .toplevel()
             .filter(|top| top.is_initial_configure_sent())
         {
-            if !self.mapped_windows.contains(window) {
-                self.update_window_scale(window);
-            }
+            self.update_window_scale(window);
             self.send_wayland_layout(window, top);
         }
     }
