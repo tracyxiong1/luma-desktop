@@ -128,31 +128,55 @@ def exercise(desk, a11y, record):
         record('native AT-SPI opens the original application overview',
                **action('application', 'native_accessibility'))
 
+    launch = wait(lambda: next((row for row in helpers.read(run/'application-service-state.json').get('launches', [])
+                              if row['pid'] == first['pid']), None), 'managed original fixture')
+    command = run/'applications'/launch['instance']/'command.json'
+    send('key', 'Super_L+F2')
+    wait(lambda: state()['dock_keyboard']['panel'] == 'menu_bar' and ui().get('desktop_focused'),
+         'the Desktops header receives keyboard focus again')
+    send('key', 'Down')
+    opening = wait(opened, 'the menu opens before visiting the Window page')
+    send('key', 'Right')
+    wait(lambda: opened() == opening and menu()['page'] == 'window' and menu()['window'] == str(app),
+         'the Window page has the original window and opening')
+    revision = state()['workspaces']['revision']
+    command.write_text(json.dumps(dict(sequence=1, operation='close', window=1)))
+    wait(lambda: state()['workspaces']['revision'] != revision
+         and not any(row['id'] == second['id'] and row['mapped'] for row in state()['windows']),
+         'withdrawing a different window changes the workspace revision')
+    assert opened() == opening and menu()['page'] == 'window' and menu()['window'] == str(app)
+    send('key', 'Left')
+    wait(lambda: not menu().get('visible'), 'returning from Window closes the stale Desktops page')
+    if state()['dock_keyboard']['active']:
+        send('key', 'Escape')
+    wait(lambda: active() == app and not state()['dock_keyboard']['active'], 'the original app regains focus')
+    record('a workspace revision change preserves a live Window page until returning to Desktops')
+
+    command.write_text(json.dumps(dict(sequence=2, operation='show', window=1)))
+    second = wait(lambda: next((row for row in state()['windows'] if row['title'] == second['title']
+                               and row['pid'] == second['pid'] and row['mapped']), None), 'the other fixture remaps')
+    activate_window_menu(desk.control, run, app, send)
+    wait(lambda: active() == app, 'the original fixture is active before the held press')
+
     send('mousemove', *header(), 'click', 1)
     wait(opened, 'open original menu before withdrawing its target')
     entry = wait(lambda: value if (value := item(APPLICATION)) and value['enabled'] else None, APPLICATION)
     send('mousemove', *point(entry['geometry']), 'mousedown', 1)
     wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 1, 'original item is held')
-    launch = wait(lambda: next((row for row in helpers.read(run/'application-service-state.json').get('launches', [])
-                              if row['pid'] == first['pid']), None), 'managed original fixture')
-    (run/'applications'/launch['instance']/'command.json').write_text(
-        json.dumps(dict(sequence=1, operation='close', window=0)))
+    command.write_text(json.dumps(dict(sequence=3, operation='close', window=0)))
     wait(lambda: not any(row['id'] == app and row['mapped'] for row in state()['windows']),
          'the original menu subject has withdrawn')
-    wait(lambda: not menu().get('visible') or not (item(APPLICATION) or {}).get('enabled'),
-         'the original application entry becomes unavailable')
+    wait(lambda: not menu().get('visible'), 'a workspace change closes the stale Desktops menu')
     send('mouseup', 1)
     wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 0,
          'paired release drains')
     assert overview() is None
-    send('key', 'Escape')
-    wait(lambda: not menu().get('visible'), 'old menu closes')
     activate_window_menu(desk.control, run, second['id'], send)
     wait(lambda: active() == second['id'], 'fresh original focus')
     click_latched(APPLICATION)
     view = wait(overview, 'fresh menu request opens')
     assert view['windows'] == 1 and view['selection']['name'] == 'Thumbnail probe 1'
-    record('withdrawn menu subject cannot retarget its held action, and a fresh selection works',
+    record('a stale Desktops menu closes before the held release, and a fresh selection works',
            surviving_overview=view)
 
 
@@ -306,18 +330,28 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--compact-menus', action='store_true', help='exercise menu geometry and actions on a compact dual output')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = ROOT/'.local/verification'/f'overview-menu-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
+    product, manifest, launch = ROOT, None, helpers.launch
+    if args.installed_bundle:
+        product, manifest, launch = helpers.installed_launch(*args.installed_bundle)
     sources = [Path(__file__), *[ROOT/'shell'/name for name in ('WorkspaceMenu.qml', 'TopPanel.qml',
                'Shell.qml', 'WindowMenuContent.qml', 'main.py', 'workspace_actions.py')], ROOT/'tests/clients/atspi_probe.py',
                ROOT/'tests/clients/dock_thumbnail_probe.py', *[ROOT/'scripts'/name for name in
                ('verify-overview-accessibility.py', 'verify-window-overview.py', 'verify-session-profile.py',
                 'verify-shell-accessibility.py', 'validation_dock.py', 'validation_remote.py', 'capture.py')],
                *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
-    result = dict(passed=False, checks=[], remote=args.remote_input, compact_menus=args.compact_menus, source_sha256={
-        str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in sources})
+    product_sources = {'shell', 'crates'}
+    source_sha256 = {}
+    for path in sources:
+        relative = path.relative_to(ROOT)
+        live_source = product/relative if relative.parts[0] in product_sources else path
+        source_sha256[str(relative)] = hashlib.sha256(live_source.read_bytes()).hexdigest()
+    result = dict(passed=False, checks=[], remote=args.remote_input, compact_menus=args.compact_menus,
+                  source_sha256=source_sha256)
 
     def record(name, **details):
         result['checks'].append(dict(name=name, passed=True, **details))
@@ -326,11 +360,13 @@ def main():
     references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     original = [path_identity(path) for path in references]
     try:
-        flags = ('--profile', args.profile)
+        flags = ('--profile', manifest['profile'] if manifest else args.profile)
+        if manifest:
+            result['bundle'] = {key: manifest[key] for key in ('name', 'commit', 'profile')}
         if args.compact_menus:
             flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
-        with helpers.launch(run, home, base/'profile', remote=args.remote_input, demo=False,
-                            extra_args=flags, extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (process, session):
+        with launch(run, home, base/'profile', remote=args.remote_input, demo=False,
+                    extra_args=flags, extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (process, session):
             result['running_core_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None

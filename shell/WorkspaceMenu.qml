@@ -109,7 +109,11 @@ Popup {
                     && menu.visible && !menu.pointerGestureActive) menu.focusEntry()
         })
     }
-    onAlternatePageChanged: { preparePageFocus(); diagnosticsChanged() }
+    onAlternatePageChanged: {
+        Qt.callLater(closeStaleDesktops)
+        preparePageFocus()
+        diagnosticsChanged()
+    }
     width: Math.min(360, Math.max(1, bridge.outputWidth - 2 * theme.tokens.space.xl))
     height: Math.min(480, bridge.outputHeight - 128)
     padding: theme.tokens.space.xl
@@ -146,6 +150,13 @@ Popup {
     readonly property bool currentOpening: visible && openingRevision === bridge.workspaces.revision
     property string pendingAction: ""
     property string actionError: ""
+    function closeStaleDesktops() {
+        // The Window page has its own target and lifetime.
+        if (visible && !alternatePage && openingRevision.length && !currentOpening && !pendingAction.length)
+            close()
+    }
+    onCurrentOpeningChanged: Qt.callLater(closeStaleDesktops)
+    onPendingActionChanged: Qt.callLater(closeStaleDesktops)
     readonly property string storageError: {
         const status = (bridge.workspaces.storage || {}).status
         if (status === "unavailable") return "Saved desktops could not be loaded. Changes are temporary."
