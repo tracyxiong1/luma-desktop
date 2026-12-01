@@ -637,6 +637,7 @@ def xwayland_session(root, playwright, record, *, session_root=ROOT, profile='de
                 desk = Viewer(browser.page, run, session, control)
                 desk.page.goto((run/'remote-url').read_text().strip())
                 desk.ready()
+                verify_close_during_resize(desk, browser, record)
                 desk.send_text(UPLOADED)
                 desk.close_panel()
                 desk.focus_window('Luma X11 Probe')
@@ -684,6 +685,50 @@ def xwayland_session(root, playwright, record, *, session_root=ROOT, profile='de
                 return digest, browser.browser.version
             finally:
                 browser.close()
+
+
+def verify_close_during_resize(desk, browser, record):
+    page = desk.page
+    browser.focus()
+    viewport = page.viewport_size
+    clip_generation = desk.generation()
+    lease = desk.leases[-1]
+    # Let the user dismiss the dialog while the resize is waiting for its real response.
+    page.evaluate('''() => {
+      const fetchNormally = window.fetch;
+      let finish;
+      const resume = new Promise(resolve => { finish = resolve; });
+      window.finishResize = () => { window.fetch = fetchNormally; finish(); };
+      window.fetch = async (path, options) => {
+        const response = await fetchNormally(path, options);
+        if (path === '/output' && options?.method === 'POST') await resume;
+        return response;
+      };
+    }''')
+    desk.button.focus()
+    page.keyboard.press('Enter')
+    expect(desk.field).to_be_focused()
+    desk.field.fill('discard this draft')
+    page.set_viewport_size({'width': 800, 'height': 650})
+    expect(page.locator('body')).to_have_attribute('data-state', 'resizing')
+    expect(desk.button).to_be_disabled()
+    page.keyboard.press('Escape')
+    expect(desk.panel).to_be_hidden()
+    expect(desk.field).to_have_value('')
+    page.evaluate('window.finishResize()')
+    desk.ready()
+    expect(desk.button).to_be_focused()
+    page.keyboard.press('Enter')
+    expect(desk.field).to_be_focused()
+    expect(desk.field).to_have_value('')
+    desk.close_panel()
+    assert desk.leases[-1] == lease and desk.generation() == clip_generation
+    with page.expect_response(lambda reply: reply.request.method == 'POST' and
+                              urlsplit(reply.url).path == '/output') as restored:
+        page.set_viewport_size(viewport)
+    assert restored.value.ok
+    desk.ready()
+    record('Escape during a real resize returns focus to the clipboard button and clears the draft')
 
 
 def main():

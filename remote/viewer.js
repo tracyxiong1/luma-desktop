@@ -981,10 +981,12 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
             // Resizing can disable a dialog button without closing its dialog.
             if (dialog.contains(targetFocus)) targetFocus.focus();
           } else {
-            const priorFocus = fixedSizePanel.contains(targetFocus) ? fixedSizeOpen : targetFocus;
+            let priorFocus = targetFocus;
+            if (fixedSizePanel.contains(targetFocus)) priorFocus = fixedSizeOpen;
+            else if (clipboardPanel.contains(targetFocus)) priorFocus = clipboardOpen;
             const panning = priorFocus === client._screen && !client.scaleViewport;
             if (priorFocus && priorFocus !== document.body && (panning || !desktop.contains(priorFocus))) {
-              priorFocus.focus({ preventScroll: true });
+              priorFocus.focus({ preventScroll: priorFocus !== clipboardOpen });
             }
             if (document.activeElement === document.body) client.focus();
           }
