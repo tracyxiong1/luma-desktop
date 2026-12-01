@@ -83,6 +83,13 @@ def exercise(desk, accessibility, orca, result, record, *, position, retry_menu)
         desk.send('key', 'shift+F10')
         opened = wait(focused_window, 'the selected sidebar window has native menu focus')
         windows = sidebar_menu_geometry(key)
+        assert len(opened['items']) == 1
+        operations = [item['operation'] for item in opened['state_controls']
+                      if item['visible'] and item['geometry']['enabled']]
+        for operation in operations:
+            desk.send('key', 'Tab')
+            wait(lambda: any(item['operation'] == operation and item['focused'] and item['in_view']
+                             for item in menu()['state_controls']), f'Tab reaches the visible {operation} control')
         desk.send('key', 'Tab')
         wait(lambda: menu()['desktop_action_toggle']['focused'], 'Tab reaches the Actions control')
         desk.send('key', 'Return')
