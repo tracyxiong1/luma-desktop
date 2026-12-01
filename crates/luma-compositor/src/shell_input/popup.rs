@@ -648,10 +648,13 @@ impl Luma {
         let Some(binding) = grant.binding else {
             return;
         };
-        if grant.context_id == 0
-            || !binding.role_alive()
-            || self.capture_shell_input_origin() != Some(binding.origin)
-        {
+        if !binding.role_alive() || self.capture_shell_input_origin() != Some(binding.origin) {
+            return;
+        }
+        // The user has entered a new Shell menu. Retire older launch focus
+        // while keeping the seat context used by this popup and its return.
+        self.launch_intents.revoke_foreground();
+        if grant.context_id == 0 {
             return;
         }
         let Ok(manager) = binding.manager.upgrade() else {
