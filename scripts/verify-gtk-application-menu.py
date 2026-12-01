@@ -338,7 +338,11 @@ bus.call_sync(sys.argv[1], sys.argv[2], 'org.gtk.Actions', 'Activate',
             if popup_open:
                 desk.send('keyup', 'Return')
         original = next(w for w in desk.state()['windows'] if w['id']==window['id'])
-        assert (original['pid'], original['title']) == (window['pid'], expected_title)
+        assert original['title'] == expected_title
+        if xwayland:
+            assert original['x11_owner'] == window['x11_owner']
+        else:
+            assert original['pid'] == window['pid']
         resumed = desk.state()['dock_keyboard']
         assert resumed['generation']==borrow['generation'] and resumed['return_window']==window['id']
         assert panel()['selected_menu']=='notifications'
