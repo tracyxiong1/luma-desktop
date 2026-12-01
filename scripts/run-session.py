@@ -99,6 +99,13 @@ def stalled_process_sample(pid):
     return sample
 
 
+def watchdog_reply(channel, flags=0):
+    try:
+        return channel.recv(2, flags)
+    except (BlockingIOError, ConnectionError):
+        return None
+
+
 def core_answers_stop_probe(channel):
     deadline = time.monotonic() + CORE_STOP_PROBE_TIMEOUT
     try:
@@ -1549,10 +1556,7 @@ def launch_generation(parser, args, core_recovery=None):
             core_check_gap_ns = core_check_ns - last_core_check_ns
             last_core_check_ns = core_check_ns
             if core_probe_sent_ns is not None:
-                try:
-                    response = core_health.recv(2)
-                except (BlockingIOError, ConnectionError):
-                    response = None
+                response = watchdog_reply(core_health)
                 if response == b'A':
                     next_core_probe_ns = core_probe_sent_ns + PROBE_INTERVAL_NS
                     core_probe_sent_ns = None
@@ -1569,18 +1573,19 @@ def launch_generation(parser, args, core_recovery=None):
                     save_manifest()
                 elif core_check_ns >= (core_watchdog_observation_gap['deadline_ns'] if core_watchdog_observation_gap
                                        else core_probe_sent_ns + CORE_PROBE_TIMEOUT_NS):
-                    core_unresponsive = True
-                    manifest['session_failure'] = dict(component='compositor', pid=compositor.pid,
-                                                       reason='health_timeout', probe_sent_ns=core_probe_sent_ns,
-                                                       probe_written=core_probe_written, detected_ns=core_check_ns,
-                                                       supervisor_check_gap_ns=core_check_gap_ns,
-                                                       observation_gap=core_watchdog_observation_gap,
-                                                       early_process_sample=core_early_sample)
-                    try:
-                        manifest['session_failure']['process_sample'] = stalled_process_sample(compositor.pid)
-                    finally:
+                    sample = stalled_process_sample(compositor.pid)
+                    # Sampling can block while the peer recovers. Keep a
+                    # queued reply available for normal processing next tick.
+                    if watchdog_reply(core_health, socket.MSG_PEEK) != b'A':
+                        core_unresponsive = True
+                        manifest['session_failure'] = dict(component='compositor', pid=compositor.pid,
+                                                           reason='health_timeout', probe_sent_ns=core_probe_sent_ns,
+                                                           probe_written=core_probe_written, detected_ns=core_check_ns,
+                                                           supervisor_check_gap_ns=core_check_gap_ns,
+                                                           observation_gap=core_watchdog_observation_gap,
+                                                           early_process_sample=core_early_sample, process_sample=sample)
                         compositor.kill()
-                    raise RuntimeError("Compositor event loop did not answer its watchdog probe")
+                        raise RuntimeError("Compositor event loop did not answer its watchdog probe")
                 elif core_early_sample is None and core_check_ns - core_probe_sent_ns >= CORE_PROBE_TIMEOUT_NS // 2:
                     core_early_sample = stalled_process_sample(compositor.pid)
             elif core_check_ns >= next_core_probe_ns:
@@ -1660,10 +1665,7 @@ def launch_generation(parser, args, core_recovery=None):
                     shell.kill()
             elif exit_code is None and shell_stop_reason is None:
                 now_ns = shell_check_ns
-                try:
-                    response = shell_health.recv(2)
-                except (BlockingIOError, ConnectionError):
-                    response = None
+                response = watchdog_reply(shell_health)
                 if manifest["shell_ready_ns"] is None:
                     if response == b'R':
                         startup_retries = 0
@@ -1693,14 +1695,13 @@ def launch_generation(parser, args, core_recovery=None):
                         save_manifest()
                     elif now_ns >= (shell_watchdog_observation_gap['deadline_ns'] if shell_watchdog_observation_gap
                                    else probe_sent_ns + SHELL_PROBE_TIMEOUT_NS):
-                        shell_stop_reason = 'health_timeout'
-                        shell_timeout_details = dict(probe_sent_ns=probe_sent_ns, probe_written=shell_probe_written,
-                                                     supervisor_check_gap_ns=shell_check_gap_ns,
-                                                     observation_gap=shell_watchdog_observation_gap,
-                                                     early_process_sample=shell_early_sample)
-                        try:
-                            shell_timeout_details['process_sample'] = stalled_process_sample(shell.pid)
-                        finally:
+                        sample = stalled_process_sample(shell.pid)
+                        if watchdog_reply(shell_health, socket.MSG_PEEK) != b'A':
+                            shell_stop_reason = 'health_timeout'
+                            shell_timeout_details = dict(probe_sent_ns=probe_sent_ns, probe_written=shell_probe_written,
+                                                         supervisor_check_gap_ns=shell_check_gap_ns,
+                                                         observation_gap=shell_watchdog_observation_gap,
+                                                         early_process_sample=shell_early_sample, process_sample=sample)
                             shell.kill()
                     elif shell_early_sample is None and now_ns - probe_sent_ns >= SHELL_PROBE_TIMEOUT_NS // 2:
                         shell_early_sample = stalled_process_sample(shell.pid)
