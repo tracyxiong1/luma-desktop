@@ -14,10 +14,11 @@ import traceback
 from capture import capture
 from application_model import install_fixture_entry
 from control_client import ControlClient
-from qt_runtime import prepare
-from validation import wait
+from qt_runtime import PREFIX_ENV, prepare
+from validation import path_identity, wait
 from validation_dock import activate_window_menu, open_window_menu
 from validation_remote import RemoteInput
+from validation_shell_supervision import presented_shell
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -25,6 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true', help='drive the same modal matrix through an actual authenticated RFB lease')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     run = ROOT / '.local/verification' / f"window-state-withdrawal-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     result = {'scope': 'Real held Shell state buttons, target withdrawal/replacement and mixed input; software output',
@@ -34,15 +36,29 @@ def main():
                ROOT/'scripts/validation_remote.py', ROOT/'scripts/verify-remote-input-integration.py',
                ROOT/'scripts/control_client.py', ROOT/'scripts/validation.py', ROOT/'scripts/qt_runtime.py', ROOT/'scripts/capture.py', ROOT/'tests/clients/qt_bootstrap.py',
                ROOT/'scripts/run-session.py', ROOT/'scripts/run-session.sh',
+               ROOT/'scripts/validation_shell_supervision.py',
                ROOT/'scripts/application_model.py', ROOT/'scripts/desktop_catalog.py',
                ROOT/'shell/Shell.qml', *sorted((ROOT/'shell').glob('*.py'))]
     result['source_sha256'] = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}
+    reference_paths = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
+    original_refs = [path_identity(path) for path in reference_paths]
     process = session = remote = fixture_pid = None
     try:
+        product, bundle = ROOT, None
+        launch = [str(ROOT/'scripts/run-session.sh')]
+        if args.installed_bundle:
+            from releasectl import Releases
+
+            store, name = args.installed_bundle
+            releases = Releases(Path(store))
+            product, bundle = releases.validate(name)
+            launch = ['/usr/bin/python3', '-B', str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
+                      'launch', '--bundle', name, '--']
+            result['installed_bundle'] = {field: bundle[field] for field in ('name', 'commit', 'profile')}
+            result['installed_bundle']['payload_sha256'] = bundle['payload']['sha256']
         flags = ['--with-remote'] if args.remote_input else ['--max-output-size','3200x2400']
-        process = subprocess.Popen([str(ROOT / 'scripts/run-session.sh'), '--with-demo', *flags,
-                                    '--output-dir', str(run)], stdout=subprocess.PIPE, stderr=subprocess.PIPE,
-                                   start_new_session=True)
+        process = subprocess.Popen([*launch, '--with-demo', *flags, '--output-dir', str(run)],
+                                   cwd=product, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
         def ready():
             if process.poll() is not None:
                 raise RuntimeError(process.communicate())
@@ -50,12 +66,17 @@ def main():
         wait(ready, 'session startup', 40)
         session = json.loads((run / 'session.json').read_text())
         result['compositor_build'] = session['compositor_build']
-        result['running_core_sha256'] = hashlib.sha256(Path('/proc', str(session['compositor_pid']), 'exe').read_bytes()).hexdigest()
+        image = Path('/proc', str(session['compositor_pid']), 'exe')
+        result['running_core_sha256'] = hashlib.sha256(image.read_bytes()).hexdigest()
         assert result['running_core_sha256'] == session['compositor_build']['sha256']
-        environment, result['qt_build'] = prepare(dict(os.environ, XDG_RUNTIME_DIR=session['runtime'],
+        environment = dict(os.environ, XDG_RUNTIME_DIR=session['runtime'],
             WAYLAND_DISPLAY=session['wayland_display'], DBUS_SESSION_BUS_ADDRESS=session['dbus_address'],
             QT_QPA_PLATFORM='wayland', QT_WAYLAND_DISABLE_WINDOWDECORATION='1', QT_IM_MODULE='none',
-            LUMA_MODAL_LOG=str(run / 'modal.json')), 'luma')
+            LUMA_MODAL_LOG=str(run / 'modal.json'))
+        if bundle:
+            assert image.resolve(strict=True) == product/'target'/bundle['profile']/'luma-compositor'
+            environment[PREFIX_ENV] = str(product/'.local/qt-wayland')
+        environment, result['qt_build'] = prepare(environment, 'luma')
         command_dir=run/'fixture-commands';command_dir.mkdir()
         fixture_id = 'org.luma.ModalProbe.desktop'
         pin_keys=('LD_LIBRARY_PATH','LUMA_QT_GUI_LIBRARY','LUMA_QT_GUI_LIBRARY_SHA256',
@@ -144,7 +165,7 @@ def main():
                 return menu, original['opening']
 
             def point(item, scale):
-                root = next(w for w in windows() if w['role']=='shell' and w['mapped'])
+                root = next(w for w in windows() if w['shell_panel']=='dock' and w['mapped'])
                 box = item['geometry']
                 return (round((root['x']+box['x']+box['width']/2)*scale),
                         round((root['y']+box['y']+box['height']/2)*scale))
@@ -155,13 +176,14 @@ def main():
                 return {str(w['id']):{key:w[key] for key in keys} for w in windows()
                         if w['pid']==fixture_pid}
 
-            wait((run/'shell-state.json').is_file, 'the Shell publishes its initial diagnostics')
-            wait(lambda: diagnostic().get('application_service_ready'), 'application service ready')
+            live, panels, ui, _ = wait(lambda: presented_shell(control, run), 'initial Shell panels are presented', 25)
+            if bundle:
+                assert Path('/proc', str(live['shell_pid']), 'cwd').resolve(strict=True) == product
             if not remote:
                 ev('windowfocus','--sync',session['host_window'])
                 wait(lambda: control.request('metrics')['native_host_keys']['focused'],'actual host focus before launch')
-            root=next(w for w in windows()if w['role']=='shell'and w['mapped'])
-            launcher=diagnostic()['switcher_ui']['buttons']['launcher']
+            root = panels['dock']
+            launcher = ui['switcher_ui']['buttons']['launcher']
             ev('mousemove',round(root['x']+launcher['x']+launcher['width']/2),
                round(root['y']+launcher['y']+launcher['height']/2),'click',1)
             wait(lambda:diagnostic().get('catalog_popup_visible'),'actual application directory opens')
@@ -349,7 +371,9 @@ def main():
                     result['cleanup'] &= not Path('/tmp/.X11-unix/X'+number).exists() and not Path('/tmp/.X'+number+'-lock').exists()
             result['checks'].append(dict(name='owned processes, runtime, displays and remote port cleanup',passed=result['cleanup']))
         result['sources_unchanged'] = all(hashlib.sha256(p.read_bytes()).hexdigest()==result['source_sha256'][str(p.relative_to(ROOT))] for p in sources)
-        result['passed'] = result.get('passed',False) and result.get('cleanup',False) and result['sources_unchanged']
+        result['reference_unchanged'] = [path_identity(path) for path in reference_paths] == original_refs
+        result['passed'] = (result.get('passed',False) and result.get('cleanup',False)
+                            and result['sources_unchanged'] and result['reference_unchanged'])
         run.mkdir(parents=True,exist_ok=True)
         (run/'result.json').write_text(json.dumps(result,indent=2)+'\n')
         print(run,flush=True)
