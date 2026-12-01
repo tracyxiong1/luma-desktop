@@ -88,6 +88,7 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
 
         def focus_signature(state):
             return (tuple(item['focused'] for item in state['items']),
+                    tuple(item['focused'] for item in state['state_controls']),
                     tuple(item['focused'] for item in state['desktop_actions']),
                     state['desktop_action_toggle']['focused'], state['pin_action']['focused'],
                     state.get('pin_move_left', {}).get('focused'), state.get('pin_move_right', {}).get('focused'))
@@ -106,7 +107,7 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
         assert button.get('visible') and button.get('name') == label, f'Dock menu does not offer {label}'
         if moves is not None:
             assert all(bool(opened.get(key, {}).get('visible')) == present for key, present in moves.items())
-        for _ in range(len(opened['items']) + len(opened['desktop_actions']) + 4):
+        for _ in range(len(opened['items']) + len(opened['state_controls']) + len(opened['desktop_actions']) + 5):
             info = menu()
             if info[action]['focused']:
                 break

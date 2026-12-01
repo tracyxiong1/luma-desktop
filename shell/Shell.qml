@@ -2151,12 +2151,10 @@ ApplicationWindow {
                                     for (let i = 0; i < count; ++i) {
                                         const item = windowStateItems.itemAt((index + 2 * count + i * direction) % count)
                                         if (item && item.visible && item.enabled) {
-                                            item.forceActiveFocus(Qt.TabFocusReason)
-                                            reveal(item, windowMenuViewport)
-                                            break
+                                            focusMenuControl(item)
+                                            return
                                         }
                                     }
-                                    Qt.callLater(shellWindow.recordSwitcherUi)
                                 }
                                 Component.onCompleted: desktop.registerPopup(windowsMenu)
                                 function openAtEntry() {
@@ -2203,7 +2201,7 @@ ApplicationWindow {
                                     return [dockRetry, dockActionToggle, dockPinButton, dockPinLeftButton, dockPinRightButton]
                                         .filter(control => control.visible)
                                 }
-                                function focusFooter(control) {
+                                function focusMenuControl(control) {
                                     control.forceActiveFocus(Qt.TabFocusReason)
                                     reveal(control, windowMenuViewport)
                                     Qt.callLater(shellWindow.recordSwitcherUi)
@@ -2220,7 +2218,7 @@ ApplicationWindow {
                                         item.forceActiveFocus(Qt.TabFocusReason)
                                         reveal(item, desktopActionFlick)
                                         reveal(item, windowMenuViewport)
-                                    } else if (next >= count) focusFooter(footer[next - count])
+                                    } else if (next >= count) focusMenuControl(footer[next - count])
                                     Qt.callLater(shellWindow.recordSwitcherUi)
                                 }
                                 function showDesktopActions(show) {
@@ -2250,7 +2248,7 @@ ApplicationWindow {
                                     cancelPresses()
                                     const next = (index + total) % total
                                     if (next >= count) {
-                                        focusFooter(footer[next - count])
+                                        focusMenuControl(footer[next - count])
                                         return
                                     }
                                     windowList.currentIndex = next
@@ -2261,6 +2259,30 @@ ApplicationWindow {
                                         reveal(item, windowMenuViewport)
                                     }
                                     Qt.callLater(shellWindow.recordSwitcherUi)
+                                }
+                                function tabWindows(direction) {
+                                    const controls = []
+                                    for (const group of [windowItems, windowStateItems]) {
+                                        for (let i = 0; i < group.count; ++i) {
+                                            const item = group.itemAt(i)
+                                            if (item && item.visible && item.enabled)
+                                                controls.push({item: item, windowIndex: group === windowItems ? i : -1})
+                                        }
+                                    }
+                                    for (const item of footerControls()) {
+                                        if (item.enabled) controls.push({item: item, windowIndex: -1})
+                                    }
+                                    if (!controls.length) return false
+                                    const current = controls.findIndex(control => control.item.activeFocus)
+                                    const next = current < 0 ? (direction < 0 ? controls.length - 1 : 0)
+                                        : (current + direction + controls.length) % controls.length
+                                    const control = controls[next]
+                                    if (control.windowIndex >= 0) choose(control.windowIndex)
+                                    else {
+                                        cancelPresses()
+                                        focusMenuControl(control.item)
+                                    }
+                                    return true
                                 }
                                 function handleKey(event) {
                                     if (event.key === Qt.Key_Escape) {
@@ -2273,6 +2295,11 @@ ApplicationWindow {
                                         return true
                                     }
                                     if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return false
+                                    if (!showingDesktopActions && (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab)) {
+                                        const backward = event.key === Qt.Key_Backtab || (event.modifiers & Qt.ShiftModifier)
+                                        event.accepted = tabWindows(backward ? -1 : 1)
+                                        return event.accepted
+                                    }
                                     if (showingDesktopActions && event.key === Qt.Key_Left && windowItems.count > 0) {
                                         event.accepted = true
                                         if (!event.isAutoRepeat) showDesktopActions(false)
@@ -2323,7 +2350,7 @@ ApplicationWindow {
                                     Qt.callLater(function() {
                                         if (visible && openingKey === original
                                                 && desktop.windowMenuOpening(windowsMenu) === original) {
-                                            if (dockRetry.visible && dockRetry.enabled) focusFooter(dockRetry)
+                                            if (dockRetry.visible && dockRetry.enabled) focusMenuControl(dockRetry)
                                             else if (showingDesktopActions) focusDesktopAction(0)
                                             else choose(0)
                                         }
@@ -2624,13 +2651,15 @@ ApplicationWindow {
                                                 }
                                                 Keys.priority: Keys.BeforeItem
                                                 Keys.onPressed: event => {
-                                                    if (event.key === Qt.Key_Escape) { windowsMenu.handleKey(event); return }
-                                                    if (event.key === Qt.Key_Left || event.key === Qt.Key_Up
-                                                            || event.key === Qt.Key_Backtab || (event.key === Qt.Key_Tab && event.modifiers & Qt.ShiftModifier)) {
+                                                    if (event.key === Qt.Key_Escape || event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab) {
+                                                        event.accepted = windowsMenu.handleKey(event)
+                                                        return
+                                                    }
+                                                    if (event.key === Qt.Key_Left || event.key === Qt.Key_Up) {
                                                         event.accepted = true
                                                         if (index === 0) windowsMenu.choose(windowList.currentIndex)
                                                         else windowsMenu.focusState(index - 1, -1)
-                                                    } else if (event.key === Qt.Key_Right || event.key === Qt.Key_Down || event.key === Qt.Key_Tab) {
+                                                    } else if (event.key === Qt.Key_Right || event.key === Qt.Key_Down) {
                                                         event.accepted = true
                                                         windowsMenu.focusState(index + 1)
                                                     } else if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {

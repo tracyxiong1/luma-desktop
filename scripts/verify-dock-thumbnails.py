@@ -113,14 +113,13 @@ def exercise(base, run, desk, record, backend, dual_output=False):
 
     def select(window):
         current = wait(menu, 'original Dock menu still open')
-        for _ in current['items']:
-            if current['items'][current['current_index']]['window'] == str(window['id']):
-                return
+        target = next(item['index'] for item in current['items'] if item['window'] == str(window['id']))
+        while current['current_index'] != target:
             prior = current['current_index']
-            desk.send('key', 'Down')
-            current = wait(lambda: row if (row := menu()) and row['current_index'] != prior else None,
-                           'real keyboard selection changes')
-        raise AssertionError('Window missing from the Dock popup')
+            step = 1 if prior < target else -1
+            desk.send('key', 'Down' if step > 0 else 'Up')
+            current = wait(lambda: row if (row := menu()) and row['current_index'] == prior+step else None,
+                           'real keyboard selection advances toward the original window')
 
     def pixels(name, original_window, palette):
         def correct():
@@ -385,6 +384,9 @@ def exercise_compact(base, desk, record, result):
     tray = dock()
     record('the native Dock window menu fits above the Dock on the primary', **result['compact_bounds']['compact'])
 
+    # Current window actions can leave space for one row at this height.
+    # Scroll the second row into view before exercising its pointer hitbox.
+    desk.send('key', 'Down')
     second = wait(lambda: row['items'][1] if (row := menu()) and row['items'][1]['in_view'] else None,
                   'the second row is an actual visible pointer target')
     rect = second['geometry']
@@ -396,7 +398,7 @@ def exercise_compact(base, desk, record, result):
     desk.send('key', 'Up')
     wait(lambda: (row := menu()) and row['items'][0]['focused'],
          'keyboard control returns to the first row with the pointer still in the list')
-    record('real pointer motion and keyboard input each select the intended original row')
+    record('keyboard scrolling and real pointer motion preserve the intended original rows')
 
     def select_row(index):
         for step in range(1, index+1):
@@ -429,15 +431,32 @@ def exercise_compact(base, desk, record, result):
     current = open_menu()
     index = next(item['index'] for item in current['items'] if item['window'] == last['window'])
     select_row(index)
-    desk.send('key', 'Right')
-    wait(lambda: (row := menu()) and any(item['operation'] == 'minimize' and item['focused']
-                                       for item in row['state_controls']), 'Right transfers focus to the window actions')
-    desk.send('key', 'Down')
-    fill = wait(lambda: next((item for item in (menu() or {}).get('state_controls', [])
-                              if item['operation'] == 'maximize' and item['focused'] and item['in_view']), None),
-                'the real Fill button is visible and focused')
-    assert fill['window'] == last['window']
-    desk.click(dock(), fill['geometry'])
+
+    def focused_action(key, operation):
+        desk.send('key', key)
+        action = wait(lambda: next((item for item in (menu() or {}).get('state_controls', [])
+                                   if item['operation'] == operation and item['focused'] and item['in_view']), None),
+                      f'{key} focuses the visible {operation} action')
+        assert action['window'] == last['window']
+
+    focused_action('Tab', 'minimize')
+    desk.send('key', 'shift+Tab')
+    wait(lambda: (row := menu()) and row['items'][index]['focused'] and row['items'][index]['in_view'],
+         'reverse Tab returns to the last visible window row')
+    focused_action('Right', 'minimize')
+    operations = [item['operation'] for item in menu()['state_controls']
+                  if item['visible'] and item['geometry']['enabled']]
+    assert operations[:2] == ['minimize', 'maximize']
+    for operation in operations[1:]:
+        focused_action('Tab', operation)
+    desk.send('key', 'Tab')
+    wait(lambda: (row := menu()) and row['pin_action']['focused'] and row['pin_action']['in_view'],
+         'Tab leaves the action grid and reveals Pin to Dock')
+    for operation in reversed(operations[1:]):
+        focused_action('shift+Tab', operation)
+    record('forward and reverse Tab traverse scrolled window rows, state actions and the pin control',
+           window=last['window'], operations=operations)
+    desk.send('key', 'Return')
     wait(lambda: not popup() and any(str(row['id']) == last['window'] and row['maximized']
                                      and not row['layout_pending'] for row in windows()),
          'the same window fills the compact work area')
