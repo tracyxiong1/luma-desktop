@@ -65,6 +65,7 @@ impl CompositorHandler for Luma {
             with_renderer_surface_state(surface, |state| state.view()).flatten()
         };
         on_commit_buffer_handler::<Self>(surface);
+        let mut root_contents_committed = false;
         if !is_sync_subsurface(surface) {
             let mut root = surface.clone();
             while let Some(parent) = get_parent(&root) {
@@ -109,7 +110,7 @@ impl CompositorHandler for Luma {
                     // A viewport change can prepare new contents using the
                     // same buffer. A commit on a child surface cannot do that
                     // for an acknowledged layout on the root.
-                    let root_contents_committed = *surface == root
+                    root_contents_committed = *surface == root
                         && (buffer_attached
                             || with_renderer_surface_state(surface, |state| state.view())
                                 .flatten()
@@ -131,7 +132,7 @@ impl CompositorHandler for Luma {
         {
             self.position_input_popup(&popup);
         }
-        resize_grab::handle_commit(self, surface);
+        resize_grab::handle_commit(self, surface, root_contents_committed);
     }
 }
 

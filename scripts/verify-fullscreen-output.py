@@ -90,6 +90,39 @@ def exercise(desk, fixture, result, record):
         filled = change('unfullscreen',full,True,False,output['work_area'])
         change('unmaximize',filled,False,False,original)
 
+        x, y, width, height = rect(original)
+        px, py = x+70, y+60
+        presses = client()['windows'][0]['presses']
+        desk.send('mousemove', px, py, 'mousedown', 1)
+        try:
+            wait(lambda: client()['windows'][0]['presses'] == presses+1, 'client receives the real resize press')
+            send('resize 0')
+            wait(lambda: client()['windows'][0]['resizing'] and client()['pointer'] == -1, 'native resize grab')
+            desk.send('mousemove', px+24, py+16)
+            first = wait(lambda: w if (w := window(0)) and rect(w) == [x+24,y+16,width-24,height-16] else None,
+                         'first dragged frame is drawn with the opposite corner anchored')
+            send('hold 0')
+            count = client()['windows'][0]['configures']
+            desk.send('mousemove', px+40, py+28)
+            wait(lambda: client()['windows'][0]['configures'] > count, 'a second resize waits at the client')
+            desk.send('key', 'Escape')
+            wait(lambda: not client()['windows'][0]['resizing'], 'Escape sends the original size without resizing')
+            assert rect(window(0)) == rect(first), window(0)
+            send('ack_first 0')
+            late = result['resize_late_painted'] = window(0)
+            assert rect(late) == [x+40,y+28,width-40,height-28], late
+            send('ack_without_buffer 0')
+            empty = result['resize_restore_empty_ack'] = window(0)
+            assert (rect(empty), empty['buffer']) == (rect(late), late['buffer']), empty
+            send('draw_held 0')
+            restored = result['resize_restore_painted'] = window(0)
+            assert (restored['id'], rect(restored), restored['buffer']) == (
+                original['id'], rect(original), original['buffer']), restored
+        finally:
+            desk.send('mouseup', 1)
+        wait(lambda: not desk.control.request('metrics')['pointer_grabbed'], 'the cancelled resize drains its old press')
+        record('Escape anchors a late resize frame, holds an empty restore acknowledgement and restores on paint')
+
         send('hold 0')
         send('maximize 0')
         send('fullscreen 0')

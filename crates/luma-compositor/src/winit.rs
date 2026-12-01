@@ -1213,7 +1213,7 @@ pub fn init_winit(
                     state.grouped_work.cancel_rail_input();
                     state.cancel_host_pointer_gesture();
                     state.cancel_touch_sequence();
-                    state.cancel_x11_resize();
+                    state.cancel_interactive_resize();
                     state.needs_redraw |= state.dock_thumbnail.take().is_some();
                     state.clear_dock_folder_release();
                     state.retire_xwayland_file_drag_input(

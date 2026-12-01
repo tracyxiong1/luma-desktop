@@ -18,6 +18,7 @@ from releasectl import Releases
 from validation import wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
+from x11_test_client import X11Windows
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -27,6 +28,7 @@ def main():
     parser.add_argument('--remote-input',action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--resize-cancel', action='store_true')
     args=parser.parse_args()
     run = ROOT/'.local/verification'/f"window-layout-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     result = {'scope':'native Qt Quick fill/fullscreen, software winit; no GPU acceptance','checks':[]}
@@ -34,6 +36,7 @@ def main():
            ROOT/'scripts/appearance.py', ROOT/'ui/tokens.json', *sorted((ROOT/'ui/Luma').glob('*')),
            ROOT/'scripts/validation_dock.py',ROOT/'scripts/validation_remote.py',ROOT/'scripts/verify-remote-input-integration.py',
            ROOT/'scripts/run-session.py',ROOT/'scripts/run-session.sh',ROOT/'scripts/control_client.py',ROOT/'scripts/validation.py',
+           ROOT/'scripts/x11_test_client.py',
            *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
     result['source_sha256']={str(p.relative_to(ROOT)):hashlib.sha256(p.read_bytes()).hexdigest() for p in files}
     result['input_mode']='RFB' if args.remote_input else 'native XTEST'
@@ -176,7 +179,7 @@ def main():
             edges = [('topLeft', 12, 12), ('top', 0, 12), ('topRight', -12, 12),
                      ('left', 12, 0), ('right', -12, 0), ('bottomLeft', 12, -12),
                      ('bottom', 0, -12), ('bottomRight', -12, -12)]
-            def resize(handle_name, expected_before, expected_after, dx, dy):
+            def resize_handle(handle_name, expected_before):
                 start_x, start_y, width, height = expected_before
                 def handle():
                     frame = chrome().get('resizeFrame', {})
@@ -187,10 +190,87 @@ def main():
                 origin = wait(handle, 'rendered resize handle ' + handle_name)
                 x = start_x + origin['x'] + origin['w'] // 2
                 y = start_y + origin['y'] + origin['h'] // 2
+                return x, y, origin['edges']
+
+            def resize(handle_name, expected_before, expected_after, dx, dy):
+                x, y, edges = resize_handle(handle_name, expected_before)
                 move_or_resize(x, y, dx, dy)
                 mode(False, False, expected_after)
                 request = wait(lambda: chrome()['resizeFrame'].get('lastRequest'), 'Wayland resize request')
-                assert request == {'edges':origin['edges'], 'sent':True}, request
+                assert request == {'edges':edges, 'sent':True}, request
+
+            def paused(action):
+                pid=session['demo_pid'];os.kill(pid,signal.SIGSTOP)
+                resumed=threading.Event()
+                def watchdog():resumed.set();os.kill(pid,signal.SIGCONT)
+                timer=threading.Timer(15,watchdog);timer.start()
+                try:
+                    wait(lambda:'\nState:\tT' in Path(f'/proc/{pid}/status').read_text(),'owned client actually stopped')
+                    action()
+                    assert not resumed.is_set() and '\nState:\tT' in Path(f'/proc/{pid}/status').read_text(),'client resumed before pending observations'
+                finally: os.kill(pid,signal.SIGCONT);timer.cancel();timer.join()
+
+            def cancel_resize(trigger, action, *, drain_release=True):
+                x, y, _ = resize_handle('topLeft', original_rect)
+                ox, oy, w, h = original_rect
+                preview = [ox+32, oy+24, w-32, h-24]
+                ev('mousemove', x, y, 'mousedown', 1)
+                try:
+                    wait(lambda: control.request('metrics')['pointer_grabbed'], 'a native resize grab starts')
+                    ev('mousemove', x+32, y+24)
+                    before = mode(False, False, preview)
+                    if trigger == 'Escape':
+                        result['resize_before_escape'] = before
+                    result['last_resize_check'] = f'{trigger} restores the original Wayland rectangle'
+                    action(before)
+                    restored = mode(False, False, original_rect)
+                    assert restored['buffer'] == original['buffer']
+                    assert (restored['id'], restored['pid']) == (original['id'], original['pid'])
+                    if drain_release:
+                        ev('mousemove', x+48, y+36, 'sleep', .15)
+                        mode(False, False, original_rect)
+                finally:
+                    if trigger == 'Escape':
+                        result['resize_after_escape'] = note()
+                    if drain_release:
+                        ev('mouseup', 1)
+                wait(lambda: (m := control.request('metrics'))['pointer_buttons_pressed'] == 0
+                     and m['pointer_internal_pressed_count'] == 0 and not m['pointer_grabbed'],
+                     'the cancelled resize drains the pointer sequence')
+                record(result['last_resize_check'], restored=rect(note()), buffer=note()['buffer'])
+
+            if args.resize_cancel:
+                def paused_escape(preview):
+                    def issue():
+                        ev('key', 'Escape', 'sleep', .15)
+                        before = note()
+                        assert rect(before) == rect(preview) and before['buffer'] == preview['buffer']
+                        result['resize_paused_after_escape'] = before
+                    paused(issue)
+
+                cancel_resize('Escape', paused_escape)
+                if remote:
+                    cancel_resize('browser pointer cancellation', lambda _: remote.cancel_pointer())
+                    def disconnect(_):
+                        retired = remote.close(control)
+                        assert retired['phase'] == 'fenced'
+                        result['resize_disconnect_terminal'] = retired['terminal_count']
+                    cancel_resize('remote disconnect', disconnect, drain_release=False)
+                    remote = RemoteInput(session, run, control)
+                else:
+                    peer = X11Windows(session['display'], session['xauthority'])
+                    try:
+                        other = peer.create('Luma isolated Notes resize focus target')
+                        ev('windowmove', other, output()['physical_width'] - 310, 32)
+                        peer.map(other)
+                        cancel_resize('host focus loss', lambda _: ev('windowfocus', '--sync', other))
+                    finally:
+                        ev('windowfocus', '--sync', session['host_window'])
+                        peer.close()
+
+                text('!', 'geometry-fill-full!')
+                ev('key', 'BackSpace')
+                wait(lambda: (run/'input.txt').read_text() == 'geometry-fill-full', 'same Notes still accepts input')
 
             for name, dx, dy in edges:
                 x, y, width, height = original_rect
@@ -206,16 +286,6 @@ def main():
             mode(False, False, original_rect)
             record('right click opens the shared title menu and Escape cancels without changing layout')
 
-            def paused(action):
-                pid=session['demo_pid'];os.kill(pid,signal.SIGSTOP)
-                resumed=threading.Event()
-                def watchdog():resumed.set();os.kill(pid,signal.SIGCONT)
-                timer=threading.Timer(15,watchdog);timer.start()
-                try:
-                    wait(lambda:'\nState:\tT' in Path(f'/proc/{pid}/status').read_text(),'owned client actually stopped')
-                    action()
-                    assert not resumed.is_set() and '\nState:\tT' in Path(f'/proc/{pid}/status').read_text(),'client resumed before pending observations'
-                finally: os.kill(pid,signal.SIGCONT);timer.cancel();timer.join()
             def pending_fill():
                 command('maximize',pointer=True);w=note()
                 assert w['layout_pending'] and not w['maximized'] and rect(w)==original_rect,w
