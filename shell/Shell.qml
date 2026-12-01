@@ -338,6 +338,101 @@ ApplicationWindow {
         }
         DockFocusRing {}
     }
+    component DockMenuLaunchItem: ItemDelegate {
+        id: menuLaunch
+        required property var menu
+        required property string launchTarget
+        required property string launchOwnerKey
+        required property string launchFingerprint
+        property string launchDesktopAction: ""
+        property bool launchBlocked: false
+        property string blockedReason: ""
+        property string launchError: qsTr("Could not run this application action.")
+        property string launchHandle: ""
+        property int launchKey: 0
+        enabled: desktop.directory.ready
+        highlighted: activeFocus
+        Accessible.role: Accessible.MenuItem
+        Accessible.name: text
+        contentItem: Label {
+            text: menuLaunch.text
+            textFormat: Text.PlainText
+            elide: Text.ElideRight
+            verticalAlignment: Text.AlignVCenter
+        }
+        function cancelActivation() {
+            if (launchHandle.length) desktop.cancelLaunchAction(launchHandle)
+            launchHandle = ""
+            launchKey = 0
+        }
+        function invalidateActivation() {
+            cancelActivation()
+            desktop.invalidateLaunchItem(menuLaunch)
+        }
+        function canLaunch() {
+            if (menu.pendingLaunch.length || !enabled) return false
+            if (!launchBlocked) return true
+            menu.actionError = blockedReason
+            desktop.directory.refresh()
+            return false
+        }
+        function beginActivation(key) {
+            if (!canLaunch()) return
+            cancelActivation()
+            launchKey = key
+            launchHandle = desktop.beginLaunchActivation(menu, menuLaunch, launchTarget, desktop.captureInput())
+            if (!launchHandle.length) menu.actionError = launchError
+        }
+        function submitted(action) {
+            if (!action.length) {
+                menu.actionError = launchError
+                return
+            }
+            menu.pendingLaunchError = launchError
+            menu.pendingLaunch = action
+        }
+        function finishActivation() {
+            const original = launchHandle
+            launchHandle = ""
+            launchKey = 0
+            if (original.length) submitted(desktop.completeLaunchActivation(original, desktop.captureInput()))
+        }
+        onPressed: {
+            forceActiveFocus(Qt.MouseFocusReason)
+            beginActivation(0)
+        }
+        onClicked: finishActivation()
+        onCanceled: cancelActivation()
+        onHoveredChanged: Qt.callLater(shellWindow.recordSwitcherUi)
+        onActiveFocusChanged: {
+            if (!activeFocus) cancelActivation()
+            Qt.callLater(shellWindow.recordSwitcherUi)
+        }
+        onLaunchOwnerKeyChanged: invalidateActivation()
+        onLaunchFingerprintChanged: invalidateActivation()
+        onVisibleChanged: if (!visible) invalidateActivation()
+        onEnabledChanged: if (!enabled) invalidateActivation()
+        Component.onDestruction: invalidateActivation()
+        Accessible.onPressAction: {
+            if (!canLaunch()) return
+            cancelActivation()
+            submitted(desktop.launchAccessible(menu, menuLaunch, launchTarget))
+        }
+        Keys.priority: Keys.BeforeItem
+        Keys.onPressed: event => {
+            if (menu.handleKey(event)) return
+            if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                event.accepted = true
+                if (!event.isAutoRepeat && !launchHandle.length) beginActivation(event.key)
+            }
+        }
+        Keys.onReleased: event => {
+            if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                event.accepted = true
+                if (!event.isAutoRepeat && launchKey === event.key) finishActivation()
+            }
+        }
+    }
     component DockPreferenceButton: Button {
         required property var menu
         required property var submit
@@ -1538,7 +1633,7 @@ ApplicationWindow {
                             property alias dropActive: applicationDrop.containsDrag
                             readonly property var desktopActions: applicationInfo.desktop_actions || []
                             readonly property bool hasMenu: applicationInfo.window_count > 0 || desktopActions.length > 0
-                                || applicationInfo.can_pin
+                                || applicationInfo.can_pin || applicationInfo.launch_state === "failed"
                             height: shellWindow.dockMetric(54)
                             width: Math.min(shellWindow.dockMetric(120), dockApplications.width)
                             onXChanged: Qt.callLater(shellWindow.revealFocusedDockEntry)
@@ -1581,6 +1676,8 @@ ApplicationWindow {
                                     thumbnail_enabled: windowThumbnail.visible,
                                     error: windowsMenu.actionError, state_controls: stateControls,
                                     desktop_actions: desktopActions,
+                                    launch_failure: windowsMenu.launchFailure,
+                                    retry_action: preferenceSnapshot(dockRetry),
                                     desktop_action_toggle: actionToggle,
                                     pin_action: preferenceSnapshot(dockPinButton),
                                     pin_move_left: preferenceSnapshot(dockPinLeftButton),
@@ -1634,7 +1731,8 @@ ApplicationWindow {
                                         parts.push(qsTr("%1 windows.").arg(count))
                                     if (applicationInfo.pinned)
                                         parts.push(qsTr("Pinned to Dock."))
-                                    if (applicationEntry.desktopActions.length > 0 || applicationInfo.can_pin) {
+                                    if (applicationEntry.desktopActions.length > 0 || applicationInfo.can_pin
+                                            || applicationInfo.launch_state === "failed") {
                                         parts.push(shellWindow.verticalDock ? qsTr("Press Shift+F10 for the application menu.")
                                             : qsTr("Press Down for the application menu."))
                                     } else if (count > 0) {
@@ -1943,6 +2041,8 @@ ApplicationWindow {
                                     applicationEntry, shellWindow.dockWindowMenuWidth, heightLimit)
                                 readonly property real footerHeight: (dockActionToggle.visible
                                     ? dockActionToggle.implicitHeight + windowMenuContent.spacing : 0)
+                                    + (dockFailureText.visible ? dockFailureText.implicitHeight + windowMenuContent.spacing : 0)
+                                    + (dockRetry.visible ? dockRetry.implicitHeight + windowMenuContent.spacing : 0)
                                     + (dockPinButton.visible ? dockPinButton.implicitHeight + windowMenuContent.spacing : 0)
                                     + (dockPinMoves.visible ? dockPinMoves.implicitHeight + windowMenuContent.spacing : 0)
                                     + (windowMenuError.visible ? windowMenuError.implicitHeight + windowMenuContent.spacing : 0)
@@ -1954,10 +2054,18 @@ ApplicationWindow {
                                 property string openingKey: ""
                                 property string pendingAction: ""
                                 property string pendingLaunch: ""
+                                property string pendingLaunchError: ""
                                 property string actionError: ""
                                 property string dockActionRow: ""
                                 property string dockActionInstance: ""
                                 property string dockActionDesktop: ""
+                                property string dockActionFingerprint: ""
+                                readonly property bool failedLaunch: applicationInfo.launch_state === "failed"
+                                    && String(applicationInfo.id) === dockActionRow
+                                    && (applicationInfo.instance || "") === dockActionInstance
+                                    && (applicationInfo.desktop_id || "") === dockActionDesktop
+                                readonly property string launchFailure: failedLaunch
+                                    ? (applicationInfo.detail || qsTr("The application could not start.")) : ""
                                 property string dockPinId: ""
                                 property bool dockPinWasPinned: false
                                 property string dockPinLeft: ""
@@ -2066,6 +2174,7 @@ ApplicationWindow {
                                     if (desktop.beginPopupAccessible(windowsMenu)) open()
                                 }
                                 function cancelPresses() {
+                                    if (dockRetry) dockRetry.cancelActivation()
                                     for (let i = 0; i < windowItems.count; ++i) {
                                         const item = windowItems.itemAt(i)
                                         if (item) item.cancelActivation()
@@ -2082,10 +2191,11 @@ ApplicationWindow {
                                 function cancelPendingLaunch() {
                                     const original = pendingLaunch
                                     pendingLaunch = ""
+                                    pendingLaunchError = ""
                                     if (original.length) desktop.cancelLaunchAction(original)
                                 }
                                 function footerControls() {
-                                    return [dockActionToggle, dockPinButton, dockPinLeftButton, dockPinRightButton]
+                                    return [dockRetry, dockActionToggle, dockPinButton, dockPinLeftButton, dockPinRightButton]
                                         .filter(control => control.visible)
                                 }
                                 function focusFooter(control) {
@@ -2196,6 +2306,7 @@ ApplicationWindow {
                                     dockActionRow = String(applicationInfo.id)
                                     dockActionInstance = applicationInfo.instance || ""
                                     dockActionDesktop = applicationInfo.desktop_id || ""
+                                    dockActionFingerprint = applicationInfo.entry_fingerprint || ""
                                     dockPinId = applicationInfo.pin_id || ""
                                     dockPinWasPinned = applicationInfo.pinned
                                     dockPinLeft = applicationInfo.pin_left || ""
@@ -2207,7 +2318,8 @@ ApplicationWindow {
                                     Qt.callLater(function() {
                                         if (visible && openingKey === original
                                                 && desktop.windowMenuOpening(windowsMenu) === original) {
-                                            if (showingDesktopActions) focusDesktopAction(0)
+                                            if (dockRetry.visible && dockRetry.enabled) focusFooter(dockRetry)
+                                            else if (showingDesktopActions) focusDesktopAction(0)
                                             else choose(0)
                                         }
                                     })
@@ -2218,6 +2330,7 @@ ApplicationWindow {
                                     cancelPendingLaunch()
                                     desktop.cancelWindowMenu(windowsMenu)
                                     dockActionRow = ""
+                                    dockActionFingerprint = ""
                                     dockPinId = ""
                                     dockPinLeft = ""
                                     dockPinRight = ""
@@ -2241,8 +2354,10 @@ ApplicationWindow {
                                     function onLaunchActionFinished(actionId, accepted, reason) {
                                         if (windowsMenu.pendingLaunch !== actionId) return
                                         windowsMenu.pendingLaunch = ""
+                                        const message = windowsMenu.pendingLaunchError
+                                        windowsMenu.pendingLaunchError = ""
                                         windowsMenu.actionError = accepted ? "" : (reason.startsWith("D-Bus ") || reason.startsWith("This desktop action")
-                                            ? reason : "Could not run this application action.")
+                                            ? reason : message)
                                         Qt.callLater(shellWindow.recordSwitcherUi)
                                     }
                                     function onWindowActionFinished(actionId, accepted, reason) {
@@ -2551,103 +2666,47 @@ ApplicationWindow {
                                                 id: desktopActionItems
                                                 model: windowsMenu.visible && windowsMenu.showingDesktopActions
                                                     ? applicationEntry.desktopActions : []
-                                                delegate: ItemDelegate {
-                                                    id: dockAction
+                                                delegate: DockMenuLaunchItem {
                                                     required property var modelData
+                                                    menu: windowsMenu
                                                     width: desktopActionList.width
                                                     text: modelData.name
-                                                    enabled: desktop.directory.ready
-                                                    highlighted: activeFocus
-                                                    Accessible.role: Accessible.MenuItem
-                                                    Accessible.name: text
                                                     Accessible.description: modelData.detail
-                                                    readonly property string launchTarget: windowsMenu.dockActionDesktop
-                                                    readonly property string launchDesktopAction: modelData.desktop_action
-                                                    readonly property string launchFingerprint: modelData.entry_fingerprint
-                                                    readonly property string launchOwnerKey: "dock-action:" + windowsMenu.dockActionRow
+                                                    launchTarget: windowsMenu.dockActionDesktop
+                                                    launchDesktopAction: modelData.desktop_action
+                                                    launchFingerprint: modelData.entry_fingerprint
+                                                    launchOwnerKey: "dock-action:" + windowsMenu.dockActionRow
                                                         + ":" + windowsMenu.dockActionInstance + ":" + launchDesktopAction
-                                                    property string launchHandle: ""
-                                                    property int launchKey: 0
-                                                    contentItem: Label {
-                                                        text: dockAction.text
-                                                        textFormat: Text.PlainText
-                                                        elide: Text.ElideRight
-                                                        verticalAlignment: Text.AlignVCenter
-                                                    }
-                                                    function cancelActivation() {
-                                                        if (launchHandle.length) desktop.cancelLaunchAction(launchHandle)
-                                                        launchHandle = ""
-                                                        launchKey = 0
-                                                    }
-                                                    function invalidateActivation() {
-                                                        cancelActivation()
-                                                        desktop.invalidateLaunchItem(dockAction)
-                                                    }
-                                                    function canLaunch() {
-                                                        if (windowsMenu.pendingLaunch.length || !enabled) return false
-                                                        if (!modelData.launch_blocked) return true
-                                                        windowsMenu.actionError = modelData.detail
-                                                        desktop.directory.refresh()
-                                                        return false
-                                                    }
-                                                    function beginActivation(key) {
-                                                        if (!canLaunch()) return
-                                                        cancelActivation()
-                                                        launchKey = key
-                                                        launchHandle = desktop.beginLaunchActivation(windowsMenu, dockAction,
-                                                            launchTarget, desktop.captureInput())
-                                                        if (!launchHandle.length)
-                                                            windowsMenu.actionError = "Could not run this application action."
-                                                    }
-                                                    function finishActivation() {
-                                                        const original = launchHandle
-                                                        launchHandle = ""
-                                                        launchKey = 0
-                                                        if (!original.length) return
-                                                        windowsMenu.pendingLaunch = desktop.completeLaunchActivation(original, desktop.captureInput())
-                                                        if (!windowsMenu.pendingLaunch.length)
-                                                            windowsMenu.actionError = "Could not run this application action."
-                                                    }
-                                                    onPressed: {
-                                                        forceActiveFocus(Qt.MouseFocusReason)
-                                                        beginActivation(0)
-                                                    }
-                                                    onClicked: finishActivation()
-                                                    onCanceled: cancelActivation()
-                                                    onHoveredChanged: Qt.callLater(shellWindow.recordSwitcherUi)
-                                                    onActiveFocusChanged: {
-                                                        if (!activeFocus) cancelActivation()
-                                                        Qt.callLater(shellWindow.recordSwitcherUi)
-                                                    }
-                                                    onLaunchOwnerKeyChanged: invalidateActivation()
-                                                    onLaunchFingerprintChanged: invalidateActivation()
-                                                    onVisibleChanged: if (!visible) invalidateActivation()
-                                                    onEnabledChanged: if (!enabled) invalidateActivation()
-                                                    Component.onDestruction: invalidateActivation()
-                                                    Accessible.onPressAction: {
-                                                        if (!canLaunch()) return
-                                                        cancelActivation()
-                                                        windowsMenu.pendingLaunch = desktop.launchAccessible(windowsMenu, dockAction, launchTarget)
-                                                        if (!windowsMenu.pendingLaunch.length)
-                                                            windowsMenu.actionError = "Could not run this application action."
-                                                    }
-                                                    Keys.priority: Keys.BeforeItem
-                                                    Keys.onPressed: event => {
-                                                        if (windowsMenu.handleKey(event)) return
-                                                        if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                                                            event.accepted = true
-                                                            if (!event.isAutoRepeat && !launchHandle.length) beginActivation(event.key)
-                                                        }
-                                                    }
-                                                    Keys.onReleased: event => {
-                                                        if (event.key === Qt.Key_Space || event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                                                            event.accepted = true
-                                                            if (!event.isAutoRepeat && launchKey === event.key) finishActivation()
-                                                        }
-                                                    }
+                                                    launchBlocked: modelData.launch_blocked
+                                                    blockedReason: modelData.detail
                                                 }
                                             }
                                         }
+                                    }
+                                    Label {
+                                        id: dockFailureText
+                                        Layout.fillWidth: true
+                                        text: windowsMenu.launchFailure
+                                        visible: text.length > 0
+                                        textFormat: Text.PlainText
+                                        wrapMode: Text.Wrap
+                                        color: theme.tokens.colors.errorStrong
+                                        Accessible.name: text
+                                        Accessible.ignored: dockRetry.visible
+                                    }
+                                    DockMenuLaunchItem {
+                                        id: dockRetry
+                                        menu: windowsMenu
+                                        Layout.fillWidth: true
+                                        visible: windowsMenu.failedLaunch && launchFingerprint.length > 0
+                                            && launchFingerprint === applicationInfo.entry_fingerprint
+                                        text: qsTr("Retry")
+                                        Accessible.description: windowsMenu.launchFailure
+                                        launchTarget: windowsMenu.dockActionDesktop
+                                        launchFingerprint: windowsMenu.dockActionFingerprint
+                                        launchOwnerKey: "dock-retry:" + windowsMenu.dockActionRow
+                                            + ":" + windowsMenu.dockActionInstance
+                                        launchError: qsTr("Could not retry the application.")
                                     }
                                     Button {
                                         id: dockActionToggle

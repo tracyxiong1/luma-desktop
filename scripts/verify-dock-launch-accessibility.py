@@ -27,7 +27,7 @@ ENTRY = 'org.luma.LauncherProbe.desktop'
 MISSING_PIN = 'org.luma.UnavailableDockFixture.desktop'
 
 
-def exercise(desk, accessibility, orca, result, record, *, position):
+def exercise(desk, accessibility, orca, result, record, *, position, retry_menu):
     run = desk.run
     vertical = position != 'bottom'
     menu_hint = 'Press Shift+F10 for the application menu.' if vertical else 'Press Down for the application menu.'
@@ -45,6 +45,53 @@ def exercise(desk, accessibility, orca, result, record, *, position):
     def launch():
         rows = SESSION['read'](run/'application-service-state.json').get('launches', [])
         return next((row for row in reversed(rows) if row['desktop_id'] == ENTRY), None)
+
+    def retry_from_menu(failed, original):
+        def menu():
+            return next((item for item in view()['window_menus'] if item['dock_id'] == failed['id']), {})
+
+        def opened():
+            current = menu()
+            if (current.get('native_focused') and current['retry_action']['focused']
+                    and current['retry_action']['in_view']):
+                return current
+
+        def open_retry(*, capture_menu=False):
+            desk.send('key', 'shift+F10' if vertical else 'Down')
+            popup = wait(opened, 'the real Dock menu focuses Retry')
+            assert popup['retry_action']['name'] == 'Retry'
+            assert popup['launch_failure'] == 'Application exited with code 28'
+            control = accessibility.node('Retry', 'menu item', focused=True)
+            assert popup['launch_failure'] in control['description']
+            if capture_menu:
+                from capture import capture
+
+                wait(lambda: rect if (rect := desk.control.request('metrics')['shell_popup_geometry'])
+                     and rect['width'] > 0 and rect['height'] > 0 else None, 'the failed menu has committed geometry')
+                capture(desk.session['display'], desk.session['xauthority'], run/'dock-retry-menu.png',
+                        desk.session['host_window'])
+            return popup
+
+        first = open_retry(capture_menu=True)
+        desk.send('keydown', 'Return')
+        wait(lambda: shell()['launch_actions']['presses'] == 1, 'Retry captures the actual key press')
+        desk.send('key', 'Escape', 'keyup', 'Return')
+        wait(lambda: not menu().get('visible') and shell()['launch_actions']['presses'] == 0
+             and view()['dock_focus'] == f'application:{failed["id"]}', 'dismissal retires the original Retry press')
+        assert launch()['instance'] == original['instance'] and launch()['exit_code'] == 28
+        record('the real failed menu shows the exit reason and Escape cancels a held Retry without launching')
+
+        fresh = open_retry()
+        assert fresh['opening'] != first['opening']
+        if retry_menu == 'pointer':
+            dock = next(w for w in desk.state()['windows'] if w['shell_panel'] == 'dock')
+            desk.click(dock, fresh['retry_action'])
+        elif retry_menu == 'accessibility':
+            accessibility.press('Retry', 'menu item')
+        else:
+            desk.send('key', 'Return')
+        wait(lambda: not menu().get('visible'), 'the accepted Retry closes its own menu')
+        record(f'the {retry_menu} Retry confirms the fresh opening')
 
     def state(name):
         return wait(lambda: row if (row := app()) and row['launch_state'] == name else None, 'Dock '+name)
@@ -207,7 +254,10 @@ def exercise(desk, accessibility, orca, result, record, *, position):
            node=failure, speech=orca.hear(checkpoint, f'Retry {NAME}'),
            reason=orca.hear(checkpoint, 'Application exited with code 28'))
 
-    desk.send('key', 'space')
+    if retry_menu:
+        retry_from_menu(failed, original)
+    else:
+        desk.send('key', 'space')
     retry = wait(lambda: item if (item := launch()) and item['pid'] and item['pid'] != original['pid'] else None,
                  'keyboard retry starts a fresh owned process')
     assert retry['instance'] != original['instance']
@@ -230,7 +280,7 @@ def exercise(desk, accessibility, orca, result, record, *, position):
     probe = run/'applications'/retry['instance']/'probe.json'
     wait(lambda: SESSION['read'](probe).get('windows', [{}])[0].get('text') == 'retry succeeded',
          'actual input reaches the retried window')
-    record('keyboard retry launches a fresh app and its Dock control activates the editable window',
+    record('retry launches a fresh app and its Dock control activates the editable window',
            window=window['id'], node=running, speech=spoken)
     if vertical:
         activate_window_menu(desk.control, run, window['id'], desk.send, operation='minimize')
@@ -248,6 +298,7 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--dock-position', choices=('left', 'bottom', 'right'), default='bottom')
     parser.add_argument('--scheme', choices=('light', 'dark'), default='light')
+    parser.add_argument('--retry-menu', choices=('keyboard', 'pointer', 'accessibility'))
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='dock-launch-atspi-', dir=ROOT/'.local/verification'))
@@ -255,7 +306,7 @@ def main():
     live = base/'live'
     product, launcher = ROOT, None
     result = dict(passed=False, checks=[], observations={}, remote=args.remote_input, dock_position=args.dock_position,
-                  scheme=args.scheme,
+                  scheme=args.scheme, retry_menu=args.retry_menu,
                   orca=args.orca_runtime.resolve().parent.name)
     if args.installed_bundle:
         store, version = args.installed_bundle
@@ -301,7 +352,8 @@ def main():
                     orca = OrcaSpeech(args.orca_runtime, session, live)
                     cleanup.callback(orca.close)
                     desk = SESSION['Desktop'](live, session, control, remote)
-                    exercise(desk, accessibility, orca, result, record, position=args.dock_position)
+                    exercise(desk, accessibility, orca, result, record, position=args.dock_position,
+                             retry_menu=args.retry_menu)
             assert process.returncode == 0
         if args.installed_bundle:
             assert releases.validate(version) == (product, manifest)
