@@ -2160,11 +2160,15 @@ ApplicationWindow {
                                             windowList.currentIndex = windowItems.count - 1
                                         refreshSelectedWindow()
                                         const row = windowItems.itemAt(windowList.currentIndex)
-                                        if (lostSelection && visible && openingKey === original
-                                                && !showingDesktopActions && desktop.windowMenuFocused(windowsMenu)
+                                        if (visible && openingKey === original && desktop.windowMenuFocused(windowsMenu)
                                                 && !footerControls().some(control => control.activeFocus)) {
-                                            if (row && !row.activeFocus) choose(windowList.currentIndex)
-                                            else if (!windowItems.count && samePinnedApplication) focusEmptyPin()
+                                            if (showingDesktopActions) {
+                                                // Window updates can hide Back or replace the focused action.
+                                                if (focusedDesktopActionIndex() < 0) focusDesktopAction(0)
+                                            } else if (lostSelection) {
+                                                if (row && !row.activeFocus) choose(windowList.currentIndex)
+                                                else if (!windowItems.count && samePinnedApplication) focusEmptyPin()
+                                            }
                                         }
                                         shellWindow.recordSwitcherUi()
                                     })
@@ -2252,6 +2256,13 @@ ApplicationWindow {
                                         reveal(item, windowMenuViewport)
                                     } else if (next >= count) focusMenuControl(footer[next - count])
                                     Qt.callLater(shellWindow.recordSwitcherUi)
+                                }
+                                function focusedDesktopActionIndex() {
+                                    for (let i = 0; i < desktopActionItems.count; ++i) {
+                                        const item = desktopActionItems.itemAt(i)
+                                        if (item && item.activeFocus) return i
+                                    }
+                                    return -1
                                 }
                                 function showDesktopActions(show) {
                                     if (pendingAction.length) return
@@ -2347,16 +2358,9 @@ ApplicationWindow {
                                     event.accepted = true
                                     const footerIndex = footerControls().findIndex(control => control.activeFocus)
                                     if (showingDesktopActions) {
-                                        let index = desktopActionItems.count + Math.max(0, footerIndex)
-                                        if (footerIndex < 0) {
-                                            for (let i = 0; i < desktopActionItems.count; ++i) {
-                                                const item = desktopActionItems.itemAt(i)
-                                                if (item && item.activeFocus) {
-                                                    index = i
-                                                    break
-                                                }
-                                            }
-                                        }
+                                        const actionIndex = footerIndex < 0 ? focusedDesktopActionIndex() : -1
+                                        const index = actionIndex >= 0 ? actionIndex
+                                            : desktopActionItems.count + Math.max(0, footerIndex)
                                         focusDesktopAction(index + direction)
                                     } else {
                                         const index = footerIndex >= 0 ? windowItems.count + footerIndex : windowList.currentIndex

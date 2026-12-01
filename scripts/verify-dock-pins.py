@@ -358,6 +358,50 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
                        and any(item['focused'] for item in current['items']) else None,
                        'the pinned app window menu has real keyboard focus')
 
+        if reorder:
+            original_windows = {item['window'] for item in pin_menu()['items']}
+            desk.send('key', 'Down', 'Down')
+            wait(lambda: (current := pin_menu()) and current['desktop_action_toggle']['focused'],
+                 'the original window list reaches Actions')
+            desk.send('key', 'Return')
+
+            def opening_action_focused():
+                current = pin_menu()
+                return current and current['opening'] == opening and any(
+                    item['action'] == 'OpenProbe' and item['focused'] for item in current['desktop_actions'])
+
+            wait(opening_action_focused, 'the desktop action has focus in the original menu')
+            desk.send('key', 'Tab')
+            wait(lambda: (current := pin_menu()) and current['desktop_action_toggle']['focused'],
+                 'Back has real focus while windows exist')
+            probe_command('destroy_windows')
+            wait(lambda: (current := pin_menu()) and not current['items'] and row(PROBE_ENTRY)['window_count'] == 0,
+                 'the original app process loses its last window while Back is focused')
+            wait(opening_action_focused, 'focus leaves the removed Back button for the available desktop action')
+            assert row(PROBE_ENTRY)['instance'] == pinned['instance']
+
+            probe_command('new_window')
+            new_window = wait(lambda: next((item for item in (pin_menu() or {}).get('items', [])
+                                           if item['window'] not in original_windows), None),
+                              'a new window from the same process appears in the same menu')
+            def remapped_focus():
+                current = pin_menu()
+                if current and current['opening'] == opening and (opening_action_focused()
+                        or current['desktop_action_toggle']['focused']):
+                    return current
+
+            focused = wait(remapped_focus, 'the same menu retains a keyboard target after the window remaps')
+            if not focused['desktop_action_toggle']['focused']:
+                desk.send('key', 'Tab')
+                wait(lambda: (current := pin_menu()) and current['desktop_action_toggle']['focused'],
+                     'Back is keyboard reachable again')
+            desk.send('key', 'Return')
+            wait(lambda: (current := pin_menu()) and current['opening'] == opening and any(
+                item['window'] == new_window['window'] and item['focused'] and item['in_view']
+                for item in current['items']), 'Back returns focus to the new original-process window')
+            assert desk.window(PROBE)['pid'] == original_pid
+            record('the same pinned action menu keeps focus while Back disappears and returns as windows remap')
+
         def empty_pin_menu():
             current = pin_menu()
             if current and current['opening'] == opening and not current['items']:
