@@ -131,11 +131,22 @@ def exercise(base, home, desk, fixture, record):
     assert {path.name for path in independent.iterdir()} == {external_file.name, raw_name}
     record('a mixed local and remote URI offer is rejected without admitting a batch')
 
+    def click_box(box):
+        desk.click(files.by_id(desk.control, second['id']), box)
+
     def click_action(name):
-        box = wait(lambda: state(2)['ui'][name] if state(2)['ui'][name].get('enabled') else None,
-                   'real '+name+' button is enabled')
-        current = files.by_id(desk.control, second['id'])
-        desk.click(current, box)
+        def enabled_box():
+            box = state(2)['ui'][name]
+            return box if box.get('enabled') else None
+
+        click_box(wait(enabled_box, 'real '+name+' button is enabled'))
+
+    def shown_conflict():
+        value = state(2)
+        task, ui = value['task'], value['ui']
+        if (task.get('state') == 'waiting_conflict' and ui.get('conflictOpened')
+                and ui.get('conflictItemId') == task['id'] and not ui['batchDetailsVisible']):
+            return ui
 
     if desk.remote:
         desk.remote.configure_output(640, 480, 1.5)
@@ -154,10 +165,10 @@ def exercise(base, home, desk, fixture, record):
 
     def skip_overlapping_source():
         desk.send('key', 'ctrl+v')
-        wait(lambda: state(2)['ui'].get('conflictOpened'), 'clipboard conflict with another selected source is fully open')
-        assert not state(2)['ui']['replaceTask']['enabled'], 'Replace would remove a different selected source'
-        assert state(2)['ui']['keepBoth']['enabled']
-        click_action('skipTask')
+        ui = wait(shown_conflict, 'clipboard conflict with another selected source is presented')
+        assert not ui['replaceTask']['enabled'], 'Replace would remove a different selected source'
+        assert ui['keepBoth']['enabled'] and ui['skipTask']['enabled']
+        click_box(ui['skipTask'])
 
     paste_result(2, {'skipped': 1, 'completed': 1}, skip_overlapping_source)
     assert nested.stat().st_ino == original_inode and nested.read_text() == 'selected original inside the conflict'
@@ -176,10 +187,10 @@ def exercise(base, home, desk, fixture, record):
 
     def fail_protected_copy():
         desk.send('key', 'ctrl+v')
-        wait(lambda: state(2)['ui'].get('conflictOpened'), 'selected file conflict is fully open')
-        assert not state(2)['ui']['replaceTask']['enabled']
+        ui = wait(shown_conflict, 'selected file conflict is presented')
+        assert not ui['replaceTask']['enabled'] and ui['keepBoth']['enabled']
         retry_folder.chmod(0o555)
-        click_action('keepBoth')
+        click_box(ui['keepBoth'])
 
     try:
         failed = paste_result(2, {'failed': 2}, fail_protected_copy)
@@ -196,13 +207,10 @@ def exercise(base, home, desk, fixture, record):
     retry = wait(lambda: next((button['geometry'] for button in state(2)['ui']['retryButtons']
                                if button['id'] == item['id']), None), 'the failed original item has a Retry button')
     desk.click(files.by_id(desk.control, second['id']), retry)
-    def retry_conflict_ready():
-        ui = state(2)['ui']
-        return ui.get('conflictOpened') and not ui['batchDetailsVisible']
-
-    wait(retry_conflict_ready, 'retry opens the original file conflict after Details closes')
-    assert not state(2)['ui']['replaceTask']['enabled'], 'Retry lost the original batch source protection'
-    click_action('keepBoth')
+    ui = wait(shown_conflict, 'retry presents the original file conflict after Details closes')
+    assert not ui['replaceTask']['enabled'], 'Retry lost the original batch source protection'
+    assert ui['keepBoth']['enabled']
+    click_box(ui['keepBoth'])
     wait(lambda: not state(2)['task_busy'] and any(batch.get('retry_of') == item['id']
                  and batch['counts'] == {'completed': 1} for batch in state(2)['batches']), 'Retry publishes a separate copy')
     assert selected.stat().st_ino == selected_before.st_ino and selected.read_text() == 'selected source to retain'
@@ -228,8 +236,9 @@ def exercise(base, home, desk, fixture, record):
          'the refreshed folder displays the occupied destination')
     previous = {batch['id'] for batch in state(2)['batches']}
     click_action('pasteFiles')
-    wait(lambda: state(2)['ui']['conflictVisible'], 'clipboard paste opens the existing conflict dialog')
-    click_action('keepBoth')
+    ui = wait(shown_conflict, 'clipboard paste presents the existing conflict dialog')
+    assert ui['keepBoth']['enabled']
+    click_box(ui['keepBoth'])
     wait(lambda: any(batch['id'] not in previous and batch['state'] == 'completed'
                      for batch in state(2)['batches']), 'conflict copy completes')
     alternate = duplicate.with_name(duplicate.stem+' (2)'+duplicate.suffix)

@@ -2796,14 +2796,22 @@ ApplicationWindow {
             }
         }
     }
+    // An opened conflict can still be waiting for Qt Quick's layout pass.
+    Connections {
+        target: browser.diagnostics && conflictDialog.visible ? root : null
+        function onFrameSwapped() { uiDiagnostics.publish() }
+    }
+
     Timer {
+        id: uiDiagnostics
         interval: 80; repeat: true; running: browser.diagnostics
+        onTriggered: if (!conflictDialog.visible) publish()
         function box(item) {
             if (!item) return {};
             let point = item.mapToItem(root.contentItem, 0, 0);
             return {x: point.x + root.contentItem.x, y: point.y + root.contentItem.y, width: item.width, height: item.height, focused: item.activeFocus, enabled: item.enabled};
         }
-        onTriggered: {
+        function publish() {
             let rows = [];
             let locations = [];
             let crumbs = [];
@@ -2944,6 +2952,7 @@ ApplicationWindow {
             destinationSelection: destination.selectedText,
             conflictVisible: conflictDialog.visible, keepBoth: box(keepBoth), replaceTask: box(replaceTask), skipTask: box(skipTask), cancelConflict: box(cancelConflict),
             conflictOpened: conflictDialog.opened,
+            conflictItemId: conflictDialog.opened ? fileTasks.conflictItemId : "",
             conflictApplyRemaining: applyRemaining.visible ? box(applyRemaining) : null,
             conflictApplyRemainingChecked: applyRemaining.checked,
             visibleRows: rows, visiblePlaces: locations, crumbs: crumbs});

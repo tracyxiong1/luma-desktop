@@ -70,9 +70,10 @@ def exercise(desk, home, profile, record):
     def conflict(name, *, can_apply=True):
         def prompt():
             value = STATE(run)
-            return (value['ui']['conflictOpened']
-                    and value['task'].get('conflict', {}).get('name') == name and value['ui'])
-        ui = wait(prompt, f'the actual conflict for {name} opens')
+            task, ui = value['task'], value['ui']
+            return (task.get('state') == 'waiting_conflict' and ui.get('conflictItemId') == task['id']
+                    and task.get('conflict', {}).get('name') == name and ui)
+        ui = wait(prompt, f'the actual conflict for {name} is presented')
         assert bool(ui['conflictApplyRemaining']) is can_apply
         assert not ui['conflictApplyRemainingChecked']
 

@@ -155,6 +155,10 @@ class FileTasks(QObject):
     @Property(bool,notify=changed)
     def conflict(self):return self.process is not None and self._request_operation=='run_batch' and self.state=='waiting_conflict'
 
+    @Property(str, notify=changed)
+    def conflictItemId(self):
+        return self._task['id'] if self.conflict else ''
+
     @Property(str,notify=changed)
     def conflictName(self):return display(self._task.get('conflict',{}).get('name',''))
 
