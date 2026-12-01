@@ -45,6 +45,7 @@ pub struct SystemKeys {
     // Claimed modifiers drain without ever entering the seat or IME.
     gesture: bool,
     cancel_key: Option<u32>,
+    pub(crate) remote_key_cleanup: bool,
 }
 
 impl Default for SystemKeys {
@@ -61,6 +62,7 @@ impl Default for SystemKeys {
                 .ok()
                 .and_then(|key| key.parse().ok())
                 .filter(|key| *key == 202),
+            remote_key_cleanup: false,
         }
     }
 }
@@ -77,6 +79,12 @@ impl SystemKeys {
     pub(crate) fn is_cancel_marker(&self, key: Keycode) -> bool {
         self.cancel_key
             .is_some_and(|code| key.raw() == code || key.raw() == POINTER_CANCEL_KEY)
+    }
+
+    pub(crate) fn track_remote_key_cleanup(&mut self, key: Keycode, state: KeyState) {
+        if self.cancel_key == Some(key.raw()) {
+            self.remote_key_cleanup = state == KeyState::Pressed;
+        }
     }
 
     pub fn snapshot(&self) -> serde_json::Value {
@@ -115,6 +123,7 @@ impl SystemKeys {
         self.clear_prefix();
         self.passthrough = false;
         self.gesture = false;
+        self.remote_key_cleanup = false;
     }
 
     fn clear_prefix(&mut self) {

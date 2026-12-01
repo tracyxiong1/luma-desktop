@@ -538,6 +538,19 @@ impl<O: Copy + Eq> GestureTracker<O> {
         *record
     }
 
+    /// Withdraw confirmation before routing the browser's cleanup release.
+    pub fn cancel_held_key(&mut self, code: u32) {
+        let Some(held) = self.held.get_mut(&(GestureKind::Key, code)) else {
+            return;
+        };
+        held.cancelled = true;
+        if let Some(record) = self.records.iter_mut().find(|record| record.id == held.id) {
+            if record.status != GestureStatus::Spent {
+                record.status = GestureStatus::Cancelled;
+            }
+        }
+    }
+
     /// Revoke pending authority, retaining physical held slots until real up.
     /// A synthetic seat release is not evidence that a host key has gone up.
     pub fn cancel_all(&mut self) {
@@ -937,6 +950,26 @@ mod tests {
         let fresh = key(&mut tracker, origin, 30, true, now);
         assert_ne!(fresh.id(), down.id());
         assert!(tracker.inspect(fresh, origin, now).is_ok());
+    }
+
+    #[test]
+    fn cleanup_release_withdraws_only_the_matching_held_key() {
+        let now = Instant::now();
+        let origin = Some(Origin::Native);
+        let mut tracker = Tracker::new();
+        let enter = key(&mut tracker, origin, 28, true, now);
+        let space = key(&mut tracker, origin, 57, true, now);
+        tracker.cancel_held_key(28);
+        let enter_up = key(&mut tracker, origin, 28, false, now);
+        let space_up = key(&mut tracker, origin, 57, false, now);
+        assert_eq!(
+            tracker.consume_pair(enter, enter_up, origin, now),
+            Err(GestureError::Cancelled)
+        );
+        assert!(tracker.consume_pair(space, space_up, origin, now).is_ok());
+        let fresh = key(&mut tracker, origin, 28, true, now);
+        let fresh_up = key(&mut tracker, origin, 28, false, now);
+        assert!(tracker.consume_pair(fresh, fresh_up, origin, now).is_ok());
     }
 
     #[test]

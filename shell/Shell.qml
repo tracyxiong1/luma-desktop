@@ -2563,12 +2563,13 @@ ApplicationWindow {
                                                         windowsMenu.actionError = activationHandle.length ? "" : "Could not activate this window."
                                                     }
                                                     function finishActivation() {
+                                                        const receipt = desktop.captureInput()
+                                                        if (!activationHandle.length || !receipt.length) { cancelActivation(); return }
                                                         const handle = activationHandle
                                                         activationHandle = ""
                                                         activationKey = 0
-                                                        if (!handle.length) return
                                                         windowsMenu.pendingAction = desktop.completeWindowActivation(windowsMenu,
-                                                            windowItem, windowTarget, handle, desktop.captureInput())
+                                                            windowItem, windowTarget, handle, receipt)
                                                         windowsMenu.actionError = windowsMenu.pendingAction.length ? "" : "Could not activate this window."
                                                     }
                                                     onPressed: {
@@ -2689,12 +2690,13 @@ ApplicationWindow {
                                                     windowsMenu.actionError = stateHandle.length ? "" : "Could not start this window action."
                                                 }
                                                 function finishState() {
+                                                    const receipt = desktop.captureInput()
+                                                    if (!stateHandle.length || !receipt.length) { cancelState(); return }
                                                     const original = stateHandle
                                                     stateHandle = ""
                                                     stateKey = 0
-                                                    if (!original.length) return
                                                     windowsMenu.pendingAction = desktop.completeWindowState(windowsMenu,
-                                                        windowStateButton, windowTarget, operation, original, desktop.captureInput())
+                                                        windowStateButton, windowTarget, operation, original, receipt)
                                                     windowsMenu.actionError = windowsMenu.pendingAction.length ? "" : "Could not complete this window action."
                                                 }
                                                 onPressed: beginState(0)

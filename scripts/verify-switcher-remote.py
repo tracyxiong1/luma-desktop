@@ -339,11 +339,11 @@ def main():
                 marker_down = next(i for i, e in enumerate(events) if e['keysym'] == 0xffd5 and e['down'])
                 marker_up = next(i for i, e in enumerate(events) if e['keysym'] == 0xffd5 and not e['down'])
                 super_up = next(i for i, e in enumerate(events) if e['keysym'] in (0xffeb, 0xffec) and not e['down'])
-                assert marker_down < marker_up < super_up, events
+                assert marker_down < super_up < marker_up, events
                 assert all(r['path'] != '/release' for r in requests[request_start:])
                 assert page.locator('body').get_attribute('data-state') == 'connected'
                 page.screenshot(path=str(run / (reason + '.png')))
-                record(reason + ': F24 precedes synthetic Super release; focus, text and preview state are preserved',
+                record(reason + ': F24 encloses synthetic Super release; focus, text and preview state are preserved',
                        keys=events, metrics=metrics, browser=observed_browser,
                        before=before_text, after=qt())
 

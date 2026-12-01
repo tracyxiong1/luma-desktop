@@ -104,12 +104,13 @@ ColumnLayout {
                 if (handle.length) confirmKey = key
             }
             function complete() {
+                const receipt = content.bridge.captureInput()
+                if (!handle.length || !receipt.length) { cancel(); return }
                 const original = handle
                 handle = ""
                 confirmKey = 0
-                content.menu.pendingAction = original.length
-                    ? content.bridge.completeWindowState(content.menu, action, windowTarget,
-                                                         operation, original, content.bridge.captureInput()) : ""
+                content.menu.pendingAction = content.bridge.completeWindowState(content.menu, action, windowTarget,
+                                                                               operation, original, receipt)
                 if (!content.menu.pendingAction.length) content.menu.actionError = "Window changed. Please choose again."
             }
             onPressed: begin()

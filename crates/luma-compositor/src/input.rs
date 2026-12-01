@@ -38,6 +38,8 @@ impl Luma {
             {
                 return;
             }
+            self.system_keys
+                .track_remote_key_cleanup(event.key_code(), event.state());
         }
         if self.session_locked() {
             use crate::shell_gestures::GestureKind;
@@ -82,24 +84,24 @@ impl Luma {
         );
         match event {
             InputEvent::Keyboard { event, .. } => {
-                if event.key_code().raw().saturating_sub(8) == 1
-                    && event.state() == smithay::backend::input::KeyState::Pressed
-                {
+                let code = event.key_code().raw().saturating_sub(8);
+                let pressed = event.state() == KeyState::Pressed;
+                if code == 1 && pressed {
                     self.cancel_xwayland_file_drag();
                     if self.cancel_client_drag(Event::time_msec(&event)) {
                         return;
                     }
                 }
+                if !pressed && self.system_keys.remote_key_cleanup {
+                    self.shell_input.cancel_held_key(code);
+                }
                 let gesture = self.shell_input.observe(
                     origin,
                     crate::shell_gestures::GestureKind::Key,
-                    event.key_code().raw().saturating_sub(8),
-                    event.state() == smithay::backend::input::KeyState::Pressed,
+                    code,
+                    pressed,
                 );
-                if origin.is_some()
-                    && event.key_code().raw().saturating_sub(8) == 1
-                    && event.state() == smithay::backend::input::KeyState::Pressed
-                {
+                if origin.is_some() && code == 1 && pressed {
                     // Cancel delayed launches even after their accepted popup
                     // has closed. This is the original host Escape, before IME.
                     self.note_window_menu_escape(self.shell_input.last_order());

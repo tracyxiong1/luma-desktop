@@ -333,16 +333,20 @@ class ClearRFB extends RFB {
       scheduleOutput(true);
     }
   }
-  cancelInputGesture(releaseLeft = false) {
-    // The private X display maps F24 to the core's cancellation marker.
-    // Keep it in the same RFB stream, before the synthetic releases.
-    RFB.messages.keyEvent(this._sock, 0xffd5, 1);
-    RFB.messages.keyEvent(this._sock, 0xffd5, 0);
+  cancelInputGesture(releaseLeft = false, releaseKeys = () => {}) {
     if (releaseLeft) {
       // F22 explicitly withdraws a held drag. A key-only recovery must not
       // cancel the user's still-held pointer or a later physical drop.
       RFB.messages.keyEvent(this._sock, 0xffd3, 1);
       RFB.messages.keyEvent(this._sock, 0xffd3, 0);
+    }
+    // Bracket only synthetic key releases with the private F24 marker.
+    // The core can drain those keys without treating them as confirmation.
+    RFB.messages.keyEvent(this._sock, 0xffd5, 1);
+    try {
+      releaseKeys();
+    } finally {
+      RFB.messages.keyEvent(this._sock, 0xffd5, 0);
     }
   }
   clearPendingMouseMove() {
@@ -379,8 +383,9 @@ class ClearRFB extends RFB {
     }
     if (!stale.length && mask === this._mouseButtonMask) return;
     if (!this.health?.check()) return;
-    this.cancelInputGesture(Boolean(this._mouseButtonMask & 1) && !(mask & 1));
-    for (const code of stale) this._keyboard._sendKeyEvent(keys[code], code, false);
+    this.cancelInputGesture(Boolean(this._mouseButtonMask & 1) && !(mask & 1), () => {
+      for (const code of stale) this._keyboard._sendKeyEvent(keys[code], code, false);
+    });
     if (mask !== this._mouseButtonMask) {
       this.clearPendingMouseMove();
       this._mouseButtonMask = mask;
@@ -394,8 +399,7 @@ class ClearRFB extends RFB {
     if (cancelTouch && this._gestures.contactsRemain) this.resetTouchGestures();
     const canSend = this.inputConnected() && this.health?.check();
     if (canSend) {
-      this.cancelInputGesture(Boolean(this._mouseButtonMask & 1));
-      this._keyboard._allKeysUp();
+      this.cancelInputGesture(Boolean(this._mouseButtonMask & 1), () => this._keyboard._allKeysUp());
     } else {
       // A lost/view-only client must clear local state without queuing input.
       const onkeyevent = this._keyboard.onkeyevent;

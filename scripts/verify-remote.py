@@ -2390,7 +2390,95 @@ try:
             assert page.evaluate('document.body.dataset.state') == 'connected'
             record('second tab remains busy and closing it preserves the existing control lease')
 
+            def shell_state():
+                return json.loads((run/'shell-state.json').read_text())
+
+            def window_menu():
+                return shell_state()['top_panel']['menu']
+
+            def focus_window_action(label):
+                editor()
+                page.keyboard.press('Meta+F2')
+                wait(lambda: (panel := shell_state()['top_panel'])['native_focused'] and panel['desktop_focused'],
+                     'the real browser shortcut focuses the desktop menu bar')
+                page.keyboard.press('ArrowRight')
+                wait(lambda: shell_state()['top_panel']['window_focused'], 'the Window menu button has focus')
+                page.keyboard.press('Space')
+                menu = wait(lambda: current if (current := window_menu())['visible'] and current['native_focused']
+                            and current['page'] == 'window' and current['focused_action'] == 'Activate Window' else None,
+                            'the desktop Window menu opens with its actual keyboard focus')
+                assert menu['window'] == str(identity[0])
+                for _ in menu['actions']:
+                    current = window_menu()
+                    assert current['opening'] == menu['opening']
+                    if current['focused_action'] == label:
+                        return current['opening']
+                    page.keyboard.press('Tab')
+                    wait(lambda: window_menu()['focused_action'] != current['focused_action'],
+                         'the desktop Window menu advances to its next action')
+                raise AssertionError(f'Desktop Window menu cannot reach {label}')
+
+            def hold_window_fill(key):
+                opening = focus_window_action('Fill')
+                page.keyboard.down(key)
+                held = wait(lambda: actions if (actions := shell_state()['window_actions'])['pending'] == 1
+                            and held_input()['keys'] else None, f'{key} reaches the original Fill control')
+                return opening, held['last']
+
+            def observe_cancelled_fill(previous):
+                wait(lambda: held_input() == {'keys': [], 'buttons': 0}
+                     and not window_menu()['visible'] and shell_state()['window_actions']['pending'] == 0,
+                     'disconnect clears the held browser key and its original desktop menu')
+                assert shell_state()['window_actions']['last'] == previous
+                assert not window()['maximized'] and not window()['layout_pending']
+                assert (window()['id'], window()['pid']) == identity and client_state()['text'] == expected
+
+            def return_from_window_menu():
+                if window_menu()['visible']:
+                    page.keyboard.press('Escape')
+                wait(lambda: not window_menu()['visible'] and (
+                    shell_state()['top_panel']['native_focused'] or client_state()['focused']),
+                    'the menu closes and hands keyboard focus back')
+                if shell_state()['top_panel']['native_focused']:
+                    page.keyboard.press('Escape')
+                wait(lambda: window()['active'] and client_state()['focused'],
+                     'keyboard focus returns to the original Notes editor')
+
+            result['stage'] = 'window-menu-browser-blur'
+            blur_lease = leases[-1]
+            opening, previous = hold_window_fill('Enter')
+            page.locator('#fit').focus()
+            wait(lambda: held_input() == {'keys': [], 'buttons': 0}
+                 and shell_state()['window_actions']['pending'] == 0,
+                 'browser toolbar focus clears the held key and the pending confirmation')
+            assert shell_state()['window_actions']['last'] == previous, shell_state()['window_actions']['last']
+            assert window_menu()['visible'] and window_menu()['opening'] == opening
+            assert leases[-1] == blur_lease and not window()['maximized'] and not window()['layout_pending']
+            assert (window()['id'], window()['pid']) == identity and client_state()['text'] == expected
+            page.keyboard.up('Enter')
+            page.locator('canvas').focus()
+            return_from_window_menu()
+            record('browser toolbar focus cancels the held Window menu Enter on the same lease')
+
+            result['stage'] = 'window-menu-toolbar-disconnect'
+            old_lease = leases[-1]
+            opening, previous = hold_window_fill('Enter')
+            page.locator('#disconnect').click()
+            page.locator('body[data-state="disconnected"]').wait_for()
+            observe_cancelled_fill(previous)
+            page.locator('#reconnect').click()
+            page.locator('body[data-state="connected"]').wait_for()
+            assert leases[-1] != old_lease
+            assert focus_window_action('Fill') != opening
+            page.keyboard.up('Enter')
+            assert window_menu()['visible'] and shell_state()['window_actions']['pending'] == 0
+            assert shell_state()['window_actions']['last'] == previous and not window()['maximized']
+            return_from_window_menu()
+            record('browser toolbar disconnect cancels the held Window menu Enter and reconnect keeps the original app')
+
+            result['stage'] = 'window-menu-websocket-close'
             closed_lease = leases[-1]
+            opening, previous = hold_window_fill('NumpadEnter')
             page.evaluate("window.__lumaTestSockets.at(-1).close(1000, 'fixture close text')")
             page.locator('body[data-state="disconnected"]').wait_for()
 
@@ -2408,11 +2496,25 @@ try:
                         and row['browser_lease'] == closed_lease)
             assert stop['peer_close'] == terminal['peer_close']
             assert 'fixture close text' not in json.dumps([terminal, stop])
+            observe_cancelled_fill(previous)
             page.locator('#reconnect').click()
             page.locator('body[data-state="connected"]').wait_for()
             assert leases[-1] != closed_lease
+            assert focus_window_action('Fill') != opening
+            page.keyboard.up('NumpadEnter')
+            assert window_menu()['visible'] and shell_state()['window_actions']['last'] == previous
+            assert not window()['maximized'] and shell_state()['window_actions']['pending'] == 0
+            page.keyboard.press('NumpadEnter')
+            wait(lambda: window()['maximized'] and not window()['layout_pending'] and not window_menu()['visible'],
+                 'a fresh numeric Enter fills the same window after transport close')
+            return_from_window_menu()
+            focus_window_action('Restore from Fill')
+            page.keyboard.press('Enter')
+            wait(lambda: not window()['maximized'] and not window()['layout_pending'] and not window_menu()['visible'],
+                 'the original window restores its floating layout after reconnect')
+            return_from_window_menu()
             assert (window()['id'], window()['pid']) == identity and client_state()['text'] == expected
-            record('actual browser close records its frame and retires only the old lease',
+            record('actual browser socket close retires the held numeric Enter and a new confirmation fills the same window',
                    peer_close=terminal['peer_close'])
 
             old_lease = leases[-1]
