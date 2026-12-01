@@ -153,6 +153,11 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
         return wait(lambda: window if (window := desk.window(app_id)) and window['active'] else None,
                     'ordinary Space launches and activates the stopped Dock entry')
 
+    def focus_running_probe():
+        wait(lambda: (probe := row(PROBE_ENTRY)) and probe['instance'] and probe['window_count'] == 1,
+             'the application service has associated the probe window with its instance')
+        return focus_button(PROBE_ENTRY)
+
     def drag_pins():
         settings_entry = 'org.luma.Settings.desktop'
         files_entry = 'org.luma.Files.desktop'
@@ -292,7 +297,44 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
         return
 
     if phase == 'create':
-        desk.open_app('Luma Notes', NOTES, desktop_id=NOTES_ENTRY)
+        desk.open_app('Launcher Probe', PROBE)
+        probe = focus_running_probe()
+        desk.send('keydown', 'space')
+        try:
+            probe_command('exit', instance=probe['instance'], code=0)
+            wait(lambda: not rows() and not desk.window(PROBE), 'the last unpinned app really exits')
+            wait(lambda: desk.state()['dock_keyboard']['active'] and view().get('dock_focus') == 'launcher',
+                 'keyboard focus returns to Launcher when the last Dock app exits')
+        finally:
+            desk.send('keyup', 'space')
+        assert not view().get('catalog_popup_native_focused')
+        desk.send('key', 'space')
+        wait(lambda: view().get('catalog_popup_native_focused'), 'a fresh Space opens the Launcher')
+        desk.send('key', 'Escape')
+        wait(lambda: not view().get('catalog_popup_native_focused'), 'Escape closes the Launcher')
+        record('focus returns to Launcher after the last unpinned app exits and requires a new key gesture')
+
+        if reorder:
+            desk.open_app('Launcher Probe', PROBE)
+        notes = desk.open_app('Luma Notes', NOTES, desktop_id=NOTES_ENTRY)
+        if not reorder:
+            desk.open_app('Launcher Probe', PROBE)
+        probe = focus_running_probe()
+        assert not probe['pinned']
+        assert [app['pin_id'] for app in rows()] == ([PROBE_ENTRY, NOTES_ENTRY] if reorder else [NOTES_ENTRY, PROBE_ENTRY])
+        if reorder:
+            desk.send('key', 'Tab')
+            wait(lambda: view().get('dock_focus') == f"chooser:{probe['id']}",
+                 'the focused control is the running app’s inline menu button')
+        notes_key = 'application:'+str(row(NOTES_ENTRY)['id'])
+        probe_command('exit', instance=probe['instance'], code=0)
+        wait(lambda: row(PROBE_ENTRY) is None, 'the focused running-only app leaves the Dock')
+        wait(lambda: desk.state()['dock_keyboard']['active'] and view().get('dock_focus') == notes_key,
+             'the surviving neighbor receives focus when the selected app exits')
+        desk.send('key', 'space')
+        wait(lambda: (window := desk.window(NOTES)) and window['id'] == notes['id'] and window['active'],
+             'Space activates the original neighboring Notes window')
+        record('spontaneous exit of the focused unpinned app allows immediate Space activation of its neighbor')
         desk.open_app('Launcher Probe', PROBE)
         change_pin(PROBE_ENTRY, True, cancel=True)
         assert not pin_file.exists() and not layout()

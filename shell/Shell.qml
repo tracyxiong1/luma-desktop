@@ -198,11 +198,16 @@ ApplicationWindow {
             revealDockEntry(dockControls().find(control => control.activeFocus))
     }
     property string pendingUnpinRow: ""
-    property int removedPinIndex: -1
-    function restoreUnpinnedDockFocus() {
-        if (removedPinIndex < 0 || !desktop.rootFocused) return
-        const index = removedPinIndex
-        removedPinIndex = -1
+    property int removedDockIndex: -1
+    property bool removedFromPinMenu: false
+    function clearRemovedDockFocus() {
+        removedDockIndex = -1
+        removedFromPinMenu = false
+    }
+    function restoreRemovedDockFocus() {
+        if (removedDockIndex < 0 || !desktop.rootFocused) return
+        const index = removedDockIndex
+        clearRemovedDockFocus()
         if (switcherState.active || dockControls().some(control => control.activeFocus)) return
         const entry = dockRepeater.count ? dockRepeater.itemAt(Math.min(index, dockRepeater.count - 1)) : null
         const button = entry?.activationButton
@@ -224,7 +229,7 @@ ApplicationWindow {
             : (index + direction + controls.length) % controls.length
         const control = controls[next]
         pendingUnpinRow = ""
-        removedPinIndex = -1
+        clearRemovedDockFocus()
         revealDockEntry(control)
         control.forceActiveFocus(direction < 0 ? Qt.BacktabFocusReason : Qt.TabFocusReason)
         desktop.recordDockKeyboardFocus(control.activeFocus ? control.dockKey : "", true)
@@ -269,21 +274,45 @@ ApplicationWindow {
     onActiveChanged: clearInactiveDockFocus()
     onActiveFocusItemChanged: Qt.callLater(shellWindow.recordDockKeyboardFocus)
     Connections {
+        target: desktop.applications
+        function onRowsAboutToBeRemoved(parent, first, last) {
+            // Earlier removals in the same model update shift the gap left.
+            if (shellWindow.removedDockIndex > first)
+                shellWindow.removedDockIndex -= Math.min(shellWindow.removedDockIndex - first, last - first + 1)
+            // Capture focus before the Repeater detaches the control.
+            for (let i = first; i <= last; ++i) {
+                const entry = dockRepeater.itemAt(i)
+                if (!entry) continue
+                const fromPinMenu = shellWindow.pendingUnpinRow === String(entry.applicationInfo.id)
+                if (fromPinMenu) shellWindow.pendingUnpinRow = ""
+                const focused = desktop.rootFocused
+                    && (entry.activationButton.activeFocus || entry.chooserButton.activeFocus)
+                if (fromPinMenu || focused) {
+                    shellWindow.removedDockIndex = first
+                    shellWindow.removedFromPinMenu = fromPinMenu
+                    Qt.callLater(shellWindow.restoreRemovedDockFocus)
+                }
+            }
+        }
+    }
+    Connections {
         target: desktop
         function onDockRootEntered() {
             // Only the real window-focus edge enters the Dock. A late control
             // snapshot never moves local focus, even while the root is active.
             if (desktop.rootFocused) {
                 shellWindow.pendingUnpinRow = ""
-                shellWindow.removedPinIndex = -1
+                shellWindow.clearRemovedDockFocus()
                 launcherButton.forceActiveFocus(Qt.TabFocusReason)
                 shellWindow.recordDockKeyboardFocus()
             }
         }
         function onRootFocusChanged() {
-            if (!desktop.rootFocused) shellWindow.cancelDockPresses()
-            else {
-                Qt.callLater(shellWindow.restoreUnpinnedDockFocus)
+            if (!desktop.rootFocused) {
+                shellWindow.cancelDockPresses()
+                if (!shellWindow.removedFromPinMenu) shellWindow.clearRemovedDockFocus()
+            } else {
+                Qt.callLater(shellWindow.restoreRemovedDockFocus)
                 Qt.callLater(shellWindow.revealFocusedDockEntry)
             }
             Qt.callLater(shellWindow.recordDockKeyboardFocus)
@@ -1742,12 +1771,6 @@ ApplicationWindow {
                     Repeater {
                         id: dockRepeater
                         model: desktop.applications
-                        onItemRemoved: (index, item) => {
-                            if (shellWindow.pendingUnpinRow !== String(item.applicationInfo.id)) return
-                            shellWindow.pendingUnpinRow = ""
-                            shellWindow.removedPinIndex = index
-                            Qt.callLater(shellWindow.restoreUnpinnedDockFocus)
-                        }
                         Item {
                             id: applicationEntry
                             required property var applicationInfo
