@@ -140,7 +140,15 @@ def open_window_menu(control, run, window_id, send_input):
         assert target is not None, 'Original window was withdrawn'
         return next((r for r in ui()['dock_buttons'] if r['application']==target['application']), None)
 
-    wait(current_row, 'original application Dock entry')
+    def can_open_dock():
+        state = control.state()['state']
+        windows = state['windows']
+        assert any(w['id']==window_id for w in windows), 'Original window was withdrawn'
+        return state['shell_connected'] and any(w['shell_panel']=='dock' and w['mapped'] and w['buffer']
+                                                for w in windows)
+
+    # A restored fullscreen window can keep the Dock unpainted until entry.
+    wait(can_open_dock, 'original Dock surface is mapped')
     send_input('keydown', 'Super_L', 'key', 'F6', 'keyup', 'Super_L')
     def entered():
         diagnostic = shell_state()
