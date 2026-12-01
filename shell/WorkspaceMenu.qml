@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import "../ui/Luma" as Luma
 
 Popup {
     id: menu
@@ -8,6 +9,7 @@ Popup {
     property bool explicitPosition: false
     property point parentPosition: Qt.point(0, 0)
     popupType: Popup.Window
+    palette: Luma.ControlPalette { appearance: theme }
     property var pointerHeaders: []
     property int pressedHeaderIndex: -1
     property bool closeOnHeaderRelease: false
@@ -206,8 +208,9 @@ Popup {
             else menu.actionError = reason || "Desktop change did not finish."
         }
     }
-    component DesktopAction: Button {
+    component DesktopAction: MenuActionButton {
         id: desktopAction
+        appearance: theme
         required property string operation
         property string destination: ""
         property string windowTarget: ""
@@ -215,7 +218,6 @@ Popup {
         Layout.fillWidth: true
         enabled: menu.currentOpening && !menu.pendingAction.length
         function cancel() { if (handle.length) menu.bridge.cancelWorkspaceAction(handle); handle = "" }
-        hoverEnabled: true
         onHoveredChanged: if (hovered && menu.pointerGestureActive) forceActiveFocus(Qt.MouseFocusReason)
         function pointerRelease(receipt) {
             cancel()

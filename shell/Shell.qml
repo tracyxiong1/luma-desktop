@@ -319,6 +319,7 @@ ApplicationWindow {
                 actions: keyboardTopMenu.actionSnapshot(shellWindow.contentItem)},
             workspace_menu: {visible: workspaceMenu.visible,
                 native_focused: desktop.windowMenuFocused(workspaceMenu),
+                opening: desktop.launchMenuOpening(workspaceMenu),
                 focused_action: workspaceMenu.focusedAction, focused_visible: workspaceMenu.focusedVisible,
                 actions: workspaceMenu.actionSnapshot(shellWindow.contentItem),
                 pending: workspaceMenu.pendingAction, error: workspaceMenu.actionError,
@@ -504,33 +505,8 @@ ApplicationWindow {
             }
         }
     }
-    component DockMenuButton: Button {
-        id: menuButton
-        readonly property var colors: theme.tokens.colors
-        hoverEnabled: true
-        padding: theme.tokens.space.xs
-        leftPadding: theme.tokens.space.sm
-        rightPadding: theme.tokens.space.sm
-        contentItem: Label {
-            text: menuButton.text
-            textFormat: Text.PlainText
-            font: menuButton.font
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
-            elide: Text.ElideRight
-            color: !menuButton.enabled ? menuButton.colors.disabled
-                : menuButton.down ? menuButton.colors.onAccent : menuButton.colors.text
-            Accessible.ignored: true
-        }
-        background: Rectangle {
-            implicitHeight: 28
-            radius: theme.tokens.radius.small
-            color: !menuButton.enabled ? menuButton.colors.panel
-                : menuButton.down ? menuButton.colors.accentPressed
-                : menuButton.hovered ? menuButton.colors.selection : menuButton.colors.surface
-            border.color: menuButton.activeFocus ? menuButton.colors.focus : menuButton.colors.border
-            border.width: menuButton.activeFocus ? 2 : 1
-        }
+    component DockMenuButton: MenuActionButton {
+        appearance: theme
     }
 
     component DockPreferenceButton: DockMenuButton {

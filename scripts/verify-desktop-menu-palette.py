@@ -1,0 +1,172 @@
+#!/usr/bin/env python3
+"""Check real Launcher and workspace menu colors across live appearance changes."""
+import argparse
+import json
+from pathlib import Path
+import runpy
+import tempfile
+
+from capture import capture
+from control_client import ControlClient
+from profile_record import write_private_json
+from session_profile import SessionProfile
+from validation import wait
+from validation_remote import RemoteInput
+
+ROOT = Path(__file__).resolve().parents[1]
+PALETTE = runpy.run_path(str(ROOT/'scripts/verify-dock-menu-palette.py'))
+HELPERS, NOTES = PALETTE['HELPERS'], PALETTE['NOTES']
+sample, rgb = PALETTE['sample'], PALETTE['rgb']
+
+
+def exercise(desk, preference, source, base, result, section):
+    if desk.remote:
+        desk.remote.configure_output(1120, 760, 1)
+        wait(lambda: desk.state()['outputs'][0]['width'] == 1120, 'RFB presents the test viewport')
+
+    def shell():
+        return HELPERS.read(desk.run/'shell-state.json')
+
+    def window(role):
+        return next(w for w in desk.state()['windows'] if w.get('shell_panel') == role and w['visible'])
+
+    dock = wait(lambda: window('dock') if shell().get('switcher_ui', {}).get('buttons') else None, 'Dock ready')
+    desk.send('key', 'Super_L+F6')
+    wait(lambda: shell().get('shell_root_focused')
+         and shell()['switcher_ui']['dock_focus'] == 'launcher', 'keyboard focuses the Dock Launcher')
+    desk.send('key', 'space')
+    wait(lambda: shell().get('switcher_ui', {}).get('catalog_actions', {}).get('search_focused'),
+         'Launcher search has focus')
+    desk.send('type', '--clearmodifiers', '--', NOTES.DESKTOP)
+    wait(lambda: (view := shell()['switcher_ui']['catalog_actions'])['result_desktop_id'] == NOTES.DESKTOP
+         and view['result']['enabled'], 'real Notes catalog result is ready')
+    if section == 'workspace':
+        desk.send('key', 'Return')
+        note = wait(lambda: (editor := desk.window(NOTES.APP)) and editor['active'] and editor,
+                    'the original Notes has focus')
+        desk.click(window('dock'), shell()['switcher_ui']['buttons']['desktops'])
+
+    if section == 'launcher':
+        def menu():
+            ui = shell().get('switcher_ui', {})
+            view = ui.get('catalog_actions', {})
+            if ui.get('catalog_popup_native_focused') and view.get('result_in_view'):
+                return view
+
+        desk.send('key', 'Down')
+        initial = wait(lambda: (view := menu()) and not view['search_focused'] and view, 'original Notes result has focus')
+
+        def measure(image, view, colors):
+            details = view['result_title']
+            title = details.get('geometry') or dict(view['result'], x=view['result']['x']+55, width=160)
+            measured = {'result': sample(image, title, dock, colors['text'])}
+            for key, ink in (('detail', 'muted'), ('action', 'text')):
+                if key in details and details[key]['visible']:
+                    measured[key] = sample(image, details[key], dock, colors[ink])
+            if view.get('search', {}).get('visible'):
+                measured['search'] = sample(image, view['search'], dock, colors['text'])
+            return measured, (measured['result']['background'] == rgb(colors['selection'])
+                              and measured.get('search', {}).get('background') == rgb(colors['surface']))
+    else:
+        def menu():
+            view = shell().get('switcher_ui', {}).get('workspace_menu', {})
+            if view.get('native_focused') and view.get('focused_action') == 'New Desktop':
+                return view
+
+        initial = wait(menu, 'New Desktop is focused in the native Dock menu')
+
+        def measure(image, view, colors):
+            actions = {row['name']: row for row in view['actions']}
+            first, disabled = actions['New Desktop'], actions['Send current window to Desktop 1']
+            assert first['visible'] and first['enabled'] and disabled['visible'] and not disabled['enabled']
+            measured = {
+                'create': sample(image, first['geometry'], dock, colors['text'], border=colors['focus']),
+                'disabled': sample(image, disabled['geometry'], dock, colors['disabled']),
+            }
+            return measured, (measured['create']['focus_edge_pixels'] >= 12
+                              and measured['disabled']['background'] == rgb(colors['panel']))
+
+    appearance = desk.run/'appearance'/f"{desk.session['shell_pid']}.json"
+    for name, scheme, contrast in (('dark', 'dark', False), ('light', 'light', False),
+                                    ('high-contrast', 'dark', True)):
+        if name != 'dark':
+            write_private_json(preference, dict(version=1, scheme=scheme, high_contrast=contrast, dock_position='right'))
+        colors = source['highContrastColors' if contrast else 'colors'][scheme]
+        wait(lambda: (state := HELPERS.read(appearance)).get('scheme') == scheme
+             and state.get('high_contrast') == contrast, 'Shell applies '+name)
+
+        def present():
+            view = menu()
+            if not view or view.get('opening') != initial.get('opening'):
+                return None
+            image = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+            measurements, matches = measure(image, view, colors)
+            result['samples'][name] = measurements
+            if (matches and all(row['intended_ink_pixels'] >= 3 for row in measurements.values())
+                    and all(row['contrast'] >= 4.5 for key,row in measurements.items() if key != 'disabled')):
+                image.save(base/(name+'.png'))
+                return measurements
+        wait(present, f'the same {section} popup paints {name} text and controls')
+        result['checks'].append(name)
+        print(name, flush=True)
+
+    if section == 'launcher':
+        desk.send('key', 'Return')
+        wait(lambda: (editor := desk.window(NOTES.APP)) and editor['active'] and menu() is None,
+             'the same result launches Notes')
+    else:
+        desk.send('key', 'space')
+        wait(lambda: desk.state()['workspaces']['active'] == '2' and not shell()['switcher_ui']['workspace_menu']['visible'],
+             'the focused control creates a desktop')
+        desk.send('key', 'Super_L+Left')
+        wait(lambda: (editor := desk.window(NOTES.APP)) and editor['active'] and editor['id'] == note['id'],
+             'the original Notes window is restored')
+    result['checks'].append('original menu action works')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('section', choices=('launcher', 'workspace'))
+    parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    args = parser.parse_args()
+    base = Path(tempfile.mkdtemp(prefix='desktop-menu-palette-', dir=ROOT/'.local/verification'))
+    print(base, flush=True)
+    result = dict(passed=False, section=args.section, remote=args.remote_input, checks=[], samples={})
+    product, bundle, launch = ROOT, None, HELPERS.launch
+    if args.installed_bundle:
+        product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
+        result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
+    source = json.loads((product/'ui/tokens.json').read_text())
+    try:
+        with tempfile.TemporaryDirectory(prefix='luma-desktop-menu-palette-') as directory:
+            home, profile = (Path(directory)/name for name in ('home', 'profile'))
+            home.mkdir(mode=0o700)
+            SessionProfile(profile).close()
+            preference = profile/'config/luma/appearance.json'
+            preference.parent.mkdir(mode=0o700)
+            write_private_json(preference, dict(version=1, scheme='dark', dock_position='right'))
+            run = base/'session'
+            with launch(run, home, profile, remote=args.remote_input, demo=False,
+                        extra_args=('--profile', bundle['profile'] if bundle else 'release')) as (process, session), \
+                    ControlClient(session['runtime']) as control:
+                result['core'] = session['compositor_build']
+                if bundle:
+                    assert Path('/proc', str(session['shell_pid']), 'cwd').resolve(strict=True) == product
+                remote = RemoteInput(session, run, control) if args.remote_input else None
+                try:
+                    exercise(HELPERS.Desktop(run, session, control, remote), preference, source, base, result, args.section)
+                finally:
+                    if remote:
+                        remote.close(control)
+            assert process.returncode == 0
+        result['passed'] = True
+    except Exception as error:
+        result['error'] = str(error)
+        raise
+    finally:
+        (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+
+
+if __name__ == '__main__':
+    main()
