@@ -256,6 +256,10 @@ def archive_revision(commit, destination, work):
                     raise ValueError(f'Unsupported Git archive member: {member.name}')
                 archive.extract(member, destination, set_attrs=False)
                 (destination/path).chmod(0o755 if member.mode & 0o111 else 0o644)
+        # Tar iteration stops at its end marker. Git can still be writing
+        # enough record padding to fill the pipe while we wait for it.
+        while git.stdout.read(tarfile.RECORDSIZE):
+            pass
         if git.wait() != 0:
             raise RuntimeError('Could not archive the selected revision')
 
