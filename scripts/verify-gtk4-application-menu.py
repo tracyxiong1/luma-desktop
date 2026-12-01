@@ -24,7 +24,7 @@ APP = 'org.luma.Gtk4MenuProbe'
 COMPAT = ROOT/'.local/compat/usr/lib'
 
 
-def exercise(desk, a11y, orca, record, xwayland):
+def exercise(desk, a11y, orca, record, xwayland, compact_result=None):
     def panel():
         return SESSION['read'](desk.run/'shell-state.json').get('top_panel', {})
 
@@ -95,6 +95,75 @@ def exercise(desk, a11y, orca, record, xwayland):
     endpoint = wait(lambda: gtk_window().get('gtk_menu'), 'the original window provides menu and action paths')
     assert endpoint['application_actions'] and endpoint['window_actions']
     wait(lambda: menu().get('window') == str(window['id']) and menu().get('visible'), 'GTK 4 App Menu is visible')
+    if compact_result is not None:
+        def resize(height):
+            subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']),
+                            '640', str(height)], env=desk.env, check=True, timeout=5)
+            def presented():
+                state = desk.state()
+                out = state['outputs'][0]
+                return (len(state['outputs']) == 2 and (out['width'], out['height']) == (320, height)
+                        and out['presented_configuration_id'] == out['configuration_id']
+                        and panel().get('width') == 320)
+            wait(presented, 'the compact primary output and top bar are presented')
+
+        def dock():
+            return next((w for w in desk.state()['windows'] if w.get('shell_panel') == 'dock'
+                         and w['visible'] and w['buffer']), None)
+
+        def bounds(height):
+            def shown():
+                panel_dock = dock()
+                box = desk.control.request('metrics').get('shell_popup_geometry')
+                if panel_dock and panel_dock['y']+panel_dock['height']+16 == height and box:
+                    top = panel_dock['y']
+                    if box['height'] >= min(330, top-28-6):
+                        return box, top
+            box, dock_top = wait(shown, 'the actual Dock and application popup are committed')
+            sample = dict(output=[320, height], dock_top=dock_top, popup=box)
+            compact_result.setdefault('compact_bounds', []).append(sample)
+            assert box['x'] >= 0 and box['x']+box['width'] <= 320, sample
+            assert box['y'] >= 28 and box['y']+box['height'] < dock_top, sample
+            return box
+
+        def last_command():
+            def fully_visible():
+                row = a11y.find('Command 16', 'menu item', focused=True)
+                area = a11y.find('Commands', 'list')
+                if row and area:
+                    x, y, width, height = row['rect']
+                    left, top, area_width, area_height = area['rect']
+                    if left <= x and top <= y and x+width <= left+area_width and y+height <= top+area_height:
+                        return row['rect']
+            return wait(fully_visible, 'the last enabled action fits fully inside the visible list')
+
+        opening = ''
+        for height in (360, 300, 480):
+            resize(height)
+            wait(lambda: not menu().get('opened') and gtk_window()['active']
+                 and menu().get('window') == str(window['id']),
+                 'the original GTK window is focused after output changes')
+            open_root()
+            current = menu()['opening']
+            assert current and current != opening
+            opening = current
+            desk.send('key', 'Down')
+            wait(lambda: menu().get('selection') == 1, 'the long Commands submenu is selected')
+            turn_page('Right', 1, 'Commands')
+            bounds(height)
+            desk.send('key', 'End')
+            rect = last_command()
+            record('the long submenu fits above the Dock and End reveals the last enabled command',
+                   output_height=height, rect=rect, opening=opening)
+            if height == 300 and not desk.remote:
+                image = desk.run/'compact-gtk4-commands.png'
+                capture(desk.session['display'], desk.session['xauthority'], image, desk.session['host_window'])
+                compact_result['compact_screenshot'] = str(image.relative_to(ROOT))
+        desk.send('key', 'Return')
+        wait(lambda: title() == 'GTK 4 command 16' and gtk_window()['id'] == window['id']
+             and not menu().get('opened'), 'Enter dispatches the last action to the original GTK window')
+        record('the focused command still executes after the submenu resizes')
+        return
     if orca:
         checkpoint = orca.checkpoint()
         open_root(keyboard=True)
@@ -444,7 +513,12 @@ def main():
     parser.add_argument('--xwayland', action='store_true')
     parser.add_argument('--orca-runtime', type=Path)
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--compact-commands', action='store_true',
+                        help='check a scrolling GTK submenu above the Dock on a short virtual primary')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if args.compact_commands and args.orca_runtime:
+        parser.error('--compact-commands checks menu geometry and AT-SPI without the Orca speech suite')
     base = Path(tempfile.mkdtemp(prefix='gtk4-application-menu-', dir=ROOT/'.local/verification'))
     run, home = base/'session', base/'home'
     home.mkdir(mode=0o700)
@@ -458,6 +532,7 @@ def main():
                'crates/luma-compositor/src/control.rs', 'crates/luma-compositor/src/gtk_shell.rs',
                'dependencies/smithay/0024-x11-gtk-menu-properties.patch', 'scripts/x11_client_identity.py')
     result = dict(passed=False, remote=args.remote_input, orca=bool(args.orca_runtime), xwayland=args.xwayland,
+                  compact_commands=args.compact_commands,
                   checks=[], source_sha256={
         path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in sources})
 
@@ -468,10 +543,24 @@ def main():
     try:
         environment = {'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1', 'GSETTINGS_BACKEND': 'memory'}
         backend = '--with-gtk4-x11' if args.xwayland else '--with-gtk4'
-        with SESSION['launch'](run, home, None, remote=args.remote_input,
-                               extra_args=(backend, '--profile', args.profile),
-                               extra_env=environment) as (proc, session):
+        product, bundle, launch = ROOT, None, SESSION['launch']
+        if args.installed_bundle:
+            product, bundle, launch = SESSION['installed_launch'](*args.installed_bundle)
+            result['installed_bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
+            result['installed_sources'] = {
+                path: hashlib.sha256((product/path).read_bytes()).hexdigest()
+                for path in ('shell/TopPanel.qml', 'shell/GtkApplicationMenu.qml')
+            }
+        flags = (backend, '--profile', bundle['profile'] if bundle else args.profile)
+        if args.compact_commands:
+            flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
+        with launch(run, home, None, remote=args.remote_input, extra_args=flags,
+                    extra_env=environment) as (proc, session):
             result['compositor_sha256'] = session['compositor_build']['sha256']
+            if bundle:
+                assert Path('/proc', str(session['compositor_pid']), 'exe').resolve() == (
+                    product/'target'/bundle['profile']/'luma-compositor')
+                assert Path('/proc', str(session['shell_pid']), 'cwd').resolve() == product
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 a11y = Accessibility(session, run)
@@ -480,7 +569,8 @@ def main():
                     wait(lambda: a11y.request('locate'), 'real AT-SPI server')
                     if orca:
                         record('the private Orca and eSpeak NG runtime synthesize audio', speech=orca.start())
-                    exercise(SESSION['Desktop'](run, session, control, remote), a11y, orca, record, args.xwayland)
+                    exercise(SESSION['Desktop'](run, session, control, remote), a11y, orca, record, args.xwayland,
+                             compact_result=result if args.compact_commands else None)
                 finally:
                     try:
                         a11y.close()

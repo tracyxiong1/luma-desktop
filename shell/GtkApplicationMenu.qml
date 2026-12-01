@@ -6,6 +6,7 @@ Popup {
     id: menu
     required property var bridge
     required property point parentPosition
+    required property int bottomLimit
     readonly property bool explicitPosition: true
     readonly property var source: bridge.gtkMenu
     property string originalWindow: ""
@@ -36,7 +37,8 @@ Popup {
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     focus: true
     width: Math.min(350, bridge.outputWidth - 24)
-    height: Math.min(rowCount * rowHeight + (depth ? 38 : 0) + (showLoading ? 24 : 0) + padding * 2, 330)
+    height: Math.max(1, Math.min(rowCount * rowHeight + (depth ? 38 : 0) + (showLoading ? 24 : 0) + padding * 2,
+                                330, bottomLimit - parentPosition.y - theme.tokens.space.sm))
     padding: theme.tokens.space.sm
     Component.onCompleted: bridge.registerPopup(menu)
     Timer {

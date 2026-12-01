@@ -88,7 +88,7 @@ Window {
             active: active, native_focused: bridge.panelRootFocused(panel), desktop_focused: desktopButton.activeFocus, window_focused: windowButton.activeFocus,
             selected_menu: ["desktops", "window", "controls", "notifications", "application"][selectedMenu], input_transparent: (flags & Qt.WindowTransparentForInput) !== 0,
             application_menu: {visible: appMenuButton.visible, opened: appMenu.visible,
-                focused: bridge.windowMenuFocused(appMenu), window: bridge.gtkMenu.window,
+                focused: bridge.windowMenuFocused(appMenu), opening: bridge.windowMenuOpening(appMenu), window: bridge.gtkMenu.window,
                 entries: bridge.gtkMenu.entries, depth: appMenu.depth, title: appMenu.page.title, preparing: appMenu.preparing,
                 loading: appMenu.showLoading,
                 selection: appMenu.selection,
@@ -474,6 +474,7 @@ Window {
                 id: appMenu
                 parent: appMenuButton
                 bridge: panel.bridge
+                bottomLimit: panel.popupBottom(parentPosition.x, width)
                 parentPosition: Qt.point(Math.max(0, appMenuButton.x + appMenuButton.parent.x
                     + appMenuButton.width - width), panel.height)
                 onOpened: Qt.callLater(panel.record)
