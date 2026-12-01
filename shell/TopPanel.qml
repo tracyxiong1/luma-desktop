@@ -49,6 +49,13 @@ Window {
         }
         record()
     }
+    function restoreAvailableHeader() {
+        if (selectedMenu !== 4 || appMenuButton.visible || !bridge.panelRootFocused(panel))
+            return
+        selectedMenu = 3
+        notificationButton.forceActiveFocus(Qt.BacktabFocusReason)
+        record()
+    }
     function pressMenu(index, button, trigger) {
         const same = selectedMenu === index
         prepareMenu(index)
@@ -114,6 +121,7 @@ Window {
     Connections {
         target: bridge
         function onChanged() { Qt.callLater(panel.record) }
+        function onNativeFocusChanged() { Qt.callLater(panel.restoreAvailableHeader) }
         function onPopupPointerHeaderPressed(popup, index) {
             if (popup !== desktopMenu) return
             panel.pressMenu(index, index === 0 ? desktopButton : windowButton, null)
@@ -445,6 +453,7 @@ Window {
         MenuHeader {
             id: appMenuButton
             visible: panel.bridge.gtkMenu.entries.length > 0
+            onVisibleChanged: if (!visible) Qt.callLater(panel.restoreAvailableHeader)
             text: panel.compactHeaders ? qsTr("App") : qsTr("App Menu")
             Accessible.name: qsTr("Application Menu")
             PopupTrigger { id: appMenuPress; bridge: panel.bridge }

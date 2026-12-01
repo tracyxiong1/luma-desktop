@@ -193,13 +193,16 @@ def exercise(desk, session, record, xwayland, compact_result=None):
         assert claimed['x11_owner'] == owner and finish_action()
         record('a changed client PID property leaves the XRes-verified menu identity intact')
 
-    def open_menu():
+    def focus_menu_header():
         if not panel().get('native_focused'):
             desk.send('key', 'Super_L+F2')
             wait(lambda: panel().get('native_focused') and panel().get('desktop_focused'), 'panel keyboard entry')
         if panel().get('selected_menu') != 'application':
             desk.send('key', 'Left')
         wait(lambda: panel().get('selected_menu') == 'application', 'application menu button selected')
+
+    def open_menu():
+        focus_menu_header()
         desk.send('key', 'Return')
         wait(lambda: menu().get('opened') and menu().get('focused'), 'Return opens the focused application menu')
 
@@ -260,19 +263,22 @@ def exercise(desk, session, record, xwayland, compact_result=None):
 
     activate_window(desk.control, desk.run, window['id'], desk.send)
     wait(finish_action, 'the GTK window advertises its menu again')
-    pointer_open()
-    advanced()
-    desk.send('keydown', 'Return')
-    try:
-        # Exercise an actual Gio model mutation independently of the popup input.
+    def exporter_action(name, *parameters):
         subprocess.run(['/usr/bin/python3', '-c', """
 import sys
 from gi.repository import Gio, GLib
 bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+parameters = [GLib.Variant('b', value == 'true') for value in sys.argv[4:]]
 bus.call_sync(sys.argv[1], sys.argv[2], 'org.gtk.Actions', 'Activate',
-              GLib.Variant('(sava{sv})', ('revise-menu', [], {})),
+              GLib.Variant('(sava{sv})', (sys.argv[3], parameters, {})),
               GLib.VariantType.new('()'), Gio.DBusCallFlags.NONE, 1000, None)
-""", endpoint['bus'], endpoint['window_actions']], env=env, check=True, timeout=5)
+""", endpoint['bus'], endpoint['window_actions'], name, *parameters], env=env, check=True, timeout=5)
+
+    pointer_open()
+    advanced()
+    desk.send('keydown', 'Return')
+    try:
+        exporter_action('revise-menu')
         wait(lambda: not menu().get('opened') and (row := finish_action())
              and row['label'] == 'Replacement Sample', 'exporter structural change retires the popup')
     finally:
@@ -304,6 +310,55 @@ bus.call_sync(sys.argv[1], sys.argv[2], 'org.gtk.Actions', 'Activate',
         wait(lambda: any(w['id'] == window['id'] and w['title'] == 'GTK menu finished 3'
                          for w in desk.state()['windows']), 'the restored endpoint accepts fresh input')
         record('removing an X11 address cancels the held action and restoring it allows a fresh activation')
+
+    expected_title = 'GTK menu finished 3' if xwayland else 'GTK menu finished 2'
+    fixture = 'x11' if xwayland else 'gtk'
+    geometry = desk.run/f'{fixture}-geometry.json'
+    state_log = desk.run/f'{fixture}-state.json'
+    x, y, width, height = wait(lambda: SESSION['read'](geometry).get('entry'), 'original GTK editor geometry')
+    original = next(w for w in desk.state()['windows'] if w['id']==window['id'])
+    desk.click(original, dict(x=x, y=y, width=width, height=height))
+    desk.send('key', 'ctrl+a', 'type', '--clearmodifiers', '--', 'continues')
+    text = 'continues'
+    wait(lambda: SESSION['read'](state_log).get('text')==text, 'original GTK editor receives the baseline text')
+    for popup_open in (False, True):
+        if popup_open:
+            open_menu()
+            advanced()
+            desk.send('keydown', 'Return')
+        else:
+            focus_menu_header()
+        borrow = desk.state()['dock_keyboard']
+        try:
+            exporter_action('show-menu', 'false')
+            wait(lambda: not menu()['visible'] and not menu()['opened'], 'the exporter withdraws its last menu')
+            wait(lambda: panel()['native_focused'] and panel()['notification_button']['focused'],
+                 'the previous visible header receives actual focus after withdrawal')
+        finally:
+            if popup_open:
+                desk.send('keyup', 'Return')
+        original = next(w for w in desk.state()['windows'] if w['id']==window['id'])
+        assert (original['pid'], original['title']) == (window['pid'], expected_title)
+        resumed = desk.state()['dock_keyboard']
+        assert resumed['generation']==borrow['generation'] and resumed['return_window']==window['id']
+        assert panel()['selected_menu']=='notifications'
+        exporter_action('show-menu', 'true')
+        wait(lambda: menu()['visible'] and finish_action(), 'the original exporter republishes its menu')
+        assert panel()['notification_button']['focused'] and not menu()['opened']
+        desk.send('key', 'Return')
+        wait(lambda: panel()['notification_center']['native_focused'], 'fresh Return opens Notifications')
+        desk.send('key', 'Escape')
+        wait(lambda: panel()['native_focused'] and not panel()['notification_center']['visible'],
+             'Escape returns to the top bar')
+        desk.send('key', 'Escape')
+        wait(lambda: any(w['id']==window['id'] and w['active'] for w in desk.state()['windows']),
+             'a second Escape returns to the original exporting window')
+        suffix = '-popup' if popup_open else '-header'
+        desk.send('key', 'End', 'type', '--clearmodifiers', '--', suffix)
+        text += suffix
+        wait(lambda: SESSION['read'](state_log).get('text')==text, 'the same original GTK editor accepts new input')
+        record('withdrawing the application '+('popup' if popup_open else 'header')+
+               ' focuses Notifications and keeps fresh keyboard input usable')
 
 
 def main():

@@ -55,6 +55,15 @@ class Probe(Gtk.Application):
                 advanced.append('Replacement Sample', 'win.finish')
             revise.connect('activate', revise_menu)
             self.window.add_action(revise)
+            show_menu = Gio.SimpleAction.new('show-menu', GLib.VariantType.new('b'))
+            def show_menu_changed(_action, parameter):
+                if parameter.get_boolean():
+                    if not menu.get_n_items():
+                        menu.append_submenu('Tools', tools)
+                else:
+                    menu.remove_all()
+            show_menu.connect('activate', show_menu_changed)
+            self.window.add_action(show_menu)
         size = os.environ.get('LUMA_GTK_DEFAULT_SIZE', '540x360').split('x')
         self.window.set_default_size(*map(int, size))
         header = Gtk.HeaderBar(title=self.title, show_close_button=True)
