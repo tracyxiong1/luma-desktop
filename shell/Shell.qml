@@ -1569,6 +1569,10 @@ ApplicationWindow {
                 DockButton {
                     id: workspaceButton
                     dockKey: "desktops"
+                    keyboardMenu: function() {
+                        cancelPopupPress()
+                        workspaceMenu.openKey()
+                    }
                     Layout.fillWidth: true
                     Layout.preferredHeight: shellWindow.dockUtilityRowHeight
                     text: "D" + (desktop.workspaces.active || "1")
@@ -1599,6 +1603,10 @@ ApplicationWindow {
                 DockButton {
                     id: topMenusButton
                     dockKey: "top-menus"
+                    keyboardMenu: function() {
+                        cancelPopupPress()
+                        keyboardTopMenu.openKey()
+                    }
                     Layout.fillWidth: true
                     Layout.preferredHeight: shellWindow.dockUtilityRowHeight
                     text: "Menus"

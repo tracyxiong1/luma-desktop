@@ -11,6 +11,7 @@ import time
 
 from capture import capture
 from control_client import ControlClient
+from profile_record import write_private_json
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
@@ -180,7 +181,7 @@ def exercise(desk, a11y, record):
            surviving_overview=view)
 
 
-def exercise_compact_menus(desk, record, result):
+def exercise_compact_menus(desk, record, result, profile):
     def shell():
         return helpers.read(desk.run/'shell-state.json')
 
@@ -203,11 +204,31 @@ def exercise_compact_menus(desk, record, result):
 
     dock_entries = (('desktops', 'workspace_menu'), ('top-menus', 'top_menu'))
 
-    def open_dock(button, view):
+    def dock_ui():
+        return shell().get('switcher_ui', {})
+
+    def focus_dock(button):
+        desk.send('key', 'Super_L+F6')
+        wait(lambda: dock_ui().get('root_focused') and dock_ui().get('dock_focus') == 'launcher',
+             'keyboard navigation starts at the actual Dock')
+        for _ in dock_ui()['dock_controls']:
+            focused = dock_ui().get('dock_focus')
+            if focused == button:
+                break
+            desk.send('key', 'Tab')
+            wait(lambda: (action := dock_ui().get('dock_focus')) and action != focused,
+                 'Tab reaches another Dock control')
+        assert dock_ui().get('dock_focus') == button
+
+    def open_dock(button, view, *, shortcut=None):
         dock = wait(lambda: surface('dock'), 'the real Dock is visible')
-        rect = wait(lambda: next((row['geometry'] for row in shell().get('switcher_ui', {}).get('dock_controls', [])
-                                 if row['key'] == button), None), 'the actual Dock opener is present')
-        desk.click(dock, rect)
+        if shortcut:
+            focus_dock(button)
+            desk.send('key', shortcut)
+        else:
+            rect = wait(lambda: next((row['geometry'] for row in dock_ui().get('dock_controls', [])
+                                     if row['key'] == button), None), 'the actual Dock opener is present')
+            desk.click(dock, rect)
         wait(lambda: shell()['switcher_ui'][view]['native_focused'], 'the selected Dock popup receives focus')
         return dock
 
@@ -259,13 +280,13 @@ def exercise_compact_menus(desk, record, result):
     open_bar()
     boxes['bar'] = wait(popup, 'the actual top bar popup geometry')
     close_menu()
-    for button, view in dock_entries:
-        open_dock(button, view)
+    for (button, view), shortcut in zip(dock_entries, ('Down', 'shift+F10')):
+        open_dock(button, view, shortcut=shortcut)
         boxes[button] = wait(popup, 'the actual Dock popup geometry')
         close_menu()
     assert all(0 <= box['x'] < box['x']+box['width'] <= 320
                and 28 <= box['y'] < box['y']+box['height'] <= dock['y'] for box in boxes.values()), (boxes, dock['y'])
-    record('all three actual menu entrances keep their popups on the primary above the Dock', bounds=boxes, dock=dock['y'])
+    record('all three keyboard menu entrances keep their popups on the primary above the Dock', bounds=boxes, dock=dock['y'])
 
     first, _ = launch_probe(desk, 'wayland')
     activate_window_menu(desk.control, desk.run, first['id'], desk.send)
@@ -324,6 +345,22 @@ def exercise_compact_menus(desk, record, result):
         close_menu()
     record('both Dock popups regain the standard width after the output grows', bounds=wide)
 
+    preference = profile/'config/luma/appearance.json'
+    preference.parent.mkdir(parents=True, exist_ok=True)
+    write_private_json(preference, dict(version=1, scheme='light', dock_position='right'))
+    wait(lambda: desk.state()['dock_position'] == 'right' and surface('dock'),
+         'the real Dock moves to the right side')
+    focus_dock('desktops')
+    desk.send('key', 'Down')
+    wait(lambda: dock_ui().get('dock_focus') == 'top-menus', 'Down still moves between side Dock rows')
+    assert not dock_ui()['workspace_menu']['visible']
+    desk.send('key', 'shift+F10')
+    wait(lambda: dock_ui()['top_menu']['native_focused'], 'Shift+F10 opens Menus on the right side')
+    close_menu()
+    open_dock('desktops', 'workspace_menu', shortcut='shift+F10')
+    close_menu()
+    record('the right Dock keeps arrow navigation and both menus open with Shift+F10')
+
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
@@ -376,7 +413,7 @@ def main():
                     if a11y:
                         wait(lambda: a11y.request('locate'), 'actual Shell AT-SPI registration')
                     if args.compact_menus:
-                        exercise_compact_menus(desk, record, result)
+                        exercise_compact_menus(desk, record, result, base/'profile')
                     else:
                         exercise(desk, a11y, record)
                 finally:
