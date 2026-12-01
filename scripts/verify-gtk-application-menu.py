@@ -96,7 +96,8 @@ def exercise_compact_panel(desk, panel, window, record, result):
         for selected in menus[1:index+1]:
             desk.send('key', 'Right')
             wait(lambda: panel().get('selected_menu') == selected, 'focus follows the real top bar item')
-        desk.send('key', 'Down')
+        key = 'Return' if index % 2 == 0 else 'KP_Enter'
+        desk.send('key', key)
         if name in ('desktops', 'window'):
             wait(lambda: panel()['menu']['page'] == name, 'the selected menu page is displayed')
             confirm_popup('menu', 'visible', 'native_focused')
@@ -104,7 +105,7 @@ def exercise_compact_panel(desk, panel, window, record, result):
             confirm_popup('application_menu', 'opened', 'focused')
         else:
             confirm_popup('control_center' if name == 'controls' else 'notification_center', 'visible', 'native_focused')
-        record(f'keyboard opens {name} inside the primary output and restores the original app')
+        record(f'{key} opens {name} inside the primary output and restores the original app')
 
     for state in ('desktop', 'window', 'control', 'notification', 'application'):
         info = panel()
@@ -199,8 +200,8 @@ def exercise(desk, session, record, xwayland, compact_result=None):
         if panel().get('selected_menu') != 'application':
             desk.send('key', 'Left')
         wait(lambda: panel().get('selected_menu') == 'application', 'application menu button selected')
-        desk.send('key', 'Down')
-        wait(lambda: menu().get('opened') and menu().get('focused'), 'actual popup receives focus')
+        desk.send('key', 'Return')
+        wait(lambda: menu().get('opened') and menu().get('focused'), 'Return opens the focused application menu')
 
     def pointer_open():
         wait(lambda: not menu().get('opened'), 'previous popup is closed')

@@ -145,6 +145,13 @@ Window {
     component MenuHeader: ToolButton {
         id: header
         property string compactIcon: ""
+        signal openFromKeyboard()
+        Keys.onPressed: event => {
+            if (event.key !== Qt.Key_Down && event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter)
+                return
+            event.accepted = true
+            if (!event.isAutoRepeat) header.openFromKeyboard()
+        }
         readonly property bool showIcon: panel.iconHeaders && compactIcon.length > 0
         Layout.fillHeight: true
         Layout.maximumHeight: panel.height
@@ -252,7 +259,7 @@ Window {
             Keys.onRightPressed: panel.selectMenu(1)
             Keys.onTabPressed: panel.selectMenu(1)
             Keys.onBacktabPressed: panel.selectMenu(-1)
-            Keys.onDownPressed: event => { if (!event.isAutoRepeat) { panel.prepareMenu(0); desktopMenu.openKey() } }
+            onOpenFromKeyboard: { panel.prepareMenu(0); desktopMenu.openKey() }
             Accessible.onPressAction: { desktopPress.cancel(); panel.prepareMenu(0); desktopMenu.openAccessible() }
             background: Rectangle { radius: theme.tokens.radius.small; color: (desktopButton.down || desktopButton.visualFocus || (desktopMenu.visible && !desktopMenu.alternatePage)) ? theme.tokens.colors.selection : desktopButton.hovered ? theme.tokens.colors.panel : theme.tokens.colors.transparent }
             WorkspaceMenu {
@@ -295,7 +302,7 @@ Window {
             Keys.onRightPressed: panel.selectMenu(1)
             Keys.onTabPressed: panel.selectMenu(1)
             Keys.onBacktabPressed: panel.selectMenu(-1)
-            Keys.onDownPressed: event => { if (!event.isAutoRepeat) { panel.prepareMenu(1); desktopMenu.openKey() } }
+            onOpenFromKeyboard: { panel.prepareMenu(1); desktopMenu.openKey() }
             Accessible.onPressAction: { windowPress.cancel(); panel.prepareMenu(1); desktopMenu.openAccessible() }
             background: Rectangle {
                 radius: theme.tokens.radius.small
@@ -351,7 +358,7 @@ Window {
             Keys.onRightPressed: panel.selectMenu(1)
             Keys.onTabPressed: panel.selectMenu(1)
             Keys.onBacktabPressed: panel.selectMenu(-1)
-            Keys.onDownPressed: event => { if (!event.isAutoRepeat) ensurePopup()?.openKey() }
+            onOpenFromKeyboard: ensurePopup()?.openKey()
             Accessible.onPressAction: { controlPress.cancel(); ensurePopup()?.openAccessible() }
             background: Rectangle {
                 radius: theme.tokens.radius.small
@@ -401,7 +408,7 @@ Window {
             Keys.onRightPressed: panel.selectMenu(1)
             Keys.onTabPressed: panel.selectMenu(1)
             Keys.onBacktabPressed: panel.selectMenu(-1)
-            Keys.onDownPressed: event => { if (!event.isAutoRepeat) notificationCenter.openKey() }
+            onOpenFromKeyboard: notificationCenter.openKey()
             Accessible.onPressAction: { notificationPress.cancel(); notificationCenter.openAccessible() }
             background: Rectangle {
                 radius: theme.tokens.radius.small
@@ -452,7 +459,7 @@ Window {
             Keys.onRightPressed: panel.selectMenu(1)
             Keys.onTabPressed: panel.selectMenu(1)
             Keys.onBacktabPressed: panel.selectMenu(-1)
-            Keys.onDownPressed: event => { if (!event.isAutoRepeat) appMenu.openKey() }
+            onOpenFromKeyboard: appMenu.openKey()
             Accessible.onPressAction: appMenu.openAccessible()
             GtkApplicationMenu {
                 id: appMenu

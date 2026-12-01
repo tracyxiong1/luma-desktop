@@ -689,6 +689,51 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                     enter_bar();assert state()['dock_keyboard']['return_window']==nid
                     ev('key','Escape');wait(lambda:window(nid)['active'],'cross-root borrowed focus returns to original Notes')
                     record('dedicated menu bar shortcut consumes its exact native entry; repeated entry and Dock-to-bar transition retain original return target')
+
+                    headers = [('desktops', 'menu', 'Return'), ('window', 'menu', 'KP_Enter'),
+                               ('controls', 'control_center', 'Return'), ('notifications', 'notification_center', 'KP_Enter')]
+                    activations = []
+                    for index, (name, diagnostics, key) in enumerate(headers):
+                        enter_bar()
+                        for _ in range(index):
+                            ev('key', 'Right')
+
+                        def panel():
+                            return read('shell-state.json')['top_panel']
+
+                        wait(lambda: panel()['selected_menu'] == name, f'keyboard selects the {name} header')
+                        original = control.request('metrics')['shell_input']['popup_authority']
+                        previous_action = read('shell-state.json')['window_actions']['last']
+                        original_workspace = spaces()['active']
+                        ev('keydown', key)
+                        try:
+                            def opened():
+                                popup = panel()[diagnostics]
+                                if popup['visible'] and popup['native_focused'] and popup['opening']:
+                                    return popup
+
+                            popup = wait(opened, f'{key} opens the native {name} popup')
+                            if diagnostics == 'menu':
+                                assert popup['page'] == name and popup['window'] == str(nid)
+                            accepted = control.request('metrics')['shell_input']['popup_authority']
+                            assert accepted['accepted'] == original['accepted'] + 1
+                            assert accepted['rejected'] == original['rejected']
+                            ev('sleep', .6)
+                            assert panel()[diagnostics]['opening'] == popup['opening']
+                            assert control.request('metrics')['shell_input']['popup_authority']['accepted'] == accepted['accepted']
+                            assert read('shell-state.json')['window_actions']['last'] == previous_action
+                            assert spaces()['active'] == original_workspace and not window(nid)['minimized']
+                        finally:
+                            ev('keyup', key)
+
+                        ev('key', 'Escape')
+                        wait(lambda: not panel()[diagnostics]['visible'] and panel()['native_focused'],
+                             f'first Escape returns from {name} to the menu bar')
+                        ev('key', 'Escape')
+                        wait(lambda: window(nid)['active'], f'second Escape restores Notes from {name}')
+                        activations.append(dict(header=name, key=key, opening=popup['opening'], window=nid))
+                    record('Return and keypad Enter open all four system headers once and Escape restores the original Notes',
+                           headers=activations)
                 second,third=('3','4')if args.bar_pointer else('2','3')
                 first=open_top('bar')
                 ev('key','Escape')
