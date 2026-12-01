@@ -742,7 +742,7 @@ impl Luma {
     ) -> bool {
         let x11 = window.x11_surface();
         let eligible = if let Some(top) = window.toplevel() {
-            top.parent().is_none() && !crate::grabs::resize_grab::in_progress(top.wl_surface())
+            top.parent().is_none()
         } else {
             x11.is_some_and(crate::x11_layout::x11_can_fit)
                 && !self.x11_geometry_grab_active(window)
@@ -752,6 +752,12 @@ impl Luma {
             || self.is_trusted_portal_window(window)
             || !self.mapped_windows.contains(window)
             || self.window_is_constrained(window)
+        {
+            return false;
+        }
+        if window
+            .toplevel()
+            .is_some_and(|top| crate::grabs::resize_grab::defer_output_reflow(top.wl_surface()))
         {
             return false;
         }

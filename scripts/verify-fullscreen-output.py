@@ -53,6 +53,16 @@ def exercise(desk, fixture, result, record):
         output, = outputs
         assert output['name'] == 'winit' and output['scale'] == 1
 
+        def resize_output(width, height):
+            dimensions = dict(width=width,height=height,scale=1)
+            change = (desk.remote.configure_output(**dimensions) if desk.remote else
+                      desk.control.request('configure_output',**dimensions))
+            assert change['status'] == 'accepted', change
+            return wait(lambda: current if (current := desk.state()['outputs'][0])
+                        and current['configuration_id'] == change['configuration_id']
+                        and rect(current)[2:] == [width,height] else None,
+                        'the resized desktop applies its new output')
+
         def capture_layout(name, window):
             center = (window['x']+window['width']//2, window['y']+window['height']//2)
             wait(lambda: capture(desk.session['display'],desk.session['xauthority'],desk.run/name,
@@ -93,10 +103,12 @@ def exercise(desk, fixture, result, record):
         x, y, width, height = rect(original)
         px, py = x+70, y+60
 
-        def begin_resize():
+        def begin_resize(*, hold=False):
             presses = client()['windows'][0]['presses']
             desk.send('mousemove', px, py, 'mousedown', 1)
             wait(lambda: client()['windows'][0]['presses'] == presses+1, 'client receives the real resize press')
+            if hold:
+                send('hold 0')
             send('resize 0')
             wait(lambda: client()['windows'][0]['resizing'] and client()['pointer'] == -1, 'native resize grab')
 
@@ -156,6 +168,54 @@ def exercise(desk, fixture, result, record):
         finally:
             desk.send('mouseup', 1)
         send('sync 0')
+
+        for label, dimensions, prepared_size in (
+                ('size', (640,480), (760,500)), ('position', (640,640), (650,400))):
+            dx, dy = 32, 24
+            prepared = [x,y,*prepared_size]
+            send(f'draw_size 0 {prepared_size[0]} {prepared_size[1]}')
+            before_drag = window(0)
+            assert rect(before_drag) == prepared, before_drag
+            wanted = [x+dx, y+dy, prepared_size[0]-dx, prepared_size[1]-dy]
+            try:
+                begin_resize(hold=True)
+                count = client()['windows'][0]['configures']
+                desk.send('mousemove', px+dx, py+dy)
+                wait(lambda: client()['windows'][0]['configures'] > count, 'the held resize is announced')
+            finally:
+                desk.send('mouseup', 1)
+            wait(lambda: not client()['windows'][0]['resizing'], 'the final resize is announced')
+            area = resize_output(*dimensions)['work_area']
+            send('ack_without_buffer 0')
+            old = window(0)
+            assert rect(old)[2:] == list(prepared_size) and old['buffer'] == before_drag['buffer'], old
+            send('draw_held 0')
+            expected_size = [min(wanted[2],area['width']), min(wanted[3],area['height'])]
+            observation = result.setdefault('resize_release_output_changes', {})[label] = {
+                'work_area': area, 'preferred': wanted, 'after_empty_ack': old,
+            }
+            def fits():
+                w = window(0)
+                observation['final'] = w
+                return (w['id'] == original['id'] and not w['layout_pending']
+                        and rect(w)[2:] == expected_size
+                        and [w['buffer'][axis] for axis in ('width','height')] == expected_size
+                        and area['x'] <= w['x'] <= area['x']+area['width']-w['width']
+                        and area['y'] <= w['y'] <= area['y']+area['height']-w['height'])
+            wait(fits, f'the released resize fits the new work area by {label}')
+            resize_output(output['width'], output['height'])
+            wait(lambda: (w := window(0)) and not w['layout_pending'] and rect(w) == wanted,
+                 'growing the output recovers the preferred released geometry')
+            try:
+                begin_resize()
+                desk.send('mousemove', px-dx, py-dy)
+                wait(lambda: (w := window(0)) and rect(w) == prepared, 'a fresh resize restores the pre-drag geometry')
+            finally:
+                desk.send('mouseup', 1)
+            send('sync 0')
+            send(f'draw_size 0 {width} {height}')
+            assert rect(window(0)) == rect(original)
+            record(f'a changed work area fits the released resize by {label} and preserves its preferred rectangle')
 
         send('hold 0')
         send('maximize 0')
@@ -295,16 +355,6 @@ def exercise(desk, fixture, result, record):
         right_tile = same_size_tile('top_right',floating,expected_tile)
         work_x,work_y = rect(output['work_area'])[:2]
         same_size_tile('top_left',right_tile,[work_x,work_y,width//2,height//2])
-
-        def resize_output(width, height):
-            dimensions = dict(width=width,height=height,scale=1)
-            change = (desk.remote.configure_output(**dimensions) if desk.remote else
-                      desk.control.request('configure_output',**dimensions))
-            assert change['status'] == 'accepted', change
-            return wait(lambda: current if (current := desk.state()['outputs'][0])
-                        and current['configuration_id'] == change['configuration_id']
-                        and rect(current)[2:] == [width,height] else None,
-                        'the resized desktop applies its new output')
 
         def resize_without_frame(label, width, height, fullscreen, target):
             send('hold 0')

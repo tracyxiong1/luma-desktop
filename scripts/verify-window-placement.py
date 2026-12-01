@@ -93,6 +93,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--resize-reflow', action='store_true')
     args = parser.parse_args()
     product, bundle, launch = ROOT, None, helpers.launch
     if args.installed_bundle:
@@ -149,6 +150,56 @@ def main():
                                'Files commits the final released size')
                 placement = saved(desk, path, lambda p: p['width'] == resized['width'] and p['height'] == resized['height'])
                 record('final resize configure commit saves size', placement=placement)
+
+                if args.resize_reflow:
+                    frame = wait(corner, 'Files resize handle for the output change')
+                    x, y, width, height = rect(resized)
+                    px = x + frame['x'] + frame['width']//2
+                    py = y + frame['y'] + frame['height']//2
+                    pid = resized['pid']
+                    preferred = [x,y,width-44,height-32]
+                    stopped = False
+                    desk.send('mousemove', px, py, 'mousedown', 1)
+                    try:
+                        wait(lambda: control.request('metrics')['pointer_grabbed'], 'Files resize press')
+                        desk.send('mousemove', px-16, py-12)
+                        wait(lambda: (w := current(desk,pid)) and rect(w) == [x,y,width-16,height-12],
+                             'Files first paints a held resize')
+                        os.kill(pid, signal.SIGSTOP)
+                        stopped = True
+                        wait(lambda: '\nState:\tT' in Path(f'/proc/{pid}/status').read_text(),
+                             'the isolated Files client pauses')
+                        desk.send('mousemove', px-44, py-32)
+                        desk.send('mouseup', 1)
+                        wait(lambda: not control.request('metrics')['pointer_grabbed'], 'the resize releases before shrinking')
+                        changed = control.request('configure_output', width=640, height=480, scale=1)
+                        assert changed['status'] == 'accepted', changed
+                        area = wait(lambda: (o := desk.state()['outputs'][0])
+                                     and o['configuration_id'] == changed['configuration_id'] and o['work_area'],
+                                    'the smaller work area is applied')
+                        assert helpers.read(path)['windows']['files'] == placement
+                    finally:
+                        if stopped:
+                            os.kill(pid,signal.SIGCONT)
+                        if control.request('metrics')['pointer_buttons_pressed']:
+                            desk.send('mouseup', 1)
+                    observation = result['release_output_change'] = {'work_area':area,'preferred':preferred}
+                    def fitted():
+                        w = current(desk,pid)
+                        observation['final'] = w
+                        return (w and not w['layout_pending']
+                                and w['width'] == min(preferred[2],area['width'])
+                                and w['height'] == min(preferred[3],area['height'])
+                                and w['x']+w['width'] <= area['x']+area['width']
+                                and w['y']+w['height'] <= area['y']+area['height'])
+                    wait(fitted, 'the released Files window fits the new output')
+                    placement = saved(desk,path,lambda p: rect(p) == preferred)
+                    dimensions = {k:original_output[k] for k in ('width','height','scale')}
+                    grown = control.request('configure_output', **dimensions)
+                    assert grown['status'] == 'accepted', grown
+                    wait(lambda: (w := current(desk,pid)) and not w['layout_pending'] and rect(w) == preferred,
+                         'Files recovers the released preferred rectangle')
+                    record('output shrink during release preserves the preferred Files placement', placement=placement)
 
                 workspace.choose(desk, 'New Desktop')
                 workspace.choose(desk, 'New Desktop')
