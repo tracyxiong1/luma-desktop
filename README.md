@@ -724,6 +724,8 @@ Shell 意外退出会自动恢复并重新订阅窗口；10 秒内 5 次重启�
 
 `sessionctl.py <会话目录> status` 会区分 Shell 正在启动、正在恢复和已就绪。`running` 表示本代 Shell 已注册、应用目录已同步，Dock 和菜单栏已提交缓冲。最近一次 Shell 退出和就绪时间记录在会话状态中。[Shell 恢复验证](docs/verification/2026-11-19-m0-shell-readiness.md)
 
+按住 Dock 的 **Close Window** 时若 Shell 意外退出，替换后的菜单会丢弃原动作。对另一工作区的窗口执行此操作时，原生和认证远程会话均实测保留当前工作区及两份 Notes 草稿。[按住关闭时的恢复验证](docs/verification/2026-11-16-m1-workspace-shell-recovery.md#按住跨工作区关闭时替换-shell)
+
 Shell 启动超过 10 秒仍未就绪时，会话监管器会替换它。连续五次自动替换均未就绪后，状态停在 `restart_limited`，可用 `sessionctl.py <会话目录> restart-shell` 显式恢复。[Shell 启动超时验证](docs/verification/2026-11-19-m0-shell-startup-timeout.md)
 
 Shell 就绪后，Qt 主事件循环持续应答监管探测。探测等待超过 5 秒时，监管器记录 `health_timeout` 并替换 Shell。反复超时也会触发 `restart_limited`。[Shell 就绪后卡死验证](docs/verification/2026-11-19-m0-shell-health-timeout.md)
