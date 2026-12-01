@@ -102,8 +102,25 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
                       round((dock['y'] + box['y'] + box['height']/2)*scale), 'click', 3)
         else:
             desk.send('key', 'Down')
-        opened = wait(lambda: item if (item := menu()).get('native_focused') and item['visible']
-                      and item['opening'] else None, 'the actual Dock popup is focused and has an opening')
+
+        def opened_menu():
+            item = menu()
+            if not (item.get('native_focused') and item['visible'] and item['opening']):
+                return None
+            # Qt can first restore the previously focused button on the reused
+            # popup window. Wait for this opening's initial focus before Tab.
+            retry = item['retry_action']
+            if retry['visible'] and retry['enabled']:
+                initial = retry
+            else:
+                footer = [item[key] for key in ('desktop_action_toggle', 'pin_action',
+                                                'pin_move_left', 'pin_move_right')]
+                controls = item['items'] or item['desktop_actions'] or [control for control in footer
+                                                                        if control['visible'] and control['enabled']]
+                initial = controls[0] if controls else {}
+            return item if initial.get('focused') else None
+
+        opened = wait(opened_menu, 'the original Dock popup receives its initial focus')
         button = opened.get(action, {})
         assert button.get('visible') and button.get('name') == label, f'Dock menu does not offer {label}'
         if moves is not None:
@@ -116,14 +133,19 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
             desk.send('key', 'Tab')
             wait(lambda: (current_menu := menu()).get('visible') and
                  focus_signature(current_menu) != before, 'the next menu item receives actual focus')
-        assert menu()[action]['focused'] and menu()[action]['in_view']
-        assert menu()['opening'] == opened['opening']
+
+        def ready_to_confirm():
+            current_menu = menu()
+            if (current_menu.get('native_focused') and current_menu['opening'] == opened['opening']
+                    and current_menu[action]['focused'] and current_menu[action]['in_view']):
+                return current_menu[action]
+
+        selected = wait(ready_to_confirm, f'{label} has focus and is visible in the original Dock menu')
         if atspi:
             accessibility.press(label, 'push button')
         elif pointer:
-            pin = menu()[action]
-            desk.send('mousemove', round((dock['x'] + pin['x'] + pin['width']/2)*scale),
-                      round((dock['y'] + pin['y'] + pin['height']/2)*scale), 'click', 1)
+            desk.send('mousemove', round((dock['x'] + selected['x'] + selected['width']/2)*scale),
+                      round((dock['y'] + selected['y'] + selected['height']/2)*scale), 'click', 1)
         else:
             if cancel and action != 'pin_action':
                 mixed = ('key', other_confirm) if other_confirm else ()
@@ -155,9 +177,13 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
         return wait(lambda: window if (window := desk.window(app_id)) and window['active'] else None,
                     'ordinary Space launches and activates the stopped Dock entry')
 
+    def running_probe():
+        return wait(lambda: probe if (probe := row(PROBE_ENTRY)) and probe['instance']
+                    and probe['window_count'] == 1 else None,
+                    'the application service has associated the probe window with its instance')
+
     def focus_running_probe():
-        wait(lambda: (probe := row(PROBE_ENTRY)) and probe['instance'] and probe['window_count'] == 1,
-             'the application service has associated the probe window with its instance')
+        running_probe()
         return focus_button(PROBE_ENTRY)
 
     def drag_pins():
@@ -360,7 +386,10 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
         wait(lambda: (window := desk.window(NOTES)) and window['id'] == notes['id'] and window['active'],
              'Space activates the original neighboring Notes window')
         record('spontaneous exit of the focused unpinned app allows immediate Space activation of its neighbor')
-        desk.open_app('Launcher Probe', PROBE)
+        reopened = desk.open_app('Launcher Probe', PROBE)
+        wait(lambda: (window := desk.window(PROBE)) and window['id'] == reopened['id'] and window['active'],
+             'the relaunched Probe receives its initial foreground focus')
+        running_probe()
         change_pin(PROBE_ENTRY, True, cancel=True)
         assert not pin_file.exists() and not layout()
         probe_id = change_pin(PROBE_ENTRY, True)
