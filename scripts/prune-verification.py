@@ -33,11 +33,11 @@ def runs(directory):
             if not stat.S_ISREG(info.st_mode) or info.st_size > MAX_REFERENCE_BYTES:
                 continue
             value = json.loads(report.read_bytes())
-            if not isinstance(value, dict) or value.get("status") == "running":
+            if not isinstance(value, dict):
                 continue
             status = value.get("status")
             verdict = TERMINAL.get(status) if isinstance(status, str) else None
-            if verdict is None and isinstance(value.get("passed"), bool):
+            if "status" not in value and isinstance(value.get("passed"), bool):
                 verdict = "passed" if value["passed"] else "failed"
             if verdict:
                 mode = value.get("input")
@@ -81,6 +81,21 @@ def tracked_references(root, names):
         if ref:
             data = subprocess.check_output(["git", "-C", root, "show", os.fsdecode(ref)])
             protected.update(referenced_names(data, names))
+
+    # The index can contain newer evidence than both HEAD and the worktree.
+    staged = subprocess.check_output(
+        ["git", "-C", root, "diff", "--cached", "--name-only", "--no-renames",
+         "--diff-filter=AMT", "--ignore-submodules=all", "-z", "--"]
+    )
+    for filename in staged.split(b"\0"):
+        if not filename:
+            continue
+        ref = ":" + os.fsdecode(filename)
+        size = int(subprocess.check_output(["git", "-C", root, "cat-file", "-s", ref]))
+        if size <= MAX_REFERENCE_BYTES:
+            data = subprocess.check_output(["git", "-C", root, "show", ref])
+            if b"\0" not in data[:4096]:
+                protected.update(referenced_names(data, names))
     return protected
 
 
@@ -143,16 +158,16 @@ def mounted_runs(directory, names):
 def inspect_tree(path, cutoff, device):
     """Return allocated bytes only for an old, private, generated tree."""
     total = 0
-    root_info = path.lstat()
-    if (not stat.S_ISDIR(root_info.st_mode) or root_info.st_dev != device
-            or root_info.st_uid != os.getuid() or root_info.st_mtime >= cutoff
-            or root_info.st_mode & 0o300 != 0o300):
-        return None
 
     def fail(error):
         raise error
 
     try:
+        root_info = path.lstat()
+        if (not stat.S_ISDIR(root_info.st_mode) or root_info.st_dev != device
+                or root_info.st_uid != os.getuid() or root_info.st_mtime >= cutoff
+                or root_info.st_mode & 0o300 != 0o300):
+            return None
         for parent, directories, files in os.walk(path, onerror=fail, followlinks=False):
             for name in (*directories, *files):
                 info = (Path(parent) / name).lstat()
@@ -212,10 +227,15 @@ def prune(directory, hours, budget, limit, apply):
         busy = process_references(directory, selected_names) | local_references(directory.parent, selected_names)
         busy |= tracked_references(ROOT, selected_names) | mounted_runs(directory, selected_names)
         for entry, size, original in selected:
-            current = entry.lstat()
+            try:
+                current = entry.lstat()
+            except FileNotFoundError:
+                kept["changed_during_scan"] += 1
+                continue
             if (os.fsencode(entry.name) in busy or not stat.S_ISDIR(current.st_mode)
                     or (current.st_dev, current.st_ino, current.st_mtime_ns)
-                    != (original.st_dev, original.st_ino, original.st_mtime_ns)):
+                    != (original.st_dev, original.st_ino, original.st_mtime_ns)
+                    or inspect_tree(entry, cutoff, device) != size):
                 kept["changed_during_scan"] += 1
                 continue
             try:
