@@ -21,6 +21,7 @@ Popup {
     focus: true
     width: Math.min(420, bridge.outputWidth - 24)
     height: Math.max(1, Math.min(500, bridge.outputHeight - 48, bottomLimit - parentPosition.y - theme.tokens.space.sm))
+    readonly property bool scrollHeader: height < 180
     padding: theme.tokens.space.lg
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     Component.onCompleted: bridge.registerPopup(center)
@@ -128,7 +129,8 @@ Popup {
         }
         if (!target) target = quietButton.enabled ? quietButton : centerContent
         if (!target.activeFocus) target.forceActiveFocus(Qt.TabFocusReason)
-        if (target !== quietButton && target !== centerContent) Qt.callLater(center.reveal, target)
+        if (target !== centerContent && (target !== quietButton || scrollHeader))
+            Qt.callLater(center.reveal, target)
     }
 
     component CenterButton: Button {
@@ -136,7 +138,7 @@ Popup {
         required property string operation
         property string ticket: ""
         property string key: ""
-        property bool inHistory: false
+        property bool revealOnFocus: false
         property bool wrapLabel: false
         property string opening: ""
         property var pressedIntent: null
@@ -160,7 +162,7 @@ Popup {
             if (enabled) center.controller.centerAction(center, operation, ticket, key, true)
         }
         onActiveFocusChanged: {
-            if (activeFocus && inHistory) Qt.callLater(center.reveal, button)
+            if (activeFocus && revealOnFocus) Qt.callLater(center.reveal, button)
             if (!activeFocus) Qt.callLater(center.restoreFocus)
         }
         background: Rectangle {
@@ -183,66 +185,82 @@ Popup {
     contentItem: ColumnLayout {
         id: centerContent
         spacing: theme.tokens.space.sm
-        Label {
-            text: qsTr("Notifications")
-            Accessible.role: Accessible.Heading
-            color: theme.tokens.colors.text
-            font.pixelSize: theme.tokens.font.subtitle
-            font.bold: true
-        }
-        RowLayout {
+        Item {
+            id: fixedHeader
+            visible: !center.scrollHeader
             Layout.fillWidth: true
+            Layout.preferredHeight: header.implicitHeight
+            Layout.fillHeight: emptyState.visible
+        }
+        ColumnLayout {
+            id: header
+            parent: center.scrollHeader ? scrollingHeader : fixedHeader
+            anchors.fill: parent
             spacing: theme.tokens.space.sm
-            CenterButton {
-                id: quietButton
-                text: center.controller.doNotDisturb ? qsTr("Do Not Disturb: On") : qsTr("Do Not Disturb: Off")
-                Accessible.name: qsTr("Do Not Disturb")
-                Accessible.role: Accessible.CheckBox
-                Accessible.checkable: true
-                Accessible.checked: center.controller.doNotDisturb
-                operation: center.controller.doNotDisturb ? "resume" : "quiet"
-                Item {
-                    id: quietStatus
-                    anchors.fill: parent
-                    visible: false
-                    Accessible.name: center.quietAnnouncement
-                    Accessible.role: Accessible.Notification
-                    Accessible.focusable: false
+            Label {
+                text: qsTr("Notifications")
+                Accessible.role: Accessible.Heading
+                color: theme.tokens.colors.text
+                font.pixelSize: theme.tokens.font.subtitle
+                font.bold: true
+            }
+            RowLayout {
+                Layout.fillWidth: true
+                spacing: theme.tokens.space.sm
+                CenterButton {
+                    id: quietButton
+                    revealOnFocus: center.scrollHeader
+                    text: center.controller.doNotDisturb ? qsTr("Do Not Disturb: On") : qsTr("Do Not Disturb: Off")
+                    Accessible.name: qsTr("Do Not Disturb")
+                    Accessible.role: Accessible.CheckBox
+                    Accessible.checkable: true
+                    Accessible.checked: center.controller.doNotDisturb
+                    operation: center.controller.doNotDisturb ? "resume" : "quiet"
+                    Item {
+                        id: quietStatus
+                        anchors.fill: parent
+                        visible: false
+                        Accessible.name: center.quietAnnouncement
+                        Accessible.role: Accessible.Notification
+                        Accessible.focusable: false
+                    }
+                }
+                Item { Layout.fillWidth: true }
+                CenterButton {
+                    text: qsTr("Clear history")
+                    revealOnFocus: center.scrollHeader
+                    operation: "clear"
+                    enabled: center.controller.centerAvailable && center.controller.hasHistory
+                    onEnabledChanged: if (!enabled && activeFocus && quietButton.enabled) quietButton.forceActiveFocus()
                 }
             }
-            Item { Layout.fillWidth: true }
-            CenterButton {
-                text: qsTr("Clear history")
-                operation: "clear"
-                enabled: center.controller.centerAvailable && center.controller.hasHistory
-                onEnabledChanged: if (!enabled && activeFocus && quietButton.enabled) quietButton.forceActiveFocus()
+            Label {
+                Layout.fillWidth: true
+                visible: text.length > 0
+                text: center.controller.preferenceError === "save_failed"
+                    ? qsTr("Could not save Do Not Disturb. The change applies to this session.")
+                    : center.controller.preferenceError === "load_failed"
+                        ? qsTr("Could not load Do Not Disturb. It is off until you change it.") : ""
+                color: theme.tokens.colors.errorStrong
+                wrapMode: Text.WordWrap
+                onTextChanged: if (text.length && center.opened) Accessible.announce(text, Accessible.Polite)
             }
-        }
-        Label {
-            Layout.fillWidth: true
-            visible: text.length > 0
-            text: center.controller.preferenceError === "save_failed"
-                ? qsTr("Could not save Do Not Disturb. The change applies to this session.")
-                : center.controller.preferenceError === "load_failed"
-                    ? qsTr("Could not load Do Not Disturb. It is off until you change it.") : ""
-            color: theme.tokens.colors.errorStrong
-            wrapMode: Text.WordWrap
-            onTextChanged: if (text.length && center.opened) Accessible.announce(text, Accessible.Polite)
-        }
-        Label {
-            Layout.fillWidth: true
-            Layout.fillHeight: visible
-            visible: !center.controller.centerAvailable || (center.historyMounted && history.count === 0)
-            text: center.controller.centerAvailable ? qsTr("No notifications") : qsTr("Notifications unavailable")
-            color: theme.tokens.colors.muted
-            horizontalAlignment: Text.AlignHCenter
-            verticalAlignment: Text.AlignVCenter
+            Label {
+                id: emptyState
+                Layout.fillWidth: true
+                Layout.fillHeight: visible && !center.scrollHeader
+                visible: !center.controller.centerAvailable || (center.historyMounted && history.count === 0)
+                text: center.controller.centerAvailable ? qsTr("No notifications") : qsTr("Notifications unavailable")
+                color: theme.tokens.colors.muted
+                horizontalAlignment: Text.AlignHCenter
+                verticalAlignment: Text.AlignVCenter
+            }
         }
         ScrollView {
             id: scroll
             Layout.fillWidth: true
             Layout.fillHeight: true
-            visible: center.controller.centerAvailable && history.count > 0
+            visible: center.scrollHeader || (center.controller.centerAvailable && history.count > 0)
             clip: true
             focusPolicy: Qt.NoFocus
             contentWidth: availableWidth
@@ -250,6 +268,12 @@ Popup {
             Column {
                 width: scroll.availableWidth
                 spacing: theme.tokens.space.xs
+                Item {
+                    id: scrollingHeader
+                    visible: center.scrollHeader
+                    width: parent.width
+                    height: header.implicitHeight
+                }
                 Repeater {
                     id: history
                     model: center.historyMounted ? center.controller.historyModel : null
@@ -304,7 +328,7 @@ Popup {
                                 visible: ticket.length > 0
                                 text: qsTr("Clear")
                                 Accessible.name: qsTr("Clear %1 history").arg(row.applicationName)
-                                inHistory: true
+                                revealOnFocus: true
                                 operation: "clear_group"
                                 ticket: row.notificationInfo.history_ticket || ""
                             }
@@ -357,7 +381,7 @@ Popup {
                                         Layout.preferredWidth: 28
                                         Layout.preferredHeight: 26
                                         Accessible.name: qsTr("Remove %1").arg(row.title)
-                                        inHistory: true
+                                        revealOnFocus: true
                                         operation: "dismiss"
                                         ticket: row.notificationInfo.ticket
                                     }
@@ -386,7 +410,7 @@ Popup {
                                             Layout.preferredWidth: 100
                                             text: modelData.label || qsTr("Open")
                                             wrapLabel: true
-                                            inHistory: true
+                                            revealOnFocus: true
                                             operation: "invoke"
                                             ticket: row.notificationInfo.ticket
                                             key: modelData.key
