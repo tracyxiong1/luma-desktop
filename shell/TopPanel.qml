@@ -26,6 +26,7 @@ Window {
                        theme.translucentMenuBar && !theme.highContrast ? theme.tokens.material.menuBarTintAlpha : 1)
     }
     readonly property bool notificationCenterOpen: notificationCenter.visible
+    readonly property var controlCenter: controlLoader.item
     property string clockText: Qt.formatDateTime(new Date(), width < 720 ? "HH:mm" : "ddd HH:mm")
     function popupBottom(left, popupWidth) {
         const dock = bridge.dockGeometry
@@ -96,9 +97,11 @@ Window {
                 x: notificationCenter.parentPosition.x, y: notificationCenter.parentPosition.y},
             control_button: {x: controlButton.x + controlButton.parent.x, y: controlButton.y + controlButton.parent.y,
                 width: controlButton.width, height: controlButton.height, focused: controlButton.activeFocus},
-            control_center: {visible: controlCenter.visible, native_focused: bridge.windowMenuFocused(controlCenter),
-                opening: bridge.windowMenuOpening(controlCenter), lock_button: controlCenter.lockGeometry(),
-                clipboard: controlCenter.clipboardGeometry()},
+            control_center: {visible: controlCenter?.visible ?? false,
+                native_focused: controlCenter ? bridge.windowMenuFocused(controlCenter) : false,
+                opening: controlCenter ? bridge.windowMenuOpening(controlCenter) : "",
+                lock_button: controlCenter ? controlCenter.lockGeometry() : null,
+                clipboard: controlCenter ? controlCenter.clipboardGeometry() : {}},
             menu: {pointer_gesture: desktopMenu.pointerGestureActive, pointer_release: desktopMenu.lastPointerRelease, page: desktopMenu.alternatePage ? "window" : "desktops", window: desktopMenu.originalWindow, visible: desktopMenu.visible, native_focused: bridge.windowMenuFocused(desktopMenu),
                 opening: bridge.launchMenuOpening(desktopMenu), actions: desktopMenu.actionSnapshot(panel.contentItem),
                 focused_action: desktopMenu.focusedAction}})
@@ -323,8 +326,21 @@ Window {
             Accessible.name: qsTr("Control Center")
             hoverEnabled: true
             PopupTrigger { id: controlPress; bridge: panel.bridge }
+            function ensurePopup() {
+                controlLoader.active = true
+                return controlLoader.item
+            }
             onPressed: { panel.selectedMenu = 2; controlPress.begin() }
-            onClicked: controlCenter.openPair(controlPress.take(), panel.bridge.capturePopupInput())
+            onClicked: {
+                const press = controlPress.take()
+                const release = panel.bridge.capturePopupInput()
+                const popup = ensurePopup()
+                if (popup) popup.openPair(press, release)
+                else {
+                    panel.bridge.releasePopupCapture(press)
+                    panel.bridge.releasePopupCapture(release)
+                }
+            }
             onCanceled: controlPress.cancel()
             onActiveFocusChanged: {
                 if (!activeFocus) controlPress.cancel()
@@ -335,28 +351,33 @@ Window {
             Keys.onRightPressed: panel.selectMenu(1)
             Keys.onTabPressed: panel.selectMenu(1)
             Keys.onBacktabPressed: panel.selectMenu(-1)
-            Keys.onDownPressed: event => { if (!event.isAutoRepeat) controlCenter.openKey() }
-            Accessible.onPressAction: { controlPress.cancel(); controlCenter.openAccessible() }
+            Keys.onDownPressed: event => { if (!event.isAutoRepeat) ensurePopup()?.openKey() }
+            Accessible.onPressAction: { controlPress.cancel(); ensurePopup()?.openAccessible() }
             background: Rectangle {
                 radius: theme.tokens.radius.small
-                color: controlButton.down || controlButton.visualFocus || controlCenter.visible
+                color: controlButton.down || controlButton.visualFocus || panel.controlCenter?.visible
                     ? theme.tokens.colors.selection : controlButton.hovered ? theme.tokens.colors.panel : theme.tokens.colors.transparent
             }
-            ControlCenter {
-                id: controlCenter
-                parent: controlButton
-                bridge: panel.bridge
-                audio: audioOutput
-                bluetooth: bluetoothStatus
-                network: networkStatus
-                power: powerStatus
-                profiles: powerProfiles
-                bottomLimit: panel.popupBottom(parentPosition.x, width)
-                parentPosition: Qt.point(Math.max(0, controlButton.x + controlButton.parent.x
-                    + controlButton.width - width), panel.height)
-                onOpened: Qt.callLater(panel.record)
-                onClosed: Qt.callLater(panel.record)
-                onClipboardDiagnosticsChanged: Qt.callLater(panel.record)
+            Loader {
+                id: controlLoader
+                active: false
+                sourceComponent: Component {
+                    ControlCenter {
+                        parent: controlButton
+                        bridge: panel.bridge
+                        audio: audioOutput
+                        bluetooth: bluetoothStatus
+                        network: networkStatus
+                        power: powerStatus
+                        profiles: powerProfiles
+                        bottomLimit: panel.popupBottom(parentPosition.x, width)
+                        parentPosition: Qt.point(Math.max(0, controlButton.x + controlButton.parent.x
+                            + controlButton.width - width), panel.height)
+                        onOpened: Qt.callLater(panel.record)
+                        onClosed: Qt.callLater(panel.record)
+                        onClipboardDiagnosticsChanged: Qt.callLater(panel.record)
+                    }
+                }
             }
         }
         MenuHeader {
