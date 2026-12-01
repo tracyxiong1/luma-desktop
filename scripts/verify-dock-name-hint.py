@@ -47,14 +47,32 @@ def exercise(desk, position, size, scale, report, record):
 
     def hover(identity):
         panel = dock()
-        box = entry(identity)['geometry']
-        assert box['visible'] and box['enabled']
+        row = entry(identity)
         viewport = ui()['dock_area']
+        offset = panel['geometry_offset']
+        if position == 'bottom' and width == 320:
+            def activation():
+                return next(item for item in ui()['dock_controls'] if item['key'] == row['key'])
+            for _ in ui()['dock_buttons']:
+                control = activation()
+                if control['in_view']:
+                    break
+                move(panel['x']-offset['x']+viewport['x']+viewport['width']/2,
+                     panel['y']-offset['y']+viewport['y']+viewport['height']/2)
+                position_before = ui()['dock_scroll']['position']
+                desk.send('click', 4 if control['geometry']['x'] < viewport['x'] else 5)
+                wait(lambda: ui()['dock_scroll']['position'] != position_before,
+                     'the real wheel reveals another compact Dock icon')
+            control = activation()
+            assert control['in_view'], control
+            box = control['geometry']
+        else:
+            box = row['geometry']
+        assert box['visible'] and box['enabled']
         left, top = max(box['x'], viewport['x']), max(box['y'], viewport['y'])
         right = min(box['x']+box['width'], viewport['x']+viewport['width'])
         bottom = min(box['y']+box['height'], viewport['y']+viewport['height'])
         assert right > left and bottom > top, (box, viewport)
-        offset = panel['geometry_offset']
         move(panel['x']-offset['x']+(left+right)/2, panel['y']-offset['y']+(top+bottom)/2)
         wait(lambda: desk.control.request('metrics')['pointer_window'] == panel['id'],
              'the actual pointer reaches the Dock')

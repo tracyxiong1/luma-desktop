@@ -529,8 +529,15 @@ def exercise_compact_bottom(desk, record, result):
     notes = wait(lambda: w if (w := desk.window(NOTES)) and w['active'] else None, 'one click launches the original pinned Notes')
     record('at 320 pixels, the Large Dock keeps the grip, activation and chooser independently usable')
 
+    # Leave the hover tooltip behind and establish the app as the keyboard
+    # origin before entering the Dock.
+    desk.click(notes, dict(x=48, y=80, width=24, height=24))
+    wait(lambda: desk.window(NOTES)['active'] and not ui()['dock_name_hint']
+         and notes['id'] in desk.control.request('metrics')['presented_windows'],
+         'the original Notes has focus and its presented buffer')
     desk.send('key', 'Super_L+F6')
-    wait(lambda: desk.state()['dock_keyboard']['active'] and ui().get('root_focused'),
+    wait(lambda: (keyboard := desk.state()['dock_keyboard'])['active']
+         and keyboard['return_window'] == notes['id'] and ui().get('root_focused'),
          'keyboard navigation enters the actual Dock')
     desk.send('key', 'Home')
     focus('launcher')
