@@ -295,6 +295,7 @@ def exercise_compact_switcher(desk, record, result, *, sidebar=None):
                                           dock_height=dock['height'], dock_id=dock['id'],
                                           selected_name=current['name'], scope=current['scopeText'],
                                           scope_truncated=current.get('scopeTruncated'),
+                                          confirm_label_fits=current.get('confirmLabelFits'),
                                           generation=current['generation'], selected=current['selected'])
         if not (current['name'] and track['width'] >= (70 if sidebar else 160)
                 and all(box['enabled'] and box['visible']
@@ -309,7 +310,8 @@ def exercise_compact_switcher(desk, record, result, *, sidebar=None):
                 return False
         previous, following, confirm, cancel = controls.values()
         if two_rows:
-            return (previous['y'] == following['y'] < confirm['y'] == cancel['y']
+            return (current.get('confirmLabelFits') is True
+                    and previous['y'] == following['y'] < confirm['y'] == cancel['y']
                     and previous['x'] == confirm['x'] < following['x'] == cancel['x']
                     and previous['x'] + previous['width'] <= following['x']
                     and previous['y'] + previous['height'] <= confirm['y'])

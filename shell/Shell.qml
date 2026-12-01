@@ -381,6 +381,8 @@ ApplicationWindow {
                 start: switcherProgress.startValue,
                 track: buttonGeometry(switcherTrack, switcherState.active)},
             scopeText: switcherScope.text, scopeTruncated: switcherScope.truncated,
+            confirmLabelFits: switchConfirm.implicitContentWidth > 0
+                && switchConfirm.implicitContentWidth <= switchConfirm.availableWidth,
             dock_buttons: dockButtons, window_menus: windowMenus,
             root_focused: desktop.rootFocused, dock_keyboard: desktop.dockKeyboard,
             top_menu: {visible: keyboardTopMenu.visible, native_focused: desktop.windowMenuFocused(keyboardTopMenu),
@@ -3288,7 +3290,8 @@ ApplicationWindow {
                     id: switchConfirm
                     Layout.preferredWidth: shellWindow.dockMetric(shellWindow.shortSidebar ? 32 : 58)
                     text: "Switch"
-                    font.pixelSize: shellWindow.dockMetric(theme.tokens.font.small)
+                    font.pixelSize: shellWindow.dockMetric(shellWindow.shortSidebar
+                        ? theme.tokens.font.micro : theme.tokens.font.small)
                     enabled: shellWindow.selectedIndex >= 0
                     highlighted: true
                     Accessible.name: "Activate selected switcher item"
