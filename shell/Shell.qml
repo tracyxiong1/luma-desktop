@@ -1703,9 +1703,7 @@ ApplicationWindow {
                                 leftPadding: pinGrip.visible ? pinGrip.width + shellWindow.dockMetric(theme.tokens.space.xxs) : padding
                                 rightPadding: shellWindow.verticalDock ? 2 : padding
                                 topPadding: shellWindow.verticalDock ? Math.max(0, (height - shellWindow.dockMetric(41)) / 2) : padding
-                                text: (applicationInfo.launch_state === "starting" ? "… "
-                                    : applicationInfo.launch_state === "failed" || applicationInfo.launch_state === "unavailable"
-                                    ? "! " : applicationInfo.minimized ? "↙ " : "") + applicationInfo.name
+                                text: applicationInfo.name
                                 Accessible.name: {
                                     const name = applicationInfo.name
                                     switch (applicationInfo.launch_state) {
@@ -1773,6 +1771,7 @@ ApplicationWindow {
                                         pendingLaunch = desktop.launchAccessible(null, applicationButton, launchTarget)
                                 }
                                 contentItem: Column {
+                                    id: dockButtonContent
                                     spacing: 1
                                     Luma.PlatformIcon {
                                         anchors.horizontalCenter: parent.horizontalCenter
@@ -1780,56 +1779,64 @@ ApplicationWindow {
                                         height: shellWindow.dockMetric(26)
                                         source: applicationInfo.icon_url
                                     }
-                                    Item {
-                                        id: dockStatus
+                                    Row {
+                                        id: dockCaption
                                         anchors.horizontalCenter: parent.horizontalCenter
-                                        width: shellWindow.dockMetric(16)
-                                        height: shellWindow.dockMetric(14)
-                                        readonly property string kind: applicationInfo.launch_state === "running"
-                                            && applicationInfo.minimized ? "minimized" : applicationInfo.launch_state
-                                        readonly property color ink: kind === "failed" || kind === "unavailable"
-                                            ? theme.tokens.colors.errorStrong : theme.tokens.colors.text
-                                        readonly property string glyph: {
-                                            switch (kind) {
-                                            case "starting": return "…"
-                                            case "failed": return "!"
-                                            case "unavailable": return "×"
-                                            case "minimized": return "↙"
-                                            default: return ""
+                                        height: Math.max(dockStatus.visible ? dockStatus.height : 0,
+                                            dockLabel.visible ? dockLabel.implicitHeight : 0)
+                                        spacing: shellWindow.dockMetric(2)
+                                        Item {
+                                            id: dockStatus
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            width: shellWindow.dockMetric(16)
+                                            height: shellWindow.dockMetric(14)
+                                            readonly property string kind: applicationInfo.launch_state === "running"
+                                                && applicationInfo.minimized ? "minimized" : applicationInfo.launch_state
+                                            readonly property color ink: kind === "failed" || kind === "unavailable"
+                                                ? theme.tokens.colors.errorStrong : theme.tokens.colors.text
+                                            readonly property string glyph: {
+                                                switch (kind) {
+                                                case "starting": return "…"
+                                                case "failed": return "!"
+                                                case "unavailable": return "×"
+                                                case "minimized": return "↙"
+                                                default: return ""
+                                                }
+                                            }
+                                            visible: glyph.length > 0 || kind === "running" || kind === "running_no_window"
+                                            Accessible.ignored: true
+                                            Rectangle {
+                                                anchors.centerIn: parent
+                                                visible: dockStatus.kind === "running" || dockStatus.kind === "running_no_window"
+                                                width: shellWindow.dockMetric(7)
+                                                height: width
+                                                radius: width / 2
+                                                color: dockStatus.kind === "running" ? dockStatus.ink : "transparent"
+                                                border.color: dockStatus.ink
+                                                border.width: 1
+                                            }
+                                            Label {
+                                                anchors.centerIn: parent
+                                                visible: dockStatus.glyph.length > 0
+                                                text: dockStatus.glyph
+                                                color: dockStatus.ink
+                                                font.pixelSize: shellWindow.dockMetric(13)
+                                                font.weight: Font.DemiBold
+                                                Accessible.ignored: true
                                             }
                                         }
-                                        visible: shellWindow.verticalDock
-                                            && (glyph.length > 0 || kind === "running" || kind === "running_no_window")
-                                        Accessible.ignored: true
-                                        Rectangle {
-                                            anchors.centerIn: parent
-                                            visible: dockStatus.kind === "running" || dockStatus.kind === "running_no_window"
-                                            width: shellWindow.dockMetric(7)
-                                            height: width
-                                            radius: width / 2
-                                            color: dockStatus.kind === "running" ? dockStatus.ink : "transparent"
-                                            border.color: dockStatus.ink
-                                            border.width: 1
-                                        }
                                         Label {
-                                            anchors.centerIn: parent
-                                            visible: dockStatus.glyph.length > 0
-                                            text: dockStatus.glyph
-                                            color: dockStatus.ink
-                                            font.pixelSize: shellWindow.dockMetric(13)
-                                            font.weight: Font.DemiBold
+                                            id: dockLabel
+                                            anchors.verticalCenter: parent.verticalCenter
+                                            visible: !shellWindow.verticalDock
+                                            width: Math.min(implicitWidth, Math.max(0, dockButtonContent.width
+                                                - (dockStatus.visible ? dockStatus.width + dockCaption.spacing : 0)))
+                                            text: applicationButton.text
+                                            textFormat: Text.PlainText
+                                            elide: Text.ElideRight
+                                            font.pixelSize: shellWindow.dockMetric(theme.tokens.font.caption)
                                             Accessible.ignored: true
                                         }
-                                    }
-                                    Label {
-                                        visible: !shellWindow.verticalDock
-                                        width: parent.width
-                                        text: applicationButton.text
-                                        textFormat: Text.PlainText
-                                        horizontalAlignment: Text.AlignHCenter
-                                        elide: Text.ElideRight
-                                        font.pixelSize: shellWindow.dockMetric(theme.tokens.font.caption)
-                                        Accessible.ignored: true
                                     }
                                 }
                                 DropArea {
