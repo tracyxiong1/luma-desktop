@@ -2533,7 +2533,7 @@ def main():
     appearance = Appearance(app, verified_fonts=verified_fonts)
     if not args.demo:
         trace_startup('appearance')
-    note_outputs = OutputObserver(app) if args.demo else None
+    note_outputs = OutputObserver(app, fallback_size=(360, 240)) if args.demo else None
     note_mode = os.environ.get('LUMA_MANAGED_NOTES')
     if args.demo and note_mode in ('save', 'restore'):
         from notes_windows import NotesWindows

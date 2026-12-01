@@ -16,6 +16,7 @@ Rectangle {
     readonly property alias minimizeButton: minimizeControl
     readonly property alias fullscreenButton: fullscreenControl
     readonly property alias resizeFrame: resizeHandles
+    readonly property bool compactCaption: width < 320
     implicitHeight: 40
     readonly property color tint: appearance.tokens.colors.header
     property bool materialActive: false
@@ -82,7 +83,8 @@ Rectangle {
         return {active: targetWindow.active, blocked: modalBlocked, caption: caption, visibility: targetWindow.visibility,
             materialActive: materialActive,
             menuOpened: windowMenu.opened,
-            height: height, close: box(closeControl), minimize: box(minimizeControl), fullscreen: box(fullscreenControl),
+            height: height, captionWidth: captionLabel.width,
+            close: box(closeControl), minimize: box(minimizeControl), fullscreen: box(fullscreenControl),
             drag: {x:point.x + targetWindow.contentItem.x,y:point.y + targetWindow.contentItem.y,width:dragZone.width,height:dragZone.height}}
     }
     Shortcut { sequence: "F11"; enabled: chrome.canFullscreen && !chrome.modalBlocked; onActivated: chrome.fullscreen() }
@@ -136,10 +138,13 @@ Rectangle {
         TapHandler { acceptedButtons: Qt.RightButton; onTapped: point => windowMenu.popup(dragZone, point.position) }
     }
     Label {
-        anchors.centerIn: parent
-        width: Math.max(0, parent.width - 220)
+        id: captionLabel
+        x: chrome.compactCaption ? dragZone.x : (parent.width - width) / 2
+        anchors.verticalCenter: parent.verticalCenter
+        width: chrome.compactCaption ? Math.max(0, dragZone.width) : Math.max(0, parent.width - 220)
         text: chrome.caption; textFormat: Text.PlainText; elide: Text.ElideRight
-        horizontalAlignment: Text.AlignHCenter; font.bold: chrome.targetWindow.active
+        horizontalAlignment: chrome.compactCaption ? Text.AlignLeft : Text.AlignHCenter
+        font.bold: chrome.targetWindow.active
         color: chrome.targetWindow.active ? chrome.appearance.tokens.colors.text : chrome.appearance.tokens.colors.muted
     }
     Menu {

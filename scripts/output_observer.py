@@ -9,7 +9,7 @@ from PySide6.QtNetwork import QLocalSocket
 from control_frames import ControlFrames
 
 
-def show_window_with_work_area(window, changed, work_area, *, on_show=None):
+def show_window_with_work_area(window, changed, work_area, *, on_show=None, fallback_size=(0, 0)):
     """Fit the first buffer to the work area, with a bounded compact fallback."""
     timeout = QTimer(window)
     timeout.setSingleShot(True)
@@ -21,8 +21,8 @@ def show_window_with_work_area(window, changed, work_area, *, on_show=None):
         timeout.stop()
         changed.disconnect(show)
         window.resize(
-            min(window.width(), max(window.minimumWidth(), area.get('width', 0))),
-            min(window.height(), max(window.minimumHeight(), area.get('height', 0))),
+            min(window.width(), max(window.minimumWidth(), area.get('width', fallback_size[0]))),
+            min(window.height(), max(window.minimumHeight(), area.get('height', fallback_size[1]))),
         )
         window.show()
         if on_show is not None:
@@ -38,9 +38,10 @@ class OutputObserver(QObject):
     changed = Signal()
     workAreasChanged = Signal()
 
-    def __init__(self, parent=None):
+    def __init__(self, parent=None, *, fallback_size=(0, 0)):
         super().__init__(parent)
         self._area, self._areas, self._epoch = {}, {}, None
+        self._fallback_size = fallback_size
         self._frames = ControlFrames()
         self.socket = QLocalSocket(self)
         self.retry = QTimer(self)
@@ -64,7 +65,7 @@ class OutputObserver(QObject):
             screen = window.screen()
             return self._areas.get(screen.name(), self._area) if screen else self._area
 
-        show_window_with_work_area(window, self.workAreasChanged, work_area)
+        show_window_with_work_area(window, self.workAreasChanged, work_area, fallback_size=self._fallback_size)
 
     def update_areas(self, outputs):
         area = outputs[0].get('work_area', {}) if outputs else {}

@@ -11,8 +11,8 @@ ApplicationWindow {
     visible: false
     width: 600
     height: 400
-    minimumWidth: 360
-    minimumHeight: 240
+    minimumWidth: 176
+    minimumHeight: 152
     title: documentMode && noteDocument.hasFile ? noteDocument.name + " — Luma Notes" : "Luma Notes"
     color: "transparent"
     background: Luma.WindowBackdrop { targetWindow: root; appearance: theme }
@@ -20,6 +20,8 @@ ApplicationWindow {
     readonly property bool draftPending: documentMode && noteDocument.pendingDraft
     readonly property bool canEditDocument: documentMode && !draftPending
     readonly property var outputWorkArea: (screen && noteOutputs.workAreas[screen.name]) || noteOutputs.workArea
+    readonly property bool compact: width < 400 || height < 240
+    readonly property int bodyInset: compact ? theme.tokens.space.md : theme.tokens.space.page
     property string discardAction: ""
     property bool approvedClose: false
     property bool applyingEditorView: false
@@ -33,8 +35,9 @@ ApplicationWindow {
         height = Math.min(height, Math.max(minimumHeight, area.height))
     }
 
-    onOutputWorkAreaChanged: fitToOutput()
+    onOutputWorkAreaChanged: Qt.callLater(fitToOutput)
     onVisibleChanged: if (visible) fitToOutput()
+    onCompactChanged: if (!compact && noteActions) noteActions.close()
 
     function currentEditorView() {
         const flick = noteScroll.contentItem
@@ -149,16 +152,22 @@ ApplicationWindow {
 
     Dialog {
         id: discardDialog
+        readonly property real layoutWidth: Math.min(320, root.width - 2 * root.bodyInset)
+        parent: Overlay.overlay
         anchors.centerIn: parent
-        width: Math.min(parent.width - 32, 320)
+        width: layoutWidth
         title: "Discard unsaved changes?"
         modal: true
         focus: true
         standardButtons: Dialog.Discard | Dialog.Cancel
-        Label {
-            width: parent.width
-            text: "Changes since the last save will be lost."
-            wrapMode: Text.Wrap
+        contentItem: Item {
+            implicitHeight: discardMessage.implicitHeight
+            Label {
+                id: discardMessage
+                width: discardDialog.layoutWidth - discardDialog.leftPadding - discardDialog.rightPadding
+                text: "Changes since the last save will be lost."
+                wrapMode: Text.WordWrap
+            }
         }
         onDiscarded: root.runDocumentAction(root.discardAction)
     }
@@ -173,6 +182,30 @@ ApplicationWindow {
         return {x: point.x, y: point.y, width: button.width, height: button.height}
     }
 
+    Action { id: newNote; text: "New"; enabled: root.canEditDocument; onTriggered: root.requestDocumentAction("new") }
+    Action { id: openNote; text: "Open…"; enabled: root.canEditDocument; onTriggered: root.requestDocumentAction("open") }
+    Action { id: saveNoteAction; text: "Save"; enabled: root.canEditDocument; onTriggered: root.saveNote() }
+    Action { id: saveNoteAs; text: "Save As…"; enabled: root.canEditDocument; onTriggered: saveDialog.open() }
+    Action {
+        id: createWindow
+        text: "New Window"
+        enabled: notesWindows ? notesWindows.canOpenWindow : false
+        onTriggered: notesWindows.newWindow()
+    }
+    Action {
+        id: reopenWindows
+        text: "Recover Other Windows"
+        enabled: notesWindows ? notesWindows.hasOtherWindows : false
+        onTriggered: notesWindows.recoverWindows()
+    }
+    Action { id: recoverDraft; text: "Recover Draft"; enabled: root.draftPending; onTriggered: noteDocument.recoverDraft() }
+    Action {
+        id: discardDraft
+        text: "Discard Draft…"
+        enabled: root.draftPending
+        onTriggered: { root.discardAction = "discard-pending"; discardDialog.open() }
+    }
+
     header: Luma.WindowTitleBar { id: chrome; targetWindow: root; appearance: theme }
     onFrameSwapped: {
         if (probe.diagnostics) {
@@ -181,15 +214,26 @@ ApplicationWindow {
                 const button = discardDialog.standardButton(Dialog.Discard)
                 if (button)
                     state.discardNote = buttonGeometry(button)
+                const cancel = discardDialog.standardButton(Dialog.Cancel)
+                if (cancel)
+                    state.cancelDiscard = buttonGeometry(cancel)
             }
-            if (draftPending)
+            if (draftPending && !compact)
                 state.recoverNote = buttonGeometry(recoverNote)
-            if (canEditDocument)
+            if (canEditDocument && !compact)
                 state.saveAsNote = buttonGeometry(saveAsNote)
-            if (notesWindows && notesWindows.canOpenWindow)
+            if (createWindow.enabled && !compact)
                 state.newNoteWindow = buttonGeometry(newNoteWindow)
-            if (notesWindows && notesWindows.hasOtherWindows)
+            if (reopenWindows.enabled && !compact)
                 state.recoverNoteWindows = buttonGeometry(recoverNoteWindows)
+            if (compact && documentMode) {
+                state.compactActions = buttonGeometry(actionsButton)
+                if (noteActions.opened) {
+                    state.compactNewWindow = buttonGeometry(menuNewWindow)
+                    if (canEditDocument)
+                        state.compactSave = buttonGeometry(menuSave)
+                }
+            }
             if (documentMode) {
                 state.noteEditor = buttonGeometry(noteScroll)
                 state.editorView = currentEditorView()
@@ -199,8 +243,8 @@ ApplicationWindow {
     }
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: theme.tokens.space.page
-        spacing: theme.tokens.space.xl
+        anchors.margins: root.bodyInset
+        spacing: root.compact ? theme.tokens.space.sm : theme.tokens.space.xl
         RowLayout {
             Layout.fillWidth: true
             Label {
@@ -208,38 +252,59 @@ ApplicationWindow {
                 text: root.documentMode ? noteDocument.name + (noteDocument.dirty ? " •" : "") : "A place to think."
                 textFormat: Text.PlainText
                 elide: Text.ElideMiddle
-                font.pixelSize: theme.tokens.font.hero
+                font.pixelSize: root.compact ? theme.tokens.font.subtitle : theme.tokens.font.hero
                 color: theme.tokens.colors.text
             }
             Button {
                 id: newNoteWindow
-                text: "New Window"
-                visible: notesWindows !== null
-                enabled: notesWindows ? notesWindows.canOpenWindow : false
-                onClicked: notesWindows.newWindow()
+                visible: notesWindows !== null && !root.compact
+                action: createWindow
+            }
+            ToolButton {
+                id: actionsButton
+                text: "Actions"
+                Accessible.name: "Note actions"
+                visible: root.documentMode && root.compact
+                onClicked: noteActions.open()
+                Menu {
+                    id: noteActions
+                    x: actionsButton.width - width
+                    y: actionsButton.height
+                    width: Math.min(200, root.width - 2 * root.bodyInset)
+                    height: Math.min(implicitHeight, root.height - 2 * root.bodyInset)
+                    MenuItem { action: newNote; visible: newNote.enabled; height: visible ? implicitHeight : 0 }
+                    MenuItem { action: openNote; visible: openNote.enabled; height: visible ? implicitHeight : 0 }
+                    MenuItem {
+                        id: menuSave
+                        action: saveNoteAction
+                        visible: saveNoteAction.enabled
+                        height: visible ? implicitHeight : 0
+                    }
+                    MenuItem { action: saveNoteAs; visible: saveNoteAs.enabled; height: visible ? implicitHeight : 0 }
+                    MenuItem { id: menuNewWindow; action: createWindow }
+                    MenuItem { action: reopenWindows; visible: reopenWindows.enabled; height: visible ? implicitHeight : 0 }
+                    MenuItem { action: recoverDraft; visible: recoverDraft.enabled; height: visible ? implicitHeight : 0 }
+                    MenuItem { action: discardDraft; visible: discardDraft.enabled; height: visible ? implicitHeight : 0 }
+                }
             }
         }
-        Label { visible: !root.documentMode; text: "Write something, and make it yours."; color: theme.tokens.colors.muted }
+        Label { visible: !root.documentMode && !root.compact; text: "Write something, and make it yours."; color: theme.tokens.colors.muted }
         RowLayout {
-            visible: root.canEditDocument
-            Button { text: "New"; onClicked: root.requestDocumentAction("new") }
-            Button { text: "Open…"; onClicked: root.requestDocumentAction("open") }
-            Button { text: "Save"; onClicked: root.saveNote() }
-            Button { id: saveAsNote; text: "Save As…"; onClicked: saveDialog.open() }
+            visible: root.canEditDocument && !root.compact
+            Button { action: newNote }
+            Button { action: openNote }
+            Button { action: saveNoteAction }
+            Button { id: saveAsNote; action: saveNoteAs }
         }
         Button {
             id: recoverNoteWindows
-            visible: notesWindows ? notesWindows.hasOtherWindows : false
-            text: "Recover Other Windows"
-            onClicked: notesWindows.recoverWindows()
+            visible: reopenWindows.enabled && !root.compact
+            action: reopenWindows
         }
         RowLayout {
-            visible: root.draftPending
-            Button { id: recoverNote; text: "Recover Draft"; onClicked: noteDocument.recoverDraft() }
-            Button {
-                text: "Discard Draft…"
-                onClicked: { root.discardAction = "discard-pending"; discardDialog.open() }
-            }
+            visible: root.draftPending && !root.compact
+            Button { id: recoverNote; action: recoverDraft }
+            Button { action: discardDraft }
         }
         Label {
             Layout.fillWidth: true
