@@ -283,12 +283,38 @@ def exercise(base, run, desk, record, backend, dual_output=False):
 
     select(first)
     pixels('selected-before-close', first, 0 if dual_output and desk.remote else 2)
-    command('close', 0)
-    wait(lambda: first['title'] not in windows() and menu() and len(menu()['items']) == 1,
-         'open menu removes the original withdrawn target')
-    frame = pixels('survivor-preview', second, 1)
-    assert menu()['opening'] == opening
-    record('withdrawn selection retires its original preview and the menu paints the survivor', **frame)
+
+    def survivor_focused():
+        row = menu()
+        return row and row['opening'] == opening and len(row['items']) == 1 and any(
+            item['window'] == str(second['id']) and item['focused'] and item['in_view'] for item in row['items'])
+
+    desk.send('keydown', 'Return')
+    try:
+        command('close', 0)
+        wait(lambda: first['title'] not in windows() and menu() and len(menu()['items']) == 1,
+             'open menu removes the original withdrawn target')
+        frame = pixels('survivor-preview', second, 1)
+        wait(survivor_focused, 'the surviving original row takes keyboard focus in the same menu')
+    finally:
+        desk.send('keyup', 'Return')
+    desk.send('key', 'Tab')
+    wait(lambda: (row := menu()) and row['opening'] == opening and any(
+        item['operation'] == 'minimize' and item['focused'] for item in row['state_controls']),
+        'navigation still works in the same menu after the old key is released')
+    desk.send('key', 'shift+Tab')
+    wait(survivor_focused, 'reverse navigation returns to the original surviving row')
+    assert windows()[second['title']]['minimized']
+    record('withdrawn selection transfers focus and preview without reusing a held confirmation', **frame)
+
+    desk.send('key', 'Return')
+    wait(lambda: menu() is None and (window := windows()[second['title']])
+         and window['active'] and not window['minimized'], 'fresh Enter restores the survivor from the same menu')
+    record('the surviving original window takes a fresh confirmation without reopening the menu')
+    activate_window_menu(desk.control, run, second['id'], desk.send, operation='minimize')
+    wait(lambda: windows()[second['title']]['minimized'], 'the survivor is minimized again for reconnect checks')
+    opening = open_menu()['opening']
+    frame = pixels('before-retiring-menu', second, 1)
 
     if desk.remote:
         desk.remote.close(desk.control)

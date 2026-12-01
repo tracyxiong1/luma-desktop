@@ -2133,10 +2133,12 @@ ApplicationWindow {
                                     // Revoke the removed selection immediately.
                                     // Other rows may change without replacing
                                     // the original selected window or gesture.
-                                    if (removedTarget.length && removedTarget === selectedWindowTarget) {
+                                    const lostSelection = removedTarget.length && removedTarget === selectedWindowTarget
+                                    if (lostSelection) {
                                         cancelPresses()
                                         selectedWindowTarget = ""
                                     }
+                                    const original = openingKey
                                     Qt.callLater(function() {
                                         if (selectedWindowTarget.length) {
                                             for (let i = 0; i < windowItems.count; ++i) {
@@ -2150,6 +2152,11 @@ ApplicationWindow {
                                         if (windowList.currentIndex >= windowItems.count)
                                             windowList.currentIndex = windowItems.count - 1
                                         refreshSelectedWindow()
+                                        const row = windowItems.itemAt(windowList.currentIndex)
+                                        if (lostSelection && row && !row.activeFocus && visible && openingKey === original
+                                                && !showingDesktopActions && desktop.windowMenuFocused(windowsMenu)
+                                                && !footerControls().some(control => control.activeFocus))
+                                            choose(windowList.currentIndex)
                                         shellWindow.recordSwitcherUi()
                                     })
                                 }
