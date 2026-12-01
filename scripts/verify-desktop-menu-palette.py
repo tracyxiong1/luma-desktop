@@ -19,7 +19,7 @@ HELPERS, NOTES = PALETTE['HELPERS'], PALETTE['NOTES']
 sample, rgb = PALETTE['sample'], PALETTE['rgb']
 
 
-def exercise(desk, preference, source, base, result, section):
+def exercise(desk, preference, source, base, result, section, keyboard_top=False):
     if desk.remote:
         desk.remote.configure_output(1120, 760, 1)
         wait(lambda: desk.state()['outputs'][0]['width'] == 1120, 'RFB presents the test viewport')
@@ -140,10 +140,45 @@ def exercise(desk, preference, source, base, result, section):
         def top_menu():
             return shell().get('top_panel', {}).get('menu', {})
 
-        header = wait(lambda: shell().get('top_panel', {}).get('desktop_button'), 'the actual top bar Desktops header')
-        desk.click(window('menu_bar'), header)
-        wait(lambda: (popup := top_menu()).get('native_focused')
-             and popup.get('focused_action') == 'New Desktop', 'the native top bar Desktops menu has keyboard focus')
+        def top_header_focused():
+            panel = shell().get('top_panel', {})
+            return panel.get('native_focused') and panel.get('desktop_focused')
+
+        def focused_top_menu():
+            popup = top_menu()
+            if popup.get('opening') and popup.get('native_focused') and popup.get('focused_action') == 'New Desktop':
+                return popup
+
+        if keyboard_top:
+            desk.send('key', 'Super_L+F2')
+            wait(top_header_focused, 'the Desktops header has actual keyboard focus')
+            desk.send('key', 'Return')
+        else:
+            header = wait(lambda: shell().get('top_panel', {}).get('desktop_button'), 'the actual top bar Desktops header')
+            desk.click(window('menu_bar'), header)
+        try:
+            popup = wait(focused_top_menu, 'the native top bar Desktops menu has keyboard focus')
+        except AssertionError:
+            result['failed_top_opening'] = {
+                'panel': shell().get('top_panel', {}),
+                'shell_popup_authority': shell().get('popup_authority', {}),
+                'core_popup_authority': desk.control.request('metrics')['shell_input']['popup_authority'],
+                'workspace': desk.state()['workspaces']['active'],
+            }
+            raise
+        if keyboard_top:
+            revision = desk.state()['workspaces']['revision']
+            desk.send('key', 'Escape')
+            wait(lambda: not top_menu()['visible'] and top_header_focused(),
+                 'Escape returns focus to the actual Desktops header')
+            desk.send('keydown', 'KP_Enter')
+            try:
+                reopened = wait(focused_top_menu, 'held keypad Enter opens the menu from the original header')
+                assert reopened['opening'] != popup['opening']
+                assert desk.state()['workspaces']['revision'] == revision
+            finally:
+                desk.send('keyup', 'KP_Enter')
+            result['checks'].append('Escape returns to the header and keypad Enter starts a distinct menu opening')
         for _ in top_menu()['actions']:
             focused = top_menu()['focused_action']
             if focused == 'Switch to Desktop 1':
@@ -152,10 +187,24 @@ def exercise(desk, preference, source, base, result, section):
             wait(lambda: (action := top_menu()['focused_action']) and action != focused,
                  'keyboard focus moves to the next workspace action')
         assert top_menu()['focused_action'] == 'Switch to Desktop 1'
+        if keyboard_top:
+            assert top_menu()['opening'] == reopened['opening']
+            assert desk.state()['workspaces']['revision'] == revision
+            result['checks'].append('releasing the opening keystroke leaves the same menu available for navigation')
         desk.send('key', 'KP_Enter')
-        wait(lambda: desk.state()['workspaces']['active'] == '1' and not top_menu()['visible']
-             and (editor := desk.window(NOTES.APP)) and editor['active'] and editor['id'] == note['id'],
-             'keypad Enter switches from the top bar and restores the original Notes window')
+        wait(lambda: desk.state()['workspaces']['active'] == '1' and not top_menu()['visible'],
+             'keypad Enter switches from the top bar to the first desktop')
+
+        def note_focused():
+            editor = desk.window(NOTES.APP)
+            return editor and editor['active'] and editor['id'] == note['id']
+
+        if keyboard_top:
+            wait(lambda: top_header_focused() or note_focused(),
+                 'the closed popup gives focus back to its header or the original Notes')
+            if top_header_focused():
+                desk.send('key', 'Escape')
+        wait(note_focused, 'the original Notes window receives focus')
     result['checks'].append('original menu action works')
 
 
@@ -163,11 +212,15 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('section', choices=('launcher', 'workspace'))
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--keyboard-top', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if args.keyboard_top and args.section != 'workspace':
+        parser.error('--keyboard-top exercises the workspace menu')
     base = Path(tempfile.mkdtemp(prefix='desktop-menu-palette-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
-    result = dict(passed=False, section=args.section, remote=args.remote_input, checks=[], samples={})
+    result = dict(passed=False, section=args.section, remote=args.remote_input,
+                  keyboard_top=args.keyboard_top, checks=[], samples={})
     product, bundle, launch = ROOT, None, HELPERS.launch
     if args.installed_bundle:
         product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
@@ -190,7 +243,8 @@ def main():
                     assert Path('/proc', str(session['shell_pid']), 'cwd').resolve(strict=True) == product
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
-                    exercise(HELPERS.Desktop(run, session, control, remote), preference, source, base, result, args.section)
+                    exercise(HELPERS.Desktop(run, session, control, remote),
+                             preference, source, base, result, args.section, args.keyboard_top)
                 finally:
                     if remote:
                         remote.close(control)
