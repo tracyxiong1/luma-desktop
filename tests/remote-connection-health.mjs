@@ -9,6 +9,15 @@ const limits = { connect_timeout_s: 8, send_bytes: 64 * 1024, send_age_s: 1 };
 function withSocket(run) {
   const realPerformance = globalThis.performance;
   const realWebSocket = globalThis.WebSocket;
+  const realSetTimeout = globalThis.setTimeout;
+  const realClearTimeout = globalThis.clearTimeout;
+  const rechecks = new Map();
+  let nextTimer = 0;
+  globalThis.setTimeout = callback => {
+    rechecks.set(++nextTimer, callback);
+    return nextTimer;
+  };
+  globalThis.clearTimeout = id => rechecks.delete(id);
   let clock = 0;
   globalThis.performance = { now: () => clock };
   globalThis.WebSocket = { OPEN: 1 };
@@ -27,11 +36,18 @@ function withSocket(run) {
     details.push(snapshot);
   });
   try {
-    run({ socket, health, lost, details, at: milliseconds => { clock = milliseconds; } });
+    run({ socket, health, lost, details, rechecks, at: milliseconds => { clock = milliseconds; },
+      nextTask: () => {
+        const [id, callback] = rechecks.entries().next().value;
+        rechecks.delete(id);
+        callback();
+      } });
   } finally {
     health.stop();
     globalThis.performance = realPerformance;
     globalThis.WebSocket = realWebSocket;
+    globalThis.setTimeout = realSetTimeout;
+    globalThis.clearTimeout = realClearTimeout;
   }
 }
 
@@ -70,11 +86,53 @@ test('partially draining a write leaves its original expiry in force', () => {
 test('the failure snapshot identifies a waiting probe without including its contents', () => {
   withSocket(({ socket, health, lost, details, at }) => {
     socket.send('fixture-probe');
+    at(999);
+    assert.equal(health.check(), true);
     at(1000);
     assert.equal(health.check(), false);
     assert.deepEqual(lost, ['send_timeout']);
     assert.deepEqual(details[0].oldestWrite, { kind: 'probe', size: 13, remainingBytes: 13, ageMs: 1000 });
     assert.ok(!JSON.stringify(details).includes('fixture-probe'));
+  });
+});
+
+test('a late check confirms stale buffered bytes in the next task', () => {
+  withSocket(({ socket, health, lost, rechecks, at, nextTask }) => {
+    socket.send(new Uint8Array(8));
+    at(1050);
+    assert.equal(health.check(), true);
+    assert.equal(health.check(), true);
+    assert.equal(rechecks.size, 1);
+    socket.bufferedAmount = 0;
+    nextTask();
+    assert.deepEqual(lost, []);
+    assert.equal(health.sendQueue.length, 0);
+  });
+});
+
+test('a late check still expires the same blocked write at the first resample', () => {
+  withSocket(({ socket, health, lost, details, rechecks, at, nextTask }) => {
+    socket.send(new Uint8Array(8));
+    at(1050);
+    assert.equal(health.check(), true);
+    socket.bufferedAmount = 4;
+    at(1052);
+    nextTask();
+    assert.deepEqual(lost, ['send_timeout']);
+    assert.equal(details[0].oldestWrite.remainingBytes, 4);
+    assert.equal(details[0].sinceLastCheckMs, 1050);
+    assert.equal(rechecks.size, 0);
+  });
+});
+
+test('the hard buffer cap still fails before resampling a late check', () => {
+  withSocket(({ socket, health, lost, rechecks, at }) => {
+    socket.send(new Uint8Array(8));
+    at(1050);
+    socket.bufferedAmount = limits.send_bytes + 1;
+    assert.equal(health.check(), false);
+    assert.deepEqual(lost, ['send_timeout']);
+    assert.equal(rechecks.size, 0);
   });
 });
 

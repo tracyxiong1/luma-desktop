@@ -1,6 +1,8 @@
 // A probe travels on the RFB WebSocket, not a separate HTTP connection.
 // Its nonce proves a JS-visible round trip. A forced 1-pixel framebuffer
 // update separately checks that the exporter and decoder still make progress.
+const CHECK_INTERVAL_MS = 100;
+
 export class ConnectionHealth {
   constructor(socket, limits, lost, measuredRoundTrip = () => {}) {
     this.socket = socket;
@@ -16,10 +18,11 @@ export class ConnectionHealth {
     this.acknowledgedBytes = 0;
     this.sentBytes = 0;
     this.sendQueue = [];
+    this.sendAgeRecheck = null;
     this.nextProbe = 0;
     this.connectStarted = performance.now();
     this.lastCheck = this.connectStarted;
-    this.timer = setInterval(() => this.tick(), 100);
+    this.timer = setInterval(() => this.tick(), CHECK_INTERVAL_MS);
     const send = socket.send.bind(socket);
     socket.send = data => {
       if (!this.check()) return;
@@ -94,7 +97,7 @@ export class ConnectionHealth {
     this.socket.send(`luma-received:${this.receivedBytes.toString(16).padStart(16, '0')}`);
   }
 
-  check() {
+  check(recheckGap = null) {
     if (this.stopped) return false;
     const now = performance.now();
     const sinceLastCheck = now - this.lastCheck;
@@ -113,13 +116,24 @@ export class ConnectionHealth {
       if (complete) this.sendQueue.splice(0, complete);
       const oldest = this.sendQueue[0];
       const oldestAge = now - (oldest?.started ?? this.connectStarted);
-      if (buffered > this.limits.send_bytes || oldestAge >= this.limits.send_age_s * 1000) {
+      const sendAgeLimit = this.limits.send_age_s * 1000;
+      if (buffered <= this.limits.send_bytes && oldestAge >= sendAgeLimit && sinceLastCheck >= sendAgeLimit &&
+          this.sendAgeRecheck === null && recheckGap === null) {
+        // A long task can see a stale bufferedAmount even after the browser
+        // transmitted the write. Give queued networking notifications one
+        // normal check interval to arrive, then confirm the expiry once.
+        this.sendAgeRecheck = setTimeout(() => {
+          this.sendAgeRecheck = null;
+          this.check(sinceLastCheck);
+        }, CHECK_INTERVAL_MS);
+      }
+      if (buffered > this.limits.send_bytes || (oldestAge >= sendAgeLimit && this.sendAgeRecheck === null)) {
         this.fail('send_timeout', {
           bufferedBytes: buffered,
           pendingWrites: this.sendQueue.length,
           oldestWrite: oldest ? { kind: oldest.kind, size: oldest.size,
             remainingBytes: Math.min(oldest.size, oldest.end - drained), ageMs: Math.round(oldestAge) } : null,
-          sinceLastCheckMs: Math.round(sinceLastCheck),
+          sinceLastCheckMs: Math.round(recheckGap ?? sinceLastCheck),
           socketState: this.socket.readyState,
           pendingProbeAgeMs: this.pending ? Math.round(now - this.pending.started) : null,
           pendingFrameAgeMs: this.framePending === null ? null : Math.round(now - this.framePending),
@@ -175,5 +189,7 @@ export class ConnectionHealth {
   stop() {
     this.stopped = true;
     clearInterval(this.timer);
+    clearTimeout(this.sendAgeRecheck);
+    this.sendAgeRecheck = null;
   }
 }

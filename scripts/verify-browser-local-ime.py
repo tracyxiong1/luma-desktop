@@ -18,6 +18,7 @@ from control_client import ControlClient
 from releasectl import Releases
 from validation import path_identity, wait
 from validation_dock import activate_window
+from validation_remote import _transport
 
 ROOT = Path(__file__).resolve().parents[1]
 CLIPBOARD = runpy.run_path(str(ROOT/'scripts/verify-remote-clipboard.py'))
@@ -172,6 +173,39 @@ def exercise(view, browser, record, use_system_ime):
     original_window = view.window(QT_NOTE)['id']
     original_lease = view.leases[-1]
     clipboard_generation = view.generation()
+    delay = page.evaluate('''async (keyRelease) => {
+      const { ConnectionHealth } = await import('/connection-health.js');
+      const health = await new Promise(resolve => {
+        const check = ConnectionHealth.prototype.check;
+        ConnectionHealth.prototype.check = function () {
+          if (this.requestFrame) {
+            ConnectionHealth.prototype.check = check;
+            resolve(this);
+          }
+          return check.call(this);
+        };
+      });
+      health.socket.send(new Uint8Array(keyRelease));
+      const queuedRelease = health.sendQueue.at(-1);
+      const start = performance.now();
+      const duration = health.limits.send_age_s * 1000 + 50;
+      while (performance.now() - start < duration) {
+        // Keep bufferedAmount in the task that queued the real RFB release.
+      }
+      const buffered = health.socket.bufferedAmount;
+      const healthy = health.check();
+      while (health.sendAgeRecheck != null) {
+        await new Promise(resolve => setTimeout(resolve, 10));
+      }
+      return { buffered, healthy, stopped: health.stopped, remaining: health.socket.bufferedAmount,
+        releaseDrained: Boolean(queuedRelease && !health.sendQueue.includes(queuedRelease)) };
+    }''', list(_transport.key(0xffd5, False)))  # An unused key release changes no editor text.
+    assert delay['buffered'] >= 8 and delay['healthy'] and not delay['stopped'], delay
+    assert delay['releaseDrained'], delay
+    view.ready()
+    assert view.leases[-1] == original_lease
+    record('a late browser check resamples a real drained send buffer without losing its lease', **delay)
+
     field = view.open_editor()
     page.evaluate("""() => {
         window.compositionEvents = [];
