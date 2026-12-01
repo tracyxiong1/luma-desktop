@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Exercise Dock size or position through Settings and check live geometry and pointer input."""
 import argparse
+import hashlib
 import json
 from pathlib import Path
 import runpy
+import subprocess
 import sys
 import tempfile
 
+from capture import capture
 from control_client import ControlClient
 from profile_record import read_private_json, write_private_json
 from releasectl import Releases
@@ -456,13 +459,121 @@ def exercise(desk, profile, phase, record, *, position=False):
     record('Large auto-hide stays reachable at 2x RFB scale or on a 320 px native output')
 
 
+def exercise_compact_bottom(desk, record, result):
+    def ui():
+        return SESSION['read'](desk.run/'shell-state.json').get('switcher_ui', {})
+
+    def dock():
+        return next((w for w in desk.state()['windows'] if w['shell_panel'] == 'dock' and w['buffer']), None)
+
+    def resize(width):
+        subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']),
+                        str(width*2), '480'], env=desk.env, check=True, timeout=5)
+        def applied():
+            outputs = desk.state()['outputs']
+            panel = dock()
+            if (len(outputs) == 2 and (outputs[0]['width'], outputs[0]['height']) == (width, 480)
+                    and panel and panel['width'] == min(SIZES['large'][0], width-32)
+                    and panel['height'] == SIZES['large'][1]
+                    and panel['buffer']['width'] == panel['width']):
+                return panel
+        return wait(applied, 'the actual Large Dock presents the requested primary width')
+
+    def pin(identity, view):
+        return next((item for item in view.get('dock_buttons', []) if item['pin_id'] == identity), None)
+
+    def control(key, view):
+        return next((item for item in view.get('dock_controls', []) if item['key'] == key), None)
+
+    def focus(key):
+        return wait(lambda: row if (row := control(key, ui())) and row['focused'] and row['in_view']
+                    else None, 'keyboard focus reaches the visible '+key)
+
+    def targets(identity):
+        view = ui()
+        row = pin(identity, view)
+        if not row:
+            return None
+        key = row['key']
+        activation = control(key, view)
+        chooser = control(key.replace('application:', 'chooser:'), view)
+        if activation and chooser and activation['in_view'] and chooser['in_view']:
+            return dict(row=row, activation=activation, chooser=chooser, viewport=view['dock_area'])
+
+    def assert_targets(layout):
+        grip = layout['row']['pin_grip']
+        activation = layout['activation']['geometry']
+        chooser = layout['chooser']['geometry']
+        assert grip['visible'] and grip['x']+grip['width'] <= activation['x'], layout
+        assert activation['width'] >= 24 and activation['x']+activation['width'] <= chooser['x'], layout
+        assert chooser['width'] >= 24, layout
+
+    wait(lambda: len(ui().get('dock_buttons', [])) == len(PINS), 'four original pinned apps')
+    panel = resize(320)
+    first = wait(lambda: targets(PINS[0]), 'the first entire pinned app is visible')
+    result['compact_bottom_first'] = first
+    assert_targets(first)
+    button = first['activation']['geometry']
+    desk.send('mousemove', round(panel['x'] + button['x'] + button['width']/2),
+              round(panel['y'] + button['y'] + button['height']/2))
+    name = first['activation']['name'].removeprefix('Open ')
+    result['compact_bottom_hint'] = wait(lambda: hint if (hint := ui().get('dock_name_hint', {})).get('text') == name
+                                         and not hint['truncated'] else None, 'the icon shows its full app name on hover')
+    if not desk.remote:
+        image = desk.run/'compact-bottom-dock.png'
+        capture(desk.session['display'], desk.session['xauthority'], image, desk.session['host_window'])
+        result['compact_bottom_screenshot'] = str(image.relative_to(ROOT))
+    wait(lambda: desk.control.request('metrics')['pointer_window'] == panel['id'],
+         'the visible hint leaves pointer input on the Dock')
+    desk.send('click', 1)
+    notes = wait(lambda: w if (w := desk.window(NOTES)) and w['active'] else None, 'one click launches the original pinned Notes')
+    record('at 320 pixels, the Large Dock keeps the grip, activation and chooser independently usable')
+
+    desk.send('key', 'Super_L+F6')
+    wait(lambda: desk.state()['dock_keyboard']['active'] and ui().get('root_focused'),
+         'keyboard navigation enters the actual Dock')
+    desk.send('key', 'Home')
+    focus('launcher')
+    desk.send('key', 'End')
+    last_key = pin(PINS[-1], ui())['key']
+    focus(last_key)
+    last = wait(lambda: targets(PINS[-1]), 'the last entire pinned app is visible')
+    result['compact_bottom_last'] = last
+    assert_targets(last)
+    assert ui()['dock_scroll']['position'] > 0
+    desk.send('key', 'Tab')
+    focus(last['chooser']['key'])
+    desk.click(panel, last['chooser']['geometry'])
+    wait(lambda: any(menu['native_focused'] and str(menu['dock_id']) == last_key.removeprefix('application:')
+                     for menu in ui()['window_menus']), 'the inline chooser opens the same clipped app menu')
+    desk.send('key', 'Escape')
+    focus(last['chooser']['key'])
+    record('End and Tab reveal the last pin and the original inline chooser opens by pointer')
+
+    for width in (640, 320):
+        resized = resize(width)
+        assert (resized['id'], resized['pid']) == (panel['id'], panel['pid'])
+        focus(last['chooser']['key'])
+    desk.send('key', 'Home')
+    focus('launcher')
+    wait(lambda: targets(PINS[0]) and ui()['dock_scroll']['position'] == 0,
+         'Home brings the original first pin into view')
+    desk.click(panel, targets(PINS[0])['activation']['geometry'])
+    wait(lambda: (w := desk.window(NOTES)) and w['id'] == notes['id'] and w['active'],
+         'the same Notes window remains reachable after resizing')
+    assert [row['pin_id'] for row in ui()['dock_buttons'] if row['pin_id']] == PINS
+    record('the same Dock and pinned app retain pointer and keyboard access through a width roundtrip')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
-    parser.add_argument('--position', action='store_true')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--position', action='store_true')
+    mode.add_argument('--compact-bottom', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
-    prefix = 'dock-position-' if args.position else 'dock-size-'
+    prefix = 'dock-compact-bottom-' if args.compact_bottom else 'dock-position-' if args.position else 'dock-size-'
     root = Path(tempfile.mkdtemp(prefix=prefix, dir=ROOT/'.local/verification'))
     print(root, flush=True)
     result = dict(passed=False, remote_input=args.remote_input, checks=[], compositor={})
@@ -474,6 +585,7 @@ def main():
         launcher = [sys.executable, '-B', str(ROOT/'scripts/releasectl.py'), '--store', str(release.store),
                     'launch', '--bundle', name, '--']
         result['bundle'] = manifest
+    result['shell_sha256'] = hashlib.sha256((product/'shell/Shell.qml').read_bytes()).hexdigest()
 
     def record(label):
         result['checks'].append(label)
@@ -484,24 +596,34 @@ def main():
             home, profile = Path(directory)/'home', Path(directory)/'profile'
             home.mkdir(mode=0o700)
             SessionProfile(profile).close()
-            if args.position:
+            if args.position or args.compact_bottom:
                 config = profile/'config/luma'
                 config.mkdir(mode=0o700)
                 write_private_json(config/'dock-pins.json', dict(version=1, entries=PINS))
-            for phase in ('create', 'reopen'):
+            flags = ('--profile', 'release')
+            if args.compact_bottom:
+                write_private_json(config/'appearance.json', dict(version=1, scheme='light', dock_size='large'))
+                flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
+            else:
+                flags += ('--with-screen-keyboard',)
+            for phase in ('create',) if args.compact_bottom else ('create', 'reopen'):
                 run = root/phase
                 with SESSION['launch'](run, home, profile, remote=args.remote_input, demo=False,
                                        launcher=launcher, session_root=product,
-                                       extra_args=('--profile', 'release', '--with-screen-keyboard')) as (_, session):
+                                       extra_args=flags) as (_, session):
                     result['compositor'][phase] = session['compositor_build']
                     if args.installed_bundle:
                         core = Path('/proc', str(session['compositor_pid']), 'exe').resolve()
                         assert core.is_relative_to(product), core
+                        assert Path('/proc', str(session['shell_pid']), 'cwd').resolve() == product
                     with ControlClient(session['runtime']) as control:
                         remote = RemoteInput(session, run, control) if args.remote_input else None
                         try:
-                            exercise(SESSION['Desktop'](run, session, control, remote), profile, phase,
-                                     record, position=args.position)
+                            desk = SESSION['Desktop'](run, session, control, remote)
+                            if args.compact_bottom:
+                                exercise_compact_bottom(desk, record, result)
+                            else:
+                                exercise(desk, profile, phase, record, position=args.position)
                         finally:
                             if remote:
                                 remote.close(control)

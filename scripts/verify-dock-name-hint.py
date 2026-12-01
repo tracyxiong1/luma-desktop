@@ -118,17 +118,17 @@ def exercise(desk, position, size, scale, report, record):
            geometry=shown, pixels=crop, changed_pixels_box=delta)
 
     hover(SHORT[0])
-    if position == 'bottom':
+    if position == 'bottom' and width > 320:
         wait(lambda: not hint(), 'the truncated name hint closes when leaving its entry')
         time.sleep(.7)  # Observe the short label beyond the tooltip's 600 ms delay.
         assert not hint(), hint()
         record('a bottom Dock label with room for its full name stays free of a tooltip')
     else:
         short = wait(lambda: box if (box := hint()).get('text') == SHORT[1] else None,
-                     'the hint follows the newly hovered sidebar entry')
+                     'the hint follows the newly hovered icon')
         assert not short['truncated'], short
         assert sample_logical(short) != crop
-        record('the sidebar hint follows the pointer to a different icon', geometry=short)
+        record('the compact Dock hint follows the pointer to a different icon', geometry=short)
 
     hover(LONG[0])
     wait(lambda: hint().get('text') == LONG[1], 'the original icon can show its hint again')

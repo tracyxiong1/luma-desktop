@@ -38,11 +38,16 @@ ApplicationWindow {
     function dockAxis(point) { return verticalDock ? point.y : point.x }
     function dockExtent(item) { return verticalDock ? item.height : item.width }
     readonly property bool narrowDock: width < dockMetric(400)
+    readonly property bool compactBottom: narrowDock && !verticalDock
     readonly property bool shortSidebar: verticalDock && height < 280
     readonly property int dockUtilityHeight: shortSidebar ? 38 : dockMetric(54)
     readonly property int dockUtilityRowHeight: shortSidebar ? 17 : dockMetric(25)
+    readonly property int dockUtilityWidth: compactBottom ? Math.min(56, dockMetric(58)) : dockMetric(58)
+    readonly property int dockUtilityCaption: compactBottom
+        ? Math.min(theme.tokens.font.caption, dockMetric(theme.tokens.font.caption))
+        : dockMetric(theme.tokens.font.caption)
     readonly property int dockSpacing: verticalDock ? dockMetric(shortSidebar ? 4 : 6)
-        : dockMetric(narrowDock ? theme.tokens.space.md : theme.tokens.space.section)
+        : compactBottom ? theme.tokens.space.sm : dockMetric(theme.tokens.space.section)
     readonly property bool compactSwitcher: narrowDock && switcherState.active
     readonly property int availableDockPopupHeight: Math.max(1,
         (verticalDock ? desktop.outputHeight : desktop.dockGeometry.y) - topPanel.height - theme.tokens.space.md)
@@ -1529,9 +1534,9 @@ ApplicationWindow {
             ColumnLayout {
                 visible: !shellWindow.switcherState.active
                 Layout.alignment: shellWindow.verticalDock ? Qt.AlignHCenter : Qt.AlignVCenter
-                Layout.minimumWidth: shellWindow.dockMetric(58)
-                Layout.preferredWidth: shellWindow.dockMetric(58)
-                Layout.maximumWidth: shellWindow.dockMetric(58)
+                Layout.minimumWidth: shellWindow.dockUtilityWidth
+                Layout.preferredWidth: shellWindow.dockUtilityWidth
+                Layout.maximumWidth: shellWindow.dockUtilityWidth
                 Layout.preferredHeight: shellWindow.dockUtilityHeight
                 spacing: shellWindow.shortSidebar ? 4 : shellWindow.dockMetric(theme.tokens.space.xs)
                 DockButton {
@@ -1540,7 +1545,7 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     Layout.preferredHeight: shellWindow.dockUtilityRowHeight
                     text: "Apps"
-                    font.pixelSize: shellWindow.dockMetric(theme.tokens.font.caption)
+                    font.pixelSize: shellWindow.dockUtilityCaption
                     padding: theme.tokens.space.none
                     Accessible.name: "Switch applications"
                     Accessible.description: "Preview recently used applications"
@@ -1559,7 +1564,7 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     Layout.preferredHeight: shellWindow.dockUtilityRowHeight
                     text: "Windows"
-                    font.pixelSize: shellWindow.dockMetric(theme.tokens.font.caption)
+                    font.pixelSize: shellWindow.dockUtilityCaption
                     padding: theme.tokens.space.none
                     Accessible.name: "Switch windows in current application"
                     Accessible.description: "Preview windows belonging to the active application"
@@ -1576,9 +1581,9 @@ ApplicationWindow {
             ColumnLayout {
                 visible: !shellWindow.compactSwitcher
                 Layout.alignment: shellWindow.verticalDock ? Qt.AlignHCenter : Qt.AlignVCenter
-                Layout.minimumWidth: shellWindow.dockMetric(58)
-                Layout.preferredWidth: shellWindow.dockMetric(58)
-                Layout.maximumWidth: shellWindow.dockMetric(58)
+                Layout.minimumWidth: shellWindow.dockUtilityWidth
+                Layout.preferredWidth: shellWindow.dockUtilityWidth
+                Layout.maximumWidth: shellWindow.dockUtilityWidth
                 Layout.preferredHeight: shellWindow.dockUtilityHeight
                 spacing: shellWindow.shortSidebar ? 4 : shellWindow.dockMetric(theme.tokens.space.xs)
                 DockButton {
@@ -1625,7 +1630,7 @@ ApplicationWindow {
                     Layout.fillWidth: true
                     Layout.preferredHeight: shellWindow.dockUtilityRowHeight
                     text: "Menus"
-                    font.pixelSize: shellWindow.dockMetric(theme.tokens.font.caption)
+                    font.pixelSize: shellWindow.dockUtilityCaption
                     Accessible.name: "Menu bar desktops"
                     PopupPress { id: topMenuPress }
                     function cancelPopupPress() { topMenuPress.cancel() }
@@ -1877,7 +1882,7 @@ ApplicationWindow {
                                 dockKey: "application:" + applicationInfo.id
                                 dockEntry: true
                                 hoverEnabled: true
-                                readonly property bool showPointerFeedback: !down && visible
+                                readonly property bool showPointerFeedback: visible
                                     && desktop.dockGeometry.visible
                                     // An empty desktop can return Qt focus to the Dock after
                                     // closing a menu without entering Dock keyboard navigation.
@@ -1886,8 +1891,9 @@ ApplicationWindow {
                                     && !applicationDirectory.visible && !workspaceMenu.visible && !keyboardTopMenu.visible
                                     && !dockApplications.moving && !dockApplications.pinDragActive
                                     && !applicationDrop.containsDrag && !pinGrip.containsMouse
+                                // Keep the passive popup alive through the pointer gesture.
                                 readonly property bool showNameHint: hovered && showPointerFeedback
-                                    && (shellWindow.verticalDock || dockLabel.truncated)
+                                    && (!dockLabel.visible || dockLabel.truncated)
                                 readonly property int iconHeadroom: theme.dockMagnification ? shellWindow.dockMetric(10) : 0
                                 onHoveredChanged: {
                                     if (hovered) dockNameHint.anchorItem = applicationButton
@@ -1904,9 +1910,11 @@ ApplicationWindow {
                                     if (applicationEntry.hasMenu) windowsMenu.openKey()
                                 }
                                 anchors.fill: parent
+                                anchors.leftMargin: shellWindow.compactBottom && pinGrip.visible ? pinGrip.width : 0
                                 anchors.rightMargin: windowChooser.visible ? windowChooser.width : 0
-                                leftPadding: pinGrip.visible ? pinGrip.width + shellWindow.dockMetric(theme.tokens.space.xxs) : padding
-                                rightPadding: shellWindow.verticalDock ? 2 : padding
+                                leftPadding: shellWindow.compactBottom ? theme.tokens.space.xxs
+                                    : pinGrip.visible ? pinGrip.width + shellWindow.dockMetric(theme.tokens.space.xxs) : padding
+                                rightPadding: shellWindow.verticalDock || shellWindow.compactBottom ? theme.tokens.space.xxs : padding
                                 topPadding: shellWindow.verticalDock
                                     ? Math.max(0, (height - shellWindow.dockMetric(41) - iconHeadroom) / 2)
                                     : iconHeadroom ? shellWindow.dockMetric(2) : padding
@@ -1990,7 +1998,8 @@ ApplicationWindow {
                                             ? Math.min(1 + applicationButton.iconHeadroom / height, parent.width / width)
                                             : 1
                                         transformOrigin: Item.Bottom
-                                        scale: dockIconHover.hovered && applicationButton.showPointerFeedback ? maximumScale : 1
+                                        scale: dockIconHover.hovered && !applicationButton.down
+                                            && applicationButton.showPointerFeedback ? maximumScale : 1
                                         sourceSize.width: Math.max(1, Math.ceil(width * maximumScale * Screen.devicePixelRatio))
                                         sourceSize.height: Math.max(1, Math.ceil(height * maximumScale * Screen.devicePixelRatio))
                                         Behavior on scale {
@@ -2048,7 +2057,7 @@ ApplicationWindow {
                                         Label {
                                             id: dockLabel
                                             anchors.verticalCenter: parent.verticalCenter
-                                            visible: !shellWindow.verticalDock
+                                            visible: !shellWindow.verticalDock && !shellWindow.compactBottom
                                             width: Math.min(implicitWidth, Math.max(0, dockButtonContent.width
                                                 - (dockStatus.visible ? dockStatus.width + dockCaption.spacing : 0)))
                                             text: applicationButton.text
