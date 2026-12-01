@@ -165,7 +165,8 @@ def exercise(desk, remote, home, browser, live_output, result):
         chrome = desk.open_app('Google Chrome', CHROME, desktop_id=CHROME_DESKTOP)
         wait(lambda: desk.window(CHROME)['active'], 'Chrome owns focus before resizing')
         original = {TERMINAL: terminal, CHROME: chrome}
-        fields = ('id', 'pid', 'x', 'y', 'width', 'height', 'buffer', 'active')
+        fields = ('id', 'pid', 'x', 'y', 'width', 'height', 'buffer', 'active',
+                  'maximized', 'fullscreen', 'layout_pending')
         result['before_change'] = {app: {name: desk.window(app)[name] for name in fields} for app in original}
 
         def fitted_windows(work_area, snapshots):
@@ -737,7 +738,10 @@ def main():
     modes.add_argument('--compact-secondary', action='store_true', help='move an oversized fullscreen Chrome window to a 2x secondary')
     modes.add_argument('--active-bundle', type=Path, metavar='STORE',
                        help='check Chrome width and height through the selected release and its default remote entry')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if args.active_bundle and args.installed_bundle:
+        parser.error('--active-bundle and --installed-bundle are mutually exclusive')
     remote_input = args.remote_input or args.active_bundle is not None
     base = ROOT/'.local/verification'
     report = Path(tempfile.mkdtemp(prefix='floating-window-fit-', dir=base))
@@ -769,15 +773,24 @@ def main():
         if not remote_input:
             flags += ('--max-output-size', '3200x2400')
         product, launcher = ROOT, None
-        if args.active_bundle:
-            releases = Releases(args.active_bundle)
-            selection = releases.state()
-            assert selection['active'], 'Select a complete release before running the default entry check'
-            product, manifest = releases.validate(selection['active'])
+        bundle_name = None
+        if args.active_bundle or args.installed_bundle:
+            if args.active_bundle:
+                releases = Releases(args.active_bundle)
+                selection = releases.state()
+                bundle_name = selection['active']
+                assert bundle_name, 'Select a complete release before running the default entry check'
+                result['selection'] = selection
+                flags = ('--with-screen-cast',)
+            else:
+                store, bundle_name = args.installed_bundle
+                releases = Releases(Path(store))
+            product, manifest = releases.validate(bundle_name)
             launcher = [sys.executable, '-B', str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
-                        'launch', '--']
-            flags = ('--with-screen-cast',)
-            result['selection'] = selection
+                        'launch']
+            if args.installed_bundle:
+                launcher += ['--bundle', bundle_name]
+            launcher.append('--')
             result['bundle'] = dict(name=manifest['name'], commit=manifest['commit'],
                                     payload_sha256=manifest['payload']['sha256'])
         with tempfile.TemporaryDirectory(prefix='luma-floating-window-fit-') as directory:
@@ -788,7 +801,7 @@ def main():
                                    launcher=launcher, extra_args=flags,
                                    extra_env={'SHELL': '/bin/bash'}) as (process, session):
                 result['core'] = session['compositor_build']
-                if args.active_bundle:
+                if bundle_name:
                     binary = Path('/proc', str(session['compositor_pid']), 'exe')
                     assert binary.resolve(strict=True) == product/'target'/manifest['profile']/'luma-compositor'
                     assert hashlib.sha256(binary.read_bytes()).hexdigest() == result['core']['sha256']
@@ -810,7 +823,8 @@ def main():
             assert process.returncode == 0
         if args.active_bundle:
             assert releases.state() == selection
-            assert releases.validate(selection['active']) == (product, manifest)
+        if bundle_name:
+            assert releases.validate(bundle_name) == (product, manifest)
         result['passed'] = True
     except Exception:
         result['error'] = traceback.format_exc()

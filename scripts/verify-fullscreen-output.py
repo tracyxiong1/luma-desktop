@@ -284,9 +284,36 @@ def exercise(desk, fixture, result, record):
         wide = layout(0,False)
         assert rect(wide)[2:] == [1000,640], wide
         resize_without_frame('floating shrink',small_width,small_height,False,lambda area: rect(area['work_area']))
+
+        fitted = layout(0,False)
+        for command, maximized in (('maximize',True),('unmaximize',False)):
+            send('hold 0')
+            send(command+' 0')
+            assert window(0)['layout_pending']
+            send('ack_without_buffer 0')
+            reused = result.setdefault('same_rect_fill_acks',{})[command] = window(0)
+            assert not reused['layout_pending'] and reused['maximized'] is maximized, reused
+            assert (reused['id'],rect(reused),reused['buffer']) == (fitted['id'],rect(fitted),fitted['buffer']), reused
+            record(f'{command} completes on an empty commit when the existing rectangle can be reused')
+        send('draw_held 0')
+
         resize_output(output['width'],output['height'])
         assert rect(layout(0,False))[2:] == rect(wide)[2:]
         record('the fitted floating window recovers its preferred dimensions after widening again')
+
+        area = rect(output['work_area'])
+        send(f'draw_size 0 {area[2]} {area[3]}')
+        shifted = layout(0,False)
+        assert rect(shifted)[2:] == area[2:] and rect(shifted)[:2] != area[:2], shifted
+        send('hold 0')
+        send('maximize 0')
+        send('ack_without_buffer 0')
+        held = result['fill_move_without_frame'] = window(0)
+        assert held['layout_pending'] and not held['maximized'] and rect(held) == rect(shifted), held
+        send('draw_held 0')
+        filled = layout(0,False)
+        assert filled['maximized'] and rect(filled) == area, filled
+        record('filling at the same size still waits for a buffer when the window needs to move')
         return
 
     left, right = outputs

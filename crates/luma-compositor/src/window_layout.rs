@@ -165,10 +165,19 @@ impl LayoutFrame {
         &self,
         acknowledged: &ToplevelState,
         current_size: Size<i32, Logical>,
+        fill_keeps_origin: impl FnOnce() -> bool,
     ) -> bool {
-        layout_mode(&self.source.states) == layout_mode(&acknowledged.states)
-            && tiled_edges(&self.source.states) == tiled_edges(&acknowledged.states)
+        let (was_maximized, was_fullscreen) = layout_mode(&self.source.states);
+        let (maximized, fullscreen) = layout_mode(&acknowledged.states);
+        let edges = tiled_edges(&acknowledged.states);
+        was_fullscreen == fullscreen
+            && tiled_edges(&self.source.states) == edges
             && self.source_size == acknowledged.size.unwrap_or(current_size)
+            && (was_maximized == maximized
+                || (!fullscreen
+                    && edges == [false; 4]
+                    && self.source_size == current_size
+                    && fill_keeps_origin()))
     }
 }
 
@@ -484,6 +493,35 @@ impl Luma {
             self.remember_floating_position(window, target.clamped_offset);
         }
         target.rect.loc
+    }
+
+    fn wayland_fill_keeps_origin(
+        &self,
+        window: &Window,
+        layout: &WindowLayout,
+        size: Size<i32, Logical>,
+    ) -> bool {
+        if layout.transfer_output.is_some()
+            || layout.drag_restore.is_some()
+            || layout.before_output_fit.is_some()
+            || !self.supports_floating_fit(window)
+        {
+            return false;
+        }
+        let Some(area) = self.window_work_area(window) else {
+            return false;
+        };
+        let target = if layout.maximized == (true, true) {
+            area.loc
+        } else {
+            let Some(floating) = layout.floating else {
+                return false;
+            };
+            self.fit_floating_position(window, Rectangle::new(floating.loc, size), area, area.loc)
+                .rect
+                .loc
+        };
+        self.space.element_location(window) == Some(target)
     }
 
     pub(crate) fn finish_floating_position(
@@ -1289,7 +1327,11 @@ impl Luma {
                         && source.current_scale().fractional_scale()
                             != destination.current_scale().fractional_scale()
                 });
-            if !latest_committed || scale_changes || !frame.can_reuse_contents(&acknowledged, size)
+            if !latest_committed
+                || scale_changes
+                || !frame.can_reuse_contents(&acknowledged, size, || {
+                    self.wayland_fill_keeps_origin(window, &layout, size)
+                })
             {
                 return;
             }
