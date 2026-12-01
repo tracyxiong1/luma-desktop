@@ -18,6 +18,7 @@ use smithay::{
 };
 
 use crate::{
+    grabs::resize_grab::ResizeEdge,
     tiling::{fit_wayland_size, maximize_wayland_size, size_refusal, Tile, TileDrag},
     window_placement::LayoutCheckpoint,
     Luma,
@@ -1648,6 +1649,33 @@ impl Luma {
     }
 
     pub fn window_under(&self, pos: Point<f64, Logical>) -> Option<(&Window, Point<i32, Logical>)> {
+        self.window_hit(pos, false)
+            .map(|(window, location, _)| (window, location))
+    }
+
+    pub(crate) fn x11_resize_border_at(
+        &self,
+        pos: Point<f64, Logical>,
+    ) -> Option<(&Window, ResizeEdge)> {
+        if self.xdisplay.is_none()
+            || self.overview.scene.is_some()
+            || self.switcher.active
+            || self.screen_keyboard_visible()
+            || self.grouped_work_card_at(pos).is_some()
+            || self.touch_sequence.caption.is_some()
+            || self.seat.get_pointer().is_some_and(|p| p.is_grabbed())
+        {
+            return None;
+        }
+        let (window, _, edges) = self.window_hit(pos, true)?;
+        (!edges.is_empty()).then_some((window, edges))
+    }
+
+    fn window_hit(
+        &self,
+        pos: Point<f64, Logical>,
+        resize_border: bool,
+    ) -> Option<(&Window, Point<i32, Logical>, ResizeEdge)> {
         if self.session_locked() {
             return None;
         }
@@ -1662,7 +1690,7 @@ impl Luma {
                 )
                 .is_some()
             {
-                return Some((window, location));
+                return Some((window, location, ResizeEdge::empty()));
             }
         }
         let indicator = self.screencast.active_generation().and_then(|_| {
@@ -1681,6 +1709,11 @@ impl Luma {
                 && !w.x11_surface().is_some_and(|x11| x11.window_type() == Some(WmWindowType::Dnd))
         }));
         let mut desktop_items = None;
+        let mut border = None;
+        let resize_border = resize_border
+            && self
+                .output_work_area(output)
+                .is_some_and(|area| area.to_f64().contains(pos));
         for window in windows {
             let (Some(origin), Some(bounds)) = (
                 self.space.element_location(window),
@@ -1697,13 +1730,74 @@ impl Luma {
             if bounds.to_f64().contains(client_point)
                 && window.is_in_input_region(&(client_point - location.to_f64()))
             {
+                let hit = (window, location, ResizeEdge::empty());
                 if self.is_desktop_items(window) {
-                    desktop_items = Some((window, location));
+                    desktop_items = Some(hit);
                 } else {
-                    return Some((window, location));
+                    return Some(hit);
+                }
+            } else if resize_border && border.is_none() && window.x11_surface().is_some() {
+                let frame = Rectangle::new(origin, window.geometry().size);
+                let frame = fit.map_or(frame, |fit| fit.projected_rect(frame));
+                let edges = self.x11_frame_resize_edges(window, frame, pos);
+                if !edges.is_empty() {
+                    border = Some((window, location, edges));
                 }
             }
         }
-        desktop_items
+        // Leave real surface input, including desktop items, with its original
+        // target. The resize border occupies only unclaimed space.
+        desktop_items.or(border)
+    }
+
+    fn x11_frame_resize_edges(
+        &self,
+        window: &Window,
+        frame: Rectangle<i32, Logical>,
+        pos: Point<f64, Logical>,
+    ) -> ResizeEdge {
+        const BORDER: i32 = 5;
+        let outside = Rectangle::new(
+            frame.loc - Point::from((BORDER, BORDER)),
+            frame.size + Size::from((2 * BORDER, 2 * BORDER)),
+        );
+        if frame.to_f64().contains(pos) || !outside.to_f64().contains(pos) {
+            return ResizeEdge::empty();
+        }
+        let Some(surface) = window
+            .x11_surface()
+            .filter(|s| s.server_caption_can_resize())
+        else {
+            return ResizeEdge::empty();
+        };
+        if self.window_is_constrained(window)
+            || self.modal_target(window) != *window
+            || self
+                .window_layouts
+                .get(window)
+                .is_some_and(WindowLayout::is_pending)
+        {
+            return ResizeEdge::empty();
+        }
+        let hints = surface.size_hints().unwrap_or_default();
+        let (min_width, min_height) = hints.min_size.unwrap_or_default();
+        let (max_width, max_height) = hints.max_size.unwrap_or_default();
+        let end = frame.loc + frame.size.to_point();
+        let mut edges = ResizeEdge::empty();
+        if max_width <= 0 || max_width > min_width.max(1) {
+            if pos.x < f64::from(frame.loc.x) {
+                edges |= ResizeEdge::LEFT;
+            } else if pos.x >= f64::from(end.x) {
+                edges |= ResizeEdge::RIGHT;
+            }
+        }
+        if max_height <= 0 || max_height > min_height.max(1) {
+            if pos.y < f64::from(frame.loc.y) {
+                edges |= ResizeEdge::TOP;
+            } else if pos.y >= f64::from(end.y) {
+                edges |= ResizeEdge::BOTTOM;
+            }
+        }
+        edges
     }
 }

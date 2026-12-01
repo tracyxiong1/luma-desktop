@@ -25,7 +25,7 @@ CLOSE_COLOR = (32, 40, 56)
 CLOSE_DISABLED_COLOR = (135, 146, 163)
 
 
-def exercise(desk, client, result, *, mixed_dpi=False):
+def exercise(desk, client, result, *, mixed_dpi=False, resize_edges=False):
     session = desk.session
     x11 = dict(os.environ, DISPLAY=session['xwayland_display'], XAUTHORITY=session['xwayland_authority'])
     xid = client.create('Luma Live Decoration Probe')
@@ -152,6 +152,99 @@ def exercise(desk, client, result, *, mixed_dpi=False):
         released()
         floating(30, 'a drag that returns to its starting point cannot start a double-click')
 
+    def resize_by_edges():
+        def ordinary_drag(start, end, label):
+            desk.send('mousemove', *pixel(*start), 'mousedown', 1)
+            try:
+                wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 1,
+                     'the original press reaches Luma')
+                desk.send('mousemove', *pixel(*end))
+            finally:
+                desk.send('mouseup', 1)
+            wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 0,
+                 'the original release reaches Luma')
+            floating(30, label)
+
+        if not mixed_dpi:
+            # The session's GTK probe overlaps the initial Xlib frame.
+            x, y = position
+            start = (x+width+2, y+100)
+            desk.send('mousemove', *pixel(*start))
+            gtk = next(w for w in desk.state()['windows'] if w['title'] == 'Luma X11 Probe')
+            wait(lambda: desk.control.request('metrics')['pointer_window'] == gtk['id'],
+                 'the other X11 app owns the live pixels beside the frame')
+            result['overlap_pointer_target'] = {'id': gtk['id'], 'title': gtk['title']}
+            desk.send('mousemove', *pixel(x+100, y+15))
+            wait(lambda: desk.control.request('metrics')['pointer_window'] == original['id'],
+                 'the pointer enters the original title')
+            desk.send('mousedown', 1)
+            try:
+                wait(lambda: desk.control.request('metrics')['pointer_grabbed'],
+                     'the title grab starts')
+                dx, dy = 580, 52
+                desk.send('mousemove', *pixel(x+100+dx, y+15+dy))
+                position[:] = [x+dx, y+dy]
+                floating(30, 'the original Xlib frame moves onto unobstructed desktop')
+            finally:
+                desk.send('mouseup', 1)
+            wait(lambda: not desk.control.request('metrics')['pointer_grabbed'],
+                 'the title grab releases before testing the outer grips')
+
+        def edge_drag(rect, horizontal, vertical, dx, dy, label):
+            x, y, w, h = rect
+            point = (x-2 if horizontal < 0 else x+w+2 if horizontal > 0 else x+w//2,
+                     y-2 if vertical < 0 else y+h+2 if vertical > 0 else y+h//2)
+            expected = [x+min(horizontal, 0)*dx, y+min(vertical, 0)*dy,
+                        w+dx, h+dy]
+            desk.send('mousemove', *pixel(*point))
+            wait(lambda: desk.control.request('metrics')['pointer_window'] != original['id'],
+                 'the pointer has crossed outside the existing frame')
+            desk.send('mousedown', 1)
+            try:
+                wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 1,
+                     'the edge receives the original press')
+                metrics = desk.control.request('metrics')
+                result['last_edge_press'] = {field: metrics[field] for field in
+                                             ('pointer_window', 'pointer_grabbed', 'pointer_internal_pressed_count')}
+                target = next((w for w in desk.state()['windows']
+                               if w['id'] == metrics['pointer_window']), None)
+                result['last_edge_target'] = {field: target[field] for field in
+                                              ('app_id', 'title', 'x', 'y', 'width', 'height')} if target else None
+                desk.send('mousemove', *pixel(point[0]+horizontal*dx, point[1]+vertical*dy))
+                presented(30, expected, label)
+            finally:
+                result['last_edge_frame'] = current()
+                desk.send('mouseup', 1)
+            wait(lambda: not desk.control.request('metrics')['pointer_grabbed'],
+                 'the edge drag releases the pointer')
+            return expected
+
+        base = [*position, width, height+30]
+        for name, horizontal, vertical in (
+            ('right', 1, 0), ('left', -1, 0), ('top', 0, -1), ('bottom', 0, 1),
+            ('top-left', -1, -1), ('top-right', 1, -1),
+            ('bottom-left', -1, 1), ('bottom-right', 1, 1),
+        ):
+            dx = 20 if horizontal else 0
+            dy = 16 if vertical else 0
+            resized = edge_drag(base, horizontal, vertical, dx, dy, f'{name} grows the frame')
+            restored = edge_drag(resized, horizontal, vertical, -dx, -dy, f'{name} restores the frame')
+            assert restored == base
+        input_letter('z', 30)
+        x, y, w, h = base
+
+        ordinary_drag((x+w-2, y+h-2), (x+w+16, y+h+12),
+                      'the client pixels inside the corner keep their normal input')
+        command('xprop', '-id', str(xid), '-f', '_MOTIF_WM_HINTS', '32c',
+                '-set', '_MOTIF_WM_HINTS', '3, 3, 1, 0, 0')
+        marker = 'Luma Fixed Frame Probe'
+        command('xprop', '-id', str(xid), '-f', '_NET_WM_NAME', '8u', '-set', '_NET_WM_NAME', marker)
+        wait(lambda: current()['title'] == marker, 'XWM has processed the earlier resize hint')
+        ordinary_drag((x+w+2, y+h//2), (x+w+22, y+h//2),
+                      'the Motif resize exclusion disables its outer grip')
+        decorations(1)
+        input_letter('y', 30)
+
     floating(0, 'initial borderless window is painted')
     input_letter('a', 0)
     decorations(1)
@@ -202,6 +295,8 @@ def exercise(desk, client, result, *, mixed_dpi=False):
         drag_to(secondary)
         floating(30, 'the same title is painted at 1.5x after the drag')
         input_letter('c', 30)
+        if resize_edges:
+            resize_by_edges()
         x, y = position
         image = frame()
         left, top = pixel(x+4, y)
@@ -237,6 +332,8 @@ def exercise(desk, client, result, *, mixed_dpi=False):
     output = desk.state()['outputs'][0]
     work = output['work_area']
     work_rect = [work[k] for k in ('x', 'y', 'width', 'height')]
+    if resize_edges:
+        resize_by_edges()
     title_zoom(work_rect)
     button = position[0]+width-45, position[1]+15
 
@@ -385,6 +482,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote', action='store_true')
     parser.add_argument('--mixed-dpi', action='store_true')
+    parser.add_argument('--resize-edges', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--report-dir', required=True, type=Path)
     args = parser.parse_args()
@@ -413,7 +511,8 @@ def main():
                     client = X11Windows(session['xwayland_display'], session['xwayland_authority'])
                     try:
                         desk = SESSION['Desktop'](report/'session', session, control, peer)
-                        exercise(desk, client, result, mixed_dpi=args.mixed_dpi)
+                        exercise(desk, client, result, mixed_dpi=args.mixed_dpi,
+                                 resize_edges=args.resize_edges)
                     finally:
                         client.close()
                         if peer:

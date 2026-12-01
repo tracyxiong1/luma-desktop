@@ -1,0 +1,49 @@
+--- a/src/xwayland/xwm/surface.rs
++++ b/src/xwayland/xwm/surface.rs
+@@ -371,6 +371,11 @@
+         self.state.lock().unwrap().caption.is_some_and(Caption::can_maximize)
+     }
+ 
++    /// Whether the frame reserves a resize affordance for this X11 client.
++    pub fn server_caption_can_resize(&self) -> bool {
++        self.state.lock().unwrap().caption.is_some_and(Caption::can_resize)
++    }
++
+     /// The server caption action at a position relative to the outer window.
+     pub fn server_caption_action(&self, x: f64, y: f64) -> Option<X11CaptionAction> {
+         let state = self.state.lock().unwrap();
+--- a/src/xwayland/xwm/frame.rs
++++ b/src/xwayland/xwm/frame.rs
+@@ -38,6 +38,7 @@
+ #[derive(Clone, Copy, Debug, PartialEq, Eq)]
+ pub(super) struct Caption {
+     movable: bool,
++    resizable: bool,
+     close: bool,
+     close_enabled: bool,
+     maximize: bool,
+@@ -49,6 +50,7 @@
+         const FUNCTIONS: u32 = 1;
+         const DECORATIONS: u32 = 2;
+         const ALL: u32 = 1;
++        const RESIZE_HANDLE: u32 = 1 << 2;
+         const TITLE: u32 = 1 << 3;
+         const MENU: u32 = 1 << 4;
+         const MINIMIZE: u32 = 1 << 5;
+@@ -64,11 +66,16 @@
+         let close = allows(decorations, MENU) && function(1 << 5);
+         Some(Self {
+             movable: function(1 << 2),
++            resizable: allows(decorations, RESIZE_HANDLE) && function(1 << 1),
+             close,
+             close_enabled: close && can_close,
+             maximize: allows(decorations, MAXIMIZE) && function(1 << 4),
+             minimize: allows(decorations, MINIMIZE) && function(1 << 3),
+         })
++    }
++
++    pub(super) fn can_resize(self) -> bool {
++        self.resizable
+     }
+ 
+     pub(super) fn can_maximize(self) -> bool {

@@ -211,6 +211,10 @@
     {
       "path": "dependencies/smithay/0052-disable-close-without-a-client-protocol.patch",
       "sha256": "0bc22bf5f2dc964e3cae83b6789c0c9a12e1c045fa1b33a1ef178b08adf73752"
+    },
+    {
+      "path": "dependencies/smithay/0053-expose-x11-frame-resize-policy.patch",
+      "sha256": "788553f94ea41b6764c55b9aa84b69a45ba38e453500761dab5f11c160efbb49"
     }
   ]
 }

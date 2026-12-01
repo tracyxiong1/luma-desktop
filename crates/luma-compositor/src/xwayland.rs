@@ -329,6 +329,33 @@ impl Luma {
         true
     }
 
+    pub(crate) fn begin_x11_resize(
+        &mut self,
+        window: Window,
+        start_data: GrabStartData<Self>,
+        edges: ResizeEdge,
+    ) {
+        let Some(location) = self.space.element_location(&window) else {
+            return;
+        };
+        if self.window_is_constrained(&window) {
+            return;
+        }
+        let rect = Rectangle::new(location, window.geometry().size);
+        let scale = self.presentation_fit(&window).map_or(1.0, |fit| fit.scale);
+        self.window_placements.cancel_secondary_restore(&window);
+        self.floating_position_offsets.remove(&window);
+        self.cancel_output_fit(&window);
+        let grab = ResizeSurfaceGrab::start(start_data, window, edges, rect, scale);
+        self.seat.get_pointer().unwrap().set_grab(
+            self,
+            grab,
+            SERIAL_COUNTER.next_serial(),
+            Focus::Clear,
+        );
+        self.set_operation_cursor(Some(edges.cursor()));
+    }
+
     fn x11_move_geometry(
         &self,
         window: &Window,
@@ -802,12 +829,6 @@ impl XwmHandler for Luma {
         let Some((window, start_data)) = self.x11_grab(&surface) else {
             return;
         };
-        if self.window_is_constrained(&window) {
-            return;
-        }
-        self.window_placements.cancel_secondary_restore(&window);
-        self.floating_position_offsets.remove(&window);
-        self.cancel_output_fit(&window);
         let edges = match edge {
             X11ResizeEdge::Top => ResizeEdge::TOP,
             X11ResizeEdge::Bottom => ResizeEdge::BOTTOM,
@@ -818,19 +839,7 @@ impl XwmHandler for Luma {
             X11ResizeEdge::BottomLeft => ResizeEdge::BOTTOM_LEFT,
             X11ResizeEdge::BottomRight => ResizeEdge::BOTTOM_RIGHT,
         };
-        let rect = Rectangle::new(
-            self.space.element_location(&window).unwrap(),
-            window.geometry().size,
-        );
-        let scale = self.presentation_fit(&window).map_or(1.0, |fit| fit.scale);
-        let grab = ResizeSurfaceGrab::start(start_data, window, edges, rect, scale);
-        self.seat.get_pointer().unwrap().set_grab(
-            self,
-            grab,
-            SERIAL_COUNTER.next_serial(),
-            Focus::Clear,
-        );
-        self.set_operation_cursor(Some(edges.cursor()));
+        self.begin_x11_resize(window, start_data, edges);
     }
     fn disconnected(&mut self, xwm: XwmId) {
         self.external_startups = Default::default();

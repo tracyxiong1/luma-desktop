@@ -48,12 +48,28 @@ impl Cursor {
 
 impl Luma {
     pub(crate) fn host_cursor_icon(&self) -> Option<CursorIcon> {
-        self.cursor.host_icon().map(|icon| {
-            physical_resize_icon(icon, || {
-                self.cursor_output()
-                    .map_or(Transform::Normal, Output::current_transform)
+        let border_cursor = || {
+            if !self.cursor.inside {
+                return None;
+            }
+            let pointer = self.seat.get_pointer()?;
+            if pointer.current_focus().is_some() {
+                return None;
+            }
+            let pos = pointer.current_location();
+            self.x11_resize_border_at(pos)
+                .map(|(_, edges)| edges.cursor())
+        };
+        self.cursor
+            .operation
+            .or_else(border_cursor)
+            .or_else(|| self.cursor.host_icon())
+            .map(|icon| {
+                physical_resize_icon(icon, || {
+                    self.cursor_output()
+                        .map_or(Transform::Normal, Output::current_transform)
+                })
             })
-        })
     }
 
     pub(crate) fn cursor_output(&self) -> Option<&Output> {

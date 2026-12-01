@@ -4,7 +4,7 @@ use smithay::{
         AbsolutePositionEvent, Axis, ButtonState, Event, InputBackend, InputEvent, KeyState,
         KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, TouchEvent,
     },
-    input::pointer::{AxisFrame, ButtonEvent, MotionEvent},
+    input::pointer::{AxisFrame, ButtonEvent, GrabStartData, MotionEvent},
     utils::SERIAL_COUNTER,
 };
 
@@ -371,10 +371,28 @@ impl Luma {
             );
         }
 
-        if ButtonState::Pressed == button_state && !pointer.is_grabbed() {
+        let location = pointer.current_location();
+        let resize = if pressed && button == 0x110 && self.pressed_pointer_buttons.len() == 1 {
+            self.x11_resize_border_at(location)
+                .map(|(window, edges)| (window.clone(), edges))
+        } else {
+            None
+        };
+        if let Some((window, edges)) = resize {
+            self.claim_window_workspace(&window);
+            self.activate(&window);
+            self.begin_x11_resize(
+                window,
+                GrabStartData {
+                    focus: None,
+                    button,
+                    location,
+                },
+                edges,
+            );
+        } else if pressed && !pointer.is_grabbed() {
             // Resolve before raising anything: a blocked parent click
             // must not become a click in the dialog newly placed above it.
-            let location = pointer.current_location();
             let under = self.surface_under(location);
             if let Some((window, _loc)) = self
                 .window_under(pointer.current_location())

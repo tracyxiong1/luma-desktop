@@ -190,6 +190,24 @@ def exercise(desk, electron, backend, report, directory, *, cycle_scales=False, 
         y = window['y'] + inset//2
         desk.send(*point(x, y), 'sleep', .12, 'click', 1)
 
+    def resize_outer_corner(window, dx, dy):
+        x, y, width, height = rect(window)
+        corner = (x+width+2, y+height+2)
+        desk.send(*point(*corner), 'mousedown', 1)
+        try:
+            wait(lambda: desk.control.request('metrics')['pointer_grabbed'],
+                 'the server frame owns the pointer at its outer corner')
+            desk.send(*point(corner[0]+dx, corner[1]+dy))
+            expected = [x, y, width+dx, height+dy]
+            resized = wait(lambda: (w if rect(w := current()) == expected else None),
+                           'the server frame resizes from its outer corner')
+        finally:
+            desk.send('mouseup', 1)
+        wait(lambda: not desk.control.request('metrics')['pointer_grabbed'], 'the resize grab releases')
+        wait(lambda: ((content := state()['content'])['width'], content['height'])
+             == (expected[2], expected[3]-inset), 'Electron reports the resized content dimensions')
+        return resized
+
     if backend == 'wayland':
         assert 20 <= inset <= 64, inset
         check('client caption above WebContents', inset=inset)
@@ -213,6 +231,10 @@ def exercise(desk, electron, backend, report, directory, *, cycle_scales=False, 
                 check('multilingual caption repaints and fits before the original buttons',
                       passed=all(value for key, value in text.items() if key != 'title_sha256'), **text)
             floating = drag_caption()
+            enlarged = resize_outer_corner(floating, 40, 32)
+            assert rect(resize_outer_corner(enlarged, -40, -32)) == rect(floating)
+            check('the server frame corner resizes and restores the original Electron content',
+                  enlarged=rect(enlarged), restored=rect(floating))
             double_click(floating['x']+72, floating['y']+inset//2)
         else:
             floating = original
