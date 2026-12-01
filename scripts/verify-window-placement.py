@@ -24,13 +24,17 @@ helpers = workspace.helpers
 APP = 'org.luma.Files'
 
 
-def inputs():
-    paths = list((ROOT/'crates/luma-compositor/src').rglob('*.rs'))
-    paths += [Path(__file__).resolve(), ROOT/'Cargo.lock', ROOT/'files/Files.qml']
-    paths += [ROOT/'scripts'/name for name in ('run-session.py', 'session_profile.py',
-              'application_service.py', 'verify-session-profile.py', 'verify-workspace-profile.py',
-              'validation.py', 'validation_dock.py', 'validation_remote.py', 'qt_runtime.py')]
-    return {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sorted(paths)}
+def inputs(product):
+    paths = [path.relative_to(product) for path in (product/'crates/luma-compositor/src').rglob('*.rs')]
+    paths += [Path(name) for name in ('Cargo.lock', 'files/Files.qml', 'shell/WorkspaceMenu.qml',
+              'scripts/run-session.py', 'scripts/session_profile.py', 'scripts/application_service.py')]
+    harness = [Path(__file__).resolve(), *[ROOT/'scripts'/name for name in (
+        'verify-session-profile.py', 'verify-workspace-profile.py', 'validation.py',
+        'validation_dock.py', 'validation_remote.py', 'qt_runtime.py')]]
+    return {
+        **{str(path): hashlib.sha256((product/path).read_bytes()).hexdigest() for path in sorted(paths)},
+        **{str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in harness},
+    }
 
 
 def rect(window):
@@ -67,7 +71,7 @@ def saved(desk, path, predicate):
     return wait(committed, 'confirmed Files placement')
 
 
-def unmanaged_files(desk, home):
+def unmanaged_files(desk, home, product):
     state = desk.run/'unmanaged-state'
     state.mkdir(mode=0o700)
     env, _ = prepare(dict(os.environ, HOME=str(home), XDG_RUNTIME_DIR=desk.session['runtime'],
@@ -81,14 +85,20 @@ def unmanaged_files(desk, home):
                      desk.session['qt_wayland'])
     for name in ('DISPLAY', 'LUMA_CONTROL_TOKEN', 'LUMA_APPLICATION_INSTANCE', 'LUMA_FILES_STATE_LOG'):
         env.pop(name, None)
-    return subprocess.Popen([str(ROOT/'.local/venv/bin/python'), str(ROOT/'files/main.py')],
-                            cwd=ROOT, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
+    return subprocess.Popen([str(ROOT/'.local/venv/bin/python'), str(product/'files/main.py')],
+                            cwd=product, env=env, stdout=subprocess.DEVNULL, stderr=subprocess.DEVNULL)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
-    flags = ('--profile', parser.parse_args().profile)
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    args = parser.parse_args()
+    product, bundle, launch = ROOT, None, helpers.launch
+    if args.installed_bundle:
+        product, bundle, launch = helpers.installed_launch(*args.installed_bundle)
+    selected_profile = bundle['profile'] if bundle else args.profile
+    flags = ('--profile', selected_profile)
     base = ROOT/'.local/verification'/f'window-placement-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     base.mkdir(parents=True)
     home = base/'home'
@@ -96,17 +106,25 @@ def main():
     (home/'document.txt').write_text('a saved local document\n')
     profile = base/'profile'
     path = profile/'state/window-placements.json'
-    result = dict(passed=False, checks=[], source_sha256=inputs(), builds=[])
+    result = dict(passed=False, checks=[], source_sha256=inputs(product), builds=[])
+    if bundle:
+        result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
     reference = [path_identity(Path(p)) for p in ('/tmp/.X11-unix/X1', '/tmp/.X1-lock')]
 
     def record(name, **fields):
         result['checks'].append(dict(name=name, passed=True, **fields))
         print(name, flush=True)
 
+    def record_core(session):
+        result['builds'].append(session['compositor_build']['sha256'])
+        if bundle:
+            executable = Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True)
+            assert executable == product/'target'/selected_profile/'luma-compositor'
+
     try:
         run = base/'original'
-        with helpers.launch(run, home, profile, extra_args=flags) as (process, session):
-            result['builds'].append(session['compositor_build']['sha256'])
+        with launch(run, home, profile, extra_args=flags) as (process, session):
+            record_core(session)
             with ControlClient(session['runtime']) as control:
                 epoch = control.epoch
                 desk = helpers.Desktop(run, session, control)
@@ -133,6 +151,7 @@ def main():
                 record('final resize configure commit saves size', placement=placement)
 
                 workspace.choose(desk, 'New Desktop')
+                workspace.choose(desk, 'New Desktop')
                 workspace.choose(desk, 'Switch to Desktop 1')
                 activate_window_menu(control, run, original['id'], desk.send)
                 workspace.choose(desk, 'Send current window to Desktop 2')
@@ -150,16 +169,16 @@ def main():
             assert helpers.read(path)['windows']['files'] == placement
 
         run = base/'reopened'
-        with helpers.launch(run, home, profile, remote=True, extra_args=flags) as (_, session):
-            result['builds'].append(session['compositor_build']['sha256'])
+        with launch(run, home, profile, remote=True, extra_args=flags) as (_, session):
+            record_core(session)
             with ControlClient(session['runtime']) as control:
                 assert control.epoch != epoch
                 client = RemoteInput(session, run, control)
                 try:
                     desk = helpers.Desktop(run, session, control, client)
-                    workspace.expected(desk, [1, 2], 1, 'ready')
+                    workspace.expected(desk, [1, 2, 3], 1, 'ready')
                     assert current(desk) is None
-                    other = unmanaged_files(desk, home)
+                    other = unmanaged_files(desk, home, product)
                     try:
                         unmanaged = wait(lambda: current(desk, other.pid), 'same application ID from unmanaged process')
                         assert unmanaged['workspace'] == '1' and rect(unmanaged) != rect(old)
@@ -178,13 +197,21 @@ def main():
                     assert wait(lambda: helpers.read(run/'files-state.json').get('rows'), 'new Files lists actual saved documents')
                     record('explicit reopen restores matching geometry, committed buffer and Desktop 2', rect=rect(new))
                     workspace.choose(desk, 'Close current Desktop')
-                    workspace.saved(desk, profile/'state/workspaces.json', [1], 1, 3)
+                    workspace.saved(desk, profile/'state/workspaces.json', [1, 3], 1, 4)
+                    migrated = dict(placement, workspace=1)
+                    assert saved(desk, path, lambda value: value == migrated) == migrated
+                    survivor = current(desk, new['pid'])
+                    assert survivor['id'] == new['id'] and survivor['workspace'] == '1' and rect(survivor) == rect(new)
+                    record('desktop closure persists the exact destination while preserving the original live window',
+                           placement=migrated)
+                    workspace.choose(desk, 'Switch to Desktop 3')
+                    workspace.saved(desk, profile/'state/workspaces.json', [1, 3], 3, 4)
                 finally:
                     client.close(control)
 
         run = base/'smaller'
-        with helpers.launch(run, home, profile, remote=True, extra_args=flags) as (_, session):
-            result['builds'].append(session['compositor_build']['sha256'])
+        with launch(run, home, profile, remote=True, extra_args=flags) as (_, session):
+            record_core(session)
             with ControlClient(session['runtime']) as control:
                 client = RemoteInput(session, run, control)
                 try:
@@ -194,6 +221,7 @@ def main():
                         value = desk.state()['outputs'][0]
                         return value if (value['width'], value['height'], value['scale']) == (960, 640, 1.25) else None
                     area = wait(output, 'actual narrow fractional output')['work_area']
+                    workspace.expected(desk, [1, 3], 3, 'ready')
                     new = desk.open_app('Files', APP)
                     assert new['workspace'] == '1'
                     width = min(placement['width'], area['width'])
@@ -201,8 +229,8 @@ def main():
                     x = min(max(placement['x'], area['x']), area['x']+area['width']-width)
                     y = min(max(placement['y'], area['y']), area['y']+area['height']-height)
                     assert rect(new) == [x, y, width, height], (rect(new), area)
-                    assert helpers.read(path)['windows']['files'] == placement
-                    record('smaller fractional output clamps the rectangle and a closed workspace uses the current one',
+                    assert helpers.read(path)['windows']['files'] == migrated
+                    record('reopening from Desktop 3 uses the migration destination and clamps the rectangle',
                            rect=rect(new), scale=1.25)
                     assert (x, y) != (placement['x'], placement['y'])
                     dimensions = {name: original_output[name] for name in ('width', 'height', 'scale')}
@@ -211,14 +239,14 @@ def main():
                          'the original full-size output is presented')
                     restored = wait(lambda: w if (w := current(desk, new['pid'])) and rect(w) == rect(old)
                                     and not w['layout_pending'] else None, 'the same Files window recovers the full saved rectangle')
-                    assert restored['id'] == new['id'] and helpers.read(path)['windows']['files'] == placement
+                    assert restored['id'] == new['id'] and helpers.read(path)['windows']['files'] == migrated
                     record('the same Files window returns to the saved rectangle after the display grows', rect=rect(restored))
                 finally:
                     client.close(control)
 
         assert len(set(result['builds'])) == 1
         assert reference == [path_identity(Path(p)) for p in ('/tmp/.X11-unix/X1', '/tmp/.X1-lock')]
-        assert inputs() == result['source_sha256']
+        assert inputs(product) == result['source_sha256']
         result['reference_unchanged'] = True
         result['passed'] = True
     finally:

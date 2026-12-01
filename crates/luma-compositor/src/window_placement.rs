@@ -462,9 +462,8 @@ impl PlacementStorage {
 }
 
 impl Document {
-    fn take_secondary_positions(&mut self) -> bool {
-        let placements = self
-            .windows
+    fn placements_mut(&mut self) -> impl Iterator<Item = &mut Placement> {
+        self.windows
             .values_mut()
             .chain(
                 self.files_windows
@@ -480,9 +479,12 @@ impl Document {
                 self.document_windows
                     .iter_mut()
                     .map(|entry| &mut entry.placement),
-            );
+            )
+    }
+
+    fn take_secondary_positions(&mut self) -> bool {
         let mut found = false;
-        for placement in placements {
+        for placement in self.placements_mut() {
             found |= placement.secondary_offset.take().is_some();
         }
         found
@@ -711,6 +713,32 @@ impl WindowPlacements {
             return;
         }
         self.document.set(key, identity, placement);
+        self.submit();
+    }
+
+    pub(crate) fn migrate_workspace(&mut self, closed: u64, successor: u64) {
+        let mut changed = false;
+        for placement in self.document.placements_mut() {
+            if placement.workspace == closed {
+                placement.workspace = successor;
+                changed = true;
+            }
+        }
+        for placement in self
+            .first_map
+            .values_mut()
+            .chain(self.awaiting_secondary.values_mut())
+        {
+            if placement.workspace == closed {
+                placement.workspace = successor;
+            }
+        }
+        if changed {
+            self.submit();
+        }
+    }
+
+    fn submit(&mut self) {
         self.revision += 1;
         if let Some(writer) = &self.writer {
             writer.submit(self.revision, self.document.clone());
@@ -1275,6 +1303,53 @@ impl Luma {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn closing_a_workspace_moves_saved_windows_without_changing_their_layout() {
+        let original = Placement {
+            workspace: 2,
+            x: 740,
+            y: 28,
+            width: 420,
+            height: 240,
+            layout: SavedLayout {
+                base: BaseLayout::MaximizedHorizontal,
+                fullscreen: true,
+            },
+            minimized: true,
+            secondary_offset: Some([100, 28]),
+        };
+        let migrated = Placement {
+            workspace: 1,
+            ..original
+        };
+        let unaffected = Placement {
+            workspace: 3,
+            ..original
+        };
+        let saved = [
+            (Key::Primary(App::Settings), None),
+            (Key::Slot(SlottedApp::Files, 2), Some("files")),
+            (Key::Slot(SlottedApp::Notes, 2), Some("notes")),
+            (Key::Document([b'a'; 64]), None),
+        ];
+        let mut placements = WindowPlacements::default();
+        for (key, identity) in saved {
+            placements.store(key, identity.map(str::to_owned), original);
+        }
+        let other = Key::Primary(App::Notes);
+        placements.store(other, None, unaffected);
+        let revision = placements.revision;
+
+        placements.migrate_workspace(2, 1);
+        for (key, identity) in saved {
+            assert!(placements.document.get(key, identity) == Some(migrated));
+        }
+        assert!(placements.document.get(other, None) == Some(unaffected));
+        assert_eq!(placements.revision, revision + 1);
+        placements.migrate_workspace(2, 1);
+        assert_eq!(placements.revision, revision + 1);
+    }
 
     #[test]
     fn a_rollback_edit_of_the_fallback_does_not_revive_an_old_x11_axis() {

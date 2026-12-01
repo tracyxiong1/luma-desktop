@@ -543,6 +543,7 @@ impl Luma {
         let Some(successor) = self.workspaces.close(id) else {
             return false;
         };
+        self.window_placements.migrate_workspace(id, successor);
         self.retarget_launch_workspace(id, successor);
         self.workspace_scene_boundary();
         self.restore_workspace_focus();
