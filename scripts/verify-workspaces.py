@@ -579,17 +579,34 @@ runpy.run_path(RUN_SESSION, run_name='__main__')
                         ev('key',key);wait(lambda:menu_ui('bar')['page']==page and bool(menu_ui('bar')['focused_action']),'actual open-menu '+key+' selects '+page)
                         assert menu_ui('bar')['opening']==opening and menu_ui('bar')['native_focused']and menu_ui('bar')['window']==str(nid)
                         result.setdefault('bar_page_transitions',[]).append(dict(key=key,ui=menu_ui('bar')))
-                    ev('key','Tab');wait(lambda:menu_ui('bar')['focused_action']=='Minimize','actual Window Minimize focus before held pair')
-                    ev('keydown','space');wait(lambda:read('shell-state.json')['window_actions']['pending']==1,'real held Space starts original Minimize intention')
-                    held=read('shell-state.json')['window_actions']
-                    ev('key','Right');wait(lambda:menu_ui('bar')['page']=='desktops'and menu_ui('bar')['focused_action']=='New Desktop','held action page switch selects real desktop action')
-                    ev('keyup','space');wait(lambda:read('shell-state.json')['window_actions']['pending']==0,'old Window press cancels when its page hides')
-                    assert len(spaces()['entries'])==1 and not window(nid)['minimized']and menu_ui('bar')['opening']==opening
-                    assert read('shell-state.json')['window_actions']['last']==held['last']
-                    result['bar_navigation_cancel']=dict(held=held,after=read('shell-state.json')['window_actions'],state=state())
+                    def cancel_on_page_switch(key):
+                        opening = menu_ui('bar')['opening']
+                        ev('key', 'Tab')
+                        wait(lambda: menu_ui('bar')['focused_action'] == 'Minimize', 'original Window Minimize focus')
+                        ev('keydown', key)
+                        try:
+                            wait(lambda: read('shell-state.json')['window_actions']['pending'] == 1,
+                                 f'held {key} captures the original Minimize action')
+                            held = read('shell-state.json')['window_actions']
+                            ev('key', 'Right')
+                            wait(lambda: menu_ui('bar')['page'] == 'desktops'
+                                 and menu_ui('bar')['focused_action'] == 'New Desktop', 'the actual desktop page has focus')
+                        finally:
+                            ev('keyup', key)
+                        wait(lambda: read('shell-state.json')['window_actions']['pending'] == 0,
+                             f'the old {key} press cancels when its page hides')
+                        after = read('shell-state.json')['window_actions']
+                        assert len(spaces()['entries']) == 1 and not window(nid)['minimized']
+                        assert menu_ui('bar')['opening'] == opening and after['last'] == held['last']
+                        return dict(held=held, after=after, state=state())
+
+                    result['bar_navigation_cancel'] = cancel_on_page_switch('space')
                     capture(session['display'],session['xauthority'],run/'bar-navigation-cancel.png',session['host_window'])
                     return_note()
-                    record('real open-menu arrows keep one exact native opening and switching pages cancels a held Window press without creating a desktop')
+                    window_menu()
+                    result['bar_enter_cancel'] = cancel_on_page_switch('Return')
+                    return_note()
+                    record('real open-menu arrows keep one exact native opening and switching pages cancels held Space or Enter without creating a desktop')
                     for label,operation,flag,expected in [('Fill','maximize','maximized',True),('Restore from Fill','unmaximize','maximized',False),('Full Screen','fullscreen','fullscreen',True),('Exit Full Screen','unfullscreen','fullscreen',False)]:
                         window_menu();choose_top('bar',label)
                         wait(lambda:window(nid)[flag]==expected and not window(nid)['layout_pending']and not menu_ui('bar')['visible'],'actual original Window '+label+' commits')

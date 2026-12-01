@@ -20,6 +20,8 @@ from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
 RECTANGLE = ('x', 'y', 'width', 'height')
+WINDOW_LABELS = {'minimize': 'Minimize', 'maximize': 'Fill', 'unmaximize': 'Restore from Fill',
+                 'fullscreen': 'Full Screen', 'unfullscreen': 'Exit Full Screen'}
 
 # Write the standard WM_SIZE_HINTS-typed property through Xlib on this
 # test's private XWayland display. The real XWM must consume PropertyNotify.
@@ -149,10 +151,67 @@ def main():
                 scale = output()['scale']
                 send('mousemove', round(x * scale), round(y * scale))
 
-            def action(operation, pointer=False):
-                receipt = activate_window_menu(control, run, original['id'], send, operation=operation, pointer=pointer)
+            def diagnostic():
+                return json.loads((run / 'shell-state.json').read_text())
+
+            def action(operation, pointer=False, enabled=None):
+                def inspect(_):
+                    menus = diagnostic()['switcher_ui']['window_menus']
+                    menu = next(item for item in menus if item['visible'] and item['native_focused'])
+                    controls = menu['state_controls']
+                    assert all(item['window'] == str(original['id']) for item in controls)
+                    actual = {item['operation'] for item in controls if item['geometry']['enabled']}
+                    assert actual.intersection(WINDOW_LABELS) == enabled, (actual, enabled)
+
+                receipt = activate_window_menu(control, run, original['id'], send, operation=operation, pointer=pointer,
+                                               inspect_action=inspect if enabled is not None else None)
                 result['actions'].append(receipt['window_action'])
                 assert receipt['window_action']['action_state'] in ('submitted', 'applied', 'deferred')
+
+            def bar_action(operation, enabled, key):
+                # The dedicated menu-bar shortcut also reaches the real panel in fullscreen.
+                action('activate')
+                send('keydown', 'Super_L', 'key', 'F2', 'keyup', 'Super_L')
+                wait(lambda: (panel := diagnostic()['top_panel'])['native_focused'] and panel['desktop_focused'],
+                     'the current menu bar receives keyboard focus')
+                send('key', 'Right')
+                wait(lambda: diagnostic()['top_panel']['window_focused'], 'the Window menu button has focus')
+                send('key', 'space')
+
+                def menu():
+                    return diagnostic()['top_panel']['menu']
+
+                opened = wait(lambda: current if (current := menu())['visible'] and current['native_focused']
+                              and current['page'] == 'window' and current['focused_action'] == 'Activate Window' else None,
+                              'the actual Window menu opens on its first action')
+                assert opened['window'] == str(original['id'])
+                actual = {row['name'] for row in opened['actions'] if row['enabled']}
+                assert actual.intersection(WINDOW_LABELS.values()) == {WINDOW_LABELS[op] for op in enabled}, actual
+                label = WINDOW_LABELS[operation]
+                for _ in opened['actions']:
+                    current = menu()
+                    assert current['opening'] == opened['opening']
+                    if current['focused_action'] == label:
+                        break
+                    send('key', 'Tab')
+                    wait(lambda: menu()['focused_action'] != current['focused_action'], 'the Window menu advances')
+                else:
+                    raise AssertionError(f'Window menu cannot reach {label}')
+                previous = diagnostic()['window_actions']['last']
+                send('keydown', key)
+                try:
+                    wait(lambda: diagnostic()['window_actions']['pending'] == 1
+                         and menu()['opening'] == opened['opening'], f'{key} captures the original Window action')
+                finally:
+                    send('keyup', key)
+
+                def applied():
+                    reply = diagnostic()['window_actions']['last']
+                    return (reply if not menu()['visible'] and reply != previous and reply['event'] == 'reply'
+                            and reply['window'] == str(original['id']) and reply['operation'] == operation
+                            and reply['status'] == 'accepted' and reply['consumed'] else None)
+
+                result['actions'].append(wait(applied, f'the Window menu applies {label} to the original X11 window'))
 
             def layout(tile, expected=None, full=False, axes=(False, False)):
                 def committed():
@@ -261,10 +320,35 @@ def main():
             layout(None, horizontal, axes=(True, False))
             property_value = query('xprop', '-id', xid, '_NET_WM_STATE')
             assert 'MAXIMIZED_HORZ' in property_value and 'MAXIMIZED_VERT' not in property_value
-            query(*state_request, 'remove', '--state', 'horizontal')
+            action('unmaximize', enabled={'minimize', 'maximize', 'unmaximize', 'fullscreen'})
             layout(None, floating)
-            record('an independent EWMH maximize request leaves the tile and can restore the original float',
+            record('an independent EWMH maximize request leaves the tile and Dock restores the original float',
                    horizontal=horizontal, state_property=property_value)
+
+            single_axis_actions = {'minimize', 'maximize', 'unmaximize', 'fullscreen'}
+            single_axis_rects = (
+                ('horizontal', (True, False), horizontal),
+                ('vertical', (False, True), [floating[0], y, floating[2], height]),
+            )
+            for axis, axes, expected in single_axis_rects:
+                query(*state_request, 'add', '--state', axis)
+                layout(None, expected, axes=axes)
+                action('maximize', enabled=single_axis_actions)
+                layout(None, rect(work), axes=(True, True))
+                action('unmaximize', enabled={'minimize', 'unmaximize', 'fullscreen'})
+                layout(None, floating)
+
+                query(*state_request, 'add', '--state', axis)
+                layout(None, expected, axes=axes)
+                key = 'Return' if axis == 'horizontal' else 'KP_Enter'
+                bar_action('fullscreen', single_axis_actions, key)
+                layout(None, [0, 0, output()['width'], output()['height']], full=True, axes=axes)
+                bar_action('unfullscreen', {'minimize', 'unfullscreen'}, key)
+                layout(None, expected, axes=axes)
+                bar_action('unmaximize', single_axis_actions, key)
+                restored = layout(None, floating)
+                record(f'{axis} X11 maximization supports Dock Fill and Window menu fullscreen and restore',
+                       single_axis=expected, restored=rect(restored), window=restored['id'], xid=xid, key=key)
 
             for reason, limits, message in (
                 ('minimum_size', dict(minimum=(700, 180)), 'Window is too large for this tile'),

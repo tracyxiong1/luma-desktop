@@ -61,6 +61,7 @@ ColumnLayout {
             readonly property string tileRestriction: (content.targetInfo.tile_restrictions || {})[operation] || ""
             readonly property string windowTarget: content.windowTarget
             property string handle: ""
+            property int confirmKey: 0
             Layout.fillWidth: true
             visible: operation === "move_to_other_display"
                      ? content.targetInfo.available && !!content.targetInfo.window.can_move_to_other_display
@@ -86,6 +87,7 @@ ColumnLayout {
             function cancel() {
                 if (handle.length) content.bridge.cancelWindowActivation(handle)
                 handle = ""
+                confirmKey = 0
             }
             hoverEnabled: true
             onHoveredChanged: if (hovered && content.menu.pointerGestureActive) forceActiveFocus(Qt.MouseFocusReason)
@@ -95,19 +97,23 @@ ColumnLayout {
                     action, windowTarget, operation, receipt)
                 if (!content.menu.pendingAction.length) content.menu.actionError = "Pointer selection is unavailable."
             }
-            onPressed: {
+            function begin(key = 0) {
                 cancel()
                 handle = content.bridge.beginWindowState(content.menu, action, windowTarget,
                                                         operation, content.bridge.captureInput())
+                if (handle.length) confirmKey = key
             }
-            onClicked: {
+            function complete() {
                 const original = handle
                 handle = ""
+                confirmKey = 0
                 content.menu.pendingAction = original.length
                     ? content.bridge.completeWindowState(content.menu, action, windowTarget,
                                                          operation, original, content.bridge.captureInput()) : ""
                 if (!content.menu.pendingAction.length) content.menu.actionError = "Window changed. Please choose again."
             }
+            onPressed: begin()
+            onClicked: complete()
             Accessible.onPressAction: {
                 cancel()
                 if (!enabled || !visible) return
@@ -116,7 +122,15 @@ ColumnLayout {
                 if (!content.menu.pendingAction.length) content.menu.actionError = "Window action is unavailable."
             }
             Keys.priority: Keys.BeforeItem
-            Keys.onPressed: event => { if (!content.menu.handleMenuKey(event)) event.accepted = false }
+            Keys.onPressed: event => {
+                if (content.menu.handleMenuKey(event)) return
+                event.accepted = event.key === Qt.Key_Return || event.key === Qt.Key_Enter
+                if (event.accepted && !event.isAutoRepeat && enabled && !handle.length) begin(event.key)
+            }
+            Keys.onReleased: event => {
+                event.accepted = event.key === Qt.Key_Return || event.key === Qt.Key_Enter
+                if (event.accepted && !event.isAutoRepeat && confirmKey === event.key) complete()
+            }
             onCanceled: cancel()
             onVisibleChanged: if (!visible) cancel()
             onEnabledChanged: if (!enabled) cancel()
