@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Recover committed Files layouts after actual compositor loss."""
 import argparse
+from contextlib import contextmanager, suppress
 import hashlib
 import importlib.util
 import json
@@ -62,6 +63,21 @@ def by_folder(control, name):
     return next((w for w in files.windows(control) if w['title'] == name + ' — Files'), None)
 
 
+@contextmanager
+def pause_files(pid):
+    fd = os.pidfd_open(pid)
+    try:
+        signal.pidfd_send_signal(fd, signal.SIGSTOP)
+        wait(lambda: '\nState:\tT' in Path(f'/proc/{pid}/status').read_text(), 'owned Files client stopped')
+        yield
+    finally:
+        try:
+            with suppress(ProcessLookupError):
+                signal.pidfd_send_signal(fd, signal.SIGCONT)
+        finally:
+            os.close(fd)
+
+
 def untile_across_shell_replacement(desk, window, path, slot, floating):
     window_id, pid = window['id'], window['pid']
     tile = window['tile']
@@ -78,10 +94,7 @@ def untile_across_shell_replacement(desk, window, path, slot, floating):
         assert files.placement.rect(current) == geometry and current['buffer'] == window['buffer'], current
         assert layout_record(path, slot) == committed
 
-    fd = os.pidfd_open(pid)
-    try:
-        signal.pidfd_send_signal(fd, signal.SIGSTOP)
-        wait(lambda: '\nState:\tT' in Path(f'/proc/{pid}/status').read_text(), 'owned Files client stopped')
+    with pause_files(pid):
         accepted = action(desk, window, 'untile')['window_action']
         assert accepted['action_state'] == 'submitted', accepted
         pending()
@@ -94,9 +107,6 @@ def untile_across_shell_replacement(desk, window, path, slot, floating):
         assert details['shell_last_exit']['pid'] == previous
         assert details['shell_last_exit']['exit_code'] == -signal.SIGKILL
         pending()
-    finally:
-        signal.pidfd_send_signal(fd, signal.SIGCONT)
-        os.close(fd)
 
     restored = mode(desk, window_id, geometry=floating)
     assert restored['pid'] == pid
@@ -104,6 +114,30 @@ def untile_across_shell_replacement(desk, window, path, slot, floating):
     files.activate(desk, restored)
     return dict(window=window_id, files_pid=pid, layout_before=geometry, layout_after=floating,
                 old_shell=previous, new_shell=details['shell_pid'], submitted_action=accepted)
+
+
+def crash_core_before_commit(desk, process, window, path, operation):
+    window_id, pid = window['id'], window['pid']
+    assert not window['layout_pending']
+    saved = path.read_bytes()
+    fields = ('id', 'pid', 'window_generation', 'workspace', 'tile', 'maximized', 'fullscreen',
+              'x', 'y', 'width', 'height', 'buffer')
+    committed = {field: window[field] for field in fields}
+    with pause_files(pid):
+        accepted = action(desk, window, operation)['window_action']
+        assert accepted['action_state'] == 'submitted', accepted
+        pending = files.by_id(desk.control, window_id)
+        assert pending['layout_pending'] and {field: pending[field] for field in fields} == committed, pending
+        assert path.read_bytes() == saved
+        application.stop_core(process, desk.session)
+
+    assert not Path('/proc', str(pid)).exists(), 'old Files process survived Core shutdown'
+    assert path.read_bytes() == saved
+    failure = helpers.read(desk.run/'session.json')['session_failure']
+    assert failure['component'] == 'compositor' and failure['exit_code'] == -signal.SIGKILL
+    assert failure['pid'] == desk.session['compositor_pid']
+    return dict(window=committed, submitted_action=accepted, core_exit=failure, epoch=desk.control.epoch,
+                placement_sha256=hashlib.sha256(saved).hexdigest())
 
 
 def main():
@@ -194,7 +228,7 @@ def main():
                 wait(lambda: files.by_id(control, c['id'])['workspace'] == '2', 'move filled window to another desktop')
                 files.activate(desk, c)
                 action(desk, c, 'fullscreen')
-                mode(desk, c['id'], maximized=True, fullscreen=True)
+                c = mode(desk, c['id'], maximized=True, fullscreen=True)
                 info = checkpoint(desk, path, 3, full)
                 assert info['workspace'] == 2 and files.placement.rect(info) == floating[2]
                 assert helpers.read(path)['version'] == 3
@@ -205,7 +239,9 @@ def main():
                 wait(saved_workspace, 'the fullscreen workspace is durably active')
                 record('tile, fill and fullscreen over fill store separate states together with the original floating rectangles')
                 old_epoch = control.epoch
-                application.stop_core(process, session)
+                interrupted = crash_core_before_commit(desk, process, c, path, 'unfullscreen')
+                record('native exit from fullscreen is pending at Core loss and leaves the layout journal intact',
+                       **interrupted)
         saved = helpers.read(path)
 
         plain = base/'plain-profile'
@@ -233,10 +269,13 @@ def main():
                 c = mode(desk, c['id'], maximized=True, fullscreen=True,
                          geometry=[0, 0, output['width'], output['height']])
                 assert c['workspace'] == '2' and not desk.state()['launch_intents']['recent']
-                assert helpers.read(path) == saved
+                assert c['pid'] != interrupted['window']['pid']
+                assert hashlib.sha256(path.read_bytes()).hexdigest() == interrupted['placement_sha256']
                 for slot, folder in enumerate(folders, 1):
                     assert [row['name'] for row in application.expect_tabs(run, [folder], 0, slot=slot)['rows']] == ['marker.txt']
                 record('first authenticated restore commits all three modes and real file listings before any client input')
+                record('after native Core loss, the uncommitted fullscreen exit was not restored',
+                       restored_window=c['id'], restored_files_pid=c['pid'], workspace=c['workspace'])
 
                 remote = RemoteInput(session, run, control)
                 try:
@@ -307,19 +346,30 @@ def main():
                     mode(desk, b['id'], tile='right')
                     checkpoint(desk, path, 2, right_tile)
                     action(desk, b, 'fullscreen')
-                    mode(desk, b['id'], fullscreen=True)
+                    b = mode(desk, b['id'], fullscreen=True)
                     checkpoint(desk, path, 2, full_over_tile)
+                    interrupted = crash_core_before_commit(desk, process, b, path, 'unfullscreen')
+                    record('authenticated RFB exit from fullscreen over tile is pending at Core loss',
+                           **interrupted)
                 finally:
-                    remote.close(control)
-                application.stop_core(process, session)
+                    if process.poll() is None:
+                        remote.close(control)
+                    elif remote.socket:
+                        remote.socket.close()
 
         run = base/'fullscreen-over-tile'
         with launch(run, home, profile, restore_apps=True, demo=False, extra_args=flags) as (_, session):
             record_build(session)
             with ControlClient(session['runtime']) as control:
+                assert control.epoch != interrupted['epoch']
                 desk = helpers.Desktop(run, session, control)
                 b = wait(lambda: by_folder(control, 'Filled'), 'Files in fullscreen over its right tile')
-                mode(desk, b['id'], fullscreen=True)
+                b = mode(desk, b['id'], fullscreen=True)
+                assert b['pid'] != interrupted['window']['pid']
+                assert hashlib.sha256(path.read_bytes()).hexdigest() == interrupted['placement_sha256']
+                application.expect_tabs(run, [folders[1]], 0, slot=2)
+                record('after RFB Core loss, the new Files window is fullscreen over the saved right tile',
+                       restored_window=b['id'], restored_files_pid=b['pid'])
                 files.activate(desk, b)
                 action(desk, b, 'unfullscreen')
                 right = [area[0] + area[2]//2, area[1], area[2] - area[2]//2, area[3]]
