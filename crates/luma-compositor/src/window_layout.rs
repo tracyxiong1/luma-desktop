@@ -1104,7 +1104,10 @@ impl Luma {
             let moving = layout.transfer_output.is_some();
             let mode_changes = layout_mode(&source.states)
                 != (layout.maximized == (true, true), layout.fullscreen);
-            if layout.layout_frame.is_some() || moving || mode_changes {
+            let leaving_tile = configured_tile.is_none()
+                && layout.applied_tile.is_some()
+                && has_tiled_edge(&source.states);
+            if layout.layout_frame.is_some() || moving || mode_changes || leaving_tile {
                 let frame = layout.layout_frame.get_or_insert(LayoutFrame {
                     source,
                     keeps_source_output: false,

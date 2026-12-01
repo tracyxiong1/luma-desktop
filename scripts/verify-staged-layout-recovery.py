@@ -102,6 +102,23 @@ def exercise(launch, base, home, profile, binary, remote_input, result):
                 assert rect(checkpoint(None)) == rect(original)
                 result['checks'].append('the presented earlier tile reaches durable storage before the newer Fill')
 
+                activate_window_menu(control,run,original['id'],desk.send,operation='tile_top_right')
+                checkpoint(TILE)
+                tiled = window()
+                assert tiled['tile'] == 'top_right' and not tiled['layout_pending']
+                tile_journal = placement.read_bytes()
+                activate_window_menu(control,run,original['id'],desk.send,operation='untile',
+                                     inspect_action=lambda _: send('hold'))
+                send('sync')
+                send('ack_without_buffer')
+                held = result['tile_with_empty_untile'] = window()
+                assert held['layout_pending'] and held['tile'] == 'top_right', held
+                assert rect(held) == rect(tiled) and held['buffer'] == tiled['buffer']
+                assert placement.read_bytes() == tile_journal
+                send('draw_held')
+                assert rect(checkpoint(None)) == rect(original)
+                result['checks'].append('restoring a tile preserves its checkpoint until the floating buffer is committed')
+
                 def present_earlier_fill():
                     send('hold')
                     send('maximize')

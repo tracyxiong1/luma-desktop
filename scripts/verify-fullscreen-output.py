@@ -139,6 +139,55 @@ def exercise(desk, fixture, result, record):
         send('unmaximize 0')
         assert rect(layout(0,False)) == rect(original)
         record('bare Fill acknowledgement keeps the earlier tile until the client draws Fill')
+
+        def tile_again():
+            activate_window_menu(desk.control,desk.run,original['id'],desk.send,operation='tile_top_right')
+            tiled = layout(0,False)
+            assert tiled['tile'] == 'top_right' and rect(tiled) == expected_tile, tiled
+            return tiled
+
+        def hold_tile_until_draw(previous, label):
+            send('ack_without_buffer 0')
+            held = result[label] = window(0)
+            assert held['layout_pending'] and held['tile'] == 'top_right', held
+            assert (held['id'],rect(held),held['buffer']) == (previous['id'],rect(previous),previous['buffer'])
+            capture_layout(label+'.png',held)
+
+        tiled = tile_again()
+        activate_window_menu(desk.control,desk.run,original['id'],desk.send,operation='untile',
+                             inspect_action=lambda _: send('hold 0'))
+        send('sync 0')
+        hold_tile_until_draw(tiled,'untile_without_buffer')
+        send('draw_held 0')
+        restored = layout(0,False)
+        assert restored['id'] == original['id'] and restored['tile'] is None and rect(restored) == rect(original)
+        record('the Dock restore keeps the tile until the client draws the floating rectangle')
+
+        tiled = tile_again()
+        x,y = tiled['x']+160,tiled['y']+24
+        press_count = client()['windows'][0]['presses']
+        send('hold 0')
+        desk.send('mousemove',x,y,'mousedown',1)
+        try:
+            wait(lambda: client()['windows'][0]['presses'] == press_count+1,
+                 'the tiled surface receives the real drag press')
+            send('move 0')
+            desk.send('mousemove',x-160,y+60)
+            wait(lambda: window(0)['layout_pending'], 'the real title drag configures the floating size')
+            send('sync 0')
+            hold_tile_until_draw(tiled,'drag_without_buffer')
+            last = (x-300,y+150)
+            desk.send('mousemove',*last)
+            assert rect(window(0)) == rect(tiled)
+            send('draw_held 0')
+            detached = result['detached_with_buffer'] = layout(0,False)
+            anchor = (160*(original['width']-1)/tiled['width'],24)
+            expected = [int(last[0]-anchor[0]+0.5),last[1]-anchor[1],
+                        original['width'],original['height']]
+            assert detached['id'] == original['id'] and detached['tile'] is None and rect(detached) == expected
+        finally:
+            desk.send('mouseup',1)
+        record('dragging a tile waits for floating contents and then follows the latest pointer position')
         return
 
     left, right = outputs
