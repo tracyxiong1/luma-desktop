@@ -94,9 +94,13 @@ def exercise(desk, fixture, result, record):
         result['mapped_pending'] = pinned(original)
         pending = result['mapped_target_scale'] = client_window(0)
         assert pending['configure_scale'] == expected, (expected, pending)
+        send('ack_without_buffer 0')
+        after_ack = result['mapped_ack_without_buffer'] = window(0)
+        assert after_ack['layout_pending'], after_ack
+        pinned(original)
         expect_drawn_on(0, (original['x']+original['width']//2, original['y']+original['height']//2),
                         (32,64,96), 'fullscreen-pending.png')
-        record('the pending mapped transfer advertises its destination scale while leaving the source interactive')
+        record('the pending transfer keeps the source interactive after an ack without a replacement buffer')
 
         send('unfullscreen 0')
         pinned(original)
@@ -111,7 +115,9 @@ def exercise(desk, fixture, result, record):
         send('fullscreen_on 0 '+right['name'])
         pending = client_window(0)
         assert pending['configure_scale'] == expected, pending
-        send('ack_latest 0')
+        send('ack_without_buffer 0')
+        pinned(original)
+        send('draw_held 0')
         full = result['mapped_full'] = layout(0, True)
         pixels = [int(right[axis]*right['scale']+0.5) for axis in ('width','height')]
         assert full['id'] == original['id'] and rect(full) == rect(right), full
@@ -135,6 +141,20 @@ def exercise(desk, fixture, result, record):
         send('unfullscreen 0')
         assert rect(layout(0, False)) == rect(original)
         record('the Dock moves the mapped fullscreen window back at primary scale and preserves its floating rectangle')
+
+        send('hold 0')
+        send('fullscreen_on 0 '+right['name'])
+        send('ack_without_buffer 0')
+        pinned(original)
+        send('viewport_held 0')
+        viewport = result['mapped_viewport_commit'] = layout(0, True)
+        assert viewport['id'] == original['id'] and rect(viewport) == rect(right), viewport
+        assert viewport['buffer'] == original['buffer'], viewport
+        send('fullscreen_on 0 '+left['name'])
+        assert rect(layout(0, True)) == rect(left)
+        send('unfullscreen 0')
+        assert rect(layout(0, False)) == rect(original)
+        record('a committed viewport can prepare the destination frame while reusing the attached buffer')
 
         send('prepare 2')
         assert client_window()['preferred_scale'] == 120
@@ -284,6 +304,16 @@ def exercise(desk, fixture, result, record):
     send('ack_latest 0')
     transferred = result['user_transfer'] = layout(0, True)
     assert rect(transferred) == rect(right) and transferred['id'] == original['id'], transferred
+    send('hold 0')
+    send('fullscreen_on 0 '+left['name'])
+    pinned(transferred)
+    send('ack_without_buffer 0')
+    same_surface = result['equivalent_fullscreen_transfer'] = layout(0, True)
+    assert rect(same_surface) == rect(left) and same_surface['buffer'] == transferred['buffer'], same_surface
+    send('fullscreen_on 0 '+right['name'])
+    send('ack_latest 0')
+    assert rect(layout(0, True)) == rect(right)
+    record('an already suitable fullscreen buffer can move between identical outputs without being reattached')
     send('unfullscreen 0')
     assert rect(layout(0, False)) == rect(restored)
     record('an explicit Dock display move keeps its destination when the client also requests fullscreen')

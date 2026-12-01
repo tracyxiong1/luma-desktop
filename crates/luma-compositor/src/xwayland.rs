@@ -74,7 +74,7 @@ impl XWaylandShellHandler for Luma {
             self.handle_first_map(&window);
             // The first buffer can precede its X11 association; it needs the same
             // layout application as a later wl_surface commit.
-            self.apply_window_layout(&window);
+            self.apply_x11_layout(&window);
         }
         self.needs_redraw = true;
     }

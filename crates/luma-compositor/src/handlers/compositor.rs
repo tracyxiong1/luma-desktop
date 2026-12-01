@@ -1,7 +1,7 @@
 // Adapted from Smithay Smallvil v0.7.0; see licenses/Smithay-MIT.txt.
 use crate::{grabs::resize_grab, state::ClientState, Luma};
 use smithay::{
-    backend::renderer::utils::on_commit_buffer_handler,
+    backend::renderer::utils::{on_commit_buffer_handler, with_renderer_surface_state},
     delegate_compositor, delegate_shm,
     reexports::wayland_server::{
         protocol::{wl_buffer, wl_surface::WlSurface},
@@ -10,8 +10,8 @@ use smithay::{
     wayland::{
         buffer::BufferHandler,
         compositor::{
-            get_parent, is_sync_subsurface, CompositorClientState, CompositorHandler,
-            CompositorState,
+            get_parent, is_sync_subsurface, with_states, BufferAssignment, CompositorClientState,
+            CompositorHandler, CompositorState, SurfaceAttributes,
         },
         seat::WaylandFocus,
         shm::{ShmHandler, ShmState},
@@ -49,6 +49,21 @@ impl CompositorHandler for Luma {
     fn commit(&mut self, surface: &WlSurface) {
         self.frame_trace.commit();
         self.needs_redraw = true;
+        let buffer_attached = with_states(surface, |states| {
+            matches!(
+                states
+                    .cached_state
+                    .get::<SurfaceAttributes>()
+                    .current()
+                    .buffer,
+                Some(BufferAssignment::NewBuffer(_))
+            )
+        });
+        let previous_view = if buffer_attached {
+            None
+        } else {
+            with_renderer_surface_state(surface, |state| state.view()).flatten()
+        };
         on_commit_buffer_handler::<Self>(surface);
         if !is_sync_subsurface(surface) {
             let mut root = surface.clone();
@@ -91,7 +106,15 @@ impl CompositorHandler for Luma {
                 }
                 if !self.defer_startup_fit(&window) {
                     self.handle_first_map(&window);
-                    self.apply_window_layout(&window);
+                    // A viewport change can prepare new contents using the
+                    // same buffer. A commit on a child surface cannot do that
+                    // for an acknowledged layout on the root.
+                    let root_contents_committed = *surface == root
+                        && (buffer_attached
+                            || with_renderer_surface_state(surface, |state| state.view())
+                                .flatten()
+                                != previous_view);
+                    self.apply_window_layout(&window, root_contents_committed);
                 }
                 if self.remote_key_redraw.waiting()
                     && window.toplevel().is_some()

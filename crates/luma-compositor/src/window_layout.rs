@@ -12,7 +12,7 @@ use smithay::{
     utils::{Logical, Point, Rectangle, Serial, Size},
     wayland::{
         compositor::with_states,
-        shell::xdg::{ToplevelSurface, XdgToplevelSurfaceData},
+        shell::xdg::{ToplevelState, ToplevelStateSet, ToplevelSurface, XdgToplevelSurfaceData},
     },
     xwayland::xwm::WmWindowType,
 };
@@ -129,10 +129,15 @@ impl WindowFit {
     }
 }
 
-fn has_tiled_edge(top: &ToplevelSurface) -> bool {
-    let states = top.current_state().states;
+fn has_tiled_edge(states: &ToplevelStateSet) -> bool {
     states.contains(xdg_toplevel::State::TiledLeft)
         || states.contains(xdg_toplevel::State::TiledRight)
+}
+
+#[derive(Clone)]
+struct TransferFrame {
+    source: ToplevelState,
+    needs_contents: bool,
 }
 
 #[derive(Clone, Default)]
@@ -153,6 +158,7 @@ pub struct WindowLayout {
     pub(crate) output: Option<Output>,
     pub(crate) transfer_output: Option<Output>,
     pub(crate) fullscreen_transfer: bool,
+    transfer_frame: Option<TransferFrame>,
     pub(crate) before_output_fit: Option<Size<i32, Logical>>,
 }
 
@@ -686,19 +692,28 @@ impl Luma {
     }
 
     pub fn window_is_maximized(&self, window: &Window) -> bool {
-        window.toplevel().is_some_and(|top| {
-            top.current_state()
-                .states
-                .contains(xdg_toplevel::State::Maximized)
-        }) || self.x11_applied_layout(window).0 == (true, true)
+        self.presented_wayland_states(window)
+            .is_some_and(|states| states.contains(xdg_toplevel::State::Maximized))
+            || self.x11_applied_layout(window).0 == (true, true)
     }
 
     pub fn window_is_fullscreen(&self, window: &Window) -> bool {
-        window.toplevel().is_some_and(|top| {
-            top.current_state()
-                .states
-                .contains(xdg_toplevel::State::Fullscreen)
-        }) || self.x11_applied_layout(window).1
+        self.presented_wayland_states(window)
+            .is_some_and(|states| states.contains(xdg_toplevel::State::Fullscreen))
+            || self.x11_applied_layout(window).1
+    }
+
+    fn presented_wayland_states(&self, window: &Window) -> Option<ToplevelStateSet> {
+        let top = window.toplevel()?;
+        Some(
+            self.window_layouts
+                .get(window)
+                .and_then(|layout| layout.transfer_frame.as_ref())
+                .map_or_else(
+                    || top.current_state().states,
+                    |frame| frame.source.states.clone(),
+                ),
+        )
     }
 
     pub(crate) fn fullscreen_ancestor<'a>(&'a self, mut window: &'a Window) -> Option<&'a Window> {
@@ -728,7 +743,12 @@ impl Luma {
     }
 
     pub fn window_tile(&self, window: &Window) -> Option<Tile> {
-        if window.x11_surface().is_none() && !window.toplevel().is_some_and(has_tiled_edge) {
+        if window.x11_surface().is_none()
+            && !self
+                .presented_wayland_states(window)
+                .as_ref()
+                .is_some_and(has_tiled_edge)
+        {
             return None;
         }
         self.window_layouts
@@ -1030,6 +1050,31 @@ impl Luma {
                 .or(configured_floating_fit)
                 .or(floating)
         };
+        let source = self.window_output(window);
+        if layout.transfer_output.is_some() && self.mapped_windows.contains(window) {
+            let frame = layout.transfer_frame.get_or_insert_with(|| TransferFrame {
+                source: top.current_state(),
+                needs_contents: false,
+            });
+            let scale_changes = source
+                .zip(output.as_ref())
+                .is_some_and(|(source, destination)| {
+                    source.current_scale().fractional_scale()
+                        != destination.current_scale().fractional_scale()
+                });
+            let source_states = &frame.source.states;
+            let source_size = frame.source.size.unwrap_or_else(|| window.geometry().size);
+            frame.needs_contents = scale_changes
+                || rect.is_some_and(|target| target.size != source_size)
+                || source_states.contains(xdg_toplevel::State::Fullscreen) != layout.fullscreen
+                || source_states.contains(xdg_toplevel::State::Maximized)
+                    != (layout.maximized == (true, true))
+                || has_tiled_edge(source_states) != configured_tile.is_some();
+        } else if let Some(frame) = layout.transfer_frame.as_mut() {
+            // Keep presenting the source states until the superseding
+            // configure commits even after canceling the destination.
+            frame.needs_contents = false;
+        }
         top.with_pending_state(|state| {
             if layout.maximized == (true, true) {
                 state.states.set(xdg_toplevel::State::Maximized);
@@ -1085,7 +1130,7 @@ impl Luma {
         self.needs_redraw = true;
     }
 
-    pub fn apply_window_layout(&mut self, window: &Window) {
+    pub fn apply_window_layout(&mut self, window: &Window, root_contents_committed: bool) {
         if window.x11_surface().is_some() {
             self.apply_x11_layout(window);
             return;
@@ -1113,7 +1158,15 @@ impl Luma {
             .pending
             .is_none_or(|pending| current.is_some_and(|current| current >= pending));
         let transferring = layout.transfer_output.is_some();
-        if transferring && !latest_committed {
+        if (transferring || layout.transfer_frame.is_some()) && !latest_committed {
+            return;
+        }
+        if layout
+            .transfer_frame
+            .as_ref()
+            .is_some_and(|frame| frame.needs_contents)
+            && !root_contents_committed
+        {
             return;
         }
         let layout_committed = latest_committed && layout.pending.is_some();
@@ -1166,6 +1219,9 @@ impl Luma {
             layout.applied_tile = layout.configured_tile;
             layout.pending = None;
             layout.waiting_for_tile_buffer = false;
+            if layout.transfer_frame.take().is_some() {
+                self.window_layouts.get_mut(window).unwrap().transfer_frame = None;
+            }
         }
         if transferring {
             self.commit_display_transfer(window, &mut layout);
@@ -1178,11 +1234,11 @@ impl Luma {
         } else if let Some(drag) = layout.drag_restore {
             layout
                 .applied_tile
-                .filter(|_| has_tiled_edge(top))
+                .filter(|_| has_tiled_edge(&top.current_state().states))
                 .map(|(_, rect)| rect.loc)
                 .or_else(|| latest_committed.then(|| drag.location(size)))
         } else if let Some((_, rect)) = layout.applied_tile {
-            has_tiled_edge(top).then_some(rect.loc)
+            has_tiled_edge(&top.current_state().states).then_some(rect.loc)
         } else if !latest_committed && layout.configured_tile.is_some() {
             // An older floating commit must not move a dragged window back
             // to its original location before the tile configure is applied.

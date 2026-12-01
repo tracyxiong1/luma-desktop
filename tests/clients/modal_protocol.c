@@ -397,6 +397,21 @@ int main(void) {
             else if (!strcmp(op,"move")) xdg_toplevel_move(w->top,input_seat,press_serial);
             else if (!strcmp(op,"hold")) {
                 w->hold_configures = true; w->first_held = w->last_held = 0;
+            } else if (!strcmp(op,"ack_without_buffer")) {
+                if (!w->hold_configures || !w->last_held) abort();
+                xdg_surface_ack_configure(w->xdg,w->last_held);
+                w->first_held = w->last_held = 0;
+                wl_surface_commit(w->surface);
+            } else if (!strcmp(op,"draw_held")) {
+                if (!w->hold_configures || w->last_held) abort();
+                w->hold_configures = false;
+                draw(w);
+            } else if (!strcmp(op,"viewport_held")) {
+                if (!w->hold_configures || w->last_held || !w->viewport ||
+                    w->configured_width < 1 || w->configured_height < 1) abort();
+                w->hold_configures = false;
+                wp_viewport_set_destination(w->viewport,w->configured_width,w->configured_height);
+                wl_surface_commit(w->surface);
             } else if (!strcmp(op,"ack_first") || !strcmp(op,"ack_latest")) {
                 bool latest = !strcmp(op,"ack_latest");
                 uint32_t serial = latest ? w->last_held : w->first_held;

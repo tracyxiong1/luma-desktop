@@ -103,7 +103,7 @@ impl Luma {
                 }
                 state.startup_fits.remove(&waiting);
                 state.handle_first_map(&waiting);
-                state.apply_window_layout(&waiting);
+                state.apply_window_layout(&waiting, false);
                 state.needs_redraw = true;
                 TimeoutAction::Drop
             })
