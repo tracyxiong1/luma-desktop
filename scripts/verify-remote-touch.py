@@ -294,7 +294,9 @@ def exercise(desk, browser, uri, args, result, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--case', choices=('all', 'tap', 'drag'), default='all')
-    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    builds = parser.add_mutually_exclusive_group()
+    builds.add_argument('--profile', choices=('debug', 'release'))
+    builds.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='remote-touch-',dir=ROOT/'.local/verification'))
     print(base, flush=True)
@@ -314,6 +316,9 @@ def main():
     try:
         launcher = None
         product, bundle = ROOT, None
+        flags = ['--with-gtk', '--with-x11']
+        if args.profile:
+            flags += ['--profile', args.profile]
         if args.installed_bundle:
             store, name = args.installed_bundle
             releases = Releases(Path(store))
@@ -324,12 +329,12 @@ def main():
         result['viewer_sha256'] = hashlib.sha256((product/'remote/viewer.js').read_bytes()).hexdigest()
         with FIXTURES['LAUNCH'](run, home, None, remote=True, launcher=launcher,
                                 extra_env={'LUMA_GTK_FILE_DRAG': uri+'\r\n'},
-                                extra_args=['--with-gtk', '--with-x11']) as (process, session), \
+                                extra_args=flags) as (process, session), \
                 ControlClient(session['runtime']) as control, sync_playwright() as playwright, ExitStack() as cleanup:
             result['compositor_build'] = session['compositor_build']
-            if bundle:
-                executable = Path(f"/proc/{session['compositor_pid']}/exe").resolve(strict=True)
-                assert executable == product/'target'/bundle['profile']/'luma-compositor'
+            profile = bundle['profile'] if bundle else args.profile or 'debug'
+            executable = Path(f"/proc/{session['compositor_pid']}/exe").resolve(strict=True)
+            assert executable == product/'target'/profile/'luma-compositor'
             browser = BrowserFixture(run, playwright)
             cleanup.callback(browser.close)
             exercise(FIXTURES['Viewer'](browser.page,run,session,control), browser, uri, args, result, record)

@@ -372,8 +372,8 @@ impl ShellInput {
         self.gestures.reset_after_physical_cleanup();
     }
 
-    pub(crate) fn cancel_held_key(&mut self, code: u32) {
-        self.gestures.cancel_held_key(code);
+    pub(crate) fn cancel_held(&mut self, kind: GestureKind, code: u32) {
+        self.gestures.cancel_held(kind, code);
     }
 
     pub(crate) fn cancelled_host_keys(

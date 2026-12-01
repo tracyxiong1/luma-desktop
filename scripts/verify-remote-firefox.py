@@ -367,6 +367,80 @@ def exercise_firefox(desk, browser, run, browser_home, record):
     leave_window_menu()
     record('Firefox disconnect clears held Enter and reconnect returns to the original Notes and its menu')
 
+    def pointer_center(box):
+        canvas = page.locator('canvas').bounding_box()
+        output = control.state()['state']['outputs'][0]
+        return (canvas['x'] + (box['x'] + box['width']/2) * canvas['width']/output['width'],
+                canvas['y'] + (box['y'] + box['height']/2) * canvas['height']/output['height'])
+
+    def fill_point():
+        row = next(row for row in window_menu()['actions'] if row['name'] == 'Fill')
+        assert row['visible'] and row['enabled']
+        return pointer_center(row['geometry'])
+
+    def restore_from_fill(actor):
+        wait(lambda: not window_menu()['visible'] and desk.window(APP)['maximized']
+             and not desk.window(APP)['layout_pending'], 'a fresh pointer release fills the original window')
+        accepted = shell_state()['window_actions']['last']
+        assert accepted['status'] == 'accepted' and accepted['actor'] == actor and accepted['window'] == str(first_window)
+        leave_window_menu()
+        focus_window_action('Restore from Fill')
+        page.keyboard.press('Enter')
+        wait(lambda: not window_menu()['visible'] and not desk.window(APP)['maximized']
+             and not desk.window(APP)['layout_pending'], 'restore the original floating window after the pointer check')
+        leave_window_menu()
+
+    pointer_lease = desk.leases[-1]
+    opening = focus_window_action('Fill')
+    position = fill_point()
+    page.mouse.move(*position)
+    page.mouse.down()
+    pressed = wait(lambda: state if (state := shell_state()['window_actions'])['pending'] == 1
+                   and held() == [0, 1] else None, 'Firefox holds the original Window menu button')
+    page.locator('#fit').focus()
+    wait_for_cancellation(pressed['last'])
+    assert window_menu()['visible'] and window_menu()['opening'] == opening
+    page.mouse.up()
+    page.locator('canvas').focus()
+    page.mouse.click(*position)
+    restore_from_fill('input')
+    assert desk.leases[-1] == pointer_lease and notes()['text'] == '你好-fox'
+    record('Firefox toolbar focus cancels a held Window menu click, and a fresh click confirms')
+
+    def drag_to_fill():
+        editor()
+        header = pointer_center(shell_state()['top_panel']['window_button'])
+        page.mouse.move(*header)
+        trace_start = len(input_frames)
+        page.mouse.down()
+        wait(lambda: (menu := window_menu())['visible'] and menu['native_focused']
+             and menu['pointer_gesture'] and menu['page'] == 'window'
+             and any(action['name'] == 'Fill' for action in menu['actions']),
+             'the real header press arms a Window menu drag')
+        position = fill_point()
+        page.mouse.move(*position, steps=3)
+        try:
+            wait(lambda: window_menu()['focused_action'] == 'Fill' and held() == [0, 1],
+                 'the original held header gesture reaches Fill')
+        except AssertionError:
+            trace = dict(header=header, target=position, held=held(), menu=window_menu(),
+                         browser_focus=page.evaluate('document.activeElement.tagName'),
+                         events=page.evaluate('window.focusEvents.slice(-20)'), frames=input_frames[trace_start:])
+            (run/'firefox-menu-drag-trace.json').write_text(json.dumps(trace,indent=2)+'\n')
+            raise
+
+    drag_to_fill()
+    previous = shell_state()['window_actions']['last']
+    page.locator('#fit').focus()
+    wait_for_cancellation(previous)
+    wait(lambda: not window_menu()['visible'], 'cancelling the held header gesture dismisses its popup')
+    page.mouse.up()
+    drag_to_fill()
+    page.mouse.up()
+    restore_from_fill('pointer_menu_release')
+    assert desk.leases[-1] == pointer_lease and notes()['text'] == '你好-fox'
+    record('Firefox toolbar focus cancels a header-to-Fill drag, and a fresh drag confirms')
+
     def viewport_geometry():
         return page.locator('#desktop').evaluate('''desktop => {
           const r=desktop.getBoundingClientRect();

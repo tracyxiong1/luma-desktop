@@ -539,8 +539,8 @@ impl<O: Copy + Eq> GestureTracker<O> {
     }
 
     /// Withdraw confirmation before routing the browser's cleanup release.
-    pub fn cancel_held_key(&mut self, code: u32) {
-        let Some(held) = self.held.get_mut(&(GestureKind::Key, code)) else {
+    pub fn cancel_held(&mut self, kind: GestureKind, code: u32) {
+        let Some(held) = self.held.get_mut(&(kind, code)) else {
             return;
         };
         held.cancelled = true;
@@ -959,7 +959,7 @@ mod tests {
         let mut tracker = Tracker::new();
         let enter = key(&mut tracker, origin, 28, true, now);
         let space = key(&mut tracker, origin, 57, true, now);
-        tracker.cancel_held_key(28);
+        tracker.cancel_held(GestureKind::Key, 28);
         let enter_up = key(&mut tracker, origin, 28, false, now);
         let space_up = key(&mut tracker, origin, 57, false, now);
         assert_eq!(
@@ -1191,6 +1191,36 @@ mod pointer_menu_tests {
             GestureError::Spent
         );
         t.consume_menu_release(p, r, Some(1), now).unwrap();
+    }
+
+    #[test]
+    fn pointer_cleanup_cancels_a_reserved_menu_release_and_preserves_the_held_key() {
+        let mut tracker = GestureTracker::default();
+        let now = Instant::now();
+        let origin = Some(1);
+        let press = edge(&mut tracker, true, now);
+        tracker.reserve_menu_press(press, origin, now).unwrap();
+        let key_down = tracker
+            .observe(origin, GestureKind::Key, 28, true, now)
+            .unwrap();
+        tracker.cancel_held(GestureKind::Button, FIRST_BUTTON_CODE);
+        let release = edge(&mut tracker, false, now);
+        assert_eq!(
+            tracker.consume_menu_release(press, release, origin, now),
+            Err(GestureError::Cancelled)
+        );
+        let key_up = tracker
+            .observe(origin, GestureKind::Key, 28, false, now)
+            .unwrap();
+        assert!(tracker.consume_pair(key_down, key_up, origin, now).is_ok());
+        let fresh_press = edge(&mut tracker, true, now);
+        tracker
+            .reserve_menu_press(fresh_press, origin, now)
+            .unwrap();
+        let fresh_release = edge(&mut tracker, false, now);
+        assert!(tracker
+            .consume_menu_release(fresh_press, fresh_release, origin, now)
+            .is_ok());
     }
     #[test]
     fn old_held_openings_do_not_gain_menu_release_authority() {

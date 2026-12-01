@@ -93,7 +93,8 @@ impl Luma {
                     }
                 }
                 if !pressed && self.system_keys.remote_key_cleanup {
-                    self.shell_input.cancel_held_key(code);
+                    self.shell_input
+                        .cancel_held(crate::shell_gestures::GestureKind::Key, code);
                 }
                 let gesture = self.shell_input.observe(
                     origin,

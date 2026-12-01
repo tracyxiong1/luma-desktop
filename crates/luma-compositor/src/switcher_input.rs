@@ -10,6 +10,7 @@ use crate::{
     dock_keyboard::ShellEntryTarget,
     grouped_work::{RailKey, WORK_RAIL_SHORTCUT},
     ime_gate::KeyEvent,
+    shell_gestures::{GestureKind, FIRST_BUTTON_CODE},
     Luma,
 };
 
@@ -227,8 +228,10 @@ impl Luma {
         if self.system_keys.is_cancel_marker(event.code) {
             if pressed {
                 if event.code.raw() == POINTER_CANCEL_KEY {
-                    if self.pressed_pointer_buttons.contains(&0x110) {
+                    if self.pressed_pointer_buttons.contains(&FIRST_BUTTON_CODE) {
                         // Withdraw the target before the browser's synthetic release.
+                        self.shell_input
+                            .cancel_held(GestureKind::Button, FIRST_BUTTON_CODE);
                         self.retire_xwayland_file_drag_input(event.time);
                         self.cancel_client_drag(event.time);
                         self.cancel_tile_drag();
