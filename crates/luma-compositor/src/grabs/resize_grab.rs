@@ -88,15 +88,14 @@ impl Luma {
             return false;
         };
         let wayland = window.toplevel().map(|top| {
-            let painted_size = ResizeSurfaceState::with(top.wl_surface(), |state| match *state {
-                ResizeSurfaceState::Resizing { painted_size, .. } => painted_size,
-                _ => window.geometry().size,
-            });
-            (top, painted_size)
+            (
+                top,
+                ResizeSurfaceState::last_painted(top.wl_surface(), initial_rect.size),
+            )
         });
         // The cancelled grab drains the old press with no client focus.
         self.cancel_window_interactions(&window);
-        if let Some((top, painted_size)) = wayland {
+        if let Some((top, last_painted)) = wayland {
             if self.mapped_windows.contains(&window)
                 && !self.window_is_constrained(&window)
                 && !self
@@ -114,7 +113,9 @@ impl Luma {
                         edges,
                         initial_rect,
                         final_configure,
-                        restoring: Some(painted_size),
+                        target_size: initial_rect.size,
+                        last_painted,
+                        save_placement: false,
                     };
                 });
                 self.needs_redraw = true;
@@ -156,7 +157,7 @@ impl ResizeSurfaceGrab {
                 *state = ResizeSurfaceState::Resizing {
                     edges,
                     initial_rect,
-                    painted_size: initial_rect.size,
+                    last_painted: PaintedSize::initial(initial_rect.size),
                 };
             });
         }
@@ -285,6 +286,10 @@ impl PointerGrab<Luma> for ResizeSurfaceGrab {
         const BTN_LEFT: u32 = 0x110;
 
         if !handle.current_pressed().contains(&BTN_LEFT) {
+            let last_painted = self.window.toplevel().map_or_else(
+                || PaintedSize::initial(self.initial_rect.size),
+                |top| ResizeSurfaceState::last_painted(top.wl_surface(), self.initial_rect.size),
+            );
             // No more buttons are pressed, release the grab.
             handle.unset_grab(self, data, event.serial, event.time, true);
 
@@ -309,7 +314,9 @@ impl PointerGrab<Luma> for ResizeSurfaceGrab {
                     edges: self.edges,
                     initial_rect: self.initial_rect,
                     final_configure,
-                    restoring: None,
+                    target_size: self.last_window_size,
+                    last_painted,
+                    save_placement: true,
                 };
             });
         }
@@ -428,6 +435,26 @@ pub(crate) fn in_progress(surface: &WlSurface) -> bool {
     })
 }
 
+#[derive(Debug, Clone, Copy, Eq, PartialEq)]
+struct PaintedSize {
+    actual: Size<i32, Logical>,
+    requested: Option<Size<i32, Logical>>,
+}
+
+impl PaintedSize {
+    fn initial(actual: Size<i32, Logical>) -> Self {
+        Self {
+            actual,
+            requested: None,
+        }
+    }
+
+    fn satisfies(self, actual: Size<i32, Logical>, target: Size<i32, Logical>) -> bool {
+        // Some clients round the requested size to an application-specific grid.
+        self.actual == actual && (self.actual == target || self.requested == Some(target))
+    }
+}
+
 /// State of the resize operation.
 ///
 /// It is stored inside of WlSurface,
@@ -440,15 +467,16 @@ enum ResizeSurfaceState {
         edges: ResizeEdge,
         /// The initial window size and location.
         initial_rect: Rectangle<i32, Logical>,
-        painted_size: Size<i32, Logical>,
+        last_painted: PaintedSize,
     },
     /// The pointer was released, but the client may still commit earlier sizes.
     WaitingForLastCommit {
         edges: ResizeEdge,
         initial_rect: Rectangle<i32, Logical>,
         final_configure: Serial,
-        /// The last painted size while cancelling an in-flight resize.
-        restoring: Option<Size<i32, Logical>>,
+        target_size: Size<i32, Logical>,
+        last_painted: PaintedSize,
+        save_placement: bool,
     },
 }
 
@@ -465,56 +493,64 @@ impl ResizeSurfaceState {
         })
     }
 
+    fn last_painted(surface: &WlSurface, fallback: Size<i32, Logical>) -> PaintedSize {
+        Self::with(surface, |state| match *state {
+            Self::Resizing { last_painted, .. } => last_painted,
+            _ => PaintedSize::initial(fallback),
+        })
+    }
+
     fn commit(
         &mut self,
         committed: Option<Serial>,
-        size: Size<i32, Logical>,
+        size: PaintedSize,
         painted: bool,
     ) -> Option<(ResizeEdge, Rectangle<i32, Logical>, bool)> {
         match *self {
             Self::Resizing {
                 edges,
                 initial_rect,
-                painted_size,
+                ..
             } => {
-                if painted && size != painted_size {
-                    *self = Self::Resizing {
-                        edges,
-                        initial_rect,
-                        painted_size: size,
-                    };
+                if !painted {
+                    return None;
                 }
+                *self = Self::Resizing {
+                    edges,
+                    initial_rect,
+                    last_painted: size,
+                };
                 Some((edges, initial_rect, false))
             }
             Self::WaitingForLastCommit {
                 edges,
                 initial_rect,
                 final_configure,
-                restoring,
+                target_size,
+                last_painted,
+                save_placement,
             } => {
-                // A client can skip configures. Keep the opposite edge anchored
-                // until the release configure or a newer one actually commits.
                 let final_commit = committed.is_some_and(|serial| serial >= final_configure);
-                if let Some(painted_size) = restoring {
-                    if !painted
-                        && (!final_commit || size != initial_rect.size || painted_size != size)
-                    {
-                        return None;
-                    }
-                    if painted && !final_commit {
-                        *self = Self::WaitingForLastCommit {
-                            edges,
-                            initial_rect,
-                            final_configure,
-                            restoring: Some(size),
-                        };
-                    }
+                // An acknowledgement alone does not change the displayed size.
+                // Reuse only a frame that already satisfies the final request.
+                if !painted && (!final_commit || !last_painted.satisfies(size.actual, target_size))
+                {
+                    return None;
                 }
                 if final_commit {
                     *self = Self::Idle;
+                } else {
+                    *self = Self::WaitingForLastCommit {
+                        edges,
+                        initial_rect,
+                        final_configure,
+                        target_size,
+                        last_painted: size,
+                        save_placement,
+                    };
                 }
 
-                Some((edges, initial_rect, final_commit && restoring.is_none()))
+                Some((edges, initial_rect, final_commit && save_placement))
             }
             Self::Idle => None,
         }
@@ -530,18 +566,26 @@ pub fn handle_commit(data: &mut Luma, surface: &WlSurface, painted: bool) -> Opt
         .cloned()?;
 
     let location = data.space.element_location(&window)?;
-    let committed = compositor::with_states(surface, |states| {
-        states
+    let (committed, requested) = compositor::with_states(surface, |states| {
+        let attributes = states
             .data_map
             .get::<XdgToplevelSurfaceData>()
             .unwrap()
             .lock()
-            .unwrap()
-            .current_serial
+            .unwrap();
+        (attributes.current_serial, attributes.current.size)
     });
     let size = window.geometry().size;
-    let (edges, initial_rect, save) =
-        ResizeSurfaceState::with(surface, |state| state.commit(committed, size, painted))?;
+    let (edges, initial_rect, save) = ResizeSurfaceState::with(surface, |state| {
+        state.commit(
+            committed,
+            PaintedSize {
+                actual: size,
+                requested,
+            },
+            painted,
+        )
+    })?;
     let mut anchored = location;
     if edges.contains(ResizeEdge::LEFT) {
         anchored.x = initial_rect.loc.x + initial_rect.size.w - size.w;
@@ -566,43 +610,52 @@ mod tests {
     #[test]
     fn release_retains_anchor_until_the_final_or_newer_serial_commits() {
         let initial_rect = Rectangle::new((10, 20).into(), (640, 480).into());
+        let earlier_frame = PaintedSize::initial((600, 440).into());
+        let final_frame = PaintedSize::initial((540, 400).into());
         let waiting = ResizeSurfaceState::WaitingForLastCommit {
             edges: ResizeEdge::TOP_LEFT,
             initial_rect,
             final_configure: Serial::from(1),
-            restoring: None,
+            target_size: final_frame.actual,
+            last_painted: earlier_frame,
+            save_placement: true,
         };
         // Include an earlier commit across the serial counter wrap.
         for final_commit in [1, 2] {
             let mut state = waiting;
             for older in [None, Some(Serial::from(u32::MAX)), Some(Serial::from(0))] {
                 assert_eq!(
-                    state.commit(older, initial_rect.size, true),
+                    state.commit(older, earlier_frame, true),
                     Some((ResizeEdge::TOP_LEFT, initial_rect, false))
                 );
                 assert_eq!(state, waiting);
             }
             assert_eq!(
-                state.commit(Some(Serial::from(final_commit)), initial_rect.size, true),
-                Some((ResizeEdge::TOP_LEFT, initial_rect, true))
-            );
-            assert_eq!(
-                state.commit(Some(Serial::from(3)), initial_rect.size, true),
+                state.commit(Some(Serial::from(final_commit)), final_frame, false),
                 None
             );
+            assert_eq!(state, waiting);
+            assert_eq!(
+                state.commit(Some(Serial::from(final_commit)), final_frame, true),
+                Some((ResizeEdge::TOP_LEFT, initial_rect, true))
+            );
+            assert_eq!(state.commit(Some(Serial::from(3)), final_frame, true), None);
         }
     }
 
     #[test]
     fn cancel_anchors_an_older_frame_and_waits_for_restored_contents() {
         let initial_rect = Rectangle::new((10, 20).into(), (640, 480).into());
-        let narrower = (540, 400).into();
+        let narrower = PaintedSize::initial((540, 400).into());
+        let original = PaintedSize::initial(initial_rect.size);
         let final_serial = Some(Serial::from(15));
         let mut state = ResizeSurfaceState::WaitingForLastCommit {
             edges: ResizeEdge::TOP_LEFT,
             initial_rect,
             final_configure: final_serial.unwrap(),
-            restoring: Some(initial_rect.size),
+            target_size: original.actual,
+            last_painted: original,
+            save_placement: false,
         };
 
         assert_eq!(
@@ -610,10 +663,10 @@ mod tests {
             Some((ResizeEdge::TOP_LEFT, initial_rect, false))
         );
         // Even matching xdg window geometry can describe the previous buffer.
-        assert_eq!(state.commit(final_serial, initial_rect.size, false), None);
+        assert_eq!(state.commit(final_serial, original, false), None);
         assert_ne!(state, ResizeSurfaceState::Idle);
         assert_eq!(
-            state.commit(final_serial, initial_rect.size, true),
+            state.commit(final_serial, original, true),
             Some((ResizeEdge::TOP_LEFT, initial_rect, false))
         );
         assert_eq!(state, ResizeSurfaceState::Idle);
@@ -622,16 +675,43 @@ mod tests {
     #[test]
     fn cancel_reuses_a_frame_already_at_the_original_size() {
         let initial_rect = Rectangle::new((10, 20).into(), (640, 480).into());
+        let original = PaintedSize::initial(initial_rect.size);
         let final_configure = Serial::from(15);
         let mut state = ResizeSurfaceState::WaitingForLastCommit {
             edges: ResizeEdge::TOP_LEFT,
             initial_rect,
             final_configure,
-            restoring: Some(initial_rect.size),
+            target_size: original.actual,
+            last_painted: original,
+            save_placement: false,
         };
         assert_eq!(
-            state.commit(Some(final_configure), initial_rect.size, false),
+            state.commit(Some(final_configure), original, false),
             Some((ResizeEdge::TOP_LEFT, initial_rect, false))
+        );
+        assert_eq!(state, ResizeSurfaceState::Idle);
+    }
+
+    #[test]
+    fn release_reuses_the_frame_painted_for_the_target_at_a_client_rounded_size() {
+        let initial_rect = Rectangle::new((10, 20).into(), (640, 480).into());
+        let target_size = (530, 400).into();
+        let rounded = PaintedSize {
+            actual: (520, 396).into(),
+            requested: Some(target_size),
+        };
+        let final_configure = Serial::from(15);
+        let mut state = ResizeSurfaceState::WaitingForLastCommit {
+            edges: ResizeEdge::TOP_LEFT,
+            initial_rect,
+            final_configure,
+            target_size,
+            last_painted: rounded,
+            save_placement: true,
+        };
+        assert_eq!(
+            state.commit(Some(final_configure), rounded, false),
+            Some((ResizeEdge::TOP_LEFT, initial_rect, true))
         );
         assert_eq!(state, ResizeSurfaceState::Idle);
     }

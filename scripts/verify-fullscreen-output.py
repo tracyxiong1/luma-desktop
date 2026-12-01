@@ -92,12 +92,16 @@ def exercise(desk, fixture, result, record):
 
         x, y, width, height = rect(original)
         px, py = x+70, y+60
-        presses = client()['windows'][0]['presses']
-        desk.send('mousemove', px, py, 'mousedown', 1)
-        try:
+
+        def begin_resize():
+            presses = client()['windows'][0]['presses']
+            desk.send('mousemove', px, py, 'mousedown', 1)
             wait(lambda: client()['windows'][0]['presses'] == presses+1, 'client receives the real resize press')
             send('resize 0')
             wait(lambda: client()['windows'][0]['resizing'] and client()['pointer'] == -1, 'native resize grab')
+
+        try:
+            begin_resize()
             desk.send('mousemove', px+24, py+16)
             first = wait(lambda: w if (w := window(0)) and rect(w) == [x+24,y+16,width-24,height-16] else None,
                          'first dragged frame is drawn with the opposite corner anchored')
@@ -122,6 +126,36 @@ def exercise(desk, fixture, result, record):
             desk.send('mouseup', 1)
         wait(lambda: not desk.control.request('metrics')['pointer_grabbed'], 'the cancelled resize drains its old press')
         record('Escape anchors a late resize frame, holds an empty restore acknowledgement and restores on paint')
+
+        try:
+            begin_resize()
+            send('hold 0')
+            for dx, dy in ((40, 28), (56, 36)):
+                count = client()['windows'][0]['configures']
+                desk.send('mousemove', px+dx, py+dy)
+                wait(lambda: client()['windows'][0]['configures'] > count, 'each held motion configures a new size')
+        finally:
+            desk.send('mouseup', 1)
+        wait(lambda: not client()['windows'][0]['resizing'], 'release sends its final configure')
+        send('ack_first 0')
+        early = result['resize_release_earlier_frame'] = window(0)
+        assert rect(early) == [x+40,y+28,width-40,height-28], early
+        send('ack_without_buffer 0')
+        empty = result['resize_release_empty_ack'] = window(0)
+        assert (rect(empty), empty['buffer']) == (rect(early), early['buffer']), empty
+        send('draw_held 0')
+        final = result['resize_release_final_frame'] = window(0)
+        assert (final['id'], rect(final)) == (original['id'], [x+56,y+36,width-56,height-36]), final
+        assert [final['buffer'][axis] for axis in ('width','height')] == rect(final)[2:], final
+        record('normal release keeps the opposite corner until the final frame is painted')
+
+        try:
+            begin_resize()
+            desk.send('mousemove', px-56, py-36)
+            wait(lambda: (w := window(0)) and rect(w) == rect(original), 'a fresh resize restores the initial geometry')
+        finally:
+            desk.send('mouseup', 1)
+        send('sync 0')
 
         send('hold 0')
         send('maximize 0')
