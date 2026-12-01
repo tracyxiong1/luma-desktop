@@ -974,14 +974,19 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
         video.update(videoConfig, connectionLease, output.configuration_id);
         reconnect.disabled = false;
         const targetFocus = client.outputFocus ?? null;
-        const priorFocus = fixedSizePanel.contains(targetFocus) ? fixedSizeOpen : targetFocus;
         client.outputFocus = null;
-        if (document.activeElement === document.body && !document.querySelector('dialog[open]')) {
-          const panning = priorFocus === client._screen && !client.scaleViewport;
-          if (priorFocus && priorFocus !== document.body && (panning || !desktop.contains(priorFocus))) {
-            priorFocus.focus({ preventScroll: true });
+        if (document.activeElement === document.body) {
+          const dialog = document.querySelector('dialog[open]');
+          if (dialog) {
+            // Resizing can disable a dialog button without closing its dialog.
+            if (dialog.contains(targetFocus)) targetFocus.focus();
           } else {
-            client.focus();
+            const priorFocus = fixedSizePanel.contains(targetFocus) ? fixedSizeOpen : targetFocus;
+            const panning = priorFocus === client._screen && !client.scaleViewport;
+            if (priorFocus && priorFocus !== document.body && (panning || !desktop.contains(priorFocus))) {
+              priorFocus.focus({ preventScroll: true });
+            }
+            if (document.activeElement === document.body) client.focus();
           }
         }
         if (!client.scaleViewport) client.restorePreviewScroll(nativePreviewScroll[client.previewView]);

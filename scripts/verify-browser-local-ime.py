@@ -217,18 +217,31 @@ def exercise(view, browser, record, use_system_ime):
         }
       }).observe(document.body, {attributeFilter:['data-state']});
     }''')
+
+    def focus_field_during_resize(route):
+        expect(submit).to_be_disabled()
+        field.click()
+        route.continue_()
+
+    page.keyboard.press('Tab')
+    expect(submit).to_be_focused()
+    page.route('**/output', focus_field_during_resize, times=1)
     restored = resize_output(lambda: page.set_viewport_size(viewport))
     observations = page.evaluate('window.localInputDuringResize')
     assert restored == original_size and observations, (restored, original_size, observations)
     assert all(item == {'disabled':True, 'value':'你好'} for item in observations), observations
     expect(field).to_be_focused()
+    record('resizing respects a later user focus choice within the dialog')
     expect(submit).to_be_enabled()
     assert view.leases[-1] == original_lease and view.window(QT_NOTE)['id'] == original_window
     read(qt_log, '')
-    resize_output(lambda: page.set_viewport_size({'width':320, 'height':150}))
-    expect(field).to_be_focused()
     page.keyboard.press('Tab')
     expect(submit).to_be_focused()
+    resize_output(lambda: page.set_viewport_size({'width':320, 'height':150}))
+    expect(submit).to_be_focused()
+    expect(field).to_have_value('你好')
+    read(qt_log, '')
+    record('a temporarily disabled Insert button regains keyboard focus after resizing')
     short_panel = dialog_action_layout(submit)
     assert short_panel['actionHit'] and short_panel['closeHit'], short_panel
     page.keyboard.press('Enter')
