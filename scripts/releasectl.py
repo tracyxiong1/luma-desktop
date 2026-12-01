@@ -240,8 +240,12 @@ def resolve_revision(revision, work):
 
 
 def archive_revision(commit, destination, work):
+    # Keep the written verification guides with the runtime. Their machine
+    # reports and evidence archives can be retrieved from the recorded commit.
+    paths = ['.', *(f':(exclude,glob)docs/verification/**/*.{suffix}'
+                    for suffix in ('json', 'jsonl', 'gz', 'xz'))]
     with work.defer_interrupt(), subprocess.Popen(
-            ['git', 'archive', '--format=tar', commit], cwd=ROOT, stdout=subprocess.PIPE,
+            ['git', 'archive', '--format=tar', commit, '--', *paths], cwd=ROOT, stdout=subprocess.PIPE,
             start_new_session=work.isolate_commands, pass_fds=work.pass_fds) as git:
         with tarfile.open(fileobj=git.stdout, mode='r|') as archive:
             for member in archive:

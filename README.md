@@ -752,6 +752,8 @@ scripts/run-session.sh --session-profile "$PWD/.local/profiles/before-update"
 
 `releasectl.py list` 列出本机版本和保护状态。用 `remove <版本名>` 回收指定的空闲版本。当前版本、回退版本和正在使用的版本受保护。[版本清单与回收](docs/verification/2026-11-20-m3-desktop-release-bundles.md#版本清单与回收)
 
+版本包带有验证说明和参考图片。原始验证日志和证据归档可按 `bundle.json` 中的 Git 提交从源码仓库查阅。
+
 确认升级后，可用 `forget-rollback <版本名>` 解除这一个回退选择。版本目录仍可用名称启动，正在使用的版本继续受删除保护。
 
 打包时可用 `LUMA_QT_RUNTIME_PREFIX` 选择一份已构建的 Qt 前缀。打包工具用目标提交的源码锁校验包内副本。激活、预览和回退后的会话均加载所选版本包里的 Qt。
