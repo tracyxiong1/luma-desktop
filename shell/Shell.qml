@@ -2168,7 +2168,16 @@ ApplicationWindow {
                                 }
                                 onCanceled: cancelPopupPress()
                                 onActiveFocusChanged: if (!activeFocus) cancelPopupPress()
-                                onVisibleChanged: if (!visible) cancelPopupPress()
+                                onVisibleChanged: {
+                                    if (visible) return
+                                    cancelPopupPress()
+                                    if (activeFocus && desktop.rootFocused && !shellWindow.switcherState.active
+                                            && applicationButton.visible && applicationButton.enabled) {
+                                        applicationButton.forceActiveFocus(Qt.TabFocusReason)
+                                        shellWindow.revealDockEntry(applicationButton)
+                                        shellWindow.recordDockKeyboardFocus()
+                                    }
+                                }
                                 onEnabledChanged: if (!enabled) cancelPopupPress()
                                 Component.onDestruction: cancelPopupPress()
                             }

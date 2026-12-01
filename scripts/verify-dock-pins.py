@@ -297,8 +297,31 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
         return
 
     if phase == 'create':
-        desk.open_app('Launcher Probe', PROBE)
+        original_probe = desk.open_app('Launcher Probe', PROBE)
         probe = focus_running_probe()
+        if not reorder:
+            probe_command('new_window', instance=probe['instance'])
+            wait(lambda: row(PROBE_ENTRY)['window_count'] == 2, 'the unpinned app has two windows')
+            focus_button(PROBE_ENTRY)
+            desk.send('key', 'Tab')
+            wait(lambda: view().get('dock_focus') == f"chooser:{probe['id']}",
+                 'the two-window app’s chooser has actual keyboard focus')
+            desk.send('keydown', 'space')
+            try:
+                probe_command('hide_window', instance=probe['instance'], index=1)
+                wait(lambda: (current := row(PROBE_ENTRY)) and current['id'] == probe['id']
+                     and current['window_count'] == 1, 'the same Dock app has one remaining window')
+                app_key = f"application:{probe['id']}"
+                wait(lambda: desk.state()['dock_keyboard']['active'] and view().get('dock_focus') == app_key,
+                     'focus returns to the same app when its focused window chooser disappears')
+            finally:
+                desk.send('keyup', 'space')
+            assert desk.state()['dock_keyboard']['active']
+            desk.send('key', 'space')
+            wait(lambda: (window := desk.window(PROBE)) and window['id'] == original_probe['id']
+                 and window['active'], 'fresh Space activates the original remaining window')
+            record('the disappearing window chooser returns focus to its own app and retires the held key')
+            focus_button(PROBE_ENTRY)
         desk.send('keydown', 'space')
         try:
             probe_command('exit', instance=probe['instance'], code=0)

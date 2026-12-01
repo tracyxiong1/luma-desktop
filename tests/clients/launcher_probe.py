@@ -91,6 +91,8 @@ def tick():
                  'fullscreen': window.showFullScreen, 'minimize': window.showMinimized}[command['layout']]()
             elif command['command'] == 'new_window':
                 new_window()
+            elif command['command'] == 'hide_window':
+                windows[command['index']].hide()
             elif command['command'] == 'destroy_windows':
                 for window in windows:
                     window.hide()
