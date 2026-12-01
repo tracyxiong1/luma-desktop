@@ -567,6 +567,7 @@ Dock 现按应用实例显示，主按钮激活最近使用的窗口；数量按
 在 **System Settings → Appearance** 的 **Dock position** 选 **Left、Bottom、Right**，可即时切换主屏 Dock 的位置。常驻 Dock 会为最大化窗口划定工作区。打开 **Automatically hide the Dock** 后，工作区会延伸到所选边缘。把指针移到该边缘中段或按 **Super+F6** 可唤出 Dock。全屏期间用键盘唤出。设置随会话配置保存。
 
 同一页面的 **Dock size** 可选 **Small、Medium、Large**，会调整 Dock 面板、图标和按钮。底部 Dock 的宽度与侧边 Dock 的高度会随可用空间收缩。更改立即生效，并随会话配置保存。
+侧边 Dock 在图标下显示应用状态。省略号表示启动中，实心点表示有窗口，空心圈表示进程仍在运行但无窗口。箭头表示窗口已最小化，感叹号表示启动失败并可重试，叉号表示固定的应用当前不可用。未启动的固定项没有状态标记。
 在 Launcher 中选中搜索结果后，可打开 **Actions**，直接固定或移除应用。键盘按 → 进入 **Actions**，按 ← 返回原搜索结果。
 应用按钮放不下时，把指针移到应用条上，往下滚动鼠标滚轮可查看后续应用，往上滚动可返回开头。[Dock 滚轮验证](docs/verification/2026-11-21-m1-dock-scroll-settle.md#用普通鼠标滚轮浏览溢出的应用)
 窗口菜单支持方向键、Enter 和 Escape；Dock 的完整键盘导航与无障碍仍未验收。

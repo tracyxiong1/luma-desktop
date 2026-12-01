@@ -219,6 +219,8 @@ ApplicationWindow {
                     pin_grip: buttonGeometry(item.reorderGrip, !switcherState.active),
                     desktop_id: item.applicationInfo.desktop_id || "", drop_active: item.dropActive,
                     window_count: item.applicationInfo.window_count,
+                    status_mark: {kind: item.statusMark.kind, color: item.statusMark.ink.toString(),
+                                  geometry: buttonGeometry(item.statusMark, !switcherState.active)},
                     geometry: buttonGeometry(item, !switcherState.active)})
                 windowMenus.push(item.menuSnapshot())
             }
@@ -1532,6 +1534,7 @@ ApplicationWindow {
                             property alias activationButton: applicationButton
                             property alias chooserButton: windowChooser
                             property alias reorderGrip: pinGrip
+                            property alias statusMark: dockStatus
                             property alias dropActive: applicationDrop.containsDrag
                             readonly property var desktopActions: applicationInfo.desktop_actions || []
                             readonly property bool hasMenu: applicationInfo.window_count > 0 || desktopActions.length > 0
@@ -1602,7 +1605,7 @@ ApplicationWindow {
                                 anchors.rightMargin: windowChooser.visible ? windowChooser.width : 0
                                 leftPadding: pinGrip.visible ? pinGrip.width + shellWindow.dockMetric(theme.tokens.space.xxs) : padding
                                 rightPadding: shellWindow.verticalDock ? 2 : padding
-                                topPadding: shellWindow.verticalDock ? Math.max(0, (height - shellWindow.dockMetric(26)) / 2) : padding
+                                topPadding: shellWindow.verticalDock ? Math.max(0, (height - shellWindow.dockMetric(41)) / 2) : padding
                                 text: (applicationInfo.launch_state === "starting" ? "… "
                                     : applicationInfo.launch_state === "failed" || applicationInfo.launch_state === "unavailable"
                                     ? "! " : applicationInfo.minimized ? "↙ " : "") + applicationInfo.name
@@ -1678,6 +1681,47 @@ ApplicationWindow {
                                         width: Math.min(shellWindow.dockMetric(26), parent.width)
                                         height: shellWindow.dockMetric(26)
                                         source: applicationInfo.icon_url
+                                    }
+                                    Item {
+                                        id: dockStatus
+                                        anchors.horizontalCenter: parent.horizontalCenter
+                                        width: shellWindow.dockMetric(16)
+                                        height: shellWindow.dockMetric(14)
+                                        readonly property string kind: applicationInfo.launch_state === "running"
+                                            && applicationInfo.minimized ? "minimized" : applicationInfo.launch_state
+                                        readonly property color ink: kind === "failed" || kind === "unavailable"
+                                            ? theme.tokens.colors.errorStrong : theme.tokens.colors.text
+                                        readonly property string glyph: {
+                                            switch (kind) {
+                                            case "starting": return "…"
+                                            case "failed": return "!"
+                                            case "unavailable": return "×"
+                                            case "minimized": return "↙"
+                                            default: return ""
+                                            }
+                                        }
+                                        visible: shellWindow.verticalDock
+                                            && (glyph.length > 0 || kind === "running" || kind === "running_no_window")
+                                        Accessible.ignored: true
+                                        Rectangle {
+                                            anchors.centerIn: parent
+                                            visible: dockStatus.kind === "running" || dockStatus.kind === "running_no_window"
+                                            width: shellWindow.dockMetric(7)
+                                            height: width
+                                            radius: width / 2
+                                            color: dockStatus.kind === "running" ? dockStatus.ink : "transparent"
+                                            border.color: dockStatus.ink
+                                            border.width: 1
+                                        }
+                                        Label {
+                                            anchors.centerIn: parent
+                                            visible: dockStatus.glyph.length > 0
+                                            text: dockStatus.glyph
+                                            color: dockStatus.ink
+                                            font.pixelSize: shellWindow.dockMetric(13)
+                                            font.weight: Font.DemiBold
+                                            Accessible.ignored: true
+                                        }
                                     }
                                     Label {
                                         visible: !shellWindow.verticalDock

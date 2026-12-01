@@ -15,6 +15,7 @@ from profile_record import write_private_json
 from releasectl import Releases
 from session_profile import SessionProfile
 from validation import wait
+from validation_dock import activate_window_menu
 from validation_orca import OrcaSpeech
 from validation_remote import RemoteInput
 
@@ -23,12 +24,14 @@ SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 Accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
 NAME = 'Launcher Probe'
 ENTRY = 'org.luma.LauncherProbe.desktop'
+MISSING_PIN = 'org.luma.UnavailableDockFixture.desktop'
 
 
 def exercise(desk, accessibility, orca, result, record, *, position):
     run = desk.run
     vertical = position != 'bottom'
     menu_hint = 'Press Shift+F10 for the application menu.' if vertical else 'Press Down for the application menu.'
+    window_shapes = {}
 
     def shell():
         return SESSION['read'](run/'shell-state.json')
@@ -45,6 +48,61 @@ def exercise(desk, accessibility, orca, result, record, *, position):
 
     def state(name):
         return wait(lambda: row if (row := app()) and row['launch_state'] == name else None, 'Dock '+name)
+
+    def visual(kind, desktop_id=ENTRY):
+        if not vertical:
+            return
+        from capture import capture
+
+        def sample():
+            view_ = view()
+            row = next((item for item in view_['dock_buttons'] if item['desktop_id'] == desktop_id), None)
+            if row is None:
+                return None
+            mark = row.get('status_mark', {})
+            if mark.get('kind') != kind:
+                return None
+            box = mark['geometry']
+            if kind == 'stopped':
+                return mark if not box['visible'] else None
+            area = view_['dock_area']
+            if not box['visible'] or box['y'] < area['y'] or box['y']+box['height'] > area['y']+area['height']:
+                return None
+            scene = desk.state()
+            scale = scene['outputs'][0]['scale']
+            dock = next((w for w in scene['windows'] if w['shell_panel'] == 'dock' and w['visible']), None)
+            if not dock:
+                return None
+            offset = dock['geometry_offset']
+            x, y = dock['x']-offset['x']+box['x'], dock['y']-offset['y']+box['y']
+            bounds = tuple(round(n*scale) for n in (x, y, x+box['width'], y+box['height']))
+            frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+            crop = frame.crop(bounds)
+            ink = tuple(bytes.fromhex(mark['color'].lstrip('#')))
+            def is_ink(pixel):
+                # Qt antialiases both small glyphs and fractional-scale circles.
+                return max(abs(actual-intended) for actual, intended in zip(pixel, ink)) <= 24
+            mask = bytes(is_ink(pixel) for pixel in crop.getdata())
+            pixels = sum(mask)
+            if pixels < 2:
+                return None
+            center = crop.getpixel((crop.width//2, crop.height//2))
+            if kind in ('running', 'running_no_window') and is_ink(center) != (kind == 'running'):
+                return None
+            shape = hashlib.sha256(mask).hexdigest()
+            if kind in ('running', 'minimized'):
+                other = 'running' if kind == 'minimized' else 'minimized'
+                if shape == window_shapes.get(other):
+                    return None
+                window_shapes[kind] = shape
+            if kind == 'failed':
+                frame.save(run/'sidebar-failed.png')
+            return dict(mark, pixel_count=pixels, center=center, physical=bounds, shape_sha256=shape)
+
+        witnessed = wait(sample, f'the {kind} Dock mark is present in the actual output')
+        label = 'the side Dock leaves a stopped pin unmarked' if kind == 'stopped' else (
+            f'the side Dock paints the expected {kind} state')
+        record(label, mark=witnessed)
 
     def node(boundary, key):
         previous = result['observations'].get('background') if boundary == 'failure' else None
@@ -102,8 +160,11 @@ def exercise(desk, accessibility, orca, result, record, *, position):
     if position != 'bottom':
         wait(lambda: desk.state().get('dock_position') == position and view().get('dock_scroll', {}).get('vertical'),
              'the original session presents the selected sidebar')
+        visual('stopped', 'org.luma.Settings.desktop')
+        visual('unavailable', MISSING_PIN)
     desk.request_app(ENTRY)
     starting = state('starting')
+    visual('starting')
     starting_node = accessibility.node(f'{NAME}, starting', 'push button')
     result['observations']['starting'] = starting_node
     record('a new Dock button exposes its starting state', node=starting_node)
@@ -125,6 +186,7 @@ def exercise(desk, accessibility, orca, result, record, *, position):
     if position != 'bottom':
         assert view()['dock_scroll']['position'] > 0
         record('Down reaches and reveals an initially clipped sidebar entry')
+    visual('running_no_window')
     assert starting_node['path'] == background['path'] and starting_node['service'] == background['service']
     assert background['name'] == f'{NAME}, running without open windows', background
     assert menu_hint in background['description'], background
@@ -137,6 +199,7 @@ def exercise(desk, accessibility, orca, result, record, *, position):
     failed = state('failed')
     assert failed['id'] == row['id'] and failed['window_count'] == 0 and launch()['exit_code'] == 28
     failure, checkpoint = node('failure', key)
+    visual('failed')
     assert failure['path'] == background['path'] and failure['service'] == background['service']
     assert failure['name'] == f'Retry {NAME}' and 'Application exited with code 28' in failure['description'], failure
     assert menu_hint in failure['description'], failure
@@ -158,6 +221,7 @@ def exercise(desk, accessibility, orca, result, record, *, position):
         wait(lambda: not desk.state()['dock_keyboard']['active'], 'leave the previous Dock focus')
     running, checkpoint = node('running', f'application:{ready["id"]}')
     assert running['name'] == f'Activate {NAME}' and '1 window.' in running['description'], running
+    visual('running')
     spoken = orca.hear(checkpoint, f'Activate {NAME}')
     desk.send('key', 'space')
     wait(lambda: desk.window('org.luma.LauncherProbe')['active'] and not desk.state()['dock_keyboard']['active'],
@@ -168,6 +232,14 @@ def exercise(desk, accessibility, orca, result, record, *, position):
          'actual input reaches the retried window')
     record('keyboard retry launches a fresh app and its Dock control activates the editable window',
            window=window['id'], node=running, speech=spoken)
+    if vertical:
+        activate_window_menu(desk.control, run, window['id'], desk.send, operation='minimize')
+        visual('minimized')
+        if desk.state()['dock_keyboard']['active']:
+            desk.send('key', 'Escape')
+            wait(lambda: not desk.state()['dock_keyboard']['active'], 'leave the previous Dock focus')
+        activate_window_menu(desk.control, run, window['id'], desk.send)
+        visual('running')
 
 
 def main():
@@ -175,6 +247,7 @@ def main():
     parser.add_argument('--orca-runtime', required=True, type=Path)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--dock-position', choices=('left', 'bottom', 'right'), default='bottom')
+    parser.add_argument('--scheme', choices=('light', 'dark'), default='light')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='dock-launch-atspi-', dir=ROOT/'.local/verification'))
@@ -182,6 +255,7 @@ def main():
     live = base/'live'
     product, launcher = ROOT, None
     result = dict(passed=False, checks=[], observations={}, remote=args.remote_input, dock_position=args.dock_position,
+                  scheme=args.scheme,
                   orca=args.orca_runtime.resolve().parent.name)
     if args.installed_bundle:
         store, version = args.installed_bundle
@@ -201,12 +275,13 @@ def main():
             home, profile = Path(work)/'home', Path(work)/'profile'
             home.mkdir(mode=0o700)
             SessionProfile(profile).close()
-            if args.dock_position != 'bottom':
+            if args.dock_position != 'bottom' or args.scheme != 'light':
                 config = profile/'config/luma'
                 config.mkdir(mode=0o700)
                 write_private_json(config/'appearance.json',
-                                   dict(version=1, scheme='light', dock_position=args.dock_position))
-                pins = ['org.luma.Settings.desktop', 'org.luma.Files.desktop', 'org.luma.Terminal.desktop']
+                                   dict(version=1, scheme=args.scheme, dock_position=args.dock_position))
+            if args.dock_position != 'bottom':
+                pins = ['org.luma.Settings.desktop', 'org.luma.Files.desktop', MISSING_PIN]
                 write_private_json(config/'dock-pins.json', dict(version=1, entries=pins))
             install_fixture_entry(profile/'data', ENTRY, NAME,
                 [ROOT/'.local/venv/bin/python', ROOT/'tests/clients/launcher_probe.py', '--no-window'],
