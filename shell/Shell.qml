@@ -680,6 +680,7 @@ ApplicationWindow {
                     Accessible.name: title
                     parent: launcherButton
                     popupType: Popup.Window
+                    palette: Luma.ControlPalette { appearance: theme }
                     width: shellWindow.launcherPopupWidth
                     height: shellWindow.launcherPopupHeight
                     readonly property bool explicitPosition: true
@@ -746,6 +747,8 @@ ApplicationWindow {
                             review: shellWindow.buttonGeometry(reviewPlan, opened),
                             review_focused: reviewPlan.activeFocus,
                             cancel_plan: shellWindow.buttonGeometry(cancelPlan, opened),
+                            search: shellWindow.buttonGeometry(applicationSearch, opened),
+                            opening: openingKey,
                             search_focused: applicationSearch.activeFocus,
                             button: shellWindow.buttonGeometry(catalogActionsButton, opened),
                             pin_button: Object.assign(shellWindow.buttonGeometry(catalogPinButton, opened),
@@ -958,6 +961,8 @@ ApplicationWindow {
                             }
                             onEmptyResultsChanged: updateEmptyFeedback()
                             selectByMouse: true
+                            selectionColor: theme.tokens.colors.accent
+                            selectedTextColor: theme.tokens.colors.onAccent
                             onTextChanged: {
                                 applicationDirectory.cancelAttempt()
                                 applicationDirectory.actionError = ""
@@ -1165,7 +1170,10 @@ ApplicationWindow {
                                 Accessible.selected: ListView.isCurrentItem
                                 readonly property string launchTarget: catalogInfo.desktop_id
                                 function titleSnapshot() {
-                                    return {lines: resultTitle.lineCount, truncated: resultTitle.truncated}
+                                    return {lines: resultTitle.lineCount, truncated: resultTitle.truncated,
+                                        geometry: shellWindow.buttonGeometry(resultTitle, applicationDirectory.opened),
+                                        detail: shellWindow.buttonGeometry(resultDetail, applicationDirectory.opened),
+                                        action: shellWindow.buttonGeometry(resultAction, applicationDirectory.opened)}
                                 }
                                 readonly property string fileResult: catalogInfo.file_result || ""
                                 readonly property string systemAction: catalogInfo.system_action || ""
@@ -1263,6 +1271,12 @@ ApplicationWindow {
                                     if (applicationDirectory.showingActions) actionBack.forceActiveFocus()
                                     else applicationSearch.forceActiveFocus()
                                 }
+                                background: Rectangle {
+                                    radius: theme.tokens.radius.small
+                                    color: applicationResult.highlighted ? theme.tokens.colors.selection
+                                        : applicationResult.hovered ? theme.tokens.colors.panel : theme.tokens.colors.surface
+                                    border.color: applicationResult.highlighted ? theme.tokens.colors.focus : theme.tokens.colors.border
+                                }
                                 contentItem: RowLayout {
                                     Luma.PlatformIcon {
                                         visible: !applicationResult.launchDesktopAction && !applicationResult.systemAction
@@ -1281,27 +1295,30 @@ ApplicationWindow {
                                             elide: Text.ElideRight
                                             wrapMode: applicationDirectory.compactLayout ? Text.WrapAtWordBoundaryOrAnywhere : Text.NoWrap
                                             maximumLineCount: applicationDirectory.compactLayout ? 2 : 1
-                                            color: theme.tokens.colors.text
+                                            color: applicationResult.enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
                                             font.pixelSize: theme.tokens.font.subtitle
                                             Accessible.ignored: true
                                             onLineCountChanged: if (applicationList.currentItem === applicationResult && applicationDirectory.opened)
                                                 Qt.callLater(shellWindow.recordSwitcherUi)
                                         }
                                         Label {
+                                            id: resultDetail
                                             text: applicationResult.detailText
                                             visible: !applicationResult.systemAction || text.length > 0
                                             textFormat: Text.PlainText
                                             Layout.fillWidth: true
                                             elide: Text.ElideRight
-                                            color: catalogInfo.state === "failed" || applicationResult.launchError.length
-                                                ? theme.tokens.colors.error : theme.tokens.colors.muted
+                                            color: !applicationResult.enabled ? theme.tokens.colors.disabled
+                                                : catalogInfo.state === "failed" || applicationResult.launchError.length
+                                                  ? theme.tokens.colors.error : theme.tokens.colors.muted
                                             font.pixelSize: theme.tokens.font.small
                                             Accessible.ignored: true
                                         }
                                     }
                                     Label {
+                                        id: resultAction
                                         text: applicationResult.actionText
-                                        color: theme.tokens.colors.accentPressed
+                                        color: applicationResult.enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
                                         font.pixelSize: theme.tokens.font.body
                                         Accessible.ignored: true
                                     }
