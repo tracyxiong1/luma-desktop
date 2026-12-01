@@ -183,6 +183,11 @@ def exercise(desk, profile, phase, record, *, position=False):
         keys = {item['pin_id']: item['key'] for item in ui()['dock_buttons']}
         return [keys[pin] for pin in PINS]
 
+    def saved_pins(expected, description):
+        wait(lambda: [item['pin_id'] for item in shell()['dock_applications'] if item['pinned']] == expected,
+             description)
+        assert read_private_json(profile/'config/luma/dock-pins.json', 4096) == dict(version=1, entries=expected)
+
     def dock_boundaries(side):
         desk.send('key', 'Super_L+F6')
         focus('launcher')
@@ -242,9 +247,41 @@ def exercise(desk, profile, phase, record, *, position=False):
             desk.send('key', 'Escape')
             focus(first)
             assert not any(menu['visible'] for menu in ui()['window_menus'])
-        desk.send('key', 'Escape')
-        wait(lambda: not desk.state()['dock_keyboard']['active'], 'leave the real Dock navigation')
         record('only the menu shortcuts open native window menus and Escape returns to the selected row')
+
+        def move_pin(action, label, key, expected):
+            def focus_flags(menu):
+                footer = ['desktop_action_toggle', 'pin_action', 'pin_move_left', 'pin_move_right']
+                return tuple(row['focused'] for row in menu['items'] + menu['state_controls'] +
+                             [menu[control] for control in footer])
+
+            desk.send('key', 'shift+F10')
+            menu = wait(active_menu, f'the same sidebar row opens {label}')
+            assert menu[action]['visible'] and menu[action]['name'] == label
+            original = menu['opening']
+            for _ in range(len(focus_flags(menu))):
+                if menu[action]['focused']:
+                    break
+                before = focus_flags(menu)
+                desk.send('key', 'Tab')
+                menu = wait(lambda: current if (current := active_menu()) and focus_flags(current) != before else None,
+                            f'Tab progresses toward {label}')
+            assert menu[action]['focused'] and menu[action]['in_view'] and menu['opening'] == original
+            desk.send('key', key)
+            saved_pins(expected, f'{label} saves the expected order')
+            focus(first)
+            assert not any(menu['visible'] for menu in ui()['window_menus'])
+
+        move_pin('pin_move_right', 'Move Down', 'space', [PINS[1], PINS[0], *PINS[2:]])
+        move_pin('pin_move_left', 'Move Up', 'KP_Enter', PINS)
+        desk.send('key', 'space')
+        wait(lambda: (window := desk.window(NOTES)) and window['id'] == note and window['active'],
+             'the same Notes window is activated from the moved pin')
+        wait(lambda: not desk.state()['dock_keyboard']['active'], 'activation leaves Dock navigation')
+        record('Space and keypad Enter reorder the compact sidebar and the original Notes remains activatable')
+        settings_window = desk.window(SETTINGS)
+        activate_window_menu(desk.control, desk.run, settings_window['id'], desk.send)
+        wait(lambda: desk.window(SETTINGS)['active'], 'the original Settings window regains focus for later checks')
 
     def vertical_reorder(panel):
         def ui():
@@ -277,9 +314,7 @@ def exercise(desk, profile, phase, record, *, position=False):
         finally:
             desk.send('mouseup', 1)
         expected = PINS[1:]+PINS[:1]
-        wait(lambda: [item['pin_id'] for item in shell()['dock_applications'] if item['pinned']] == expected,
-             'the actual drag moves the first pin to the end')
-        assert read_private_json(profile/'config/luma/dock-pins.json', 4096) == dict(version=1, entries=expected)
+        saved_pins(expected, 'the actual drag moves the first pin to the end')
         record('dragging to the bottom of the sidebar auto-scrolls and saves the new pin order')
 
     if phase == 'reopen':
@@ -288,6 +323,8 @@ def exercise(desk, profile, phase, record, *, position=False):
         hidden()
         edge(side)
         real_launcher(layout(size, side=side, auto_hide=True), size, side)
+        if position:
+            saved_pins(PINS[1:]+PINS[:1], 'the reopened sidebar reloads the saved pin order')
         record(f'reopening the profile keeps the {size} {side} Dock and auto-hide')
         return
 

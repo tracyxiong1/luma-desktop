@@ -576,9 +576,14 @@ ApplicationWindow {
     component DockPreferenceButton: DockMenuButton {
         required property var menu
         required property var submit
-        property string confirmOpening: ""
+        property var confirmation: null
+        down: pressed || confirmation !== null
         Accessible.name: text
+        function confirmationKey(key) {
+            return key === Qt.Key_Space || key === Qt.Key_Return || key === Qt.Key_Enter
+        }
         function applyPreference(keyboard) {
+            confirmation = null
             if (!visible || !enabled) return
             const error = submit(keyboard)
             if (error.length) menu.actionError = error
@@ -587,25 +592,26 @@ ApplicationWindow {
         onClicked: applyPreference(false)
         Accessible.onPressAction: applyPreference(false)
         onActiveFocusChanged: {
-            if (!activeFocus) confirmOpening = ""
+            if (!activeFocus) confirmation = null
             Qt.callLater(shellWindow.recordSwitcherUi)
         }
+        onVisibleChanged: if (!visible) confirmation = null
+        onEnabledChanged: if (!enabled) confirmation = null
         Keys.priority: Keys.BeforeItem
         Keys.onPressed: event => {
-            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+            if (confirmationKey(event.key)) {
                 event.accepted = true
-                if (!event.isAutoRepeat) confirmOpening = menu.openingKey
+                if (!event.isAutoRepeat && menu.openingKey.length
+                        && confirmation?.opening !== menu.openingKey)
+                    confirmation = {opening: menu.openingKey, key: event.key}
             } else event.accepted = menu.handleKey(event)
         }
         Keys.onReleased: event => {
-            if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                event.accepted = true
-                if (!event.isAutoRepeat) {
-                    const original = confirmOpening
-                    confirmOpening = ""
-                    if (original.length && original === menu.openingKey) applyPreference(true)
-                }
-            }
+            event.accepted = confirmationKey(event.key)
+            if (!event.accepted || event.isAutoRepeat || confirmation?.key !== event.key) return
+            const opening = confirmation.opening
+            confirmation = null
+            if (opening === menu.openingKey) applyPreference(true)
         }
     }
 

@@ -79,7 +79,8 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
         assert selected == key
         return current
 
-    def dock_action(desktop_id, action, label, *, cancel=False, pointer=False, moves=None, atspi=False):
+    def dock_action(desktop_id, action, label, *, cancel=False, pointer=False, moves=None, atspi=False,
+                    confirm='Return', other_confirm=None):
         current = focus_button(desktop_id)
         dock_id = current['id']
 
@@ -101,8 +102,8 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
                       round((dock['y'] + box['y'] + box['height']/2)*scale), 'click', 3)
         else:
             desk.send('key', 'Down')
-        opened = wait(lambda: item if (item := menu()).get('native_focused') and item['visible'] else None,
-                      'actual Dock popup is focused')
+        opened = wait(lambda: item if (item := menu()).get('native_focused') and item['visible']
+                      and item['opening'] else None, 'the actual Dock popup is focused and has an opening')
         button = opened.get(action, {})
         assert button.get('visible') and button.get('name') == label, f'Dock menu does not offer {label}'
         if moves is not None:
@@ -125,9 +126,10 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
                       round((dock['y'] + pin['y'] + pin['height']/2)*scale), 'click', 1)
         else:
             if cancel and action != 'pin_action':
-                desk.send('keydown', 'Return', 'key', 'Escape', 'keyup', 'Return')
+                mixed = ('key', other_confirm) if other_confirm else ()
+                desk.send('keydown', confirm, *mixed, 'key', 'Escape', 'keyup', confirm)
             else:
-                desk.send('key', 'Escape' if cancel else 'Return')
+                desk.send('key', 'Escape' if cancel else confirm)
         wait(lambda: not menu().get('visible'), 'the original Dock menu closes')
         return dock_id
 
@@ -378,7 +380,11 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
             left, right = 'pin_move_left', 'pin_move_right'
             dock_action(NOTES_ENTRY, left, 'Move Left', cancel=True, moves={left:True,right:False})
             saved(first)
-            dock_action(NOTES_ENTRY, left, 'Move Left')
+            for confirm, other in (('Return', 'KP_Enter'), ('KP_Enter', 'Return')):
+                dock_action(NOTES_ENTRY, left, 'Move Left', cancel=True, confirm=confirm, other_confirm=other)
+                saved(first)
+            record('neither Enter key commits while a different Enter key is held and then cancelled')
+            dock_action(NOTES_ENTRY, left, 'Move Left', confirm='KP_Enter')
             saved(second)
             assert row(NOTES_ENTRY)['id'] == notes_id and row(PROBE_ENTRY)['id'] == probe_id
             wait(lambda: view().get('dock_focus') == f'application:{notes_id}',
@@ -557,7 +563,7 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
         assert restored['id'] == stopped['id'] and restored['entry_fingerprint']
         record('uninstall and reinstall update the same pin without opening stale commands')
 
-        change_pin(PROBE_ENTRY, False)
+        change_pin(PROBE_ENTRY, False, confirm='space')
         wait(lambda: row(PROBE_ENTRY) is None, 'removing a stopped pin removes its entry')
         saved([NOTES_ENTRY])
         notes_key = 'application:'+str(row(NOTES_ENTRY)['id'])
@@ -565,7 +571,7 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
              'removing the focused pin moves keyboard focus directly to the remaining app')
         desk.send('key', 'space')
         notes = wait(lambda: desk.window(NOTES), 'the remaining pin still launches')
-        record('after the focused pin is removed, the next app can launch with Space without reentering the Dock')
+        record('after removing the focused pin with Space, the next app can launch without reentering the Dock')
         change_pin(NOTES_ENTRY, False)
         saved([])
         assert desk.window(NOTES)['id'] == notes['id'] and row(NOTES_ENTRY)['window_count'] == 1
