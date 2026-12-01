@@ -61,21 +61,29 @@ def menu_window_operations(window, tile_restrictions):
     enabled = ['activate']
     if window.get('can_close') and not window['minimized'] and not window.get('restoring'):
         enabled.append('close')
-    if window['minimized'] or window['layout_pending']:
+    if window['minimized']:
         return enabled
-    enabled.append('minimize')
-    if window.get('can_move_to_other_display'):
-        enabled.append('move_to_other_display')
-    if window['fullscreen']:
-        return enabled + ['unfullscreen']
-    enabled.append('fullscreen')
-    horizontal = window.get('maximized_horizontal')
-    vertical = window.get('maximized_vertical')
+    pending = window['layout_pending']
+    mode = window.get('requested_mode') if pending else window
+    if mode is None:
+        return enabled
+    if not pending:
+        enabled.append('minimize')
+        if window.get('can_move_to_other_display'):
+            enabled.append('move_to_other_display')
+    if mode['fullscreen']:
+        enabled.append('unfullscreen')
+        if not pending:
+            return enabled
+    else:
+        enabled.append('fullscreen')
+    horizontal = mode.get('maximized_horizontal')
+    vertical = mode.get('maximized_vertical')
     if not (horizontal and vertical):
         enabled.append('maximize')
     if horizontal or vertical:
         enabled.append('unmaximize')
-    if window.get('can_tile'):
+    if not pending and window.get('can_tile'):
         enabled.extend(operation for operation, reason in tile_restrictions.items() if not reason)
     return enabled
 

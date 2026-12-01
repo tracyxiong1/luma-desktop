@@ -7,12 +7,14 @@ import os
 from pathlib import Path
 import signal
 import subprocess
+import sys
 import threading
 import time
 import traceback
 
 from capture import capture
 from control_client import ControlClient
+from releasectl import Releases
 from validation import wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
@@ -24,6 +26,7 @@ def main():
     parser=argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input',action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args=parser.parse_args()
     run = ROOT/'.local/verification'/f"window-layout-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     result = {'scope':'native Qt Quick fill/fullscreen, software winit; no GPU acceptance','checks':[]}
@@ -37,18 +40,29 @@ def main():
     process = session = remote = None
     shells = set()
     try:
+        product = ROOT
+        launcher = [str(ROOT/'scripts/run-session.sh'), '--profile', args.profile]
+        if args.installed_bundle:
+            store, name = args.installed_bundle
+            release = Releases(Path(store))
+            product, result['installed_bundle'] = release.validate(name)
+            launcher = [sys.executable, '-B', str(ROOT/'scripts/releasectl.py'), '--store', str(release.store),
+                        'launch', '--bundle', name, '--']
         flags=['--with-remote'] if args.remote_input else ['--max-output-size','3200x2400']
-        process = subprocess.Popen([str(ROOT/'scripts/run-session.sh'),'--profile',args.profile,
-                                    '--with-demo',*flags,'--output-dir',str(run)],
-            stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
+        process = subprocess.Popen([*launcher,'--with-demo',*flags,'--output-dir',str(run)],
+            cwd=product,stdout=subprocess.PIPE,stderr=subprocess.PIPE,start_new_session=True)
         def ready():
             if process.poll() is not None: raise RuntimeError(process.communicate())
             return (run/'session.json').exists()
         wait(ready,'session',40)
         manifest=lambda:json.loads((run/'session.json').read_text())
         session=manifest(); shells.add(session['shell_pid']); result['compositor_build']=session['compositor_build']
-        result['running_core_sha256']=hashlib.sha256(Path('/proc',str(session['compositor_pid']),'exe').read_bytes()).hexdigest()
+        core = Path('/proc',str(session['compositor_pid']),'exe').resolve()
+        result['running_core_sha256']=hashlib.sha256(core.read_bytes()).hexdigest()
         assert result['running_core_sha256']==session['compositor_build']['sha256']
+        if args.installed_bundle:
+            assert core.is_relative_to(product)
+            assert Path('/proc',str(session['shell_pid']),'cwd').resolve()==product
         def ev(*args):
             with (run/'input.jsonl').open('a') as log:log.write(json.dumps(dict(time_ns=time.monotonic_ns(),args=args))+'\n')
             if remote:remote.input(*args)
@@ -209,8 +223,22 @@ def main():
             paused(pending_fill);mode(True,False,fill_rect)
             command('unmaximize');mode(False,False,original_rect)
             def superseded():
-                for name in ['maximize','fullscreen','unmaximize','unfullscreen']:
+                requests = [
+                    ('maximize', (True, True, False)),
+                    ('fullscreen', (True, True, True)),
+                    ('unmaximize', (False, False, True)),
+                    ('unfullscreen', None),
+                ]
+                for name, target in requests:
                     command(name)
+                    window = note()
+                    assert window['layout_pending'] and rect(window)==original_rect, window
+                    assert not window['fullscreen'] and not window['maximized'], window
+                    requested = window.get('requested_mode')
+                    result.setdefault('superseded_requests', []).append(dict(operation=name, requested_mode=requested))
+                    expected = (dict(zip(('maximized_horizontal', 'maximized_vertical', 'fullscreen'), target))
+                                if target is not None else None)
+                    assert requested==expected, (name, requested, expected)
                 assert note()['layout_pending'] and rect(note())==original_rect
                 result['paused_superseded_observation']=note()
             paused(superseded);mode(False,False,original_rect)

@@ -90,6 +90,23 @@ class WindowMenuAvailabilityTests(unittest.TestCase):
         self.assertEqual(available.intersection(restrictions), {'tile_left'})
         self.assertFalse(set(menu_window_operations(window | {'can_tile': False}, restrictions)).intersection(restrictions))
 
+    def test_pending_modes_expose_inverse_actions_without_enabling_geometry_changes(self):
+        window = dict(mapped=True, minimized=False, layout_pending=True, fullscreen=False,
+                      can_close=True, can_move_to_other_display=True, can_tile=True)
+        base = {'activate', 'close'}
+        for axes, fullscreen, expected in (
+            ((True, True), False, {'unmaximize', 'fullscreen'}),
+            ((True, True), True, {'unmaximize', 'unfullscreen'}),
+            ((False, False), True, {'maximize', 'unfullscreen'}),
+            ((True, False), True, {'maximize', 'unmaximize', 'unfullscreen'}),
+        ):
+            with self.subTest(axes=axes, fullscreen=fullscreen):
+                requested_mode = dict(maximized_horizontal=axes[0], maximized_vertical=axes[1],
+                                      fullscreen=fullscreen)
+                operations = menu_window_operations(window | {'requested_mode': requested_mode}, {'tile_left': ''})
+                self.assertEqual(set(operations), base | expected)
+        self.assertEqual(set(menu_window_operations(window, {'tile_left': ''})), base)
+
 
 if __name__=='__main__':
     unittest.main()

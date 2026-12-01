@@ -1603,6 +1603,21 @@ impl Luma {
                         attributes.title.clone().unwrap_or_default(),
                     )
                 }) };
+                let maximized = self.window_is_maximized(window);
+                let fullscreen = self.window_is_fullscreen(window);
+                let (x11_maximized, _) = self.x11_applied_layout(window);
+                let maximized_axes = (maximized || x11_maximized.0, maximized || x11_maximized.1);
+                let pending_layout = self.window_layouts.get(window).filter(|layout| layout.is_pending());
+                // Menus can supersede an outstanding mode change. Transfers
+                // and size-only configures keep their existing restrictions.
+                let requested_mode = pending_layout.filter(|layout| {
+                    layout.transfer_output.is_none()
+                        && (layout.maximized != maximized_axes || layout.fullscreen != fullscreen)
+                }).map(|layout| json!({
+                    "maximized_horizontal":layout.maximized.0,
+                    "maximized_vertical":layout.maximized.1,
+                    "fullscreen":layout.fullscreen,
+                }));
                 let tile_refusals: serde_json::Map<String, Value> = crate::tiling::Tile::ALL
                     .into_iter()
                     .map(|tile| (tile.name().to_owned(), json!(self.tile_refusal(window, tile))))
@@ -1629,18 +1644,21 @@ impl Luma {
                 "restoring":self.restoring_windows.contains_key(window),
                 "visible":self.window_is_presented(window),
                 "workspace":self.window_workspace(window).map(|id|id.to_string()),
-                "maximized":self.window_is_maximized(window),
-                "maximized_horizontal": self.window_is_maximized(window) || self.x11_applied_layout(window).0.0,
-                "maximized_vertical": self.window_is_maximized(window) || self.x11_applied_layout(window).0.1,
-                "fullscreen":self.window_is_fullscreen(window),
+                "maximized":maximized,
+                "maximized_horizontal":maximized_axes.0,
+                "maximized_vertical":maximized_axes.1,
+                "fullscreen":fullscreen,
                 "tile":self.window_tile(window).map(|tile| tile.name()),
                 "can_tile":self.can_tile(window),
                 "can_move_to_other_display": self.other_display(window).is_some(),
                 "can_close": self.can_request_window_close(window),
                 "tile_left_refusal": tile_refusals["left"],
                 "tile_right_refusal": tile_refusals["right"],
-                "layout_pending":self.window_layouts.get(window).is_some_and(|layout| layout.is_pending()),
+                "layout_pending":pending_layout.is_some(),
                 "active":self.active_window.as_ref() == Some(window)});
+                if let Some(requested_mode) = requested_mode {
+                    value["requested_mode"] = requested_mode;
+                }
                 value["x11_owner"] = self.window_owners.window_snapshot(window);
                 value["input_popups"] = Value::Array(input_popups);
                 value["buffer"] = buffer.unwrap_or(Value::Null);
