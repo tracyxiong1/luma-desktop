@@ -1626,12 +1626,12 @@ ApplicationWindow {
                             id: applicationEntry
                             required property var applicationInfo
                             required property string applicationTarget
+                            required property var desktopActions
                             property alias activationButton: applicationButton
                             property alias chooserButton: windowChooser
                             property alias reorderGrip: pinGrip
                             property alias statusMark: dockStatus
                             property alias dropActive: applicationDrop.containsDrag
-                            readonly property var desktopActions: applicationInfo.desktop_actions || []
                             readonly property bool hasMenu: applicationInfo.window_count > 0 || desktopActions.length > 0
                                 || applicationInfo.can_pin || applicationInfo.launch_state === "failed"
                             height: shellWindow.dockMetric(54)
@@ -2073,6 +2073,9 @@ ApplicationWindow {
                                 // A fresh action can target the stopped pin, or the captured instance.
                                 readonly property string dockActionInstance: samePinnedApplication
                                     && !applicationInfo.window_count && !applicationInfo.instance ? "" : openingInstance
+                                readonly property bool desktopActionOwnerAvailable: dockActionDesktop.length > 0
+                                    && applicationInfo.desktop_id === dockActionDesktop
+                                    && (applicationInfo.instance || "") === dockActionInstance
                                 readonly property bool failedLaunch: applicationInfo.launch_state === "failed"
                                     && String(applicationInfo.id) === dockActionRow
                                     && (applicationInfo.instance || "") === dockActionInstance
@@ -2740,14 +2743,16 @@ ApplicationWindow {
                                                     menu: windowsMenu
                                                     width: desktopActionList.width
                                                     text: modelData.name
-                                                    Accessible.description: modelData.detail
+                                                    Accessible.description: blockedReason
                                                     launchTarget: windowsMenu.dockActionDesktop
                                                     launchDesktopAction: modelData.desktop_action
                                                     launchFingerprint: modelData.entry_fingerprint
                                                     launchOwnerKey: "dock-action:" + windowsMenu.dockActionRow
                                                         + ":" + windowsMenu.dockActionInstance + ":" + launchDesktopAction
-                                                    launchBlocked: modelData.launch_blocked
-                                                    blockedReason: modelData.detail
+                                                    launchBlocked: modelData.launch_blocked || !windowsMenu.desktopActionOwnerAvailable
+                                                    blockedReason: !windowsMenu.desktopActionOwnerAvailable
+                                                        ? qsTr("The application changed. Reopen this menu if the action stays unavailable.")
+                                                        : modelData.detail
                                                 }
                                             }
                                         }

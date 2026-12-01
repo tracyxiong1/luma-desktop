@@ -138,9 +138,10 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
         return wait(lambda: item if (item := row(desktop_id)) and item['launch_state'] == launch_state else None,
                     'Dock state '+launch_state)
 
-    def probe_command(kind, **arguments):
-        item = row(PROBE_ENTRY)
-        directory = desk.run/'applications'/item['instance']
+    def probe_command(kind, *, instance=None, **arguments):
+        if instance is None:
+            instance = row(PROBE_ENTRY)['instance']
+        directory = desk.run/'applications'/instance
         probe = wait(lambda: SESSION['read'](directory/'probe.json'), 'real launcher probe')
         command = directory/'command.pending'
         command.write_text(json.dumps(dict(sequence=probe['command_sequence']+1, command=kind, **arguments)))
@@ -395,6 +396,11 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
                 desk.send('key', 'Tab')
                 wait(lambda: (current := pin_menu()) and current['desktop_action_toggle']['focused'],
                      'Back is keyboard reachable again')
+            desk.send('key', 'shift+Tab')
+            wait(opening_action_focused, 'reverse Tab reaches the desktop action after remapping')
+            desk.send('key', 'Tab')
+            wait(lambda: (current := pin_menu()) and current['desktop_action_toggle']['focused'],
+                 'forward Tab returns to Back in the same menu')
             desk.send('key', 'Return')
             wait(lambda: (current := pin_menu()) and current['opening'] == opening and any(
                 item['window'] == new_window['window'] and item['focused'] and item['in_view']
@@ -417,7 +423,7 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
 
         desk.send('keydown', 'Return')
         try:
-            probe_command('exit', code=0)
+            probe_command('exit', instance=pinned['instance'], code=0)
             stopped = state(PROBE_ENTRY, 'stopped')
             wait(stopped_focus, 'the same menu focuses an available control after the pinned app stops')
         finally:

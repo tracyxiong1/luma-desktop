@@ -109,6 +109,9 @@ class WindowModel(QAbstractListModel):
                 return identity_string(self.rows[index.row()].get(self.target_key))
         return None
 
+    def changed_roles(self, before, after):
+        return [self.WindowRole, self.TargetRole]
+
     def update(self, windows):
         if self.sort_by_identity:
             windows = sorted(windows, key=lambda w: w['id'])
@@ -134,8 +137,9 @@ class WindowModel(QAbstractListModel):
                     self.rows.insert(row, self.rows.pop(existing))
                     self.endMoveRows()
             if self.rows[row] != window:
+                roles = self.changed_roles(self.rows[row], window)
                 self.rows[row] = window
-                self.dataChanged.emit(self.index(row), self.index(row), [self.WindowRole, self.TargetRole])
+                self.dataChanged.emit(self.index(row), self.index(row), roles)
 
 
 class WorkspaceModel(WindowModel):
@@ -144,11 +148,25 @@ class WorkspaceModel(WindowModel):
 
 
 class ApplicationModel(WindowModel):
+    DesktopActionsRole = int(Qt.UserRole) + 3
     target_key = 'application_id'
     sort_by_identity = False
 
     def roleNames(self):
-        return {self.WindowRole: b"applicationInfo", self.TargetRole: b"applicationTarget"}
+        return {self.WindowRole: b"applicationInfo", self.TargetRole: b"applicationTarget",
+                self.DesktopActionsRole: b"desktopActions"}
+
+    def data(self, index, role=Qt.DisplayRole):
+        if role == self.DesktopActionsRole and index.isValid() and 0 <= index.row() < len(self.rows):
+            return self.rows[index.row()].get('desktop_actions', [])
+        return super().data(index, role)
+
+    def changed_roles(self, before, after):
+        roles = super().changed_roles(before, after)
+        # Window count and launch state can change without replacing the menu actions.
+        if before.get('desktop_actions', []) != after.get('desktop_actions', []):
+            roles.append(self.DesktopActionsRole)
+        return roles
 
 
 class CatalogModel(WindowModel):
@@ -2067,6 +2085,10 @@ class Desktop(QObject):
                 row = candidates[0]
             if row:
                 pending.pop(row['id'])
+                if not row['desktop_id']:
+                    # The verified launch can place a remapped window in its
+                    # pinned slot before Core publishes the application owner.
+                    row['desktop_actions'] = catalog.get(pin, {}).get('actions', [])
             else:
                 entry = catalog.get(pin, {})
                 available = bool(entry.get('entry_fingerprint')) and not entry.get('launch_blocked')
