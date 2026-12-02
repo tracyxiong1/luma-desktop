@@ -12,6 +12,7 @@ import subprocess
 import sys
 import tempfile
 from threading import Thread
+import time
 
 from playwright.sync_api import sync_playwright
 
@@ -149,6 +150,64 @@ def background_reconnect(desk, browser, destination, *, toolbar_focus):
         if not toolbar_focus:
             drive('keyup', 'Shift_L')
         other.close()
+
+
+def retry_with_active_peer(desk, result):
+    page = desk.page
+    previous = desk.leases[-1]
+    page.locator('#disconnect').click()
+    fenced(desk)
+    peer_page = page.context.new_page()
+    try:
+        peer = CLIPBOARD['Viewer'](peer_page, desk.run, desk.session, desk.control)
+        peer_page.goto(desk.base)
+        peer.ready()
+        peer_owner = peer.owner()
+        assert peer_owner['phase'] == 'active' and peer_owner['browser_lease'] != previous
+        page.bring_to_front()
+        retry = page.locator('#reconnect')
+        retry.focus()
+        page.evaluate("""() => {
+            const states = [document.body.dataset.state];
+            const observer = new MutationObserver(() => states.push(document.body.dataset.state));
+            observer.observe(document.body, {attributeFilter: ['data-state']});
+            window.peerRetry = {states, observer};
+        }""")
+        started = time.monotonic()
+        page.keyboard.press('Enter')
+        page.locator('body[data-state=busy]').wait_for(timeout=12000)
+        elapsed_ms = round((time.monotonic() - started) * 1000)
+        states = page.evaluate("""() => {
+            peerRetry.observer.disconnect();
+            return peerRetry.states;
+        }""")
+        owner = desk.owner()
+        result.update(states=states, elapsed_ms=elapsed_ms,
+                      peer_generation=peer_owner['lease_generation'], current_generation=owner['lease_generation'],
+                      input_paused=page.locator('#desktop').evaluate('element => element.inert'))
+        assert desk.leases[-1] == previous and owner['browser_lease'] == peer_owner['browser_lease']
+        assert owner['phase'] == 'active' and result['input_paused']
+        stale_clipboard(desk, previous)
+        notes = desk.run/'input.txt'
+        before = notes.read_text()
+        peer_page.bring_to_front()
+        peer.click_window(APP, 100, 180)
+        peer_page.keyboard.press('End')
+        peer_page.keyboard.type(' active-peer')
+        wait(lambda: notes.read_text() == before + ' active-peer',
+             'the other tab can still edit the original Notes after the busy response')
+        result['peer_input_verified'] = True
+        assert 'draining' not in states, result
+        peer_page.locator('#disconnect').click()
+        fenced(peer)
+        page.bring_to_front()
+        assert retry.evaluate('element => element === document.activeElement')
+        page.keyboard.press('Enter')
+        desk.ready()
+        assert desk.leases[-1] != previous and desk.owner()['lease_generation'] > peer_owner['lease_generation']
+        result['new_generation'] = desk.owner()['lease_generation']
+    finally:
+        peer_page.close()
 
 
 def history_case(desk, destination, label, expected_cache, reasons):
@@ -297,6 +356,11 @@ def exercise(base, args, result):
 
             type_at_end('history')
             expected = 'history'
+            result['cases']['active-peer-retry'] = {}
+            retry_with_active_peer(desk, result['cases']['active-peer-retry'])
+            expected += ' active-peer'
+            type_at_end(' peer-retry')
+            expected += ' peer-retry'
             for label in ('draft', 'detached', 'peer'):
                 evidence = history_case(desk, destination, label, args.expect == 'restored', reasons)
                 suffix = ' ' + label

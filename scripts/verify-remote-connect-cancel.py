@@ -264,6 +264,7 @@ def crash_during_handshake(desk, browser, playwright, proxy, link, result):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--firefox', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     cases = parser.add_mutually_exclusive_group()
     cases.add_argument('--paused-exporter', action='store_true',
                        help='hold the exporter through cancellation before releasing its RFB banner')
@@ -276,11 +277,17 @@ def main():
     print(base, flush=True)
     home, run = base/'home', base/'session'
     home.mkdir(mode=0o700)
+    product, manifest, launch = ROOT, None, CLIPBOARD['LAUNCH']
+    if args.installed_bundle:
+        product, manifest, launch = CLIPBOARD['LOCK']['HELPERS']['installed_launch'](*args.installed_bundle)
     sources = ('remote/index.html', 'remote/viewer.js', 'remote/gateway.py', 'scripts/verify-remote-connect-cancel.py')
-    result = dict(passed=False, checks=[], sources={name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest()
+    result = dict(passed=False, checks=[], sources={name: hashlib.sha256(
+                      ((product if name.startswith('remote/') else ROOT)/name).read_bytes()).hexdigest()
                                                   for name in sources})
+    if manifest:
+        result['bundle'] = {key: manifest[key] for key in ('name', 'commit', 'profile')}
     try:
-        with CLIPBOARD['LAUNCH'](run, home, None, remote=True, extra_args=('--profile', 'release')) as (_, session), \
+        with launch(run, home, None, remote=True, extra_args=('--profile', manifest['profile'] if manifest else 'release')) as (_, session), \
                 ControlClient(session['runtime']) as control, sync_playwright() as playwright:
             result['core'] = session['compositor_build']
             proxy = FaultProxy(session['remote']['port'], path='/websocket')

@@ -719,14 +719,16 @@ async function connect(waitForRelease = false) {
   try {
     await retireLease(previousLease);
     if (!current()) return;
+    const sessionPath = previousLease ? `/session?${new URLSearchParams({ previous_lease: previousLease })}` : '/session';
     let session;
     for (let attempt = 0; attempt < 50; attempt++) {
-      session = await request('/session').then(r => r.json());
+      session = await request(sessionPath).then(r => r.json());
       if (!current()) return;
       document.body.dataset.inputState = session.input_state || 'unavailable';
       document.body.dataset.inputReady = String(session.input_ready === true);
+      const busyElsewhere = session.busy && (previousLease ? session.previous_connection === false : !waitForRelease);
       if (!session.authenticated || ['blocked', 'unavailable'].includes(session.input_state) ||
-          (!session.busy && session.input_ready) || (session.busy && !previousLease && !waitForRelease)) break;
+          (!session.busy && session.input_ready) || busyElsewhere) break;
       state('draining', '正在结束上一次连接，确认完成后才能继续操作…', true);
       await new Promise(resolve => setTimeout(resolve, 100));
       if (!current()) return;
