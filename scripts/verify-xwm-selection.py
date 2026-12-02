@@ -13,7 +13,7 @@ import traceback
 from control_client import ControlClient
 from selection_fixture import SelectionFixture, build_client
 from validation import wait
-from validation_dock import activate_window
+from validation_dock import activate_window_menu
 from x11_selection_client import X11Selection
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -59,7 +59,7 @@ def main():
             native = wait(lambda: window('Luma Selection Probe'), 'native clipboard receiver')
             wait(lambda: (run/'shell-state.json').is_file(), 'Shell has published its Dock state')
             def activate(w):
-                activate_window(control, run, w['id'], ev)
+                activate_window_menu(control, run, w['id'], ev)
             def request(target, owner_id=None):
                 owner_id = raw.owner() if owner_id is None else owner_id
                 return wait(lambda: raw.take(30, lambda e: e.target==raw.atom(target)
