@@ -815,7 +815,7 @@ scripts/run-session.sh --session-profile "$PWD/.local/profiles/desktop"
 
 首次使用空目录。以后用同一路径重开即可。实测包含合成器意外退出后恢复 Dark、读取原 Files 任务及撤销。[持久会话配置](docs/verification/2026-11-19-m3-session-profile.md)
 
-在持久会话中添加 `--recover-core` 后，合成器故障或正在运行的私有 Xvfb 退出时，监督进程会沿用原配置、启动选项和会话目录，重建显示服务、合成器和应用环境。已启用锁屏时，新会话从保护状态开始。远程用户用根目录更新后的 `remote-url` 重新连接。[会话自动恢复](docs/verification/2026-11-23-m1-core-recovery.md)
+在持久会话中添加 `--recover-core` 后，合成器、私有 Xvfb 或私有 D-Bus 退出时，监督进程会沿用原配置、启动选项和会话目录，重建显示服务、合成器和应用环境。已启用锁屏时，新会话从保护状态开始。远程用户用根目录更新后的 `remote-url` 重新连接。[会话自动恢复](docs/verification/2026-11-23-m1-core-recovery.md)
 
 同时启用 `--with-logind-sleep-lock` 时，新会话先呈现黑色保护帧，等 logind 确认系统已唤醒后才显示锁屏认证。如果 logind 暂时无法识别新会话，黑屏持续到绑定恢复。仍可通过 `sessionctl.py <会话目录> stop` 停止会话。[Core 恢复期间的挂起保护](docs/verification/2026-11-23-m3-logind-core-recovery.md)
 
