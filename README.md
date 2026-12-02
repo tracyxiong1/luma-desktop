@@ -317,7 +317,7 @@ scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-x11
 
 点击菜单栏 **Controls** 可查看实际显示尺寸、缩放、UPower 电池状态、NetworkManager 网络状态和 BlueZ 蓝牙连接，用滑块调整音量或切换静音。展开 **Show output devices** 可选择默认音频输出。启动会话时用 `--audio-socket PATH` 选择本地 PulseAudio 兼容服务。[控制中心验证](docs/verification/2026-11-20-m3-control-center.md) · [音频控制验证](docs/verification/2026-11-20-m3-audio-controls.md) · [电源状态验证](docs/verification/2026-11-20-m3-power-status.md) · [网络状态验证](docs/verification/2026-11-20-m3-network-status.md) · [蓝牙状态验证](docs/verification/2026-11-20-m3-bluetooth-status.md)
 
-控制中心内容超出可用高度时，可以用滚轮浏览。按 Tab 会把当前控件滚入视野。当弹窗和 Dock 横向重叠时，弹窗底边停在 Dock 上方。[窄屏控制中心验证](docs/verification/2026-11-20-m3-control-center.md#窄屏滚动与-dock-避让)
+控制中心内容超出可用高度时，可以用滚轮浏览。按 Tab 会把当前控件滚入视野。 缩放已打开的控制中心时，聚焦的音频输出仍可见，可继续按空格选择。[缩放验证](docs/verification/2026-11-20-m3-control-center.md#缩放时保留聚焦的音频输出)当弹窗和 Dock 横向重叠时，弹窗底边停在 Dock 上方。[窄屏控制中心验证](docs/verification/2026-11-20-m3-control-center.md#窄屏滚动与-dock-避让)
 
 在 **Controls → Bluetooth** 可查看并逐个切换支持的蓝牙适配器。认证 RFB 默认显示状态，启动时可用 `--bluetooth-socket PATH` 指定该会话使用的蓝牙服务。[蓝牙开关验证](docs/verification/2026-11-24-m3-bluetooth-power.md)
 
