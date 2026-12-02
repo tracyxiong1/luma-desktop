@@ -806,6 +806,8 @@ Shell 意外退出会自动恢复并重新订阅窗口；10 秒内 5 次重启�
 
 Dock 或窗口菜单借用键盘焦点时，如果 Shell 意外退出，合成器会释放这次借用中的按键，并把输入交回原应用。用键盘和右键打开菜单后按住 Shift 的恢复路径，均已通过原生与认证 RFB 验证。[键盘入口验证](docs/verification/2026-12-02-m1-shell-borrowed-key-recovery.md) · [右键菜单验证](docs/verification/2026-12-02-m1-shell-pointer-menu-recovery.md)
 
+如果右键菜单从没有活动窗口的桌面获得焦点，Shell 退出后会清理菜单按键，桌面保持无焦点。随后可在新的 Dock 里选择要继续使用的应用。[空白桌面恢复验证](docs/verification/2026-12-03-m1-shell-popup-unfocused.md)
+
 Shell 启动超过 10 秒仍未就绪时，会话监管器会替换它。连续五次自动替换均未就绪后，状态停在 `restart_limited`，可用 `sessionctl.py <会话目录> restart-shell` 显式恢复。[Shell 启动超时验证](docs/verification/2026-11-19-m0-shell-startup-timeout.md)
 
 Shell 就绪后，Qt 主事件循环持续应答监管探测。探测等待超过 5 秒时，监管器记录 `health_timeout` 并替换 Shell。反复超时也会触发 `restart_limited`。[Shell 就绪后卡死验证](docs/verification/2026-11-19-m0-shell-health-timeout.md)
