@@ -148,8 +148,14 @@ def exercise(desk, record):
     record('a pinyin result uses the original desktop-file ID and command arguments')
 
 
-def exercise_compact(desk, record, evidence, *, live_resize, short_output=False):
+def exercise_compact(desk, record, evidence, *, dual_output=False, short_output=False):
     run = desk.run
+    output_count = 2 if dual_output else 1
+    wide = (1600, 800) if dual_output else (1280, 800)
+    if dual_output:
+        narrow = (1280, 480) if desk.remote else (640, 320)
+    else:
+        narrow = (640, 480) if desk.remote else (320, 240 if short_output else 280)
     query = 'Compact' if short_output else 'Luma Compact Fixture'
     entries = [f'org.luma.CompactFixture{index:02}.desktop' for index in range(12)]
     for index, identity in enumerate(entries):
@@ -172,28 +178,29 @@ def exercise_compact(desk, record, evidence, *, live_resize, short_output=False)
         return desk.control.request('metrics').get('shell_popup_geometry')
 
     def request_resize(width, height):
-        if desk.remote and live_resize:
+        if desk.remote:
             desk.remote.configure_output(width, height, 1)
         else:
-            # The virtual host can reach widths below the remote dual-output minimum.
             subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), str(width), str(height)],
                            env=desk.env, check=True, timeout=5)
 
     def wait_for_resize(width, height):
-        count = 1 if live_resize else 2
-
         def resized():
             outputs = desk.state()['outputs']
             primary = outputs[0]
-            return (len(outputs) == count and (primary['width'], primary['height']) == (width//count, height)
+            return (len(outputs) == output_count
+                    and (primary['width'], primary['height']) == (width//output_count, height)
                     and primary['configuration_id'] == primary['presented_configuration_id']
-                    and shell().get('top_panel', {}).get('width') == width//count)
+                    and shell().get('top_panel', {}).get('width') == width//output_count)
 
         wait(resized, 'the private output presents the new size')
 
     def resize(width, height):
         request_resize(width, height)
         wait_for_resize(width, height)
+
+    def output_topology():
+        return [(out['name'], out['scale'], out['rotation']) for out in desk.state()['outputs']]
 
     def open_launcher():
         opener = wait(lambda: shell().get('switcher_ui', {}).get('buttons', {}).get('launcher'), 'real Dock Launcher')
@@ -247,7 +254,7 @@ def exercise_compact(desk, record, evidence, *, live_resize, short_output=False)
         try:
             wait(lambda: shell()['launch_actions']['presses'] == 1, 'Return arms a launch before resizing')
             resize(*size)
-            fitted = bounds('compact_live', size[0])
+            fitted = bounds('compact_live', size[0]//output_count)
             wait(lambda: shell()['launch_actions']['presses'] == 0,
                  'the resized Launcher revokes held Return before key release', 3)
         finally:
@@ -276,8 +283,9 @@ def exercise_compact(desk, record, evidence, *, live_resize, short_output=False)
                 request_resize(*size)
 
                 def core_resized():
-                    output = desk.state()['outputs'][0]
-                    return (output['width'], output['height']) == size
+                    outputs = desk.state()['outputs']
+                    return (len(outputs), outputs[0]['width'], outputs[0]['height']) == (
+                        output_count, size[0]//output_count, size[1])
 
                 wait(core_resized, 'Core applies the size while Shell is stopped', 2)
                 resized = desk.control.request('metrics')
@@ -312,95 +320,91 @@ def exercise_compact(desk, record, evidence, *, live_resize, short_output=False)
             if not key_released:
                 desk.send('keyup', key)
         wait_for_resize(*size)
-        popup_box = bounds('compact_live_again', size[0], size=popup_size)
+        popup_box = bounds('compact_live_again', size[0]//output_count, size=popup_size)
         wait(lambda: shell()['launch_actions']['presses'] == 0, 'the resumed Shell clears the old keypad confirmation')
         launches = helpers.read(run/'application-service-state.json')['launches']
         assert not any(launch['desktop_id'] in entries for launch in launches)
         return popup_box
 
-    resize(1280, 800)
+    resize(*wide)
     note = desk.open_app('Notes', 'org.luma.Probe', desktop_id='org.luma.Notes.desktop')
     first = open_launcher()
     assert first['width'] == 480, first
     search()
     desk.send('key', 'Down')
-    if live_resize:
-        first_result = focused_result(0)
-        opening = first_result['opening']
-        desk.send('key', 'Down')
-        second_result = focused_result(1, opening=opening)
-        first_row = first_result['result_popup_geometry']
-        stride = second_result['result_popup_geometry']['y'] - first_row['y']
-        gap = stride - first_row['height']
-        wide_step = int((first_result['result_viewport']['height'] + gap) // stride)
-        assert gap >= 0 and 1 < wide_step < len(entries), (gap, wide_step)
+    first_result = focused_result(0)
+    opening = first_result['opening']
+    if dual_output:
+        original_topology = output_topology()
+        desk.send('key', 'End')
+        focused_result(len(entries) - 1, opening=opening)
+        resize(*narrow)
+        bounds('dual_no_held', narrow[0]//output_count)
+        focused_result(len(entries) - 1, opening=opening)
+        assert shell()['catalog_query'] == query and output_topology() == original_topology
+        resize(*wide)
+        bounds('dual_no_held_wide', wide[0]//output_count, size=(first['width'], first['height']))
+        focused_result(len(entries) - 1, opening=opening)
         desk.send('key', 'Home')
-        focused_result(0, opening=opening)
-        destination = press_and_page(wide_step, opening)
-        desk.send('key', 'Page_Up')
-        focused_result(0, opening=opening)
-        evidence['wide_paging'] = dict(step=wide_step, start=first_result, end=destination)
-        record('wide Launcher pages by the visible results and revokes the held activation')
+        first_result = focused_result(0, opening=opening)
+        evidence['dual_topology'] = original_topology
+        record('the same Launcher follows an ordinary dual-output resize without losing its selection')
+    desk.send('key', 'Down')
+    second_result = focused_result(1, opening=opening)
+    first_row = first_result['result_popup_geometry']
+    stride = second_result['result_popup_geometry']['y'] - first_row['y']
+    gap = stride - first_row['height']
+    wide_step = int((first_result['result_viewport']['height'] + gap) // stride)
+    assert gap >= 0 and 1 < wide_step < len(entries), (gap, wide_step)
+    desk.send('key', 'Home')
+    focused_result(0, opening=opening)
+    destination = press_and_page(wide_step, opening)
+    desk.send('key', 'Page_Up')
+    focused_result(0, opening=opening)
+    evidence['wide_paging'] = dict(step=wide_step, start=first_result, end=destination)
+    record('wide Launcher pages by the visible results and revokes the held activation')
     desk.send('key', 'End')
-    if live_resize:
-        def original_result():
-            view = shell()['switcher_ui']['catalog_actions']
-            return view if view['opening'] and view['result_desktop_id'] == entries[-1] and view['result_in_view'] else None
-
-        selected = wait(original_result, 'End reaches the final result before resizing')
-        narrow = (640, 480) if desk.remote else (320, 240 if short_output else 280)
-        compact = resize_with_held_return(narrow)
-        assert compact['height'] < first['height'] and shell()['catalog_query'] == query
-        assert shell()['switcher_ui']['catalog_actions']['opening'] == selected['opening']
-        record('shrinking keeps the result and query and retires its held Return')
-    else:
-        resize(640, 480)
-        wait(lambda: not popup() and desk.window('org.luma.Probe')['active'],
-             'the output change retires the old popup and restores focus to the original Notes')
-        record('an output change retires the old popup and restores the original app')
-        open_launcher()
-        compact = bounds('compact_reopened', 320)
-        assert compact['width'] == 296 and shell()['catalog_query'] == query
-        record('the actual Launcher stays within the compact primary work area')
-        search()
-        desk.send('key', 'Down', 'End')
+    focused_result(len(entries) - 1, opening=opening)
+    compact = resize_with_held_return(narrow)
+    assert compact['height'] < first['height'] and shell()['catalog_query'] == query
+    assert shell()['switcher_ui']['catalog_actions']['opening'] == opening
+    record('shrinking keeps the result and query and retires its held Return')
 
     def last_result():
         view = shell()['switcher_ui']['catalog_actions']
         row = view['result']
         if (not row or view.get('result_desktop_id') != entries[-1]
-                or (live_resize and view['opening'] != selected['opening'])):
+                or view['opening'] != opening):
             return None
         evidence['last_result'] = dict(row=row, title=view['result_title'], in_view=view['result_in_view'],
                                        viewport=view.get('result_viewport'), focused=view.get('result_focused'))
         box = view['result_popup_geometry']
         if (box and 0 <= box['x'] < box['x'] + box['width'] <= compact['width']
                 and 0 <= box['y'] < box['y'] + box['height'] <= compact['height']
-                and view['result_in_view'] and view['result_title']['lines'] == (1 if live_resize and desk.remote else 2)
+                and view['result_in_view'] and view['result_title']['lines'] == (1 if desk.remote else 2)
                 and not view['result_title']['truncated'] and view.get('result_focused', True)):
             return box
 
     row = wait(last_result, 'the last result is fully visible with an untruncated title')
     record('the last result retains its full title and focus in the compact list')
-    if live_resize:
-        press_and_page(len(entries) - 1, opening)
-        desk.send('key', 'Home')
-        compact_first = focused_result(0, opening=opening)
-        compact_stride = compact_first['result_popup_geometry']['height'] + gap
-        compact_step = max(1, int((compact_first['result_viewport']['height'] + gap) // compact_stride))
-        assert compact_step < wide_step, (compact_step, wide_step)
-        desk.send('key', 'Page_Down')
-        destination = focused_result(compact_step, opening=opening)
-        desk.send('key', 'Page_Up')
-        focused_result(0, opening=opening)
-        evidence['compact_paging'] = dict(step=compact_step, start=compact_first, end=destination)
-        desk.send('key', 'End')
-        row = wait(last_result, 'the final result remains fully visible after paging')
-        record('resized Launcher pages by the compact viewport and revokes held activation at the end')
+    press_and_page(len(entries) - 1, opening)
+    desk.send('key', 'Home')
+    compact_first = focused_result(0, opening=opening)
+    compact_stride = compact_first['result_popup_geometry']['height'] + gap
+    compact_step = max(1, int((compact_first['result_viewport']['height'] + gap) // compact_stride))
+    assert compact_step < wide_step, (compact_step, wide_step)
+    desk.send('key', 'Page_Down')
+    destination = focused_result(compact_step, opening=opening)
+    desk.send('key', 'Page_Up')
+    focused_result(0, opening=opening)
+    evidence['compact_paging'] = dict(step=compact_step, start=compact_first, end=destination)
+    desk.send('key', 'End')
+    row = wait(last_result, 'the final result remains fully visible after paging')
+    record('resized Launcher pages by the compact viewport and revokes held activation at the end')
     if short_output:
         def first_result_with_detail():
             view = shell()['switcher_ui']['catalog_actions']
-            if (view['opening'] == selected['opening'] and view['result_desktop_id'] == entries[0]
+            if (view['opening'] == opening and view['result_desktop_id'] == entries[0]
                     and view['result_focused'] and view['result_in_view']
                     and view['result_title']['detail']['visible']):
                 return view
@@ -410,32 +414,30 @@ def exercise_compact(desk, record, evidence, *, live_resize, short_output=False)
         desk.send('key', 'End')
         row = wait(last_result, 'End brings the original full two-line result back into view')
         desk.send('key', 'Right')
-        wait(lambda: (view := shell()['switcher_ui']['catalog_actions'])['opening'] == selected['opening']
+        wait(lambda: (view := shell()['switcher_ui']['catalog_actions'])['opening'] == opening
              and view['desktop_id'] == entries[-1] and view['pin_button']['focused'],
              'the original compact result opens its own Actions page')
         desk.send('key', 'Left')
         row = wait(last_result, 'Back returns to the original visible result on the same short screen')
         assert shell()['catalog_query'] == query
         record('the short app list retains details and returns from Actions to the same selected result')
-    if live_resize:
-        resize(1280, 800)
-        bounds('wide_live', 1280, size=(first['width'], first['height']))
-        wait(lambda: (view := original_result()) and view['opening'] == selected['opening']
-             and view.get('result_focused', True) and shell()['catalog_query'] == query,
-             'the original result and query stay focused in the same widened Launcher')
-        desk.send('key', 'Shift_L+Tab')
-        wait(lambda: shell()['switcher_ui']['catalog_actions']['search_focused'],
-             'the original search field regains keyboard focus before resizing')
-        compact = resize_with_release_before_shell(narrow, (compact['width'], compact['height']))
-        assert shell()['switcher_ui']['catalog_actions']['search_focused'] and shell()['catalog_query'] == query
-        desk.send('key', 'Tab')
-        row = wait(last_result, 'the original result still fits after narrowing again')
-        record('the queued keypad release cannot confirm a launch and the resumed Shell keeps the original selection')
+    resize(*wide)
+    bounds('wide_live', wide[0]//output_count, size=(first['width'], first['height']))
+    focused_result(len(entries) - 1, opening=opening)
+    assert shell()['catalog_query'] == query
+    desk.send('key', 'Shift_L+Tab')
+    wait(lambda: shell()['switcher_ui']['catalog_actions']['search_focused'],
+         'the original search field regains keyboard focus before resizing')
+    compact = resize_with_release_before_shell(narrow, (compact['width'], compact['height']))
+    assert shell()['switcher_ui']['catalog_actions']['search_focused'] and shell()['catalog_query'] == query
+    desk.send('key', 'Tab')
+    row = wait(last_result, 'the original result still fits after narrowing again')
+    record('the queued keypad release cannot confirm a launch and the resumed Shell keeps the original selection')
     if not desk.remote:
         shot = run/'compact-launcher.png'
         capture(desk.session['display'], desk.session['xauthority'], shot, desk.session['host_window'])
         evidence['screenshot'] = str(shot.relative_to(ROOT))
-    if live_resize and desk.remote:
+    if desk.remote:
         desk.send('key', 'Return')
     else:
         desk.send('mousemove', round(compact['x'] + row['x'] + row['width']/2),
@@ -447,27 +449,43 @@ def exercise_compact(desk, record, evidence, *, live_resize, short_output=False)
     wait(lambda: desk.window(APP_ID)['active'] and not popup(), 'the launched app receives focus as the popup closes')
     record('the final result launches its original app through real input')
 
-    resize(1280, 800)
+    resize(*wide)
     open_launcher()
-    assert bounds('wide_reopened', 1280 if live_resize else 640)['width'] == 480
+    assert bounds('wide_reopened', wide[0]//output_count)['width'] == 480
     desk.send('key', 'Escape')
     wait(lambda: not popup() and desk.window(APP_ID)['id'] == window['id'] and desk.window(APP_ID)['active'],
          'Escape after expansion returns to the launched window')
     assert any(row['id'] == note['id'] for row in desk.state()['windows'])
     record('after expansion the launcher regains its standard width and returns to the original focused window')
-    if live_resize:
+    open_launcher()
+    desk.send('keydown', 'Shift_L')
+    try:
+        wait(lambda: desk.control.request('metrics')['system_keys']['physical_keys'] == 1,
+             'the modifier is physically held in the Launcher')
+        resize(*narrow)
+        wait(lambda: not popup() and desk.window(APP_ID)['active'],
+             'resizing while holding a modifier closes Launcher and restores the original application')
+    finally:
+        desk.send('keyup', 'Shift_L')
+    assert desk.window(APP_ID)['id'] == window['id']
+    record('resizing with an unrelated held key still restores the original application')
+    if dual_output:
         open_launcher()
-        desk.send('keydown', 'Shift_L')
+        desk.send('key', 'Down', 'End')
+        focused_result(len(entries) - 1)
+        desk.send('keydown', 'Return')
         try:
-            wait(lambda: desk.control.request('metrics')['system_keys']['physical_keys'] == 1,
-                 'the modifier is physically held in the Launcher')
-            resize(*narrow)
-            wait(lambda: not popup() and desk.window(APP_ID)['active'],
-                 'resizing while holding a modifier closes Launcher and restores the original application')
+            wait(lambda: shell()['launch_actions']['presses'] == 1, 'Return is armed before the secondary disconnects')
+            reply = (desk.remote.set_secondary_connected(False) if desk.remote else
+                     desk.control.request('set_virtual_secondary_connected', connected=False))
+            assert reply['status'] == 'accepted'
+            wait(lambda: len(desk.state()['outputs']) == 1 and not popup()
+                 and shell()['launch_actions']['presses'] == 0 and desk.window(APP_ID)['active'],
+                 'disconnecting the secondary while Return is held restores the original app')
         finally:
-            desk.send('keyup', 'Shift_L')
+            desk.send('keyup', 'Return')
         assert desk.window(APP_ID)['id'] == window['id']
-        record('resizing with an unrelated held key still restores the original application')
+        record('a topology change while confirming dismisses the old Launcher and restores the original window')
 
 
 def main():
@@ -475,7 +493,7 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     modes = parser.add_mutually_exclusive_group()
-    modes.add_argument('--compact', action='store_true')
+    modes.add_argument('--compact', action='store_true', help='keep the focused Launcher through a mixed-scale dual-output resize')
     modes.add_argument('--live-resize', action='store_true')
     modes.add_argument('--short-output', action='store_true', help='resize the live Launcher and return from Actions on a 320x240 native output')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
@@ -523,7 +541,7 @@ def main():
                 try:
                     desk = helpers.Desktop(run, session, control, remote)
                     if args.compact or live_resize:
-                        exercise_compact(desk, record, result['compact'], live_resize=live_resize,
+                        exercise_compact(desk, record, result['compact'], dual_output=args.compact,
                                          short_output=args.short_output)
                     else:
                         exercise(desk, record)

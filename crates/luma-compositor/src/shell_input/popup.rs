@@ -130,13 +130,13 @@ impl Luma {
         held_confirmation: bool,
     ) -> Option<&WlSurface> {
         let context = self.active_shell_popup_context()?;
+        let can_resize = context.dock_window_menu || context.dock_launcher;
         if held_confirmation {
             let focus = self.seat.get_keyboard()?.current_focus()?;
-            return ((context.dock_window_menu || (single_output && context.dock_launcher))
-                && focus.surface() == context.binding.popup.wl_surface())
-            .then(|| context.binding.root.wl_surface());
+            return (can_resize && focus.surface() == context.binding.popup.wl_surface())
+                .then(|| context.binding.root.wl_surface());
         }
-        (single_output || context.dock_window_menu).then(|| context.binding.root.wl_surface())
+        (single_output || can_resize).then(|| context.binding.root.wl_surface())
     }
 
     fn active_shell_popup_context(&self) -> Option<&Context> {

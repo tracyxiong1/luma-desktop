@@ -1001,6 +1001,7 @@ ApplicationWindow {
                         desktop.directory.popup(true)
                         desktop.directory.refresh()
                         applicationSearch.forceActiveFocus()
+                        Qt.callLater(desktop.identifyDockLauncher, applicationDirectory)
                         if (shortPlanLayout) Qt.callLater(planPreview.revealStep)
                         catalogFeedbackSpeech.queue()
                     }

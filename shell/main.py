@@ -1668,6 +1668,10 @@ class Desktop(QObject):
     def identifyDockWindowMenu(self, popup):
         self.identify_dock_popup(popup, 'dock_window_menu')
 
+    @Slot(QObject)
+    def identifyDockLauncher(self, popup):
+        self.identify_dock_popup(popup, 'dock_launcher')
+
     def identify_dock_popup(self, popup, command):
         if not self.ready:
             return
@@ -1900,7 +1904,7 @@ class Desktop(QObject):
 
     @Slot(QObject, QObject, str, str, result=str)
     def beginCatalogActivation(self, popup, item, target, receipt):
-        self.identify_dock_popup(popup, 'dock_launcher')
+        self.identifyDockLauncher(popup)
         if target.startswith('file:'):
             owner = self._launch_owners.capture(popup, item, target)
             context = self._launch_owners.context(owner)
