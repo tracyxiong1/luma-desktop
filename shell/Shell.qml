@@ -2836,8 +2836,9 @@ ApplicationWindow {
                                 function openAtEntry(opener = null) {
                                     shellWindow.returningDockMenu = null
                                     keyboardOpener = desktop.rootFocused && opener?.activeFocus ? opener : null
-                                    // Read the live position after any strip scrolling. On the side,
-                                    // let Wayland constrain the requested top using the actual size.
+                                    // Pointer scrolling may have moved the keyboard opener out of view.
+                                    if (keyboardOpener) shellWindow.revealDockEntry(keyboardOpener)
+                                    // On the side, let Wayland constrain the top using the actual size.
                                     parentPosition = shellWindow.popupAlongDockButton(applicationEntry,
                                         shellWindow.dockWindowMenuWidth, shellWindow.verticalDock ? 0 : heightLimit)
                                     open()

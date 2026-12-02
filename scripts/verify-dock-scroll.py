@@ -122,6 +122,45 @@ def exercise(desk, record, result):
     wait(lambda: view()['dock_scroll']['position'] > 0, 'horizontal wheel still scrolls the Dock')
     record('horizontal wheel events still reach the Flickable')
 
+    key = rightmost['key']
+
+    def control(ui):
+        return next((item for item in ui.get('dock_controls', []) if item['key'] == key), {})
+
+    desk.send('key', 'Super_L+F6')
+    wait(lambda: view().get('dock_focus') == 'launcher', 'the Dock enters keyboard navigation')
+    desk.send('key', 'End')
+    wait(lambda: (item := control(view())).get('focused') and item['in_view'], 'the final app is visibly focused')
+    generation = desk.state()['dock_keyboard']['generation']
+    scrolled = wheel_position(0, 4)
+    assert control(scrolled)['focused'] and not control(scrolled)['in_view']
+    assert desk.state()['dock_keyboard']['generation'] == generation
+    record('the wheel can scroll away from the focused app without moving keyboard focus', key=key)
+
+    def original_menu():
+        ui = view()
+        return next((menu for menu in ui['window_menus'] if menu['visible'] and menu['native_focused']
+                     and any(item['window'] == str(last_window['id']) and item['focused']
+                             for item in menu['items'])), None)
+
+    desk.send('key', 'shift+F10')
+    opened = wait(original_menu, 'the keyboard opens the original app menu after the wheel')
+    current = view()
+    result['keyboard_menu_after_wheel'] = dict(opening=opened['opening'], window=last_window['id'],
+                                             control=control(current), scroll=current['dock_scroll'])
+    assert control(current)['in_view'], result['keyboard_menu_after_wheel']
+    record('opening a keyboard menu reveals its scrolled-out Dock button', window=last_window['id'])
+
+    desk.send('key', 'Escape')
+    wait(lambda: not original_menu() and (item := control(view())).get('focused') and item['in_view'],
+         'Escape returns to the original visible button')
+    assert desk.state()['dock_keyboard']['generation'] == generation
+    desk.send('key', 'space')
+    wait(lambda: not desk.state()['dock_keyboard']['active'] and any(
+        w['id'] == last_window['id'] and w['active'] for w in desk.state()['windows']),
+        'the same window is activated from the revealed keyboard button')
+    record('Escape restores the original visible button and Space activates its window', window=last_window['id'])
+
 
 def exercise_keyboard_resize(desk, record, result):
     def view():
