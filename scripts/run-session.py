@@ -787,6 +787,7 @@ def launch_generation(parser, args, core_recovery=None):
         keyboard_invalid = False
         keyboard_origin = 'default'
         keyboard_layout = ()
+        keyboard_environment = {}
         if args.keyboard_layout is not None:
             keyboard_layout = (args.keyboard_layout, args.keyboard_variant or '')
             keyboard_origin = 'argument'
@@ -800,9 +801,10 @@ def launch_generation(parser, args, core_recovery=None):
                 keyboard_invalid = True
                 print('Saved keyboard layout is unavailable; using the session default.', file=sys.stderr)
         if keyboard_layout:
-            env.update(XKB_DEFAULT_RULES='evdev', XKB_DEFAULT_MODEL='pc105',
-                       XKB_DEFAULT_LAYOUT=keyboard_layout[0], XKB_DEFAULT_VARIANT=keyboard_layout[1],
-                       XKB_DEFAULT_OPTIONS='')
+            keyboard_environment = dict(XKB_DEFAULT_RULES='evdev', XKB_DEFAULT_MODEL='pc105',
+                                        XKB_DEFAULT_LAYOUT=keyboard_layout[0], XKB_DEFAULT_VARIANT=keyboard_layout[1],
+                                        XKB_DEFAULT_OPTIONS='')
+            env.update(keyboard_environment)
         if args.with_usage_time:
             Path(env['XDG_STATE_HOME']).mkdir(mode=0o700, exist_ok=True)
         if args.with_widget_manager:
@@ -889,6 +891,16 @@ def launch_generation(parser, args, core_recovery=None):
                             ".", secrets.token_hex(16)], check=True, capture_output=True)
             Path(env["LUMA_XWAYLAND_AUTH"]).chmod(0o600)
         compositor_env = env.copy()
+        # The seat knows its startup selection separately. Keep the original
+        # XKB defaults available when a running session selects Session default.
+        for name in keyboard_environment:
+            if name in os.environ:
+                compositor_env[name] = os.environ[name]
+            else:
+                compositor_env.pop(name)
+        selected_layout, selected_variant = keyboard_layout or ('', '')
+        compositor_env.update(LUMA_INITIAL_KEYBOARD_LAYOUT=selected_layout,
+                              LUMA_INITIAL_KEYBOARD_VARIANT=selected_variant)
         compositor_env.pop('LUMA_PRIVATE_SHM_PRESENT', None)
         compositor_env['LUMA_SCROLL_PREFERENCE_PATH'] = str(Path(env['XDG_CONFIG_HOME']) / 'reverse-scrolling.json')
         if args.with_x11_ime:

@@ -70,6 +70,7 @@ pub struct Luma {
     pub workspaces: crate::workspaces::Workspaces,
     pub(crate) window_placements: crate::window_placement::WindowPlacements,
     pub system_keys: crate::switcher_input::SystemKeys,
+    pub(crate) keyboard_layout: crate::keyboard_layout::KeyboardLayout,
     pub(crate) scrolling: crate::scrolling::Scrolling,
     pub native_host_keys: crate::native_host_keys::NativeHostKeys<crate::shell_input::InputOrigin>,
     pub dock_keyboard: crate::dock_keyboard::DockKeyboard,
@@ -196,7 +197,8 @@ impl Luma {
         // Notify clients that we have a keyboard, for the sake of the example we assume that keyboard is always present.
         // You may want to track keyboard hot-plug in real compositor.
         // Allow a deliberate hold before repeat, including IME cold startup.
-        seat.add_keyboard(Default::default(), 500, 25)?;
+        let keyboard_layout = crate::keyboard_layout::KeyboardLayout::startup();
+        seat.add_keyboard(keyboard_layout.config(), 500, 25)?;
 
         // Notify clients that we have a pointer (mouse)
         // Here we assume that there is always pointer plugged in
@@ -278,6 +280,7 @@ impl Luma {
             shell_identity: Default::default(),
             shell_input: Default::default(),
             native_host_keys: Default::default(),
+            keyboard_layout,
             shell_actions: Default::default(),
             shell_input_delivery: None,
             shell_pid: None,

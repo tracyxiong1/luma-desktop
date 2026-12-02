@@ -722,6 +722,13 @@ impl Control {
                                 reply["reason"] = json!("invalid_scrolling_preference");
                             }
                         }
+                        "set_keyboard_layout" => match state.change_keyboard_layout(&request) {
+                            Ok(layout) => {
+                                reply["status"] = json!("accepted");
+                                reply["keyboard_layout"] = layout;
+                            }
+                            Err(reason) => reply["reason"] = json!(reason),
+                        },
                         "remote_clipboard" => {
                             match state.remote_clipboard_command(&request, peer.pid) {
                                 Ok(value) => {
@@ -1799,7 +1806,8 @@ impl Luma {
             "dock_folder_drop":self.dock_folder_model(),
             "input_method_pid":self.input_method_pid.load(std::sync::atomic::Ordering::Relaxed),
             "input_method_connected":self.input_method_connected,
-            "input_method_keyboard_grabbed":self.seat.input_method().keyboard_grabbed()});
+            "input_method_keyboard_grabbed":self.seat.input_method().keyboard_grabbed(),
+            "keyboard_layout":self.keyboard_layout_model()});
         // Transfer the existing JSON trees into the snapshot. Passing them
         // through json! would serialize each window and output a second time.
         model["windows"] = Value::Array(windows);

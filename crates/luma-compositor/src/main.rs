@@ -21,6 +21,7 @@ mod grabs;
 mod gtk_shell;
 mod ime_gate;
 mod input;
+mod keyboard_layout;
 mod launch_intents;
 mod logind_lock;
 mod modal;

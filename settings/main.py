@@ -99,6 +99,7 @@ class Displays(QObject):
         self.change_error = ''
         self.ui = {}
         self.events = []
+        self.keyboard = KeyboardSettings(self)
         self.timer = QTimer(self)
         self.timer.setInterval(500)
         self.timer.timeout.connect(self.tick)
@@ -136,6 +137,7 @@ class Displays(QObject):
         self.scroll_request = None
         self.display_preview = self.confirmation = self.display_decision = None
         self.requests.clear()
+        self.keyboard.disconnected()
         self.pending = self.deadline = None
         self.message = self.change_error or 'Reconnecting to your desktop…'
         self.error = True
@@ -171,6 +173,7 @@ class Displays(QObject):
             self.windows = state['windows']
             self.outputs = state['outputs']
             self.scrolling = state.get('scrolling', {})
+            self.keyboard.update_session(state.get('keyboard_layout', {}))
             self.display_profile = state.get('display_profile', {})
             self.display_preview = state.get('display_preview')
             self.output = self.outputs[0] if self.outputs else {}
@@ -207,6 +210,8 @@ class Displays(QObject):
                 self.message = self.change_error or (
                     'Use the display options in your browser to resize this remote desktop.' if self.remote else '')
                 self.publish()
+        elif command == 'set_keyboard_layout':
+            self.keyboard.applied(value)
         elif command == 'set_reverse_scrolling':
             if value['id'] == self.scroll_request:
                 self.scroll_request = None
@@ -553,8 +558,7 @@ def main():
     engine.rootContext().setContextProperty('widgetSettings', WidgetExtensions(displays))
     usage = UsageTime(displays)
     engine.rootContext().setContextProperty('usageTime', usage)
-    keyboard = KeyboardSettings(displays.windowFocused, displays)
-    engine.rootContext().setContextProperty('keyboardSettings', keyboard)
+    engine.rootContext().setContextProperty('keyboardSettings', displays.keyboard)
     engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name('Displays.qml'))))
     if not engine.rootObjects():
         return 1
@@ -563,7 +567,7 @@ def main():
     try:
         return app.exec()
     finally:
-        keyboard.close()
+        displays.keyboard.close()
         usage.close()
         displays.wallpapers.close()
 

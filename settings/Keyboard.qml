@@ -6,7 +6,7 @@ ScrollView {
     id: root
     required property var settingsWindow
     readonly property alias layoutControl: layoutChoice
-    readonly property list<Item> focusControls: [layoutChoice, variantChoice, apply, retry]
+    readonly property list<Item> focusControls: [layoutChoice, variantChoice, applyNow, save, retry]
     readonly property var state: keyboardSettings.model
     onVisibleChanged: if (visible) keyboardSettings.refresh()
     clip: true
@@ -14,9 +14,10 @@ ScrollView {
 
     function diagnostics() {
         return {layout: settingsWindow.box(layoutChoice), variant: settingsWindow.box(variantChoice),
-            save: settingsWindow.box(apply), retry: settingsWindow.box(retry), active: state.active,
+            save: settingsWindow.box(save), apply_now: settingsWindow.box(applyNow),
+            retry: settingsWindow.box(retry), active: state.active,
             next: state.next, origin: state.origin, ready: state.ready, busy: state.busy,
-            available: state.available, invalid: state.invalid, status: status.text,
+            available: state.available, live: state.live, invalid: state.invalid, status: status.text,
             selection: [state.layout, state.variant],
             layout_popup: layoutChoice.popup.opened, layout_highlight: layoutChoice.highlightedIndex,
             variant_popup: variantChoice.popup.opened, variant_highlight: variantChoice.highlightedIndex}
@@ -42,7 +43,7 @@ ScrollView {
             wrapMode: Text.WordWrap
         }
         Pane {
-            visible: root.state.available
+            visible: root.state.available || root.state.live
             Layout.fillWidth: true
             Layout.leftMargin: theme.tokens.space.page
             Layout.rightMargin: theme.tokens.space.page
@@ -55,11 +56,11 @@ ScrollView {
             ColumnLayout {
                 width: parent.width
                 spacing: theme.tokens.space.md
-                Label { text: qsTr("Layout for the next session") }
+                Label { text: root.state.live ? qsTr("Layout") : qsTr("Layout for the next session") }
                 ComboBox {
                     id: layoutChoice
                     Layout.fillWidth: true
-                    Accessible.name: qsTr("Layout for the next session")
+                    Accessible.name: root.state.live ? qsTr("Layout") : qsTr("Layout for the next session")
                     model: root.state.layouts
                     textRole: "label"
                     valueRole: "value"
@@ -82,13 +83,25 @@ ScrollView {
                     popup.height: Math.min(popup.implicitHeight, 240, root.settingsWindow.height * 0.6)
                     onActivated: keyboardSettings.selectVariant(currentValue)
                 }
-                Button {
-                    id: apply
-                    text: qsTr("Save for Next Session")
-                    enabled: root.state.can_save
-                    onClicked: {
-                        layoutChoice.forceActiveFocus(Qt.TabFocusReason)
-                        keyboardSettings.save(root.settingsWindow)
+                Flow {
+                    Layout.fillWidth: true
+                    spacing: theme.tokens.space.md
+                    Button {
+                        id: applyNow
+                        text: qsTr("Apply Now")
+                        visible: root.state.live
+                        enabled: root.state.can_apply
+                        onClicked: keyboardSettings.apply(root.settingsWindow)
+                    }
+                    Button {
+                        id: save
+                        text: qsTr("Save for Next Session")
+                        visible: root.state.available
+                        enabled: root.state.can_save
+                        onClicked: {
+                            layoutChoice.forceActiveFocus(Qt.TabFocusReason)
+                            keyboardSettings.save(root.settingsWindow)
+                        }
                     }
                 }
             }
@@ -99,7 +112,8 @@ ScrollView {
             Layout.leftMargin: theme.tokens.space.page
             Layout.rightMargin: theme.tokens.space.page
             visible: text.length > 0
-            text: root.state.saving ? qsTr("Saving keyboard layout…")
+            text: root.state.applying ? qsTr("Applying keyboard layout…")
+                : root.state.saving ? qsTr("Saving keyboard layout…")
                 : root.state.status || (root.state.invalid ? qsTr("The saved layout is unavailable. Choose a layout or save Session default.")
                 : !root.state.available ? qsTr("Open a saved session profile to set its keyboard layout.") : "")
             color: theme.tokens.colors.muted
@@ -109,7 +123,7 @@ ScrollView {
             id: retry
             Layout.leftMargin: theme.tokens.space.page
             text: qsTr("Retry")
-            visible: root.state.available && !root.state.ready && !root.state.busy
+            visible: (root.state.available || root.state.live) && !root.state.ready && !root.state.busy
             onClicked: keyboardSettings.refresh()
         }
     }

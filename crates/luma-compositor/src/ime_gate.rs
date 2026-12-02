@@ -82,6 +82,10 @@ pub struct ImeGate {
 }
 
 impl ImeGate {
+    pub(crate) fn keyboard_idle(&self) -> bool {
+        self.pending.is_none() && self.suppressed.is_empty()
+    }
+
     pub(crate) fn focus_epoch(&self) -> u64 {
         self.focus_epoch
     }
