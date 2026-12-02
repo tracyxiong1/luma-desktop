@@ -1,20 +1,22 @@
 #!/usr/bin/env python3
-"""Verify Files drags into a real Chrome file input in an isolated Luma session."""
+"""Verify Files drags into a real browser file input in an isolated Luma session."""
 import argparse
+from contextlib import contextmanager, suppress
 import hashlib
 import json
+import os
 from pathlib import Path
 import runpy
 import subprocess
 import tempfile
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import Error, sync_playwright
 
 from application_model import install_fixture_entry
 from control_client import ControlClient
 from releasectl import Releases
 from session_profile import SessionProfile
-from validation import wait
+from validation import path_identity, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
 
@@ -27,7 +29,8 @@ HTML = '''<!doctype html>
 <input id="upload" type="file" multiple aria-label="Choose or drop files"
        style="position:fixed;inset:0;width:100%;height:100%;background:#ecf1fb">
 <script>
-const state = {enters: 0, leaves: 0, drops: 0, changes: 0, types: [], hoverFileCount: 0, files: [], error: null};
+const state = {enters: 0, overs: 0, leaves: 0, drops: 0, changes: 0, types: [], effectAllowed: null, hoverFileCount: 0,
+               droppedNames: [], files: [], error: null};
 const field = document.getElementById('upload');
 field.addEventListener('dragenter', event => {
     if (event.isTrusted) {
@@ -36,11 +39,24 @@ field.addEventListener('dragenter', event => {
         state.hoverFileCount = event.dataTransfer.files.length;
     }
 });
+field.addEventListener('dragover', event => {
+    if (event.isTrusted) {
+        state.overs++;
+        state.types = [...event.dataTransfer.types];
+        state.effectAllowed = event.dataTransfer.effectAllowed;
+        state.hoverFileCount = Math.max(state.hoverFileCount, event.dataTransfer.files.length);
+        event.dataTransfer.dropEffect = 'copy';
+        event.preventDefault();
+    }
+});
 field.addEventListener('dragleave', event => {
     if (event.isTrusted) state.leaves++;
 });
 field.addEventListener('drop', event => {
-    if (event.isTrusted) state.drops++;
+    if (event.isTrusted) {
+        state.drops++;
+        state.droppedNames = [...event.dataTransfer.files].map(file => file.name);
+    }
 });
 field.addEventListener('change', async event => {
     if (!event.isTrusted) return;
@@ -58,32 +74,64 @@ field.addEventListener('change', async event => {
 '''
 
 
-def exercise(desk, browser_dir, sources, record, *, backend):
-    files = desk.open_app('Files', FILES)
-    desk.request_app(DESKTOP_ID)
+@contextmanager
+def browser_page(desk, playwright, browser_dir, *, firefox, firefox_executable, backend):
+    if firefox:
+        browser_dir.mkdir(mode=0o700)
+        env = dict(os.environ)
+        for key in ('DISPLAY', 'XAUTHORITY', 'WAYLAND_DISPLAY', 'WAYLAND_SOCKET',
+                    'DBUS_SESSION_BUS_ADDRESS', 'XDG_SESSION_TYPE'):
+            env.pop(key, None)
+        session = desk.session
+        env.update(HOME=str(browser_dir), XDG_CONFIG_HOME=str(browser_dir/'config'),
+                   XDG_DATA_HOME=str(browser_dir/'data'), XDG_CACHE_HOME=str(browser_dir/'cache'),
+                   TMPDIR=str(browser_dir), XDG_RUNTIME_DIR=session['runtime'],
+                   DBUS_SESSION_BUS_ADDRESS=session['dbus_address'],
+                   GDK_BACKEND=backend, MOZ_ENABLE_WAYLAND='1' if backend == 'wayland' else '0')
+        if backend == 'wayland':
+            env['WAYLAND_DISPLAY'] = session['wayland_display']
+        else:
+            env.update(DISPLAY=session['xwayland_display'], XAUTHORITY=session['xwayland_authority'])
+        with playwright.firefox.launch(headless=False, env=env, executable_path=firefox_executable) as browser:
+            page = browser.new_context(no_viewport=True).new_page()
+            page.set_content(HTML)
+            yield page, f'Firefox {browser.version}'
+        return
 
-    def chrome_window():
+    desk.request_app(DESKTOP_ID)
+    debug = browser_dir/'DevToolsActivePort'
+    wait(debug.is_file, 'owned Chrome debug endpoint')
+    port = int(debug.read_text().splitlines()[0])
+    browser = playwright.chromium.connect_over_cdp(f'http://127.0.0.1:{port}', no_defaults=True)
+    page = browser.contexts[0].pages[0]
+    page.set_content(HTML)
+    yield page, f'Chrome {browser.version}'
+
+
+def exercise(desk, page, sources, record, *, backend, label):
+    files = desk.open_app('Files', FILES)
+
+    def browser_window():
         return next((window for window in desk.state()['windows']
-                     if ((window['app_id'] or '').casefold() == 'google-chrome' and window['backend'] == backend
+                     if (window['title'].startswith('Luma file upload check') and window['backend'] == backend
                          and window['mapped'] and window['visible'] and window['buffer'])), None)
 
     try:
-        chrome = wait(chrome_window, 'Chrome file upload check mapped')
+        receiver = wait(browser_window, f'{label} file upload check mapped')
     except AssertionError:
         windows = [{key: w[key] for key in ('id', 'pid', 'title', 'app_id', 'backend', 'mapped', 'visible')}
                    for w in desk.state()['windows']]
-        (desk.run.parent/'failed-chrome-map.json').write_text(json.dumps(windows, indent=2)+'\n')
+        (desk.run.parent/'failed-browser-map.json').write_text(json.dumps(windows, indent=2)+'\n')
         raise
-    assert files['backend'] == 'wayland' and chrome['backend'] == backend
+    assert files['backend'] == 'wayland' and receiver['backend'] == backend
 
     def tile(window, side):
         activate_window_menu(desk.control, desk.run, window['id'], desk.send, operation='tile_' + side)
-        return wait(lambda: live if (live := desk.window(window['app_id'])) and live['tile'] == side
-                    and not live['layout_pending'] else None, 'present tiled ' + window['app_id'])
+        return wait(lambda: next((live for live in desk.state()['windows'] if live['id'] == window['id']
+                                 and live['tile'] == side and not live['layout_pending']), None),
+                    'present tiled ' + window['title'])
 
-    files, chrome = tile(files, 'left'), tile(chrome, 'right')
-    debug = browser_dir/'DevToolsActivePort'
-    wait(debug.is_file, 'owned Chrome debug endpoint')
+    files, receiver = tile(files, 'left'), tile(receiver, 'right')
 
     def files_state():
         path = desk.run/'files-state.json'
@@ -115,88 +163,91 @@ def exercise(desk, browser_dir, sources, record, *, backend):
                 round((window['y'] - offset['y'] + y) * scale))
 
     origin = point(files, file_row['x'] + file_row['width'] * .4, file_row['y'] + file_row['height'] / 2)
-    destination = point(chrome, chrome['width'] / 2, chrome['height'] * .65)
+    destination = point(receiver, receiver['width'] / 2, receiver['height'] * .65)
     contents = sorted(({'name': path.name, 'bytes': list(payload)} for path, (_, payload) in sources.items()),
                       key=lambda file: file['name'])
 
-    port = int(debug.read_text().splitlines()[0])
-    with sync_playwright() as playwright:
-        browser = playwright.chromium.connect_over_cdp(f'http://127.0.0.1:{port}', no_defaults=True)
-        page = browser.contexts[0].pages[0]
-        page.set_content(HTML)
+    def page_state():
+        state = page.evaluate('state')
+        assert state['error'] is None, state['error']
+        return state
 
-        def chrome_state():
-            state = page.evaluate('state')
-            assert state['error'] is None, state['error']
-            return state
+    def start_drag():
+        before = page_state()
+        desk.send('mousemove', *origin)
+        wait(lambda: metrics()['pointer_window'] == files['id'], 'pointer reaches Files')
+        desk.send('mousedown', 1, 'sleep', .06, 'mousemove', origin[0]+25, origin[1])
+        wait(lambda: files_state()['ui']['fileDragActive'], 'Files starts a real drag')
+        desk.send('mousemove', *destination, 'sleep', .08, 'mousemove', destination[0]+2, destination[1])
+        entered = wait(lambda: state if ((state := page_state())['enters'] > before['enters']
+                                         and state['overs'] > before['overs']) else None,
+                       f'{label} sees trusted dragenter and dragover')
+        # A receiver may read the offered URI list during its first motion.
+        # Keep the pointer in the target for a further real motion after that.
+        desk.send('mousemove', destination[0]+9, destination[1])
+        over = wait(lambda: state if (state := page_state())['overs'] > entered['overs'] else None,
+                    f'{label} processes a further motion inside the file input')
+        assert over['hoverFileCount'] == 0, over
 
-        def start_drag():
-            before = chrome_state()['enters']
-            desk.send('mousemove', *origin)
-            wait(lambda: metrics()['pointer_window'] == files['id'], 'pointer reaches Files')
-            desk.send('mousedown', 1, 'sleep', .06, 'mousemove', origin[0]+25, origin[1])
-            wait(lambda: files_state()['ui']['fileDragActive'], 'Files starts a real drag')
-            desk.send('mousemove', *destination, 'sleep', .08, 'mousemove', destination[0]+2, destination[1])
-            entered = wait(lambda: state if (state := chrome_state())['enters'] > before else None,
-                           'Chrome sees a trusted dragenter')
-            assert 'Files' in entered['types'] and entered['hoverFileCount'] == 0, entered
+    def no_grab():
+        status = metrics()
+        return not (status['pointer_grabbed'] or status['pointer_buttons_pressed']
+                    or status['pointer_internal_pressed_count'])
 
-        def no_grab():
-            status = metrics()
-            return not (status['pointer_grabbed'] or status['pointer_buttons_pressed']
-                        or status['pointer_internal_pressed_count'])
+    def expect_files(changes):
+        observed = wait(lambda: state if (state := page_state())['changes'] == changes else None,
+                        f'{label} reads both files from the trusted input change')
+        assert observed['drops'] == changes, observed
+        assert sorted(observed['droppedNames']) == [file['name'] for file in contents], observed
+        assert sorted(observed['files'], key=lambda file: file['name']) == contents, observed
+        wait(no_grab, 'drop ends the pointer grab')
+        assert files_state()['selected_rows'] == selection
+        assert metrics()['clipboard_generation'] == generation
+        for path, (identity, payload) in sources.items():
+            assert (path.stat().st_ino, path.read_bytes()) == (identity, payload)
+        return observed
 
-        def expect_files(changes):
-            observed = wait(lambda: state if (state := chrome_state())['changes'] == changes else None,
-                            'Chrome reads both files from the trusted input change')
-            assert observed['drops'] == changes, observed
-            assert sorted(observed['files'], key=lambda file: file['name']) == contents, observed
-            wait(no_grab, 'drop ends the pointer grab')
-            assert files_state()['selected_rows'] == selection
-            assert metrics()['clipboard_generation'] == generation
-            for path, (identity, payload) in sources.items():
-                assert (path.stat().st_ino, path.read_bytes()) == (identity, payload)
-            return observed
+    start_drag()
+    desk.send('mouseup', 1)
+    record(f'{label} receives both selected filenames and exact file bytes', contents=expect_files(1))
 
-        start_drag()
-        desk.send('mouseup', 1)
-        record('Chrome receives both selected filenames and exact file bytes', contents=expect_files(1))
+    activate_files()
+    start_drag()
+    previous = page_state()
+    desk.send('key', 'Escape', 'mouseup', 1)
+    wait(no_grab, 'Escape cancels the drag and releases its button')
+    canceled = wait(lambda: state if (state := page_state())['leaves'] > previous['leaves'] else None,
+                    f'{label} observes that Escape retracts the offer')
+    assert canceled['changes'] == canceled['drops'] == 1
+    record('Escape cancels the offer without selecting another file')
 
+    if desk.remote:
         activate_files()
         start_drag()
-        previous = chrome_state()
-        desk.send('key', 'Escape', 'mouseup', 1)
-        wait(no_grab, 'Escape cancels the drag and releases its button')
-        canceled = wait(lambda: state if (state := chrome_state())['leaves'] > previous['leaves'] else None,
-                        'Chrome observes that Escape retracts the offer')
+        previous = page_state()
+        terminal = desk.remote.close(desk.control)
+        wait(no_grab, 'RFB retirement releases the drag and button')
+        canceled = wait(lambda: state if (state := page_state())['leaves'] > previous['leaves'] else None,
+                        f'{label} observes that RFB retirement retracts the offer')
         assert canceled['changes'] == canceled['drops'] == 1
-        record('Escape cancels the offer without selecting another file')
+        desk.remote = RemoteInput(desk.session, desk.run, desk.control)
+        record('RFB retirement cancels the offer before releasing its held button', terminal=terminal)
 
-        if desk.remote:
-            activate_files()
-            start_drag()
-            previous = chrome_state()
-            terminal = desk.remote.close(desk.control)
-            wait(no_grab, 'RFB retirement releases the drag and button')
-            canceled = wait(lambda: state if (state := chrome_state())['leaves'] > previous['leaves'] else None,
-                            'Chrome observes that RFB retirement retracts the offer')
-            assert canceled['changes'] == canceled['drops'] == 1
-            desk.remote = RemoteInput(desk.session, desk.run, desk.control)
-            record('RFB retirement cancels the offer before releasing its held button', terminal=terminal)
-
-        # Reset the control so Chrome signals a new selection even for the same files.
-        page.locator('#upload').evaluate('(field) => { field.value = ""; }')
-        activate_files()
-        start_drag()
-        desk.send('mouseup', 1)
-        original = chrome_window()
-        assert (original['id'], original['pid']) == (chrome['id'], chrome['pid'])
-        record('a fresh drag in the original Chrome window works after cancellation', contents=expect_files(2))
+    # Reset the control so the browser signals a new selection even for the same files.
+    page.locator('#upload').evaluate('(field) => { field.value = ""; }')
+    activate_files()
+    start_drag()
+    desk.send('mouseup', 1)
+    original = browser_window()
+    assert (original['id'], original['pid']) == (receiver['id'], receiver['pid'])
+    record(f'a fresh drag in the original {label} window works after cancellation', contents=expect_files(2))
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--browser', choices=('chrome', 'firefox'), default='chrome')
     parser.add_argument('--chrome', type=Path, default=Path('/usr/bin/google-chrome-stable'))
+    parser.add_argument('--firefox-executable', type=Path, help='use a specific installed Playwright Firefox')
     parser.add_argument('--backend', choices=('wayland', 'x11'), default='wayland')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--remote-input', action='store_true')
@@ -211,11 +262,13 @@ def main():
     helpers = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
     output = ROOT/'.local/verification'
     output.mkdir(parents=True, exist_ok=True)
-    base = Path(tempfile.mkdtemp(prefix='chrome-file-drop-', dir=output))
+    base = Path(tempfile.mkdtemp(prefix=f'{args.browser}-file-drop-', dir=output))
     print(base, flush=True)
-    result = dict(passed=False, checks=[], remote_input=args.remote_input, backend=args.backend,
-                  chrome=subprocess.check_output([args.chrome, '--version'], text=True).strip(),
+    label = 'Firefox' if args.browser == 'firefox' else 'Chrome'
+    result = dict(passed=False, checks=[], remote_input=args.remote_input, backend=args.backend, browser=args.browser,
                   verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
+    if args.browser == 'chrome':
+        result['chrome'] = subprocess.check_output([args.chrome, '--version'], text=True).strip()
     if bundle:
         result['installed_bundle'] = {'name': name, 'commit': bundle['commit']}
 
@@ -223,8 +276,10 @@ def main():
         result['checks'].append(dict(name=label, **details))
         print(label, flush=True)
 
+    references = (Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock'))
+    identities = [path_identity(path) for path in references]
     try:
-        with tempfile.TemporaryDirectory(prefix='luma-chrome-drop-') as temporary:
+        with tempfile.TemporaryDirectory(prefix='luma-browser-drop-') as temporary:
             work = Path(temporary)
             profile, home, browser_dir = (work/directory for directory in ('profile', 'home', 'browser'))
             SessionProfile(profile).close()
@@ -235,12 +290,13 @@ def main():
                 path = folder/filename
                 path.write_bytes(payload)
                 sources[path] = (path.stat().st_ino, payload)
-            install_fixture_entry(profile/'data', DESKTOP_ID, 'Chrome file upload check',
-                                  [args.chrome, '--ozone-platform='+args.backend, '--disable-gpu', '--no-first-run',
-                                   '--no-default-browser-check', '--disable-background-networking',
-                                   '--disable-component-update', f'--user-data-dir={browser_dir}',
-                                   '--remote-debugging-port=0', 'about:blank'],
-                                  visible=True, app_ids=('google-chrome',))
+            if args.browser == 'chrome':
+                install_fixture_entry(profile/'data', DESKTOP_ID, 'Chrome file upload check',
+                                      [args.chrome, '--ozone-platform='+args.backend, '--disable-gpu', '--no-first-run',
+                                       '--no-default-browser-check', '--disable-background-networking',
+                                       '--disable-component-update', f'--user-data-dir={browser_dir}',
+                                       '--remote-debugging-port=0', 'about:blank'],
+                                      visible=True, app_ids=('google-chrome',))
             live = base/'live'
             flags = ('--profile', bundle['profile'] if bundle else 'release')
             if args.backend == 'x11':
@@ -256,19 +312,30 @@ def main():
                     remote = RemoteInput(session, live, control) if args.remote_input else None
                     desk = helpers['Desktop'](live, session, control, remote)
                     try:
-                        exercise(desk, browser_dir, sources, record, backend=args.backend)
+                        with sync_playwright() as playwright, browser_page(
+                                desk, playwright, browser_dir, firefox=args.browser == 'firefox',
+                                firefox_executable=args.firefox_executable,
+                                backend=args.backend) as (page, version):
+                            result['browser_version'] = version
+                            try:
+                                exercise(desk, page, sources, record, backend=args.backend, label=label)
+                            finally:
+                                with suppress(Error):
+                                    result['browser_state'] = page.evaluate('state')
                     finally:
                         if desk.remote:
                             desk.remote.close(control)
             assert process.returncode == 0
             if bundle:
                 assert releases.validate(name) == (product, bundle)
+        assert [path_identity(path) for path in references] == identities
         record('the private session exits and releases its runtime')
         result['passed'] = True
     except Exception as error:
         result['error'] = str(error)
         raise
     finally:
+        result['reference_display_unchanged'] = [path_identity(path) for path in references] == identities
         (base/'result.json').write_text(json.dumps(result, ensure_ascii=False, indent=2)+'\n')
 
 
