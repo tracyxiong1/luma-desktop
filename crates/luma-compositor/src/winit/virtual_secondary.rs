@@ -154,7 +154,7 @@ impl Luma {
             })
             .collect();
         for (window, _) in &affected {
-            self.cancel_window_interactions_for_output_hotplug(window);
+            self.cancel_window_interactions_for_output_change(window);
         }
 
         self.cancel_touch_sequence();

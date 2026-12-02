@@ -19,7 +19,7 @@ use smithay::{
         shell::xdg::{SurfaceCachedState, XdgToplevelSurfaceData},
     },
 };
-use std::cell::RefCell;
+use std::cell::{Cell, RefCell};
 
 bitflags::bitflags! {
     #[derive(Clone, Copy, Debug, PartialEq, Eq, Hash)]
@@ -63,9 +63,23 @@ pub struct ResizeSurfaceGrab {
     edges: ResizeEdge,
 
     initial_rect: Rectangle<i32, Logical>,
+    output_displacement: Cell<Point<i32, Logical>>,
+    motion: Cell<ResizeMotion>,
     presentation_scale: f64,
     last_window_size: Size<i32, Logical>,
     initial_x11_work_area: Option<Rectangle<i32, Logical>>,
+}
+
+#[derive(Clone, Copy)]
+struct ResizeMotion {
+    position: Point<f64, Logical>,
+    delta: Point<f64, Logical>,
+}
+
+impl ResizeMotion {
+    fn delta_at(self, position: Point<f64, Logical>) -> Point<f64, Logical> {
+        self.delta + (position - self.position)
+    }
 }
 
 impl Luma {
@@ -74,6 +88,52 @@ impl Luma {
             let resize = grab.downcast_ref::<ResizeSurfaceGrab>()?;
             Some(resize.window.clone())
         })?
+    }
+
+    pub(crate) fn rebase_held_resize(
+        &mut self,
+        window: &Window,
+        displacement: Point<i32, Logical>,
+        remapped_pointer: Option<Point<f64, Logical>>,
+    ) {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        let current = pointer.current_location();
+        let rebased = pointer.with_grab(|_, grab| {
+            let Some(grab) = grab
+                .downcast_ref::<ResizeSurfaceGrab>()
+                .filter(|grab| grab.window() == window)
+            else {
+                return false;
+            };
+            if let Some(position) = remapped_pointer {
+                grab.motion.set(ResizeMotion {
+                    position,
+                    delta: grab.motion.get().delta_at(current),
+                });
+            }
+            grab.output_displacement
+                .set(grab.output_displacement.get() + displacement);
+            if let Some(top) = window.toplevel() {
+                ResizeSurfaceState::with(top.wl_surface(), |state| {
+                    if let ResizeSurfaceState::Resizing { initial_rect, .. } = state {
+                        initial_rect.loc += displacement;
+                    }
+                });
+            }
+            true
+        });
+        if rebased == Some(true) && displacement != Point::default() {
+            if let Some(x11) = window.x11_surface() {
+                let mut rect = x11.geometry();
+                rect.loc += displacement;
+                let _ = x11.configure(rect);
+            }
+            if let Some(position) = self.space.element_location(window) {
+                self.relocate_window(window, position + displacement);
+            }
+        }
     }
 
     pub(crate) fn cancel_interactive_resize(&mut self) -> bool {
@@ -85,7 +145,7 @@ impl Luma {
                 let resize = grab.downcast_ref::<ResizeSurfaceGrab>()?;
                 Some((
                     resize.window.clone(),
-                    resize.initial_rect,
+                    resize.initial_rect(),
                     resize.edges,
                     resize.last_window_size != resize.initial_rect.size,
                     resize.initial_x11_work_area,
@@ -143,8 +203,15 @@ impl ResizeSurfaceGrab {
         &self.window
     }
 
+    fn initial_rect(&self) -> Rectangle<i32, Logical> {
+        Rectangle::new(
+            self.initial_rect.loc + self.output_displacement.get(),
+            self.initial_rect.size,
+        )
+    }
+
     fn x11_rect(&self, size: Size<i32, Logical>) -> Rectangle<i32, Logical> {
-        let mut location = self.initial_rect.loc;
+        let mut location = self.initial_rect().loc;
         if self.edges.intersects(ResizeEdge::LEFT) {
             location.x += self.initial_rect.size.w - size.w;
         }
@@ -174,11 +241,17 @@ impl ResizeSurfaceGrab {
             });
         }
 
+        let motion = Cell::new(ResizeMotion {
+            position: start_data.location,
+            delta: Point::default(),
+        });
         Self {
             start_data,
             window,
             edges,
             initial_rect,
+            output_displacement: Cell::new(Point::default()),
+            motion,
             presentation_scale,
             last_window_size: initial_rect.size,
             initial_x11_work_area,
@@ -200,8 +273,11 @@ impl PointerGrab<Luma> for ResizeSurfaceGrab {
             return;
         }
 
-        let mut delta =
-            (event.location - self.start_data.location).downscale(self.presentation_scale);
+        let mut delta = self
+            .motion
+            .get()
+            .delta_at(event.location)
+            .downscale(self.presentation_scale);
 
         let mut new_window_width = self.initial_rect.size.w;
         let mut new_window_height = self.initial_rect.size.h;
@@ -329,7 +405,7 @@ impl PointerGrab<Luma> for ResizeSurfaceGrab {
             ResizeSurfaceState::with(xdg.wl_surface(), |state| {
                 *state = ResizeSurfaceState::WaitingForLastCommit {
                     edges: self.edges,
-                    initial_rect: self.initial_rect,
+                    initial_rect: self.initial_rect(),
                     final_configure,
                     target_size: self.last_window_size,
                     frame,

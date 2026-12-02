@@ -690,7 +690,7 @@ impl Luma {
         self.cancel_window_interactions_inner(window, false);
     }
 
-    pub(crate) fn cancel_window_interactions_for_output_hotplug(&mut self, window: &Window) {
+    pub(crate) fn cancel_window_interactions_for_output_change(&mut self, window: &Window) {
         self.cancel_window_interactions_inner(window, true);
     }
 

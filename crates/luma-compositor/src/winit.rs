@@ -832,10 +832,30 @@ impl Luma {
             .collect();
         for (window, _, use_right) in &relocate {
             if (*use_right && right_changed) || (!*use_right && left_scale_changed) {
-                self.cancel_window_interactions(window);
+                self.cancel_window_interactions_for_output_change(window);
             }
         }
         let held_window = self.with_held_floating_move(|_, window| window.clone());
+        let held_resize = self.held_resize_window();
+        let resize_displacement = held_resize.as_ref().map(|window| {
+            Point::from((
+                if self.window_output(window) == Some(right) {
+                    shift
+                } else {
+                    0
+                },
+                0,
+            ))
+        });
+        let resize_pointer = held_resize
+            .as_ref()
+            .and_then(|_| self.pointer_host_position())
+            .map(|pixel| {
+                Point::from((
+                    pixel.x.min(f64::from(size.w) - 0.001),
+                    pixel.y.min(f64::from(size.h) - 0.001),
+                ))
+            });
         update_mode(left, left_size, left_scale, 0, Transform::Normal);
         update_mode(
             right,
@@ -845,6 +865,12 @@ impl Luma {
             right_transform,
         );
         self.space.map_output(right, (new_x, 0));
+        if let Some((window, displacement)) = held_resize.as_ref().zip(resize_displacement) {
+            // Translate the frame with its output and keep the last physical
+            // pointer position from altering the drag delta in the new mode.
+            let remapped = resize_pointer.and_then(|pixel| self.host_to_logical(pixel));
+            self.rebase_held_resize(window, displacement, remapped);
+        }
         let left_area = self.space.output_geometry(left).unwrap();
         let right_area = self.space.output_geometry(right).unwrap();
         let adjust = |mut rect: Rectangle<i32, Logical>, use_right: bool| {
@@ -875,7 +901,17 @@ impl Luma {
             }
         };
         for (window, position, use_right) in relocate {
-            if held_window.as_ref() == Some(&window) {
+            if held_window.as_ref() == Some(&window) || held_resize.as_ref() == Some(&window) {
+                continue;
+            }
+            let displacement = Point::from((if use_right { shift } else { 0 }, 0));
+            if window.toplevel().is_some_and(|top| {
+                crate::grabs::resize_grab::defer_released_resize_reflow(
+                    top.wl_surface(),
+                    displacement,
+                )
+            }) {
+                self.relocate_window(&window, position + displacement);
                 continue;
             }
             let location = adjust_window(self, &window, position, use_right);
@@ -914,6 +950,7 @@ impl Luma {
                 }
             }
         }
+        self.restore_pointer_at_host_position(resize_pointer);
     }
 }
 
