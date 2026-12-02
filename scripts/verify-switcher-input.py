@@ -27,6 +27,7 @@ from validation import wait
 from validation_dock import activate_window_menu
 from validation_launch import build_fixture, launch_fifo_fixture
 from validation_remote import _transport
+from validation_switcher import cross_workspace_focus
 from x11_test_client import X11Windows
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -54,6 +55,8 @@ def source_hashes():
              ROOT/'scripts/validation_remote.py', ROOT/'scripts/verify-remote-input-integration.py',
              ROOT/'scripts/verify-remote-input.py',
              ROOT/'scripts/x11_test_client.py', ROOT/'scripts/capture.py',
+             ROOT/'scripts/validation_switcher.py', ROOT/'scripts/verify-window-overview.py',
+             ROOT/'scripts/verify-session-profile.py',
              ROOT/'scripts/qt_runtime.py', ROOT/'tests/clients/modal_protocol.c',
              ROOT/'tests/clients/gtk_probe.py', ROOT/'shell/main.py', ROOT/'shell/Shell.qml',
              ROOT/'shell/Probe.qml', ROOT/'dependencies/smithay/source.json',
@@ -565,6 +568,14 @@ def main():
         assert window(target)['active']
         record('live window titles update without changing the order, selected entry or confirmation target',
                before=preview, updated=updated, presented_name=presented['name'])
+
+        current_check = 'cross-workspace confirmation sends keyboard enter only to the selected window'
+        desktop = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))['Desktop'](run, session, control)
+        desktop.send = ev
+        observed = cross_workspace_focus(desktop, command, client, target, origin)
+        record('cross-desktop preview and cancellation preserve focus, and confirmation enters only the selected root',
+               **observed)
+        clean_keys()
         result['final_metrics'] = metrics()
         result['passed'] = True
     except (Exception, KeyboardInterrupt) as error:

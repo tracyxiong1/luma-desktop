@@ -28,7 +28,7 @@ struct window {
     struct zxdg_imported_v2 *import;
     char handle[64];
     bool revoked;
-    unsigned keys, key_releases, presses, releases, configures;
+    unsigned keys, key_releases, keyboard_enters, presses, releases, configures;
     uint32_t first_held, last_held;
     uint32_t preferred_scale, configure_scale, first_buffer_scale;
     unsigned scale_updates;
@@ -112,8 +112,9 @@ static void save(void) {
     if (!out) abort();
     fprintf(out, "{\"sequence\":%d,\"keyboard\":%d,\"pointer\":%d,\"windows\":[", sequence, keyboard_focus, pointer_focus);
     for (int i = 0; i < 4; i++) {
-        fprintf(out, "%s{\"keys\":%u,\"key_releases\":%u,\"presses\":%u,\"releases\":%u,\"active\":%s,\"visible\":%s,\"resizing\":%s,\"configures\":%u,\"handle\":\"%s\",\"revoked\":%s",
-                i ? "," : "", windows[i].keys, windows[i].key_releases, windows[i].presses, windows[i].releases,
+        fprintf(out, "%s{\"keys\":%u,\"key_releases\":%u,\"keyboard_enters\":%u,\"presses\":%u,\"releases\":%u,\"active\":%s,\"visible\":%s,\"resizing\":%s,\"configures\":%u,\"handle\":\"%s\",\"revoked\":%s",
+                i ? "," : "", windows[i].keys, windows[i].key_releases, windows[i].keyboard_enters,
+                windows[i].presses, windows[i].releases,
                 windows[i].active ? "true" : "false", windows[i].visible ? "true" : "false",
                 windows[i].resizing ? "true" : "false", windows[i].configures,
                 windows[i].handle, windows[i].revoked ? "true" : "false");
@@ -130,7 +131,10 @@ static void keymap(void *d, struct wl_keyboard *k, uint32_t format, int fd, uint
     (void)d; (void)k; (void)format; (void)size; close(fd);
 }
 static void key_enter(void *d, struct wl_keyboard *k, uint32_t serial, struct wl_surface *s, struct wl_array *keys) {
-    (void)d; (void)k; (void)serial; (void)keys; keyboard_focus = index_of(s); save();
+    (void)d; (void)k; (void)serial; (void)keys;
+    keyboard_focus = index_of(s);
+    if (keyboard_focus >= 0) windows[keyboard_focus].keyboard_enters++;
+    save();
 }
 static void key_leave(void *d, struct wl_keyboard *k, uint32_t serial, struct wl_surface *s) {
     (void)d; (void)k; (void)serial; (void)s; keyboard_focus = -1; save();

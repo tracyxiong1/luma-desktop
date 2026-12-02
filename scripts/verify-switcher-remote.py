@@ -18,6 +18,7 @@ import subprocess
 import sys
 import time
 import traceback
+from types import SimpleNamespace
 from urllib.parse import parse_qs, urlsplit
 
 from playwright.sync_api import sync_playwright
@@ -28,6 +29,7 @@ from releasectl import Releases
 from validation import wait
 from validation_launch import launch_fifo_fixture
 from validation_remote import _transport
+from validation_switcher import cross_workspace_focus
 
 ROOT = Path(__file__).resolve().parents[1]
 
@@ -82,6 +84,8 @@ def main():
                ROOT / 'scripts/display_lease.py', ROOT / 'scripts/validation.py',
                ROOT / 'scripts/validation_remote.py', ROOT / 'scripts/verify-remote-input-integration.py',
                ROOT / 'scripts/validation_launch.py', ROOT / 'tests/clients/stdin_fixture.py',
+               ROOT / 'scripts/validation_switcher.py', ROOT / 'scripts/verify-window-overview.py',
+               ROOT / 'scripts/verify-session-profile.py',
                ROOT / 'scripts/verify-switcher-input.py', ROOT / 'scripts/x11_test_client.py',
                ROOT / 'scripts/capture.py', ROOT / 'tests/clients/modal_protocol.c',
                ROOT / 'scripts/bootstrap-remote-exporter.sh',
@@ -574,6 +578,25 @@ def main():
                  'the same renamed window receives the confirmed browser focus')
             record('browser window cycling keeps the same selected window when its title changes',
                    before=original, renamed=renamed, metrics=clean())
+
+            def workspace_keys(command, chord):
+                names = dict(Super_L='Meta', Shift_L='Shift', Left='ArrowLeft', Right='ArrowRight', grave='Backquote')
+                key = '+'.join(names.get(part, part) for part in chord.split('+'))
+                {'key': page.keyboard.press, 'keydown': page.keyboard.down, 'keyup': page.keyboard.up}[command](key)
+
+            def workspace_click(window, box):
+                scale = state()['outputs'][0]['scale']
+                x = window['x'] - window['geometry_offset']['x'] + box['x'] + box['width']/2
+                y = window['y'] - window['geometry_offset']['y'] + box['y'] + box['height']/2
+                page.mouse.click(*point(x*scale, y*scale))
+
+            def workspace_fixture(command):
+                fixture.stdin.write((command+'\n').encode()); fixture.stdin.flush()
+
+            desktop = SimpleNamespace(run=run, state=state, send=workspace_keys, click=workspace_click)
+            workspace = cross_workspace_focus(desktop, workspace_fixture, native, first_id, second_id)
+            record('browser cross-desktop confirmation sends focus and real keyboard input only to the selected root',
+                   **workspace, metrics=clean())
 
             fixture.stdin.write(b'quit\n'); fixture.stdin.flush()
             assert fixture.wait(timeout=5) == 0

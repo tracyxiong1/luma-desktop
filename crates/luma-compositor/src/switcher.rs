@@ -4,7 +4,7 @@ use std::collections::{HashMap, HashSet};
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::{applications::Application, ime_gate::KeyEvent, Luma};
+use crate::{applications::Application, ime_gate::KeyEvent, shell_actions::ActionState, Luma};
 
 const MAX_ENTRIES: usize = 64;
 const MAX_NAME_CHARS: usize = 256;
@@ -354,17 +354,22 @@ impl Luma {
             .map(|(window, _)| window.clone());
         self.cancel_switcher_input();
         self.discard_pending_ime_keys();
-        if let Some(window) = target {
-            if let Some(workspace) = self.window_workspace(&window) {
-                self.select_workspace(workspace);
-            }
-            if !self.workspaces.set_desktop_shown(false) {
-                return false;
-            }
-            self.activate(&window);
-            true
-        } else {
-            false
+        let Some(window) = target else {
+            return false;
+        };
+        let leaving_workspace = !self.on_current_workspace(&window);
+        // The confirmation owns the next focus. A plain workspace switch
+        // would first send keyboard enter to that desktop's saved window.
+        if !self.enter_window_workspace(&window) || !self.workspaces.set_desktop_shown(false) {
+            return false;
         }
+        let accepted = matches!(
+            self.activate_with_authority(&window, None),
+            ActionState::Applied | ActionState::Deferred
+        );
+        if leaving_workspace && !accepted {
+            self.restore_workspace_focus();
+        }
+        accepted
     }
 }
