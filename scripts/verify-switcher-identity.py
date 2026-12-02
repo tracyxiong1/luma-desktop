@@ -100,6 +100,14 @@ def exercise(desk, hold, result, record):
         new = wait(created, 'the new Notes window maps and takes focus')
         group = next(a for a in state()['applications'] if a['id']==new['application'])
         assert group['identity_source']=='window' and group['root_window_ids']==[new['id']], group
+
+        def dock_presented():
+            ui = snapshot().get('switcher_ui', {})
+            scroll = ui.get('dock_scroll', {})
+            return (any(button['application'] == group['id'] for button in ui.get('dock_buttons', []))
+                    and not scroll.get('dragging') and not scroll.get('moving'))
+
+        wait(dock_presented, 'the Dock presents and settles its layout for the new application entry')
         return new
 
     def publish(new, roots):
