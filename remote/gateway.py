@@ -213,7 +213,9 @@ class Handler(ProxyRequestHandler):
         if path == '/session':
             authenticated = self.authenticated()
             input_state = self.server.input_owner.refresh() if authenticated else {}
-            previous_lease = parse_qs(url.query).get('previous_lease', [''])[0] if authenticated else ''
+            query = parse_qs(url.query) if authenticated else {}
+            previous_lease = query.get('previous_lease', [''])[0]
+            previous_digest = query.get('previous_connection_digest', [''])[0]
             with self.server.state_lock:
                 connection = self.server.connection
                 state = {'authenticated': authenticated, 'busy': connection is not None,
@@ -222,6 +224,9 @@ class Handler(ProxyRequestHandler):
                     state.update(input_state)
                     if previous_lease:
                         state['previous_connection'] = connection is not None and connection.browser_lease == previous_lease
+                    elif previous_digest:
+                        state['previous_connection'] = (connection is not None and previous_digest ==
+                            hashlib.sha256(connection.browser_lease.encode('ascii')).hexdigest())
                     state['follow_window'] = self.server.follow_window
                     state['clipboard'] = {'max_bytes': CLIPBOARD_MAX_BYTES, 'html_send': True,
                                           'html_receive': True} if self.server.clipboard else None

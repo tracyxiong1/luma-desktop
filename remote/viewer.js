@@ -509,6 +509,9 @@ const clipboardStatus = document.querySelector('#clipboard-status');
 const clipboardLimit = document.querySelector('#clipboard-limit');
 let rfb = null;
 let lease = null;
+const lastConnectionKey = 'luma.previousConnectionDigest';
+let lastConnection = performance.getEntriesByType('navigation')[0]?.type === 'reload'
+  ? history.state?.[lastConnectionKey] ?? null : null;
 let connected = false;
 let shortcutClient = null;
 let imeEnabled = false;
@@ -693,7 +696,7 @@ function cancelLinkValidation() {
   linkStatus.textContent = '';
 }
 
-async function connect(waitForRelease = false) {
+async function connect() {
   cancelLinkValidation();
   const generation = ++connectGeneration;
   connectAbort?.abort();
@@ -719,14 +722,16 @@ async function connect(waitForRelease = false) {
   try {
     await retireLease(previousLease);
     if (!current()) return;
-    const sessionPath = previousLease ? `/session?${new URLSearchParams({ previous_lease: previousLease })}` : '/session';
+    const previousConnection = previousLease ? { previous_lease: previousLease } :
+      lastConnection ? { previous_connection_digest: lastConnection } : null;
+    const sessionPath = previousConnection ? `/session?${new URLSearchParams(previousConnection)}` : '/session';
     let session;
     for (let attempt = 0; attempt < 50; attempt++) {
       session = await request(sessionPath).then(r => r.json());
       if (!current()) return;
       document.body.dataset.inputState = session.input_state || 'unavailable';
       document.body.dataset.inputReady = String(session.input_ready === true);
-      const busyElsewhere = session.busy && (previousLease ? session.previous_connection === false : !waitForRelease);
+      const busyElsewhere = session.busy && session.previous_connection !== true;
       if (!session.authenticated || ['blocked', 'unavailable'].includes(session.input_state) ||
           (!session.busy && session.input_ready) || busyElsewhere) break;
       state('draining', '正在结束上一次连接，确认完成后才能继续操作…', true);
@@ -779,9 +784,16 @@ async function connect(waitForRelease = false) {
     inputHint.textContent = imeEnabled
       ? '中文输入请点“中 / 英”。'
       : '此会话未启用中文输入法。';
-    lease = crypto.randomUUID();
+    const connectionLease = crypto.randomUUID();
+    const digest = await crypto.subtle.digest('SHA-256', new TextEncoder().encode(connectionLease));
+    if (!current()) return;
+    lastConnection = Array.from(new Uint8Array(digest), byte => byte.toString(16).padStart(2, '0')).join('');
+    // Reload can identify its own connection without persisting the lease used for control requests.
+    try {
+      history.replaceState({ ...history.state, [lastConnectionKey]: lastConnection }, '');
+    } catch { /* A browser may disallow writing to history. */ }
+    lease = connectionLease;
     outputSequence = 0;
-    const connectionLease = lease;
     const parameters = new URLSearchParams({lease});
     if (session.transport.browser.receipt_window_bytes) parameters.set('receipt', '1');
     const socketUrl = new URL('/websocket', location.href);
@@ -1489,11 +1501,8 @@ window.addEventListener('pageshow', event => {
 
 async function connectFromLink(event) {
   const token = new URLSearchParams(location.hash.slice(1)).get('token');
-  // Reloading replaces the page before the old WebSocket finishes retiring.
-  // Wait for the gateway to free it and still let the gateway grant a new lease.
-  const waitForRelease = !event && performance.getEntriesByType('navigation')[0]?.type === 'reload';
   if (token === null) {
-    if (!event) await connect(waitForRelease);
+    if (!event) await connect();
     return;
   }
   history.replaceState(history.state, '', location.pathname + location.search);
@@ -1512,7 +1521,7 @@ async function connectFromLink(event) {
   if (linkAbort !== controller) return;
   linkAbort = null;
   if (response?.ok) {
-    await connect(waitForRelease);
+    await connect();
     return;
   }
   const rejected = response?.status === 403;

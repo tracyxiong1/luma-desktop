@@ -6,8 +6,10 @@ from contextlib import contextmanager, suppress
 import hashlib
 from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
+import os
 from pathlib import Path
 import runpy
+import signal
 import subprocess
 import sys
 import tempfile
@@ -72,6 +74,31 @@ def stale_clipboard(desk, old_lease):
     })
     assert reply.status == 409 and reply.json() == {'error': 'stale_connection'}
     assert reply.headers['cache-control'] == 'no-store'
+
+
+def reload_previous_connection(desk):
+    page = desk.page
+    exporter = desk.session['remote_exporter']['pid']
+    previous = desk.owner()
+    assert previous['phase'] == 'active'
+    os.kill(exporter, signal.SIGSTOP)
+    try:
+        page.reload(wait_until='commit')
+        page.locator('body[data-state=draining]').wait_for(timeout=8000)
+        owner = wait(lambda: value if (value := desk.owner())['phase'] == 'draining' else None,
+                     'reload fences input while the previous exporter connection is paused')
+        assert owner['lease_generation'] == previous['lease_generation'] and not owner['allows_input']
+        assert desk.leases[-1] == previous['browser_lease']
+        assert page.locator('#desktop').evaluate('element => element.inert')
+    finally:
+        os.kill(exporter, signal.SIGCONT)
+    desk.ready()
+    updated = desk.owner()
+    assert updated['lease_generation'] > previous['lease_generation']
+    assert desk.leases[-1] != previous['browser_lease']
+    stale_clipboard(desk, previous['browser_lease'])
+    return dict(previous_generation=previous['lease_generation'], waited_phase=owner['phase'],
+                new_generation=updated['lease_generation'])
 
 
 def background_reconnect(desk, browser, destination, *, toolbar_focus):
@@ -198,6 +225,33 @@ def retry_with_active_peer(desk, result):
              'the other tab can still edit the original Notes after the busy response')
         result['peer_input_verified'] = True
         assert 'draining' not in states, result
+
+        page.bring_to_front()
+        page.add_init_script("""addEventListener('DOMContentLoaded', () => {
+            window.reloadStates = [document.body.dataset.state];
+            new MutationObserver(() => reloadStates.push(document.body.dataset.state)).observe(document.body,
+                {attributeFilter: ['data-state']});
+        });""")
+        started = time.monotonic()
+        page.reload(wait_until='commit')
+        page.locator('body[data-state=busy]').wait_for(timeout=12000)
+        page.wait_for_function('() => window.reloadStates?.includes("busy")')
+        reloaded = dict(states=page.evaluate('window.reloadStates'),
+                        elapsed_ms=round((time.monotonic() - started) * 1000),
+                        input_paused=page.locator('#desktop').evaluate('element => element.inert'))
+        result['reload'] = reloaded
+        assert desk.leases[-1] == previous and reloaded['input_paused']
+        assert peer.owner()['browser_lease'] == peer_owner['browser_lease']
+        stale_clipboard(desk, previous)
+        peer_page.bring_to_front()
+        peer.click_window(APP, 100, 180)
+        peer_page.keyboard.press('End')
+        peer_page.keyboard.type(' after-reload')
+        wait(lambda: notes.read_text() == before + ' active-peer after-reload',
+             'the active peer still edits the original window after the other tab reloads')
+        reloaded['peer_input_verified'] = True
+        assert 'draining' not in reloaded['states'], reloaded
+
         peer_page.locator('#disconnect').click()
         fenced(peer)
         page.bring_to_front()
@@ -356,9 +410,12 @@ def exercise(base, args, result):
 
             type_at_end('history')
             expected = 'history'
+            result['cases']['reload-previous-connection'] = reload_previous_connection(desk)
+            type_at_end(' reload-owner')
+            expected += ' reload-owner'
             result['cases']['active-peer-retry'] = {}
             retry_with_active_peer(desk, result['cases']['active-peer-retry'])
-            expected += ' active-peer'
+            expected += ' active-peer after-reload'
             type_at_end(' peer-retry')
             expected += ' peer-retry'
             for label in ('draft', 'detached', 'peer'):
