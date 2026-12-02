@@ -30,14 +30,19 @@ parser.add_argument('--gtk-paste-rounds', type=int, default=1,
                     help='repeat GTK to Chromium clipboard transfer with a new value each round')
 parser.add_argument('--gtk-paste-trace', action='store_true',
                     help='verify protocol and DOM evidence for each GTK paste, ending with Chinese when IME is on')
+parser.add_argument('--gtk-paste-output-cycle', action='store_true',
+                    help='change the live output scale between each GTK copy and Chromium paste')
 args = parser.parse_args()
 if args.gtk_paste_rounds < 1:
     parser.error('--gtk-paste-rounds must be positive')
+if args.gtk_paste_output_cycle and not args.gtk_paste_trace:
+    parser.error('--gtk-paste-output-cycle requires --gtk-paste-trace')
 kind = 'compat-rfb' if args.remote_input else 'compat'
 run = ROOT / '.local/verification' / f"{kind}-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
 result = {'scope': 'One isolated software output; GTK 3, Qt Quick and sandboxed Chromium',
           'input': 'authenticated RFB' if args.remote_input else 'native XTEST', 'checks': [],
           'gtk_paste_rounds': args.gtk_paste_rounds,
+          'gtk_paste_output_cycle': args.gtk_paste_output_cycle,
           'verifier_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}
 product, bundle = ROOT, None
 launcher = [str(ROOT/'scripts/run-session.sh'), '--profile', args.profile]
@@ -56,6 +61,8 @@ if not args.native_only:
     flags += ['--with-x11']
 if args.remote_input:
     flags += ['--with-remote']
+elif args.gtk_paste_output_cycle:
+    flags += ['--max-output-size', '3200x2400']
 environment = os.environ.copy()
 if args.gtk_paste_trace:
     environment.update(LUMA_CHROMIUM_INPUT_TRACE='1', LUMA_CLIENT_WAYLAND_DEBUG='client')
@@ -185,6 +192,21 @@ try:
         def windows():
             return control.state()['state']['windows']
 
+        def output():
+            return control.state()['state']['outputs'][0]
+
+        def configure_scale(initial, scale):
+            width, height = initial['width'], initial['height']
+            change = (remote.configure_output(width, height, scale) if remote else control.request(
+                'configure_output', width=width, height=height, scale=scale))
+            assert change['status'] == 'accepted', change
+            current = wait(lambda: (out if (out := output())['presented_configuration_id'] == change['configuration_id']
+                                    and out['scale'] == scale else None), 'the new output scale is presented')
+            wait(lambda: any(w['shell_panel'] == 'dock' and w['visible'] and w['buffer']
+                             and w['buffer']['width'] == round(w['width'] * scale) for w in windows()),
+                 'the Dock presents the new buffer scale')
+            return current
+
         def window(title):
             return next((w for w in windows() if w['title'] == title and w['buffer'] and w['width'] > 0), None)
 
@@ -203,8 +225,9 @@ try:
             w = window(title)
             geometry = json.loads((run / f'{kind}-geometry.json').read_text())[name]
             offset = w['geometry_offset']
-            ev('mousemove', w['x'] - offset['x'] + geometry[0] + geometry[2] // 2,
-               w['y'] - offset['y'] + geometry[1] + geometry[3] // 2, 'click', 1)
+            scale = output()['scale'] if args.gtk_paste_output_cycle else 1
+            ev('mousemove', round((w['x'] - offset['x'] + geometry[0] + geometry[2] / 2) * scale),
+               round((w['y'] - offset['y'] + geometry[1] + geometry[3] / 2) * scale), 'click', 1)
 
         qt = wait(lambda: window('Luma Notes'), 'Qt application')
         gtk = wait(lambda: window('Luma GTK Probe'), 'GTK application')
@@ -216,6 +239,10 @@ try:
         if not remote:
             ev('search', '--name', '^Luma Desktop$', 'windowfocus', '--sync')
         chromium_identity = (chrome['id'], chrome['pid'], chrome['window_generation'])
+        source_id = gtk['id']
+        if args.gtk_paste_output_cycle:
+            initial_output = output()
+            scales = (1.25, 1.5, 2, initial_output['scale'])
         for index in range(args.gtk_paste_rounds):
             result['gtk_paste_iteration'] = index + 1
             text = f'GTK-to-Chromium-{index+1}' if args.gtk_paste_rounds > 1 else 'GTK-to-Chromium'
@@ -244,11 +271,24 @@ try:
                 capture(session['display'], session['xauthority'], run / 'gtk.png')
             paste_progress['step'] = 'publish GTK clipboard'
             generation = copy_selection()
+            paste_details = {}
+            if args.gtk_paste_output_cycle:
+                paste_progress['step'] = 'apply output scale with GTK owning the clipboard'
+                before = output()
+                current = configure_scale(initial_output, scales[index % len(scales)])
+                paste_details.update(copy_scale=before['scale'], paste_scale=current['scale'],
+                                     output_configuration=current['configuration_id'], gtk_window=source_id)
+                paste_progress['output'] = paste_details
+                assert any(w['id'] == source_id and w['active'] for w in windows())
+                assert control.request('metrics')['clipboard_generation'] == generation
             paste_progress['step'] = 'activate Chromium'
             activate(chrome)
             replace_text = ['ctrl+a'] if index else []
             paste_progress['step'] = 'paste in Chromium'
-            ev('mousemove', chrome['x'] + 120, chrome['y'] + 150, 'click', 1, 'key', *replace_text, 'ctrl+v')
+            current_window = next(w for w in windows() if w['id'] == chromium_identity[0])
+            scale = paste_details.get('paste_scale', 1)
+            ev('mousemove', round((current_window['x'] + 120) * scale), round((current_window['y'] + 150) * scale),
+               'click', 1, 'key', *replace_text, 'ctrl+v')
             chrome = wait(lambda: window('Luma Chromium | ' + text), 'GTK to Chromium clipboard')
             assert (chrome['id'], chrome['pid'], chrome['window_generation']) == chromium_identity
             if args.gtk_paste_trace:
@@ -256,9 +296,16 @@ try:
                 trace = wait(lambda: paste_trace(paste_progress['offsets'], text),
                              'GTK sends the requested MIME and Chromium records the pasted text', 4)
                 result.setdefault('gtk_paste_trace', []).append(
-                    dict(round=index+1, clipboard_generation=generation, chromium_window=chrome['id'], **trace))
+                    dict(round=index+1, clipboard_generation=generation, chromium_window=chrome['id'],
+                         **paste_details, **trace))
+            if args.gtk_paste_output_cycle:
+                assert control.request('metrics')['clipboard_generation'] == generation
             result.setdefault('gtk_paste_values', []).append(text)
             paste_progress = None
+        if args.gtk_paste_output_cycle and output()['scale'] != initial_output['scale']:
+            configure_scale(initial_output, initial_output['scale'])
+        if args.gtk_paste_output_cycle:
+            chrome = next(w for w in windows() if w['id'] == chromium_identity[0])
         capture(session['display'], session['xauthority'], run / 'chromium.png')
         record('GTK input and GTK -> Chromium clipboard' if remote else 'native GTK input and GTK -> Chromium clipboard',
                text=text, browser_sandbox_disabled=False)
