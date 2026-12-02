@@ -544,7 +544,7 @@ def exercise_compact_settings(desk, a11y, audio, record, result):
     record('Tab and Shift+Tab reveal both Mute and the last audio device on the compact page', device=selected)
 
 
-def exercise_compact_panel(desk, a11y, audio, record, result, height):
+def exercise_compact_panel(desk, a11y, audio, record, result, height, *, live_resize=False):
     def center():
         return helpers.read(desk.run/'shell-state.json').get('top_panel', {}).get('control_center', {})
 
@@ -569,12 +569,17 @@ def exercise_compact_panel(desk, a11y, audio, record, result, height):
         assert box['y'] <= y <= box['y']+box['height']-height, (name, box, node['rect'])
         return node
 
-    subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), '640', str(height)],
-                   env=desk.env, check=True, timeout=5)
-    wait(lambda: (outputs := desk.state()['outputs']) and len(outputs) == 2
-         and (outputs[0]['width'], outputs[0]['height']) == (320, height)
-         and outputs[0]['presented_configuration_id'] == outputs[0]['configuration_id'],
-         'the private host has presented the compact primary output')
+    def resize(width, height):
+        count = 1 if live_resize else 2
+        subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']),
+                        str(width * count), str(height)], env=desk.env, check=True, timeout=5)
+        wait(lambda: (outputs := desk.state()['outputs']) and len(outputs) == count
+             and (outputs[0]['width'], outputs[0]['height']) == (width, height)
+             and outputs[0]['presented_configuration_id'] == outputs[0]['configuration_id']
+             and helpers.read(desk.run/'shell-state.json')['top_panel']['width'] == width,
+             'the private host has presented the primary output size')
+
+    resize(320, height)
     note = wait(lambda: desk.window('org.luma.Probe'), 'the original Notes window')
     activate_window_menu(desk.control, desk.run, note['id'], desk.send)
     desk.send('key', 'Super_L+F2')
@@ -624,6 +629,48 @@ def exercise_compact_panel(desk, a11y, audio, record, result, height):
 
     focused('Luma_Display_4', 'radio button')
     visible('Luma_Display_4', 'radio button')
+    if live_resize:
+        opening = center()['opening']
+        resize(900, 660)
+
+        def grown():
+            fitted = popup()
+            if (fitted and fitted['width'] == 360 and fitted['height'] > 128
+                    and center()['native_focused'] and center()['opening'] == opening):
+                return fitted
+
+        grown_popup = wait(grown, 'the original Control Center grows in its same opening')
+
+        def last_in_list():
+            row = a11y.find('Luma_Display_4', 'radio button', focused=True)
+            toggle = a11y.find('Hide output devices', 'push button')
+            if not (row and toggle):
+                return None
+            x, y, w, h = row['rect']
+            # The 128px scrolling list starts after the main page's 6px gap.
+            top = toggle['rect'][1] + toggle['rect'][3] + 6
+            result['expanded_focused_device'] = dict(rect=row['rect'], list_y=top, list_height=128,
+                                                     popup=grown_popup, opening=opening)
+            if (grown_popup['x'] <= x < x+w <= grown_popup['x']+grown_popup['width']
+                    and max(grown_popup['y'], top) <= y < y+h <= min(grown_popup['y']+grown_popup['height'], top+128)):
+                return row
+
+        wait(last_in_list, 'the still-focused last device is inside the independently scrolling list')
+        if not desk.remote:
+            screenshot = desk.run/'controls-focused-device-expanded.png'
+            capture(desk.session['display'], desk.session['xauthority'], screenshot, desk.session['host_window'])
+            result['expanded_screenshot'] = str(screenshot.relative_to(ROOT))
+        record('growing the same panel reveals the original focused row inside its newly scrolling device list')
+        resize(320, height)
+        wait(lambda: (box := popup()) and box['height'] <= height and box['width'] == 296
+             and center()['native_focused'] and center()['opening'] == opening, 'the same popup fits the short output again')
+        result['short_focused_device'] = dict(rect=visible('Luma_Display_4', 'radio button')['rect'],
+                                              popup=popup(), opening=opening)
+        if not desk.remote:
+            screenshot = desk.run/'controls-focused-device-short.png'
+            capture(desk.session['display'], desk.session['xauthority'], screenshot, desk.session['host_window'])
+            result['short_screenshot'] = str(screenshot.relative_to(ROOT))
+        record('shrinking the same panel restores the focused row in the outer scrolling page')
     desk.send('key', 'space')
     wait(lambda: audio.default() == 'luma_extra4', 'selecting the visible row changes the private default output')
     record('keyboard scrolling reveals the nested last device and selects its real PulseAudio sink')
@@ -658,6 +705,7 @@ def main():
     modes.add_argument('--settings', action='store_true', help='exercise System Settings Sound')
     modes.add_argument('--compact-settings', action='store_true', help='exercise focused Sound controls while the layout shrinks and grows')
     modes.add_argument('--compact-panel', action='store_true', help='exercise an expanded popup on a compact dual output')
+    modes.add_argument('--live-panel-resize', action='store_true', help='grow and shrink an open Control Center with a device focused')
     parser.add_argument('--panel-height', type=int, choices=(240, 480), default=480)
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
@@ -665,7 +713,9 @@ def main():
     if args.panel_height != 480 and not args.compact_panel:
         parser.error('--panel-height requires --compact-panel')
     settings_mode = args.settings or args.compact_settings
-    compact_mode = args.compact_panel or args.compact_settings
+    compact_topology = args.compact_panel or args.compact_settings
+    compact_mode = compact_topology or args.live_panel_resize
+    panel_height = 240 if args.live_panel_resize else args.panel_height
     feature = 'settings-sound' if settings_mode else 'control-center'
     base = ROOT/'.local/verification'/f'{feature}-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home = base/'home'
@@ -679,7 +729,8 @@ def main():
     if settings_mode:
         paths += [ROOT/'settings'/name for name in ('main.py', 'Displays.qml', 'Sound.qml', 'SettingsFinder.qml')]
     result = dict(passed=False, remote=args.remote_input, compact_panel=args.compact_panel,
-                  compact_settings=args.compact_settings, panel_height=args.panel_height, checks=[], source_sha256={
+                  compact_settings=args.compact_settings, panel_height=panel_height, live_panel_resize=args.live_panel_resize,
+                  checks=[], source_sha256={
         str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in paths})
 
     def record(name, **details):
@@ -707,7 +758,7 @@ def main():
                     extra = ('--profile', bundle['profile'] if bundle else args.profile)
                     if configured:
                         extra += ('--audio-socket', str(audio.socket))
-                    if compact_mode:
+                    if compact_topology:
                         extra += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
                     with launch(run, home, base/'profile', remote=args.remote_input,
                                 extra_args=extra, extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1',
@@ -723,8 +774,9 @@ def main():
                             try:
                                 wait(lambda: a11y.request('locate'), 'real AT-SPI registration')
                                 desk = helpers.Desktop(run, session, control, remote)
-                                if args.compact_panel:
-                                    exercise_compact_panel(desk, a11y, audio, record, result, args.panel_height)
+                                if args.compact_panel or args.live_panel_resize:
+                                    exercise_compact_panel(desk, a11y, audio, record, result, panel_height,
+                                                           live_resize=args.live_panel_resize)
                                 elif args.compact_settings:
                                     exercise_compact_settings(desk, a11y, audio, record, result)
                                 else:

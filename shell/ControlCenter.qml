@@ -68,17 +68,34 @@ Popup {
         if (bridge.beginPopupAccessible(controls)) open()
     }
     function revealFocusedControl() {
-        if (!opened || !bridge.windowMenuFocused(controls) || !viewport.interactive) return
+        if (!opened || !bridge.windowMenuFocused(controls)) return
         const item = nativeMenuWindow?.activeFocusItem
         let ancestor = item
-        while (ancestor && ancestor !== activePage) ancestor = ancestor.parent
+        let inDeviceList = false
+        while (ancestor && ancestor !== activePage) {
+            if (ancestor === deviceRows) inDeviceList = true
+            ancestor = ancestor.parent
+        }
         if (!ancestor) return
-        const top = item.mapToItem(viewport.contentItem, 0, 0).y
-        const current = viewport.contentY
-        const position = top < current ? top : Math.max(current, top + item.height - viewport.height)
+        if (inDeviceList) revealIn(deviceScroll, item)
+        revealIn(viewport, item)
+    }
+    function revealIn(flick, item) {
+        if (!flick.interactive) {
+            // The device list gives up its scroll offset when it becomes part
+            // of the main page. Settle it before mapping the row into the page.
+            if (flick.contentY !== 0) {
+                flick.cancelFlick()
+                flick.contentY = 0
+            }
+            return
+        }
+        const top = item.mapToItem(flick.contentItem, 0, 0).y
+        const current = flick.contentY
+        const position = top < current ? top : Math.max(current, top + item.height - flick.height)
         if (position !== current) {
-            viewport.cancelFlick()
-            viewport.contentY = Math.max(0, Math.min(position, viewport.contentHeight - viewport.height))
+            flick.cancelFlick()
+            flick.contentY = Math.max(0, Math.min(position, flick.contentHeight - flick.height))
         }
     }
     function popupBox(item) {
@@ -1786,6 +1803,9 @@ Popup {
             boundsBehavior: Flickable.StopAtBounds
             flickableDirection: Flickable.VerticalFlick
             ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+            onHeightChanged: Qt.callLater(controls.revealFocusedControl)
+            onContentHeightChanged: Qt.callLater(controls.revealFocusedControl)
+            onInteractiveChanged: Qt.callLater(controls.revealFocusedControl)
             Column {
                 id: deviceRows
                 width: deviceScroll.width
@@ -1804,11 +1824,6 @@ Popup {
                         Accessible.role: Accessible.RadioButton
                         Accessible.name: audioDevice.name
                         Accessible.checkable: true
-                        onActiveFocusChanged: if (activeFocus && deviceScroll.visible && deviceScroll.interactive) {
-                            const flick = deviceScroll
-                            if (y < flick.contentY) flick.contentY = y
-                            else if (y + height > flick.contentY + flick.height) flick.contentY = y + height - flick.height
-                        }
                     }
                 }
             }
