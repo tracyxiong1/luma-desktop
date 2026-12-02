@@ -17,6 +17,7 @@ ApplicationWindow {
     color: "transparent"
     readonly property bool compactHeight: height < 400
     readonly property bool compactWidth: width < 540
+    property QtObject popupForAddress: null
     readonly property string browsingStatus: browser.busy ? "Loading…" : browser.status
     readonly property bool chromeBlocked: operationDialog.visible || conflictDialog.visible || closeTask.visible || historyDialog.visible || recoveryDialog.visible || queueDialog.visible || batchDetailsDialog.visible || fileMenu.visible || tabMenu.visible
     background: Luma.WindowBackdrop { targetWindow: root; appearance: theme }
@@ -43,6 +44,7 @@ ApplicationWindow {
     Connections { target: browser; function onCloseReady() { root.close(); } }
     onActiveChanged: {
         if (!active) {
+            popupForAddress = null
             fileMenu.close()
             tabMenu.close()
             actionsMenu.close()
@@ -57,7 +59,28 @@ ApplicationWindow {
         if (placesDrawer.visible) placesDrawer.close()
         else Qt.callLater(root.focusFiles)
     }
-    function locate() { address.forceActiveFocus(); address.selectAll(); }
+    function focusAddress() {
+        address.forceActiveFocus(Qt.ShortcutFocusReason)
+        address.selectAll()
+    }
+    function locate() {
+        const popup = placesDrawer.visible ? placesDrawer : actionsMenu.visible ? actionsMenu : null
+        if (!popup) {
+            focusAddress()
+            return
+        }
+        popupForAddress = popup
+        popup.close()
+    }
+    function finishPopupLocate(popup) {
+        if (popupForAddress !== popup) return false
+        popupForAddress = null
+        Qt.callLater(function() {
+            if (root.active && !placesDrawer.visible && !actionsMenu.visible && !previewDialog.visible && !root.chromeBlocked)
+                root.focusAddress()
+        })
+        return true
+    }
     function closeCurrentTab() {
         const focusWasInStrip = tabs.focusedTab !== null
         if (!browser.closeTab()) root.close()
@@ -377,7 +400,11 @@ ApplicationWindow {
             resetDrag()
         }
     }
-    Shortcut { sequence: "Ctrl+L"; onActivated: root.locate() }
+    Shortcut {
+        sequence: "Ctrl+L"
+        enabled: !placesDrawer.visible && !actionsMenu.visible
+        onActivated: root.locate()
+    }
     Shortcut { sequence: "Ctrl+N"; onActivated: fileWindows.newWindow(browser) }
     Shortcut { sequence: "Ctrl+T"; onActivated: browser.newTab() }
     Shortcut { sequence: "Ctrl+Shift+T"; enabled: root.canReopenTab; onActivated: root.reopenTab(false) }
@@ -1527,14 +1554,23 @@ ApplicationWindow {
             autoRepeat: false
             onActivated: placesDrawer.close()
         }
+        Shortcut {
+            sequence: "Ctrl+L"
+            enabled: placesDrawer.opened && placesDrawer.activeFocus
+            autoRepeat: false
+            onActivated: root.locate()
+        }
         onOpened: {
             if (favoriteToggle.enabled) favoriteToggle.forceActiveFocus(Qt.TabFocusReason)
             else if (!places.focusLocation(0, 1)) places.forceActiveFocus(Qt.TabFocusReason)
         }
-        onClosed: Qt.callLater(function() {
-            if (root.active && !placesDrawer.visible && !actionsMenu.visible && !previewDialog.visible && !root.chromeBlocked)
-                root.focusFiles()
-        })
+        onClosed: {
+            if (root.finishPopupLocate(placesDrawer)) return
+            Qt.callLater(function() {
+                if (root.active && !placesDrawer.visible && !actionsMenu.visible && !previewDialog.visible && !root.chromeBlocked)
+                    root.focusFiles()
+            })
+        }
         Connections {
             target: browser
             enabled: placesDrawer.visible
@@ -1999,12 +2035,19 @@ ApplicationWindow {
                     }
                     onOpened: focusFrom(0, 1)
                     onClosed: {
-                        if (!returnFocusToList) return
+                        const restoreList = returnFocusToList
                         returnFocusToList = false
+                        if (root.finishPopupLocate(actionsMenu) || !restoreList) return
                         Qt.callLater(function() {
                             if (root.active && !root.compactWidth && !root.chromeBlocked)
                                 root.focusFiles()
                         })
+                    }
+                    Shortcut {
+                        sequence: "Ctrl+L"
+                        enabled: actionsMenu.opened && actionsMenu.activeFocus
+                        autoRepeat: false
+                        onActivated: root.locate()
                     }
                     CompactActionItem { objectName: "newFolderTask"; action: newFolderAction }
                     CompactActionItem { action: openWithAction }

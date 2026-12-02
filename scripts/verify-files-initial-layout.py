@@ -432,6 +432,48 @@ def exercise_compact_primary(desk, folder, tokens, result, orca):
          'Escape closes Places and returns to the original listing without changing folders')
     result['checks'].append('a disabled star falls back to an available location and Escape preserves the current folder')
 
+    def locate_from_popup(name, target=None):
+        field = 'compactPlacesOpen' if name == 'Places' else 'compactActionsOpen'
+        original_state = files()
+        assert original_state['ui'][field]
+        before = original_state['path'], original_state['selected_rows']
+        desk.send('key', 'ctrl+l')
+
+        def address_ready():
+            view = ui()
+            observed = dict(places=view['compactPlacesOpen'], actions=view['compactActionsOpen'],
+                            address_focused=view['address']['focused'], file_list_focused=view['listingFocused'])
+            result.setdefault('locate_popup', {})[name] = observed
+            return observed['address_focused'] and not (observed['places'] or observed['actions'])
+
+        wait(address_ready, f'Ctrl+L closes {name} and focuses the address', 5)
+        if not desk.remote and name == 'Actions':
+            screenshot = desk.run/'address-after-actions.png'
+            capture(desk.session['display'], desk.session['xauthority'], screenshot, desk.session['host_window'])
+            result['locate_popup_screenshot'] = str(screenshot.relative_to(ROOT))
+        replacement = target.name if target else 'draft folder'
+        desk.send('type', '--clearmodifiers', '--', replacement)
+        wait(lambda: ui()['addressText'] == replacement, 'typing replaces the original selected address')
+        assert (files()['path'], files()['selected_rows']) == before
+        if target:
+            desk.send('key', 'Return')
+            wait(lambda: at(target) and ui()['listingFocused'], 'Enter browses the address from the original menu')
+            assert desk.window(APP_ID)['id'] == original['id']
+            result['checks'].append(f'Ctrl+L leaves {name} for the selected address and Enter opens the typed folder')
+            return
+        desk.send('key', 'Escape')
+        wait(lambda: ui()['listingFocused'] and ui()['addressText'] == before[0],
+             'Escape discards the draft and focuses the original list')
+        assert not ui()[field]
+        final = files()
+        assert (final['path'], final['selected_rows']) == before and desk.window(APP_ID)['id'] == original['id']
+        result['checks'].append(f'Ctrl+L leaves {name} for the selected address and Escape preserves path and selection')
+
+    desk.click(window, view['compactPlacesButton'])
+    wait(lambda: ui()['compactPlacesOpen'] and focused_place(options[0][0]),
+         'Places is ready before the address shortcut')
+    locate_from_popup('Places')
+
     desk.click(window, view['compactPlacesButton'])
     wait(lambda: ui().get('compactPlacesOpen'), 'the real Places drawer opens')
     home = wait(lambda: next((item for item in ui()['visiblePlaces'] if item['path'] == str(folder.parent)), None),
@@ -541,6 +583,17 @@ def exercise_compact_primary(desk, folder, tokens, result, orca):
     wait(lambda: ui()['compactActionsOpen'], 'the real Actions menu is open during expansion')
     desk.send('key', 'End')
     wait(lambda: focused_action('newWindowTask'), 'the last command is focused before expansion')
+    locate_from_popup('Actions', created)
+    navigate(destination)
+    wait(lambda: at(destination) and ui()['listingFocused'], 'the address can return to the original folder')
+    desk.send('key', 'End')
+    wait(lambda: (state := at(destination)) and state['selected_rows'] == selected,
+         'the original selection is restored before resizing')
+    toolbar_focus('compactActionsButton')
+    desk.send('key', 'space')
+    wait(lambda: ui()['compactActionsOpen'], 'Actions reopens after leaving the draft address')
+    desk.send('key', 'End')
+    wait(lambda: focused_action('newWindowTask'), 'the reopened menu reaches the last command')
     check_action_colors(True)
     resize(1280, 800)
     wait(lambda: not ui()['compactWidth'] and not ui()['compactActionsOpen'] and ui()['listingFocused'],
