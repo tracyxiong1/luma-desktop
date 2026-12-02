@@ -1,11 +1,13 @@
 #!/usr/bin/env python3
 """Cancel a pending browser connection without changing the running desktop."""
 import argparse
+from contextlib import ExitStack
 import hashlib
 import json
 import os
 from pathlib import Path
 import runpy
+import shlex
 import signal
 import subprocess
 import tempfile
@@ -501,7 +503,55 @@ def lose_window_menu(desk, browser, proxy, link, result):
     interrupt(menu, opened, 'pointer', text)
 
 
-def lose_focus_target(desk, browser, proxy, link, result):
+def prepare_offline_locker(base, resources):
+    logind = runpy.run_path(str(ROOT/'scripts/verify-logind-lock.py'))
+    short = resources.enter_context(tempfile.TemporaryDirectory(prefix='luma-logind-'))
+    bus = logind['FixtureBus'](Path(short))
+    resources.callback(bus.close)
+    bus.start_daemon()
+    bus.thread.start()
+    owner = bus.add(owner=True)
+    path = logind['FIRST']
+    commands = base/'locker-commands'
+    commands.mkdir(mode=0o700)
+    fixture, _ = logind['LOCK']['build_fixture'](base)
+    locker = base/'locker'
+    locker.write_text('#!/bin/sh\nexec '+shlex.join([str(fixture), str(commands)])+'\n')
+    locker.chmod(0o700)
+
+    def seal(desk):
+        bus.bindings[(owner.unique_name, desk.session['compositor_pid'])] = path
+        wait(lambda: CLIPBOARD['READ'](desk.run/'logind-lock.json').get('session_path') == path,
+             'the private login manager resolves the actual compositor session')
+        for marker in commands.iterdir():
+            marker.unlink()
+        assert desk.owner()['phase'] == 'fenced'
+        bus.signal(owner, path)
+        wait(lambda: (commands/'locked').is_file()
+             and desk.control.request('metrics')['session_lock'] == 'locked',
+             'the matched login manager locks the disconnected session')
+        assert desk.control.request('metrics')['presented_windows'] == []
+
+    def authenticate(desk):
+        assert desk.owner()['phase'] == 'active'
+        assert desk.control.request('metrics')['session_lock'] == 'locked'
+        assert desk.control.request('metrics')['presented_windows'] == []
+        (commands/'draw').touch()
+        wait(lambda: (commands/'keyboard').is_file(), 'the locker receives the new lease keyboard focus')
+        desk.page.keyboard.press('Enter')
+        wait(lambda: (commands/'rejected').is_file(), 'empty credentials are rejected while the desktop is locked')
+        assert desk.control.request('metrics')['presented_windows'] == []
+        desk.page.keyboard.press('a')
+        desk.page.keyboard.press('Enter')
+        wait(lambda: (commands/'unlocked').is_file()
+             and desk.control.request('metrics')['session_lock'] == 'unlocked',
+             'ordinary fixture credentials unlock the original session')
+
+    flags = ('--session-locker', str(locker), '--with-logind-lock', '--logind-lock-socket', str(bus.socket))
+    return flags, (seal, authenticate)
+
+
+def lose_focus_target(desk, browser, proxy, link, result, *, offline_lock=None):
     page = desk.page
     canvas = page.locator('canvas')
     fixture, _ = build_fixture(desk.run.parent/'client-build')
@@ -560,6 +610,8 @@ def lose_focus_target(desk, browser, proxy, link, result):
                                   'the old input lease is completely retired')
                     assert fenced['terminal_count'] == old_lease['expected_terminal']
                     wait(lambda: state().get('keyboard') == -1, 'the old client keyboard focus is withdrawn')
+                    if offline_lock:
+                        offline_lock[0](desk)
                     if change != 'unchanged':
                         command('hide 0' if change == 'remapped' else 'destroy 0')
                         wait(lambda: not any(w['id'] == original['id'] and w['mapped'] for w in windows()),
@@ -577,9 +629,13 @@ def lose_focus_target(desk, browser, proxy, link, result):
                 desk.ready()
                 expect(canvas).to_be_focused()
                 assert desk.owner()['lease_generation'] > old_lease['lease_generation']
+                if offline_lock:
+                    assert state()['keyboard'] == -1 and counts() == before
+                    offline_lock[1](desk)
+                    assert counts() == before, 'authentication keys must stay in the locker'
                 if change == 'unchanged':
                     wait(lambda: state()['keyboard'] == 0 and by_index(0)['active'],
-                         'an uninterrupted mapping retains focus on reconnect')
+                         'an uninterrupted mapping resumes its original keyboard focus')
                     index = 0
                 else:
                     active = [(w['id'], w['title']) for w in windows() if w['active']]
@@ -595,6 +651,7 @@ def lose_focus_target(desk, browser, proxy, link, result):
                 expected[index] += 1
                 wait(lambda: counts() == expected, 'only the intended window receives fresh key input')
                 result['checks'].append(dict(case=change, original=original['id'], window=by_index(index)['id'],
+                                             locked_after_retirement=bool(offline_lock),
                                              previous_generation=old_lease['lease_generation'],
                                              new_generation=desk.owner()['lease_generation'],
                                              keys_before=before, keys_after=expected))
@@ -927,6 +984,8 @@ def main():
                        help='change the follow-mode viewport while the browser is disconnected')
     cases.add_argument('--shell-loss', action='store_true',
                        help='reconnect while the replacement Shell is still starting')
+    cases.add_argument('--offline-lock', action='store_true',
+                       help='reconnect and authenticate after the session locks while disconnected')
     args = parser.parse_args()
     if args.browser_crash and args.firefox:
         parser.error('--browser-crash requires the owned Chromium process')
@@ -941,11 +1000,15 @@ def main():
                'scripts/verify-remote-connect-cancel.py', 'scripts/browser_fixture.py', 'scripts/network_fault.py')
     if args.shell_loss:
         sources += ('scripts/validation_shell_supervision.py',)
+    if args.offline_lock:
+        sources += ('scripts/verify-logind-lock.py', 'scripts/verify-session-lock.py',
+                    'tests/clients/session-lock.c', 'crates/luma-compositor/src/session_lock.rs')
     result = dict(passed=False, checks=[], sources={name: hashlib.sha256(
-                      ((product if name.startswith('remote/') else ROOT)/name).read_bytes()).hexdigest()
+                      ((product if name.startswith(('remote/', 'crates/')) else ROOT)/name).read_bytes()).hexdigest()
                                                   for name in sources})
     if manifest:
         result['bundle'] = {key: manifest[key] for key in ('name', 'commit', 'profile')}
+    resources = ExitStack()
     try:
         profile = base/'profile' if args.window_menu_loss else None
         env = {'LUMA_VERIFY_NOTE_DIGEST': '1'} if args.window_menu_loss else None
@@ -954,6 +1017,10 @@ def main():
             flags += ('--with-x11',)
         if args.shell_loss:
             flags += ('--with-gtk',)
+        offline_lock = None
+        if args.offline_lock:
+            lock_flags, offline_lock = prepare_offline_locker(base, resources)
+            flags += lock_flags
         with launch(run, home, profile, remote=True, demo=not args.window_menu_loss, extra_env=env,
                     extra_args=flags) as (_, session), \
                 ControlClient(session['runtime']) as control, sync_playwright() as playwright:
@@ -976,8 +1043,8 @@ def main():
                     lose_active_connection(desk, browser, proxy, link, result)
                 elif args.window_menu_loss:
                     lose_window_menu(desk, browser, proxy, link, result)
-                elif args.withdrawn_target:
-                    lose_focus_target(desk, browser, proxy, link, result)
+                elif args.withdrawn_target or args.offline_lock:
+                    lose_focus_target(desk, browser, proxy, link, result, offline_lock=offline_lock)
                 elif args.xwayland_loss:
                     lose_xwayland_target(desk, browser, proxy, link, result)
                 elif args.offline_resize:
@@ -1004,7 +1071,10 @@ def main():
         result['error'] = str(error)
         raise
     finally:
-        (base/'result.json').write_text(json.dumps(result, ensure_ascii=False, indent=2)+'\n')
+        try:
+            resources.close()
+        finally:
+            (base/'result.json').write_text(json.dumps(result, ensure_ascii=False, indent=2)+'\n')
 
 
 if __name__ == '__main__':

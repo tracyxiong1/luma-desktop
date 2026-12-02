@@ -309,7 +309,9 @@ impl Luma {
     }
 
     fn seal_session(&mut self) {
-        self.session_lock.restore_focus = self.remote_focus_target();
+        // A disconnected seat already saved its focus before clearing the keyboard.
+        let disconnected_focus = self.remote_return_target.take();
+        self.session_lock.restore_focus = self.remote_focus_target().or(disconnected_focus);
         self.quarantine_seat(false);
         self.session_lock.active = true;
         self.session_lock.restarts.clear();
