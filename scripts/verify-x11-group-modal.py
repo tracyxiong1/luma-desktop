@@ -1,15 +1,19 @@
 #!/usr/bin/env python3
 """Verify group modality through actual XWayland window properties and input."""
 import argparse
+from contextlib import contextmanager, nullcontext
 import ctypes as C
 import hashlib
 import json
 import os
 from pathlib import Path
 import runpy
+import signal
 import subprocess
 import sys
 import tempfile
+import threading
+import time
 
 from control_client import ControlClient
 from validation import path_identity, wait
@@ -305,7 +309,34 @@ def exercise(desk, client, record):
     record('a standalone XWayland application updates its fallback label and respects the UTF-8 byte limit')
 
 
-def exercise_workspace_focus(desk, client, result, record):
+@contextmanager
+def pause_xwayland(pid):
+    fd = os.pidfd_open(pid)
+
+    def resume():
+        signal.pidfd_send_signal(fd, signal.SIGCONT)
+
+    def stopped():
+        return Path('/proc', str(pid), 'stat').read_text().rsplit(') ', 1)[1].split()[0] == 'T'
+
+    # Resume even if an unexpected round trip blocks the test.
+    watchdog = threading.Timer(12, resume)
+    try:
+        signal.pidfd_send_signal(fd, signal.SIGSTOP)
+        watchdog.start()
+        try:
+            wait(stopped, 'the private XWayland server stops', 2)
+            yield
+            assert stopped(), 'XWayland resumed before the delayed checks finished'
+        finally:
+            resume()
+            watchdog.cancel()
+            watchdog.join()
+    finally:
+        os.close(fd)
+
+
+def exercise_workspace_focus(desk, client, result, record, delayed=False):
     create_workspace = runpy.run_path(str(ROOT/'scripts/verify-window-overview.py'))['create_workspace']
     leader = client.input_only()
 
@@ -342,9 +373,12 @@ def exercise_workspace_focus(desk, client, result, record):
 
     target = create('Restored X11 root')
     dialog = create('Restored X11 modal', target)
+    nested = create('Restored X11 nested modal', dialog) if delayed else None
+    group = (target, dialog, nested) if nested else (target, dialog)
+    focused_dialog = group[-1]
     saved = create('Saved focus on Desktop 1')
     origin = create('Origin on Desktop 2')
-    activate(target, dialog)
+    activate(target, focused_dialog)
     activate(saved)
     activate(origin)
     create_workspace(desk)
@@ -353,14 +387,21 @@ def exercise_workspace_focus(desk, client, result, record):
     desk.send('key', 'Super_L+Shift_L+Right')
     wait(lambda: active(saved, '1') and window(origin)['workspace'] == '2', 'moving the origin restores saved focus')
     client.x.XIconifyWindow.argtypes = [C.c_void_p, C.c_ulong, C.c_int]
-    assert client.x.XIconifyWindow(client.display, target, 0)
-    client.x.XSync(client.display, 0)
-    wait(lambda: window(target)['minimized'] and window(dialog)['minimized'] and active(saved, '1'),
-         'the real ICCCM request minimizes the original modal tree')
-    target_id, dialog_id = window(target)['id'], window(dialog)['id']
+
+    def minimize_group():
+        assert client.x.XIconifyWindow(client.display, target, 0)
+        client.x.XSync(client.display, 0)
+        wait(lambda: all(window(xid)['minimized'] for xid in group) and active(saved, '1'),
+             'the real ICCCM request minimizes the original modal tree and preserves saved focus')
+
+    def send_to_original_desktop():
+        desk.send('key', 'Super_L+Right')
+        wait(lambda: active(origin, '2'), 'Desktop 2 focuses the original source')
+
+    minimize_group()
+    group_ids = {xid: window(xid)['id'] for xid in group}
     application = window(target)['application']
-    desk.send('key', 'Super_L+Right')
-    wait(lambda: active(origin, '2'), 'Desktop 2 focuses the original source')
+    send_to_original_desktop()
     observe()
 
     def choose():
@@ -371,14 +412,14 @@ def exercise_workspace_focus(desk, client, result, record):
                          and value['selected'] != selected else None, 'real application preview advances')
             entry = next(row for row in model['entries'] if row['id'] == model['selected'])
             if entry['application'] == application:
-                assert entry['window'] in (target_id, dialog_id) and entry['minimized'], entry
+                assert entry['window'] in group_ids.values() and entry['minimized'], entry
                 return model
         raise AssertionError('the minimized X11 group is absent from application cycling')
 
     desk.send('keydown', 'Super_L')
     try:
         preview = choose()
-        assert active(origin, '2') and window(target)['minimized'] and window(dialog)['minimized']
+        assert active(origin, '2') and all(window(xid)['minimized'] for xid in group)
         desk.send('key', 'Escape')
     finally:
         desk.send('keyup', 'Super_L')
@@ -386,35 +427,70 @@ def exercise_workspace_focus(desk, client, result, record):
     assert not [event for event in observe() if event[0] in ('map', 'focus')]
     record('escaping the cross-desktop XWayland preview leaves the minimized modal group hidden and focus intact')
 
-    desk.send('keydown', 'Super_L')
-    try:
-        confirmed = choose()
-        assert confirmed['generation'] > preview['generation'] and active(origin, '2')
-    finally:
-        desk.send('keyup', 'Super_L')
-    events = []
-    phases = []
+    events, phases = [], []
+    details = dict(events=events, phases=phases, target_xid=target, dialog_xid=dialog, saved_xid=saved,
+                   origin_xid=origin, target_window=group_ids[target], dialog_window=group_ids[dialog],
+                   group_ids=group_ids, focused_dialog_xid=focused_dialog)
+    result['cross_workspace_focus'] = details
+
+    def pending():
+        snapshot = desk.state()
+        relevant = [row for row in snapshot['windows'] if row.get('x11_id') in group]
+        if (snapshot['workspaces']['active'] == '1' and not snapshot['switcher']['active']
+                and {row['id'] for row in relevant} == set(group_ids.values())
+                and all(row['restoring'] and not row['visible'] and not row['active'] for row in relevant)):
+            return dict(restoring=sorted(row['id'] for row in relevant),
+                        active=[row['id'] for row in snapshot['windows'] if row['active']])
+
+    def confirm_choice(previous, during_pause=None):
+        desk.send('keydown', 'Super_L')
+        held = True
+        try:
+            confirmed = choose()
+            assert confirmed['generation'] > previous and active(origin, '2')
+            pause = pause_xwayland(desk.session['xwayland_pid']) if during_pause else nullcontext()
+            with pause:
+                desk.send('keyup', 'Super_L')
+                held = False
+                if during_pause:
+                    during_pause()
+            return confirmed['generation']
+        finally:
+            if held:
+                desk.send('keyup', 'Super_L')
+
+    def type_while_pending():
+        details['pending_before_key'] = wait(pending, 'the original X11 window group waits for remapping', 3)
+        began = time.monotonic()
+        desk.send('key', 'q')
+        time.sleep(2)
+        details['pending_after_key'] = pending()
+        details['pending_seconds'] = round(time.monotonic() - began, 3)
+        assert details['pending_after_key'] and not details['pending_before_key']['active'] \
+            and not details['pending_after_key']['active'], details
+
+    generation = confirm_choice(preview['generation'], type_while_pending if delayed else None)
 
     def restored():
         events.extend(observe())
         snapshot = desk.state()
-        relevant = [row for row in snapshot['windows'] if row.get('x11_id') in (target, dialog)]
+        relevant = [row for row in snapshot['windows'] if row.get('x11_id') in group]
         phase = [dict(id=row['id'], restoring=row['restoring'], visible=row['visible'], active=row['active'])
                  for row in sorted(relevant, key=lambda row: row['id'])]
         if not phases or phase != phases[-1]:
             phases.append(phase)
-        return (snapshot['workspaces']['active'] == '1' and len(relevant) == 2
-                and {row['id'] for row in relevant} == {target_id, dialog_id}
+        return (snapshot['workspaces']['active'] == '1'
+                and {row['id'] for row in relevant} == set(group_ids.values())
                 and all(row['buffer'] and row['visible'] and not row['minimized'] and not row['restoring'] for row in relevant)
-                and any(row['id'] == dialog_id and row['active'] for row in relevant)
-                and ('focus', dialog) in events)
+                and any(row['id'] == group_ids[focused_dialog] and row['active'] for row in relevant)
+                and ('focus', focused_dialog) in events)
 
     wait(restored, 'the original modal group appears and the dialog receives actual X11 focus')
-    details = dict(events=events, phases=phases, target_xid=target, dialog_xid=dialog, saved_xid=saved,
-                   origin_xid=origin, target_window=target_id, dialog_window=dialog_id)
-    result['cross_workspace_focus'] = details
-    assert [xid for kind, xid in events if kind == 'focus'] == [dialog], details
-    assert max(events.index(('map', xid)) for xid in (target, dialog)) < events.index(('focus', dialog)), details
+    assert [xid for kind, xid in events if kind == 'focus'] == [focused_dialog], details
+    assert max(events.index(('map', xid)) for xid in group) < events.index(('focus', focused_dialog)), details
+    if delayed:
+        assert not [event for event in events if event[0] == 'key'], details
+        record('while the private XWayland server is stopped, the pending desktop does not accept stale typing')
     desk.send('key', 'q')
     keys = []
 
@@ -422,9 +498,46 @@ def exercise_workspace_focus(desk, client, result, record):
         keys.extend(xid for kind, xid in observe() if kind == 'key')
         return keys
 
-    assert wait(delivered, 'fresh input reaches the restored X11 dialog') == [dialog], keys
+    assert wait(delivered, 'fresh input reaches the restored X11 dialog') == [focused_dialog], keys
     details['key_windows'] = keys
     record('confirming across desktops remaps the original XWayland modal group and focuses only its live dialog')
+
+    if delayed:
+        activate(saved)
+        minimize_group()
+        send_to_original_desktop()
+        observe()
+        cancelled = {}
+        result['superseded_restore'] = cancelled
+
+        def change_desktop_while_pending():
+            cancelled['pending'] = wait(pending, 'the original X11 window group starts its second restore', 3)
+            send_to_original_desktop()
+            cancelled['chosen_workspace'] = desk.state()['workspaces']['active']
+
+        confirm_choice(generation, change_desktop_while_pending)
+        cancelled['events'] = []
+
+        def remapped_in_background():
+            cancelled['events'].extend(observe())
+            return (active(origin, '2')
+                    and all((row := window(xid)) and row['workspace'] == '1' and not row['active']
+                            and row['buffer'] and not row['minimized'] and not row['restoring']
+                            for xid in group)
+                    and all(('map', xid) in cancelled['events'] for xid in group)
+                    and ('focus', origin) in cancelled['events'])
+
+        wait(remapped_in_background, 'the same windows remap on Desktop 1 without taking focus from Desktop 2')
+        desk.send('key', 'w')
+
+        def chosen_input():
+            cancelled['events'].extend(observe())
+            return [xid for kind, xid in cancelled['events'] if kind == 'key']
+
+        assert wait(chosen_input, 'fresh input reaches the window chosen during the stall') == [origin], cancelled
+        assert [xid for kind, xid in cancelled['events'] if kind == 'focus'] == [origin], cancelled
+        assert {xid: window(xid)['id'] for xid in group} == group_ids
+        record('choosing the original desktop during the stall prevents a late restore from stealing focus')
 
 
 def main():
@@ -432,8 +545,12 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--cross-workspace', action='store_true')
+    parser.add_argument('--delayed-restore', action='store_true',
+                        help='pause the private XWayland server during cross-workspace confirmation')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'VERSION'))
     args = parser.parse_args()
+    if args.delayed_restore and not args.cross_workspace:
+        parser.error('--delayed-restore requires --cross-workspace')
     product_root = ROOT
     launch_options = {'extra_args': ('--with-x11', '--profile', args.profile)}
     bundle = None
@@ -465,7 +582,7 @@ def main():
     if args.cross_workspace:
         sources += ['scripts/verify-window-overview.py', 'scripts/verify-session-profile.py',
                     'crates/luma-compositor/src/workspaces.rs', 'crates/luma-compositor/src/window_state.rs']
-    result = dict(passed=False, remote=args.remote_input, checks=[], source_sha256={
+    result = dict(passed=False, remote=args.remote_input, delayed_restore=args.delayed_restore, checks=[], source_sha256={
         path: hashlib.sha256((product_root/path).read_bytes()).hexdigest() for path in sources})
     if bundle:
         result['installed_bundle'] = dict(name=version, commit=bundle['commit'], profile=bundle['profile'])
@@ -486,7 +603,7 @@ def main():
                 try:
                     desk = SESSION['Desktop'](run, session, control, remote)
                     if args.cross_workspace:
-                        exercise_workspace_focus(desk, client, result, record)
+                        exercise_workspace_focus(desk, client, result, record, delayed=args.delayed_restore)
                     else:
                         exercise(desk, client, record)
                 finally:
