@@ -377,6 +377,18 @@ async def exercise_compact_center(desk, a11y, record, notify, event, note, cente
         visible_action(grown, 'grown')
         wider = anchored(1040, 660, 'width_only')
         assert wider['x'] > grown['x']
+        def painted_to_bottom():
+            frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+            if frame.size != (1040, 660):
+                return False
+            x, y = wider['x'], wider['y']
+            bottom = y + wider['height'] - 20
+            equal = sum(frame.getpixel((x+offset, y+30)) == frame.getpixel((x+offset, bottom))
+                        for offset in range(3, 9))
+            live_center['width_only']['backdrop_pixels_matching'] = equal
+            return equal >= 4
+
+        wait(painted_to_bottom, 'the notification background covers the resized native window')
         x, y, w, h = visible_action(wider, 'width_only')
         if not desk.remote:
             capture(desk.session['display'], desk.session['xauthority'], desk.run/'notification-center-anchored.png',

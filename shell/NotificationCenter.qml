@@ -32,8 +32,12 @@ Popup {
     onHeightChanged: Qt.callLater(fitHeight)
 
     function fitHeight() {
-        // An intermediate native configure can restore the previous item height.
-        if (height !== heightLimit) height = heightLimit
+        // A newer native configure can arrive while the popup item still has
+        // the previous height. Align the painting and hit testing to that window.
+        if (!opened || nativeMenuWindow?.height !== heightLimit) return
+        const frame = contentItem.parent
+        if (frame && frame === background.parent && frame.height !== heightLimit)
+            frame.height = heightLimit
     }
     function reposition() {
         if (!opened) return
@@ -63,6 +67,10 @@ Popup {
     Connections {
         target: center.bridge
         function onNativeFocusChanged() { Qt.callLater(center.mountHistory) }
+    }
+    Connections {
+        target: center.nativeMenuWindow
+        function onHeightChanged() { Qt.callLater(center.fitHeight) }
     }
     Connections {
         target: center.controller
