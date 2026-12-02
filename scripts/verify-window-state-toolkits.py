@@ -13,7 +13,8 @@ import traceback
 
 from capture import capture
 from control_client import ControlClient
-from validation import wait
+from releasectl import Releases
+from validation import path_identity, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
 
@@ -25,6 +26,7 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--tile-drag', action='store_true', help='exercise real GTK and Chromium Wayland title drags')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     scenario = 'wayland-toolkit-tiling' if args.tile_drag else 'window-state-toolkits'
     run = ROOT/'.local/verification'/f'{scenario}-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
@@ -32,7 +34,7 @@ def main():
                ROOT/'tests/clients/gtk_probe.py', ROOT/'tests/clients/chromium.html',
                *[ROOT/'scripts'/name for name in ('validation_dock.py', 'validation_remote.py',
                  'verify-remote-input-integration.py', 'control_client.py', 'validation.py', 'capture.py',
-                 'run-session.py', 'run-session.sh')],
+                 'run-session.py', 'run-session.sh', 'releasectl.py')],
                *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
     digest = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
     result = dict(scope=('GTK3 and Chromium Wayland title drag, software rendering' if args.tile_drag
@@ -41,7 +43,19 @@ def main():
                   checks=[], actions=[], observations=[],
                   source_sha256={str(p.relative_to(ROOT)): digest(p) for p in sources})
     process = session = remote = None
+    references = (Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock'))
+    reference_before = [path_identity(path) for path in references]
     try:
+        product, bundle = ROOT, None
+        launch = [str(ROOT/'scripts/run-session.sh'), '--profile', args.profile]
+        if args.installed_bundle:
+            store, name = args.installed_bundle
+            releases = Releases(Path(store))
+            product, bundle = releases.validate(name)
+            launch = ['/usr/bin/python3', '-B', str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
+                      'launch', '--bundle', name, '--']
+            result['installed_bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
+            result['installed_bundle']['payload_sha256'] = bundle['payload']['sha256']
         flags = ['--with-remote'] if args.remote_input else ['--max-output-size', '3200x2400']
         clients = ['--with-gtk', '--with-chromium']
         env = os.environ.copy()
@@ -49,8 +63,7 @@ def main():
             env.update(WAYLAND_DEBUG='client', LUMA_CLIENT_WAYLAND_DEBUG='client')
         else:
             clients += ['--with-demo', '--with-x11']
-        process = subprocess.Popen([str(ROOT/'scripts/run-session.sh'), '--profile', args.profile,
-            *clients, *flags, '--output-dir', str(run)],
+        process = subprocess.Popen([*launch, *clients, *flags, '--output-dir', str(run)], cwd=product,
             stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True, env=env)
 
         def ready():
@@ -61,8 +74,12 @@ def main():
         wait(ready, 'private session startup', 40)
         session = json.loads((run/'session.json').read_text())
         result['compositor_build'], result['qt_build'] = session['compositor_build'], session['qt_build']
-        result['running_core_sha256'] = digest(Path('/proc', str(session['compositor_pid']), 'exe'))
+        executable = Path('/proc', str(session['compositor_pid']), 'exe')
+        result['running_core_sha256'] = digest(executable)
         assert result['running_core_sha256'] == session['compositor_build']['sha256']
+        if bundle:
+            assert executable.resolve(strict=True) == product/'target'/bundle['profile']/'luma-compositor'
+            assert Path('/proc', str(session['shell_pid']), 'cwd').resolve(strict=True) == product
 
         def ev(*values):
             with (run/'input.jsonl').open('a') as log:
@@ -297,7 +314,7 @@ def main():
                 record('release outside the edges keeps the original floating size and current position',
                        floating=rect(final))
 
-            for scale in ((1, 1.25, 1.5, 2) if args.tile_drag else (1, 1.5, 2)):
+            for scale in (1, 1.25, 1.5, 2):
                 change = (remote.configure_output(1280,800,scale) if remote else
                           control.request('configure_output', width=1280, height=800, scale=scale))
                 assert change['status']=='accepted', change
@@ -343,6 +360,8 @@ def main():
                     result['checks'].append(dict(name=f'{kind} fill/fullscreen/restore/minimize and original input',
                                                   scale=scale, passed=True, window=identity, floating=floating))
                     print(f'{kind} {scale}x passed', flush=True)
+        if bundle:
+            assert releases.validate(name) == (product, bundle)
         result['passed'] = True
     except BaseException as error:
         result.update(passed=False, error=str(error), traceback=traceback.format_exc())
@@ -375,7 +394,9 @@ def main():
                 result['cleanup'] &= not Path('/tmp/.X11-unix/X'+number).exists() and not Path('/tmp/.X'+number+'-lock').exists()
             result['checks'].append(dict(name='owned runtime/display cleanup', passed=result['cleanup']))
         result['sources_unchanged'] = all(digest(p)==result['source_sha256'][str(p.relative_to(ROOT))] for p in sources)
-        result['passed'] = result.get('passed',False) and result.get('cleanup',False) and result['sources_unchanged']
+        result['reference_unchanged'] = [path_identity(path) for path in references] == reference_before
+        result['passed'] = (result.get('passed', False) and result.get('cleanup', False)
+                            and result['sources_unchanged'] and result['reference_unchanged'])
         run.mkdir(parents=True, exist_ok=True)
         (run/'result.json').write_text(json.dumps(result,indent=2)+'\n')
         print(run, flush=True)
