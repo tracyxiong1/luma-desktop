@@ -85,6 +85,8 @@ impl Luma {
         // IME. It could echo that event asynchronously into the next lease.
         self.ime_gate.quarantine();
         self.ime_keyboard_grab = None;
+        // Send the empty preedit while the old text-input object is still active.
+        self.clear_focused_preedit();
         if let Some(keyboard) = self.seat.get_keyboard() {
             keyboard.unset_grab(self);
             keyboard.set_focus(self, None, SERIAL_COUNTER.next_serial());

@@ -304,9 +304,6 @@ impl Luma {
 
     fn seal_session(&mut self) {
         self.session_lock.restore_focus = self.remote_focus_target();
-        // The input method cannot update the old editor after its focus
-        // is revoked. Clear the composition while that text input is active.
-        self.clear_focused_preedit();
         self.quarantine_seat(false);
         self.session_lock.active = true;
         self.session_lock.restarts.clear();
