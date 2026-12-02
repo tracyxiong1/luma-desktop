@@ -285,8 +285,12 @@ class BrowserFixture:
             wait(lambda: (profile / 'DevToolsActivePort').exists(), 'measurement browser endpoint')
             port = int((profile / 'DevToolsActivePort').read_text().splitlines()[0])
             self.browser = playwright.chromium.connect_over_cdp(f'http://127.0.0.1:{port}', no_defaults=True)
-            self.page = self.browser.contexts[0].pages[0]
-            self.page.set_viewport_size({'width': size[0], 'height': size[1]})
+            viewport = {'width': size[0], 'height': size[1]}
+            if device_scale_factor != 1:
+                self.page = self.browser.new_context(viewport=viewport, device_scale_factor=device_scale_factor).new_page()
+            else:
+                self.page = self.browser.contexts[0].pages[0]
+                self.page.set_viewport_size(viewport)
         except BaseException:
             self.close()
             raise

@@ -9,6 +9,7 @@ import runpy
 import signal
 import subprocess
 import tempfile
+from urllib.parse import urlsplit
 
 from playwright.sync_api import expect, sync_playwright
 
@@ -704,6 +705,130 @@ def lose_xwayland_target(desk, browser, proxy, link, result):
     result['checks'].append(dict(case='only_explicitly_selected_window_receives_new_typing', window=restored_note['id']))
 
 
+def resize_while_disconnected(desk, browser, proxy, link, result):
+    page, control = desk.page, desk.control
+    body, canvas = page.locator('body'), page.locator('canvas')
+    reconnect = page.locator('#reconnect')
+    notes = desk.run/'input.txt'
+    writes = []
+    def viewport(width, height):
+        page.set_viewport_size({'width': width, 'height': height})
+        result['last_viewport'] = page.evaluate('() => [innerWidth, innerHeight, devicePixelRatio]')
+        assert result['last_viewport'] == [width, height, 1.5], result['last_viewport']
+
+    def watch_output(request):
+        if request.method == 'POST' and urlsplit(request.url).path == '/output':
+            sent = request.post_data_json
+            writes.append(sent)
+            result.setdefault('requested_dimensions', []).append([sent[key] for key in ('width', 'height', 'scale')])
+
+    def output():
+        state = control.state()['state']
+        return state['output_canvas'] or state['outputs'][0]
+
+    def settled():
+        def observe():
+            current = output()
+            view = page.evaluate('''() => {
+                const desktop = document.querySelector('#desktop').getBoundingClientRect();
+                const frame = document.querySelector('canvas');
+                const align = length => Math.floor(length / 4) * 4;
+                return {state: document.body.dataset.state, ratio: devicePixelRatio,
+                        logical: [align(desktop.width), align(desktop.height)],
+                        pixels: frame && [frame.width, frame.height]};
+            }''')
+            expected = [max(current.get('min_width', 640), view['logical'][0]), max(480, view['logical'][1])]
+            result['last_view'] = dict(browser=view, output=current, expected=expected)
+            if (view['state'] == 'connected' and view['ratio'] == 1.5 and [current['width'], current['height']] == expected
+                    and current['scale'] == 1.5
+                    and view['pixels'] == [current['physical_width'], current['physical_height']]
+                    and current['configuration_id'] == current['presented_configuration_id']):
+                return current
+
+        current = wait(observe, 'the connected browser presents the current viewport at fractional scale', 15)
+        expect(page.locator('#desktop-size')).to_have_text(f"桌面 {current['width']}×{current['height']}")
+        return current
+
+    page.on('request', watch_output)
+    page.goto(link)
+    desk.ready()
+    browser.focus()
+    viewport(960, 740)
+    page.locator('#resize').check()
+    settled()
+    original = desk.window(APP)
+    desk.click_window(APP, 100, 180)
+    expected_text = 'before'
+    page.keyboard.type(expected_text)
+    wait(lambda: notes.exists() and notes.read_text() == expected_text, 'the original Notes receives text')
+
+    for width, height in ((320, 240), (1088, 780)):
+        before = settled()
+        if width == 320:
+            desk.click_window(APP, 100, 180)
+        old_owner = desk.owner()
+        relay = proxy.latest()
+        relay['blocked'] = {'up', 'down'}
+        try:
+            expect(body).to_have_attribute('data-state', 'lost', timeout=12000)
+            fenced = wait(lambda: view if (view := desk.owner())['phase'] == 'fenced' else None,
+                          'the previous browser input lease is retired')
+            assert fenced['terminal_count'] == old_owner['expected_terminal']
+            expect(reconnect).to_be_focused()
+            mark = len(writes)
+            viewport(width, height)
+            # Observe beyond the viewport resize debounce while the connection is fenced.
+            page.wait_for_timeout(350)
+            assert len(writes) == mark and output()['configuration_id'] == before['configuration_id']
+            expect(body).to_have_attribute('data-state', 'lost')
+            expect(reconnect).to_be_focused()
+            visible = reconnect.evaluate('''button => {
+                const box = button.getBoundingClientRect();
+                const toolbar = button.closest('.actions').getBoundingClientRect();
+                return {
+                    button: [box.left, box.right],
+                    toolbar: [toolbar.left, toolbar.right],
+                    focusVisible: button.matches(':focus-visible'),
+                    hit: button.contains(document.elementFromPoint(box.x + box.width / 2, box.y + box.height / 2))
+                };
+            }''')
+            result['offline_toolbar'] = visible
+            assert visible['button'][0] >= visible['toolbar'][0] and visible['button'][1] <= visible['toolbar'][1] + 1
+            assert visible['hit']
+            assert page.locator('#desktop').evaluate('element => element.inert') and notes.read_text() == expected_text
+            expect(page.locator('#desktop-size')).to_be_empty()
+            if width == 320:
+                page.screenshot(path=str(desk.run/'offline-narrow-viewport.png'))
+        finally:
+            relay['blocked'] = set()
+
+        page.keyboard.press('Enter')
+        desk.ready()
+        assert page.evaluate('() => [innerWidth, innerHeight, devicePixelRatio]') == [width, height, 1.5]
+        current = settled()
+        expect(canvas).to_be_focused()
+        owner = desk.owner()
+        assert owner['lease_generation'] > old_owner['lease_generation']
+        assert owner['terminal_count'] == fenced['terminal_count']
+        assert current['configuration_id'] != before['configuration_id']
+        current_writes = writes[mark:]
+        assert current_writes and all(write['lease'] == owner['browser_lease'] for write in current_writes)
+        active = wait(lambda: w if (w := desk.window(APP))['active'] else None, 'the original Notes focus is restored')
+        assert (active['id'], active['pid']) == (original['id'], original['pid'])
+        assert notes.read_text() == expected_text
+        page.keyboard.press('Control+End')
+        page.keyboard.type(f' {width}')
+        expected_text += f' {width}'
+        wait(lambda: notes.read_text() == expected_text, 'the original Notes receives input at the new size')
+        result['checks'].append(dict(case='resize_viewport_during_network_loss', viewport=[width, height],
+                                     logical=[current['width'], current['height']], scale=current['scale'],
+                                     pixels=[current['physical_width'], current['physical_height']],
+                                     configuration=current['configuration_id'], output_writes=len(current_writes),
+                                     previous_lease=old_owner['lease_generation'], new_lease=owner['lease_generation'],
+                                     window=original['id'], offline_toolbar=visible))
+    assert not desk.errors
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--firefox', action='store_true')
@@ -721,6 +846,8 @@ def main():
                        help='change an original target mapping while the browser input lease is retired')
     cases.add_argument('--xwayland-loss', action='store_true',
                        help='replace XWayland while a browser with an original X11 target is disconnected')
+    cases.add_argument('--offline-resize', action='store_true',
+                       help='change the follow-mode viewport while the browser is disconnected')
     args = parser.parse_args()
     if args.browser_crash and args.firefox:
         parser.error('--browser-crash requires the owned Chromium process')
@@ -754,7 +881,9 @@ def main():
             proxy = FaultProxy(session['remote']['port'], path='/websocket')
             browser = None
             try:
-                browser = BrowserFixture(run, playwright, size=(520, 520), firefox=args.firefox)
+                size = (960, 740) if args.offline_resize else (520, 520)
+                browser = BrowserFixture(run, playwright, size=size, firefox=args.firefox,
+                                         device_scale_factor=1.5 if args.offline_resize else 1)
                 result['browser'] = browser.browser.version
                 desk = CLIPBOARD['Viewer'](browser.page, run, session, control)
                 link = proxy.url((run/'remote-url').read_text().strip())
@@ -768,6 +897,8 @@ def main():
                     lose_focus_target(desk, browser, proxy, link, result)
                 elif args.xwayland_loss:
                     lose_xwayland_target(desk, browser, proxy, link, result)
+                elif args.offline_resize:
+                    resize_while_disconnected(desk, browser, proxy, link, result)
                 else:
                     exercise(desk, browser, proxy, link, result, paused_exporter=args.paused_exporter)
             finally:
