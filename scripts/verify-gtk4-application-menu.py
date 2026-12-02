@@ -94,12 +94,32 @@ def exercise_live_commands(desk, a11y, record, result, panel, open_commands, gtk
             sample['painted_backdrop_pixels'] = painted
             return row if painted >= 3 else None
 
-        for width, height in sizes:
-            resize(width, height)
+        for index, (width, height) in enumerate(sizes):
+            held_key = ('Return' if command == '16' else 'KP_Enter') if index == len(sizes) - 1 else None
             sample = dict(output=[width, height], command=label)
             samples.append(sample)
-            rect = wait(lambda: focused_command(width, height, sample),
-                        f'the original Commands popup and {label} fit at {width}x{height}')
+            original_title = gtk_window()['title']
+            if held_key:
+                desk.send('keydown', held_key)
+            try:
+                if held_key:
+                    wait(lambda: desk.control.request('metrics')['system_keys']['physical_keys'] == 1,
+                         f'{held_key} is held on {label} before resizing')
+                resize(width, height)
+                rect = wait(lambda: focused_command(width, height, sample),
+                            f'the original Commands popup and {label} fit at {width}x{height}')
+            finally:
+                if held_key:
+                    desk.send('keyup', held_key)
+            if held_key:
+                desk.send('key', 'Up')
+                neighbor = f'Command {int(command) - 1:02}'
+                a11y.node(neighbor, 'menu item', focused=True)
+                desk.send('key', 'Down')
+                rect = wait(lambda: focused_command(width, height, sample),
+                            f'{label} is still usable after releasing the old {held_key}')
+                assert gtk_window()['title'] == original_title
+                sample['revoked_key'] = held_key
         if command == '16':
             grown, wider = (sample['popup'] for sample in samples[-2:])
             assert (wider['x'] - grown['x'], wider['width'], wider['height']) == (140, grown['width'], grown['height'])
@@ -113,8 +133,8 @@ def exercise_live_commands(desk, a11y, record, result, panel, open_commands, gtk
             desk.send('key', 'KP_Enter')
         wait(lambda: not panel()['application_menu']['opened'] and str(gtk_window()['id']) == window
              and gtk_window()['title'] == f'GTK 4 command {command}', 'the original GTK window receives the typed action')
-        record('the open submenu follows width-only changes and the moved row accepts a real click' if command == '16'
-               else 'shrinking keeps the original submenu and fully focused row usable from the keypad')
+        record('a width-only move revokes held Return and the focused row accepts a fresh click' if command == '16'
+               else 'shrinking revokes held keypad Enter and the original command accepts fresh keypad input')
 
 
 def exercise(desk, a11y, orca, record, xwayland, compact_result=None, live_result=None):

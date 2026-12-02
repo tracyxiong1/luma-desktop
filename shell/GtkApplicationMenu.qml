@@ -45,10 +45,11 @@ Popup {
     width: widthLimit
     height: heightLimit
     padding: theme.tokens.space.sm
+    property int layoutRevision: 0
     Component.onCompleted: bridge.registerPopup(menu)
-    onParentPositionChanged: Qt.callLater(reposition)
-    onWidthLimitChanged: Qt.callLater(reposition)
-    onHeightLimitChanged: Qt.callLater(reposition)
+    onParentPositionChanged: layoutChanged()
+    onWidthLimitChanged: layoutChanged()
+    onHeightLimitChanged: layoutChanged()
     onHeightChanged: Qt.callLater(reposition)
     Connections {
         target: menu.nativeMenuWindow
@@ -61,6 +62,10 @@ Popup {
         onTriggered: menu.labelPrefix = ""
     }
 
+    function layoutChanged() {
+        layoutRevision += 1
+        Qt.callLater(reposition)
+    }
     function fitHeight() {
         // The Wayland window can finish resizing before Qt updates the popup frame.
         if (!opened || nativeMenuWindow?.height !== heightLimit) return
@@ -319,6 +324,7 @@ Popup {
                 Accessible.checkable: hasIndicator
                 property string opening: ""
                 property string revision: ""
+                property int layoutRevision: 0
                 property int activationKey: 0
                 function cancel() {
                     opening = ""
@@ -327,6 +333,7 @@ Popup {
                 function arm() {
                     opening = !menu.preparing && menu.bridge.captureInput() ? menu.bridge.windowMenuOpening(menu) : ""
                     revision = menu.source.generation
+                    layoutRevision = menu.layoutRevision
                 }
                 function submit() {
                     if (!enabled || menu.preparing || !menu.bridge.windowMenuFocused(menu)) return
@@ -338,7 +345,7 @@ Popup {
                     const original = opening
                     cancel()
                     if (original.length && original === menu.bridge.windowMenuOpening(menu)
-                            && revision === menu.source.generation)
+                            && revision === menu.source.generation && layoutRevision === menu.layoutRevision)
                         submit()
                 }
                 contentItem: RowLayout {
