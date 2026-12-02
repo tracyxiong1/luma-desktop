@@ -132,7 +132,7 @@ impl Luma {
         let context = self.active_shell_popup_context()?;
         if held_confirmation {
             let focus = self.seat.get_keyboard()?.current_focus()?;
-            return (context.dock_launcher
+            return ((context.dock_window_menu || (single_output && context.dock_launcher))
                 && focus.surface() == context.binding.popup.wl_surface())
             .then(|| context.binding.root.wl_surface());
         }

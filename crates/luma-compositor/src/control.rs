@@ -1519,7 +1519,7 @@ impl Luma {
                 .map(|keyboard| keyboard.pressed_keys());
             let held_confirmation = pressed_keys
                 .as_ref()
-                .filter(|keys| old.single && layout.single && keys.len() == 1)
+                .filter(|keys| old.single == layout.single && keys.len() == 1)
                 .and_then(|keys| keys.iter().next())
                 .map(|key| key.raw().saturating_sub(8))
                 .filter(|key| matches!(key, 28 | 96)); // Enter or keypad Enter

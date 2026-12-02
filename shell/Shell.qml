@@ -2538,6 +2538,11 @@ ApplicationWindow {
                                 readonly property bool explicitPosition: true
                                 readonly property bool trackNativePointer: true
                                 property point parentPosition: Qt.point(0, 0)
+                                readonly property rect layoutGeometry: {
+                                    const dock = desktop.dockGeometry
+                                    return Qt.rect(dock.x + parentPosition.x, dock.y + parentPosition.y, width, heightLimit)
+                                }
+                                onLayoutGeometryChanged: if (opened) cancelPresses()
                                 readonly property real footerHeight: (dockActionToggle.visible
                                     ? dockActionToggle.implicitHeight + windowMenuContent.spacing : 0)
                                     + (dockFailureText.visible ? dockFailureText.implicitHeight + windowMenuContent.spacing : 0)

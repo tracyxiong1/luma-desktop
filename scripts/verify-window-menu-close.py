@@ -445,19 +445,36 @@ def exercise(desk, record, desktop_contexts, shell_recovery, minimized, resize_m
         menu, opened = focus_dock_close(first['id'])
         previous = shell()['window_actions']['last']
         desk.send('keydown', 'Return')
-        wait(lambda: shell()['window_actions']['pending'] == 1, 'the original Dock button holds its confirmation')
-        resize(*narrow)
-        wait(lambda: menu() is None and shell()['window_actions']['pending'] == 0,
-             'resizing retires the menu and cancels a confirmation already held')
-        desk.send('keyup', 'Return')
-        desk.send('key', 'Escape')
-        wait(lambda: find_window(first['id'])['active'], 'the original Notes regains focus')
+        try:
+            wait(lambda: shell()['window_actions']['pending'] == 1, 'the original Dock button holds its confirmation')
+            pressed = desk.control.request('metrics')['shell_input']
+            assert (pressed['last']['kind'], pressed['last']['code'], pressed['last']['state']) == ('key', 28, 1)
+            resize(*narrow)
+            wait(lambda: focused_close() and shell()['window_actions']['pending'] == 0,
+                 'the same resized menu keeps Close Window focused and retires the held confirmation')
+            retired = desk.control.request('metrics')['shell_input']
+            assert retired['revoked'] > pressed['revoked'] and retired['last'] != pressed['last']
+        finally:
+            desk.send('keyup', 'Return')
+        desk.send('key', 'Left')
+        wait(lambda: menu() and menu()['opening'] == opened['opening']
+             and any(item['focused'] and item['operation'] != 'close' for item in menu()['state_controls']),
+             'a new navigation key reaches another control in the original menu')
+        desk.send('key', 'Right')
+        wait(focused_close, 'fresh navigation returns to the original Close Window control')
         assert shell()['window_actions']['last'] == previous and not discard_visible()
+        popup, *_, opening = opened['opening'].split(':')
+        desk.send('key', 'KP_Enter')
+        reply = wait(submitted_dock_close, 'a new keypad confirmation submits Close from the same resized menu')
+        wait(discard_visible, 'the original Notes receives the prompt after the new confirmation')
+        desk.send('key', 'Escape')
+        wait(lambda: not discard_visible() and find_window(first['id'])['active'], 'the original Notes regains focus')
         NOTES.note_state(desk.run, first, 'First unsaved note', dirty=True)
         NOTES.note_state(desk.run, second, 'Second unsaved note', dirty=True, slot=2)
         resize(*wide)
-        record('resizing with Return held retires the original opening and preserves both Notes drafts',
-               retired_opening=opened['opening'])
+        record('resizing retires held Return while the same Dock menu accepts a fresh Close Window action',
+               preserved_opening=opened['opening'], revoked_before=pressed['revoked'],
+               revoked_after=retired['revoked'], reply=reply)
 
     if desktop_contexts:
         create_workspace = runpy.run_path(str(ROOT/'scripts/verify-window-overview.py'))['create_workspace']
