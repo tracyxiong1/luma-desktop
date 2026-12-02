@@ -679,9 +679,23 @@ def exercise_compact_panel(desk, a11y, audio, record, result, height, *, live_re
         desk.send('mousemove', round(x+w/2), round(y+h/2), 'click', 1)
         wait(lambda: audio.default() == 'luma_extra4', 'a real click follows the relocated popup to its original audio output')
         record('clicking the original device in the relocated popup selects its actual PulseAudio sink')
-        anchored('short', 320, height)
-        result['short_focused_device'] = dict(rect=visible('Luma_Display_4', 'radio button')['rect'],
-                                              popup=popup(), opening=opening)
+        short_popup = anchored('short', 320, height)
+
+        def short_device():
+            row = next((node for node in a11y.snapshot()
+                        if node.get('name') == 'Luma_Display_4' and node.get('role') == 'radio button'
+                        and 'focused' in node.get('states', [])), None)
+            if not row:
+                return None
+            x, y, w, h = row['rect']
+            seen = result['short_focused_device'] = dict(rect=row['rect'], states=row['states'],
+                                                        popup=short_popup, opening=opening)
+            if (short_popup['x'] <= x < x+w <= short_popup['x']+short_popup['width']
+                    and short_popup['y'] <= y < y+h <= short_popup['y']+short_popup['height']
+                    and 'showing' in row['states']):
+                return seen
+
+        wait(short_device, 'the original focused device fully fits after resizing and selecting it')
         if not desk.remote:
             screenshot = desk.run/'controls-focused-device-short.png'
             capture(desk.session['display'], desk.session['xauthority'], screenshot, desk.session['host_window'])

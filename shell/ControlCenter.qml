@@ -346,21 +346,29 @@ Popup {
     }
 
     background: PopupBackdrop { appearance: theme }
-    contentItem: Flickable {
-        id: viewport
-        implicitWidth: controls.activePage?.implicitWidth ?? 0
-        implicitHeight: controls.activePage?.implicitHeight ?? 0
-        contentWidth: width
-        contentHeight: implicitHeight
-        clip: true
-        interactive: contentHeight > height
-        acceptedButtons: Qt.NoButton
-        flickableDirection: Flickable.VerticalFlick
-        boundsBehavior: Flickable.StopAtBounds
-        ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
-        onHeightChanged: Qt.callLater(controls.revealFocusedControl)
-        onContentHeightChanged: Qt.callLater(controls.revealFocusedControl)
-        onContentYChanged: if (controls.opened) Qt.callLater(controls.clipboardDiagnosticsChanged)
+    contentItem: Item {
+        implicitWidth: viewport.implicitWidth
+        implicitHeight: viewport.implicitHeight
+        Flickable {
+            id: viewport
+            implicitWidth: controls.activePage?.implicitWidth ?? 0
+            implicitHeight: controls.activePage?.implicitHeight ?? 0
+            width: parent.width
+            // The popup can apply a native configure while the content item still
+            // has its previous height. Keep the viewport tied to the current limit.
+            height: Math.min(implicitHeight, Math.max(0, controls.heightLimit - controls.topPadding - controls.bottomPadding))
+            contentWidth: width
+            contentHeight: implicitHeight
+            clip: true
+            interactive: contentHeight > height
+            acceptedButtons: Qt.NoButton
+            flickableDirection: Flickable.VerticalFlick
+            boundsBehavior: Flickable.StopAtBounds
+            ScrollBar.vertical: ScrollBar { policy: ScrollBar.AsNeeded }
+            onHeightChanged: Qt.callLater(controls.revealFocusedControl)
+            onContentHeightChanged: Qt.callLater(controls.revealFocusedControl)
+            onContentYChanged: if (controls.opened) Qt.callLater(controls.clipboardDiagnosticsChanged)
+        }
     }
     ClipboardHistoryPage {
         id: clipboardPage
