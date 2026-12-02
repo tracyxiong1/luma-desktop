@@ -105,16 +105,17 @@ def exercise(desk, home, report, runtime, record):
 
         def dolphin_folder(folder):
             def folder_active():
-                return any(w['id'] == peer['id'] and w['active'] and w['title'] == f'{folder.name} — Dolphin'
-                           for w in desk.state()['windows'])
+                return next((w for w in desk.state()['windows']
+                             if w['id'] == peer['id'] and w['active'] and w['title'] == f'{folder.name} — Dolphin'), None)
 
             activate(peer['id'])
             if not folder_active():
                 desk.send('key', 'ctrl+l', 'ctrl+a')
                 desk.send('type', '--clearmodifiers', '--', str(folder))
                 desk.send('key', 'Return')
-                wait(folder_active, 'Dolphin presents the requested folder in the same window')
-            desk.send('key', 'Escape')
+            window = wait(folder_active, 'Dolphin presents the requested folder in the same window')
+            # Click the empty lower corner of the file pane to leave location editing.
+            desk.click(window, dict(x=window['width']*.82, y=window['height']*.73, width=1, height=1))
 
         for source, target, operation in scenarios:
             incoming, output = home/source, home/target
