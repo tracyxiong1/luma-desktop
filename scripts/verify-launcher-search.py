@@ -338,6 +338,8 @@ def exercise_compact(desk, record, evidence, *, dual_output=False, short_output=
         original_topology = output_topology()
         desk.send('key', 'End')
         focused_result(len(entries) - 1, opening=opening)
+        wait(lambda: desk.control.request('metrics')['keyboard_pressed_count'] == 0,
+             'End has reached Core and been released before the ordinary resize')
         resize(*narrow)
         bounds('dual_no_held', narrow[0]//output_count)
         focused_result(len(entries) - 1, opening=opening)

@@ -645,6 +645,7 @@ class Desktop(QObject):
         self._dock_keyboard_focus = dict(key='', entry_generation='0', navigation=0)
         self._thumbnail_request = None
         self._dock_popup_layout_context = ''
+        self._dock_popup_layout_request = None
         self._menu_window = None
         self._top_panel_ui = {}
         self._desktop_items_ui = {}
@@ -1097,6 +1098,12 @@ class Desktop(QObject):
                     for receiver in self._panel_entry_receivers.values():
                         receiver.registered()
                     self.changed.emit()
+                elif command in ('dock_window_menu', 'dock_launcher'):
+                    pending = self._dock_popup_layout_request
+                    if pending and pending[0] == message.get('id'):
+                        self._dock_popup_layout_request = None
+                        if message.get('status') == 'accepted':
+                            self._dock_popup_layout_context = pending[1]
                 elif command == 'pointer_menu_arm':
                     original = self._pointer_arms.pop(message.get('id'), None)
                     self._pointer_arm_last = message
@@ -1311,6 +1318,7 @@ class Desktop(QObject):
         self._switcher_ui.clear()
         self._thumbnail_request = None
         self._dock_popup_layout_context = ''
+        self._dock_popup_layout_request = None
         if self._content_open.folder_stage:
             self._content_open.cancel()
         self.refresh_system_results()
@@ -1676,9 +1684,9 @@ class Desktop(QObject):
         if not self.ready:
             return
         context = self._popups.menu_item_context(popup, popup.property('contentItem'))
-        if context and context != self._dock_popup_layout_context:
-            self._dock_popup_layout_context = context
-            self.command(command, popup_context=context)
+        pending = self._dock_popup_layout_request
+        if context and context != self._dock_popup_layout_context and (not pending or context != pending[1]):
+            self._dock_popup_layout_request = self.command(command, popup_context=context), context
 
     @Slot(QObject, QObject, str, str)
     def showDockThumbnail(self, popup, item, application, window):

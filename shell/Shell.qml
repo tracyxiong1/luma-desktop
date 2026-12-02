@@ -1139,6 +1139,7 @@ ApplicationWindow {
                                 selectionColor: theme.tokens.colors.accent
                                 selectedTextColor: theme.tokens.colors.onAccent
                                 onTextChanged: {
+                                    if (applicationDirectory.opened) desktop.identifyDockLauncher(applicationDirectory)
                                     applicationDirectory.cancelAttempt()
                                     applicationDirectory.actionError = ""
                                     applicationDirectory.unavailableTarget = ""
@@ -1151,7 +1152,9 @@ ApplicationWindow {
                                 }
                                 onActiveFocusChanged: {
                                     Qt.callLater(shellWindow.recordSwitcherUi)
-                                    if (!activeFocus) {
+                                    if (activeFocus && applicationDirectory.opened)
+                                        Qt.callLater(desktop.identifyDockLauncher, applicationDirectory)
+                                    else if (!activeFocus) {
                                         applicationDirectory.unavailableTarget = ""
                                         applicationDirectory.cancelKeyboard()
                                     }
@@ -1341,6 +1344,7 @@ ApplicationWindow {
                                 positionViewAtIndex(currentIndex, ListView.Contain)
                                 forceActiveFocus()
                                 if (currentItem) currentItem.forceActiveFocus()
+                                desktop.identifyDockLauncher(applicationDirectory)
                                 if (applicationDirectory.compactLayout) Qt.callLater(revealFocusedResult)
                             }
                             onCurrentItemChanged: {
