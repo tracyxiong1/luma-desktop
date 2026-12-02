@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Paste local files both ways between Files and an actual XWayland Dolphin."""
+"""Paste local files both ways between Files and a real XWayland file manager."""
 import argparse
 from contextlib import contextmanager
 import hashlib
@@ -27,29 +27,42 @@ def digest(path):
         return hashlib.file_digest(stream, 'sha256').hexdigest()
 
 
+def item_content(path):
+    if path.is_symlink():
+        return 'link', hashlib.sha256(os.fsencode(path.readlink())).hexdigest()
+    if path.is_dir():
+        return 'directory', digest(path/'nested.txt')
+    return 'file', digest(path)
+
+
 @contextmanager
-def launch_dolphin(runtime, session, home, folder, report):
+def launch_peer(peer, runtime, session, home, folder, report):
     prefix = runtime/'usr'
-    binary = prefix/'bin/dolphin'
+    binary = prefix/'bin'/peer
     libraries = prefix/'lib'/sysconfig.get_config_var('MULTIARCH')
     private = {key: report/name for key, name in (
         ('XDG_CONFIG_HOME', 'config'), ('XDG_CACHE_HOME', 'cache'), ('XDG_DATA_HOME', 'data'))}
     for directory in private.values():
         directory.mkdir(mode=0o700)
-    (private['XDG_CONFIG_HOME']/'baloofilerc').write_text('[Basic Settings]\nIndexing-Enabled=false\n')
     env = {key: str(path) for key, path in private.items()}
     env.update(
-        HOME=str(home), LANG='C.UTF-8', QT_QPA_PLATFORM='xcb',
+        HOME=str(home), LANG='C.UTF-8',
         DISPLAY=session['xwayland_display'], XAUTHORITY=session['xwayland_authority'],
         XDG_RUNTIME_DIR=session['runtime'], DBUS_SESSION_BUS_ADDRESS=session['dbus_address'],
         DBUS_SYSTEM_BUS_ADDRESS=f"unix:path={session['runtime']}/unused-system-bus",
-        XDG_CONFIG_DIRS=str(runtime/'etc/xdg'), XDG_DATA_DIRS=f'{prefix}/share:/usr/share',
-        LD_LIBRARY_PATH=str(libraries), QT_PLUGIN_PATH=str(libraries/'qt5/plugins'),
-        PATH=f'{prefix}/bin:{libraries}/libexec/kf5:/usr/bin:/bin',
     )
+    if peer == 'dolphin':
+        (private['XDG_CONFIG_HOME']/'baloofilerc').write_text('[Basic Settings]\nIndexing-Enabled=false\n')
+        env.update(QT_QPA_PLATFORM='xcb', XDG_CONFIG_DIRS=str(runtime/'etc/xdg'),
+                   XDG_DATA_DIRS=f'{prefix}/share:/usr/share', LD_LIBRARY_PATH=str(libraries),
+                   QT_PLUGIN_PATH=str(libraries/'qt5/plugins'), PATH=f'{prefix}/bin:{libraries}/libexec/kf5:/usr/bin:/bin')
+        arguments = ('--new-window', folder)
+    else:
+        env.update(GDK_BACKEND='x11', GSETTINGS_BACKEND='memory', PATH='/usr/bin:/bin')
+        arguments = (folder,)
     version = subprocess.run([binary, '--version'], env=env, capture_output=True, text=True, check=True, timeout=8)
-    with (report/'dolphin.log').open('wb') as log:
-        process = subprocess.Popen([binary, '--new-window', folder], cwd=home, env=env,
+    with (report/f'{peer}.log').open('wb') as log:
+        process = subprocess.Popen([binary, *arguments], cwd=home, env=env,
                                    stdout=log, stderr=log, start_new_session=True)
         try:
             yield process, version.stdout.strip()
@@ -63,15 +76,24 @@ def launch_dolphin(runtime, session, home, folder, report):
                 process.wait(timeout=5)
 
 
-def exercise(desk, home, report, runtime, record):
+def exercise(desk, home, report, peer, runtime, record):
+    peer_name = peer.title()
     scenarios = (
-        ('dolphin-cut', 'files-target', 'move'), ('dolphin-copy', 'files-target', 'copy'),
-        ('files-cut', 'dolphin-target', 'move'), ('files-copy', 'dolphin-target', 'copy'),
+        (f'{peer}-cut', 'files-target', 'move'), (f'{peer}-copy', 'files-target', 'copy'),
+        ('files-cut', f'{peer}-target', 'move'), ('files-copy', f'{peer}-target', 'copy'),
     )
     for name in {folder for source, target, _ in scenarios for folder in (source, target)}:
         (home/name).mkdir()
     for source, _, _ in scenarios:
-        (home/source/f'{source} #%.txt').write_bytes(b'clipboard bytes\0' + source.encode())
+        folder = home/source
+        first = folder/f'{source} #%.txt'
+        first.write_bytes(b'clipboard bytes\0' + source.encode())
+        if peer == 'thunar':
+            (folder/f'{source} ＃é 中文.txt').write_bytes(b'Unicode fixture\0' + source.encode())
+            nested = folder/f'{source} directory'
+            nested.mkdir()
+            (nested/'nested.txt').write_bytes(b'nested content\0' + source.encode())
+            (folder/f'{source} relative link').symlink_to(first.name)
     files = desk.open_app('Files', APPLICATION['FILES'])
     APPLICATION['expect_tabs'](desk.run, [home], 0)
 
@@ -91,75 +113,87 @@ def exercise(desk, home, report, runtime, record):
     def clipboard_generation():
         return desk.control.request('metrics')['clipboard_generation']
 
-    with launch_dolphin(runtime, desk.session, home, home/'dolphin-cut', report) as (dolphin, version):
+    with launch_peer(peer, runtime, desk.session, home, home/f'{peer}-cut', report) as (process, version):
         def mapped():
-            assert dolphin.poll() is None, dolphin.returncode
-            return next((w for w in desk.state()['windows'] if w['pid'] == dolphin.pid and w['mapped']
+            assert process.poll() is None, process.returncode
+            return next((w for w in desk.state()['windows'] if w['pid'] == process.pid and w['mapped']
                          and w['backend'] == 'x11' and w['buffer'] and w['role'] == 'application'), None)
 
-        peer = wait(mapped, 'the actual Dolphin process maps a rendered XWayland window', 18)
-        executable = (runtime/'usr/bin/dolphin').resolve()
-        assert Path('/proc', str(dolphin.pid), 'exe').resolve() == executable
-        record('Dolphin presents a real XWayland window', version=version, backend=peer['backend'],
-               window=peer['id'], executable_sha256=digest(executable))
+        window = wait(mapped, f'the actual {peer_name} process maps a rendered XWayland window', 18)
+        peer_id = window['id']
+        executable = (runtime/'usr/bin'/peer).resolve()
+        assert Path('/proc', str(process.pid), 'exe').resolve() == executable
+        record(f'{peer_name} presents a real XWayland window', version=version.splitlines()[0], backend=window['backend'],
+               window=peer_id, executable_sha256=digest(executable))
 
-        def dolphin_folder(folder):
+        def peer_folder(folder):
+            title = f'{folder.name} — Dolphin' if peer == 'dolphin' else f'{folder.name} - Thunar'
+
             def folder_active():
                 return next((w for w in desk.state()['windows']
-                             if w['id'] == peer['id'] and w['active'] and w['title'] == f'{folder.name} — Dolphin'), None)
+                             if w['id'] == peer_id and w['active'] and w['title'] == title), None)
 
-            activate(peer['id'])
+            activate(peer_id)
             if not folder_active():
                 desk.send('key', 'ctrl+l', 'ctrl+a')
                 desk.send('type', '--clearmodifiers', '--', str(folder))
                 desk.send('key', 'Return')
-            window = wait(folder_active, 'Dolphin presents the requested folder in the same window')
+            window = wait(folder_active, f'{peer_name} presents the requested folder in the same window')
             # Click the empty lower corner of the file pane to leave location editing.
             desk.click(window, dict(x=window['width']*.82, y=window['height']*.73, width=1, height=1))
 
         for source, target, operation in scenarios:
             incoming, output = home/source, home/target
-            path = incoming/f'{source} #%.txt'
-            data, inode = path.read_bytes(), path.stat().st_ino
-            from_dolphin = source.startswith('dolphin-')
-            source_folder, target_folder = (dolphin_folder, files_folder) if from_dolphin else (files_folder, dolphin_folder)
+            originals = {path: (item_content(path), path.lstat().st_ino) for path in sorted(incoming.iterdir())}
+            from_peer = source.startswith(f'{peer}-')
+            source_folder, target_folder = (peer_folder, files_folder) if from_peer else (files_folder, peer_folder)
             source_folder(incoming)
             before = clipboard_generation()
             desk.send('key', 'ctrl+a', 'ctrl+x' if operation == 'move' else 'ctrl+c')
             wait(lambda: clipboard_generation() > before, 'the real Cut or Copy shortcut publishes a selection')
             target_folder(output)
-            previous = {item['id'] for item in files_state()['batches']} if from_dolphin else set()
+            previous = {item['id'] for item in files_state()['batches']} if from_peer else set()
             desk.send('key', 'ctrl+v')
             details = {'operation': operation}
-            if from_dolphin:
+            if from_peer:
                 batch = wait(lambda: next((b for b in files_state()['batches'] if b['id'] not in previous
                                           and b['state'] in ('completed', 'failed')), None),
-                             'Files finishes a batch from the Dolphin clipboard')
-                assert batch['operation'] == operation and batch['counts'] == {'completed': 1}, batch
+                             f'Files finishes a batch from the {peer_name} clipboard')
+                assert batch['operation'] == operation and batch['counts'] == {'completed': len(originals)}, batch
                 details['batch'] = batch['id']
-            destination = output/path.name
-            wait(lambda: destination.is_file() and (operation == 'copy' or not path.exists()),
-                 f'{source} is pasted into {target} by the original window', 14)
-            assert destination.read_bytes() == data
-            assert path.exists() == (operation == 'copy')
-            assert (destination.stat().st_ino == inode) == (operation == 'move')
-            record(f'{source} to {target}', source_remains=path.exists(), preserves_inode=destination.stat().st_ino == inode,
-                   destination_sha256=digest(destination), **details)
+            artifacts = {}
+            for path, (content, inode) in originals.items():
+                destination = output/path.name
+
+                def placed():
+                    try:
+                        return item_content(destination) == content and (operation == 'copy' or not os.path.lexists(path))
+                    except (FileNotFoundError, NotADirectoryError):
+                        return False
+
+                wait(placed, f'{path.name} is pasted into {target} by the original window', 14)
+                source_remains = os.path.lexists(path)
+                preserves_inode = destination.lstat().st_ino == inode
+                assert source_remains == (operation == 'copy') and preserves_inode == (operation == 'move')
+                artifacts[path.name] = dict(kind=content[0], source_remains=source_remains,
+                                            preserves_inode=preserves_inode, destination_sha256=content[1])
+            record(f'{source} to {target}', artifacts=artifacts, **details)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dolphin-root', type=Path, default=Path('/'), help='system or unpacked package root for Dolphin')
+    parser.add_argument('--peer', choices=('dolphin', 'thunar'), default='dolphin')
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     product, bundle, launch = ROOT, None, HELPERS.launch
     if args.installed_bundle:
         product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
-    runtime = args.dolphin_root.resolve()
-    if not (runtime/'usr/bin/dolphin').is_file():
-        parser.error('Dolphin was not found under --dolphin-root')
-    report = Path(tempfile.mkdtemp(prefix='dolphin-clipboard-', dir=ROOT/'.local/verification'))
+    runtime = args.dolphin_root.resolve() if args.peer == 'dolphin' else Path('/')
+    if not (runtime/'usr/bin'/args.peer).is_file():
+        parser.error(f'{args.peer.title()} was not found under {runtime}')
+    report = Path(tempfile.mkdtemp(prefix=f'{args.peer}-clipboard-', dir=ROOT/'.local/verification'))
     home, run = report/'home', report/'session'
     home.mkdir(mode=0o700)
     print(report, flush=True)
@@ -183,7 +217,7 @@ def main():
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
-                    exercise(HELPERS.Desktop(run, session, control, remote), home, report, runtime, record)
+                    exercise(HELPERS.Desktop(run, session, control, remote), home, report, args.peer, runtime, record)
                 finally:
                     if remote:
                         remote.close(control)
