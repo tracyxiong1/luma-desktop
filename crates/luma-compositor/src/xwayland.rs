@@ -55,12 +55,40 @@ impl Luma {
     pub(crate) fn publish_xwayland_selection(
         &mut self,
         target: SelectionTarget,
-        mimes: Option<Vec<String>>,
+        mut mimes: Option<Vec<String>>,
     ) {
+        if target == SelectionTarget::Clipboard {
+            self.deferred_x11_clipboard = None;
+            if self.xwm.is_some() && mimes.is_some() && !self.x11_clipboard_focused() {
+                // Displace any previous X11 owner now. Clients that query
+                // TARGETS immediately cannot read the offer until X11 has focus.
+                self.deferred_x11_clipboard = mimes.replace(Vec::new());
+            }
+        }
         if let Some(xwm) = self.xwm.as_mut() {
             if let Err(error) = xwm.new_selection(target, mimes) {
                 tracing::warn!(?target, %error, "Wayland to X11 selection offer failed");
             }
+        }
+    }
+
+    fn x11_clipboard_focused(&self) -> bool {
+        !self.session_locked() && self.active_x11_wm().is_some()
+    }
+
+    fn active_x11_wm(&self) -> Option<XwmId> {
+        self.active_window.as_ref()?.x11_surface()?.xwm_id()
+    }
+
+    pub(crate) fn publish_deferred_x11_clipboard(&mut self) {
+        if !self.x11_clipboard_focused() {
+            return;
+        }
+        if let Some(mimes) = self.deferred_x11_clipboard.take() {
+            // A fresh owner prompts clients to discard any cached empty offer.
+            // Requests addressed to the placeholder cannot read the new data.
+            self.publish_xwayland_selection(SelectionTarget::Clipboard, None);
+            self.publish_xwayland_selection(SelectionTarget::Clipboard, Some(mimes));
         }
     }
 }
@@ -492,11 +520,7 @@ impl XwmHandler for Luma {
             return false;
         }
         match target {
-            SelectionTarget::Clipboard => self
-                .active_window
-                .as_ref()
-                .and_then(|w| w.x11_surface())
-                .is_some_and(|x| x.xwm_id() == Some(xwm)),
+            SelectionTarget::Clipboard => self.active_x11_wm() == Some(xwm),
             SelectionTarget::Primary => matches!(
                 self.seat.get_keyboard().and_then(|keyboard| keyboard.current_focus()),
                 Some(KeyboardFocus::X11(_, window)) if window.xwm_id() == Some(xwm)
@@ -545,6 +569,7 @@ impl XwmHandler for Luma {
         if self.allow_selection_access(xwm, target) {
             match target {
                 SelectionTarget::Clipboard => {
+                    self.deferred_x11_clipboard = None;
                     self.clipboard_generation += 1;
                     self.observe_history_selection(None);
                     self.observe_remote_clipboard_selection(Some(&mime_types));
@@ -857,6 +882,7 @@ impl XwmHandler for Luma {
         self.xdisplay = None;
         self.cleared_selection(xwm, SelectionTarget::Clipboard);
         self.cleared_selection(xwm, SelectionTarget::Primary);
+        self.deferred_x11_clipboard = None;
         self.xwm = None;
         self.retire_xwayland_process();
         tracing::warn!("XWayland disconnected; native Wayland clients remain running");

@@ -431,6 +431,7 @@ impl Luma {
         let previous = self.active_window.clone();
         self.active_window = focused.and_then(|focus| self.window_for_keyboard_focus(focus));
         if previous != self.active_window {
+            self.publish_deferred_x11_clipboard();
             self.cancel_work_rail_keyboard();
             self.revoke_client_activation();
             self.cancel_switcher_on_focus_change(previous.as_ref());
