@@ -1496,6 +1496,9 @@ ApplicationWindow {
     }
     Action { id: newWindowAction; text: "New Window"; onTriggered: fileWindows.newWindow(browser) }
     component CompactActionItem: MenuItem {
+        readonly property color labelColor: enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
+        palette.windowText: labelColor
+        palette.text: labelColor
         hoverEnabled: false
         Keys.onDownPressed: actionsMenu.focusFrom(actionsMenu.currentIndex + 1, 1)
         Keys.onUpPressed: actionsMenu.focusFrom(actionsMenu.currentIndex - 1, -1)

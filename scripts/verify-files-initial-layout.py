@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import runpy
+from struct import iter_unpack
 import subprocess
 import tempfile
 import time
@@ -14,6 +15,7 @@ from application_model import install_fixture_entry
 from capture import capture
 from control_client import ControlClient
 from desktop_catalog import read_entry
+from profile_record import write_private_json
 from validation import wait
 from validation_remote import RemoteInput
 
@@ -107,7 +109,7 @@ def exercise(desk, remote, folder, result):
     result['checks'].append('close_in_fitted_window')
 
 
-def exercise_compact_primary(desk, folder, result):
+def exercise_compact_primary(desk, folder, tokens, result):
     def resize(width, height):
         subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), str(width), str(height)],
                        env=desk.env, check=True, timeout=5)
@@ -308,6 +310,48 @@ def exercise_compact_primary(desk, folder, result):
         return next((row for row in ui()['compactActions'] if row['name'] == name and row['geometry']['focused']
                      and row['geometry']['enabled'] and row['inView']), None)
 
+    def check_action_colors(enabled):
+        preference = desk.run/'config/luma/appearance.json'
+        state = 'enabled' if enabled else 'disabled'
+        samples = result.setdefault('actions_colors', {})[state] = {}
+        for scheme, high in (('light', False), ('dark', False), ('dark', True), ('light', True), ('light', False)):
+            write_private_json(preference, dict(version=1, scheme=scheme, high_contrast=high))
+            colors = tokens['highContrastColors' if high else 'colors'][scheme]
+            name = f'{scheme}-high' if high else scheme
+            expected = tuple(bytes.fromhex(colors['text' if enabled else 'disabled'][1:]))
+            alternate = tuple(bytes.fromhex(colors['disabled' if enabled else 'text'][1:]))
+            background = tuple(bytes.fromhex(colors['surface'][1:]))
+
+            def painted():
+                view = ui()
+                if not view['compactActionsOpen']:
+                    return None
+                action = next((row for row in view['compactActions'] if row['name'] == 'renameTask'), None)
+                if not action or not action['inView'] or action['geometry']['enabled'] != enabled:
+                    return None
+                current = desk.window(APP_ID)
+                assert current['id'] == original['id']
+                box = action['geometry']
+                offset = current['geometry_offset']
+                x = round(current['x'] - offset['x'] + box['x'])
+                y = round(current['y'] - offset['y'] + box['y'])
+                frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+                label = frame.crop((x + 4, y + 2, x + 116, y + round(box['height']) - 2))
+                pixels = list(iter_unpack('BBB', label.tobytes()))
+                sample = samples[name] = dict(foreground=expected, background=background,
+                                              expected_pixels=pixels.count(expected),
+                                              alternate_pixels=pixels.count(alternate),
+                                              background_pixels=pixels.count(background))
+                if sample['expected_pixels'] >= 3 and sample['alternate_pixels'] == 0 and sample['background_pixels'] >= 50:
+                    if not desk.remote and name == 'light':
+                        screenshot = desk.run/f'compact-actions-{state}.png'
+                        frame.save(screenshot)
+                        sample['screenshot'] = str(screenshot.relative_to(ROOT))
+                    return sample
+
+            wait(painted, f'{state} Rename uses its {name} label color in the original menu', 5)
+        result['checks'].append(f'Rename is visibly {state} across light, dark and high contrast appearances')
+
     actor = Accessibility(desk.session, desk.run)
     try:
         wait(lambda: actor.request('retarget', pid=window['pid']), 'the original Files AT-SPI application is available')
@@ -320,6 +364,7 @@ def exercise_compact_primary(desk, folder, result):
             screenshot = desk.run/'compact-actions-keyboard.png'
             capture(desk.session['display'], desk.session['xauthority'], screenshot, desk.session['host_window'])
             result['actions_screenshot'] = str(screenshot.relative_to(ROOT))
+        check_action_colors(False)
         desk.send('key', 'Up')
         wait(lambda: focused_action('taskHistory'), 'Up reaches the previous enabled command')
         desk.send('key', 'Home')
@@ -364,6 +409,7 @@ def exercise_compact_primary(desk, folder, result):
     wait(lambda: ui()['compactActionsOpen'], 'the real Actions menu is open during expansion')
     desk.send('key', 'End')
     wait(lambda: focused_action('newWindowTask'), 'the last command is focused before expansion')
+    check_action_colors(True)
     resize(1280, 800)
     wait(lambda: not ui()['compactWidth'] and not ui()['compactActionsOpen'] and ui()['listingFocused'],
          'expansion closes Actions and returns keyboard focus to the main file list')
@@ -409,7 +455,7 @@ def main():
     if args.compact_primary:
         (home/'Downloads').mkdir()
         (home/'Desktop').mkdir(mode=0o000)
-    paths = ('files/main.py', 'files/Files.qml', 'scripts/output_observer.py')
+    paths = ('files/main.py', 'files/Files.qml', 'scripts/output_observer.py', 'ui/tokens.json')
     result = dict(passed=False, remote=args.remote_input, compact_primary=args.compact_primary, checks=[])
     try:
         product, bundle, launch = ROOT, None, SESSION.launch
@@ -437,7 +483,8 @@ def main():
                 try:
                     desk = SESSION.Desktop(run, session, control, remote)
                     if args.compact_primary:
-                        exercise_compact_primary(desk, folder, result)
+                        tokens = json.loads((product/'ui/tokens.json').read_text())
+                        exercise_compact_primary(desk, folder, tokens, result)
                     else:
                         exercise(desk, remote, folder, result)
                 finally:
