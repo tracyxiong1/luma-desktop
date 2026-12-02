@@ -28,9 +28,11 @@
 
 ## Keyboard
 
-用 `--session-profile <目录>` 启动，从侧栏打开 **Keyboard**，或搜索 `keyboard layout`、「键盘布局」。页面显示本次会话使用的布局。选择下一次会话的布局和变体后，点击 **Save for Next Session**。同一路径重开后，合成器和启动器创建的私有显示一起采用已保存的布局。
+从侧栏打开 **Keyboard**，或搜索 `keyboard layout`、「键盘布局」。页面显示本次会话使用的布局。本机会话选好后点 **Apply Now**，原应用继续运行。请先松开按键并完成当前输入法组合。
 
-选择 **Session default** 并保存可恢复会话默认键位。显式传入 `--keyboard-layout` 时，本次会话优先使用启动参数。保存失败时页面保留待保存选项，修复问题后可以重试。[键盘设置验证](../docs/verification/2026-12-02-m1-keyboard-settings.md)
+用 `--session-profile <目录>` 启动时，可通过 **Save for Next Session** 保存布局。用同一路径重开后，合成器和启动器创建的私有显示一起采用已保存的布局。认证 RFB 会话使用这一入口。
+
+选择 **Session default** 可恢复会话默认键位。显式传入 `--keyboard-layout` 时，启动阶段优先使用参数。保存失败时页面保留选项，可以重试。[即时切换验证](../docs/verification/2026-12-02-m1-live-keyboard-layout.md)
 
 ## Recovery
 
