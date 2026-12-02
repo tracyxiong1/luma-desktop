@@ -83,72 +83,99 @@ ApplicationWindow {
     }
     function dockNameHintPosition(button, hintWidth, hintHeight) {
         const dock = desktop.dockGeometry
-        const point = button.mapToItem(shellWindow.contentItem, 0, 0)
-        const left = dock.x + point.x + (button.width - hintWidth) / 2
+        const entry = button.parent
+        const x = dockApplications.x + apps.x + entry.x + button.x - dockApplications.contentX
+        const y = dockApplications.y + apps.y + entry.y + button.y - dockApplications.contentY
+        const left = dock.x + x + (button.width - hintWidth) / 2
         const top = verticalDock ? Math.max(topPanel.height + theme.tokens.space.md,
-            Math.min(dock.y + point.y + (button.height - hintHeight) / 2,
+            Math.min(dock.y + y + (button.height - hintHeight) / 2,
                      desktop.outputHeight - hintHeight - theme.tokens.space.md))
             : dock.y - hintHeight - theme.tokens.space.md
         return dockPopupPosition(left, top, hintWidth)
     }
-    ToolTip {
+    Window {
         id: dockNameHint
+        transientParent: shellWindow
+        flags: Qt.ToolTip | Qt.WindowTransparentForInput | Qt.WindowDoesNotAcceptFocus
+        color: theme.tokens.colors.transparent
         property Item anchorItem: null
+        readonly property Item pointerAnchor: anchorItem?.showNameHint ? anchorItem : null
         readonly property Item dragAnchor: dockApplications.pinRemove || dockApplications.pinInsert
             ? dockApplications.pinDragGrip : null
-        readonly property Item hintAnchor: dragAnchor || anchorItem
+        readonly property Item keyboardAnchor: {
+            const control = shellWindow.activeFocusItem
+            if (!desktop.rootFocused || !desktop.dockKeyboard.active || !control?.dockEntry)
+                return null
+            const entry = control.parent
+            const button = entry.activationButton
+            const start = shellWindow.verticalDock ? apps.y + entry.y : apps.x + entry.x
+            const end = start + shellWindow.dockExtent(entry)
+            return button.nameHintNeeded && button.allowFeedback
+                && start >= dockApplications.scrollPosition
+                && end <= dockApplications.scrollPosition + dockApplications.viewportExtent ? button : null
+        }
+        property bool pointerReady: false
+        readonly property Item hintAnchor: dragAnchor || keyboardAnchor || pointerAnchor
+        readonly property string source: dragAnchor ? "drag" : keyboardAnchor ? "keyboard" : "pointer"
         readonly property point anchorPosition: hintAnchor
             ? shellWindow.dockNameHintPosition(hintAnchor, width, height) : Qt.point(0, 0)
-        readonly property var toolTipWindow: contentItem.Window.window
-        parent: shellWindow.contentItem
-        popupType: Popup.Window
-        focus: false
-        delay: dragAnchor ? 0 : 600
-        timeout: -1
-        visible: dragAnchor !== null || (anchorItem !== null && anchorItem.showNameHint)
-        text: dragAnchor ? (dockApplications.pinRemove ? qsTr("Remove from Dock") : qsTr("Pin to Dock"))
-            : anchorItem ? anchorItem.text : ""
-        padding: theme.tokens.space.md
-        topPadding: theme.tokens.space.xs
-        bottomPadding: theme.tokens.space.xs
+        visible: dragAnchor !== null || keyboardAnchor !== null || (pointerAnchor !== null && pointerReady)
+        readonly property string text: dragAnchor ? (dockApplications.pinRemove ? qsTr("Remove from Dock") : qsTr("Pin to Dock"))
+            : hintAnchor ? hintAnchor.text : ""
+        readonly property int horizontalPadding: theme.tokens.space.md
+        readonly property int verticalPadding: theme.tokens.space.xs
         width: shellWindow.dockPopupWidth(Math.min(280,
-            Math.ceil(nameMetrics.advanceWidth) + leftPadding + rightPadding + 1))
-        height: hintText.implicitHeight + topPadding + bottomPadding
-        x: anchorPosition.x
-        y: anchorPosition.y
+            Math.ceil(nameMetrics.advanceWidth) + 2 * horizontalPadding + 1))
+        height: hintText.implicitHeight + 2 * verticalPadding
+        Timer {
+            id: pointerDelay
+            interval: 600
+            onTriggered: dockNameHint.pointerReady = true
+        }
+        onPointerAnchorChanged: {
+            pointerReady = false
+            if (pointerAnchor) pointerDelay.restart()
+            else pointerDelay.stop()
+        }
         TextMetrics {
             id: nameMetrics
             font: hintText.font
             text: dockNameHint.text
         }
-        background: Rectangle {
-            color: dockNameHint.palette.toolTipBase
+        Rectangle {
+            anchors.fill: parent
+            color: shellWindow.palette.toolTipBase
             border.color: theme.tokens.colors.border
             border.width: 1
             radius: theme.tokens.radius.medium
         }
-        contentItem: Item {
-            Text {
-                id: hintText
-                width: parent.width
-                text: dockNameHint.text
-                textFormat: Text.PlainText
-                wrapMode: Text.Wrap
-                maximumLineCount: 3
-                elide: Text.ElideRight
-                font.pixelSize: theme.tokens.font.small
-                color: dockNameHint.palette.toolTipText
-                Accessible.ignored: true
-            }
+        Text {
+            id: hintText
+            anchors.left: parent.left
+            anchors.right: parent.right
+            anchors.top: parent.top
+            anchors.leftMargin: dockNameHint.horizontalPadding
+            anchors.rightMargin: dockNameHint.horizontalPadding
+            anchors.topMargin: dockNameHint.verticalPadding
+            text: dockNameHint.text
+            textFormat: Text.PlainText
+            wrapMode: Text.Wrap
+            maximumLineCount: 3
+            elide: Text.ElideRight
+            font.pixelSize: theme.tokens.font.small
+            color: shellWindow.palette.toolTipText
+            Accessible.ignored: true
         }
-        onOpened: Qt.callLater(shellWindow.recordSwitcherUi)
-        onClosed: Qt.callLater(shellWindow.recordSwitcherUi)
-        onToolTipWindowChanged: desktop.positionDockToolTip(toolTipWindow, anchorPosition)
+        onVisibleChanged: {
+            if (visible) desktop.positionDockToolTip(dockNameHint, anchorPosition)
+            Qt.callLater(shellWindow.recordSwitcherUi)
+        }
         onAnchorPositionChanged: {
-            desktop.positionDockToolTip(toolTipWindow, anchorPosition)
-            if (opened) Qt.callLater(shellWindow.recordSwitcherUi)
+            if (hintAnchor) desktop.positionDockToolTip(dockNameHint, anchorPosition)
+            if (visible) Qt.callLater(shellWindow.recordSwitcherUi)
         }
-        onTextChanged: if (opened) Qt.callLater(shellWindow.recordSwitcherUi)
+        onTextChanged: if (visible) Qt.callLater(shellWindow.recordSwitcherUi)
+        onSourceChanged: if (visible) Qt.callLater(shellWindow.recordSwitcherUi)
     }
     onVerticalDockChanged: if (dockApplications) {
         dockApplications.cancelFlick()
@@ -406,7 +433,7 @@ ApplicationWindow {
         desktop.recordSwitcherUi({catalog_popup_native_focused: desktop.windowMenuFocused(applicationDirectory), active: switcherState.active, mode: switcherState.mode,
             catalog_actions: applicationDirectory.actionSnapshot(),
             generation: switcherState.generation, selected: switcherState.selected,
-            dock_name_hint: dockNameHint.opened ? {text: dockNameHint.text,
+            dock_name_hint: dockNameHint.visible ? {text: dockNameHint.text, source: dockNameHint.source,
                 x: dockNameHint.anchorPosition.x, y: dockNameHint.anchorPosition.y,
                 width: dockNameHint.width, height: dockNameHint.height,
                 lines: hintText.lineCount, truncated: hintText.truncated} : {},
@@ -2159,18 +2186,18 @@ ApplicationWindow {
                                 dockKey: "application:" + applicationInfo.id
                                 dockEntry: true
                                 hoverEnabled: true
-                                readonly property bool showPointerFeedback: visible
-                                    && desktop.dockGeometry.visible
-                                    // An empty desktop can return Qt focus to the Dock after
-                                    // closing a menu without entering Dock keyboard navigation.
-                                    && !(desktop.rootFocused && desktop.dockKeyboard.active)
+                                readonly property bool allowFeedback: visible && desktop.dockGeometry.visible
                                     && !shellWindow.switcherState.active && !windowsMenu.visible
                                     && !applicationDirectory.visible && !workspaceMenu.visible && !keyboardTopMenu.visible
                                     && !dockApplications.moving && !dockApplications.pinDragActive
-                                    && !applicationDrop.containsDrag && !pinGrip.containsMouse
+                                    && !applicationDrop.containsDrag
+                                // An empty desktop can return Qt focus to the Dock after
+                                // closing a menu without entering Dock keyboard navigation.
+                                readonly property bool showPointerFeedback: allowFeedback && !pinGrip.containsMouse
+                                    && !(desktop.rootFocused && desktop.dockKeyboard.active)
+                                readonly property bool nameHintNeeded: !dockLabel.visible || dockLabel.truncated
                                 // Keep the passive popup alive through the pointer gesture.
-                                readonly property bool showNameHint: hovered && showPointerFeedback
-                                    && (!dockLabel.visible || dockLabel.truncated)
+                                readonly property bool showNameHint: hovered && showPointerFeedback && nameHintNeeded
                                 readonly property int iconHeadroom: theme.dockMagnification && !applicationEntry.compactRow
                                     ? shellWindow.dockMetric(10) : 0
                                 onHoveredChanged: {

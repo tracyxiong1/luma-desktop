@@ -794,9 +794,12 @@ class Desktop(QObject):
         if isinstance(window, QWindow) and shiboken6.isValid(window) and window.type() == Qt.ToolTip:
             # The native xdg tooltip has no grab. Anchor it to the Dock with
             # the same parent-relative positioner hint used by the menus.
-            window.setProperty('_q_waylandPopupPosition', position.toPoint())
-            if not window.flags() & Qt.WindowTransparentForInput:
-                window.setFlag(Qt.WindowTransparentForInput, True)
+            point = position.toPoint()
+            if window.property('_q_waylandPopupPosition') != point:
+                window.setProperty('_q_waylandPopupPosition', point)
+                parent = window.transientParent()
+                if window.isVisible() and parent:
+                    window.setPosition(parent.position() + point)
 
     def root_window_destroyed(self, identity):
         if identity != self._root_identity:

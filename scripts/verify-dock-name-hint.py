@@ -166,11 +166,86 @@ def exercise(desk, position, size, scale, report, record):
 
     hover(LONG[0])
     wait(lambda: hint().get('text') == LONG[1], 'the hint is visible before entering the Dock by keyboard')
+
+    def focus_control(key):
+        return next((control for control in ui().get('dock_controls', [])
+                     if control['key'] == key and control['focused'] and control['in_view']), None)
+
     desk.send('key', 'Super_L+F6')
-    wait(lambda: ui()['root_focused'] and not hint(), 'entering the Dock by keyboard clears its pointer hint')
+    wait(lambda: focus_control('launcher') and ui()['dock_keyboard']['active'] and not hint(),
+         'keyboard entry focuses Applications and clears the pointer hint')
+
+    def focused_key():
+        return next((control['key'] for control in ui().get('dock_controls', []) if control['focused']), None)
+
+    def focus_entry(identity):
+        key = entry(identity)['key']
+        current = wait(focused_key, 'a Dock control has keyboard focus')
+        for _ in ui()['dock_controls']:
+            if current == key and focus_control(key):
+                return key
+            desk.send('key', 'Tab')
+            current = wait(lambda: new if (new := focused_key()) != current else None,
+                           'Tab moves keyboard focus inside the Dock')
+        raise AssertionError(f'Tab did not reach {identity}')
+
+    def keyboard_hint(name):
+        def shown():
+            box = hint()
+            if box.get('text') == name and box.get('source') == 'keyboard' and not box['truncated']:
+                return box
+        return wait(shown, f'keyboard focus shows the full name {name}')
+
+    # Keep the pointer over a different app while moving focus by keyboard.
+    hover(SHORT[0])
+    focus_entry(SHORT[0])
+    if position == 'bottom' and width > 320:
+        assert not hint(), hint()
+    else:
+        sample_logical(keyboard_hint(SHORT[1]))
+    before_keyboard_hint = frame()
+    key = focus_entry(LONG[0])
+    shown = keyboard_hint(LONG[1])
+    crop = sample_logical(shown)
+
+    def keyboard_painted():
+        image = frame()
+        delta = ImageChops.difference(before_keyboard_hint.crop(crop), image.crop(crop)).getbbox()
+        return image if delta and delta[3]-delta[1] >= 12 else None
+
+    try:
+        image = wait(keyboard_painted, 'compositor paints the hint for the keyboard-focused icon')
+    except AssertionError:
+        frame(report/'missing-keyboard-name-hint.png')
+        raise
+    image.save(report/'dock-keyboard-name-hint.png')
+    assert focus_control(key)
+    assert not desk.control.request('metrics')['pointer_grabbed']
+    record('the passive, fully visible name follows keyboard focus with the pointer over another entry', geometry=shown)
+
+    desk.send('key', 'Tab')
+    chooser_key = 'chooser:' + key.split(':', 1)[1]
+    wait(lambda: focus_control(chooser_key), 'Tab reaches the focused app menu button')
+    keyboard_hint(LONG[1])
+    desk.send('key', 'shift+Tab', 'key', 'shift+F10')
+    wait(lambda: current_menu().get('native_focused') and not hint(), 'the application menu supersedes the keyboard hint')
     desk.send('key', 'Escape')
-    wait(lambda: not ui()['root_focused'] and desk.window(NOTES)['active'], 'Escape returns to the original Notes')
-    record('keyboard entry dismisses the pointer hint and Escape returns to the original Notes window')
+    wait(lambda: focus_control(key), 'Escape returns to the original keyboard-focused app')
+    keyboard_hint(LONG[1])
+    record('the same app label covers both controls and returns after closing its window menu')
+
+    desk.send('key', 'Home')
+    wait(lambda: focus_control('launcher') and not hint(), 'Home leaves keyboard focus on Applications')
+    focus_entry(LONG[0])
+    keyboard_hint(LONG[1])
+    record('dismissing the hint with Home preserves Applications focus and Tab can return')
+
+    move(window['x']+100, window['y']+106)
+    desk.send('key', 'Escape')
+    wait(lambda: not ui()['root_focused'] and not hint() and desk.window(NOTES)['active'],
+         'Escape clears the keyboard hint and returns to the original Notes')
+    assert desk.window(NOTES)['id'] == window['id']
+    record('Escape clears the keyboard hint and returns to the original Notes window')
 
 
 def main():
