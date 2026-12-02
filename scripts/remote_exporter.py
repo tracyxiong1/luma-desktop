@@ -241,6 +241,18 @@ class RemoteSupervisor:
             self.close()
             raise
 
+    def keyboard_layout_status(self):
+        reply = self.client.request('remote_keyboard_layout_status', source_epoch=self.source_epoch)
+        return reply['keyboard_layout'], self._state(reply)
+
+    def commit_keyboard_layout(self, next_source, revision, applied):
+        reply = self.client.request('remote_keyboard_layout_commit', source_epoch=self.source_epoch,
+                                    next_source=next_source, revision=revision, applied=applied)
+        if reply.get('status') == 'accepted':
+            self.source_epoch = next_source
+        self.snapshot = self._state(reply)
+        return reply['keyboard_layout']
+
     def close(self):
         if self.client is not None:
             client, self.client = self.client, None

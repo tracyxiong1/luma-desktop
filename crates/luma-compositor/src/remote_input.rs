@@ -1,4 +1,4 @@
-//! Remote input leases for one immutable exporter source.
+//! Remote input leases for one supervised exporter source at a time.
 //!
 //! This module only decides whether input may flow. The caller must apply a
 //! returned `Quarantine` before accepting more input, and must restore the seat
@@ -12,8 +12,7 @@ const SUPERVISED_ENV: &str = "LUMA_REMOTE_INPUT_SUPERVISED";
 const TERMINAL_KEY: u32 = 201;
 const MAX_BROWSER_LEASE: usize = 64;
 
-/// Immutable authority inside this RemoteInput instance. Its exporter source is
-/// fixed for the entire compositor epoch; generations never wrap or reset.
+/// Authority captured for one lease. Generations never wrap or reset.
 #[derive(Clone, Copy, Debug, PartialEq, Eq, serde::Serialize)]
 pub enum InputSource {
     Native,
@@ -87,6 +86,8 @@ pub struct RemoteInput {
     terminal_count: u64,
     marker_down: bool,
     blocked_reason: Option<&'static str>,
+    layout_changes_enabled: bool,
+    changing_layout: bool,
 }
 
 impl RemoteInput {
@@ -104,7 +105,10 @@ impl RemoteInput {
         // Capture the actual parent once. A request cannot nominate another
         // supervisor, and later process reparenting cannot transfer authority.
         let parent_pid = rustix::process::getppid().map(|pid| pid.as_raw_nonzero().get());
-        Self::configured(source, required, parent_pid)
+        let mut input = Self::configured(source, required, parent_pid)?;
+        input.layout_changes_enabled =
+            required && std::env::var("LUMA_REMOTE_LAYOUT_CHANGES").as_deref() == Ok("1");
+        Ok(input)
     }
 
     fn configured(
@@ -141,6 +145,67 @@ impl RemoteInput {
 
     pub fn enabled(&self) -> bool {
         self.source_epoch.is_some()
+    }
+
+    pub(crate) fn layout_changes_enabled(&self) -> bool {
+        self.layout_changes_enabled
+    }
+
+    pub(crate) fn layout_changing(&self) -> bool {
+        self.changing_layout
+    }
+
+    pub(crate) fn begin_layout_change(&mut self) -> Result<InputEffect, &'static str> {
+        if !self.layout_changes_enabled
+            || self.supervisor_peer_id.is_none()
+            || self.phase != Phase::Active
+        {
+            return Err("remote_input_not_active");
+        }
+        self.changing_layout = true;
+        self.phase = Phase::Draining;
+        Ok(InputEffect::Quarantine)
+    }
+
+    pub(crate) fn authorize_layout_supervisor(
+        &self,
+        peer: u64,
+        pid: i32,
+        request: &Value,
+    ) -> Result<(), &'static str> {
+        if !self.layout_changes_enabled
+            || self.supervisor_expected_pid != Some(pid)
+            || self.supervisor_peer_id != Some(peer)
+        {
+            return Err("remote_supervisor_mismatch");
+        }
+        if request["source_epoch"].as_str() != self.source_epoch.as_deref() {
+            return Err("source_epoch_mismatch");
+        }
+        Ok(())
+    }
+
+    pub(crate) fn check_layout_source(&self, next_source: &str) -> Result<(), &'static str> {
+        if !self.changing_layout
+            || self.phase != Phase::Fenced
+            || self.owner.is_some()
+            || self.marker_down
+        {
+            return Err("remote_layout_not_fenced");
+        }
+        if next_source.len() != 32
+            || !next_source.bytes().all(|b| b.is_ascii_hexdigit())
+            || Some(next_source) == self.source_epoch.as_deref()
+        {
+            return Err("invalid_remote_input_source");
+        }
+        Ok(())
+    }
+
+    pub(crate) fn finish_layout_change(&mut self, next_source: String) {
+        self.source_epoch = Some(next_source);
+        self.lease = None;
+        self.changing_layout = false;
     }
 
     pub fn allows_input(&self) -> bool {
@@ -218,6 +283,7 @@ impl RemoteInput {
             "terminal_count": self.terminal_count,
             "marker_down": self.marker_down,
             "blocked_reason": self.blocked_reason,
+            "changing_layout": self.changing_layout,
         })
     }
 
@@ -329,7 +395,7 @@ impl RemoteInput {
                 (Err("remote_owner_in_use"), InputEffect::None)
             };
         }
-        if self.phase != Phase::Fenced {
+        if self.phase != Phase::Fenced || self.changing_layout {
             return (Err("remote_input_not_fenced"), InputEffect::None);
         }
         let Some(generation) = self.owner_generation.checked_add(1) else {
@@ -392,7 +458,7 @@ impl RemoteInput {
         }) {
             return (Ok(()), InputEffect::None);
         }
-        if self.phase != Phase::Fenced {
+        if self.phase != Phase::Fenced || self.changing_layout {
             return (Err("remote_input_not_fenced"), InputEffect::None);
         }
         if previous_terminal != self.terminal_count {
@@ -527,6 +593,7 @@ impl RemoteInput {
             return InputEffect::None;
         }
         self.phase = Phase::Blocked;
+        self.changing_layout = false;
         self.blocked_reason = Some(reason);
         InputEffect::Quarantine
     }
@@ -589,6 +656,75 @@ mod tests {
         assert_eq!(input.marker(TERMINAL_KEY, false), (true, InputEffect::None));
         assert_eq!(input.phase, Phase::Fenced);
         assert!(!input.allows_input());
+    }
+
+    #[test]
+    fn layout_replacement_requires_terminal_and_owner_eof_and_preserves_generations() {
+        const NEXT: &str = "aaaaaaaaaaaaaaaaaaaaaaaaaaaaaaaa";
+        const SUPERVISOR: u64 = 12;
+        let mut input =
+            RemoteInput::configured(Some(SOURCE.to_owned()), true, Some(PID + 1)).unwrap();
+        input.layout_changes_enabled = true;
+        assert_eq!(input.register_supervisor(SUPERVISOR, PID + 1).0, Ok(()));
+        assert_eq!(
+            send(&mut input, "register_remote_owner", &identity()).0,
+            Ok(())
+        );
+        assert_eq!(
+            send(&mut input, "remote_input_acquire", &identity()).0,
+            Ok(())
+        );
+        assert_eq!(
+            input.authorize_layout_supervisor(PEER, PID, &identity()),
+            Err("remote_supervisor_mismatch")
+        );
+        assert_eq!(
+            input.authorize_layout_supervisor(SUPERVISOR, PID + 1, &identity()),
+            Ok(())
+        );
+        assert_eq!(input.begin_layout_change(), Ok(InputEffect::Quarantine));
+        assert_eq!(
+            input.check_layout_source(NEXT),
+            Err("remote_layout_not_fenced")
+        );
+        terminal(&mut input);
+        assert_eq!(
+            input.check_layout_source(NEXT),
+            Err("remote_layout_not_fenced")
+        );
+        input.owner_closed(PEER);
+        assert_eq!(
+            send(&mut input, "register_remote_owner", &identity()).0,
+            Err("remote_input_not_fenced")
+        );
+        assert_eq!(
+            input.check_layout_source(SOURCE),
+            Err("invalid_remote_input_source")
+        );
+        assert_eq!(input.check_layout_source(NEXT), Ok(()));
+        input.finish_layout_change(NEXT.to_owned());
+        let replacement = json!({"source_epoch":NEXT,"owner_generation":2,
+                                 "browser_lease":"browser-b","previous_terminal":1});
+        assert_eq!(
+            send(&mut input, "register_remote_owner", &identity()).0,
+            Err("source_epoch_mismatch")
+        );
+        assert_eq!(
+            send(&mut input, "register_remote_owner", &replacement).0,
+            Ok(())
+        );
+        assert_eq!(
+            send(&mut input, "remote_input_acquire", &replacement).0,
+            Ok(())
+        );
+        assert_eq!(
+            (
+                input.owner_generation,
+                input.lease_generation,
+                input.terminal_count
+            ),
+            (2, 2, 1)
+        );
     }
 
     #[test]

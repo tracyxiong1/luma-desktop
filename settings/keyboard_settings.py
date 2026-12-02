@@ -42,7 +42,8 @@ class KeyboardSettings(QObject):
 
     @property
     def busy(self):
-        return self.process is not None or self.live_request is not None
+        return (self.process is not None or self.live_request is not None
+                or self.session.get('pending') is True)
 
     @Property('QVariantMap', notify=changed)
     def model(self):
@@ -63,7 +64,8 @@ class KeyboardSettings(QObject):
         return dict(available=bool(self.path), ready=ready, busy=busy,
                     saving=self.operation == 'save', status=self.message, invalid=self.invalid,
                     active=self.label(current), origin='live' if self.session.get('revision') else self.origin,
-                    next=self.label(self.saved), live=live, applying=self.live_request is not None,
+                    next=self.label(self.saved), live=live, remote=self.session.get('remote') is True,
+                    applying=self.live_request is not None or self.session.get('pending') is True,
                     layouts=layouts, variants=variants, layout=layout, variant=variant,
                     can_save=bool(self.path and ready and known and not busy
                                   and (self.invalid or self.draft != self.saved)),
@@ -106,6 +108,13 @@ class KeyboardSettings(QObject):
 
     def update_session(self, model):
         if model != self.session and model.get('revision', 0) >= self.session.get('revision', 0):
+            if self.session.get('pending') and not model.get('pending'):
+                if model.get('reverted'):
+                    self.message = self.tr('The previous layout was restored.')
+                elif model.get('revision') != self.session.get('revision'):
+                    self.message = self.tr('Layout applied to this session.')
+                else:
+                    self.message = self.tr('Could not apply the keyboard layout.')
             self.session = model
             self.changed.emit()
 
@@ -115,8 +124,9 @@ class KeyboardSettings(QObject):
         self.live_request = None
         self.timer.stop()
         if reply.get('status') == 'accepted':
-            self.message = self.tr('Layout applied to this session.')
-            self.update_session(reply['keyboard_layout'])
+            layout = reply['keyboard_layout']
+            self.message = '' if layout.get('pending') else self.tr('Layout applied to this session.')
+            self.update_session(layout)
         elif reply.get('reason') == 'keyboard_input_busy':
             self.message = self.tr('Release held keys and finish composing, then try again.')
         else:

@@ -62,6 +62,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--layout-reconnect', action='store_true', help='also reconnect after a supervised layout change')
     args = parser.parse_args()
     product = ROOT
     profile = args.profile
@@ -600,6 +601,59 @@ def main():
 
             fixture.stdin.write(b'quit\n'); fixture.stdin.flush()
             assert fixture.wait(timeout=5) == 0
+            if args.layout_reconnect:
+                def shell_ui():
+                    return json.loads((run/'shell-state.json').read_text())
+
+                def settings_ui():
+                    path = run/'display-settings.json'
+                    return json.loads(path.read_text())['ui'] if path.exists() else {}
+
+                launch = wait(lambda: shell_ui().get('switcher_ui', {}).get('buttons', {}).get('launcher'),
+                              'presented application launcher')
+                dock = next(row for row in state()['windows'] if row.get('shell_panel') == 'dock' and row['visible'])
+                workspace_click(dock, launch)
+                wait(lambda: shell_ui()['switcher_ui'].get('catalog_popup_native_focused'), 'launcher input focus')
+                page.keyboard.press('Control+a')
+                page.keyboard.type('org.luma.Settings.desktop')
+                wait(lambda: any(entry['desktop_id']=='org.luma.Settings.desktop'
+                                 for entry in shell_ui().get('filtered_catalog', [])), 'Settings search result')
+                page.keyboard.press('Enter')
+                settings = wait(lambda: next((row for row in state()['windows']
+                                              if row['app_id']=='org.luma.Settings' and row['active']), None),
+                                'original Settings window')
+                navigation = wait(lambda: settings_ui().get('keyboard_navigation'), 'Keyboard category')
+                workspace_click(settings, navigation)
+                layout_choice = wait(lambda: ui['keyboard']['layout'] if (ui := settings_ui()).get('section') == 'keyboard'
+                                     and ui['keyboard']['ready'] else None, 'keyboard layout selector')
+                workspace_click(settings, layout_choice)
+                wait(lambda: settings_ui()['keyboard']['layout_popup'], 'keyboard layout popup')
+                page.keyboard.press('Escape')
+                wait(lambda: not state()['input_method_keyboard_grabbed'], 'no input method grab before layout change')
+                before = control.request('remote_input_status')['remote_input']
+                old_url = page.url
+                reply = control.request('set_keyboard_layout', layout='de', variant='')
+                assert reply['status'] == 'accepted' and reply['keyboard_layout']['pending']
+                page.locator('body:not([data-state="connected"])').wait_for()
+                next_session = wait(lambda: data if (data := json.loads((run/'session.json').read_text())).get(
+                    'remote_keyboard_layout', {}).get('revision') == 1 and data.get('remote_status') == 'running'
+                    else None, 'replacement gateway is ready', 18)
+                assert next_session['compositor_pid'] == session['compositor_pid']
+                assert next_session['remote']['url'] == session['remote']['url']
+                assert next_session['remote_input_source'] != before['source_epoch']
+                assert all(not Path(f'/proc/{pid}').exists() for pid in session['remote_pids'])
+                page.locator('#reconnect').click()
+                page.locator('body[data-state="connected"]').wait_for()
+                after = control.request('remote_input_status')['remote_input']
+                assert after['source_epoch'] == next_session['remote_input_source']
+                assert after['browser_lease'] == leases[-1] and after['browser_lease'] != before['browser_lease']
+                assert after['terminal_count'] == before['expected_terminal'] and page.url == old_url
+                assert window(session['demo_pid']) and window(session['gtk_pid'])
+                assert window(settings['pid'])['id'] == settings['id']
+                result['layout_browser_reconnect'] = dict(same_page=True, same_compositor=True,
+                                                          terminal_count=after['terminal_count'])
+                record('the original Chromium page reconnects after a layout change using its existing cookies')
+                session = next_session
             result['lifecycle'] = page.evaluate('inputLifecycle')
             result['errors'] = errors
             assert not errors

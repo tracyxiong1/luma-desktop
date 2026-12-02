@@ -265,6 +265,8 @@ class InputOwner:
                 phase = 'draining' if phase != 'blocked' else phase
                 reason = reason or ('terminal_wait_timeout' if self._terminal_deadline is not None and
                                     time.monotonic() >= self._terminal_deadline else self._retire_reason)
+            elif value.get('changing_layout'):
+                phase, reason = 'draining', 'keyboard_layout_change'
             elif self._owner is None:
                 reason = reason or 'previous_owner_pending'
             ready = (self._owner is not None and not self._acquiring and not self._retiring and not self._failure and
@@ -280,7 +282,7 @@ class InputOwner:
             with self._state_lock:
                 owner = self._owner
                 unavailable = self._retiring or self._closing or self._failure
-                if unavailable or owner is None or value['phase'] != 'fenced':
+                if unavailable or owner is None or value['phase'] != 'fenced' or value.get('changing_layout'):
                     raise OwnerError('remote_input_not_fenced', 409)
                 # Revoke the old HTTP context before releasing this lock for
                 # the new acquire RPC. A delayed old disconnect cannot set the

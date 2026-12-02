@@ -4,9 +4,11 @@ import argparse
 from contextlib import closing, contextmanager
 import hashlib
 import json
+import os
 from pathlib import Path
 import runpy
 import shlex
+import signal
 import stat
 import tempfile
 import traceback
@@ -26,11 +28,16 @@ APP_ID = 'org.luma.Settings'
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
-    parser.add_argument('--live', action='store_true', help='exercise changing the active native layout')
+    parser.add_argument('--live', action='store_true', help='exercise changing the active layout')
+    remote_faults = parser.add_mutually_exclusive_group()
+    remote_faults.add_argument('--missing-terminal', action='store_true',
+                               help='freeze only the test exporter while it is retiring')
+    remote_faults.add_argument('--restore-layout', action='store_true',
+                               help='make the test layout installation helper fail to start')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
-    if args.live and args.remote_input:
-        parser.error('--live uses the native session')
+    if (args.missing_terminal or args.restore_layout) and not (args.live and args.remote_input):
+        parser.error('remote layout fault checks require --live --remote-input')
     base = Path(tempfile.mkdtemp(prefix='keyboard-settings-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     home, profile, commands = base/'home', base/'profile', base/'locker-commands'
@@ -40,7 +47,8 @@ def main():
     source_paths = ['scripts/run-session.py', 'scripts/keyboard_profile.py', 'settings/main.py',
                     'settings/Keyboard.qml', 'settings/keyboard_settings.py', 'settings/Displays.qml',
                     'scripts/verify-keyboard-settings.py', 'scripts/verify-keyboard-layout.py',
-                    'crates/luma-compositor/src/keyboard_layout.rs']
+                    'crates/luma-compositor/src/keyboard_layout.rs', 'crates/luma-compositor/src/remote_input.rs',
+                    'scripts/remote_exporter.py', 'remote/gateway.py']
     result = dict(passed=False, remote=args.remote_input, live=args.live, checks=[], compositor_builds=[], launches={},
                   sources={name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in source_paths})
     layout, variant = ('us', 'dvorak') if args.remote_input else ('de', '')
@@ -65,11 +73,12 @@ def main():
                 runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))['verify_compositor'](session, product, bundle)
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
+                desk = SESSION['Desktop'](run, session, control, remote)
                 try:
-                    yield SESSION['Desktop'](run, session, control, remote)
+                    yield desk
                 finally:
-                    if remote:
-                        remote.close(control)
+                    if desk.remote:
+                        desk.remote.close(control)
         assert process.returncode == 0
 
     def state(desk):
@@ -113,7 +122,8 @@ def main():
         session, run = desk.session, desk.run
 
         def layout_state():
-            return desk.state()['keyboard_layout']
+            layout = desk.state()['keyboard_layout']
+            return {key: layout[key] for key in ('layout', 'variant', 'revision', 'live')}
 
         def app(pid):
             return next((row for row in desk.state()['windows'] if row['pid'] == pid
@@ -245,15 +255,187 @@ def main():
             result['live_x11_text'] = x11_text()
             check('Session default restores the original environment defaults without saving a profile value')
 
+    def exercise_live_remote(desk, layouts):
+        session, run, control = desk.session, desk.run, desk.control
+        reference_core = session['compositor_pid']
+        cookie, base_url = desk.remote.cookie, desk.remote.base
+
+        def activate(pid, geometry=None):
+            window = wait(lambda: next((row for row in desk.state()['windows'] if row['pid'] == pid
+                                        and row['mapped'] and row['visible'] and row['buffer']), None),
+                          'existing mapped window')
+            activate_window_menu(control, run, window['id'], desk.send)
+            if geometry:
+                x, y, width, height = geometry
+                desk.click(window, dict(x=x, y=y, width=width, height=height))
+            return window['id']
+
+        def notes():
+            return SESSION['read'](run/'qt-ime.json')
+
+        def x11():
+            return SESSION['read'](run/'x11-state.json')
+
+        def remote_state():
+            return control.request('remote_input_status')['remote_input']
+
+        def reconnect(revision):
+            old, desk.remote = desk.remote, None
+            previous = old.active
+            try:
+                next_session = wait(lambda: data if (data := SESSION['read'](run/'session.json')).get(
+                    'remote_keyboard_layout', {}).get('revision') == revision and data.get('remote_status') == 'running'
+                    else None, 'new exporter and gateway at the original address', 18)
+                wait(lambda: old.socket.error, 'old WebSocket closed')
+            finally:
+                old.socket.close()
+            assert next_session['compositor_pid'] == reference_core
+            assert next_session['remote']['url'] == session['remote']['url']
+            assert next_session['remote_input_source'] != previous['source_epoch']
+            assert next_session['remote']['exporter_pid'] != session['remote']['exporter_pid']
+            fenced = remote_state()
+            assert fenced['phase'] == 'fenced' and not fenced['changing_layout']
+            assert fenced['terminal_count'] == previous['expected_terminal']
+            assert fenced['source_epoch'] == next_session['remote_input_source']
+            desk.remote = RemoteInput(next_session, run, control, cookie=cookie)
+            assert desk.remote.base == base_url and desk.remote.active['owner_generation'] > previous['owner_generation']
+            assert desk.remote.active['lease_generation'] > previous['lease_generation']
+            assert old.http('/disconnect', {'lease': old.lease})[0] == 409
+            assert remote_state()['browser_lease'] == desk.remote.lease
+            result.setdefault('live_remote_transitions', []).append({
+                'terminal_count': fenced['terminal_count'],
+                'owner_generation': desk.remote.active['owner_generation'],
+                'lease_generation': desk.remote.active['lease_generation'],
+                'keyboard_layout': next_session['remote_keyboard_layout'],
+                'exporter_replaced': True,
+                'same_compositor_and_url': True,
+            })
+
+        qt_id = activate(session['demo_pid'], (100,180,0,0))
+        wait(lambda: notes().get('focused') and desk.state()['input_method_keyboard_grabbed'], 'Fcitx is ready')
+        desk.send('key', 'z', 'y')
+        wait(lambda: notes().get('text') == 'zy', 'old US Qt input')
+        entry = wait(lambda: SESSION['read'](run/'x11-geometry.json').get('entry'), 'GTK editor geometry')
+        gtk_id = activate(session['x11_pid'], entry)
+        desk.send('key', 'z', 'y')
+        wait(lambda: x11().get('text') == 'zy', 'old US GTK input')
+        check('original Qt and GTK XWayland windows type through the initial authenticated RFB lease')
+
+        settings = open_keyboard(desk)
+        assert settings['live'] and not settings['apply_now']['enabled']
+        window = desk.window(APP_ID)
+        index = 1 + next(i for i, item in enumerate(layouts) if item['value'] == 'de')
+        choose(desk, 'layout', index, ('de', ''))
+        wait(lambda: not desk.state()['input_method_keyboard_grabbed'], 'Settings leaves text composition')
+        desk.send('keydown', 'Shift_L')
+        try:
+            wait(lambda: control.request('metrics')['system_keys']['physical_keys'] == 1, 'remote Shift is held')
+            click(desk, 'apply_now')
+            wait(lambda: 'Release held keys' in view(desk)['status'], 'held key is explained')
+            assert desk.state()['keyboard_layout']['revision'] == 0 and remote_state()['phase'] == 'active'
+        finally:
+            desk.send('keyup', 'Shift_L')
+        wait(lambda: not control.request('metrics')['system_keys']['physical_keys'], 'remote Shift released')
+        reply = control.request('set_keyboard_layout', layout='luma_invalid_layout', variant='')
+        assert reply['reason'] == 'keyboard_layout_unavailable' and remote_state()['phase'] == 'active'
+        check('a held key or an unavailable layout leaves the original remote lease connected')
+        if args.restore_layout:
+            blocked_log = run/'remote-keyboard-1-apply.log'
+            blocked_log.mkdir(mode=0o700)
+            try:
+                click(desk, 'apply_now')
+                reconnect(1)
+                wait(lambda: view(desk)['active'] == 'Session default' and
+                     'previous layout was restored' in view(desk)['status'], 'visible layout rollback')
+                assert desk.state()['keyboard_layout']['reverted'] and not record_path.exists()
+                assert activate(session['x11_pid'], entry) == gtk_id
+                desk.send('key', 'q')
+                wait(lambda: x11().get('text') == 'zyq', 'old layout still receives input')
+                assert (run/'remote-keyboard-1-restore.log').read_text().strip().endswith('Remote key mapping verified')
+                check('a failed installation restores the old layout and accepts input on the new lease')
+            finally:
+                blocked_log.rmdir()
+            return
+        click(desk, 'apply_now')
+        reconnect(1)
+        german = wait(lambda: data if (data := view(desk))['active'] == 'German'
+                      and 'Layout applied' in data['status'] else None, 'Settings confirms the new layout')
+        assert german['live'] and desk.window(APP_ID)['id'] == window['id']
+        assert not record_path.exists()
+        check('a new exporter and lease use the old browser origin and cookie after the verified terminal')
+        capture(session['display'], session['xauthority'], base/'keyboard-settings.png', window=session['host_window'])
+
+        assert activate(session['demo_pid'], (100,180,0,0)) == qt_id
+        wait(lambda: notes().get('focused') and desk.state()['input_method_keyboard_grabbed'], 'new German grab')
+        desk.send('key', 'z', 'y')
+        wire = runpy.run_path(str(ROOT/'scripts/verify-remote-input-integration.py'))['key']
+        desk.remote.send(wire(0xe4, True)+wire(0xe4, False), 'German adiaeresis')
+        wait(lambda: notes().get('text') == 'zyzyä', 'new Qt German text')
+        desk.send('key', 'ctrl+space', *'nihao')
+        wait(lambda: notes().get('preedit','').replace(' ','') == 'nihao', 'fresh German Fcitx grab')
+        assert control.request('set_keyboard_layout', layout='', variant='')['reason'] == 'keyboard_input_busy'
+        desk.send('key', 'space')
+        wait(lambda: notes().get('text') == 'zyzyä你好', 'committed Pinyin')
+        desk.send('key', 'ctrl+space')
+        assert activate(session['x11_pid'], entry) == gtk_id
+        desk.remote.send(wire(0xfc,True)+wire(0xfc,False), 'German udiaeresis')
+        wait(lambda: x11().get('text') == 'zyü', 'new GTK German text')
+        check('the same Qt, Fcitx and XWayland clients use German after reconnection')
+
+        assert activate(window['pid']) == window['id']
+        choose(desk, 'layout', 0, ('', ''))
+        click(desk, 'apply_now')
+        reconnect(2)
+        wait(lambda: view(desk)['active'] == 'Session default', 'original default restored')
+        assert activate(session['x11_pid'], entry) == gtk_id
+        desk.send('key', 'q')
+        wait(lambda: x11().get('text') == 'zyüq', 'default US input after a second rotation')
+        assert not record_path.exists()
+        check('a second rotation restores default input without writing the profile or replacing application windows')
+
+    def exercise_missing_terminal(desk, layouts):
+        # The exporter and its authenticated lease belong to this test's private Xvfb.
+        session = desk.session
+        open_keyboard(desk)
+        german = 1 + next(i for i, item in enumerate(layouts) if item['value'] == 'de')
+        choose(desk, 'layout', german, ('de', ''))
+        wait(lambda: not desk.state()['input_method_keyboard_grabbed'], 'Settings leaves text composition')
+        before = desk.remote.active.copy()
+        raw, desk.remote = desk.remote, None
+        with closing(os.fdopen(os.pidfd_open(session['remote_exporter']['pid']), 'rb')) as process:
+            try:
+                signal.pidfd_send_signal(process.fileno(), signal.SIGSTOP)
+                reply = desk.control.request('set_keyboard_layout', layout='de', variant='')
+                assert reply['status'] == 'accepted' and reply['keyboard_layout']['pending']
+                check('layout request quarantines the only active lease before stopping the old producer')
+                stopped = wait(lambda: state if (state := SESSION['read'](desk.run/'session.json')).get(
+                    'remote_status') == 'source_blocked' else None, 'missing terminal blocks the source', 15)
+                state = desk.control.request('remote_input_status')['remote_input']
+                layout = desk.state()['keyboard_layout']
+                assert state['phase'] == 'blocked' and state['terminal_count'] == before['terminal_count']
+                assert state['source_epoch'] == before['source_epoch'] and not state['allows_input']
+                assert layout['revision'] == 0 and not layout['pending'] and layout['layout'] == ''
+                assert stopped['compositor_pid'] == session['compositor_pid']
+                assert not (desk.run/'remote-exporter-2.log').exists() and not record_path.exists()
+                result['blocked_layout'] = dict(reason=state['blocked_reason'], terminal_count=state['terminal_count'],
+                                                keyboard_revision=layout['revision'])
+                check('missing terminal leaves the original compositor and layout alive with input closed')
+            finally:
+                raw.socket.close()
+                signal.pidfd_send_signal(process.fileno(), signal.SIGCONT)
+
     try:
         if args.installed_bundle:
             product, bundle, launch = SESSION['installed_launch'](*args.installed_bundle)
             result['installed_bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
         layouts = catalog()
         if args.live:
-            with desktop('live', '--with-x11', '--with-ime', '--with-screen-keyboard',
-                         '--keyboard-layout', 'us', '--keyboard-variant', 'dvorak') as desk:
-                exercise_live(desk, layouts)
+            flags = () if args.remote_input else ('--keyboard-layout', 'us', '--keyboard-variant', 'dvorak')
+            with desktop('live', '--with-x11', '--with-ime', '--with-screen-keyboard', *flags) as desk:
+                if args.missing_terminal:
+                    exercise_missing_terminal(desk, layouts)
+                else:
+                    (exercise_live_remote if args.remote_input else exercise_live)(desk, layouts)
             assert tuple(map(path_identity, reference)) == reference_before
             check('the private session stops and leaves the reference display intact')
             result['passed'] = True
@@ -264,11 +446,6 @@ def main():
             assert keyboard['active'] == 'Session default' and keyboard['selection'] == ['', '']
             assert not record_path.exists()
             check('Settings search opens the keyboard page without writing a choice')
-            if args.remote_input:
-                assert not keyboard['live'] and not keyboard['apply_now']['enabled']
-                reply = desk.control.request('set_keyboard_layout', layout='de', variant='')
-                assert reply['reason'] == 'remote_keyboard_layout_requires_restart'
-                check('a remote session exposes the startup choice and refuses a live seat-only change')
             choose(desk, 'layout', layout_index, (layout, ''))
             if variant:
                 variants = layouts[layout_index - 1]['variants']

@@ -625,6 +625,7 @@ def launch_generation(parser, args, core_recovery=None):
     env.pop("LUMA_REMOTE_CANCEL_KEY", None)
     env.pop("LUMA_REMOTE_INPUT_SOURCE", None)
     env.pop("LUMA_REMOTE_INPUT_SUPERVISED", None)
+    env.pop("LUMA_REMOTE_LAYOUT_CHANGES", None)
     source_epoch = secrets.token_hex(16) if args.with_remote else args.remote_input_source
     if source_epoch is not None:
         env['LUMA_REMOTE_INPUT_SOURCE'] = source_epoch
@@ -891,6 +892,8 @@ def launch_generation(parser, args, core_recovery=None):
                             ".", secrets.token_hex(16)], check=True, capture_output=True)
             Path(env["LUMA_XWAYLAND_AUTH"]).chmod(0o600)
         compositor_env = env.copy()
+        if args.with_remote:
+            compositor_env['LUMA_REMOTE_LAYOUT_CHANGES'] = '1'
         # The seat knows its startup selection separately. Keep the original
         # XKB defaults available when a running session selects Session default.
         for name in keyboard_environment:
@@ -1335,6 +1338,10 @@ def launch_generation(parser, args, core_recovery=None):
             return dict(portal_status=status, **portal_permission.state(), **portal_backend.state(),
                         **portal_frontend.state(), **documents)
         remote_generation = 0
+        exporter_generation = 0
+        remote_layout_poll = 0
+        gateway_port = args.remote_port
+        gateway_token = None
         gateway_pids = set()
         remote_environment = None
         rfb_socket = runtime / 'rfb.sock'
@@ -1360,16 +1367,19 @@ def launch_generation(parser, args, core_recovery=None):
             if manifest is not None:
                 manifest['remote'] = None
 
-        def start_exporter():
-            nonlocal exporter, exporter_identity, remote_environment
+        def start_exporter(next_source=None):
+            nonlocal exporter, exporter_identity, remote_environment, exporter_generation
             if exporter is not None or rfb_socket.exists():
                 raise RuntimeError('Cannot replace an exporter within an existing source epoch')
             remote_environment = {key: value for key, value in env.items()
                                   if not key.startswith(('LUMA_FENCE_', 'X11VNC_')) and key not in (
                                       'LUMA_CONTROL_TOKEN', 'WAYLAND_DISPLAY', 'LD_PRELOAD',
-                                      'MAX_KEYREPEAT', 'MODTWEAK_LOWEST', 'SET_DEFER')}
+                                      'MAX_KEYREPEAT', 'MODTWEAK_LOWEST', 'SET_DEFER',
+                                      'LUMA_REMOTE_RECONNECT_TOKEN')}
             remote_environment.update(XDG_SESSION_TYPE='x11', LD_LIBRARY_PATH=str(exporter_build.libdir),
-                                      LUMA_FENCE_PROTO='1', LUMA_FENCE_MODIFIERS='1')
+                                      LUMA_FENCE_PROTO='1', LUMA_FENCE_MODIFIERS='1',
+                                      LUMA_REMOTE_INPUT_SOURCE=next_source or source_epoch)
+            exporter_generation += 1
             exporter = launch([str(exporter_build.binary), '-display', env['DISPLAY'],
                                '-auth', env['XAUTHORITY'], '-unixsock', str(rfb_socket),
                                '-id', host_window, '-xrandr', 'resize',
@@ -1385,9 +1395,9 @@ def launch_generation(parser, args, core_recovery=None):
                                # Auto-selection can prefer legacy translation for
                                # a non-Latin map. The fenced exporter requires XKB.
                                '-xkb', '-noadd_keysyms', '-cursor_drag', '-noremote'],
-                              'remote-exporter-1', remote_environment)
+                              f'remote-exporter-{exporter_generation}', remote_environment)
             wait_until(rfb_socket.exists, [exporter])
-            exporter_identity = exporter_build.verify_process(exporter, rfb_socket, source_epoch)
+            exporter_identity = exporter_build.verify_process(exporter, rfb_socket, next_source or source_epoch)
 
         def start_gateway():
             nonlocal gateway, remote_generation
@@ -1400,7 +1410,7 @@ def launch_generation(parser, args, core_recovery=None):
                               '--socket', str(rfb_socket), '--source-epoch', source_epoch,
                               '--exporter-pid', str(exporter.pid),
                               '--exporter-start-ticks', exporter_identity['start_ticks'],
-                              *(['--listen-port', str(args.remote_port)] if args.remote_port is not None else []),
+                              *(['--listen-port', str(gateway_port)] if gateway_port is not None else []),
                               *(['--https-origin', args.remote_https_origin] if args.remote_https_origin else []),
                               *(['--follow-window'] if follow_remote_window else []),
                               *(['--ime'] if args.with_ime else []),
@@ -1414,7 +1424,9 @@ def launch_generation(parser, args, core_recovery=None):
                                 if args.remote_video_client_address is not None else []),
                               *(['--video-turn-config', str(args.remote_video_turn_config)] if args.remote_video_turn_config else []),
                               *(['--clipboard'] if args.with_remote_clipboard else [])],
-                             f'remote-gateway-{remote_generation}', remote_environment)
+                             f'remote-gateway-{remote_generation}',
+                             dict(remote_environment, LUMA_REMOTE_RECONNECT_TOKEN=gateway_token)
+                             if gateway_token else remote_environment)
             gateway_pids.add(gateway.pid)
             # This is HTTP readiness only. The core may still be draining an
             # old owner, so the browser must use the gateway's live /session.
@@ -1424,11 +1436,91 @@ def launch_generation(parser, args, core_recovery=None):
                             exporter_start_ticks=exporter_identity['start_ticks'])
             if any(str(metadata.get(key)) != str(value) for key, value in expected.items()):
                 raise RuntimeError('Gateway readiness metadata does not match this source')
-            if args.remote_port is not None and metadata.get('port') != args.remote_port:
+            if gateway_port is not None and metadata.get('port') != gateway_port:
                 raise RuntimeError('Gateway readiness metadata does not match the requested port')
             subprocess.run(['xdotool', 'windowfocus', '--sync', host_window],
                            env=env, check=True, capture_output=True)
             return metadata
+
+        def change_remote_keyboard_layout(pending, state):
+            nonlocal exporter, exporter_identity, source_epoch, gateway_port, gateway_token
+            change = pending['next']
+            current = pending['current']
+            revision = change['revision']
+            if state['phase'] not in ('draining', 'fenced') or not state['changing_layout']:
+                raise RuntimeError('The old remote keyboard layout is not retiring')
+            terminal = state['expected_terminal']
+            if type(terminal) is not int or terminal < 1:
+                raise RuntimeError('The retiring remote lease has no terminal boundary')
+            link = (run/'remote-url').read_text().strip()
+            port = manifest['remote']['port']
+            match = re.fullmatch(rf'http://127\.0\.0\.1:{port}/#token=([A-Za-z0-9_-]{{43}})', link)
+            if match is None:
+                raise RuntimeError('Cannot preserve the remote browser session')
+            identity = exporter_build.verify_process(exporter, rfb_socket, source_epoch)
+            if identity != exporter_identity:
+                raise SourceFailure('source_identity_mismatch', 'The retiring exporter identity changed')
+            stop_gateway()
+            deadline = time.monotonic() + 2
+            while True:
+                _, state = supervisor.keyboard_layout_status()
+                if (state['phase'] == 'fenced' and state['terminal_count'] == terminal
+                        and state['owner_peer_id'] is None and not state['marker_down']):
+                    break
+                if state['phase'] == 'blocked' or time.monotonic() >= deadline or exporter.poll() is not None:
+                    raise RuntimeError('The old remote input did not reach its terminal boundary')
+                time.sleep(.05)
+            if exporter.poll() is not None:
+                raise SourceFailure('exporter_exited', 'The retiring exporter exited before the supervised stop')
+            if reported_source_fault() is not None:
+                raise SourceFailure('source_identity_mismatch', 'The old gateway reported an exporter identity fault')
+            exporter.terminate()
+            try:
+                exporter.wait(timeout=2)
+            except subprocess.TimeoutExpired:
+                exporter.kill()
+                exporter.wait(timeout=2)
+            children.remove(exporter)
+            exporter = None
+            if os.path.lexists(rfb_socket):
+                info = rfb_socket.lstat()
+                if (not stat.S_ISSOCK(info.st_mode)
+                        or (info.st_dev, info.st_ino) != (identity['rfb_socket_dev'], identity['rfb_socket_inode'])):
+                    raise SourceFailure('source_identity_mismatch', 'The retiring exporter socket changed')
+                rfb_socket.unlink()
+            exporter_identity = None
+
+            def install_layout(selection, phase):
+                names = (selection['layout'], selection['variant']) if selection['layout'] else ()
+                run_input_setup('--configure-remote-keys', f'remote-keyboard-{revision}-{phase}', run, env, 3, *names)
+
+            applied = True
+            try:
+                install_layout(change, 'apply')
+            except (RuntimeError, TimeoutError, OSError, subprocess.SubprocessError):
+                install_layout(current, 'restore')
+                applied = False
+            # Only the new, verified exporter may give the next source its owner.
+            next_source = secrets.token_hex(16)
+            start_exporter(next_source)
+            layout = supervisor.commit_keyboard_layout(next_source, revision, applied)
+            source_epoch = next_source
+            supervisor_metadata['source_epoch'] = source_epoch
+            supervisor_metadata['remote_input'] = supervisor.snapshot
+            gateway_port, gateway_token = port, match[1]
+            manifest.update(remote_input_source=source_epoch, remote_keyboard_layout=layout,
+                            remote_exporter=exporter_identity)
+            try:
+                manifest.update(remote=start_gateway(), remote_status='running', remote_error=None)
+            except SourceFailure:
+                raise
+            except (RuntimeError, TimeoutError, OSError, ValueError, subprocess.SubprocessError) as error:
+                # An already verified exporter can wait for the normal gateway retry.
+                stop_gateway()
+                manifest.update(remote_status='recovering_gateway', remote_error=type(error).__name__)
+            manifest['remote_pids'] = remote_pids()
+            persist_supervisor()
+            save_manifest()
 
         def reported_source_fault():
             path = run / 'remote-source-fault.json'
@@ -1842,6 +1934,22 @@ def launch_generation(parser, args, core_recovery=None):
                     manifest['remote_status'] = 'source_blocked'
                     manifest['remote_source_fault'] = fault
                     manifest['remote_pids'] = remote_pids()
+                    save_manifest()
+            if (args.with_remote and not remote_source_failed and not remote_circuit_open
+                    and time.monotonic() >= remote_layout_poll):
+                remote_layout_poll = time.monotonic() + .5
+                try:
+                    pending, layout_state = supervisor.keyboard_layout_status()
+                    if pending['next'] is not None:
+                        change_remote_keyboard_layout(pending, layout_state)
+                except (RuntimeError, TimeoutError, OSError, ValueError, KeyError, subprocess.SubprocessError) as error:
+                    print(f'Remote keyboard change stopped: {error}', file=sys.stderr)
+                    fail_remote_source(error.reason if isinstance(error, SourceFailure)
+                                       else 'source_configuration_changed')
+                    stop_gateway()
+                    remote_circuit_open = True
+                    manifest.update(remote_status='source_blocked', remote_error=type(error).__name__,
+                                    remote_pids=remote_pids())
                     save_manifest()
             if args.with_remote and remote_restart_requested:
                 remote_restart_requested = False

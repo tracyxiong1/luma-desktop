@@ -88,7 +88,7 @@ ScrollView {
                     spacing: theme.tokens.space.md
                     Button {
                         id: applyNow
-                        text: qsTr("Apply Now")
+                        text: root.state.remote ? qsTr("Apply and Reconnect") : qsTr("Apply Now")
                         visible: root.state.live
                         enabled: root.state.can_apply
                         onClicked: keyboardSettings.apply(root.settingsWindow)
@@ -112,7 +112,8 @@ ScrollView {
             Layout.leftMargin: theme.tokens.space.page
             Layout.rightMargin: theme.tokens.space.page
             visible: text.length > 0
-            text: root.state.applying ? qsTr("Applying keyboard layout…")
+            text: root.state.applying ? (root.state.remote ? qsTr("Applying layout. Reconnect in the browser.")
+                                             : qsTr("Applying keyboard layout…"))
                 : root.state.saving ? qsTr("Saving keyboard layout…")
                 : root.state.status || (root.state.invalid ? qsTr("The saved layout is unavailable. Choose a layout or save Session default.")
                 : !root.state.available ? qsTr("Open a saved session profile to set its keyboard layout.") : "")

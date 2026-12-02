@@ -729,6 +729,21 @@ impl Control {
                             }
                             Err(reason) => reply["reason"] = json!(reason),
                         },
+                        "remote_keyboard_layout_status" | "remote_keyboard_layout_commit" => {
+                            match state.remote_keyboard_layout(
+                                peer.id,
+                                peer.pid,
+                                command == "remote_keyboard_layout_commit",
+                                &request,
+                            ) {
+                                Ok(layout) => {
+                                    reply["status"] = json!("accepted");
+                                    reply["keyboard_layout"] = layout;
+                                }
+                                Err(reason) => reply["reason"] = json!(reason),
+                            }
+                            reply["remote_input"] = state.remote_input.snapshot();
+                        }
                         "remote_clipboard" => {
                             match state.remote_clipboard_command(&request, peer.pid) {
                                 Ok(value) => {

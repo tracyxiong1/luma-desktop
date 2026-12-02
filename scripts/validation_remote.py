@@ -53,7 +53,7 @@ def verify_frame_encoding(offers, exporter_log, *, bandwidth_saving=False, offse
 
 class RemoteInput:
     """Use the ordinary gateway and its owner-bound HTTP output endpoint."""
-    def __init__(self, session, run, control):
+    def __init__(self, session, run, control, *, cookie=None):
         self.run = run
         self.base = session['remote']['url'].rstrip('/')
         self.cookie = ''
@@ -62,11 +62,14 @@ class RemoteInput:
         self.position = (0, 0)
         self.buttons = 0
         self.sequence = 0
-        secret = (run/'remote-url').read_text().strip().split('#token=',1)[1]
-        status, headers, body = self.http('/session', {'token': secret})
-        assert status==200 and body['authenticated']
-        self.cookie = headers['Set-Cookie'].split(';',1)[0]
-        wait(lambda: self.http('/session')[2].get('input_ready'), 'gateway input ready')
+        if cookie is None:
+            secret = (run/'remote-url').read_text().strip().split('#token=',1)[1]
+            status, headers, body = self.http('/session', {'token': secret})
+            assert status==200 and body['authenticated']
+            cookie = headers['Set-Cookie'].split(';',1)[0]
+        self.cookie = cookie
+        wait(lambda: (state := self.http('/session')[2])['authenticated'] and state.get('input_ready'),
+             'authenticated gateway input ready')
         try:
             self.socket = _transport.RfbWebSocket(self.base, self.cookie, self.lease, self.event)
             self.handshake = self.socket.handshake()

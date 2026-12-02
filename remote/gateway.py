@@ -952,7 +952,10 @@ def main():
     except OSError as error:
         parser.exit(1, f'Cannot listen on 127.0.0.1:{args.listen_port}: {error}\n')
     server.daemon_threads = True
-    server.secret = secrets.token_urlsafe(32)
+    secret = os.environ.get('LUMA_REMOTE_RECONNECT_TOKEN')
+    if secret is not None and not re.fullmatch(r'[A-Za-z0-9_-]{43}', secret):
+        parser.exit(1, 'Invalid reconnect token\n')
+    server.secret = secret or secrets.token_urlsafe(32)
     server.cookie_name = 'luma_session_' + str(server.server_address[1])
     server.https_origin = args.https_origin
     server.https_host = args.https_origin.removeprefix('https://') if args.https_origin else None
