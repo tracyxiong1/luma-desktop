@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HELPERS = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 
 
-def exercise(desk, record, preference, *, short_output=None):
+def exercise(desk, record, preference, *, short_output=None, short_height=280):
     send, run = desk.send, desk.run
 
     def shell():
@@ -85,7 +85,8 @@ def exercise(desk, record, preference, *, short_output=None):
 
     notes = wait(lambda: desk.window('org.luma.Probe'), 'original Notes')
     if short_output is not None:
-        narrow = (640, 480) if desk.remote else (320, 280)
+        narrow = (640, 480) if desk.remote else (320, short_height)
+        short_output['output'] = list(narrow)
 
         def resize(width, height):
             if desk.remote:
@@ -126,6 +127,18 @@ def exercise(desk, record, preference, *, short_output=None):
 
             return wait(focused, f'the focused desktop action fully fits after {step}')
 
+        def visible_feedback(opening, key, step, text):
+            visible_action(opening, key, step)
+            after = short_output[step]
+            status = after['row']['status_popup_geometry']
+            selected = after['row']['result_popup_geometry']
+            assert status['visible']
+            assert 0 <= status['x'] < status['x'] + status['width'] <= after['popup']['width']
+            assert selected['y'] + selected['height'] <= status['y'] < status['y'] + status['height'] <= after['popup']['height']
+            assert shell()['system_actions']['feedback'] == text
+            after['feedback'] = text
+            return status
+
         resize(1280, 800)
         action('> switch desktop 4', 'system:workspace.4')
         opening = shell()['switcher_ui']['catalog_actions']['opening']
@@ -161,32 +174,61 @@ def exercise(desk, record, preference, *, short_output=None):
              'the original Notes returns after undo')
         record('the visible Undo result returns to Desktop 1 and the same Notes window')
 
-        action('> turn on do not disturb', 'system:dnd.on')
-        opening = shell()['switcher_ui']['catalog_actions']['opening']
-        previous = shell()['system_actions']['last']['action_id']
-        send('key', 'Down')
-        visible_action(opening, 'system:dnd.on', 'quiet_before')
-        send('key', 'Return')
+        def toggle_quiet(enabled):
+            mode = 'on' if enabled else 'off'
+            key = f'system:dnd.{mode}'
+            feedback = f'Do Not Disturb is {mode}. Undo unavailable.'
+            action(f'> turn {mode} do not disturb', key)
+            opening = shell()['switcher_ui']['catalog_actions']['opening']
+            previous = shell()['system_actions']['last']['action_id']
+            send('key', 'Down')
+            visible_action(opening, key, 'quiet_before' if enabled else 'quiet_off_before')
+            send('key', 'Return')
 
-        def quiet_applied():
-            view = shell()['system_actions']
-            last = view['last'] or {}
-            return (last.get('action_id') != previous and last.get('notification_status') == 'applied'
-                    and last['action'] == {'type': 'notification_quiet', 'enabled': True}
-                    and last['consumed'] and 'Do Not Disturb is on.' in view['feedback'])
+            def quiet_applied():
+                view = shell()['system_actions']
+                last = view['last'] or {}
+                return (last.get('action_id') != previous and last.get('notification_status') == 'applied'
+                        and last['action'] == {'type': 'notification_quiet', 'enabled': enabled}
+                        and last['consumed'] and view['feedback'] == feedback)
 
-        wait(quiet_applied, 'the original notification action was acknowledged and reports its state')
-        assert preference.read_bytes() == b'1\n'
-        visible_action(opening, 'system:dnd.on', 'quiet_after')
-        after = short_output['quiet_after']
-        status = after['row']['status_popup_geometry']
-        assert status['visible']
-        assert 0 <= status['x'] < status['x'] + status['width'] <= after['popup']['width']
-        assert 0 <= status['y'] < status['y'] + status['height'] <= after['popup']['height']
-        if not desk.remote:
-            capture(desk.session['display'], desk.session['xauthority'],
-                    run/'short-desktop-action-feedback.png', desk.session['host_window'])
+            wait(quiet_applied, 'the original notification action was acknowledged and reports its state')
+            assert preference.read_bytes() == (b'1\n' if enabled else b'0\n')
+            status = visible_feedback(opening, key, 'quiet_after' if enabled else 'quiet_off_after', feedback)
+            if enabled and not desk.remote:
+                capture(desk.session['display'], desk.session['xauthority'],
+                        run/'short-desktop-action-feedback.png', desk.session['host_window'])
+            return status
+
+        quiet_status = toggle_quiet(True)
         record('Do Not Disturb reports its outcome in the same short popup with the original action still visible')
+        if short_height == 240:
+            send('key', 'Up')
+            wait(ready, 'Up returns to the same search field')
+            toggle_quiet(False)
+            record('turning Do Not Disturb back off shows its new state without covering the selected action')
+            send('key', 'Up')
+            wait(ready, 'the same search accepts another desktop action')
+            action('> show desktop', 'system:desktop.show')
+            apply('Show Desktop', 'show_desktop', lambda s: s['desktop_shown'])
+            action('> switch desktop 4', 'system:workspace.4')
+            suffix = ' · Undo unavailable for this switch from Show Desktop.'
+            apply('Switch to Desktop 4', 'switch', lambda s: s['active'] == '4' and not s['desktop_shown'],
+                  feedback_suffix=suffix)
+            action('> switch desktop 1', 'system:workspace.1')
+            opening = shell()['switcher_ui']['catalog_actions']['opening']
+            send('key', 'Down')
+            feedback = 'Completed: Switch to Desktop 4' + suffix
+            visible_feedback(opening, 'system:workspace.1', 'switch_feedback', feedback)
+            resize(1280, 800)
+            resize(*narrow)
+            status = visible_feedback(opening, 'system:workspace.1', 'switch_feedback_after_resize', feedback)
+            assert state()['active'] == '4'
+            if not desk.remote:
+                assert status['height'] > quiet_status['height'], 'the longer feedback wraps on the short native output'
+                capture(desk.session['display'], desk.session['xauthority'],
+                        run/'short-desktop-action-wrapped-feedback.png', desk.session['host_window'])
+            record('the original workspace action and longer feedback stay visible together across resizing')
         return
 
     query('> switch desktop 99')
@@ -448,7 +490,11 @@ def main():
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--short-output', action='store_true', help='shrink a live desktop action and execute its visible undo')
+    parser.add_argument('--short-height', type=int, choices=(240, 280),
+                        help='native output height for --short-output (default: 280)')
     args = parser.parse_args()
+    if args.short_height is not None and not args.short_output:
+        parser.error('--short-height requires --short-output')
     base = ROOT/'.local/verification'/f'system-actions-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run, profile = base/'home', base/'session', base/'profile'
     home.mkdir(parents=True, mode=0o700)
@@ -494,7 +540,8 @@ def main():
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
                     exercise(HELPERS['Desktop'](run, session, control, remote), record,
-                             profile/'config/luma/notification-quiet', short_output=result['short_output'])
+                             profile/'config/luma/notification-quiet', short_output=result['short_output'],
+                             short_height=args.short_height or 280)
                 finally:
                     if remote:
                         remote.close(control)

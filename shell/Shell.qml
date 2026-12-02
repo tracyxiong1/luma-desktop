@@ -757,15 +757,17 @@ ApplicationWindow {
                         launcherButton, shellWindow.launcherPopupWidth, shellWindow.launcherPopupHeight)
                     readonly property bool compactLayout: width < 360
                     readonly property bool shortLayout: height < 260
+                    readonly property bool veryShortLayout: height < 140
                     readonly property bool shortActions: shortLayout && showingActions
-                    readonly property bool shortAppResults: height < 140 && searchMode === "app"
+                    readonly property bool shortAppResults: veryShortLayout && searchMode === "app"
                         && !showingActions && !automationMode
-                    readonly property bool shortFileResults: height < 140 && searchMode === "file"
+                    readonly property bool shortFileResults: veryShortLayout && searchMode === "file"
+                    readonly property bool shortSystemResults: veryShortLayout && searchMode === "system" && !automationMode
                     readonly property bool denseSearchResults: shortAppResults || shortFileResults
-                    readonly property bool compactResultRows: shortActions || denseSearchResults
+                    readonly property bool compactResultRows: shortActions || denseSearchResults || shortSystemResults
                     readonly property bool inlineSearch: shortLayout && !showingActions && !automationMode
                     padding: theme.tokens.space.section
-                    topPadding: shortFileResults ? theme.tokens.space.xxs
+                    topPadding: shortFileResults || shortSystemResults ? theme.tokens.space.xxs
                         : shortLayout ? theme.tokens.space.xs : padding
                     bottomPadding: topPadding
                     focus: true
