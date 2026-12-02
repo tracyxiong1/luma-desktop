@@ -25,7 +25,7 @@ GTK_TRANSFER_MINIMUM = (432, 160)
 
 
 def exercise(desk, remote, result, *, oversized_rotation=False, transfer_position=False, dock_hotplug=False,
-             hotplug_during_move=False, hotplug_during_resize=False, canvas_during_resize=None,
+             hotplug_during_move=False, hotplug_during_resize=False, resize_across_hotplug_seam=None, canvas_during_resize=None,
              cancel_canvas_resize=None, resize_fitted_window=None, resize_mode_change=None,
              resize_preview_hotplug=None):
     def output(height, width=1920, *, dual=True):
@@ -129,7 +129,7 @@ def exercise(desk, remote, result, *, oversized_rotation=False, transfer_positio
         exercise_resize_fitted_window(desk, result, original, right, output, state_of, capture)
         return
 
-    if hotplug_during_move or hotplug_during_resize or canvas_during_resize or cancel_canvas_resize:
+    if hotplug_during_move or hotplug_during_resize or resize_across_hotplug_seam or canvas_during_resize or cancel_canvas_resize:
         left, right = output(800)
         windows = (('notes', wait(lambda: window('org.luma.Probe'), 'the real Notes window')),
                    ('gtk', wait(lambda: window('Gtk_probe.py'), 'the real GTK window')))
@@ -139,6 +139,9 @@ def exercise(desk, remote, result, *, oversized_rotation=False, transfer_positio
                                           cancel=bool(cancel_canvas_resize))
         elif hotplug_during_resize:
             exercise_hotplug_during_resize(desk, result, left, windows, state_of, hotplug)
+        elif resize_across_hotplug_seam:
+            exercise_resize_across_hotplug_seam(desk, result, left, right, windows, state_of, hotplug, capture,
+                                                attach=resize_across_hotplug_seam == 'attach')
         else:
             exercise_hotplug_during_move(desk, result, left, right, windows, state_of, hotplug)
         return
@@ -523,17 +526,19 @@ def exercise_hotplug_during_move(desk, result, left, right, windows, state_of, h
         result['checks'].append(label+'_removed_output_cancels_the_old_drag_and_original_editor_accepts_input')
 
 
-def left_resize_handle(desk, window, output):
+def resize_handle(desk, window, output, edge='left'):
     if window['backend'] == 'wayland':
         def visible_handle():
             frame = SESSION['read'](desk.run/'qt-ime.json').get('chrome', {}).get('resizeFrame', {})
             if frame.get('visible') and (frame['width'], frame['height']) == (window['width'], window['height']):
-                return next(handle for handle in frame['handles'] if handle['name'] == 'left')
-        handle = wait(visible_handle, 'Notes presents its actual left resize handle')
+                return next(handle for handle in frame['handles'] if handle['name'] == edge)
+        handle = wait(visible_handle, f'Notes presents its actual {edge} resize handle')
         x = window['x'] + handle['x'] + handle['w'] // 2
         y = window['y'] + handle['y'] + handle['h'] // 2
-    else:
+    elif edge == 'left':
         x, y = window['x'] + 3, window['y'] + window['height'] // 2
+    else:
+        x, y = window['x'] + window['width'] // 2, window['y'] + 3
     return (output['x'] + round((x - output['x']) * output['scale']),
             round(y * output['scale']))
 
@@ -570,7 +575,7 @@ def exercise_canvas_during_resize(desk, result, windows, state_of, output, captu
         finally:
             desk.send('mouseup', 1)
         wait(lambda: not metrics()['pointer_grabbed'], 'the title drag releases')
-        pointer_x, pointer_y = left_resize_handle(desk, before, source)
+        pointer_x, pointer_y = resize_handle(desk, before, source)
         sample = observations[label] = dict(start=rect(before))
 
         def held(expected, description):
@@ -653,7 +658,7 @@ def exercise_resize_fitted_window(desk, result, original, wide, output, state_of
         assert fitted_width < size[0], (fitted_width, size)
         fitted = capture(action + '_fit_before_the_gesture', original, narrow, (fitted_width, size[1]))
         observation = evidence[action] = dict(fitted=rect(fitted))
-        x, y = left_resize_handle(desk, fitted, narrow)
+        x, y = resize_handle(desk, fitted, narrow)
         distance = 48
         desk.send('mousemove', x, y, 'mousedown', 1)
         try:
@@ -736,7 +741,7 @@ def exercise_resize_mode_change(desk, result, outputs, windows, state_of, captur
         if secondary:
             activate_window_menu(desk.control, desk.run, original['id'], desk.send)
         size = before['width'], before['height']
-        x, y = left_resize_handle(desk, before, initial)
+        x, y = resize_handle(desk, before, initial)
         sample = samples[label] = dict(before=rect(before))
         desk.send('mousemove', x, y, 'mousedown', 1)
         try:
@@ -768,7 +773,7 @@ def exercise_resize_mode_change(desk, result, outputs, windows, state_of, captur
         restored = capture(label + '_restored_after_returning_to_the_old_mode', original, returned, size)
         assert rect(restored) == rect(before) and restored['window_generation'] == original['window_generation']
         sample['returned'] = rect(restored)
-        x, y = left_resize_handle(desk, restored, returned)
+        x, y = resize_handle(desk, restored, returned)
         desk.send('mousemove', x, y, 'mousedown', 1)
         try:
             drag(x, y, 16, returned['scale'])
@@ -812,7 +817,7 @@ def exercise_resize_preview_hotplug(desk, result, left, right, windows, state_of
                       and not w['layout_pending'] else None, 'the original window is active during the preview')
         size = before['width'], before['height']
         sample = observations[label] = dict(before=rect(before))
-        x, y = left_resize_handle(desk, before, trial)
+        x, y = resize_handle(desk, before, trial)
         desk.send('mousemove', x, y, 'mousedown', 1)
         try:
             drag_edge(x, y, 44, trial['scale'])
@@ -854,7 +859,7 @@ def exercise_resize_preview_hotplug(desk, result, left, right, windows, state_of
         wait(lambda: (m := metrics())['pointer_buttons_pressed'] == 0 and not m['pointer_grabbed'],
              'the original press drains')
         current = state_of(original)
-        x, y = left_resize_handle(desk, current, primary)
+        x, y = resize_handle(desk, current, primary)
         desk.send('mousemove', x, y, 'mousedown', 1)
         try:
             drag_edge(x, y, 20, primary['scale'])
@@ -867,6 +872,57 @@ def exercise_resize_preview_hotplug(desk, result, left, right, windows, state_of
         second = outputs[1] if attach else hotplug(True)[1]
         assert (second['scale'], second['rotation']) == (right['scale'], right['rotation'])
         result['checks'].append(label + '_rolls_back_a_held_resize_when_hotplug_reverts_the_primary_scale')
+
+
+def exercise_resize_across_hotplug_seam(desk, result, left, right, windows, state_of, hotplug, capture, *, attach):
+    def rect(window):
+        return [window[key] for key in RECT]
+
+    right_half_x = left['physical_width'] + 100
+    previous_scale, next_scale = (1, right['scale']) if attach else (right['scale'], 1)
+    samples = result['resize_across_hotplug_seam_samples'] = {}
+    for label, original in windows:
+        primary = hotplug(not attach)[0]
+        activate_window_menu(desk.control, desk.run, original['id'], desk.send)
+        before = wait(lambda: w if (w := state_of(original)) and w['active']
+                      and not w['layout_pending'] else None, 'the initial primary window is active')
+        x, y = resize_handle(desk, before, primary, 'top')
+        # A multiple of four maps to whole host pixels at both 100% and 125%.
+        logical_y = ((y + 23) // 4) * 4
+        physical_y = round(logical_y * previous_scale)
+        sample = samples[label] = dict(before=rect(before), pointer_before=[x, y],
+                                       pointer_across_seam=[right_half_x, physical_y])
+
+        def held_at(delta):
+            expected = [before['x'], before['y'] + delta, before['width'], before['height'] - delta]
+
+            def matches():
+                current = rect(state_of(original))
+                sample['last_observed'] = current
+                return current == expected
+
+            wait(matches, f'{label} top edge follows {delta} logical pixels of actual motion')
+            return expected
+
+        desk.send('mousemove', x, y, 'mousedown', 1)
+        try:
+            desk.send('sleep', .12, 'mousemove', right_half_x, physical_y)
+            held = held_at(logical_y - y)
+            sample['held_before_hotplug'] = held
+            primary = hotplug(attach)[0]
+            sample['held_after_hotplug'] = rect(state_of(original))
+            assert sample['held_after_hotplug'] == held, sample
+            metrics = desk.control.request('metrics')
+            assert metrics['pointer_grabbed'] and metrics['pointer_buttons_pressed'] == 1, metrics
+            desk.send('mousemove', right_half_x, physical_y + 35)
+            final_rect = held_at(logical_y - y + round(35 / next_scale))
+            sample['held_after_new_motion'] = final_rect
+        finally:
+            desk.send('mouseup', 1)
+        wait(lambda: not desk.control.request('metrics')['pointer_grabbed'], 'the original resize releases')
+        final = capture(label + '_committed_after_hotplug', original, primary, tuple(final_rect[2:]))
+        assert rect(final) == final_rect and final['window_generation'] == original['window_generation'], final
+        result['checks'].append(label + '_resizes_the_same_primary_window_after_remapping_the_pointer')
 
 
 def exercise_hotplug_during_resize(desk, result, left, windows, state_of, hotplug):
@@ -897,7 +953,7 @@ def exercise_hotplug_during_resize(desk, result, left, windows, state_of, hotplu
             desk.send('mouseup', 1)
         wait(lambda: not metrics()['pointer_grabbed'], 'title drag releases')
         before = state_of(original)
-        x, y = left_resize_handle(desk, before, primary)
+        x, y = resize_handle(desk, before, primary)
         sample = observations[label] = dict(before=rect(before), pointer=[x, y])
         desk.send('mousemove', x, y, 'mousedown', 1)
         try:
@@ -940,7 +996,7 @@ def exercise_hotplug_during_resize(desk, result, left, windows, state_of, hotplu
         activate_window_menu(desk.control, desk.run, original['id'], desk.send, operation='move_to_other_display')
         moved = wait(lambda: row if (row := state_of(original)) and row['x'] >= right['x']
                      and not row['layout_pending'] else None, 'the original window commits on the secondary')
-        x, y = left_resize_handle(desk, moved, right)
+        x, y = resize_handle(desk, moved, right)
         desk.send('mousemove', x, y, 'mousedown', 1)
         try:
             drag(x, y, 35)
@@ -1361,6 +1417,8 @@ def main():
     modes.add_argument('--dock-hotplug', action='store_true', help='check Dock input during secondary wallpaper replacement')
     modes.add_argument('--hotplug-during-move', action='store_true', help='change output topology while holding the original title drag')
     modes.add_argument('--hotplug-during-resize', action='store_true', help='change output topology while holding a window edge')
+    modes.add_argument('--resize-across-hotplug-seam', choices=('attach', 'detach'),
+                       help='keep resizing a primary window while the held pointer is over the secondary half')
     modes.add_argument('--canvas-during-resize', choices=('primary', 'secondary'),
                        help='change the dual-output canvas width while holding a window edge')
     modes.add_argument('--cancel-canvas-resize', choices=('primary', 'secondary'),
@@ -1392,6 +1450,7 @@ def main():
     result = dict(passed=False, remote=args.remote_input, oversized_rotation=args.oversized_rotation,
                   dock_hotplug=args.dock_hotplug, hotplug_during_move=args.hotplug_during_move,
                   hotplug_during_resize=args.hotplug_during_resize,
+                  resize_across_hotplug_seam=args.resize_across_hotplug_seam,
                   canvas_during_resize=args.canvas_during_resize,
                   cancel_canvas_resize=args.cancel_canvas_resize,
                   resize_fitted_window=args.resize_fitted_window,
@@ -1406,7 +1465,7 @@ def main():
         flags += ('--max-output-size', '3200x2400')
     environment = None
     if not (args.oversized_rotation or args.transfer_position or args.dock_hotplug
-            or args.hotplug_during_move or args.hotplug_during_resize or args.canvas_during_resize
+            or args.hotplug_during_move or args.hotplug_during_resize or args.resize_across_hotplug_seam or args.canvas_during_resize
             or args.cancel_canvas_resize or args.resize_fitted_window or args.resize_mode_change
             or args.resize_preview_hotplug):
         environment = {'LUMA_GTK_MIN_SIZE': 'x'.join(map(str, GTK_TRANSFER_MINIMUM))}
@@ -1435,6 +1494,7 @@ def main():
                                  oversized_rotation=args.oversized_rotation, transfer_position=args.transfer_position,
                                  dock_hotplug=args.dock_hotplug, hotplug_during_move=args.hotplug_during_move,
                                  hotplug_during_resize=args.hotplug_during_resize,
+                                 resize_across_hotplug_seam=args.resize_across_hotplug_seam,
                                  canvas_during_resize=args.canvas_during_resize,
                                  cancel_canvas_resize=args.cancel_canvas_resize,
                                  resize_fitted_window=args.resize_fitted_window, resize_mode_change=args.resize_mode_change,

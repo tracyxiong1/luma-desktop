@@ -76,11 +76,11 @@ impl Luma {
         let cancel_resize = scale_changed && primary_resize.is_some();
         // Protect the primary resize through the output refresh. If the trial
         // changes its coordinates, restore the original extent after refresh.
-        let held_window = primary_resize.or_else(|| {
+        let held_window = primary_resize.clone().or_else(|| {
             self.with_held_floating_move(|_, window| window.clone())
                 .filter(|window| !scale_changed && self.window_output(window) == Some(&primary))
         });
-        let host_position = if held_window.is_none() || cancel_resize {
+        let host_position = if held_window.is_none() || primary_resize.is_some() {
             self.pointer_host_position()
         } else {
             None
@@ -272,6 +272,13 @@ impl Luma {
         self.refresh_output_surfaces();
         if cancel_resize {
             self.cancel_resize_for_output_change();
+        } else if let Some((window, pointer)) = primary_resize
+            .as_ref()
+            .zip(host_position.and_then(|pixel| self.host_to_logical(pixel)))
+        {
+            // The held pointer can be over the portion of the canvas whose
+            // scale or rotation changed even when the resize's output did not.
+            self.rebase_held_resize(window, Point::default(), Some(pointer));
         }
         if connected {
             self.restore_reopened_secondary_windows();
