@@ -1352,6 +1352,12 @@ ApplicationWindow {
                                 if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
                                     focusResult(event.key === Qt.Key_Home ? 0 : count - 1)
                                     event.accepted = true
+                                } else if (currentItem && (event.key === Qt.Key_PageUp || event.key === Qt.Key_PageDown)
+                                        && !(event.modifiers & (Qt.ShiftModifier | Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) {
+                                    const direction = event.key === Qt.Key_PageUp ? -1 : 1
+                                    const rowsPerPage = Math.max(1, Math.floor((height + spacing) / (currentItem.height + spacing)))
+                                    focusResult(currentIndex + direction * rowsPerPage)
+                                    event.accepted = true
                                 } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter || event.key === Qt.Key_Space) {
                                     event.accepted = true
                                     if (!event.isAutoRepeat && !applicationDirectory.keyboardHandle.length)

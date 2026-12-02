@@ -212,12 +212,53 @@ def exercise_compact(desk, record, evidence, *, live_resize, short_output=False)
                     return box
         return wait(settled, label, 3)
 
+    def focused_result(index, *, opening=None):
+        def selected():
+            view = shell()['switcher_ui']['catalog_actions']
+            if (view['opening'] and (opening is None or view['opening'] == opening)
+                    and view['result_desktop_id'] == entries[index] and view['result_focused']
+                    and view['result_in_view'] and view['result_popup_geometry']):
+                return view
+
+        return wait(selected, f'catalog result {index + 1} has actual focus and is fully visible')
+
+    def press_and_page(expected, opening):
+        desk.send('keydown', 'Return')
+        try:
+            wait(lambda: shell()['launch_actions']['presses'] == 1, 'Return arms exactly one catalog launch')
+            desk.send('key', 'Page_Down')
+            selected = focused_result(expected, opening=opening)
+            wait(lambda: shell()['launch_actions']['presses'] == 0, 'paging revokes the held launch')
+        finally:
+            desk.send('keyup', 'Return')
+        launches = helpers.read(run/'application-service-state.json')['launches']
+        assert not any(launch['desktop_id'] in entries for launch in launches)
+        return selected
+
     resize(1280, 800)
     note = desk.open_app('Notes', 'org.luma.Probe', desktop_id='org.luma.Notes.desktop')
     first = open_launcher()
     assert first['width'] == 480, first
     search()
-    desk.send('key', 'Down', 'End')
+    desk.send('key', 'Down')
+    if live_resize:
+        first_result = focused_result(0)
+        opening = first_result['opening']
+        desk.send('key', 'Down')
+        second_result = focused_result(1, opening=opening)
+        first_row = first_result['result_popup_geometry']
+        stride = second_result['result_popup_geometry']['y'] - first_row['y']
+        gap = stride - first_row['height']
+        wide_step = int((first_result['result_viewport']['height'] + gap) // stride)
+        assert gap >= 0 and 1 < wide_step < len(entries), (gap, wide_step)
+        desk.send('key', 'Home')
+        focused_result(0, opening=opening)
+        destination = press_and_page(wide_step, opening)
+        desk.send('key', 'Page_Up')
+        focused_result(0, opening=opening)
+        evidence['wide_paging'] = dict(step=wide_step, start=first_result, end=destination)
+        record('wide Launcher pages by the visible results and revokes the held activation')
+    desk.send('key', 'End')
     if live_resize:
         def original_result():
             view = shell()['switcher_ui']['catalog_actions']
@@ -259,6 +300,21 @@ def exercise_compact(desk, record, evidence, *, live_resize, short_output=False)
 
     row = wait(last_result, 'the last result is fully visible with an untruncated title')
     record('the last result retains its full title and focus in the compact list')
+    if live_resize:
+        press_and_page(len(entries) - 1, opening)
+        desk.send('key', 'Home')
+        compact_first = focused_result(0, opening=opening)
+        compact_stride = compact_first['result_popup_geometry']['height'] + gap
+        compact_step = max(1, int((compact_first['result_viewport']['height'] + gap) // compact_stride))
+        assert compact_step < wide_step, (compact_step, wide_step)
+        desk.send('key', 'Page_Down')
+        destination = focused_result(compact_step, opening=opening)
+        desk.send('key', 'Page_Up')
+        focused_result(0, opening=opening)
+        evidence['compact_paging'] = dict(step=compact_step, start=compact_first, end=destination)
+        desk.send('key', 'End')
+        row = wait(last_result, 'the final result remains fully visible after paging')
+        record('resized Launcher pages by the compact viewport and revokes held activation at the end')
     if short_output:
         def first_result_with_detail():
             view = shell()['switcher_ui']['catalog_actions']
