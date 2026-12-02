@@ -2829,6 +2829,16 @@ ApplicationWindow {
                                     }
                                     Qt.callLater(shellWindow.recordSwitcherUi)
                                 }
+                                function pageWindows(direction) {
+                                    const index = Math.max(0, windowList.currentIndex)
+                                    const item = windowItems.itemAt(index)
+                                    if (!item || item.height <= 0) return
+                                    const top = windowFlick.mapToItem(windowMenuViewport.contentItem, 0, 0).y
+                                    const height = Math.min(windowFlick.height, windowMenuViewport.height - top)
+                                    const step = Math.max(1, Math.floor((height + windowList.spacing)
+                                        / (item.height + windowList.spacing)))
+                                    choose(Math.max(0, Math.min(windowItems.count - 1, index + direction * step)))
+                                }
                                 function tabWindows(direction) {
                                     const controls = []
                                     for (const group of [windowItems, windowStateItems]) {
@@ -2869,6 +2879,13 @@ ApplicationWindow {
                                         event.accepted = true
                                         if (!pendingAction.length)
                                             choose(event.key === Qt.Key_Home ? 0 : windowItems.count - 1)
+                                        return true
+                                    }
+                                    if (!showingDesktopActions && windowItems.count
+                                            && (event.key === Qt.Key_PageUp || event.key === Qt.Key_PageDown)) {
+                                        event.accepted = true
+                                        if (!pendingAction.length)
+                                            pageWindows(event.key === Qt.Key_PageUp ? -1 : 1)
                                         return true
                                     }
                                     if (!showingDesktopActions && (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab)) {

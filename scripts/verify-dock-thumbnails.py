@@ -455,11 +455,27 @@ def exercise_compact(base, desk, record, result):
                      and row['visible'] and row['native_focused'] and len(row['items']) == count), None)
 
     def open_menu():
-        entry = wait(lambda: next((row['geometry'] for row in ui()['dock_buttons'] if row['application'] == application
-                                  and row['window_count'] == count), None), 'the real Dock entry has all ten windows')
+        def target():
+            state = ui()
+            entry = next((row for row in state['dock_buttons'] if row['application'] == application
+                          and row['window_count'] == count), None)
+            if not entry:
+                return None
+            button = next((control['geometry'] for control in state['dock_controls']
+                           if control['key'] == entry['key'] and control['in_view']), None)
+            if not button:
+                return None
+            grip = entry['pin_grip']
+            left = max(button['x'], grip['x'] + grip['width']) if grip['visible'] else button['x']
+            right = button['x'] + button['width']
+            if left < right:
+                return ((left + right) / 2, button['y'] + button['height'] / 2)
+
+        x, y = wait(target, 'the real activation area for the Dock entry with all ten windows')
         tray = wait(dock, 'the actual Dock is visible')
-        desk.send('mousemove', round(tray['x']+entry['x']+min(12, entry['width']/4)),
-                  round(tray['y']+entry['y']+entry['height']/2), 'click', 3)
+        offset = tray['geometry_offset']
+        desk.send('mousemove', round(tray['x'] - offset['x'] + x),
+                  round(tray['y'] - offset['y'] + y), 'click', 3)
         return wait(lambda: row if (row := menu()) and row['items'][0]['focused'] else None,
                     'the native Dock window menu focuses its first actual row')
 
@@ -472,6 +488,54 @@ def exercise_compact(base, desk, record, result):
                         and 28 <= box['y'] < box['y']+box['height'] <= tray['y']):
                     return box
         return wait(fitted, label, 4)
+
+    def verify_pages(opened, *, hold_return=False, preview=False):
+        def selected(index):
+            def focused():
+                row = menu()
+                if row:
+                    result['last_page_observed'] = dict(expected=index, index=row['current_index'],
+                                                        opening=row['opening'])
+                    item = row['items'][index]
+                    if row['opening'] == opened['opening'] and item['focused'] and item['in_view']:
+                        return item
+            return wait(focused, f'the unchanged window menu focuses visible row {index}')
+
+        selected(0)
+        first_page = menu()['items']
+        step = next((item['index'] for item in first_page if not item['in_view']), len(first_page))
+        assert step > 0
+        last = len(first_page) - 1
+        desk.send('key', 'Page_Up')
+        if hold_return:
+            desk.send('keydown', 'Return')
+        try:
+            desk.send('key', 'Page_Down')
+            target = selected(min(step, last))
+        finally:
+            if hold_return:
+                desk.send('keyup', 'Return')
+        if preview:
+            wait(lambda: str((desk.state().get('dock_thumbnail') or {}).get('window')) == target['window'],
+                 'the live preview follows the paged window')
+
+        visited = [0, target['index']]
+        while visited[-1] < last:
+            desk.send('key', 'Page_Down')
+            visited.append(selected(min(last, visited[-1] + step))['index'])
+        desk.send('key', 'Page_Down')
+        desk.send('key', 'Page_Up')
+        visited.append(selected(max(0, last - step))['index'])
+        while visited[-1] > 0:
+            desk.send('key', 'Page_Up')
+            visited.append(selected(max(0, visited[-1] - step))['index'])
+        desk.send('key', 'Page_Up')
+        desk.send('key', 'Page_Down')
+        selected(min(step, last))
+        desk.send('key', 'Home')
+        selected(0)
+        record('Page Up and Page Down follow the visible window rows and stop at both ends',
+               step=step, visited=visited, retired_confirmation=hold_return, live_preview_checked=preview)
 
     resize(1280, 800)
     first = desk.open_app('Window Menu Probe', app_id, desktop_id=desktop_id)
@@ -507,6 +571,7 @@ def exercise_compact(base, desk, record, result):
     wait(lambda: (row := menu()) and row['items'][0]['focused'],
          'keyboard control returns to the first row with the pointer still in the list')
     record('real pointer motion and keyboard input each select the intended original row')
+    verify_pages(menu(), hold_return=True)
 
     def select_row(index):
         for step in range(1, index+1):
@@ -569,6 +634,10 @@ def exercise_compact(base, desk, record, result):
         assert action['window'] == last['window']
 
     focused_action('Tab', 'minimize')
+    desk.send('key', 'Page_Down')
+    wait(lambda: (row := menu()) and row['items'][-1]['focused'] and row['items'][-1]['in_view'],
+         'paging from the action grid at the lower limit returns to its selected window')
+    focused_action('Tab', 'minimize')
     desk.send('key', 'Home')
     wait(lambda: (row := menu()) and row['items'][0]['focused'] and row['items'][0]['in_view'],
          'Home returns from the action grid to the first window')
@@ -601,6 +670,7 @@ def exercise_compact(base, desk, record, result):
     assert bounds('expanded', 640)['width'] == 280
     wait(lambda: str((desk.state().get('dock_thumbnail') or {}).get('window')) == wide['items'][0]['window'],
          'the original preview returns at the larger size')
+    verify_pages(wide, preview=True)
     desk.send('key', 'Escape')
     wait(lambda: not popup() and any(str(row['id']) == last['window'] and row['active'] for row in windows()),
          'Escape returns focus to the original window')
@@ -702,6 +772,9 @@ def main():
             assert releases.validate(name) == (product, manifest)
         record('isolated session retires and reference display identity remains intact')
         result['passed'] = True
+    except Exception as error:
+        result['error'] = str(error) or repr(error)
+        raise
     finally:
         (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
         print(base, flush=True)
