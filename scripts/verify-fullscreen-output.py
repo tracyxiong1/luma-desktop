@@ -49,6 +49,10 @@ def exercise(desk, fixture, result, record):
     original = layout(0, False)
     result['original'] = original
 
+    if result['resize_hotplug']:
+        exercise_resize_hotplug(desk, client, send, window, original, result, record)
+        return
+
     if result['single_output']:
         output, = outputs
         assert output['name'] == 'winit' and output['scale'] == 1
@@ -779,20 +783,142 @@ def exercise(desk, fixture, result, record):
     record('a window can request a named fullscreen output before its first buffer and then leave fullscreen')
 
 
+def exercise_resize_hotplug(desk, client, send, window, original, result, record):
+    def hotplug(connected):
+        reply = (desk.remote.set_secondary_connected(connected) if desk.remote else
+                 desk.control.request('set_virtual_secondary_connected', connected=connected))
+        assert reply['status'] == 'accepted', reply
+        return wait(lambda: outputs if len(outputs := desk.state()['outputs']) == (2 if connected else 1)
+                    and outputs[0]['configuration_id'] == reply['configuration_id'] else None,
+                    'the requested virtual output topology is applied')
+
+    def point(output, x, y):
+        return output['x'] + round((x - output['x']) * output['scale']), round(y * output['scale'])
+
+    def state():
+        return client()['windows'][0]
+
+    def start_pointer_operation(output, x, y, operation):
+        at = point(output, x, y)
+        presses = state()['presses']
+        desk.send('mousemove', *at, 'mousedown', 1)
+        try:
+            wait(lambda: state()['presses'] == presses + 1, 'the protocol client receives the real press')
+            send(operation + ' 0')
+        except Exception:
+            desk.send('mouseup', 1)
+            raise
+
+    width, height = 1920, 800
+    if desk.remote:
+        reply = desk.remote.configure_output(width, height, 1)
+        assert reply['status'] == 'accepted', reply
+        wait(lambda: desk.state()['output_canvas']['presented_configuration_id'] == reply['configuration_id'],
+             'the authenticated viewer presents the requested canvas dimensions')
+    else:
+        desk.send('windowsize', '--sync', desk.session['host_window'], width, height)
+    left, right = wait(lambda: outputs if len(outputs := desk.state()['outputs']) == 2
+                       and outputs[0]['physical_width'] == width // 2
+                       and outputs[0]['physical_height'] == height else None, 'both virtual outputs are ready')
+
+    reconnect = result['resize_hotplug'] == 'reconnect'
+    if reconnect:
+        source, = hotplug(False)
+        x, y, w, _ = rect(window(0))
+        target = left['work_area']['width'] + 60 - w
+        start_pointer_operation(source, x + 70, y + 60, 'move')
+        try:
+            for step in (1, 2, 3):
+                desk.send('sleep', .08, 'mousemove', *point(source, x + 70 + round((target - x) * step / 3), y + 60))
+            wait(lambda: window(0)['x'] == target, 'the client moves across the future work area edge')
+        finally:
+            desk.send('mouseup', 1)
+        wait(lambda: not desk.control.request('metrics')['pointer_grabbed'], 'the title drag releases')
+    else:
+        source = right
+        activate_window_menu(desk.control, desk.run, original['id'], desk.send, operation='move_to_other_display')
+        wait(lambda: (w := window(0)) and not w['layout_pending'] and w['x'] >= right['x']
+             and state()['preferred_scale'] == round(right['scale'] * 120), 'the same client paints on the secondary')
+
+    x, y, width, height = rect(window(0))
+    px, py = x + 72, y + 60
+    steps = [(20, 16), (40, 28), (60, 36)]
+    before = result['resize_before'] = rect(window(0))
+    start_pointer_operation(source, px, py, 'resize')
+    try:
+        wait(lambda: state()['resizing'], 'the server starts the real resize')
+        dx, dy = steps[0]
+        desk.send('mousemove', *point(source, px + dx, py + dy))
+        painted = wait(lambda: w if (w := window(0)) and rect(w) == [x+dx, y+dy, width-dx, height-dy]
+                       else None, 'the first resized frame is painted')
+        result['resize_painted'] = rect(painted)
+        send('hold 0')
+        for dx, dy in steps[1:]:
+            count = state()['configures']
+            desk.send('mousemove', *point(source, px + dx, py + dy))
+            wait(lambda: state()['configures'] > count, 'a newer real resize configure reaches the client')
+    finally:
+        desk.send('mouseup', 1)
+    wait(lambda: not state()['resizing'] and not desk.control.request('metrics')['pointer_grabbed'],
+         'the release configure is received without painting its buffer')
+    destinations = hotplug(reconnect)
+    area = destinations[0]['work_area']
+    shift_x = area['x'] - source['work_area']['x']
+    shift_y = area['y'] - source['work_area']['y']
+    current = window(0)
+    result['resize_after_hotplug'] = rect(current)
+    assert current['id'] == original['id'] and current['buffer'] == painted['buffer'], current
+    dx, dy = steps[0]
+    assert rect(current) == [x+shift_x+dx, y+shift_y+dy, width-dx, height-dy], result
+    wait(lambda: desk.state()['output_canvas']['presented_configuration_id'] == destinations[0]['configuration_id'],
+         'the new topology is presented while the client still holds its final frame')
+    assert rect(window(0)) == rect(current) and window(0)['buffer'] == current['buffer']
+    record('changing topology keeps the already painted resize frame in the current output coordinates')
+
+    send('ack_first 0')
+    dx, dy = steps[1]
+    early = window(0)
+    result['resize_earlier_commit'] = rect(early)
+    assert rect(early) == [x+shift_x+dx, y+shift_y+dy, width-dx, height-dy], result
+    send('ack_without_buffer 0')
+    empty = window(0)
+    assert (rect(empty), empty['buffer']) == (rect(early), early['buffer']), empty
+    record('a late resize frame keeps its opposite edge and an empty acknowledgement keeps the painted frame')
+
+    send('draw_held 0')
+    dx, dy = steps[2]
+    fitted_x = min(x+shift_x+dx, area['x']+area['width']-(width-dx))
+    wanted = [fitted_x, y+shift_y+dy, width-dx, height-dy]
+    final = wait(lambda: w if (w := window(0)) and rect(w) == wanted and not w['layout_pending']
+                 and [w['buffer'][axis] for axis in ('width', 'height')] == wanted[2:] else None,
+                 'the final frame is fitted on the current primary')
+    result['resize_final_commit'] = rect(final)
+    assert (final['id'], final['pid'], final['window_generation']) == (
+        original['id'], original['pid'], original['window_generation']), (before, final)
+    presses = state()['presses']
+    desk.send('mousemove', *point(destinations[0], final['x']+72, final['y']+60), 'click', 1)
+    wait(lambda: state()['presses'] == presses + 1, 'the same client accepts a fresh click after its final resize')
+    record('the final resize buffer fits the current primary and the original window remains mapped')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--secondary-scale', type=float, choices=(1, 1.25, 1.5, 2), default=1)
     mode.add_argument('--single-output', action='store_true')
+    mode.add_argument('--resize-hotplug', choices=('reconnect', 'disconnect'),
+                      help='change the connectors before a released resize buffer is committed')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE','NAME'))
     args = parser.parse_args()
+    if args.resize_hotplug:
+        args.secondary_scale = 1.25
     base = Path(tempfile.mkdtemp(prefix='fullscreen-output-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     home, run = base/'home', base/'live'
     home.mkdir(mode=0o700)
     result = dict(passed=False, remote_input=args.remote_input, secondary_scale=args.secondary_scale,
-                  single_output=args.single_output, checks=[])
+                  single_output=args.single_output, resize_hotplug=args.resize_hotplug, checks=[])
     refs = [Path('/tmp/.X11-unix/X1'),Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in refs]
 
@@ -807,7 +933,9 @@ def main():
         result['source_sha256'] = {
             name: hashlib.sha256((product/name).read_bytes()).hexdigest()
             for name in ('crates/luma-compositor/src/window_layout.rs','crates/luma-compositor/src/handlers/xdg_shell.rs',
-                         'crates/luma-compositor/src/handlers/scaling.rs','crates/luma-compositor/src/focus.rs')
+                         'crates/luma-compositor/src/handlers/scaling.rs','crates/luma-compositor/src/focus.rs',
+                         'crates/luma-compositor/src/grabs/resize_grab.rs',
+                         'crates/luma-compositor/src/winit/virtual_secondary.rs')
         }
         result['verifier_sha256'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
         result['client_source_sha256'] = hashlib.sha256((ROOT/'tests/clients/modal_protocol.c').read_bytes()).hexdigest()

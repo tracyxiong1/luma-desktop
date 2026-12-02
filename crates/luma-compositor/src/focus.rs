@@ -687,6 +687,18 @@ impl Luma {
     }
 
     pub fn cancel_window_interactions(&mut self, window: &Window) {
+        self.cancel_window_interactions_inner(window, false);
+    }
+
+    pub(crate) fn cancel_window_interactions_for_output_hotplug(&mut self, window: &Window) {
+        self.cancel_window_interactions_inner(window, true);
+    }
+
+    fn cancel_window_interactions_inner(
+        &mut self,
+        window: &Window,
+        preserve_released_resize: bool,
+    ) {
         use crate::grabs::{MoveSurfaceGrab, ResizeSurfaceGrab};
         use smithay::{
             desktop::{find_popup_root_surface, PopupManager},
@@ -769,7 +781,10 @@ impl Luma {
             }
             pointer.frame(self);
         }
-        if window.toplevel().is_some() {
+        if window.toplevel().is_some()
+            && !(preserve_released_resize
+                && crate::grabs::resize_grab::waiting_for_final_frame(&surface))
+        {
             crate::grabs::resize_grab::cancel(&surface);
         }
         self.refresh_modal_pointer();

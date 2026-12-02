@@ -148,11 +148,17 @@ impl Luma {
                 self.update_window_scale(&window);
                 continue;
             }
-            if let Some(location) = self
-                .space
-                .element_location(&window)
-                .filter(|_| held_resize.as_ref() != Some(&window) && !self.is_shell(&window))
-            {
+            let waiting_for_resize = window.toplevel().is_some_and(|top| {
+                crate::grabs::resize_grab::defer_released_resize_reflow(
+                    top.wl_surface(),
+                    Default::default(),
+                )
+            });
+            if let Some(location) = self.space.element_location(&window).filter(|_| {
+                !waiting_for_resize
+                    && held_resize.as_ref() != Some(&window)
+                    && !self.is_shell(&window)
+            }) {
                 // Keep ordinary floating windows above the reserved Dock area,
                 // using the same bounds as restore. Fullscreen keeps the full
                 // output; unmanaged X11 popups retain their previous bounds.

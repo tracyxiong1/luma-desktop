@@ -13,7 +13,7 @@ use smithay::{
 };
 
 use super::{create_output, update_mode, virtual_output_seam, SECONDARY_NAME};
-use crate::{window_state::fit_window_origin, Luma};
+use crate::{grabs::resize_grab, window_state::fit_window_origin, Luma};
 
 const OUTPUT_GLOBAL_GRACE: Duration = Duration::from_secs(5);
 const MAX_RETIRED_GLOBALS: usize = 32;
@@ -154,7 +154,7 @@ impl Luma {
             })
             .collect();
         for (window, _) in &affected {
-            self.cancel_window_interactions(window);
+            self.cancel_window_interactions_for_output_hotplug(window);
         }
 
         self.cancel_touch_sequence();
@@ -199,12 +199,22 @@ impl Luma {
             fit_window_origin(rect, work_area)
         };
         let fit_window = |state: &mut Self, window: &Window, position| {
-            let mut rect = Rectangle::new(position, window.geometry().size);
-            if state.can_restore_floating_position(window) {
-                rect.loc += work_area_shift;
+            let floating = state.can_restore_floating_position(window);
+            let displacement = if floating {
+                work_area_shift
+            } else {
+                Point::from((-origin, 0))
+            };
+            let rect = Rectangle::new(position + displacement, window.geometry().size);
+            // Move the painted frame and its resize anchor by the same output offset.
+            if window.toplevel().is_some_and(|top| {
+                resize_grab::defer_released_resize_reflow(top.wl_surface(), displacement)
+            }) {
+                rect.loc
+            } else if floating {
                 state.restore_floating_position(window, rect, work_area)
             } else {
-                fit(rect)
+                fit_window_origin(rect, work_area)
             }
         };
         for (window, _) in &affected {

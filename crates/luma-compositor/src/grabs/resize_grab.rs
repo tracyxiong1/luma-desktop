@@ -452,6 +452,40 @@ pub(crate) fn in_progress(surface: &WlSurface) -> bool {
     })
 }
 
+pub(crate) fn waiting_for_final_frame(surface: &WlSurface) -> bool {
+    compositor::with_states(surface, |states| {
+        states
+            .data_map
+            .get::<RefCell<ResizeSurfaceState>>()
+            .is_some_and(|state| {
+                matches!(
+                    *state.borrow(),
+                    ResizeSurfaceState::WaitingForLastCommit { .. }
+                )
+            })
+    })
+}
+
+pub(crate) fn defer_released_resize_reflow(
+    surface: &WlSurface,
+    displacement: Point<i32, Logical>,
+) -> bool {
+    ResizeSurfaceState::with(surface, |state| {
+        if let ResizeSurfaceState::WaitingForLastCommit {
+            initial_rect,
+            frame,
+            ..
+        } = state
+        {
+            initial_rect.loc += displacement;
+            frame.deferred_output_reflow = true;
+            true
+        } else {
+            false
+        }
+    })
+}
+
 pub(crate) fn defer_output_reflow(surface: &WlSurface) -> bool {
     ResizeSurfaceState::with(surface, |state| match state {
         ResizeSurfaceState::Resizing { frame, .. }
@@ -652,8 +686,10 @@ pub fn handle_commit(data: &mut Luma, surface: &WlSurface, painted: bool) -> Opt
     if edges.contains(ResizeEdge::TOP) {
         anchored.y = initial_rect.loc.y + initial_rect.size.h - size.h;
     }
-    if reflow && data.can_restore_floating_position(&window) {
-        if let Some(area) = data.window_work_area(&window) {
+    if reflow {
+        if !data.can_restore_floating_position(&window) {
+            anchored = data.clamp_window_location(&window, anchored);
+        } else if let Some(area) = data.window_work_area(&window) {
             // The offset from the output change described the old buffer.
             // Use the geometry from the just-completed drag as the preference.
             data.floating_position_offsets.remove(&window);
