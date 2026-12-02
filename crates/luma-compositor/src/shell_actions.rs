@@ -604,6 +604,7 @@ pub(crate) struct ActivationAuthority {
 pub struct PendingActivation {
     pub window: Window,
     pub(crate) authority: Option<ActivationAuthority>,
+    pub(crate) close_after_restore: bool,
 }
 
 impl Luma {
@@ -623,7 +624,14 @@ impl Luma {
                 self.shell_actions.results.iter().any(|r| {
                     r.origin == a.origin
                         && r.request.id == a.action_id
-                        && matches!(r.request.action, Action::ActivateWindow(_))
+                        && matches!(
+                            r.request.action,
+                            Action::ActivateWindow(_)
+                                | Action::SetWindowState {
+                                    operation: WindowOperation::Close,
+                                    ..
+                                }
+                        )
                 })
             });
         if cancel {
@@ -706,6 +714,37 @@ impl Luma {
     ) {
         self.shell_actions.finish(authority, state);
         self.launch_intents.finish_foreground(authority, state);
+    }
+
+    fn close_from_window_menu(
+        &mut self,
+        window: &Window,
+        authority: ActivationAuthority,
+    ) -> ActionState {
+        let minimized = self.minimized_windows.contains_key(window);
+        if !minimized && !self.request_window_close(window) {
+            return ActionState::Failed;
+        }
+        let return_target = self.remote_focus_target();
+        let focus = self.activate_with_authority(window, Some(authority));
+        if minimized && matches!(focus, ActionState::Applied | ActionState::Deferred) {
+            return self.close_after_activation(window, focus);
+        }
+        if focus == ActionState::Deferred {
+            // The ordinary close already reached the client. A later restore
+            // must not change its result or take focus.
+            self.cancel_pending_activation();
+        }
+        if focus != ActionState::Applied {
+            if let Some(target) = return_target {
+                self.restore_remote_focus(target);
+            }
+        }
+        if minimized {
+            focus
+        } else {
+            ActionState::Submitted
+        }
     }
 
     pub(crate) fn shell_action(
@@ -1177,33 +1216,19 @@ impl Luma {
             self.launch_intents.note_choice();
             let window = target.as_ref().expect("window state target");
             let state = match operation {
-                WindowOperation::Close if self.request_window_close(window) => {
-                    // Reuse the consumed gesture to reveal the exact client,
-                    // including on another desktop or behind Show Desktop.
-                    let return_target = self.remote_focus_target();
-                    let authority = ActivationAuthority {
+                WindowOperation::Close => self.close_from_window_menu(
+                    window,
+                    ActivationAuthority {
                         origin,
                         action_id: request.id.clone(),
                         order,
                         started,
                         choice: self.launch_intents.choice,
                         launch_id: None,
-                    };
-                    let focus = self.activate_with_authority(window, Some(authority));
-                    if focus == ActionState::Deferred {
-                        // The close result describes protocol delivery. A
-                        // later restore must not change it or take focus.
-                        self.cancel_pending_activation();
-                    }
-                    if focus != ActionState::Applied {
-                        if let Some(target) = return_target {
-                            self.restore_remote_focus(target);
-                        }
-                    }
-                    ActionState::Submitted
-                }
+                    },
+                ),
                 WindowOperation::Minimize if self.minimize_window(window) => ActionState::Applied,
-                WindowOperation::Close | WindowOperation::Minimize => ActionState::Failed,
+                WindowOperation::Minimize => ActionState::Failed,
                 _ if self.set_window_layout(window, operation.command()) => ActionState::Submitted,
                 _ => ActionState::Failed,
             };

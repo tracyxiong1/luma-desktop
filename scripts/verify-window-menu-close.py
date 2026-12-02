@@ -22,7 +22,7 @@ HELPERS, NOTES = RECOVERY['helpers'], RECOVERY['notes']
 ROOTS, FOCUS_NOTES = RECOVERY['roots'], RECOVERY['focused']
 
 
-def exercise(desk, record, desktop_contexts, shell_recovery):
+def exercise(desk, record, desktop_contexts, shell_recovery, minimized):
     def shell():
         return HELPERS.read(desk.run/'shell-state.json')
 
@@ -133,6 +133,25 @@ def exercise(desk, record, desktop_contexts, shell_recovery):
     def discard_visible():
         return NOTES.diagnostic(desk.run, first)[1].get('chrome', {}).get('discardNote')
 
+    if minimized:
+        activate_window_menu(desk.control, desk.run, first['id'], desk.send, operation='minimize')
+        wait(lambda: (window := find_window(first['id'])) and window['minimized'] and not window['visible'],
+             'the original unsaved Notes window is actually minimized')
+        assert not discard_visible()
+        assert find_window(first['id'])['can_close'], 'the minimized Notes window should offer graceful close'
+        reply = activate_window_menu(desk.control, desk.run, first['id'], desk.send, operation='close',
+                                     pointer=not desk.remote)['window_action']
+        assert reply['action_state'] == 'submitted', reply
+        wait(discard_visible, 'the minimized Notes window receives its own unsaved prompt')
+        wait(lambda: (window := find_window(first['id'])) and window['active'] and window['visible']
+             and not window['minimized'] and first['id'] in desk.control.request('metrics')['presented_windows'],
+             'the same Notes window is restored and can receive confirmation')
+        desk.send('key', 'Escape')
+        wait(lambda: not discard_visible(), 'Escape reaches the restored Notes prompt')
+        NOTES.note_state(desk.run, first, 'First unsaved note', dirty=True)
+        NOTES.note_state(desk.run, second, 'Second unsaved note', dirty=True, slot=2)
+        record('the minimized Notes window offers Close and keeps both drafts after cancellation', reply=reply)
+
     focus_top_close(first['id'])
     previous = shell()['window_actions']['last']
     desk.send('keydown', 'Return')
@@ -231,6 +250,11 @@ def exercise(desk, record, desktop_contexts, shell_recovery):
             record('releasing the old key cannot close a window from the replacement popup',
                    old_opening=old['opening'], new_opening=reopened['opening'])
         for source in ('another desktop', 'Show Desktop'):
+            minimize_first = minimized and source == 'another desktop'
+            if minimize_first:
+                activate_window_menu(desk.control, desk.run, first['id'], desk.send, operation='minimize')
+                wait(lambda: find_window(first['id'])['minimized'], 'the original draft is minimized on Desktop 1')
+                assert desk.state()['workspaces']['active'] == '2'
             if source == 'Show Desktop':
                 desk.send('key', 'Super_L+d')
                 wait(lambda: desk.state()['workspaces']['desktop_shown'] and not find_window(first['id'])['visible'],
@@ -252,7 +276,8 @@ def exercise(desk, record, desktop_contexts, shell_recovery):
             assert find_window(first['id'])['workspace'] == '1' and find_window(second['id'])['workspace'] == '2'
             record(f'Close Window from {source} reveals the selected draft and allows cancellation', reply=reply,
                    from_workspace=before['active'], desktop_was_shown=before['desktop_shown'],
-                   target_workspace=find_window(first['id'])['workspace'], other_window=second['id'])
+                   target_workspace=find_window(first['id'])['workspace'], other_window=second['id'],
+                   was_minimized=minimize_first)
 
     FOCUS_NOTES(desk, first, 1)
     reply = close_from_top(first['id'])
@@ -283,22 +308,36 @@ def exercise(desk, record, desktop_contexts, shell_recovery):
     wait(lambda: find_window(x11['id'])['active'], 'the legacy X11 window remains open and receives focus')
     record('an XWayland window without a close protocol remains open and its menu disables Close Window')
 
+    if minimized:
+        activate_window_menu(desk.control, desk.run, x11['id'], desk.send, operation='minimize')
+        wait(lambda: (window := find_window(x11['id'])) and window['minimized'] and not window['visible'],
+             'the original XWayland window is actually minimized')
+        assert not find_window(x11['id'])['can_close']
+
     property_command('-f', 'WM_PROTOCOLS', '32a', '-set', 'WM_PROTOCOLS', 'WM_DELETE_WINDOW')
     assert 'WM_DELETE_WINDOW' in property_command('WM_PROTOCOLS')
     wait(lambda: find_window(x11['id'])['can_close'], 'the original X11 window restores graceful close support')
-    reply = close_from_top(x11['id'])
+    if minimized:
+        reply = activate_window_menu(desk.control, desk.run, x11['id'], desk.send, operation='close',
+                                     pointer=not desk.remote)['window_action']
+        assert reply['action_state'] == 'deferred', reply
+    else:
+        reply = close_from_top(x11['id'])
     wait(lambda: not find_window(x11['id']), 'the GTK client handles its actual WM_DELETE_WINDOW message')
     assert find_window(second['id'])['pid'] == second['pid']
     FOCUS_NOTES(desk, second, 2)
     desk.send('key', 'End', 'type', '--clearmodifiers', '--', '.')
     NOTES.note_state(desk.run, second, 'Second unsaved note.', dirty=True, slot=2)
     record('an advertised WM_DELETE_WINDOW closes only the selected XWayland app and leaves Notes editable', reply=reply)
+    if minimized:
+        record('closing minimized XWayland waits for restore and honors the live close protocol', reply=reply)
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--desktop-contexts', action='store_true')
+    parser.add_argument('--minimized', action='store_true', help='close minimized Notes and XWayland windows through the Dock')
     parser.add_argument('--shell-recovery', action='store_true', help='replace the Shell while holding Close Window across workspaces')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
@@ -306,7 +345,7 @@ def main():
     print(base, flush=True)
     desktop_contexts = args.desktop_contexts or args.shell_recovery
     result = dict(passed=False, remote=args.remote_input, desktop_contexts=desktop_contexts,
-                  shell_recovery=args.shell_recovery, checks=[])
+                  shell_recovery=args.shell_recovery, minimized=args.minimized, checks=[])
 
     def record(name, **details):
         result['checks'].append(dict(name=name, **details))
@@ -333,7 +372,8 @@ def main():
                     assert Path('/proc', str(session['shell_pid']), 'cwd').resolve(strict=True) == product
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
-                    exercise(HELPERS.Desktop(run, session, control, remote), record, desktop_contexts, args.shell_recovery)
+                    exercise(HELPERS.Desktop(run, session, control, remote), record, desktop_contexts,
+                             args.shell_recovery, args.minimized)
                 finally:
                     if remote:
                         remote.close(control)

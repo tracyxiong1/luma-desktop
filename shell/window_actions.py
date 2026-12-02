@@ -59,7 +59,7 @@ def menu_window_operations(window, tile_restrictions):
     if not window['mapped']:
         return []
     enabled = ['activate']
-    if window.get('can_close') and not window['minimized'] and not window.get('restoring'):
+    if window.get('can_close') and not window.get('restoring'):
         enabled.append('close')
     if window['minimized']:
         return enabled

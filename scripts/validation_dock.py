@@ -261,6 +261,17 @@ def activate_window_menu(control, run, window_id, send_input, *, expected_window
                         continue
                     assert chosen['window']==str(window_id)
                     if chosen['operation']==operation:
+                        if pointer:
+                            def in_view():
+                                current_menu = menu()
+                                if not current_menu or current_menu['opening'] != opening:
+                                    return None
+                                return next((control for control in current_menu['state_controls']
+                                             if control['operation'] == operation
+                                             and control['window'] == str(window_id)
+                                             and control['focused'] and control['in_view']
+                                             and control['geometry']['enabled']), None)
+                            chosen = wait(in_view, 'the original state button is visible after scrolling')
                         if inspect_action is not None:
                             inspect_action(chosen)
                         if pointer:

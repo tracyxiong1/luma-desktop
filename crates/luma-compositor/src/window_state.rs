@@ -6,7 +6,7 @@ use smithay::{
     wayland::seat::WaylandFocus,
 };
 
-use crate::Luma;
+use crate::{shell_actions::ActionState, Luma};
 
 pub(crate) fn fit_window_origin(
     window: Rectangle<i32, Logical>,
@@ -72,7 +72,6 @@ impl Luma {
     pub(crate) fn can_request_window_close(&self, window: &Window) -> bool {
         self.mapped_windows.contains(window)
             && !self.is_shell(window)
-            && !self.minimized_windows.contains_key(window)
             && !self.restoring_windows.contains_key(window)
             && self.modal_target(window) == *window
             && window.x11_surface().map_or_else(
@@ -96,6 +95,27 @@ impl Luma {
             return true;
         }
         false
+    }
+
+    pub(crate) fn close_after_activation(
+        &mut self,
+        window: &Window,
+        focus: ActionState,
+    ) -> ActionState {
+        match focus {
+            ActionState::Applied if self.request_window_close(window) => ActionState::Submitted,
+            ActionState::Applied => ActionState::Failed,
+            ActionState::Deferred => {
+                // XWayland restores asynchronously. Keep this operation tied to
+                // the existing activation authority until the new buffer arrives.
+                self.pending_activation
+                    .as_mut()
+                    .unwrap()
+                    .close_after_restore = true;
+                ActionState::Deferred
+            }
+            other => other,
+        }
     }
 
     pub(crate) fn minimize_window_state(&mut self, window: &Window) -> bool {
@@ -251,8 +271,11 @@ impl Luma {
         if let Some(pending) = self.pending_activation.clone() {
             if !self.group_is_restoring(&pending.window) {
                 self.pending_activation = None;
-                let result =
+                let mut result =
                     self.activate_with_authority(&pending.window, pending.authority.clone());
+                if pending.close_after_restore {
+                    result = self.close_after_activation(&pending.window, result);
+                }
                 if let Some(authority) = pending.authority {
                     self.finish_shell_action(&authority, result);
                 }

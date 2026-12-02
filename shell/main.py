@@ -1114,6 +1114,8 @@ class Desktop(QObject):
                         return
                     if action is not None:
                         states = ('applied', 'deferred') if action.operation == 'activate' else ('applied', 'submitted')
+                        if action.operation == 'close':
+                            states += ('deferred',)
                         accepted = (message.get('status') == 'accepted'
                                     and message.get('consumed') is True
                                     and message.get('action_state') in states)

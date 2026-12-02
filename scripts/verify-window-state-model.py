@@ -60,7 +60,8 @@ class WindowMenuAvailabilityTests(unittest.TestCase):
         window = dict(mapped=True, minimized=False, restoring=False, layout_pending=True,
                       fullscreen=False, can_close=True)
         self.assertIn('close', menu_window_operations(window, {}))
-        for unavailable in ({'can_close': False}, {'mapped': False}, {'minimized': True}, {'restoring': True}):
+        self.assertIn('close', menu_window_operations(window | {'minimized': True}, {}))
+        for unavailable in ({'can_close': False}, {'mapped': False}, {'restoring': True}):
             with self.subTest(unavailable=unavailable):
                 self.assertNotIn('close', menu_window_operations(window | unavailable, {}))
 

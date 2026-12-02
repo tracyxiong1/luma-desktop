@@ -1405,6 +1405,7 @@ impl Luma {
             self.pending_activation = Some(PendingActivation {
                 window: window.clone(),
                 authority,
+                close_after_restore: false,
             });
             return ActionState::Deferred;
         }
