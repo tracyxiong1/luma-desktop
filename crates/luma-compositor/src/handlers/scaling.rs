@@ -141,17 +141,17 @@ impl Luma {
             }
             window.clone()
         });
-        let held_resize = self.held_x11_resize_window();
+        let held_resize = self.held_resize_window();
         let windows: Vec<_> = self.space.elements().cloned().collect();
         for window in windows {
-            if held_window.as_ref() == Some(&window) || held_resize.as_ref() == Some(&window) {
+            if held_window.as_ref() == Some(&window) {
                 self.update_window_scale(&window);
                 continue;
             }
             if let Some(location) = self
                 .space
                 .element_location(&window)
-                .filter(|_| !self.is_shell(&window))
+                .filter(|_| held_resize.as_ref() != Some(&window) && !self.is_shell(&window))
             {
                 // Keep ordinary floating windows above the reserved Dock area,
                 // using the same bounds as restore. Fullscreen keeps the full

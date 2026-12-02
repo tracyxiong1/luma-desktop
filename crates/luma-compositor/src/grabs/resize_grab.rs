@@ -69,10 +69,9 @@ pub struct ResizeSurfaceGrab {
 }
 
 impl Luma {
-    pub(crate) fn held_x11_resize_window(&self) -> Option<Window> {
+    pub(crate) fn held_resize_window(&self) -> Option<Window> {
         self.seat.get_pointer()?.with_grab(|_, grab| {
             let resize = grab.downcast_ref::<ResizeSurfaceGrab>()?;
-            resize.window.x11_surface()?;
             Some(resize.window.clone())
         })?
     }
