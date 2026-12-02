@@ -141,32 +141,35 @@ def exercise_speech(desk, runtime, result):
             record(label, speech=orca.hear(checkpoint, label), node=node['path'], menu=menu['path'],
                    event_sequence=event['sequence'])
 
+        def dismiss(key):
+            checkpoint = orca.checkpoint()
+            desk.send('key', key)
+            restored = accessibility.node('Note text', focused=True)
+            assert editor['path'] == restored['path'] and not accessibility.find('Window actions', 'popup menu')
+            return orca.hear(checkpoint, 'Note text')
+
         move('alt+space', 'Fill work area')
         move('Down', 'Enter fullscreen')
         move('Down', 'Minimize')
         move('Down', 'Close')
         move('Up', 'Minimize')
         move('Up', 'Enter fullscreen')
-        desk.send('key', 'Return')
+        entering = dismiss('Return')
         wait(lambda: (state := desk.window(NOTES['APP'])) and state['id'] == window['id']
              and state['fullscreen'] and not state['layout_pending'], 'original Notes fills the whole output')
         move('alt+space', 'Exit fullscreen')
-        desk.send('key', 'Return')
+        leaving = dismiss('Return')
         wait(lambda: (state := desk.window(NOTES['APP'])) and state['id'] == window['id']
              and not state['fullscreen'] and not state['layout_pending'], 'original Notes leaves fullscreen')
-        record('Enter executes each spoken fullscreen action on the original window')
+        record('Enter executes each spoken fullscreen action on the original window',
+               editor=editor['path'], returned_speech=[entering, leaving])
         move('alt+space', 'Fill work area')
-        desk.send('key', 'Escape')
-        restored = accessibility.node('Note text', focused=True)
-        assert editor['path'] == restored['path'] and not accessibility.find('Window actions', 'popup menu')
+        speech = dismiss('Escape')
         desk.send('type', '--clearmodifiers', '--', ' remains')
         NOTES['note_state'](desk.run, window, 'Window menu draft remains', dirty=True)
-        record('Escape restores the original accessible editor and draft', editor=restored['path'])
+        record('Escape restores the original accessible editor and draft', editor=editor['path'], speech=speech)
         move('alt+space', 'Fill work area')
-        desk.send('key', 'alt')
-        restored = accessibility.node('Note text', focused=True)
-        assert editor['path'] == restored['path'] and not accessibility.find('Window actions', 'popup menu')
-        record('a fresh Alt press still dismisses the window menu')
+        record('a fresh Alt press still dismisses the window menu', speech=dismiss('alt'))
     finally:
         accessibility.close()
         result['orca_clean'] = orca.close()
