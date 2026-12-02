@@ -227,6 +227,11 @@
       "file": "patches/0007-fast-updates-after-pointer-click.patch",
       "sha256": "7aaa1e0deb44585628c176a6195e794908acb3005d410e1fd0f5987abccc5b53",
       "size": 1560
+    },
+    {
+      "file": "patches/0008-clear-standard-locks-before-terminal.patch",
+      "sha256": "7b6205a356481d207225ccc48709dd638d6439d94045b29486a74d83f7bc5c5c",
+      "size": 3142
     }
   ],
   "source_packages": [

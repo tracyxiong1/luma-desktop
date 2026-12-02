@@ -49,6 +49,9 @@ def xstate(display, inject=None):
         if inject=='latch':
             lib.XkbLatchModifiers.argtypes=[ctypes.c_void_p,ctypes.c_uint,ctypes.c_uint,ctypes.c_uint]
             assert lib.XkbLatchModifiers(handle,0x100,1,1)
+        if inject=='lock':
+            lib.XkbLockModifiers.argtypes=[ctypes.c_void_p,ctypes.c_uint,ctypes.c_uint,ctypes.c_uint]
+            assert lib.XkbLockModifiers(handle,0x100,1,1)
         if inject=='group':
             lib.XkbLockGroup.argtypes=[ctypes.c_void_p,ctypes.c_uint,ctypes.c_uint]
             assert lib.XkbLockGroup(handle,0x100,1)
@@ -161,9 +164,14 @@ def scenario(mode, name, run, build, manifest, lock):
             wait(lambda:any(e.get('kind')=='motion' and e.get('x')==50 and e.get('y')==50 for e in events()),'initial direct pointer')
             peer.sendall(pointer(0,91,89)+pointer(1,212,117)+pointer(0,311,209))
             wait(lambda:'queued_pointer count=3' in log(),'three queued pointer events')
+        elif name in ('caps-lock', 'num-lock', 'both-locks'):
+            locks = {'caps-lock': ((0xffe5,), 2), 'num-lock': ((0xff7f,), 16),
+                     'both-locks': ((0xffe5, 0xff7f), 18)}
+            keysyms, mask = locks[name]
+            peer.sendall(b''.join(key(symbol, True) + key(symbol, False) for symbol in keysyms))
+            wait(lambda: xstate(display)['xkb']['locked_mods'] == mask, 'standard XKB lock state')
         elif name=='lock-guard':
-            peer.sendall(key(0xffe5,True)+key(0xffe5,False))
-            wait(lambda:xstate(display)['xkb']['locked_mods']!=0,'CapsLock state')
+            assert xstate(display, 'lock')['xkb']['locked_mods'] == 1
         elif name=='latch-guard':
             assert xstate(display,'latch')['xkb']['latched_mods']==1
         elif name=='group-guard':
@@ -205,7 +213,7 @@ def scenario(mode, name, run, build, manifest, lock):
             time.sleep(.35); assert not marks()
             result['refused_next_bytes']=reject(endpoint)
             assert not marks(); result['state_after_block']=xstate(display)
-            result['checks'].append('terminal marker withheld and next client refused; no lock/latch/group reset claimed')
+            result['checks'].append('unsupported keyboard state withholds the terminal and refuses the next client')
             result['passed']=True
             return result
         wait(lambda:len(marks())==2,'first terminal marker')
@@ -276,7 +284,8 @@ def main():
     cases = [(mode, name) for mode in ('auto', 'noxkb') for name in (
         'shift', 'mode', 'iso', 'same-key', 'xkb-history', 'forged', 'lib-queue', 'x11-queue')]
     cases += [('auto', name) for name in (
-        'lock-guard', 'latch-guard', 'group-guard', 'mapping-guard', 'missing-opt-in', 'dynamic-map-guard', 'function-keys')]
+        'caps-lock', 'num-lock', 'both-locks', 'lock-guard', 'latch-guard', 'group-guard',
+        'mapping-guard', 'missing-opt-in', 'dynamic-map-guard', 'function-keys')]
     cases += [('noxkb', 'missing-lowest')]
     if args.cases:
         selected = [tuple(name.split(':')) for name in args.cases.split(',')]

@@ -77,7 +77,8 @@ class ExporterBuild:
                 '0004-preserve-explicit-shift-tab.patch',
                 '0005-forward-horizontal-wheel-buttons.patch',
                 '0006-preserve-function-key-modifiers.patch',
-                '0007-fast-updates-after-pointer-click.patch']:
+                '0007-fast-updates-after-pointer-click.patch',
+                '0008-clear-standard-locks-before-terminal.patch']:
             raise RuntimeError('Remote exporter requires the complete locked patch set')
         inputs = [DEPENDENCY / 'source.json', DEPENDENCY / 'build.py',
                   ROOT / 'scripts/bootstrap-remote-exporter.sh']

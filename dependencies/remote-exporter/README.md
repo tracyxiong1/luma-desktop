@@ -1,5 +1,7 @@
 # 受控 exporter：固定构建与远程输入终止边界
 
+2026-12-03，第八个锁定补丁让固定 XKB 键表在连接退役时清除标准 Caps Lock 和 Num Lock。导出器先释放已按住的键鼠，再通过当前 X 连接清除标准锁定位，最后核对键表、完整 XKB 状态和终止顺序。其他持久锁定、锁存和分组状态仍阻止终止确认。
+
 2026-11-30，第七个锁定补丁把鼠标按钮状态变化纳入导出器的近期输入调度。按钮状态变化后的 250 ms 内沿用交互轮询与发送策略，运行核验增加 `screen.c`。更新到此来源锁后，工作区需重新构建并选择导出器。[点击延迟对照](../../docs/verification/2026-11-06-m0-latency.md#鼠标点击后的画面发送)
 
 2026-11-24，第六个锁定补丁修复带修饰键的功能键。现有 XKB 状态已对应请求的功能键时，导出器保留该状态。独立 X11 对照复现了旧版 Shift+F3 中的多余 Shift 释放和补按。新版验证包括左右 Shift、多个并行功能键、Ctrl+Shift+F5 和断开回收。[功能键修饰验证](../../docs/verification/2026-11-24-m1-rfb-function-key-modifiers.md)
@@ -59,7 +61,7 @@ python3 -B dependencies/remote-exporter/verify_modifiers.py --build-dir .local/r
 
 前两补丁的历史证据索引为本目录 `verification.json`；其中分别记录所有构建尝试、两轮原始验证、来源摘要、实际加载库与 cleanup。
 
-## 受限 modifier 路径与拒绝边界
+## 原始受限 modifier 路径与拒绝边界
 
 原有 `-nomodtweak` 路径保持可用。使用 modifier tweak 时必须另外设置 `LUMA_FENCE_MODIFIERS=1`，关闭动态 `add_keysyms`、remap、sloppy keys 和额外输入管线，并保持固定键盘配置。新增路径按下表区分：
 
@@ -71,11 +73,11 @@ python3 -B dependencies/remote-exporter/verify_modifiers.py --build-dir .local/r
 
 owner 结束时，补丁在任何既有 disconnect 清理之前，用同一个 X Display 同步并记录持久的 modifier/group latch 或 lock。随后丢弃延迟指针、清空普通 `mod_state`、XKB `Kc_last_down`/`Ks_last_down`/`score_hint` 和 duplicate/skip/repeat 历史，再释放实际输入。映射缓存保留。
 
-终止标记只在入口没有不支持的 latch/lock，且释放后物理按键、按钮、全部 XKB modifier/group 字段均归零时发出。按住 Mode_switch 形成的暂态 `base_group` 可以在释放时消除；持久 latch/lock 不在本切片的恢复范围。入口出现 latch/lock、映射发生变化或释放后状态非零时，仍尝试释放输入，但不发终止标记，并拒绝后续 client，需重启隔离 exporter。该行为是拒绝继续使用，不是锁定状态恢复。
+前三个补丁的终止标记要求入口没有不支持的 latch/lock，且释放后物理按键、按钮、全部 XKB modifier/group 字段均归零。按住 Mode_switch 形成的暂态 `base_group` 可以在释放时消除。曾经所有持久 latch/lock 都使后续 client 被拒绝。第八个补丁为标准 Caps Lock 和 Num Lock 增加清理，仍要求释放后完整状态归零。
 
 固定映射检查只比较 keysyms 与 modifier mapping，不覆盖完整 XKB action/type 描述。产品私有 Xvfb 固定为 `us(altgr-intl)`，启动前确认 F23/keycode 201 与 F24/keycode 202；禁止额外 X11 输入写者及配置变更仍是运行前提，未实现多写者身份隔离。此处的原始 X11 验证未运行 Luma 核心、Qt、IME 或浏览器；产品集成的证据单独记录。
 
-lock/latch、持久 group 或映射变化触发拒绝继续使用，不能宣称已恢复任意键盘状态。产品不会自动重建这类 source。终止 ACK 仅覆盖受控宿主输入边界；Shell 迟到 IPC 的跨 lease 归属、IME 完成 fresh grab 后仍可能到达的异步事件尚未完整解决。本轮不代表完整 W09/R03/R05、全部 feature 或 GPU 性能验收完成。
+不支持的 lock/latch、持久 group 或映射变化触发拒绝继续使用。产品不会自动重建这类 source。终止 ACK 仅覆盖受控宿主输入边界。Shell 迟到 IPC 的跨 lease 归属、IME 完成 fresh grab 后仍可能到达的异步事件尚未完整解决。
 
 ## 冻结 modifier 原型的历史证据
 

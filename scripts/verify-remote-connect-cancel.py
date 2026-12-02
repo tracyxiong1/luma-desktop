@@ -261,6 +261,70 @@ def crash_during_handshake(desk, browser, playwright, proxy, link, result):
     result['checks'].append(dict(case='new_browser_reconnects_to_the_original_notes_after_the_crash'))
 
 
+def lose_active_connection(desk, browser, proxy, link, result):
+    page = desk.page
+    page.goto(link)
+    desk.ready()
+    browser.focus()
+    original = desk.window(APP)
+    desk.click_window(APP, 100, 180)
+    note = desk.run/'input.txt'
+    page.keyboard.type('before')
+    wait(lambda: note.exists() and note.read_text() == 'before', 'the original editor receives input')
+
+    def seat():
+        metrics = desk.control.request('metrics')
+        state = dict(modifiers=metrics['keyboard_modifiers'], keys=metrics['keyboard_pressed_count'],
+                     buttons=metrics['pointer_buttons_pressed'], grab=metrics['pointer_grabbed'])
+        result['last_seat'] = state
+        return state
+
+    def neutral():
+        observed = seat()
+        modifiers = observed['modifiers']
+        return observed if (not any(observed[k] for k in ('keys', 'buttons', 'grab'))
+                            and not any(modifiers[k] for k in ('caps_lock', 'num_lock', 'ctrl', 'alt', 'shift', 'logo'))
+                            and not any(modifiers['serialized'].values())) else None
+
+    page.keyboard.press('CapsLock')
+    wait(lambda: seat()['modifiers']['caps_lock'], 'Caps Lock is active on the remote seat')
+    page.keyboard.down('Control')
+    page.mouse.down()
+    held = wait(lambda: current if (current := seat())['keys'] == 1 and current['buttons'] == 1
+                and current['modifiers']['ctrl'] and current['modifiers']['caps_lock'] else None,
+                'the remote seat holds Control and the left button while Caps Lock is active')
+    result['held_seat'] = held
+    active = desk.owner()
+    relay = proxy.latest()
+    relay['blocked'] = {'up', 'down'}
+    try:
+        expect(page.locator('body')).to_have_attribute('data-state', 'lost', timeout=10000)
+        fenced = wait(lambda: current if (current := desk.owner())['phase'] == 'fenced' else None,
+                      'the interrupted connection reaches its terminal')
+        assert fenced['terminal_count'] == active['expected_terminal']
+        cleaned = wait(neutral, 'the retired seat has no held input or lock state')
+        assert note.read_text() == 'before'
+        result['checks'].append(dict(case='transport_loss_clears_held_input_and_caps_lock',
+                                     terminal_count=fenced['terminal_count'], seat=cleaned))
+    finally:
+        relay['blocked'] = set()
+
+    page.keyboard.up('Control')
+    page.mouse.up()
+    expect(page.locator('#reconnect')).to_be_focused()
+    page.keyboard.press('Enter')
+    desk.ready()
+    assert desk.owner()['lease_generation'] > active['lease_generation']
+    restored = wait(lambda: window if (window := desk.window(APP))['active'] else None,
+                    'the new lease restores the original window before clicking')
+    assert (restored['id'], restored['pid']) == (original['id'], original['pid'])
+    page.keyboard.press('Control+End')
+    page.keyboard.type(' fresh')
+    wait(lambda: note.read_text() == 'before fresh', 'the new lease types lowercase into the original editor')
+    wait(neutral, 'the new lease releases its input normally')
+    result['checks'].append(dict(case='keyboard_reconnect_restores_the_original_editor_with_lowercase_input'))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--firefox', action='store_true')
@@ -270,6 +334,8 @@ def main():
                        help='hold the exporter through cancellation before releasing its RFB banner')
     cases.add_argument('--browser-crash', action='store_true',
                        help='kill the owned Chromium before the exporter can send its banner')
+    cases.add_argument('--active-loss', action='store_true',
+                       help='interrupt an active browser with Caps Lock, Control and a pointer button held')
     args = parser.parse_args()
     if args.browser_crash and args.firefox:
         parser.error('--browser-crash requires the owned Chromium process')
@@ -299,6 +365,8 @@ def main():
                 link = proxy.url((run/'remote-url').read_text().strip())
                 if args.browser_crash:
                     crash_during_handshake(desk, browser, playwright, proxy, link, result)
+                elif args.active_loss:
+                    lose_active_connection(desk, browser, proxy, link, result)
                 else:
                     exercise(desk, browser, proxy, link, result, paused_exporter=args.paused_exporter)
             finally:

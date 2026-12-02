@@ -1,0 +1,77 @@
+--- a/src/keyboard.c
++++ b/src/keyboard.c
+@@ -3473,8 +3473,15 @@
+ 
+ 
+ 
+-/* Restricted modifier experiment. Caller serializes X access for the single input
+- * client; keyboard mapping changes, locks/latches/groups fail closed. */
++/* Caller serializes X access for the single input client. Only the fixed
++ * keyboard's standard Caps Lock and Num Lock bits are recoverable. */
++#if HAVE_XKEYBOARD && !SKIP_XKB
++static unsigned int luma_fence_standard_locks(void) {
++    if (!use_xkb_modtweak) return 0;
++    return (XkbKeysymToModifiers(dpy, XK_Caps_Lock) & LockMask) |
++           (XkbKeysymToModifiers(dpy, XK_Num_Lock) & Mod2Mask);
++}
++#endif
+ /* Capture unsupported persistent state before release side effects can
+  * consume a latch. We still release held input but never certify this owner. */
+ int luma_fence_modifier_release_ready(void) {
+@@ -3482,15 +3489,32 @@
+     XkbStateRec state;
+     if (!dpy || XkbGetState(dpy, XkbUseCoreKbd, &state) != Success) return 0;
+     /* Depressed group shifts (Mode_switch) may clear on physical release.
+-     * Persistent latch/lock state is unsupported even if cleanup consumes it.
++     * Reject unsupported persistent state even if cleanup consumes it.
+      * The post-release gate still requires ALL group fields to be zero. */
+-    if (state.latched_mods || state.locked_mods ||
++    if (state.latched_mods || (state.locked_mods & ~luma_fence_standard_locks()) ||
+         state.latched_group || state.locked_group) {
+         rfbLog("LUMA_MODIFIER pre-release unsupported latch=%u lock=%u group=%u basegroup=%u latchgroup=%u lockgroup=%u\n",
+             state.latched_mods, state.locked_mods, state.group, state.base_group,
+             state.latched_group, state.locked_group);
+         return 0;
+     }
++    return 1;
++#else
++    return 0;
++#endif
++}
++
++int luma_fence_clear_standard_locks(void) {
++#if HAVE_XKEYBOARD && !SKIP_XKB
++    XkbStateRec state;
++    unsigned int locked;
++    if (!dpy || XkbGetState(dpy, XkbUseCoreKbd, &state) != Success) return 0;
++    locked = state.locked_mods;
++    if (locked & ~luma_fence_standard_locks()) return 0;
++    if (!locked) return 1;
++    if (!XkbLockModifiers(dpy, XkbUseCoreKbd, locked, 0)) return 0;
++    XSync(dpy, False);
++    rfbLog("LUMA_MODIFIER cleared standard locks mask=%u\n", locked);
+     return 1;
+ #else
+     return 0;
+--- a/src/keyboard.h
++++ b/src/keyboard.h
+@@ -60,6 +60,7 @@
+ extern void keyboard(rfbBool down, rfbKeySym keysym, rfbClientPtr client);
+ 
+ extern int luma_fence_modifier_release_ready(void);
++extern int luma_fence_clear_standard_locks(void);
+ extern int luma_fence_modifier_ready(void);
+ extern void luma_fence_reset_keyboard(void);
+ 
+--- a/src/connections.c
++++ b/src/connections.c
+@@ -105,7 +105,8 @@
+             return;
+         }
+     }
+-    if (use_modifier_tweak && (!luma_modifier_release_allowed || !luma_fence_modifier_ready())) {
++    if (use_modifier_tweak && (!luma_modifier_release_allowed ||
++            !luma_fence_clear_standard_locks() || !luma_fence_modifier_ready())) {
+         rfbLog("LUMA_MODIFIER blocked: terminal keyboard preconditions\n");
+         X_UNLOCK;
+         return;
