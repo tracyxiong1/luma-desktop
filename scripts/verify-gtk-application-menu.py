@@ -24,7 +24,7 @@ SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 COMPAT = ROOT/'.local/compat/usr/lib'
 
 
-def exercise_compact_panel(desk, panel, window, record, result):
+def exercise_compact_panel(desk, panel, window, exporter_action, record, result):
     def bar():
         return next((row for row in desk.state()['windows'] if row.get('shell_panel') == 'menu_bar'
                      and row['mapped'] and row['buffer']), None)
@@ -83,12 +83,42 @@ def exercise_compact_panel(desk, panel, window, record, result):
     assert panel()['application_menu']['label_fits'], 'the application menu label fits its natural text width'
     record('the full current app name, all menu headers and the clock fit the 320-pixel primary output')
     accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+    result['popup_bounds'] = []
     with closing(accessibility(desk.session, desk.run)) as actor:
         wait(lambda: actor.request('locate'), 'the actual Shell accessibility bus')
         for name in ('Desktops menu', 'Window menu', 'Control Center', 'Notifications', 'Application Menu'):
             actor.node(name, 'push button')
-    record('all compact menu headers retain their full AT-SPI names')
-    result['popup_bounds'] = []
+        record('all compact menu headers retain their full AT-SPI names')
+        desk.send('key', 'Super_L+F2')
+        actor.node('Desktops menu', 'push button', focused=True)
+        entry = desk.state()['dock_keyboard']
+        desk.send('key', 'End')
+        actor.node('Application Menu', 'push button', focused=True)
+        wait(lambda: panel()['selected_menu'] == 'application', 'the live menu bar selects the last header')
+        desk.send('key', 'Home')
+        actor.node('Desktops menu', 'push button', focused=True)
+        focus = desk.state()['dock_keyboard']
+        assert focus['generation'] == entry['generation'] and focus['return_window'] == window['id']
+        assert not desk.control.request('metrics')['shell_popup_geometry']
+        desk.send('key', 'End')
+        actor.node('Application Menu', 'push button', focused=True)
+        exporter_action('show-menu', 'false')
+        wait(lambda: not panel()['application_menu']['visible'], 'the exporter withdraws the last header')
+        actor.node('Notifications', 'push button', focused=True)
+        desk.send('key', 'Home')
+        actor.node('Desktops menu', 'push button', focused=True)
+        desk.send('key', 'End')
+        actor.node('Notifications', 'push button', focused=True)
+        exporter_action('show-menu', 'true')
+        wait(lambda: panel()['application_menu']['visible'], 'the same exporter restores its header')
+        actor.node('Notifications', 'push button', focused=True)
+        desk.send('key', 'End')
+        actor.node('Application Menu', 'push button', focused=True)
+        assert desk.state()['dock_keyboard']['generation'] == entry['generation']
+        desk.send('key', 'KP_Enter')
+        confirm_popup('application_menu', 'opened', 'focused')
+    record('Home and End reach the first and last real headers as the app menu is withdrawn and restored')
+
     menus = ('desktops', 'window', 'controls', 'notifications', 'application')
     for index, name in enumerate(menus):
         desk.send('key', 'Super_L+F2')
@@ -159,15 +189,27 @@ def exercise(desk, session, record, xwayland, compact_result=None):
     }
     assert menu()['window'] == str(window['id'])
     record('the actual GTK window supplies the original hierarchy and the real disabled action state')
-    if compact_result is not None:
-        exercise_compact_panel(desk, panel, window, record, compact_result)
-        return
-
     endpoint = dict(window['gtk_menu'], pid=os.getpid())
     env = dict(os.environ, DBUS_SESSION_BUS_ADDRESS=session['dbus_address'],
                PYTHONPATH=str(COMPAT/'python3/dist-packages'),
                GI_TYPELIB_PATH=str(COMPAT/'x86_64-linux-gnu/girepository-1.0'),
                LD_LIBRARY_PATH=str(COMPAT/'x86_64-linux-gnu'))
+
+    def exporter_action(name, *parameters):
+        subprocess.run(['/usr/bin/python3', '-c', """
+import sys
+from gi.repository import Gio, GLib
+bus = Gio.bus_get_sync(Gio.BusType.SESSION)
+parameters = [GLib.Variant('b', value == 'true') for value in sys.argv[4:]]
+bus.call_sync(sys.argv[1], sys.argv[2], 'org.gtk.Actions', 'Activate',
+              GLib.Variant('(sava{sv})', (sys.argv[3], parameters, {})),
+              GLib.VariantType.new('()'), Gio.DBusCallFlags.NONE, 1000, None)
+""", endpoint['bus'], endpoint['window_actions'], name, *parameters], env=env, check=True, timeout=5)
+
+    if compact_result is not None:
+        exercise_compact_panel(desk, panel, window, exporter_action, record, compact_result)
+        return
+
     rejected = subprocess.run(['/usr/bin/python3', str(ROOT/'scripts/gtk_menu_worker.py'), json.dumps(endpoint)],
                               env=env, capture_output=True, timeout=5)
     assert rejected.returncode == 2 and not rejected.stdout, rejected.stderr
@@ -263,16 +305,6 @@ def exercise(desk, session, record, xwayland, compact_result=None):
 
     activate_window(desk.control, desk.run, window['id'], desk.send)
     wait(finish_action, 'the GTK window advertises its menu again')
-    def exporter_action(name, *parameters):
-        subprocess.run(['/usr/bin/python3', '-c', """
-import sys
-from gi.repository import Gio, GLib
-bus = Gio.bus_get_sync(Gio.BusType.SESSION)
-parameters = [GLib.Variant('b', value == 'true') for value in sys.argv[4:]]
-bus.call_sync(sys.argv[1], sys.argv[2], 'org.gtk.Actions', 'Activate',
-              GLib.Variant('(sava{sv})', (sys.argv[3], parameters, {})),
-              GLib.VariantType.new('()'), Gio.DBusCallFlags.NONE, 1000, None)
-""", endpoint['bus'], endpoint['window_actions'], name, *parameters], env=env, check=True, timeout=5)
 
     pointer_open()
     advanced()

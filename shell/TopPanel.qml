@@ -38,23 +38,25 @@ Window {
     onWidthChanged: refreshClock()
     Timer { interval: 1000; running: panel.visible; repeat: true; onTriggered: panel.refreshClock() }
     property int selectedMenu: 0
+    function focusHeader(index, reason) {
+        selectedMenu = index
+        const button = [desktopButton, windowButton, controlButton, notificationButton, appMenuButton][index]
+        button.forceActiveFocus(reason)
+        record()
+    }
     function selectMenu(direction) {
         const count = desktopMenu.visible ? 2 : appMenuButton.visible ? 5 : 4
-        selectedMenu = (selectedMenu + direction + count) % count
+        const next = (selectedMenu + direction + count) % count
         if (desktopMenu.visible) {
+            selectedMenu = next
             desktopMenu.alternatePage = selectedMenu === 1
-        } else {
-            const button = [desktopButton, windowButton, controlButton, notificationButton, appMenuButton][selectedMenu]
-            button.forceActiveFocus(direction < 0 ? Qt.BacktabFocusReason : Qt.TabFocusReason)
-        }
-        record()
+            record()
+        } else focusHeader(next, direction < 0 ? Qt.BacktabFocusReason : Qt.TabFocusReason)
     }
     function restoreAvailableHeader() {
         if (selectedMenu !== 4 || appMenuButton.visible || !bridge.panelRootFocused(panel))
             return
-        selectedMenu = 3
-        notificationButton.forceActiveFocus(Qt.BacktabFocusReason)
-        record()
+        focusHeader(3, Qt.BacktabFocusReason)
     }
     function pressMenu(index, button, trigger) {
         const same = selectedMenu === index
@@ -155,6 +157,14 @@ Window {
         property string compactIcon: ""
         signal openFromKeyboard()
         Keys.onPressed: event => {
+            if ((event.key === Qt.Key_Home || event.key === Qt.Key_End)
+                    && !(event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier))) {
+                event.accepted = true
+                const first = event.key === Qt.Key_Home
+                panel.focusHeader(first ? 0 : (appMenuButton.visible ? 4 : 3),
+                    first ? Qt.BacktabFocusReason : Qt.TabFocusReason)
+                return
+            }
             if (event.key !== Qt.Key_Down && event.key !== Qt.Key_Return && event.key !== Qt.Key_Enter)
                 return
             event.accepted = true
