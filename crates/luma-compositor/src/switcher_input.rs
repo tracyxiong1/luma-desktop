@@ -230,9 +230,10 @@ impl Luma {
                 if event.code.raw() == POINTER_CANCEL_KEY {
                     if self.pressed_pointer_buttons.contains(&FIRST_BUTTON_CODE) {
                         // Withdraw the target before the browser's synthetic release.
-                        self.shell_input
-                            .cancel_held(GestureKind::Button, FIRST_BUTTON_CODE);
-                        self.cancel_held_auto_hide_dock();
+                        if !self.cancel_held_dock_press(None) {
+                            self.shell_input
+                                .cancel_held(GestureKind::Button, FIRST_BUTTON_CODE);
+                        }
                         self.retire_xwayland_file_drag_input(event.time);
                         self.cancel_client_drag(event.time);
                         self.cancel_interactive_resize();
@@ -455,10 +456,21 @@ impl Luma {
             return false;
         }
 
-        if pressed && event.code.raw() == 9 && self.dock_escape_ready(event) {
-            self.system_keys.claim_dock_exit();
-            self.leave_dock_keyboard(event);
-            return true;
+        if pressed && event.code.raw() == 9 {
+            let hover = self
+                .seat
+                .get_pointer()
+                .filter(|_| self.cursor.inside)
+                .map(|pointer| pointer.current_location());
+            if self.cancel_held_dock_press(hover) {
+                self.system_keys.consumed.insert(event.code);
+                return true;
+            }
+            if self.dock_escape_ready(event) {
+                self.system_keys.claim_dock_exit();
+                self.leave_dock_keyboard(event);
+                return true;
+            }
         }
 
         let fresh_logo = pressed

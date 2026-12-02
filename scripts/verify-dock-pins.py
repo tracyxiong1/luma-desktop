@@ -193,6 +193,12 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
     def drag_state():
         return view().get('dock_pin_drag', {})
 
+    def escape_drag():
+        desk.send('key', 'Escape')
+        wait(lambda: not drag_state().get('active') and not view().get('dock_name_hint')
+             and desk.control.request('metrics')['pointer_buttons_pressed'] == 1,
+             'Escape withdraws the Dock preview before the original button is released')
+
     def frame():
         session = desk.session
         return capture(session['display'], session['xauthority'], None, session['host_window'])
@@ -305,6 +311,21 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
             before = frame()
             desk.send('mousemove', *destination(100))
             preview(panel, before)
+            escape_drag()
+            if auto_hide:
+                wait(lambda: not dock_visible(), 'Escape outside the reveal area hides the Dock')
+            desk.send('mousemove', *destination(88), 'mousemove', *destination(100))
+        finally:
+            desk.send('mouseup', 1)
+        assert (pin_file.read_bytes(), pin_file.stat().st_ino) == original
+        assert not drag_state().get('active') and desk.window(PROBE)['id'] == probe['id']
+        record('Escape cancels an armed removal and the old release preserves the pins and window')
+
+        panel, destination = grip(PROBE_ENTRY)
+        try:
+            before = frame()
+            desk.send('mousemove', *destination(100))
+            preview(panel, before)
             dimensions = dict(width=720, height=540, scale=1.0)
             reply = (desk.remote.configure_output(**dimensions) if desk.remote else
                      desk.control.request('configure_output', **dimensions))
@@ -319,19 +340,19 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
         compact_output(desk)
         record('changing the Dock layout during an armed drag preserves the pins after release')
 
-        if desk.remote and auto_hide:
+        if desk.remote:
             panel, destination = grip(PROBE_ENTRY)
             try:
                 before = frame()
                 desk.send('mousemove', *destination(100))
                 preview(panel, before)
                 desk.remote.cancel_pointer()
-                wait(lambda: not dock_visible() and not drag_state().get('active'),
-                     'browser pointer cancellation hides the Dock and retires the gesture')
+                wait(lambda: not drag_state().get('active') and (not auto_hide or not dock_visible()),
+                     'browser pointer cancellation retires the gesture and restores Dock visibility')
             finally:
                 desk.send('mouseup', 1)
             assert (pin_file.read_bytes(), pin_file.stat().st_ino) == original
-            record('cancelling the remote pointer over the removal target hides the Dock and saves nothing')
+            record('cancelling the remote pointer over the removal target saves nothing')
 
         if desk.remote:
             panel, destination = grip(PROBE_ENTRY)
@@ -346,7 +367,7 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
             assert (pin_file.read_bytes(), pin_file.stat().st_ino) == original
             desk.remote = RemoteInput(desk.session, desk.run, desk.control)
             record('disconnecting over the removal target keeps both pins')
-        elif auto_hide:
+        else:
             panel, destination = grip(PROBE_ENTRY)
             session = desk.session
             other = X11Windows(session['display'], session['xauthority'])
@@ -357,14 +378,14 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
                 window = other.create('Private Dock drag focus target')
                 other.map(window)
                 desk.send('windowfocus', '--sync', window)
-                wait(lambda: not dock_visible() and not drag_state().get('active'),
+                wait(lambda: not drag_state().get('active') and (not auto_hide or not dock_visible()),
                      'losing the host focus retires the held Dock drag')
             finally:
                 other.close()
                 desk.send('windowfocus', '--sync', session['host_window'])
                 desk.send('mouseup', 1)
             assert (pin_file.read_bytes(), pin_file.stat().st_ino) == original
-            record('losing native host focus over the removal target hides the Dock and saves nothing')
+            record('losing native host focus over the removal target saves nothing')
 
         panel, destination = grip(PROBE_ENTRY)
         try:
@@ -426,6 +447,7 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
             wait(lambda: drag_state().get('anchor') == anchor and drag_state().get('insert')
                  and drag_state().get('after') == after, 'the requested insertion point is offered')
             pin_preview(panel, before, 'insert', 'Pin to Dock', 'the valid slot displays a pin preview')
+            return dock_point(panel, x, y)
 
         compact_output(desk)
         wait(lambda: desk.state()['dock_position'] == side
@@ -454,6 +476,17 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
             desk.send('mouseup', 1)
         assert (pin_file.read_bytes(), pin_file.stat().st_ino) == untouched
         record('the empty pin section paints the insertion preview and an outside drop does not save')
+
+        panel, _, _ = start_grip(PROBE_ENTRY)
+        try:
+            x, y = proposal(panel, '')
+            escape_drag()
+            desk.send('mousemove', x+2, y+2, 'mousemove', x, y)
+        finally:
+            desk.send('mouseup', 1)
+        assert (pin_file.read_bytes(), pin_file.stat().st_ino) == untouched
+        assert not drag_state().get('active') and desk.window(PROBE)['id'] == probe['id']
+        record('Escape cancels the first insertion while held without saving a pin or changing the window')
 
         content = entry.read_bytes()
         replacement = entry.with_name('.'+entry.name+'.tmp')
@@ -603,6 +636,16 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
         saved(first)
         assert pin_file.stat().st_ino == inode
         record('held movement scrolls the compact Dock while dropping outside keeps the original record')
+
+        start(PROBE_ENTRY)
+        try:
+            propose_at_edge(PROBE_ENTRY, settings_entry)
+            escape_drag()
+        finally:
+            desk.send('mouseup', 1)
+        saved(first)
+        assert (pin_file.read_bytes(), pin_file.stat().st_ino) == (original, inode)
+        record('Escape clears the ordering marker without saving the new position on release')
 
         if desk.remote:
             start(PROBE_ENTRY)

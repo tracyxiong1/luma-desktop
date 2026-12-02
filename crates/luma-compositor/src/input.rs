@@ -287,7 +287,8 @@ impl Luma {
             return;
         }
         let pressed = button_state == ButtonState::Pressed;
-        let release_held_dock = !pressed && button == 0x110 && self.held_auto_hide_dock().is_some();
+        let release_held_dock =
+            !pressed && button == 0x110 && self.dock_auto_hide && self.held_dock_press().is_some();
         if !pressed && self.system_keys.remote_input_cleanup {
             self.shell_input.cancel_held(GestureKind::Button, button);
         }
