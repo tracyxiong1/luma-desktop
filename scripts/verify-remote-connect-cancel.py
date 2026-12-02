@@ -602,6 +602,108 @@ def lose_focus_target(desk, browser, proxy, link, result):
             process.wait(timeout=5)
 
 
+def lose_xwayland_target(desk, browser, proxy, link, result):
+    page, run = desk.page, desk.run
+    notes = run/'input.txt'
+    title = 'Luma X11 Probe'
+    page.goto(link)
+    desk.ready()
+    browser.focus()
+    original_note = desk.window(APP)
+    desk.click_window(APP, 100, 180)
+    page.keyboard.type('before')
+    wait(lambda: notes.exists() and notes.read_text() == 'before', 'the original Wayland editor receives input')
+
+    desk.focus_window(title)
+    original_x11 = wait(lambda: w if (w := desk.window(title))['active'] else None,
+                        'the X11 window has focus before the network fault')
+    assert original_x11['backend'] == 'x11'
+    gx, gy, width, height = wait(lambda: CLIPBOARD['READ'](run/'x11-geometry.json').get('entry'), 'X11 entry geometry')
+    desk.click_window(title, gx + width/2, gy + height/2)
+    page.keyboard.type('old x11 text')
+    wait(lambda: CLIPBOARD['READ'](run/'x11-state.json').get('text') == 'old x11 text',
+         'the original X11 editor receives the browser input')
+    page.keyboard.down('Shift')
+
+    def seat():
+        current = desk.control.request('metrics')
+        return dict(keys=current['keyboard_pressed_count'], forwarded=current['keyboard_forwarded_pressed_count'],
+                    modifiers=current['keyboard_modifiers'])
+
+    held = wait(lambda: state if (state := seat())['keys'] == 1 and state['modifiers']['shift'] else None,
+                'the original browser holds Shift on the X11 window')
+    original_lease = desk.owner()
+
+    def windows():
+        return desk.control.state()['state']['windows']
+
+    relay = proxy.latest()
+    relay['blocked'] = {'up', 'down'}
+    try:
+        expect(page.locator('body')).to_have_attribute('data-state', 'lost', timeout=12000)
+        expect(page.locator('#reconnect')).to_be_focused()
+        page.screenshot(path=str(run/'xwayland-reconnect.png'))
+        fenced = wait(lambda: state if (state := desk.owner())['phase'] == 'fenced' else None,
+                      'the old input lease reaches its terminal')
+        assert fenced['terminal_count'] == original_lease['expected_terminal']
+        assert desk.window(title)['id'] == original_x11['id']
+        original_server = CLIPBOARD['READ'](run/'session.json')
+        assert original_server['xwayland_status'] == 'running'
+        assert original_server['xwayland_pid'] == desk.session['xwayland_pid']
+        fd = os.pidfd_open(original_server['xwayland_pid'])
+        try:
+            stat = Path('/proc', str(original_server['xwayland_pid']), 'stat').read_text().rsplit(') ', 1)[1].split()
+            assert int(stat[1]) == desk.session['compositor_pid']
+            signal.pidfd_send_signal(fd, signal.SIGKILL)
+        finally:
+            os.close(fd)
+
+        def replacement():
+            current = CLIPBOARD['READ'](run/'session.json')
+            return current if (current['xwayland_status'] == 'running'
+                               and current['xwayland_generation'] > original_server['xwayland_generation']) else None
+
+        replaced = wait(replacement, 'the private XWayland is replaced before the browser reconnects')
+        assert replaced['xwayland_generation'] == original_server['xwayland_generation'] + 1
+        assert replaced['xwayland_pid'] != original_server['xwayland_pid']
+        for key in ('compositor_pid', 'xwayland_display', 'xwayland_authority'):
+            assert replaced[key] == original_server[key]
+        assert desk.owner()['phase'] == 'fenced'
+        assert not any(w['id'] == original_x11['id'] or w['active'] for w in windows())
+    finally:
+        relay['blocked'] = set()
+
+    page.keyboard.up('Shift')
+    expect(page.locator('#reconnect')).to_be_focused()
+    expect(page.locator('#reconnect')).to_be_enabled()
+    page.keyboard.press('Enter')
+    desk.ready()
+    expect(page.locator('canvas')).to_be_focused()
+    owner = desk.owner()
+    assert owner['lease_generation'] > original_lease['lease_generation']
+    assert owner['terminal_count'] == fenced['terminal_count']
+    current = seat()
+    assert not (current['keys'] or current['forwarded'] or current['modifiers']['shift']
+                or current['modifiers']['serialized']['depressed'])
+    assert not any(w['active'] for w in windows())
+    result['checks'].append(dict(case='keyboard_reconnect_after_xwayland_loss', held=held, seat=current,
+                                 previous_lease=original_lease['lease_generation'], new_lease=owner['lease_generation'],
+                                 retired_window=original_x11['id'], previous_server=original_server['xwayland_generation'],
+                                 new_server=replaced['xwayland_generation']))
+
+    page.keyboard.press('x')
+    desk.focus_window(APP)
+    restored_note = wait(lambda: w if (w := desk.window(APP))['active'] else None, 'choose the surviving Wayland window')
+    assert (restored_note['id'], restored_note['pid']) == (original_note['id'], original_note['pid'])
+    assert notes.read_text() == 'before'
+    assert CLIPBOARD['READ'](run/'x11-state.json').get('text') == 'old x11 text'
+    page.keyboard.press('Control+End')
+    page.keyboard.type(' after')
+    wait(lambda: notes.read_text() == 'before after', 'the new input lease edits the original Notes')
+    assert not desk.errors
+    result['checks'].append(dict(case='only_explicitly_selected_window_receives_new_typing', window=restored_note['id']))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--firefox', action='store_true')
@@ -617,6 +719,8 @@ def main():
                        help='interrupt the browser with Close Window held for a draft on another desktop')
     cases.add_argument('--withdrawn-target', action='store_true',
                        help='change an original target mapping while the browser input lease is retired')
+    cases.add_argument('--xwayland-loss', action='store_true',
+                       help='replace XWayland while a browser with an original X11 target is disconnected')
     args = parser.parse_args()
     if args.browser_crash and args.firefox:
         parser.error('--browser-crash requires the owned Chromium process')
@@ -627,7 +731,8 @@ def main():
     product, manifest, launch = ROOT, None, CLIPBOARD['LAUNCH']
     if args.installed_bundle:
         product, manifest, launch = CLIPBOARD['LOCK']['HELPERS']['installed_launch'](*args.installed_bundle)
-    sources = ('remote/index.html', 'remote/viewer.js', 'remote/gateway.py', 'scripts/verify-remote-connect-cancel.py')
+    sources = ('remote/index.html', 'remote/viewer.js', 'remote/gateway.py',
+               'scripts/verify-remote-connect-cancel.py', 'scripts/browser_fixture.py', 'scripts/network_fault.py')
     result = dict(passed=False, checks=[], sources={name: hashlib.sha256(
                       ((product if name.startswith('remote/') else ROOT)/name).read_bytes()).hexdigest()
                                                   for name in sources})
@@ -636,10 +741,16 @@ def main():
     try:
         profile = base/'profile' if args.window_menu_loss else None
         env = {'LUMA_VERIFY_NOTE_DIGEST': '1'} if args.window_menu_loss else None
+        flags = ('--profile', manifest['profile'] if manifest else 'release')
+        if args.xwayland_loss:
+            flags += ('--with-x11',)
         with launch(run, home, profile, remote=True, demo=not args.window_menu_loss, extra_env=env,
-                    extra_args=('--profile', manifest['profile'] if manifest else 'release')) as (_, session), \
+                    extra_args=flags) as (_, session), \
                 ControlClient(session['runtime']) as control, sync_playwright() as playwright:
             result['core'] = session['compositor_build']
+            if manifest:
+                executable = Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True)
+                assert executable == product/'target'/manifest['profile']/'luma-compositor'
             proxy = FaultProxy(session['remote']['port'], path='/websocket')
             browser = None
             try:
@@ -655,12 +766,23 @@ def main():
                     lose_window_menu(desk, browser, proxy, link, result)
                 elif args.withdrawn_target:
                     lose_focus_target(desk, browser, proxy, link, result)
+                elif args.xwayland_loss:
+                    lose_xwayland_target(desk, browser, proxy, link, result)
                 else:
                     exercise(desk, browser, proxy, link, result, paused_exporter=args.paused_exporter)
             finally:
                 if browser:
                     browser.close()
                 proxy.close()
+        if args.xwayland_loss:
+            terminal = CLIPBOARD['READ'](run/'session.json')
+            assert terminal['session_status'] == terminal['xwayland_status'] == 'stopped' and terminal['xwayland_pid'] is None
+            result['cleanup'] = dict(session=terminal['session_status'], xwayland=terminal['xwayland_status'])
+        if manifest:
+            from releasectl import Releases
+
+            assert Releases(Path(args.installed_bundle[0])).validate(manifest['name']) == (product, manifest)
+            result['bundle']['sealed_after_run'] = True
         result['passed'] = True
     except Exception as error:
         result['error'] = str(error)
