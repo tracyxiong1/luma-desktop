@@ -804,7 +804,7 @@ Shell 意外退出会自动恢复并重新订阅窗口；10 秒内 5 次重启�
 
 按住 Dock 的 **Close Window** 时若 Shell 意外退出，替换后的菜单会丢弃原动作。对另一工作区的窗口执行此操作时，原生和认证远程会话均实测保留当前工作区及两份 Notes 草稿。[按住关闭时的恢复验证](docs/verification/2026-11-16-m1-workspace-shell-recovery.md#按住跨工作区关闭时替换-shell)
 
-Dock 或窗口菜单借用键盘焦点时，如果 Shell 意外退出，合成器会释放这次借用中的按键，并把输入交回原应用。原生键盘和认证 RFB 均已验证按住 Shift 时的恢复。[借用焦点恢复验证](docs/verification/2026-12-02-m1-shell-borrowed-key-recovery.md)
+Dock 或窗口菜单借用键盘焦点时，如果 Shell 意外退出，合成器会释放这次借用中的按键，并把输入交回原应用。用键盘和右键打开菜单后按住 Shift 的恢复路径，均已通过原生与认证 RFB 验证。[键盘入口验证](docs/verification/2026-12-02-m1-shell-borrowed-key-recovery.md) · [右键菜单验证](docs/verification/2026-12-02-m1-shell-pointer-menu-recovery.md)
 
 Shell 启动超过 10 秒仍未就绪时，会话监管器会替换它。连续五次自动替换均未就绪后，状态停在 `restart_limited`，可用 `sessionctl.py <会话目录> restart-shell` 显式恢复。[Shell 启动超时验证](docs/verification/2026-11-19-m0-shell-startup-timeout.md)
 
