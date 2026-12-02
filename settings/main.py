@@ -23,6 +23,7 @@ from desktop_preferences import DesktopVisibilityPreference
 from search_locations import SearchLocations
 from usage_settings import UsageTime
 from keyboard_settings import KeyboardSettings
+from shortcut_settings import ShortcutSettings
 from widget_extensions import WidgetExtensions
 
 from PySide6.QtCore import QObject, Property, QEvent, QThread, Qt, QTimer, QUrl, Signal, Slot
@@ -100,6 +101,7 @@ class Displays(QObject):
         self.ui = {}
         self.events = []
         self.keyboard = KeyboardSettings(self)
+        self.shortcuts = ShortcutSettings(self)
         self.timer = QTimer(self)
         self.timer.setInterval(500)
         self.timer.timeout.connect(self.tick)
@@ -138,6 +140,7 @@ class Displays(QObject):
         self.display_preview = self.confirmation = self.display_decision = None
         self.requests.clear()
         self.keyboard.disconnected()
+        self.shortcuts.disconnected()
         self.pending = self.deadline = None
         self.message = self.change_error or 'Reconnecting to your desktop…'
         self.error = True
@@ -174,6 +177,7 @@ class Displays(QObject):
             self.outputs = state['outputs']
             self.scrolling = state.get('scrolling', {})
             self.keyboard.update_session(state.get('keyboard_layout', {}))
+            self.shortcuts.update(state.get('shortcuts', {}))
             self.display_profile = state.get('display_profile', {})
             self.display_preview = state.get('display_preview')
             self.output = self.outputs[0] if self.outputs else {}
@@ -212,6 +216,8 @@ class Displays(QObject):
                 self.publish()
         elif command == 'set_keyboard_layout':
             self.keyboard.applied(value)
+        elif command == 'set_shortcuts':
+            self.shortcuts.applied(value)
         elif command == 'set_reverse_scrolling':
             if value['id'] == self.scroll_request:
                 self.scroll_request = None
@@ -559,6 +565,7 @@ def main():
     usage = UsageTime(displays)
     engine.rootContext().setContextProperty('usageTime', usage)
     engine.rootContext().setContextProperty('keyboardSettings', displays.keyboard)
+    engine.rootContext().setContextProperty('shortcutSettings', displays.shortcuts)
     engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name('Displays.qml'))))
     if not engine.rootObjects():
         return 1

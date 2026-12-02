@@ -1716,7 +1716,7 @@ Popup {
             Layout.fillWidth: true
             text: qsTr("Stop sharing")
             Accessible.name: qsTr("Stop screen sharing")
-            Accessible.description: qsTr("Super+F7")
+            Accessible.description: controls.bridge.shortcutLabels.stop_sharing
             targetRevision: controls.bridge.screenSharingGeneration
             onSubmit: {
                 if (!visible || !controls.opened || !controls.bridge.windowMenuFocused(controls)) return
@@ -1730,7 +1730,7 @@ Popup {
             enabled: !controls.lockRequest.length
             Layout.fillWidth: true
             text: qsTr("Lock Screen")
-            Accessible.description: qsTr("Super+L")
+            Accessible.description: controls.bridge.shortcutLabels.lock_session
             onDoubleClicked: { opening = ""; pressReceipt = "" }
             onSubmit: (accessible, press) => {
                 controls.lockRequest = controls.bridge.requestSessionLock(controls, lockButton, press, accessible)

@@ -4,7 +4,6 @@ use std::collections::HashSet;
 use smithay::{
     backend::input::{KeyState, Keycode},
     desktop::Window,
-    input::keyboard::keysyms,
 };
 
 use crate::{
@@ -12,12 +11,12 @@ use crate::{
     grouped_work::{RailKey, WORK_RAIL_SHORTCUT},
     ime_gate::KeyEvent,
     shell_gestures::{GestureKind, FIRST_BUTTON_CODE},
+    shortcuts::Action,
     Luma,
 };
 
 const PREFIX_LIMIT: usize = 32;
 const POINTER_CANCEL_KEY: u32 = 200; // Private remote F22.
-const STOP_SHARING_KEY: u32 = 73; // F7
 const SEPARATE_WORK_APP_KEY: u32 = 95; // F11
 const GROUPED_WORK_KEY: u32 = 96; // F12
 
@@ -318,8 +317,19 @@ impl Luma {
             }
             return true;
         }
-        let stop_sharing =
-            event.code.raw() == STOP_SHARING_KEY && self.screencast.active_generation().is_some();
+        let configured = if pressed
+            && logo_down
+            && !prefix_modifier(event.code)
+            && (!self.system_keys.prefix.is_empty()
+                || self.switcher.active
+                || self.overview.scene.is_some())
+        {
+            self.configurable_shortcut(event.code)
+        } else {
+            None
+        };
+        let stop_sharing = configured == Some(Action::StopSharing)
+            && self.screencast.active_generation().is_some();
         if let Some(scene) = self.overview.scene.as_mut() {
             if pressed {
                 if logo(event.code) && self.system_keys.physical.iter().all(|key| logo(*key)) {
@@ -505,22 +515,8 @@ impl Luma {
             }
             return true;
         }
-        // Resolve letter shortcuts in the seat layout before forwarding the
-        // chord. The unshifted symbol keeps Caps Lock out of shortcut matching.
-        let shortcut_sym = if pressed && logo_down && !self.system_keys.prefix.is_empty() {
-            self.seat.get_keyboard().and_then(|keyboard| {
-                keyboard.with_xkb_state(self, |context| {
-                    let xkb = context.xkb().lock().unwrap();
-                    xkb.raw_syms_for_key_in_layout(event.code, xkb.active_layout())
-                        .first()
-                        .map(|sym| sym.raw())
-                })
-            })
-        } else {
-            None
-        };
-        let show_desktop = shortcut_sym == Some(keysyms::KEY_d);
-        if shortcut_sym == Some(keysyms::KEY_l)
+        let show_desktop = configured == Some(Action::ShowDesktop);
+        if configured == Some(Action::LockSession)
             && !reverse
             && self
                 .system_keys

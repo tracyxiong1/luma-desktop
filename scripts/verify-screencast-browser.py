@@ -57,7 +57,7 @@ def page_server():
             thread.join(timeout=5)
 
 
-def exercise(work, base, desk, url, record, result, window_fixture=None):
+def exercise(work, base, desk, url, record, result, window_fixture=None, stop_key='F7'):
     debug = work/'browser'/'DevToolsActivePort'
     if window_fixture:
         target = desk.open_app(window_fixture['WINDOW_TARGET_TITLE'], window_fixture['WINDOW_TARGET'])
@@ -206,7 +206,15 @@ def exercise(work, base, desk, url, record, result, window_fixture=None):
         if window_fixture:
             browser = wait(lambda: (window := desk.window('google-chrome')) and window['active'] and window,
                            'Chrome keeps keyboard focus during the window share')
-            desk.send('key', 'Super_L+F7')
+            if stop_key != 'F7':
+                generation = desk.state()['screencast_generation']
+                desk.send('key', 'Super_L+F7')
+                wait(lambda: not desk.control.request('metrics')['system_keys']['physical_keys'],
+                     'former stop chord releases')
+                assert desk.state()['screencast_generation'] == generation
+                assert page.evaluate("captureResult.status !== 'ended'")
+                record('the former Stop sharing chord leaves the live window share running')
+            desk.send('key', 'Super_L+'+stop_key)
         else:
             desk.click(banner, dict(x=banner['width']-90, y=4, width=60, height=32))
         page.wait_for_function("captureResult.status === 'ended'", timeout=12000)
@@ -214,7 +222,7 @@ def exercise(work, base, desk, url, record, result, window_fixture=None):
         if window_fixture:
             current = desk.window('google-chrome')
             assert current['id'] == browser['id'] and current['active']
-            record('Super+F7 ends the JavaScript video track and preserves Chrome focus')
+            record(f'Super+{stop_key} ends the JavaScript video track and preserves Chrome focus')
         else:
             record('Stop sharing ends the live JavaScript video track')
 
@@ -224,8 +232,11 @@ def main():
     parser.add_argument('--chrome', type=Path, default=Path('/usr/bin/google-chrome-stable'))
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--window', action='store_true')
+    parser.add_argument('--stop-key', choices=('F7','F1'), default='F7')
     add_bundle_arguments(parser)
     options = parser.parse_args()
+    if options.stop_key != 'F7' and not options.window:
+        parser.error('--stop-key requires --window')
     chrome = options.chrome.resolve(strict=True)
     product_root, launcher, installed = select_bundle(parser, options, ROOT)
     base = Path(tempfile.mkdtemp(prefix='screencast-chrome-', dir=ROOT/'.local/verification'))
@@ -272,7 +283,12 @@ def main():
                     remote = RemoteInput(session, live, control) if options.remote_input else None
                     try:
                         desk = HELPERS['Desktop'](live, session, control, remote)
-                        exercise(work, base, desk, url, record, result, window_fixture)
+                        if options.stop_key != 'F7':
+                            shortcuts = desk.state()['shortcuts']
+                            bindings = dict(shortcuts['bindings'], stop_sharing=options.stop_key)
+                            reply = control.request('set_shortcuts', revision=shortcuts['revision'], bindings=bindings)
+                            assert reply['status'] == 'accepted' and reply['shortcuts']['bindings'] == bindings
+                        exercise(work, base, desk, url, record, result, window_fixture, options.stop_key)
                     finally:
                         if remote:
                             remote.close(control)

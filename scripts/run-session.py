@@ -906,6 +906,9 @@ def launch_generation(parser, args, core_recovery=None):
                               LUMA_INITIAL_KEYBOARD_VARIANT=selected_variant)
         compositor_env.pop('LUMA_PRIVATE_SHM_PRESENT', None)
         compositor_env['LUMA_SCROLL_PREFERENCE_PATH'] = str(Path(env['XDG_CONFIG_HOME']) / 'reverse-scrolling.json')
+        compositor_env.pop('LUMA_SHORTCUT_PREFERENCE_PATH', None)
+        if session_profile is not None:
+            compositor_env['LUMA_SHORTCUT_PREFERENCE_PATH'] = str(Path(env['XDG_CONFIG_HOME']) / 'shortcuts.json')
         if args.with_x11_ime:
             compositor_env['LUMA_XWAYLAND_XIM'] = '1'
         if args.with_screen_keyboard:

@@ -45,7 +45,7 @@ Window {
         Button {
             id: stop
             text: qsTr("Stop sharing")
-            Accessible.description: qsTr("Super+F7")
+            Accessible.description: indicator.bridge.shortcutLabels.stop_sharing
             focus: true
             property string pressedGeneration: ""
             onPressed: pressedGeneration = indicator.generation

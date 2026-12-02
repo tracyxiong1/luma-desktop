@@ -1616,6 +1616,13 @@ class Desktop(QObject):
         return (self.ready and self.last_snapshot is not None
                 and self.last_snapshot['state'].get('screencast_window') is True)
 
+    @Property('QVariantMap', notify=changed)
+    def shortcutLabels(self):
+        bindings = (self.last_snapshot['state'].get('shortcuts', {}).get('bindings', {})
+                    if self.last_snapshot else {})
+        return {action: 'Super+' + bindings.get(action, default).upper()
+                for action, default in (('lock_session', 'l'), ('stop_sharing', 'F7'))}
+
     @Slot(str)
     def stopScreenSharing(self, generation):
         if generation and generation == self.screenSharingGeneration:

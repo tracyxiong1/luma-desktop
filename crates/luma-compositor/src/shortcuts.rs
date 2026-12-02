@@ -1,0 +1,215 @@
+use std::path::PathBuf;
+
+use serde::{Deserialize, Serialize};
+use serde_json::{json, Value};
+use smithay::input::keyboard::Keycode;
+
+use crate::{
+    profile_storage::{self, Writer},
+    Luma,
+};
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+pub(crate) enum Action {
+    ShowDesktop,
+    LockSession,
+    StopSharing,
+}
+
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum Key {
+    Letter(u8),
+    Function(u32),
+}
+
+// Fixed system chords use the other function keys. Letter choices refer to
+// the unshifted symbol in the active layout.
+const FUNCTION_KEYS: [(&str, u32); 4] = [("F1", 67), ("F4", 70), ("F5", 71), ("F7", 73)];
+
+impl Key {
+    fn parse(text: &str) -> Option<Self> {
+        if let [letter @ b'a'..=b'z'] = text.as_bytes() {
+            return Some(Self::Letter(*letter));
+        }
+        FUNCTION_KEYS
+            .iter()
+            .find(|(name, _)| *name == text)
+            .map(|(_, code)| Self::Function(*code))
+    }
+}
+
+#[derive(Clone, Deserialize, Serialize)]
+#[serde(deny_unknown_fields)]
+struct Record {
+    version: u8,
+    show_desktop: String,
+    lock_session: String,
+    stop_sharing: String,
+}
+
+impl Default for Record {
+    fn default() -> Self {
+        Self {
+            version: 1,
+            show_desktop: "d".into(),
+            lock_session: "l".into(),
+            stop_sharing: "F7".into(),
+        }
+    }
+}
+
+impl Record {
+    fn choices(&self) -> Result<[Key; 3], &'static str> {
+        if self.version != 1 {
+            return Err("invalid_shortcuts");
+        }
+        let show = Key::parse(&self.show_desktop).ok_or("invalid_shortcut_key")?;
+        let lock = Key::parse(&self.lock_session).ok_or("invalid_shortcut_key")?;
+        let sharing = Key::parse(&self.stop_sharing).ok_or("invalid_shortcut_key")?;
+        if show == lock || show == sharing || lock == sharing {
+            return Err("shortcut_conflict");
+        }
+        Ok([show, lock, sharing])
+    }
+}
+
+pub(crate) struct Shortcuts {
+    record: Record,
+    keys: [Key; 3],
+    revision: u64,
+    writer: Option<Writer<Record>>,
+    read_failed: bool,
+    storage_unavailable: bool,
+}
+
+impl Default for Shortcuts {
+    fn default() -> Self {
+        let record = Record::default();
+        Self {
+            keys: record.choices().unwrap(),
+            record,
+            revision: 0,
+            writer: None,
+            read_failed: false,
+            storage_unavailable: false,
+        }
+    }
+}
+
+impl Shortcuts {
+    pub(crate) fn restore(&mut self, path: PathBuf) {
+        match profile_storage::load::<Record>(&path, 512) {
+            Ok(Some(record)) => match record.choices() {
+                Ok(keys) => {
+                    self.keys = keys;
+                    self.record = record;
+                }
+                Err(reason) => {
+                    self.read_failed = true;
+                    tracing::warn!(reason, "Invalid shortcut record");
+                }
+            },
+            Ok(None) => (),
+            Err(error) => {
+                self.read_failed = true;
+                tracing::warn!(%error, "Could not restore shortcuts");
+            }
+        }
+        match Writer::start(path) {
+            Ok(writer) => self.writer = Some(writer),
+            Err(error) => {
+                self.storage_unavailable = true;
+                tracing::warn!(%error, "Could not initialize shortcut storage");
+            }
+        }
+    }
+
+    fn apply(&mut self, request: &Value) -> Result<(), &'static str> {
+        if request["revision"].as_u64() != Some(self.revision) {
+            return Err("shortcuts_changed");
+        }
+        let record: Record =
+            serde_json::from_value(request["bindings"].clone()).map_err(|_| "invalid_shortcuts")?;
+        let keys = record.choices()?;
+        self.revision += 1;
+        self.keys = keys;
+        self.record = record;
+        self.read_failed = false;
+        if let Some(writer) = &self.writer {
+            writer.submit(self.revision, self.record.clone());
+        }
+        Ok(())
+    }
+
+    pub(crate) fn model(&self) -> Value {
+        let keys: Vec<String> = (b'a'..=b'z')
+            .map(|letter| char::from(letter).to_string())
+            .chain(FUNCTION_KEYS.iter().map(|(key, _)| (*key).into()))
+            .collect();
+        json!({"bindings":self.record, "defaults":Record::default(), "keys":keys, "revision":self.revision,
+               "read_failed":self.read_failed, "storage_unavailable":self.storage_unavailable,
+               "storage":self.writer.as_ref().map(Writer::model)})
+    }
+}
+
+impl Luma {
+    pub(crate) fn apply_shortcuts(&mut self, request: &Value) -> Result<(), &'static str> {
+        if self.session_locked() || !self.remote_input.allows_input() {
+            return Err("shortcuts_unavailable");
+        }
+        let keyboard = self.seat.get_keyboard().unwrap();
+        if !self.system_keys.physical_idle()
+            || !keyboard.pressed_keys().is_empty()
+            || !keyboard.forwarded_pressed_keys().is_empty()
+            || !self.ime_gate.keyboard_idle()
+        {
+            return Err("keyboard_input_busy");
+        }
+        self.shortcuts.apply(request)
+    }
+
+    pub(crate) fn configurable_shortcut(&mut self, code: Keycode) -> Option<Action> {
+        let key = if FUNCTION_KEYS
+            .iter()
+            .any(|(_, function)| *function == code.raw())
+        {
+            Key::Function(code.raw())
+        } else {
+            // Keep fixed application/workspace entries even if a layout puts
+            // a Latin letter on one of those physical keys.
+            let raw = code.raw();
+            if matches!(
+                raw,
+                9 | 23 | 49 | 113 | 114 | 95 | 96 | crate::grouped_work::WORK_RAIL_SHORTCUT
+            ) || crate::overview::Scope::shortcut(raw).is_some()
+                || crate::dock_keyboard::ShellEntryTarget::shortcut(raw).is_some()
+            {
+                return None;
+            }
+            let keyboard = self.seat.get_keyboard()?;
+            let symbol = keyboard.with_xkb_state(self, |context| {
+                let xkb = context.xkb().lock().unwrap();
+                xkb.raw_syms_for_key_in_layout(code, xkb.active_layout())
+                    .first()
+                    .map(|sym| sym.raw())
+            })?;
+            let letter = u8::try_from(symbol).ok()?.to_ascii_lowercase();
+            if !letter.is_ascii_lowercase() {
+                return None;
+            }
+            Key::Letter(letter)
+        };
+        let matched = self
+            .shortcuts
+            .keys
+            .iter()
+            .position(|candidate| *candidate == key)?;
+        Some(
+            [
+                Action::ShowDesktop,
+                Action::LockSession,
+                Action::StopSharing,
+            ][matched],
+        )
+    }
+}

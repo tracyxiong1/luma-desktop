@@ -48,6 +48,7 @@ mod shell_gestures;
 mod shell_identity;
 mod shell_input;
 mod shell_tap;
+mod shortcuts;
 mod startup_fit;
 mod state;
 mod switcher;
@@ -100,6 +101,9 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     data.remote_clipboard.bind_png()?;
     if let Some(path) = std::env::var_os("LUMA_SCROLL_PREFERENCE_PATH") {
         data.scrolling.restore(path.into());
+    }
+    if let Some(path) = std::env::var_os("LUMA_SHORTCUT_PREFERENCE_PATH") {
+        data.shortcuts.restore(path.into());
     }
     if let Some(path) = std::env::var_os("LUMA_WORKSPACE_LAYOUT_PATH") {
         data.workspaces.restore(path.into());

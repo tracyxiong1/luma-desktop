@@ -6,7 +6,8 @@ ScrollView {
     id: root
     required property var settingsWindow
     readonly property alias layoutControl: layoutChoice
-    readonly property list<Item> focusControls: [layoutChoice, variantChoice, applyNow, save, retry]
+    readonly property alias shortcutControl: shortcuts.firstControl
+    readonly property var focusControls: [layoutChoice, variantChoice, applyNow, save, retry].concat(shortcuts.focusControls)
     readonly property var state: keyboardSettings.model
     onVisibleChanged: if (visible) keyboardSettings.refresh()
     clip: true
@@ -20,7 +21,8 @@ ScrollView {
             available: state.available, live: state.live, invalid: state.invalid, status: status.text,
             selection: [state.layout, state.variant],
             layout_popup: layoutChoice.popup.opened, layout_highlight: layoutChoice.highlightedIndex,
-            variant_popup: variantChoice.popup.opened, variant_highlight: variantChoice.highlightedIndex}
+            variant_popup: variantChoice.popup.opened, variant_highlight: variantChoice.highlightedIndex,
+            shortcuts: shortcuts.diagnostics()}
     }
 
     ColumnLayout {
@@ -126,6 +128,14 @@ ScrollView {
             text: qsTr("Retry")
             visible: (root.state.available || root.state.live) && !root.state.ready && !root.state.busy
             onClicked: keyboardSettings.refresh()
+        }
+        ShortcutPreferences {
+            id: shortcuts
+            settingsWindow: root.settingsWindow
+            visible: state.ready
+            Layout.fillWidth: true
+            Layout.leftMargin: theme.tokens.space.page
+            Layout.rightMargin: theme.tokens.space.page
         }
     }
 }
