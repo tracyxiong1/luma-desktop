@@ -750,12 +750,17 @@ def exercise_dock_actions(desk, base, record, owners):
         return next((row for row in shell().get('switcher_ui', {}).get('window_menus', [])
                      if row['application'] == app and row['visible'] and row['opening']), None)
 
-    def move_on_dock(box):
+    def position_on_dock(box):
         state = desk.state()
         dock = next(window for window in state['windows'] if window['shell_panel'] == 'dock')
         scale = state['outputs'][0]['scale']
-        desk.send('mousemove', round((dock['x']+box['x']+box['width']/2)*scale),
-                  round((dock['y']+box['y']+box['height']/2)*scale))
+        offset = dock['geometry_offset']
+        return (dock['x'] - offset['x'] + box['x'] + box['width']/2,
+                dock['y'] - offset['y'] + box['y'] + box['height']/2, scale)
+
+    def move_on_dock(box):
+        x, y, scale = position_on_dock(box)
+        desk.send('mousemove', round(x*scale), round(y*scale))
 
     def click_on_dock(box, button=1):
         move_on_dock(box)
@@ -806,8 +811,20 @@ def exercise_dock_actions(desk, base, record, owners):
     opened = wait(lambda: item if (item := menu_for(target)) and item['native_focused'] else None,
                   'the actual right-clicked Dock menu')
     assert opened['desktop_action_toggle']['visible']
-    click_on_dock(opened['desktop_action_toggle'])
     menu = lambda: menu_for(target)
+
+    def presented_toggle():
+        current = menu()
+        if not current or current['opening'] != opened['opening'] or not current['native_focused']:
+            return None
+        box = current['desktop_action_toggle']
+        popup = desk.control.request('metrics')['shell_popup_geometry']
+        x, y, _ = position_on_dock(box)
+        if (box['visible'] and popup and popup['x'] <= x < popup['x'] + popup['width']
+                and popup['y'] <= y < popup['y'] + popup['height']):
+            return box
+
+    click_on_dock(wait(presented_toggle, 'the Actions button is inside the presented native popup'))
     first = wait(lambda: action(menu, 'First'), 'the exact First action in the original popup')
     assert menu()['opening'] == opened['opening'] and first['name'] == '第一个动作'
     click_action(menu, 'First')
@@ -895,6 +912,73 @@ def exercise_dock_actions(desk, base, record, owners):
     assert helpers.read(run/'applications'/started['instance']/'probe.json')['argv'] == ['separate action', '%']
     wait(lambda: windowless_menu() is None, 'successful windowless action closes its own Dock menu')
     record('a still-running app with no mapped window opens its actions directly from the Dock')
+
+    extra = [f'Extra{index}' for index in range(1, 10)]
+    text = entry.read_text()
+    line = next(line for line in text.splitlines() if line.startswith('Actions='))
+    extended = entry.with_suffix('.tmp')
+    extended.write_text(text.replace(line, line + ';'.join(extra) + ';', 1) + ''.join(
+        f'\n[Desktop Action {item}]\nName=Extra action {index}\n' for index, item in enumerate(extra, 1)))
+    extended.replace(entry)
+    subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), '320', '240'],
+                   env=desk.env, check=True, timeout=5)
+    wait(lambda: (desk.state()['outputs'][0]['width'], desk.state()['outputs'][0]['height']) == (320, 240)
+         and shell().get('top_panel', {}).get('width') == 320, 'the isolated short desktop presents the new size')
+    activate_window_menu(desk.control, run, original['id'], desk.send)
+    menu, opening = open_menu(original['id'])
+    keyboard_actions(menu)
+    names = ['First', 'Reject', 'Second', *extra]
+    assert [item['action'] for item in menu()['desktop_actions']] == names
+
+    def focused(index):
+        def observed():
+            current = menu()
+            item = action(menu, names[index])
+            if current and current['opening'] == opening and item and item['focused'] and item.get('in_view', True):
+                return item
+        return wait(observed, f'the same Dock action menu fully reveals {names[index]}')
+
+    desk.send('key', 'End')
+    last = len(names) - 1
+    focused(last)
+    desk.send('key', 'Home')
+    focused(0)
+    step = next((index for index, row in enumerate(menu()['desktop_actions']) if not row['in_view']), len(names))
+    assert 0 < step < last
+    old_actions = list(bus_probe()['actions'])
+    desk.send('keydown', 'Return')
+    try:
+        wait(lambda: shell()['launch_actions']['presses'] == 1, 'the original action has a held confirmation')
+        desk.send('key', 'Page_Down')
+        focused(step)
+        wait(lambda: shell()['launch_actions']['presses'] == 0, 'paging cancels the original action confirmation')
+    finally:
+        desk.send('keyup', 'Return')
+    desk.send('key', 'Page_Up')
+    focused(0)
+    desk.send('key', 'Page_Up', 'Page_Down')
+    focused(step)
+    visited = [0, step]
+    while visited[-1] < last:
+        desk.send('key', 'Page_Down')
+        index = min(last, visited[-1] + step)
+        focused(index)
+        visited.append(index)
+    desk.send('key', 'Page_Down', 'Tab')
+    wait(lambda: (current := menu()) and current['opening'] == opening
+         and current['desktop_action_toggle']['focused'], 'Tab still reaches Back after the final action')
+    desk.send('key', 'Page_Up')
+    focused(last)
+    assert bus_probe()['actions'] == old_actions
+    record('the short Dock action list pages and clamps without executing the held action',
+           step=step, visited=visited, opening=opening)
+
+    desk.send('key', 'Return')
+    wait(lambda: [item['name'] for item in bus_probe()['actions']] == [
+        *[item['name'] for item in old_actions], names[-1]], 'only the freshly confirmed action reaches D-Bus')
+    assert bus_probe()['pid'] == observed['pid']
+    wait(lambda: menu() is None, 'the fresh long-list action closes its own popup')
+    record('fresh Return runs the exact final action on the original process', action=names[-1], window=original['id'])
 
 
 def main():

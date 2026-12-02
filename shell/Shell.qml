@@ -2058,6 +2058,8 @@ ApplicationWindow {
                                         const control = desktopActionItems.itemAt(i)
                                         if (control) desktopActions.push({action: control.launchDesktopAction,
                                             name: control.text, focused: control.activeFocus, hovered: control.hovered,
+                                            in_view: windowsMenu.itemInView(control, desktopActionFlick)
+                                                && windowsMenu.itemInView(control, windowMenuViewport),
                                             geometry: shellWindow.buttonGeometry(control, true)})
                                     }
                                 }
@@ -2833,15 +2835,25 @@ ApplicationWindow {
                                     }
                                     Qt.callLater(shellWindow.recordSwitcherUi)
                                 }
-                                function pageWindows(direction) {
-                                    const index = Math.max(0, windowList.currentIndex)
-                                    const item = windowItems.itemAt(index)
+                                function pageMenu(direction) {
+                                    const actions = showingDesktopActions
+                                    const items = actions ? desktopActionItems : windowItems
+                                    const list = actions ? desktopActionList : windowList
+                                    const viewport = actions ? desktopActionFlick : windowFlick
+                                    const index = actions ? focusedDesktopActionIndex() : Math.max(0, windowList.currentIndex)
+                                    if (index < 0) {
+                                        if (direction < 0) focusDesktopAction(items.count - 1)
+                                        return
+                                    }
+                                    const item = items.itemAt(index)
                                     if (!item || item.height <= 0) return
-                                    const top = windowFlick.mapToItem(windowMenuViewport.contentItem, 0, 0).y
-                                    const height = Math.min(windowFlick.height, windowMenuViewport.height - top)
-                                    const step = Math.max(1, Math.floor((height + windowList.spacing)
-                                        / (item.height + windowList.spacing)))
-                                    choose(Math.max(0, Math.min(windowItems.count - 1, index + direction * step)))
+                                    const top = viewport.mapToItem(windowMenuViewport.contentItem, 0, 0).y
+                                    const height = Math.min(viewport.height, windowMenuViewport.height - top)
+                                    const step = Math.max(1, Math.floor((height + list.spacing)
+                                        / (item.height + list.spacing)))
+                                    const next = Math.max(0, Math.min(items.count - 1, index + direction * step))
+                                    if (actions) focusDesktopAction(next)
+                                    else choose(next)
                                 }
                                 function tabWindows(direction) {
                                     const controls = []
@@ -2878,18 +2890,20 @@ ApplicationWindow {
                                         return true
                                     }
                                     if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return false
-                                    if (!showingDesktopActions && windowItems.count
-                                            && (event.key === Qt.Key_Home || event.key === Qt.Key_End)) {
+                                    const count = showingDesktopActions ? desktopActionItems.count : windowItems.count
+                                    if (count && (event.key === Qt.Key_Home || event.key === Qt.Key_End)) {
                                         event.accepted = true
-                                        if (!pendingAction.length)
-                                            choose(event.key === Qt.Key_Home ? 0 : windowItems.count - 1)
+                                        if (!pendingAction.length) {
+                                            const next = event.key === Qt.Key_Home ? 0 : count - 1
+                                            if (showingDesktopActions) focusDesktopAction(next)
+                                            else choose(next)
+                                        }
                                         return true
                                     }
-                                    if (!showingDesktopActions && windowItems.count
-                                            && (event.key === Qt.Key_PageUp || event.key === Qt.Key_PageDown)) {
+                                    if (count && (event.key === Qt.Key_PageUp || event.key === Qt.Key_PageDown)) {
                                         event.accepted = true
                                         if (!pendingAction.length)
-                                            pageWindows(event.key === Qt.Key_PageUp ? -1 : 1)
+                                            pageMenu(event.key === Qt.Key_PageUp ? -1 : 1)
                                         return true
                                     }
                                     if (!showingDesktopActions && (event.key === Qt.Key_Tab || event.key === Qt.Key_Backtab)) {
