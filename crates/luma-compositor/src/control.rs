@@ -1172,7 +1172,15 @@ impl Control {
                 state.shell_input.revoke();
                 state.shell_input_delivery = None;
                 state.cancel_dock_keyboard();
-                state.cancel_pending_activation();
+                // A completed switcher confirmation belongs to Core. Shell
+                // may disappear while XWayland is still preparing its buffer.
+                if state
+                    .pending_activation
+                    .as_ref()
+                    .is_some_and(|pending| !pending.confirmed_switcher)
+                {
+                    state.cancel_pending_activation();
+                }
                 state.shell_pid = None;
                 state.menu_bar_material = false;
                 state.dock_material_radius = None;
@@ -1444,6 +1452,7 @@ impl Luma {
                 window: window.clone(),
                 authority,
                 close_after_restore: false,
+                confirmed_switcher: false,
             });
             return ActionState::Deferred;
         }

@@ -605,6 +605,7 @@ pub struct PendingActivation {
     pub window: Window,
     pub(crate) authority: Option<ActivationAuthority>,
     pub(crate) close_after_restore: bool,
+    pub(crate) confirmed_switcher: bool,
 }
 
 impl Luma {

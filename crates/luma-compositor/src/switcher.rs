@@ -363,10 +363,12 @@ impl Luma {
         if !self.enter_window_workspace(&window) || !self.workspaces.set_desktop_shown(false) {
             return false;
         }
-        let accepted = matches!(
-            self.activate_with_authority(&window, None),
-            ActionState::Applied | ActionState::Deferred
-        );
+        let outcome = self.activate_with_authority(&window, None);
+        if let (ActionState::Deferred, Some(pending)) = (outcome, self.pending_activation.as_mut())
+        {
+            pending.confirmed_switcher = true;
+        }
+        let accepted = matches!(outcome, ActionState::Applied | ActionState::Deferred);
         if leaving_workspace && !accepted {
             self.restore_workspace_focus();
         }
