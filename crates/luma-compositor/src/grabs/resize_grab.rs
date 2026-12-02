@@ -9,6 +9,7 @@ use smithay::{
         GrabStartData as PointerGrabStartData, MotionEvent, PointerGrab, PointerInnerHandle,
         RelativeMotionEvent,
     },
+    output::Output,
     reexports::{
         wayland_protocols::xdg::shell::server::xdg_toplevel,
         wayland_server::protocol::wl_surface::WlSurface,
@@ -63,11 +64,18 @@ pub struct ResizeSurfaceGrab {
     edges: ResizeEdge,
 
     initial_rect: Rectangle<i32, Logical>,
+    preference: ResizePreference,
     output_displacement: Cell<Point<i32, Logical>>,
     motion: Cell<ResizeMotion>,
     presentation_scale: f64,
     last_window_size: Size<i32, Logical>,
     initial_x11_work_area: Option<Rectangle<i32, Logical>>,
+}
+
+#[derive(Debug, Default, Clone, Copy, PartialEq, Eq)]
+struct ResizePreference {
+    size: Option<Size<i32, Logical>>,
+    offset: Option<Point<i32, Logical>>,
 }
 
 #[derive(Clone, Copy)]
@@ -140,18 +148,20 @@ impl Luma {
         let Some(pointer) = self.seat.get_pointer() else {
             return false;
         };
-        let Some((window, initial_rect, edges, resized, initial_x11_work_area)) = pointer
-            .with_grab(|_, grab| {
-                let resize = grab.downcast_ref::<ResizeSurfaceGrab>()?;
-                Some((
-                    resize.window.clone(),
-                    resize.initial_rect(),
-                    resize.edges,
-                    resize.last_window_size != resize.initial_rect.size,
-                    resize.initial_x11_work_area,
-                ))
-            })
-            .flatten()
+        let Some((window, initial_rect, edges, resized, initial_x11_work_area, preference)) =
+            pointer
+                .with_grab(|_, grab| {
+                    let resize = grab.downcast_ref::<ResizeSurfaceGrab>()?;
+                    Some((
+                        resize.window.clone(),
+                        resize.initial_rect(),
+                        resize.edges,
+                        resize.last_window_size != resize.initial_rect.size,
+                        resize.initial_x11_work_area,
+                        resize.preference,
+                    ))
+                })
+                .flatten()
         else {
             return false;
         };
@@ -186,6 +196,7 @@ impl Luma {
                         target_size: initial_rect.size,
                         frame,
                         save_placement: false,
+                        preference,
                     };
                 });
                 if let Some(output) = output {
@@ -193,10 +204,32 @@ impl Luma {
                 }
                 self.needs_redraw = true;
             }
-        } else if resized || refit {
-            self.finish_x11_resize(&window, initial_rect, output, true, refit);
+        } else if resized || refit || preference != ResizePreference::default() {
+            self.restore_x11_resize(&window, initial_rect, output, refit, preference);
         }
         true
+    }
+
+    fn restore_x11_resize(
+        &mut self,
+        window: &Window,
+        mut rect: Rectangle<i32, Logical>,
+        output: Option<Output>,
+        refit: bool,
+        preference: ResizePreference,
+    ) {
+        rect.size = preference.size.unwrap_or(rect.size);
+        if let Some(offset) = preference.offset {
+            self.floating_position_offsets
+                .insert(window.clone(), offset);
+        }
+        self.finish_x11_resize(
+            window,
+            rect,
+            output,
+            true,
+            refit || preference != ResizePreference::default(),
+        );
     }
 }
 
@@ -230,7 +263,6 @@ impl ResizeSurfaceGrab {
         window: Window,
         edges: ResizeEdge,
         initial_window_rect: Rectangle<i32, Logical>,
-        presentation_scale: f64,
     ) {
         use smithay::input::pointer::Focus;
 
@@ -239,6 +271,17 @@ impl ResizeSurfaceGrab {
             .x11_surface()
             .and_then(|_| data.window_work_area(&window));
         let output = data.window_output(&window).cloned();
+        let presentation_scale = data.presentation_fit(&window).map_or(1.0, |fit| fit.scale);
+        let size = data.window_layouts.get(&window).and_then(|layout| {
+            let preferred = layout.preferred_floating_size(initial_rect);
+            (preferred != initial_rect.size).then_some(preferred)
+        });
+        let preference = ResizePreference {
+            size,
+            offset: data.floating_position_offsets.remove(&window),
+        };
+        data.window_placements.cancel_secondary_restore(&window);
+        let suspended_fit = data.cancel_output_fit(&window);
         let motion = Cell::new(ResizeMotion {
             position: start_data.location,
             delta: Point::default(),
@@ -248,6 +291,7 @@ impl ResizeSurfaceGrab {
             window: window.clone(),
             edges,
             initial_rect,
+            preference,
             output_displacement: Cell::new(Point::default()),
             motion,
             presentation_scale,
@@ -267,6 +311,13 @@ impl ResizeSurfaceGrab {
                     frame: ResizeFrame::new(PaintedSize::initial(initial_rect.size)),
                 };
             });
+            top.with_pending_state(|state| {
+                state.states.set(xdg_toplevel::State::Resizing);
+                if suspended_fit {
+                    state.size = Some(initial_rect.size);
+                }
+            });
+            crate::gtk_shell::send_pending_configure(top);
         }
 
         if let Some(output) = output {
@@ -403,13 +454,21 @@ impl PointerGrab<Luma> for ResizeSurfaceGrab {
 
             let Some(xdg) = self.window.toplevel() else {
                 let resized = self.last_window_size != self.initial_rect.size;
-                if resized || refit {
+                if resized {
                     data.finish_x11_resize(
                         &self.window,
                         self.x11_rect(self.last_window_size),
                         output,
-                        !resized,
+                        false,
                         refit,
+                    );
+                } else if refit || self.preference != ResizePreference::default() {
+                    data.restore_x11_resize(
+                        &self.window,
+                        self.initial_rect(),
+                        output,
+                        refit,
+                        self.preference,
                     );
                 }
                 return;
@@ -429,6 +488,7 @@ impl PointerGrab<Luma> for ResizeSurfaceGrab {
                     target_size: self.last_window_size,
                     frame,
                     save_placement: true,
+                    preference: self.preference,
                 };
             });
             if let Some(output) = output {
@@ -653,6 +713,7 @@ enum ResizeSurfaceState {
         target_size: Size<i32, Logical>,
         frame: ResizeFrame,
         save_placement: bool,
+        preference: ResizePreference,
     },
 }
 
@@ -706,6 +767,7 @@ impl ResizeSurfaceState {
                 target_size,
                 mut frame,
                 save_placement,
+                preference,
             } => {
                 let final_commit = committed.is_some_and(|serial| serial >= final_configure);
                 // An acknowledgement alone does not change the displayed size.
@@ -726,6 +788,7 @@ impl ResizeSurfaceState {
                         target_size,
                         frame,
                         save_placement,
+                        preference,
                     };
                 }
 
@@ -755,7 +818,7 @@ pub fn handle_commit(data: &mut Luma, surface: &WlSurface, painted: bool) -> Opt
         (attributes.current_serial, attributes.current.size)
     });
     let size = window.geometry().size;
-    let (edges, initial_rect, save, reflow, finished) =
+    let (edges, initial_rect, save, reflow, finished, preference) =
         ResizeSurfaceState::with(surface, |state| {
             let deferred = match *state {
                 ResizeSurfaceState::Resizing { frame, .. }
@@ -763,6 +826,15 @@ pub fn handle_commit(data: &mut Luma, surface: &WlSurface, painted: bool) -> Opt
                     frame.deferred_output_reflow
                 }
                 ResizeSurfaceState::Idle => false,
+            };
+            let preference = match *state {
+                ResizeSurfaceState::WaitingForLastCommit {
+                    preference,
+                    initial_rect,
+                    save_placement,
+                    ..
+                } if !save_placement || size == initial_rect.size => preference,
+                _ => ResizePreference::default(),
             };
             let (edges, initial_rect, save) = state.commit(
                 committed,
@@ -773,7 +845,8 @@ pub fn handle_commit(data: &mut Luma, surface: &WlSurface, painted: bool) -> Opt
                 painted,
             )?;
             let finished = *state == ResizeSurfaceState::Idle;
-            Some((edges, initial_rect, save, deferred && finished, finished))
+            let reflow = finished && (deferred || preference != ResizePreference::default());
+            Some((edges, initial_rect, save, reflow, finished, preference))
         })?;
     let mut anchored = if reflow { initial_rect.loc } else { location };
     if edges.contains(ResizeEdge::LEFT) {
@@ -788,9 +861,18 @@ pub fn handle_commit(data: &mut Luma, surface: &WlSurface, painted: bool) -> Opt
         } else if let Some(area) = data.window_work_area(&window) {
             // The offset from the output change described the old buffer.
             // Use the geometry from the just-completed drag as the preference.
-            data.floating_position_offsets.remove(&window);
-            anchored =
-                data.restore_floating_position(&window, Rectangle::new(anchored, size), area);
+            if let Some(offset) = preference.offset {
+                data.floating_position_offsets
+                    .insert(window.clone(), offset);
+            } else {
+                data.floating_position_offsets.remove(&window);
+            }
+            let preferred_size = preference.size.unwrap_or(size);
+            anchored = data.restore_floating_position(
+                &window,
+                Rectangle::new(anchored, preferred_size),
+                area,
+            );
         }
     }
     if anchored != location {
@@ -800,7 +882,7 @@ pub fn handle_commit(data: &mut Luma, surface: &WlSurface, painted: bool) -> Opt
         data.save_window_placement(&window);
     }
     if reflow {
-        data.reflow_floating_window(&window);
+        data.reflow_floating_window_from(&window, preference.size);
         data.refresh_modal_pointer();
         data.needs_redraw = true;
     }
@@ -827,6 +909,7 @@ mod tests {
             target_size: final_frame.actual,
             frame: ResizeFrame::new(earlier_frame),
             save_placement: true,
+            preference: ResizePreference::default(),
         };
         // Include an earlier commit across the serial counter wrap.
         for final_commit in [1, 2] {
@@ -857,6 +940,10 @@ mod tests {
         let narrower = PaintedSize::initial((540, 400).into());
         let original = PaintedSize::initial(initial_rect.size);
         let final_serial = Some(Serial::from(15));
+        let preference = ResizePreference {
+            size: Some((800, 520).into()),
+            offset: Some((96, 72).into()),
+        };
         let mut state = ResizeSurfaceState::WaitingForLastCommit {
             edges: ResizeEdge::TOP_LEFT,
             initial_rect,
@@ -864,12 +951,17 @@ mod tests {
             target_size: original.actual,
             frame: ResizeFrame::new(original),
             save_placement: false,
+            preference,
         };
 
         assert_eq!(
             state.commit(Some(Serial::from(14)), narrower, true),
             Some((ResizeEdge::TOP_LEFT, initial_rect, false))
         );
+        assert!(matches!(
+            state,
+            ResizeSurfaceState::WaitingForLastCommit { preference: saved, .. } if saved == preference
+        ));
         // Even matching xdg window geometry can describe the previous buffer.
         assert_eq!(state.commit(final_serial, original, false), None);
         assert_ne!(state, ResizeSurfaceState::Idle);
@@ -892,6 +984,7 @@ mod tests {
             target_size: original.actual,
             frame: ResizeFrame::new(original),
             save_placement: false,
+            preference: ResizePreference::default(),
         };
         assert_eq!(
             state.commit(Some(final_configure), original, false),
@@ -916,6 +1009,7 @@ mod tests {
             target_size,
             frame: ResizeFrame::new(rounded),
             save_placement: true,
+            preference: ResizePreference::default(),
         };
         assert_eq!(
             state.commit(Some(final_configure), rounded, false),

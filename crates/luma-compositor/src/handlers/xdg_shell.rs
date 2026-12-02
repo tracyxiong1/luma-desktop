@@ -244,12 +244,7 @@ impl XdgShellHandler for Luma {
             };
             let initial_window_location = self.space.element_location(&window).unwrap();
             let initial_window_size = window.geometry().size;
-            self.window_placements.cancel_secondary_restore(&window);
-            self.floating_position_offsets.remove(&window);
-            let canceled_fit = self.cancel_output_fit(&window);
-
             let edges = resize_grab::ResizeEdge::from(edges);
-            let scale = self.presentation_fit(&window).map_or(1.0, |fit| fit.scale);
             ResizeSurfaceGrab::start(
                 self,
                 start_data,
@@ -257,16 +252,7 @@ impl XdgShellHandler for Luma {
                 window,
                 edges,
                 Rectangle::new(initial_window_location, initial_window_size),
-                scale,
             );
-
-            surface.with_pending_state(|state| {
-                state.states.set(xdg_toplevel::State::Resizing);
-                if canceled_fit {
-                    state.size = Some(initial_window_size);
-                }
-            });
-            crate::gtk_shell::send_pending_configure(&surface);
         }
     }
 

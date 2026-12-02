@@ -26,7 +26,7 @@ GTK_TRANSFER_MINIMUM = (432, 160)
 
 def exercise(desk, remote, result, *, oversized_rotation=False, transfer_position=False, dock_hotplug=False,
              hotplug_during_move=False, hotplug_during_resize=False, canvas_during_resize=None,
-             cancel_canvas_resize=None):
+             cancel_canvas_resize=None, resize_fitted_window=None):
     def output(height, width=1920):
         if remote:
             log = desk.run/'remote-exporter-1.log'
@@ -100,6 +100,13 @@ def exercise(desk, remote, result, *, oversized_rotation=False, transfer_positio
         windows = (('notes', wait(lambda: window('org.luma.Probe'), 'the real Notes window')),
                    ('gtk', wait(lambda: window('Gtk_probe.py'), 'the real GTK window')))
         exercise_transfer_position(desk, result, left, right, windows, state_of, capture, output, hotplug)
+        return
+
+    if resize_fitted_window:
+        _, right = output(800)
+        app = {'notes': 'org.luma.Probe', 'gtk': 'Gtk_probe.py'}[resize_fitted_window]
+        original = wait(lambda: window(app), 'the real window is mapped')
+        exercise_resize_fitted_window(desk, result, original, right, output, state_of, capture)
         return
 
     if hotplug_during_move or hotplug_during_resize or canvas_during_resize or cancel_canvas_resize:
@@ -608,6 +615,58 @@ def exercise_canvas_during_resize(desk, result, windows, state_of, output, captu
         result['checks'].append(label+'_same_resize_survives_repeated_canvas_width_changes')
 
 
+def exercise_resize_fitted_window(desk, result, original, wide, output, state_of, capture):
+    def rect(window):
+        return [window[key] for key in RECT]
+
+    def metrics():
+        return desk.control.request('metrics')
+
+    activate_window_menu(desk.control, desk.run, original['id'], desk.send, operation='move_to_other_display')
+    preferred = wait(lambda: w if (w := state_of(original)) and w['x'] >= wide['x']
+                     and not w['layout_pending'] else None, 'the original window commits on the secondary')
+    evidence = result['fitted_window_resize'] = {'preferred': rect(preferred)}
+    size = (preferred['width'], preferred['height'])
+    for action in ('escape', 'no_change', 'commit'):
+        _, narrow = output(800, 1280)
+        fitted_width = narrow['work_area']['width']
+        assert fitted_width < size[0], (fitted_width, size)
+        fitted = capture(action + '_fit_before_the_gesture', original, narrow, (fitted_width, size[1]))
+        observation = evidence[action] = dict(fitted=rect(fitted))
+        x, y = left_resize_handle(desk, fitted, narrow)
+        distance = 48
+        desk.send('mousemove', x, y, 'mousedown', 1)
+        try:
+            for dx in (16, 32, distance):
+                desk.send('sleep', .08, 'mousemove', x + round(dx * narrow['scale']), y)
+            expected = [fitted['x'] + distance, fitted['y'], fitted_width - distance, fitted['height']]
+            changed = wait(lambda: w if (w := state_of(original)) and rect(w) == expected else None,
+                           'the real edge drag publishes a smaller rectangle')
+            observation['before_finish'] = rect(changed)
+            if action == 'no_change':
+                desk.send('mousemove', x, y)
+                wait(lambda: rect(state_of(original)) == rect(fitted), 'the real drag returns to its initial size')
+            elif action == 'escape':
+                desk.send('key', 'Escape')
+                wait(lambda: rect(state_of(original)) == rect(fitted), 'Esc restores the displayed rectangle')
+        finally:
+            desk.send('mouseup', 1)
+        wait(lambda: (m := metrics())['pointer_buttons_pressed'] == 0 and not m['pointer_grabbed'],
+             'the original press drains')
+        desired_width = fitted_width - distance if action == 'commit' else size[0]
+        desired_x = fitted['x'] + distance + wide['x'] - narrow['x'] if action == 'commit' else preferred['x']
+        _, wide = output(800)
+        desired = [desired_x, preferred['y'], desired_width, size[1]]
+        def restored():
+            current = state_of(original)
+            observation['after_expansion'] = rect(current)
+            return rect(current) == desired and not current['layout_pending']
+        wait(restored, f'{action} restores the expected rectangle when the output grows')
+        final = capture(action + '_fits_the_expanded_output', original, wide, (desired_width, size[1]))
+        assert final['window_generation'] == original['window_generation']
+        result['checks'].append(action + '_keeps_the_expected_preferred_rectangle')
+
+
 def exercise_hotplug_during_resize(desk, result, left, windows, state_of, hotplug):
     def rect(window):
         return [window[key] for key in RECT]
@@ -1104,6 +1163,8 @@ def main():
                        help='change the dual-output canvas width while holding a window edge')
     modes.add_argument('--cancel-canvas-resize', choices=('primary', 'secondary'),
                        help='cancel a held edge resize after narrowing the dual-output canvas')
+    modes.add_argument('--resize-fitted-window', choices=('notes', 'gtk'),
+                       help='resize a temporarily fitted window and verify its preferred geometry')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     report = Path(tempfile.mkdtemp(prefix='floating-cross-output-', dir=ROOT/'.local/verification'))
@@ -1125,6 +1186,7 @@ def main():
                   hotplug_during_resize=args.hotplug_during_resize,
                   canvas_during_resize=args.canvas_during_resize,
                   cancel_canvas_resize=args.cancel_canvas_resize,
+                  resize_fitted_window=args.resize_fitted_window,
                   transfer_position=args.transfer_position, checks=[], sources={
         path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths})
     flags = ('--profile', 'release', '--with-x11', '--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
@@ -1133,7 +1195,7 @@ def main():
     environment = None
     if not (args.oversized_rotation or args.transfer_position or args.dock_hotplug
             or args.hotplug_during_move or args.hotplug_during_resize or args.canvas_during_resize
-            or args.cancel_canvas_resize):
+            or args.cancel_canvas_resize or args.resize_fitted_window):
         environment = {'LUMA_GTK_MIN_SIZE': 'x'.join(map(str, GTK_TRANSFER_MINIMUM))}
     try:
         product, launcher, bundle = ROOT, None, None
@@ -1161,7 +1223,8 @@ def main():
                                  dock_hotplug=args.dock_hotplug, hotplug_during_move=args.hotplug_during_move,
                                  hotplug_during_resize=args.hotplug_during_resize,
                                  canvas_during_resize=args.canvas_during_resize,
-                                 cancel_canvas_resize=args.cancel_canvas_resize)
+                                 cancel_canvas_resize=args.cancel_canvas_resize,
+                                 resize_fitted_window=args.resize_fitted_window)
                     finally:
                         if remote:
                             remote.close(control)

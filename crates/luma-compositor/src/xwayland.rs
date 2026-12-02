@@ -342,10 +342,6 @@ impl Luma {
             return;
         }
         let rect = Rectangle::new(location, window.geometry().size);
-        let scale = self.presentation_fit(&window).map_or(1.0, |fit| fit.scale);
-        self.window_placements.cancel_secondary_restore(&window);
-        self.floating_position_offsets.remove(&window);
-        self.cancel_output_fit(&window);
         ResizeSurfaceGrab::start(
             self,
             start_data,
@@ -353,7 +349,6 @@ impl Luma {
             window,
             edges,
             rect,
-            scale,
         );
     }
 
