@@ -29,6 +29,7 @@ TTL = 30.0
 POPUP_ID = '_luma_popup_authority_identity'
 ITEM_ID = '_luma_popup_content_identity'
 ACTION_ITEM_ID = '_luma_window_action_identity'
+QT_POPUP_POSITION = '_q_waylandPopupPosition'
 
 
 @dataclass
@@ -209,7 +210,7 @@ class PopupAuthority(QObject):
         # this concrete, still hidden popup window, including on role reuse.
         position = entry.popup.property('parentPosition')
         explicit = entry.popup.property('explicitPosition') is True
-        window.setProperty('_q_waylandPopupPosition',
+        window.setProperty(QT_POPUP_POSITION,
                            position.toPoint() if explicit and isinstance(position, QPointF) else None)
         accepted = self.native.luma_popup_bind_window_v1(
             shiboken6.getCppPointer(entry.popup)[0], entry.handle,
@@ -292,6 +293,28 @@ class PopupAuthority(QObject):
     def menu_key(self, popup):
         entry = self.menu_opening(popup)
         return f'{entry.identity}:{entry.generation}:{entry.handle}' if entry else ''
+
+    def reposition(self, popup):
+        entry = self.menu_opening(popup)
+        if entry is None or popup.property('explicitPosition') is not True:
+            return
+        item = entry.item
+        if item is None or not shiboken6.isValid(item):
+            return
+        position = popup.property('parentPosition')
+        window = item.window()
+        if (not isinstance(position, QPointF) or window is None or not shiboken6.isValid(window)
+                or window.type() != Qt.Popup):
+            return
+        parent = window.transientParent()
+        if parent is None:
+            return
+        point = position.toPoint()
+        if window.property(QT_POPUP_POSITION) == point:
+            return
+        window.setProperty(QT_POPUP_POSITION, point)
+        # Qt sends xdg_popup.reposition for position changes as well as for resizes.
+        window.setPosition(parent.position() + point)
 
     def menu_focused(self, popup):
         if self.menu_opening(popup) is None:

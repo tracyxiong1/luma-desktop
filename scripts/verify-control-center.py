@@ -631,15 +631,26 @@ def exercise_compact_panel(desk, a11y, audio, record, result, height, *, live_re
     visible('Luma_Display_4', 'radio button')
     if live_resize:
         opening = center()['opening']
-        resize(900, 660)
 
-        def grown():
-            fitted = popup()
-            if (fitted and fitted['width'] == 360 and fitted['height'] > 128
-                    and center()['native_focused'] and center()['opening'] == opening):
-                return fitted
+        def anchored(label, width, height):
+            resize(width, height)
 
-        grown_popup = wait(grown, 'the original Control Center grows in its same opening')
+            def fitted():
+                box = popup()
+                panel = helpers.read(desk.run/'shell-state.json')['top_panel']
+                button = panel['control_button']
+                view = panel['control_center']
+                if (not box or panel['width'] != width or box['width'] != min(360, width-24)
+                        or not view['native_focused'] or view['opening'] != opening):
+                    return None
+                expected_x = max(0, button['x'] + button['width'] - box['width'])
+                result.setdefault('live_anchors', {})[label] = dict(popup=box, expected_x=expected_x, button=button)
+                if abs(expected_x - box['x']) <= 1 and box['y'] == panel['height'] and box['y']+box['height'] <= height:
+                    return box
+
+            return wait(fitted, f'the original Control Center follows the button at {width}x{height}')
+
+        grown_popup = anchored('grown', 900, 660)
 
         def last_in_list():
             row = a11y.find('Luma_Display_4', 'radio button', focused=True)
@@ -661,9 +672,14 @@ def exercise_compact_panel(desk, a11y, audio, record, result, height, *, live_re
             capture(desk.session['display'], desk.session['xauthority'], screenshot, desk.session['host_window'])
             result['expanded_screenshot'] = str(screenshot.relative_to(ROOT))
         record('growing the same panel reveals the original focused row inside its newly scrolling device list')
-        resize(320, height)
-        wait(lambda: (box := popup()) and box['height'] <= height and box['width'] == 296
-             and center()['native_focused'] and center()['opening'] == opening, 'the same popup fits the short output again')
+        wider = anchored('width_only', 1040, 660)
+        assert wider['x'] > grown_popup['x'] and wider['width'] == grown_popup['width']
+        x, y, w, h = visible('Luma_Display_4', 'radio button')['rect']
+        record('a width-only change moves the same popup with its header and keeps the device focused')
+        desk.send('mousemove', round(x+w/2), round(y+h/2), 'click', 1)
+        wait(lambda: audio.default() == 'luma_extra4', 'a real click follows the relocated popup to its original audio output')
+        record('clicking the original device in the relocated popup selects its actual PulseAudio sink')
+        anchored('short', 320, height)
         result['short_focused_device'] = dict(rect=visible('Luma_Display_4', 'radio button')['rect'],
                                               popup=popup(), opening=opening)
         if not desk.remote:
@@ -671,9 +687,10 @@ def exercise_compact_panel(desk, a11y, audio, record, result, height, *, live_re
             capture(desk.session['display'], desk.session['xauthority'], screenshot, desk.session['host_window'])
             result['short_screenshot'] = str(screenshot.relative_to(ROOT))
         record('shrinking the same panel restores the focused row in the outer scrolling page')
-    desk.send('key', 'space')
-    wait(lambda: audio.default() == 'luma_extra4', 'selecting the visible row changes the private default output')
-    record('keyboard scrolling reveals the nested last device and selects its real PulseAudio sink')
+    else:
+        desk.send('key', 'space')
+        wait(lambda: audio.default() == 'luma_extra4', 'selecting the visible row changes the private default output')
+        record('keyboard scrolling reveals the nested last device and selects its real PulseAudio sink')
 
     focused('Clipboard History')
     x, y, width, height = visible('Clipboard History')['rect']

@@ -57,7 +57,9 @@ Popup {
     height: Math.min(implicitHeight, heightLimit)
     padding: theme.tokens.space.lg
     Component.onCompleted: bridge.registerPopup(controls)
+    onParentPositionChanged: if (opened) Qt.callLater(reposition)
 
+    function reposition() { if (opened) bridge.repositionPopup(controls) }
     function openPair(press, release) {
         if (bridge.beginPopupInput(controls, 0, press, release)) open()
     }
@@ -149,6 +151,7 @@ Popup {
         Qt.callLater(revealFocusedControl)
     }
     onOpened: {
+        Qt.callLater(reposition)
         viewport.contentY = 0
         contentItem.forceActiveFocus()
         audio.watch(true)

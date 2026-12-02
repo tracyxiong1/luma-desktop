@@ -1326,6 +1326,10 @@ class Desktop(QObject):
     def registerPopup(self, popup):
         self._popups.watch(popup)
 
+    @Slot(QObject)
+    def repositionPopup(self, popup):
+        self._popups.reposition(popup)
+
     @Slot(result=str)
     def capturePopupInput(self):
         return self._popups.capture() if self.ready else ''
