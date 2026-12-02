@@ -21,10 +21,18 @@ def open_display():
         x11.XCloseDisplay(display)
 
 
-def configure_remote_keys():
+def configure_layout(layout, variant):
+    subprocess.run(['setxkbmap', '-rules', 'evdev', '-model', 'pc105', '-layout', layout,
+                    '-variant', variant, '-option', ''], check=True)
+
+
+def configure_remote_keys(*layout):
     """Run once before the core/exporter; never inject input or remap on reconnect."""
     print('Applying XKB layout', flush=True)
-    subprocess.run(['setxkbmap', '-layout', 'us', '-variant', 'altgr-intl'], check=True)
+    if layout:
+        configure_layout(*layout)
+    else:
+        subprocess.run(['setxkbmap', '-layout', 'us', '-variant', 'altgr-intl'], check=True)
     print('Applying remote key mapping', flush=True)
     subprocess.run(['xmodmap', '-e', 'keycode 200 = F22', '-e', 'keycode 201 = F23', '-e', 'keycode 202 = F24',
                     '-e', 'keycode 203 = Mode_switch', '-e', 'add mod5 = Mode_switch'], check=True)
@@ -40,10 +48,14 @@ def configure_remote_keys():
 
 
 if __name__ == '__main__':
-    if sys.argv[1:] == ['--probe-x11']:
+    args = sys.argv[1:]
+    if args == ['--probe-x11']:
         with open_display():
             print('Authenticated X11 connection opened', flush=True)
-    elif sys.argv[1:] == ['--configure-remote-keys']:
-        configure_remote_keys()
+    elif args[:1] == ['--configure-remote-keys'] and len(args) in (1, 3):
+        configure_remote_keys(*args[1:])
+    elif args[:1] == ['--configure-x11-layout'] and len(args) == 3:
+        configure_layout(*args[1:])
     else:
-        raise SystemExit('Usage: input_state.py --probe-x11 | --configure-remote-keys')
+        raise SystemExit('Usage: input_state.py --probe-x11 | --configure-x11-layout LAYOUT VARIANT '
+                         '| --configure-remote-keys [LAYOUT VARIANT]')

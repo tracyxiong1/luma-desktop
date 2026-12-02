@@ -156,7 +156,10 @@ pub struct Luma {
 }
 
 impl Luma {
-    pub fn new(event_loop: &mut EventLoop<'static, Luma>, display: Display<Self>) -> Self {
+    pub fn new(
+        event_loop: &mut EventLoop<'static, Luma>,
+        display: Display<Self>,
+    ) -> Result<Self, smithay::input::keyboard::Error> {
         let start_time = std::time::Instant::now();
 
         let dh = display.handle();
@@ -193,7 +196,7 @@ impl Luma {
         // Notify clients that we have a keyboard, for the sake of the example we assume that keyboard is always present.
         // You may want to track keyboard hot-plug in real compositor.
         // Allow a deliberate hold before repeat, including IME cold startup.
-        seat.add_keyboard(Default::default(), 500, 25).unwrap();
+        seat.add_keyboard(Default::default(), 500, 25)?;
 
         // Notify clients that we have a pointer (mouse)
         // Here we assume that there is always pointer plugged in
@@ -211,7 +214,7 @@ impl Luma {
         // Get the loop signal, used to stop the event loop
         let loop_signal = event_loop.get_signal();
 
-        Self {
+        Ok(Self {
             input_method_pid,
             input_method_connected: false,
             needs_redraw: true,
@@ -327,7 +330,7 @@ impl Luma {
             xwayland_file_offer: None,
             xdisplay: None,
             xwayland_runtime: None,
-        }
+        })
     }
 
     fn init_wayland_listener(

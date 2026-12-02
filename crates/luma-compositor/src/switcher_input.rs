@@ -4,6 +4,7 @@ use std::collections::HashSet;
 use smithay::{
     backend::input::{KeyState, Keycode},
     desktop::Window,
+    input::keyboard::keysyms,
 };
 
 use crate::{
@@ -16,7 +17,6 @@ use crate::{
 
 const PREFIX_LIMIT: usize = 32;
 const POINTER_CANCEL_KEY: u32 = 200; // Private remote F22.
-const SHOW_DESKTOP_KEY: u32 = 40; // D on the current US host mapping.
 const STOP_SHARING_KEY: u32 = 73; // F7
 const SEPARATE_WORK_APP_KEY: u32 = 95; // F11
 const GROUPED_WORK_KEY: u32 = 96; // F12
@@ -505,11 +505,23 @@ impl Luma {
             }
             return true;
         }
-        if event.code.raw() == 46
-            && pressed
-            && logo_down
+        // Resolve letter shortcuts in the seat layout before forwarding the
+        // chord. The unshifted symbol keeps Caps Lock out of shortcut matching.
+        let shortcut_sym = if pressed && logo_down && !self.system_keys.prefix.is_empty() {
+            self.seat.get_keyboard().and_then(|keyboard| {
+                keyboard.with_xkb_state(self, |context| {
+                    let xkb = context.xkb().lock().unwrap();
+                    xkb.raw_syms_for_key_in_layout(event.code, xkb.active_layout())
+                        .first()
+                        .map(|sym| sym.raw())
+                })
+            })
+        } else {
+            None
+        };
+        let show_desktop = shortcut_sym == Some(keysyms::KEY_d);
+        if shortcut_sym == Some(keysyms::KEY_l)
             && !reverse
-            && !self.system_keys.prefix.is_empty()
             && self
                 .system_keys
                 .physical
@@ -586,7 +598,8 @@ impl Luma {
             && (matches!(event.code.raw(), 113 | 114)
                 || (!reverse
                     && (stop_sharing
-                        || matches!(event.code.raw(), SHOW_DESKTOP_KEY | GROUPED_WORK_KEY)
+                        || show_desktop
+                        || event.code.raw() == GROUPED_WORK_KEY
                         || (matches!(
                             event.code.raw(),
                             SEPARATE_WORK_APP_KEY | WORK_RAIL_SHORTCUT
@@ -621,7 +634,7 @@ impl Luma {
                 self.separate_focused_work_group();
             } else if event.code.raw() == GROUPED_WORK_KEY {
                 self.toggle_grouped_work();
-            } else if event.code.raw() == SHOW_DESKTOP_KEY {
+            } else if show_desktop {
                 self.show_desktop(!self.workspaces.desktop_shown);
             } else {
                 let destination = self.workspaces.neighbor(event.code.raw() == 113);

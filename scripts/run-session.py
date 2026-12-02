@@ -246,12 +246,12 @@ def wait_until(check, children, timeout=20):
     raise TimeoutError("Session readiness timed out; see the session logs")
 
 
-def run_input_setup(option, name, run, environment, timeout):
+def run_input_setup(option, name, run, environment, timeout, *arguments):
     log = run / f'{name}.log'
     if timeout <= 0:
         raise TimeoutError(f'{name} could not start before its deadline')
     with log.open('wb') as output, subprocess.Popen(
-        ['/usr/bin/python3', 'remote/input_state.py', option],
+        ['/usr/bin/python3', 'remote/input_state.py', option, *arguments],
         env=environment, cwd=ROOT, stdout=output, stderr=subprocess.STDOUT,
         start_new_session=True,
     ) as job:
@@ -284,6 +284,8 @@ def session_options():
                         help="use a specified D-Bus Unix socket for this session's network controls")
     parser.add_argument("--profile", choices=("debug", "release"), default="debug")
     parser.add_argument("--session-profile", type=Path, help="reuse a private desktop settings, data and state directory")
+    parser.add_argument("--keyboard-layout", help="use an XKB layout such as us, de or fr for this session")
+    parser.add_argument("--keyboard-variant", help="select a variant of --keyboard-layout, such as dvorak")
     parser.add_argument("--recover-core", action="store_true",
                         help="restart after a compositor or private display failure with the same profile")
     locking = parser.add_mutually_exclusive_group()
@@ -392,6 +394,11 @@ def check_profile_location(parser, args, run):
 
 def main():
     parser, args = session_options()
+    if args.keyboard_variant is not None and args.keyboard_layout is None:
+        parser.error('--keyboard-variant requires --keyboard-layout')
+    for option, value in (('--keyboard-layout', args.keyboard_layout), ('--keyboard-variant', args.keyboard_variant)):
+        if value is not None and not re.fullmatch(r'[a-zA-Z0-9_][a-zA-Z0-9_+-]{0,31}', value):
+            parser.error(f'{option} expects one XKB name')
     if not args.recover_core:
         return launch_generation(parser, args)
     if args.session_profile is None:
@@ -559,6 +566,12 @@ def launch_generation(parser, args, core_recovery=None):
     if cast_runtime is not None:
         cast_directory.mkdir(mode=0o700)
     env = os.environ.copy()
+    keyboard_layout = ()
+    if args.keyboard_layout is not None:
+        keyboard_layout = (args.keyboard_layout, args.keyboard_variant or '')
+        env.update(XKB_DEFAULT_RULES='evdev', XKB_DEFAULT_MODEL='pc105',
+                   XKB_DEFAULT_LAYOUT=keyboard_layout[0], XKB_DEFAULT_VARIANT=keyboard_layout[1],
+                   XKB_DEFAULT_OPTIONS='')
     env.pop('LUMA_SHELL_INPUT_RECEIPTS', None)
     env.pop('LUMA_REMOTE_FILE_ROOT', None)
     env.pop('LUMA_QT_GUI_LIBRARY', None)
@@ -823,6 +836,9 @@ def launch_generation(parser, args, core_recovery=None):
             run_input_setup('--probe-x11', 'xvfb-protocol', run, env, ready_deadline - time.monotonic())
             host_keyboard = {'schema': 1, 'status': 'disabled_remote'}
             if source_epoch is None:
+                if keyboard_layout:
+                    run_input_setup('--configure-x11-layout', 'keyboard-layout', run, env,
+                                    ready_deadline - time.monotonic(), *keyboard_layout)
                 try:
                     host_keyboard = private_x11_keyboard_profile(env, display_lease, xvfb)
                 except Exception as error:
@@ -834,7 +850,7 @@ def launch_generation(parser, args, core_recovery=None):
         if args.host_wayland is None and source_epoch is None and host_keyboard['status'] != 'enabled':
             raise RuntimeError('Private host keyboard inventory is unsupported; see host-keyboard.json')
         if source_epoch is not None:
-            run_input_setup('--configure-remote-keys', 'remote-keyboard', run, env, 3)
+            run_input_setup('--configure-remote-keys', 'remote-keyboard', run, env, 3, *keyboard_layout)
             env['LUMA_REMOTE_CANCEL_KEY'] = '202'
         xdisplay = None
         compositor_fds = ()
@@ -1447,6 +1463,7 @@ def launch_generation(parser, args, core_recovery=None):
                        dict(logind_lock_pid=None, logind_lock_status='disabled')),
                     "dbus_pid": session_bus.pid,
                     "compositor_build": compositor_build,
+                    "keyboard_layout": args.keyboard_layout, "keyboard_variant": args.keyboard_variant,
                     "host_keyboard": host_keyboard,
                     "shell_pid": shell.pid, "demo_pid": demo.pid if demo else None,
                     "qt_wayland": args.qt_wayland,
