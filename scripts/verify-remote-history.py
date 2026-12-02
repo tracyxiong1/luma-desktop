@@ -8,6 +8,7 @@ from http.server import BaseHTTPRequestHandler, ThreadingHTTPServer
 import json
 from pathlib import Path
 import runpy
+import subprocess
 import sys
 import tempfile
 from threading import Thread
@@ -70,6 +71,84 @@ def stale_clipboard(desk, old_lease):
     })
     assert reply.status == 409 and reply.json() == {'error': 'stale_connection'}
     assert reply.headers['cache-control'] == 'no-store'
+
+
+def background_reconnect(desk, browser, destination, *, toolbar_focus):
+    page = desk.page
+    previous = desk.leases[-1]
+    other = page.context.new_page()
+
+    def drive(*keys):
+        subprocess.run(['xdotool', *keys], env=browser.env, check=True, timeout=5)
+
+    def select(tab):
+        tab.bring_to_front()
+        browser.focus('Luma Desktop' if tab is page else 'History test destination')
+
+    def browser_focus():
+        return page.evaluate('''() => ({
+            element: document.activeElement.id || document.activeElement.tagName,
+            focused: document.hasFocus(), hidden: document.hidden,
+        })''')
+
+    def held_keys():
+        return desk.control.request('metrics')['keyboard_pressed_count']
+
+    try:
+        other.goto(destination)
+        other.set_content('<title>History test destination</title><input id="local" aria-label="Local input">')
+        select(page)
+        if toolbar_focus:
+            page.locator('#fit').focus()
+        else:
+            desk.click_window(APP, 100, 180)
+            assert browser_focus()['element'] == 'CANVAS'
+            drive('keydown', 'Shift_L')
+            wait(lambda: held_keys() == 1, 'the original remote canvas forwards the held modifier')
+        select(other)
+        other.locator('#local').focus()
+        def in_background():
+            state = browser_focus()
+            return state['hidden'] and not state['focused']
+
+        try:
+            wait(in_background, 'remote viewer is actually in the background')
+        except AssertionError as error:
+            raise AssertionError(f'viewer never entered the background: {browser_focus()}') from error
+        assert other.evaluate("document.hasFocus() && document.activeElement.id === 'local'")
+        reply = page.request.post(desk.base+'/disconnect', data={'lease': previous}, headers={'Origin': desk.base})
+        assert reply.status == 202
+        page.locator('body[data-state=lost], body[data-state=disconnected]').wait_for(timeout=12000)
+        fenced(desk)
+        wait(lambda: held_keys() == 0, 'the old modifier is released before another lease')
+        if not toolbar_focus:
+            drive('keyup', 'Shift_L')
+        drive('type', 'local')
+        assert other.locator('#local').input_value() == 'local'
+        background = browser_focus()
+        assert in_background() and background['element'] == ('fit' if toolbar_focus else 'BODY'), background
+        assert desk.leases[-1] == previous
+        stale_clipboard(desk, previous)
+        select(page)
+        expected = 'fit' if toolbar_focus else 'reconnect'
+        try:
+            returned = wait(lambda: state if (state := browser_focus()) == dict(element=expected, focused=True, hidden=False)
+                            else None, f'foreground viewer retains keyboard focus on {expected}', 4)
+        except AssertionError as error:
+            raise AssertionError(f'expected {expected} on return, found {browser_focus()}') from error
+        assert desk.leases[-1] == previous
+        if toolbar_focus:
+            page.locator('#reconnect').click()
+        else:
+            drive('key', 'Return')
+        desk.ready()
+        assert desk.leases[-1] != previous and held_keys() == 0
+        stale_clipboard(desk, previous)
+        return dict(background=background, foreground=returned, local_input=other.locator('#local').input_value())
+    finally:
+        if not toolbar_focus:
+            drive('keyup', 'Shift_L')
+        other.close()
 
 
 def history_case(desk, destination, label, expected_cache, reasons):
@@ -224,6 +303,13 @@ def exercise(base, args, result):
                 type_at_end(suffix)
                 expected += suffix
                 result['cases'][label] = evidence
+            if args.firefox_executable is None:
+                for toolbar_focus in (False, True):
+                    label = 'background-toolbar' if toolbar_focus else 'background-canvas'
+                    result['cases'][label] = background_reconnect(desk, browser, destination, toolbar_focus=toolbar_focus)
+                    suffix = ' ' + label
+                    type_at_end(suffix)
+                    expected += suffix
             assert not desk.errors, desk.errors
             core = Path('/proc', str(session['compositor_pid']), 'exe')
             result['running_core_sha256'] = hashlib.sha256(core.read_bytes()).hexdigest()
