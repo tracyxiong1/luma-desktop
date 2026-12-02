@@ -69,7 +69,19 @@ impl Luma {
         );
         let right = self.space.outputs().nth(1).cloned();
         let size = self.host_canvas_size()?.to_physical(1);
-        let host_position = self.pointer_host_position();
+        // Let an already-held title drag on the surviving primary finish in
+        // its own coordinate space. The output refresh defers fitting until release.
+        let held_move = self
+            .with_held_floating_move(|_, window| window.clone())
+            .filter(|window| {
+                self.window_output(window) == Some(&primary)
+                    && primary.current_scale().fractional_scale() == primary_scale
+            });
+        let host_position = if held_move.is_none() {
+            self.pointer_host_position()
+        } else {
+            None
+        };
         let previous_work_origin = self
             .output_work_area(right.as_ref().unwrap_or(&primary))?
             .loc;
@@ -107,6 +119,7 @@ impl Luma {
             .iter()
             .filter(|(window, _)| {
                 !self.is_shell(window)
+                    && held_move.as_ref() != Some(*window)
                     && right.as_ref().is_none_or(|output| {
                         self.window_output(window) == Some(output)
                             || self.unmapped_windows.get(window).is_some_and(|location| {
@@ -123,6 +136,7 @@ impl Luma {
         let floating: HashMap<_, _> = self
             .window_layouts
             .iter()
+            .filter(|(window, _)| held_move.as_ref() != Some(*window))
             .filter_map(|(window, layout)| {
                 let rect = layout.floating?;
                 let id = *self.window_ids.get(window)?;

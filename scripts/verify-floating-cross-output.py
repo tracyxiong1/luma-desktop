@@ -24,7 +24,8 @@ RECT = ('x', 'y', 'width', 'height')
 GTK_TRANSFER_MINIMUM = (432, 160)
 
 
-def exercise(desk, remote, result, *, oversized_rotation=False, transfer_position=False, dock_hotplug=False):
+def exercise(desk, remote, result, *, oversized_rotation=False, transfer_position=False, dock_hotplug=False,
+             hotplug_during_move=False):
     def output(height, width=1920):
         if remote:
             log = desk.run/'remote-exporter-1.log'
@@ -98,6 +99,13 @@ def exercise(desk, remote, result, *, oversized_rotation=False, transfer_positio
         windows = (('notes', wait(lambda: window('org.luma.Probe'), 'the real Notes window')),
                    ('gtk', wait(lambda: window('Gtk_probe.py'), 'the real GTK window')))
         exercise_transfer_position(desk, result, left, right, windows, state_of, capture, output, hotplug)
+        return
+
+    if hotplug_during_move:
+        left, right = output(800)
+        windows = (('notes', wait(lambda: window('org.luma.Probe'), 'the real Notes window')),
+                   ('gtk', wait(lambda: window('Gtk_probe.py'), 'the real GTK window')))
+        exercise_hotplug_during_move(desk, result, left, right, windows, state_of, hotplug)
         return
 
     def drag(original, source, destination, dy):
@@ -362,6 +370,122 @@ def exercise(desk, remote, result, *, oversized_rotation=False, transfer_positio
                     and menu()['state_controls'], 'single-display Dock actions')
     assert all(c['operation'] != 'move_to_other_display' or not c['visible'] for c in controls)
     result['checks'].append('the_single_display_menu_offers_no_transfer')
+
+
+def exercise_hotplug_during_move(desk, result, left, right, windows, state_of, hotplug):
+    def identity(window):
+        return tuple(window[key] for key in ('id', 'pid', 'window_generation', 'x11_id'))
+
+    def title_point(window, output):
+        x = window['x'] + 150
+        y = window['y'] + (24 if window['backend'] == 'x11' else 15)
+        return output['x'] + round((x - output['x']) * output['scale']), round(y * output['scale'])
+
+    def at(original, x):
+        return current if (current := state_of(original)) and current['x'] == x else None
+
+    def settled(original):
+        return wait(lambda: row if (row := state_of(original)) and row['active'] and not row['layout_pending']
+                    and row['id'] in desk.control.request('metrics')['presented_windows'] else None,
+                    'the same original window is presented and active')
+
+    def press(x, y):
+        desk.send('mousemove', x - 12, y, 'mousemove', x, y, 'mousedown', 1)
+
+    def released():
+        wait(lambda: not desk.control.request('metrics')['pointer_grabbed'], 'the physical title press has drained')
+
+    def editor(label, window):
+        if label == 'notes':
+            entry, state_path = (105, 180), 'qt-ime.json'
+        else:
+            gx, gy, width, height = wait(lambda: SESSION['read'](desk.run/'x11-geometry.json').get('entry'),
+                                         'the original GTK entry geometry')
+            entry, state_path = (gx + width // 2, gy + height // 2), 'x11-state.json'
+        desk.click(window, dict(x=entry[0], y=entry[1], width=0, height=0))
+        return desk.run/state_path
+
+    observations = result['hotplug_moves'] = {}
+    primary, = hotplug(False)
+    for label, original in windows:
+        activate_window_menu(desk.control, desk.run, original['id'], desk.send)
+        before = settled(original)
+        assert before['width'] <= left['work_area']['width'] - 310, before
+        draft = f'{label} draft before hotplug'
+        state_path = editor(label, before)
+        desk.send('key', 'ctrl+a', 'type', '--clearmodifiers', '--', draft)
+        wait(lambda: SESSION['read'](state_path).get('text') == draft, 'the original editor displays its draft')
+        x, y = title_point(before, primary)
+        origin = before['x']
+        sample = observations[label] = dict(before=[before[key] for key in RECT])
+        press(x, y)
+        try:
+            for destination in (origin + 25, origin + 48, 450):
+                desk.send('sleep', .08, 'mousemove', x + destination - origin, y)
+            held = wait(lambda: row if (row := at(original, 450)) and
+                        desk.control.request('metrics')['pointer_buttons_pressed'] == 1 else None,
+                        'the actual title drag is held at the future primary edge')
+            assert identity(held) == identity(original)
+            sample['before_connect_while_held'] = [held[key] for key in RECT]
+            left, right = hotplug(True)
+            connected = state_of(original)
+            sample['connected_while_held'] = [connected[key] for key in RECT]
+            assert all(connected[k] == held[k] for k in RECT), sample
+            assert desk.control.request('metrics')['pointer_move_window'] == original['id']
+            desk.send('mousemove', x + 310 - origin, y)
+            wait(lambda: at(original, 310), 'the same physical drag still moves after reconnecting')
+            primary, = hotplug(False)
+            assert at(original, 310), state_of(original)
+            desk.send('mousemove', x + 275 - origin, y)
+            wait(lambda: at(original, 275), 'the same physical drag still moves after disconnecting')
+            desk.send('mousemove', x + 450 - origin, y)
+            wait(lambda: at(original, 450), 'the real drag returns to the future primary edge')
+            left, right = hotplug(True)
+            assert at(original, 450) and desk.control.request('metrics')['pointer_move_window'] == original['id']
+        finally:
+            desk.send('mouseup', 1)
+        released()
+        fitted_x = left['work_area']['width'] - before['width']
+        wait(lambda: at(original, fitted_x), 'release fits the original window to the surviving primary')
+        restored = settled(original)
+        assert identity(restored) == identity(original)
+        assert (restored['x'], restored['y'], restored['width'], restored['height']) == (
+            fitted_x, before['y'], before['width'], before['height'])
+        assert SESSION['read'](state_path).get('text') == draft
+        sample['after_release'] = [restored[key] for key in RECT]
+        result['checks'].append(label+'_same_drag_survives_secondary_hotplug_from_the_primary')
+
+        activate_window_menu(desk.control, desk.run, original['id'], desk.send, operation='move_to_other_display')
+        moved = wait(lambda: row if (row := state_of(original)) and row['x'] >= right['x']
+                     and not row['layout_pending'] else None, 'the original window commits on the secondary')
+        x, y = title_point(moved, right)
+        press(x, y)
+        try:
+            for distance in (25, 48, 72):
+                desk.send('sleep', .08, 'mousemove', x + distance, y)
+            wait(lambda: (row := state_of(original)) and row['x'] > moved['x'] + 20,
+                 'the real title drag moves on the secondary')
+            primary, = hotplug(False)
+            migrated = settled(original)
+            assert desk.control.request('metrics')['pointer_move_window'] is None
+            desk.send('mousemove', 400, y + 80)
+            wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 1,
+                 'the old press is still held after the target output vanishes')
+        finally:
+            desk.send('mouseup', 1)
+        released()
+        current = settled(original)
+        assert identity(current) == identity(original)
+        assert all(migrated[k] == current[k] for k in RECT), (migrated, current)
+        assert 0 <= current['x'] < current['x'] + current['width'] <= primary['work_area']['width']
+        sample['migrated'] = [current[key] for key in RECT]
+        assert SESSION['read'](state_path).get('text') == draft
+        editor(label, current)
+        suffix = ' after unplug'
+        desk.send('key', 'End', 'type', '--clearmodifiers', '--', suffix)
+        wait(lambda: SESSION['read'](state_path).get('text') == draft + suffix,
+             'new typing reaches the original editor after the cancelled secondary drag')
+        result['checks'].append(label+'_removed_output_cancels_the_old_drag_and_original_editor_accepts_input')
 
 
 def exercise_dock_hotplug(desk, result, notes, state_of, hotplug):
@@ -757,6 +881,7 @@ def main():
     modes.add_argument('--oversized-rotation', action='store_true', help='test a fitted GTK window beside a rotated output')
     modes.add_argument('--transfer-position', action='store_true', help='check position recovery after a temporary cross-display clamp')
     modes.add_argument('--dock-hotplug', action='store_true', help='check Dock input during secondary wallpaper replacement')
+    modes.add_argument('--hotplug-during-move', action='store_true', help='change output topology while holding the original title drag')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     report = Path(tempfile.mkdtemp(prefix='floating-cross-output-', dir=ROOT/'.local/verification'))
@@ -773,14 +898,14 @@ def main():
              'crates/luma-compositor/src/xwayland.rs',
              'crates/luma-compositor/src/winit/virtual_secondary.rs')
     result = dict(passed=False, remote=args.remote_input, oversized_rotation=args.oversized_rotation,
-                  dock_hotplug=args.dock_hotplug,
+                  dock_hotplug=args.dock_hotplug, hotplug_during_move=args.hotplug_during_move,
                   transfer_position=args.transfer_position, checks=[], sources={
         path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths})
     flags = ('--profile', 'release', '--with-x11', '--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
     if not args.remote_input:
         flags += ('--max-output-size', '3200x2400')
     environment = None
-    if not (args.oversized_rotation or args.transfer_position or args.dock_hotplug):
+    if not (args.oversized_rotation or args.transfer_position or args.dock_hotplug or args.hotplug_during_move):
         environment = {'LUMA_GTK_MIN_SIZE': 'x'.join(map(str, GTK_TRANSFER_MINIMUM))}
     try:
         product, launcher, bundle = ROOT, None, None
@@ -805,7 +930,7 @@ def main():
                     try:
                         exercise(SESSION['Desktop'](run, session, control, remote), remote, result,
                                  oversized_rotation=args.oversized_rotation, transfer_position=args.transfer_position,
-                                 dock_hotplug=args.dock_hotplug)
+                                 dock_hotplug=args.dock_hotplug, hotplug_during_move=args.hotplug_during_move)
                     finally:
                         if remote:
                             remote.close(control)
