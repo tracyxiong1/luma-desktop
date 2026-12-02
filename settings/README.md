@@ -26,6 +26,12 @@
 
 写入失败时，当前会话继续使用刚选的方向。Orca 会播报错误。按 Tab 到 **Retry**，再按 Space 重试保存当前选择。提交后焦点回到复选框。
 
+## Keyboard
+
+用 `--session-profile <目录>` 启动，从侧栏打开 **Keyboard**，或搜索 `keyboard layout`、「键盘布局」。页面显示本次会话使用的布局。选择下一次会话的布局和变体后，点击 **Save for Next Session**。同一路径重开后，合成器和启动器创建的私有显示一起采用已保存的布局。
+
+选择 **Session default** 并保存可恢复会话默认键位。显式传入 `--keyboard-layout` 时，本次会话优先使用启动参数。保存失败时页面保留待保存选项，修复问题后可以重试。[键盘设置验证](../docs/verification/2026-12-02-m1-keyboard-settings.md)
+
 ## Recovery
 
 查看当前会话尝试重开的应用和文档。页面在打开时持续更新，显示恢复中、已恢复、已关闭或跳过，并区分文件缺失、文件已修改和应用命令变化。没有启用自动恢复或读不到保存记录时，页面也会说明状态。[恢复结果页面](../docs/verification/2026-11-19-m3-recovery-results.md)

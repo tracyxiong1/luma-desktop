@@ -738,6 +738,8 @@ Files 通过 MIME 处理器打开所选文件，支持直接使用默认应用�
 
 启动时用 `scripts/run-session.sh --profile release --keyboard-layout de` 选择德语键盘，或用 `--keyboard-layout us --keyboard-variant dvorak` 选择 US Dvorak。快捷键 **Super+D** 和 **Super+L** 随布局的字母键位，分别显示桌面和锁定会话。[键盘布局验证](docs/verification/2026-12-02-m1-keyboard-layout.md)
 
+使用 `--session-profile` 时，可在 **System Settings → Keyboard** 选择布局和变体。点击 **Save for Next Session**，下次用同一配置启动时生效。选择 **Session default** 恢复会话默认键位，显式启动参数可覆盖当次布局。[键盘设置说明](settings/README.md#keyboard)
+
 窗口在预览期间改名时，切换器会显示新标题，并保留当前选中窗口和候选顺序。[实时标题验证](docs/verification/2026-11-06-m1-window-switcher.md#预览期间更新窗口标题)
 
 预览其他桌面的窗口时，焦点留在当前桌面。确认后会进入目标桌面并直接聚焦选中的窗口。最小化的目标也会恢复。[跨桌面验证](docs/verification/2026-11-06-m1-window-switcher.md#跨桌面确认时直接聚焦选中的窗口)
