@@ -201,6 +201,15 @@ ColumnLayout {
                     case Qt.Key_Down: page.focusRow(index + 1); event.accepted = true; return
                     case Qt.Key_Home: page.focusRow(0); event.accepted = true; return
                     case Qt.Key_End: page.focusRow(results.count - 1); event.accepted = true; return
+                    case Qt.Key_PageUp:
+                    case Qt.Key_PageDown: {
+                        const step = Math.max(1, Math.floor(results.height / entry.height))
+                        const direction = event.key === Qt.Key_PageUp ? -1 : 1
+                        page.cancelCopy()
+                        page.focusRow(Math.max(0, Math.min(results.count - 1, index + direction * step)))
+                        event.accepted = true
+                        return
+                    }
                     }
                 }
                 page.copyKeyPress(event, entryId)

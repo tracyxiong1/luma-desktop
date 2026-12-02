@@ -524,11 +524,11 @@ def exercise(desk, base, commands, selection_binary, record, *, keyboard=False, 
                 wait(lambda: (desk.state()['outputs'][0]['width'], desk.state()['outputs'][0]['height'])
                      == (width, height) and ui.panel()['width'] == width, 'the isolated host presents the new size')
 
-            def focused_paint(reference=None):
+            def focused_paint(name, reference=None):
                 observed = {}
 
                 def visible():
-                    item = a11y.find(ALPHA, focused=True)
+                    item = a11y.find(name, focused=True)
                     popup = control.request('metrics').get('shell_popup_geometry')
                     history = ui.view()
                     viewport, selected = history.get('list_viewport'), history.get('selected')
@@ -556,11 +556,52 @@ def exercise(desk, base, commands, selection_binary, record, *, keyboard=False, 
                 except AssertionError as error:
                     raise AssertionError(f'{error}: {observed}') from error
 
-            paint = focused_paint()
+            paint = focused_paint(ALPHA)
+            order = [f'Clipboard sample {index}' for index in range(6, -1, -1)] + [ALPHA]
+            view = ui.view()['list_viewport']
+            row = ui.view()['selected']
+            step = max(1, int(view['height'] // row['height']))
+            assert 1 < step < len(order)
+            desk.send('key', 'Home')
+            focused_paint(order[0], paint)
+            preserved = generation()
+            desk.send('keydown', 'Return')
+            try:
+                ui.expect(activation_pending=True)
+                desk.send('key', 'Page_Down')
+                focused_paint(order[step], paint)
+                ui.expect(activation_pending=False)
+            finally:
+                desk.send('keyup', 'Return')
+            desk.send('key', 'Page_Up')
+            focused_paint(order[0], paint)
+            assert ui.center()['opening'] == opening and generation() == preserved
+
+            desk.send('key', 'End')
+            focused_paint(ALPHA, paint)
+            desk.send('keydown', 'Return')
+            try:
+                ui.expect(activation_pending=True)
+                desk.send('key', 'Page_Down')
+                ui.expect(activation_pending=False)
+                focused_paint(ALPHA, paint)
+            finally:
+                desk.send('keyup', 'Return')
+            desk.send('key', 'Page_Up')
+            focused_paint(order[-1 - step], paint)
+            assert ui.center()['opening'] == opening and generation() == preserved
+            desk.send('key', 'End')
+            focused_paint(ALPHA, paint)
             resize(320, 240)
-            focused_paint(paint)
+            focused_paint(ALPHA, paint)
+            assert ui.view()['list_viewport']['height'] == ui.view()['selected']['height']
+            desk.send('key', 'Page_Up')
+            focused_paint(order[-2], paint)
+            desk.send('key', 'Page_Down')
+            focused_paint(ALPHA, paint)
+            record('clipboard paging follows the visible rows at both sizes and retires a held copy')
             resize(640, 480)
-            focused_paint(paint)
+            focused_paint(ALPHA, paint)
             desk.send('key', 'Return')
             wait(lambda: not ui.center().get('visible'), 'keyboard copy closes the popup')
             resize(*original_size)
