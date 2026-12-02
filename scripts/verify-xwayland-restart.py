@@ -27,9 +27,11 @@ ROOT = Path(__file__).resolve().parents[1]
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
-    parser.add_argument('--case', choices=('restore', 'limit', 'core-exit', 'ime'), default='restore')
+    parser.add_argument('--case', choices=('restore', 'limit', 'core-exit', 'ime', 'reconnect'), default='restore')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if args.case == 'reconnect' and not args.remote_input:
+        parser.error('--case reconnect requires --remote-input')
     recover_ime = args.case == 'ime'
     product, launcher, bundle = ROOT, None, None
     if args.installed_bundle:
@@ -60,7 +62,8 @@ def main():
         return {str(p.relative_to(product)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources}
 
     original_sources = fingerprints()
-    result = dict(case=args.case, remote=args.remote_input, checks=[], sources=original_sources)
+    result = dict(case=args.case, remote=args.remote_input, checks=[], sources=original_sources,
+                  verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
     terminal = {}
     remote = None
 
@@ -239,7 +242,46 @@ def main():
                             desk.send('key', 'ctrl+a')
                             wait(lambda: control.request('metrics')['primary_generation'] > primary, 'Wayland primary offer')
                             selections = control.request('metrics')
-                            fd, generation = restart(fd, generation)
+                            if args.case == 'reconnect':
+                                activate(x11_title)
+                                wait(lambda: (view := window(x11_title)) and view['active'],
+                                     'the original X11 window has keyboard focus')
+                                desk.send('keydown', 'Shift_L')
+                                wait(lambda: (state := control.request('metrics'))['keyboard_pressed_count'] == 1
+                                     and state['keyboard_modifiers']['shift'], 'the original remote seat holds Shift')
+                                prior = remote
+                                prior.socket.close()
+                                prior.socket = None
+                                remote = None
+
+                                def old_link_fenced():
+                                    state = control.request('remote_input_status')['remote_input']
+                                    if state['phase'] == 'fenced' and state['terminal_count'] == prior.active['terminal_count'] + 1:
+                                        return state
+
+                                retired = wait(old_link_fenced, 'the dropped remote transport reaches its terminal')
+                                assert window(x11_title)['id'] == original_x11['id']
+                                fd, generation = restart(fd, generation)
+                                assert window(x11_title) is None
+                                assert not any(w['active'] for w in desk.state()['windows'])
+                                remote = RemoteInput(session, run, control, cookie=prior.cookie)
+                                desk.remote = remote
+                                assert remote.lease != prior.lease
+                                assert remote.active['lease_generation'] > prior.active['lease_generation']
+                                assert remote.active['terminal_count'] == retired['terminal_count']
+                                state = control.request('metrics')
+                                assert state['keyboard_pressed_count'] == state['keyboard_forwarded_pressed_count'] == 0
+                                modifiers = state['keyboard_modifiers']
+                                assert not modifiers['shift'] and not modifiers['serialized']['depressed']
+                                assert not any(w['active'] for w in desk.state()['windows'])
+                                assert input_log.read_text() == note_text
+                                desk.send('key', 'q')
+                                record('a new lease reconnects with neutral keys and no focus after transport and X11 loss',
+                                       old_window=original_x11['id'], previous_lease=prior.active['lease_generation'],
+                                       new_lease=remote.active['lease_generation'],
+                                       terminal_count=retired['terminal_count'], recovered_generation=generation)
+                            else:
+                                fd, generation = restart(fd, generation)
                             assert window(x11_title) is None
                             for key in ('clipboard_generation', 'primary_generation'):
                                 assert control.request('metrics')[key] == selections[key]
@@ -293,6 +335,9 @@ def main():
                             assert helpers['read'](run/'recovered-state.json').get('text') == '你好'
                             record('another server loss withdraws its X11 candidate without committing stale text')
                         else:
+                            if args.case == 'reconnect':
+                                # The prior key pulse precedes the Launcher request on the same connection.
+                                assert helpers['read'](run/'gtk-state.json').get('text') == 'wayland-primary'
                             edit_entry('recovered', title, (), 'wayland-primary', button=2)
                             edit_entry('recovered', title, ('key', 'ctrl+a', 'ctrl+v'), 'wayland-clipboard')
                             edit_entry('recovered', title, ('type', '--clearmodifiers', '--', '-new'), 'wayland-clipboard-new')
