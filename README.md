@@ -734,7 +734,7 @@ Files 通过 MIME 处理器打开所选文件，支持直接使用默认应用�
 
 应用操作页在矮屏上保留聚焦命令及 **Pin to Dock**。调整单屏宽高时保留所选命令，返回应用列表后可继续原搜索。
 
-**Super+Tab** 预览应用，**Super+反引号** 预览同一应用的根窗口。按住 Shift 可反向切换，Shift 和 Super 的按下顺序均可。释放最后一个 Super 确认，Escape 取消。
+**Super+Tab** 预览应用，**Super+反引号** 预览同一应用的窗口，包括可以独立操作的工具窗。选中有模态对话框的窗口时，对话框会接收焦点。按住 Shift 可反向切换，Shift 和 Super 的按下顺序均可。释放最后一个 Super 确认，Escape 取消。[工具窗切换验证](docs/verification/2026-11-06-m1-window-switcher.md#同应用切换中的工具窗)
 Dock 的 Apps/Windows 提供鼠标入口，预览保持原编辑焦点。键盘切换已在 US 布局下验证。[切换器验证](docs/verification/2026-11-06-m1-window-switcher.md#两种修饰键顺序)
 [切换器首版验证](docs/verification/2026-11-06-m1-window-switcher.md)记录同一 debug 构建的 40 项专项，
 包括 IME 等待队列、健康远程取消、全屏、缩放与长标题消息预算。
