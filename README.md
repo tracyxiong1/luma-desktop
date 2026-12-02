@@ -744,6 +744,8 @@ Files 通过 MIME 处理器打开所选文件，支持直接使用默认应用�
 
 认证 RFB 会话可点击 **Apply and Reconnect**，然后在原浏览器页面点 **Reconnect**。设置会应用到当前会话，原应用窗口继续运行。[远程即时切换验证](docs/verification/2026-12-02-m1-rfb-keyboard-layout.md)
 
+**Keyboard Shortcuts** 可更改显示桌面、锁屏和停止共享的组合。设置会检查重复绑定，其他固定系统组合仍保留。使用持久会话配置时，下次启动可恢复已保存的选择。[系统快捷键配置](docs/verification/2026-12-02-m1-shortcut-settings.md)
+
 窗口在预览期间改名时，切换器会显示新标题，并保留当前选中窗口和候选顺序。[实时标题验证](docs/verification/2026-11-06-m1-window-switcher.md#预览期间更新窗口标题)
 
 预览其他桌面的窗口时，焦点留在当前桌面。确认后会进入目标桌面并直接聚焦选中的窗口。最小化的目标也会恢复。[跨桌面验证](docs/verification/2026-11-06-m1-window-switcher.md#跨桌面确认时直接聚焦选中的窗口)
