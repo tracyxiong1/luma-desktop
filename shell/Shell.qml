@@ -655,8 +655,11 @@ ApplicationWindow {
         function confirmationKey(key) {
             return key === Qt.Key_Space || key === Qt.Key_Return || key === Qt.Key_Enter
         }
-        function applyPreference(keyboard) {
+        function cancelConfirmation() {
             confirmation = null
+        }
+        function applyPreference(keyboard) {
+            cancelConfirmation()
             if (!visible || !enabled) return
             const error = submit(keyboard)
             if (error.length) menu.actionError = error
@@ -665,17 +668,18 @@ ApplicationWindow {
         onClicked: applyPreference(false)
         Accessible.onPressAction: applyPreference(false)
         onActiveFocusChanged: {
-            if (!activeFocus) confirmation = null
+            if (!activeFocus) cancelConfirmation()
             Qt.callLater(shellWindow.recordSwitcherUi)
         }
-        onVisibleChanged: if (!visible) confirmation = null
-        onEnabledChanged: if (!enabled) confirmation = null
+        onDownChanged: Qt.callLater(shellWindow.recordSwitcherUi)
+        onVisibleChanged: if (!visible) cancelConfirmation()
+        onEnabledChanged: if (!enabled) cancelConfirmation()
         Keys.priority: Keys.BeforeItem
         Keys.onPressed: event => {
             if (confirmationKey(event.key)) {
                 event.accepted = true
                 if (!event.isAutoRepeat && menu.openingKey.length
-                        && confirmation?.opening !== menu.openingKey)
+                        && confirmation?.opening !== menu.openingKey && desktop.captureInput().length)
                     confirmation = {opening: menu.openingKey, key: event.key}
             } else event.accepted = menu.handleKey(event)
         }
@@ -683,8 +687,9 @@ ApplicationWindow {
             event.accepted = confirmationKey(event.key)
             if (!event.accepted || event.isAutoRepeat || confirmation?.key !== event.key) return
             const opening = confirmation.opening
-            confirmation = null
-            if (opening === menu.openingKey) applyPreference(true)
+            cancelConfirmation()
+            // Core can retire the held key before QML receives the resize.
+            if (opening === menu.openingKey && desktop.captureInput().length) applyPreference(true)
         }
     }
 
@@ -2130,6 +2135,7 @@ ApplicationWindow {
                             function preferenceSnapshot(button) {
                                 const geometry = shellWindow.buttonGeometry(button, windowsMenu.visible)
                                 geometry.focused = button.activeFocus
+                                geometry.down = button.down
                                 geometry.in_view = windowsMenu.visible && windowsMenu.itemInView(button, windowMenuViewport)
                                 geometry.name = button.text
                                 return geometry
@@ -2800,6 +2806,9 @@ ApplicationWindow {
                                     // The repeater can still reference a delegate whose QML methods
                                     // have already been cleared during menu teardown.
                                     dockRetry?.cancelActivation?.()
+                                    dockPinButton?.cancelConfirmation?.()
+                                    dockPinLeftButton?.cancelConfirmation?.()
+                                    dockPinRightButton?.cancelConfirmation?.()
                                     for (let i = 0; i < windowItems.count; ++i) {
                                         windowItems.itemAt(i)?.cancelActivation?.()
                                     }
