@@ -631,8 +631,9 @@ impl Luma {
             }
         }
         self.invalidate_popup_return(window);
-        // An xdg toplevel may remap with the same Window identity. The
-        // retired lease can restore focus only to the mapping it left.
+        // A remapped xdg role can retain its Window identity. Restore focus
+        // only to a mapping that survived lock or disconnection.
+        self.session_lock.withdraw_focus(window);
         if self.remote_return_target.as_ref() == Some(window) {
             self.remote_return_target = None;
         }

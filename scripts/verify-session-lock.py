@@ -18,6 +18,7 @@ from releasectl import Releases
 from session_profile import SessionProfile
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
+from validation_launch import build_fixture as build_window_fixture
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -49,7 +50,8 @@ def digest(path):
 
 
 def exercise(base, binary, *, remote_input, dual, record, result, options, premature=False, startup_timeout=False,
-             manual_retry=False, launcher_entry=False, display_preview=False, preview_shortcut=False, profile='debug'):
+             manual_retry=False, launcher_entry=False, display_preview=False, preview_shortcut=False,
+             withdrawn_focus=False, profile='debug'):
     home, run, commands = base/'home', base/'live', base/'commands'
     home.mkdir(0o700, parents=True)
     commands.mkdir(0o700)
@@ -102,6 +104,8 @@ def exercise(base, binary, *, remote_input, dual, record, result, options, prema
                     verify_preview_shortcut_lock(desktop, commands, record, result)
                 elif launcher_entry:
                     verify_launcher_lock(desktop, commands, record, result)
+                elif withdrawn_focus:
+                    verify_withdrawn_focus(desktop, commands, record, result)
                 else:
                     verify_lock(desktop, run, commands, binary, dual, record, result, premature, startup_timeout,
                                 options.get('session_root', ROOT) if manual_retry else None)
@@ -640,6 +644,107 @@ def verify_lock(desktop, run, commands, binary, dual, record, result, premature,
         record('fresh authentication restores the original application and existing input connection')
 
 
+def verify_withdrawn_focus(desktop, commands, record, result):
+    binary, _ = build_window_fixture(commands.parent/'window-build')
+    control = desktop.control
+    state_file = desktop.run/'focus-probe.json'
+    env = dict(os.environ, XDG_RUNTIME_DIR=desktop.session['runtime'],
+               WAYLAND_DISPLAY=desktop.session['wayland_display'], LUMA_MODAL_PROTOCOL_LOG=str(state_file))
+    env.pop('WAYLAND_SOCKET', None)
+    observations = result['focus_observations'] = []
+
+    with (desktop.run/'focus-probe.log').open('wb') as log, subprocess.Popen(
+        [binary], env=env, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT,
+    ) as probe:
+        sequence = 0
+
+        def client():
+            assert probe.poll() is None, probe.returncode
+            return HELPERS['read'](state_file)
+
+        def command(text):
+            nonlocal sequence
+            sequence += 1
+            probe.stdin.write((text+'\n').encode())
+            probe.stdin.flush()
+            wait(lambda: client().get('sequence') == sequence, 'the fixture completes '+text)
+
+        def window(index):
+            return next((w for w in desktop.state()['windows']
+                         if w['pid'] == probe.pid and w['mapped'] and w['buffer']
+                         and w['title'] == f'Luma Protocol {index}'), None)
+
+        def focus(index):
+            found = wait(lambda: window(index), 'a mapped native window is available')
+            activate_window_menu(control, desktop.run, found['id'], desktop.send)
+            wait(lambda: client()['keyboard'] == index and window(index)['active'], 'the chosen window receives focus')
+            return found
+
+        def counts():
+            return [w['keys'] for w in client()['windows'][:2]]
+
+        def metric():
+            return control.request('metrics')
+
+        def marker(name):
+            path = commands/name
+            return wait(lambda: path.is_file() and path.read_text().strip(), name)
+
+        try:
+            wait(lambda: window(0), 'original native role maps')
+            command('create 1 -1 0')
+            other = wait(lambda: window(1), 'the other native window maps')
+            for change in ('unchanged', 'remapped', 'destroyed'):
+                original = focus(0)
+                before = counts()
+                for entry in commands.iterdir():
+                    entry.unlink()
+                desktop.send('keydown', 'Super_L', 'key', 'l', 'keyup', 'Super_L')
+                locker = int(marker('locked'))
+                wait(lambda: metric()['session_lock'] == 'locked' and client()['keyboard'] == -1,
+                     'the trusted locker takes keyboard focus from the original window')
+                assert metric()['presented_windows'] == []
+                if change != 'unchanged':
+                    command('hide 0' if change == 'remapped' else 'destroy 0')
+                    wait(lambda: not window(0), 'the original window withdraws under the lock')
+                if change == 'remapped':
+                    command('show 0 -1 0')
+                    remapped = wait(lambda: window(0), 'the same Wayland role remaps under the lock')
+                    assert remapped['id'] == original['id'] and remapped['pid'] == original['pid']
+                assert metric()['presented_windows'] == [] and counts() == before
+                (commands/'draw').touch()
+                assert int(marker('keyboard')) == locker
+                desktop.send('key', 'a', 'Return')
+                assert int(marker('unlocked')) == locker
+                wait(lambda: metric()['session_lock'] == 'unlocked' and metric()['presented_windows'],
+                     'the approved unlock restores desktop presentation')
+                observed = dict(change=change, original=original['id'], other=other['id'],
+                                active=[w['id'] for w in desktop.state()['windows'] if w['active']],
+                                client_keyboard=client()['keyboard'], keys_before=before)
+                observations.append(observed)
+                if change == 'unchanged':
+                    wait(lambda: window(0)['active'] and client()['keyboard'] == 0,
+                         'the uninterrupted role resumes the original keyboard focus')
+                    index = 0
+                else:
+                    assert observed['active'] == [] and observed['client_keyboard'] == -1, observed
+                    desktop.send('key', 'x')
+                    index = 0 if change == 'remapped' else 1
+                    assert focus(index)['id'] == (original['id'] if index == 0 else other['id'])
+                    assert counts() == before, 'input before an explicit window choice must not leak'
+                desktop.send('key', 'y')
+                expected = before.copy()
+                expected[index] += 1
+                wait(lambda: counts() == expected, 'only the chosen window receives the fresh key')
+                observed.update(key_receiver=window(index)['id'], keys_after=expected)
+                record(f'{change} window focus and input after approved unlock')
+                wait(lambda: not Path(f'/proc/{locker}').exists(), 'the finished locker is reaped')
+        finally:
+            if probe.poll() is None:
+                probe.terminate()
+            probe.wait(timeout=5)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
@@ -650,6 +755,8 @@ def main():
     scenario.add_argument('--launcher', action='store_true')
     scenario.add_argument('--display-preview', action='store_true')
     scenario.add_argument('--preview-shortcut', action='store_true')
+    scenario.add_argument('--withdrawn-focus', action='store_true',
+                          help='withdraw and remap the original focus target during an authenticated lock')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
@@ -688,9 +795,12 @@ def main():
     if args.preview_shortcut:
         files.extend(ROOT/name for name in ('crates/luma-compositor/src/switcher.rs',
                                            'crates/luma-compositor/src/overview.rs'))
+    if args.withdrawn_focus:
+        files.append(ROOT/'tests/clients/modal_protocol.c')
     result = dict(passed=False, remote_input=args.remote_input, dual_output=args.dual_output, display_preview=args.display_preview,
                   startup_timeout=args.startup_timeout, manual_retry=args.manual_retry,
                   launcher=args.launcher, preview_shortcut=args.preview_shortcut, profile=bundle.get('profile', args.profile),
+                  withdrawn_focus=args.withdrawn_focus,
                   compositor_builds=[], checks=[], bundle_commit=bundle.get('commit'),
                   bundle_profile=bundle.get('profile'),
                   source_sha256={str(path.relative_to(ROOT)): digest(path) for path in files})
@@ -708,9 +818,9 @@ def main():
         exercise(base, binary, remote_input=args.remote_input, dual=args.dual_output, record=record,
                  result=result, options=options, startup_timeout=args.startup_timeout, manual_retry=args.manual_retry,
                  launcher_entry=args.launcher, display_preview=args.display_preview, preview_shortcut=args.preview_shortcut,
-                 profile=args.profile)
+                 withdrawn_focus=args.withdrawn_focus, profile=args.profile)
         if not (args.remote_input or args.dual_output or args.startup_timeout or args.launcher
-                or args.display_preview or args.preview_shortcut):
+                or args.display_preview or args.preview_shortcut or args.withdrawn_focus):
             exercise(base/'premature', binary, remote_input=False, dual=False, record=record,
                      result=result, options=options, premature=True, profile=args.profile)
         assert original == tuple(map(path_identity, reference))

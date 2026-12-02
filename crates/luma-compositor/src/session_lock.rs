@@ -200,6 +200,12 @@ impl SessionProtection {
             restarts: Vec::new(),
         }
     }
+
+    pub(crate) fn withdraw_focus(&mut self, window: &Window) {
+        if self.restore_focus.as_ref() == Some(window) {
+            self.restore_focus = None;
+        }
+    }
 }
 
 impl Drop for SessionProtection {
