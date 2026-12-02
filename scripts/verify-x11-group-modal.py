@@ -305,10 +305,133 @@ def exercise(desk, client, record):
     record('a standalone XWayland application updates its fallback label and respects the UTF-8 byte limit')
 
 
+def exercise_workspace_focus(desk, client, result, record):
+    create_workspace = runpy.run_path(str(ROOT/'scripts/verify-window-overview.py'))['create_workspace']
+    leader = client.input_only()
+
+    def window(xid):
+        return next((row for row in desk.state()['windows'] if row.get('x11_id') == xid and row['mapped']), None)
+
+    def create(title, parent=None):
+        xid = client.create(title)
+        client.set_group(xid, leader)
+        if parent is not None:
+            client.set_transient(xid, parent)
+            client.set_initial_modal(xid)
+        client.x.XSelectInput(client.display, xid, (1 << 21) | (1 << 17) | 1)
+        client.map(xid)
+        wait(lambda: (row := window(xid)) and row['visible'] and row['buffer'] and row['x11_owner'],
+             title+' presents its original X11 window')
+        return xid
+
+    def active(xid, workspace):
+        return desk.state()['workspaces']['active'] == workspace and (row := window(xid)) and row['active']
+
+    def activate(xid, target=None):
+        activate_window_menu(desk.control, desk.run, window(xid)['id'], desk.send,
+                             expected_window_id=window(target or xid)['id'])
+        wait(lambda: active(target or xid, '1'), 'the original X11 window takes focus')
+
+    def observe():
+        client.x.XSync(client.display, 0)
+        kinds = {9: 'focus', 19: 'map', 2: 'key'}
+        # The selected events share XAnyEvent's window header. For MapNotify
+        # the event window is the mapped client itself (StructureNotifyMask).
+        return [(kinds[event.type], event.key.window) for event in client.events()
+                if event.type in kinds and not event.key.send_event]
+
+    target = create('Restored X11 root')
+    dialog = create('Restored X11 modal', target)
+    saved = create('Saved focus on Desktop 1')
+    origin = create('Origin on Desktop 2')
+    activate(target, dialog)
+    activate(saved)
+    activate(origin)
+    create_workspace(desk)
+    desk.send('key', 'Super_L+Left')
+    wait(lambda: active(origin, '1'), 'the origin regains focus on its first desktop')
+    desk.send('key', 'Super_L+Shift_L+Right')
+    wait(lambda: active(saved, '1') and window(origin)['workspace'] == '2', 'moving the origin restores saved focus')
+    client.x.XIconifyWindow.argtypes = [C.c_void_p, C.c_ulong, C.c_int]
+    assert client.x.XIconifyWindow(client.display, target, 0)
+    client.x.XSync(client.display, 0)
+    wait(lambda: window(target)['minimized'] and window(dialog)['minimized'] and active(saved, '1'),
+         'the real ICCCM request minimizes the original modal tree')
+    target_id, dialog_id = window(target)['id'], window(dialog)['id']
+    application = window(target)['application']
+    desk.send('key', 'Super_L+Right')
+    wait(lambda: active(origin, '2'), 'Desktop 2 focuses the original source')
+    observe()
+
+    def choose():
+        for _ in range(8):
+            selected = desk.state()['switcher']['selected']
+            desk.send('key', 'Tab')
+            model = wait(lambda: value if (value := desk.state()['switcher'])['active']
+                         and value['selected'] != selected else None, 'real application preview advances')
+            entry = next(row for row in model['entries'] if row['id'] == model['selected'])
+            if entry['application'] == application:
+                assert entry['window'] in (target_id, dialog_id) and entry['minimized'], entry
+                return model
+        raise AssertionError('the minimized X11 group is absent from application cycling')
+
+    desk.send('keydown', 'Super_L')
+    try:
+        preview = choose()
+        assert active(origin, '2') and window(target)['minimized'] and window(dialog)['minimized']
+        desk.send('key', 'Escape')
+    finally:
+        desk.send('keyup', 'Super_L')
+    assert active(origin, '2') and not desk.state()['switcher']['active']
+    assert not [event for event in observe() if event[0] in ('map', 'focus')]
+    record('escaping the cross-desktop XWayland preview leaves the minimized modal group hidden and focus intact')
+
+    desk.send('keydown', 'Super_L')
+    try:
+        confirmed = choose()
+        assert confirmed['generation'] > preview['generation'] and active(origin, '2')
+    finally:
+        desk.send('keyup', 'Super_L')
+    events = []
+    phases = []
+
+    def restored():
+        events.extend(observe())
+        snapshot = desk.state()
+        relevant = [row for row in snapshot['windows'] if row.get('x11_id') in (target, dialog)]
+        phase = [dict(id=row['id'], restoring=row['restoring'], visible=row['visible'], active=row['active'])
+                 for row in sorted(relevant, key=lambda row: row['id'])]
+        if not phases or phase != phases[-1]:
+            phases.append(phase)
+        return (snapshot['workspaces']['active'] == '1' and len(relevant) == 2
+                and {row['id'] for row in relevant} == {target_id, dialog_id}
+                and all(row['buffer'] and row['visible'] and not row['minimized'] and not row['restoring'] for row in relevant)
+                and any(row['id'] == dialog_id and row['active'] for row in relevant)
+                and ('focus', dialog) in events)
+
+    wait(restored, 'the original modal group appears and the dialog receives actual X11 focus')
+    details = dict(events=events, phases=phases, target_xid=target, dialog_xid=dialog, saved_xid=saved,
+                   origin_xid=origin, target_window=target_id, dialog_window=dialog_id)
+    result['cross_workspace_focus'] = details
+    assert [xid for kind, xid in events if kind == 'focus'] == [dialog], details
+    assert max(events.index(('map', xid)) for xid in (target, dialog)) < events.index(('focus', dialog)), details
+    desk.send('key', 'q')
+    keys = []
+
+    def delivered():
+        keys.extend(xid for kind, xid in observe() if kind == 'key')
+        return keys
+
+    assert wait(delivered, 'fresh input reaches the restored X11 dialog') == [dialog], keys
+    details['key_windows'] = keys
+    record('confirming across desktops remaps the original XWayland modal group and focuses only its live dialog')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--cross-workspace', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'VERSION'))
     args = parser.parse_args()
     product_root = ROOT
@@ -339,6 +462,9 @@ def main():
                'crates/luma-compositor/src/window_owners.rs', 'crates/luma-compositor/src/control.rs',
                'crates/luma-compositor/src/focus.rs', 'crates/luma-compositor/src/state.rs',
                'crates/luma-compositor/src/switcher.rs']
+    if args.cross_workspace:
+        sources += ['scripts/verify-window-overview.py', 'scripts/verify-session-profile.py',
+                    'crates/luma-compositor/src/workspaces.rs', 'crates/luma-compositor/src/window_state.rs']
     result = dict(passed=False, remote=args.remote_input, checks=[], source_sha256={
         path: hashlib.sha256((product_root/path).read_bytes()).hexdigest() for path in sources})
     if bundle:
@@ -358,7 +484,11 @@ def main():
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 client = ModalWindows(session['xwayland_display'], session['xwayland_authority'])
                 try:
-                    exercise(SESSION['Desktop'](run, session, control, remote), client, record)
+                    desk = SESSION['Desktop'](run, session, control, remote)
+                    if args.cross_workspace:
+                        exercise_workspace_focus(desk, client, result, record)
+                    else:
+                        exercise(desk, client, record)
                 finally:
                     client.close()
                     if remote:
