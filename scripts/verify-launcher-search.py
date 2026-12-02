@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import signal
 import subprocess
 import time
 
@@ -170,13 +171,15 @@ def exercise_compact(desk, record, evidence, *, live_resize, short_output=False)
     def popup():
         return desk.control.request('metrics').get('shell_popup_geometry')
 
-    def resize(width, height):
+    def request_resize(width, height):
         if desk.remote and live_resize:
             desk.remote.configure_output(width, height, 1)
         else:
             # The virtual host can reach widths below the remote dual-output minimum.
             subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), str(width), str(height)],
                            env=desk.env, check=True, timeout=5)
+
+    def wait_for_resize(width, height):
         count = 1 if live_resize else 2
 
         def resized():
@@ -187,6 +190,10 @@ def exercise_compact(desk, record, evidence, *, live_resize, short_output=False)
                     and shell().get('top_panel', {}).get('width') == width//count)
 
         wait(resized, 'the private output presents the new size')
+
+    def resize(width, height):
+        request_resize(width, height)
+        wait_for_resize(width, height)
 
     def open_launcher():
         opener = wait(lambda: shell().get('switcher_ui', {}).get('buttons', {}).get('launcher'), 'real Dock Launcher')
@@ -235,19 +242,81 @@ def exercise_compact(desk, record, evidence, *, live_resize, short_output=False)
         assert not any(launch['desktop_id'] in entries for launch in launches)
         return selected
 
-    def resize_with_held_confirmation(size, label, *, key='Return', popup_size=None):
-        desk.send('keydown', key)
+    def resize_with_held_return(size):
+        desk.send('keydown', 'Return')
         try:
-            wait(lambda: shell()['launch_actions']['presses'] == 1, f'{key} arms a launch before resizing')
+            wait(lambda: shell()['launch_actions']['presses'] == 1, 'Return arms a launch before resizing')
             resize(*size)
-            fitted = bounds(label, size[0], size=popup_size)
+            fitted = bounds('compact_live', size[0])
             wait(lambda: shell()['launch_actions']['presses'] == 0,
-                 f'the resized Launcher revokes held {key} before key release', 3)
+                 'the resized Launcher revokes held Return before key release', 3)
         finally:
-            desk.send('keyup', key)
+            desk.send('keyup', 'Return')
         launches = helpers.read(run/'application-service-state.json')['launches']
         assert not any(launch['desktop_id'] in entries for launch in launches)
         return fitted
+
+    def resize_with_release_before_shell(size, popup_size):
+        key = 'KP_Enter'
+        key_released = False
+        desk.send('keydown', key)
+        try:
+            wait(lambda: shell()['launch_actions']['presses'] == 1, 'keypad Enter arms a launch before pausing Shell')
+            before = desk.control.request('metrics')
+            press = before['shell_input']['last']
+            assert before['keyboard_pressed_count'] == 1 and (press['kind'], press['code'], press['state']) == ('key', 96, 1)
+            shell_pid = desk.session['shell_pid']
+            assert before['shell_registration']['pid'] == shell_pid
+            shell_stat = Path('/proc', str(shell_pid), 'stat')
+            descriptor = os.pidfd_open(shell_pid)
+            try:
+                pause_started = time.monotonic()
+                signal.pidfd_send_signal(descriptor, signal.SIGSTOP)
+                wait(lambda: shell_stat.read_text().rsplit(') ', 1)[1].startswith('T '), 'the private Shell stops', 2)
+                request_resize(*size)
+
+                def core_resized():
+                    output = desk.state()['outputs'][0]
+                    return (output['width'], output['height']) == size
+
+                wait(core_resized, 'Core applies the size while Shell is stopped', 2)
+                resized = desk.control.request('metrics')
+                assert resized['shell_popup_geometry'] and resized['keyboard_pressed_count'] == 1
+                assert resized['shell_input']['revoked'] > before['shell_input']['revoked']
+                assert resized['shell_input']['last'] != press
+                desk.send('keyup', key)
+                key_released = True
+
+                def released_at_core():
+                    metrics = desk.control.request('metrics')
+                    if not metrics['keyboard_pressed_count'] and not metrics['shell_input']['held_gestures']:
+                        return metrics
+
+                released = wait(released_at_core, 'Core receives the physical release while Shell is stopped', 2)
+                assert released['shell_registration'] == before['shell_registration']
+                assert shell_stat.read_text().rsplit(') ', 1)[1].startswith('T ')
+                assert released['shell_popup_geometry'] and shell()['launch_actions']['presses'] == 1
+                assert released['shell_input']['issued'] == resized['shell_input']['issued']
+                evidence['release_before_shell'] = dict(
+                    shell_pid=shell_pid, registration=before['shell_registration']['generation'], press=press,
+                    output=list(size), revoked_before=before['shell_input']['revoked'],
+                    revoked_after=resized['shell_input']['revoked'], issued=resized['shell_input']['issued'],
+                    issued_after_release=released['shell_input']['issued'],
+                    shell_stopped_at_release=True, paused_ms=round((time.monotonic() - pause_started) * 1000))
+            finally:
+                try:
+                    signal.pidfd_send_signal(descriptor, signal.SIGCONT)
+                finally:
+                    os.close(descriptor)
+        finally:
+            if not key_released:
+                desk.send('keyup', key)
+        wait_for_resize(*size)
+        popup_box = bounds('compact_live_again', size[0], size=popup_size)
+        wait(lambda: shell()['launch_actions']['presses'] == 0, 'the resumed Shell clears the old keypad confirmation')
+        launches = helpers.read(run/'application-service-state.json')['launches']
+        assert not any(launch['desktop_id'] in entries for launch in launches)
+        return popup_box
 
     resize(1280, 800)
     note = desk.open_app('Notes', 'org.luma.Probe', desktop_id='org.luma.Notes.desktop')
@@ -280,7 +349,7 @@ def exercise_compact(desk, record, evidence, *, live_resize, short_output=False)
 
         selected = wait(original_result, 'End reaches the final result before resizing')
         narrow = (640, 480) if desk.remote else (320, 240 if short_output else 280)
-        compact = resize_with_held_confirmation(narrow, 'compact_live')
+        compact = resize_with_held_return(narrow)
         assert compact['height'] < first['height'] and shell()['catalog_query'] == query
         assert shell()['switcher_ui']['catalog_actions']['opening'] == selected['opening']
         record('shrinking keeps the result and query and retires its held Return')
@@ -357,12 +426,11 @@ def exercise_compact(desk, record, evidence, *, live_resize, short_output=False)
         desk.send('key', 'Shift_L+Tab')
         wait(lambda: shell()['switcher_ui']['catalog_actions']['search_focused'],
              'the original search field regains keyboard focus before resizing')
-        compact = resize_with_held_confirmation(narrow, 'compact_live_again', key='KP_Enter',
-                                                popup_size=(compact['width'], compact['height']))
+        compact = resize_with_release_before_shell(narrow, (compact['width'], compact['height']))
         assert shell()['switcher_ui']['catalog_actions']['search_focused'] and shell()['catalog_query'] == query
         desk.send('key', 'Tab')
         row = wait(last_result, 'the original result still fits after narrowing again')
-        record('shrinking again retires keypad Enter held in search and keeps the original selection')
+        record('the queued keypad release cannot confirm a launch and the resumed Shell keeps the original selection')
     if not desk.remote:
         shot = run/'compact-launcher.png'
         capture(desk.session['display'], desk.session['xauthority'], shot, desk.session['host_window'])
