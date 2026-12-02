@@ -80,11 +80,7 @@ impl Luma {
             self.with_held_floating_move(|_, window| window.clone())
                 .filter(|window| !scale_changed && self.window_output(window) == Some(&primary))
         });
-        let host_position = if held_window.is_none() || primary_resize.is_some() {
-            self.pointer_host_position()
-        } else {
-            None
-        };
+        let host_position = self.pointer_host_position();
         let previous_work_origin = self
             .output_work_area(right.as_ref().unwrap_or(&primary))?
             .loc;
@@ -272,13 +268,14 @@ impl Luma {
         self.refresh_output_surfaces();
         if cancel_resize {
             self.cancel_resize_for_output_change();
-        } else if let Some((window, pointer)) = primary_resize
-            .as_ref()
-            .zip(host_position.and_then(|pixel| self.host_to_logical(pixel)))
-        {
+        } else if let Some(pointer) = host_position.and_then(|pixel| self.host_to_logical(pixel)) {
             // The held pointer can be over the portion of the canvas whose
-            // scale or rotation changed even when the resize's output did not.
-            self.rebase_held_resize(window, Point::default(), Some(pointer));
+            // scale or rotation changed even when the window's output did not.
+            if let Some(window) = primary_resize.as_ref() {
+                self.rebase_held_resize(window, Point::default(), Some(pointer));
+            } else if held_window.is_some() {
+                self.rebase_held_floating_move(pointer);
+            }
         }
         if connected {
             self.restore_reopened_secondary_windows();

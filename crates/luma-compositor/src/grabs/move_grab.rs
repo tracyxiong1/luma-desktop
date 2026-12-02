@@ -16,13 +16,23 @@ use smithay::{
     },
     utils::{Logical, Point, Rectangle, Size},
 };
-use std::{cell::RefCell, collections::HashSet};
+use std::{
+    cell::{Cell, RefCell},
+    collections::HashSet,
+};
+
+#[derive(Clone, Copy, Default)]
+pub(crate) struct MovePointerRemap {
+    start_offset: Point<f64, Logical>,
+    pending_position: Option<Point<f64, Logical>>,
+}
 
 pub struct MoveSurfaceGrab {
     pub start_data: PointerGrabStartData<Luma>,
     /// None drains a cancelled press sequence until all buttons are released.
     pub window: Option<Window>,
     pub initial_window_rect: Rectangle<i32, Logical>,
+    pub(crate) pointer_remap: Cell<MovePointerRemap>,
     pub presentation_anchor: Option<Point<f64, Logical>>,
     pub initial_work_area: Option<Rectangle<i32, Logical>>,
     pub deferred_output_fits: RefCell<HashSet<(i32, i32)>>,
@@ -54,6 +64,19 @@ impl Luma {
                 .filter(|grab| grab.tile_drag.is_none())?;
             Some(f(grab, grab.window.as_ref()?))
         })?
+    }
+
+    pub(crate) fn rebase_held_floating_move(&self, location: Point<f64, Logical>) {
+        let Some(pointer) = self.seat.get_pointer() else {
+            return;
+        };
+        let offset = location - pointer.current_location();
+        self.with_held_floating_move(|grab, _| {
+            let mut remap = grab.pointer_remap.get();
+            remap.start_offset += offset;
+            remap.pending_position = Some(location);
+            grab.pointer_remap.set(remap);
+        });
     }
 
     pub(crate) fn move_window_from_title(
@@ -116,6 +139,14 @@ impl PointerGrab<Luma> for MoveSurfaceGrab {
     ) {
         // While the grab is active, no client has pointer focus.
         handle.motion(data, None, event);
+        let mut remap = self.pointer_remap.get();
+        if let Some(location) = remap.pending_position.take() {
+            self.pointer_remap.set(remap);
+            // Remap the cursor without moving the window or arming a tile drop.
+            if location == event.location {
+                return;
+            }
+        }
         if self
             .window
             .as_ref()
@@ -133,7 +164,7 @@ impl PointerGrab<Luma> for MoveSurfaceGrab {
         data.move_window_from_title(
             window,
             self.initial_window_rect,
-            self.start_data.location,
+            self.start_data.location + remap.start_offset,
             self.presentation_anchor,
             self.tile_drag,
             event.location,

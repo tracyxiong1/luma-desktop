@@ -199,6 +199,7 @@ impl XdgShellHandler for Luma {
             let grab = MoveSurfaceGrab {
                 start_data,
                 initial_window_rect,
+                pointer_remap: Default::default(),
                 presentation_anchor,
                 initial_work_area: self.window_work_area(&window),
                 deferred_output_fits: Default::default(),
