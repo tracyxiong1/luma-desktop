@@ -24,7 +24,100 @@ APP = 'org.luma.Gtk4MenuProbe'
 COMPAT = ROOT/'.local/compat/usr/lib'
 
 
-def exercise(desk, a11y, orca, record, xwayland, compact_result=None):
+def exercise_live_commands(desk, a11y, record, result, panel, open_commands, gtk_window):
+    def resize(width, height):
+        subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']),
+                        str(width), str(height)], env=desk.env, check=True, timeout=5)
+
+        def presented():
+            outputs = desk.state()['outputs']
+            return (len(outputs) == 1 and (outputs[0]['width'], outputs[0]['height']) == (width, height)
+                    and outputs[0]['configuration_id'] == outputs[0]['presented_configuration_id']
+                    and panel().get('width') == width)
+
+        wait(presented, f'the single output and top bar are presented at {width}x{height}')
+
+    def contains(outer, inner):
+        x, y, width, height = inner
+        left, top, area_width, area_height = outer
+        return left <= x and top <= y and x + width <= left + area_width and y + height <= top + area_height
+
+    colors = json.loads((ROOT/'ui/tokens.json').read_bytes())['colors']['light']
+    panel_rgb = tuple(bytes.fromhex(colors['panel'].removeprefix('#')))
+    samples = result['live_samples'] = []
+    for command, sizes in (('16', [(320, 240), (900, 660), (1040, 660)]),
+                           ('15', [(900, 660), (320, 240)])):
+        resize(*sizes[0])
+        open_commands()
+        desk.send('key', 'End')
+        if command == '15':
+            desk.send('key', 'Up')
+        label = 'Command ' + command
+        a11y.node(label, 'menu item', focused=True)
+        original = panel()['application_menu']
+        opening, selection, window = (original[key] for key in ('opening', 'selection', 'window'))
+        assert opening and original['depth'] == 1 and original['title'] == 'Commands'
+
+        def focused_command(width, height, sample):
+            view = panel()['application_menu']
+            popup = desk.control.request('metrics').get('shell_popup_geometry')
+            dock = next((w for w in desk.state()['windows'] if w.get('shell_panel') == 'dock'
+                         and w['visible'] and w['buffer']), None)
+            if not popup or not dock:
+                return None
+            button = view['button']
+            expected_x = round(max(0, button['x'] + button['width'] - popup['width']))
+            bottom = dock['y'] if (popup['x'] < dock['x'] + dock['width']
+                                   and dock['x'] < popup['x'] + popup['width']) else height
+            sample.update(popup=popup, expected_x=expected_x, dock_top=dock['y'], opening=view['opening'],
+                          window=view['window'], depth=view['depth'], selection=view['selection'])
+            if (not view['opened'] or not view['focused'] or view['preparing'] or view['title'] != 'Commands'
+                    or (view['opening'], view['selection'], view['window'], view['depth']) != (opening, selection, window, 1)):
+                return None
+            if (popup['x'] != expected_x or popup['width'] != min(350, width - 24) or popup['y'] != 28
+                    or popup['height'] != min(330, bottom - 28 - 6)):
+                return None
+            tree = a11y.snapshot()
+            row = next((item['rect'] for item in tree if item.get('name') == label and item.get('role') == 'menu item'
+                        and {'focused', 'visible', 'showing'} <= set(item.get('states', ()))), None)
+            area = next((item['rect'] for item in tree if item.get('name') == 'Commands' and item.get('role') == 'list'
+                         and 'showing' in item.get('states', ())), None)
+            sample.update(action=row, viewport=area)
+            extent = tuple(popup[key] for key in ('x', 'y', 'width', 'height'))
+            if not row or not area or not contains(area, row) or not contains(extent, area):
+                return None
+            frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+            if frame.size != (width, height):
+                return None
+            painted = sum(frame.getpixel((popup['x'] + col, popup['y'] + popup['height'] - 20)) == panel_rgb
+                          for col in range(2, 6))
+            sample['painted_backdrop_pixels'] = painted
+            return row if painted >= 3 else None
+
+        for width, height in sizes:
+            resize(width, height)
+            sample = dict(output=[width, height], command=label)
+            samples.append(sample)
+            rect = wait(lambda: focused_command(width, height, sample),
+                        f'the original Commands popup and {label} fit at {width}x{height}')
+        if command == '16':
+            grown, wider = (sample['popup'] for sample in samples[-2:])
+            assert (wider['x'] - grown['x'], wider['width'], wider['height']) == (140, grown['width'], grown['height'])
+            if not desk.remote:
+                shot = desk.run/'gtk4-live-commands.png'
+                capture(desk.session['display'], desk.session['xauthority'], shot, desk.session['host_window'])
+                result['live_screenshot'] = str(shot.relative_to(ROOT))
+            x, y, width, height = rect
+            desk.send('mousemove', round(x + width / 2), round(y + height / 2), 'click', 1)
+        else:
+            desk.send('key', 'KP_Enter')
+        wait(lambda: not panel()['application_menu']['opened'] and str(gtk_window()['id']) == window
+             and gtk_window()['title'] == f'GTK 4 command {command}', 'the original GTK window receives the typed action')
+        record('the open submenu follows width-only changes and the moved row accepts a real click' if command == '16'
+               else 'shrinking keeps the original submenu and fully focused row usable from the keypad')
+
+
+def exercise(desk, a11y, orca, record, xwayland, compact_result=None, live_result=None):
     def panel():
         return SESSION['read'](desk.run/'shell-state.json').get('top_panel', {})
 
@@ -43,7 +136,8 @@ def exercise(desk, a11y, orca, record, xwayland, compact_result=None):
                 desk.send('key', 'Escape')
                 wait(lambda: not panel().get('native_focused'), 'previous panel focus is released')
             desk.send('key', 'Super_L+F2')
-            wait(lambda: panel().get('native_focused'), 'the panel receives fresh focus')
+            wait(lambda: panel().get('native_focused') and panel().get('desktop_focused'),
+                 'fresh panel focus has reached the Desktops header')
             for _ in range(5):
                 selected = panel().get('selected_menu')
                 if selected == 'application':
@@ -65,6 +159,12 @@ def exercise(desk, a11y, orca, record, xwayland, compact_result=None):
         open_root()
         turn_page('Right', 1, 'Tools')
         turn_page('Right', 2, 'View')
+
+    def open_commands():
+        open_root()
+        desk.send('key', 'Down')
+        wait(lambda: menu().get('selection') == 1, 'the long Commands submenu is selected')
+        turn_page('Right', 1, 'Commands')
 
     def speak_page(key, depth, title, phrase):
         checkpoint = orca.checkpoint()
@@ -95,6 +195,9 @@ def exercise(desk, a11y, orca, record, xwayland, compact_result=None):
     endpoint = wait(lambda: gtk_window().get('gtk_menu'), 'the original window provides menu and action paths')
     assert endpoint['application_actions'] and endpoint['window_actions']
     wait(lambda: menu().get('window') == str(window['id']) and menu().get('visible'), 'GTK 4 App Menu is visible')
+    if live_result is not None:
+        exercise_live_commands(desk, a11y, record, live_result, panel, open_commands, gtk_window)
+        return
     if compact_result is not None:
         def resize(height):
             subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']),
@@ -143,13 +246,10 @@ def exercise(desk, a11y, orca, record, xwayland, compact_result=None):
             wait(lambda: not menu().get('opened') and gtk_window()['active']
                  and menu().get('window') == str(window['id']),
                  'the original GTK window is focused after output changes')
-            open_root()
+            open_commands()
             current = menu()['opening']
             assert current and current != opening
             opening = current
-            desk.send('key', 'Down')
-            wait(lambda: menu().get('selection') == 1, 'the long Commands submenu is selected')
-            turn_page('Right', 1, 'Commands')
             bounds(height)
             desk.send('key', 'End')
             rect = last_command()
@@ -513,12 +613,14 @@ def main():
     parser.add_argument('--xwayland', action='store_true')
     parser.add_argument('--orca-runtime', type=Path)
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
-    parser.add_argument('--compact-commands', action='store_true',
-                        help='check a scrolling GTK submenu above the Dock on a short virtual primary')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--compact-commands', action='store_true',
+                       help='check a scrolling GTK submenu above the Dock on a short virtual primary')
+    modes.add_argument('--live-resize', action='store_true', help='keep the original GTK submenu open during resize')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
-    if args.compact_commands and args.orca_runtime:
-        parser.error('--compact-commands checks menu geometry and AT-SPI without the Orca speech suite')
+    if (args.compact_commands or args.live_resize) and args.orca_runtime:
+        parser.error('geometry modes check AT-SPI without the Orca speech suite')
     base = Path(tempfile.mkdtemp(prefix='gtk4-application-menu-', dir=ROOT/'.local/verification'))
     run, home = base/'session', base/'home'
     home.mkdir(mode=0o700)
@@ -527,12 +629,13 @@ def main():
     sources = ('scripts/verify-gtk4-application-menu.py', 'scripts/gtk_menu_worker.py', 'scripts/run-session.py',
                'scripts/verify-shell-accessibility.py', 'scripts/validation_orca.py',
                'tests/clients/atspi_probe.py', 'tests/clients/gtk4_menu_probe.py',
-               'shell/gtk_menu.py', 'shell/TopPanel.qml', 'shell/GtkApplicationMenu.qml',
+               'shell/gtk_menu.py', 'shell/TopPanel.qml', 'shell/GtkApplicationMenu.qml', 'shell/popup_authority.py',
+               'ui/tokens.json', 'scripts/capture.py',
                'dependencies/compat-packages.txt', 'dependencies/compat-packages.sha256',
                'crates/luma-compositor/src/control.rs', 'crates/luma-compositor/src/gtk_shell.rs',
                'dependencies/smithay/0024-x11-gtk-menu-properties.patch', 'scripts/x11_client_identity.py')
     result = dict(passed=False, remote=args.remote_input, orca=bool(args.orca_runtime), xwayland=args.xwayland,
-                  compact_commands=args.compact_commands,
+                  compact_commands=args.compact_commands, live_resize=args.live_resize,
                   checks=[], source_sha256={
         path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in sources})
 
@@ -570,7 +673,8 @@ def main():
                     if orca:
                         record('the private Orca and eSpeak NG runtime synthesize audio', speech=orca.start())
                     exercise(SESSION['Desktop'](run, session, control, remote), a11y, orca, record, args.xwayland,
-                             compact_result=result if args.compact_commands else None)
+                             compact_result=result if args.compact_commands else None,
+                             live_result=result if args.live_resize else None)
                 finally:
                     try:
                         a11y.close()

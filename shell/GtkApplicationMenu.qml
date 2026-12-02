@@ -1,6 +1,7 @@
 import QtQuick
 import QtQuick.Controls
 import QtQuick.Layouts
+import QtQuick.Window
 
 Popup {
     id: menu
@@ -36,17 +37,45 @@ Popup {
     popupType: Popup.Window
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     focus: true
-    width: Math.min(350, bridge.outputWidth - 24)
-    height: Math.max(1, Math.min(rowCount * rowHeight + (depth ? 38 : 0) + (showLoading ? 24 : 0) + padding * 2,
-                                330, bottomLimit - parentPosition.y - theme.tokens.space.sm))
+    readonly property int widthLimit: Math.max(1, Math.min(350, bridge.outputWidth - 24))
+    readonly property real heightLimit: Math.max(1, Math.min(
+        rowCount * rowHeight + (depth ? 38 : 0) + (showLoading ? 24 : 0) + padding * 2,
+        330, bottomLimit - parentPosition.y - theme.tokens.space.sm))
+    readonly property var nativeMenuWindow: contentItem.Window.window
+    width: widthLimit
+    height: heightLimit
     padding: theme.tokens.space.sm
     Component.onCompleted: bridge.registerPopup(menu)
+    onParentPositionChanged: Qt.callLater(reposition)
+    onWidthLimitChanged: Qt.callLater(reposition)
+    onHeightLimitChanged: Qt.callLater(reposition)
+    onHeightChanged: Qt.callLater(reposition)
+    Connections {
+        target: menu.nativeMenuWindow
+        function onWidthChanged() { Qt.callLater(menu.reposition) }
+        function onHeightChanged() { Qt.callLater(menu.reposition) }
+    }
     Timer {
         id: labelPrefixTimeout
         interval: 850
         onTriggered: menu.labelPrefix = ""
     }
 
+    function fitHeight() {
+        // The Wayland window can finish resizing before Qt updates the popup frame.
+        if (!opened || nativeMenuWindow?.height !== heightLimit) return
+        const frame = contentItem.parent
+        if (frame && frame === background.parent && frame.height !== heightLimit)
+            frame.height = heightLimit
+    }
+    function reposition() {
+        if (!opened) return
+        bridge.repositionPopup(menu, widthLimit, heightLimit)
+        fitHeight()
+    }
+    function revealSelection() {
+        if (opened && list.currentIndex >= 0) list.positionViewAtIndex(list.currentIndex, ListView.Contain)
+    }
     function openPair(press, release) {
         if (bridge.beginPopupInput(menu, 0, press, release)) open()
     }
@@ -164,6 +193,7 @@ Popup {
         pending = null
     }
     onOpened: {
+        Qt.callLater(reposition)
         beginPreparation(-1, 0)
         focusFirst()
     }
@@ -238,6 +268,7 @@ Popup {
             Layout.fillWidth: true
             Layout.fillHeight: true
             clip: true
+            onHeightChanged: Qt.callLater(menu.revealSelection)
             // Each page has distinct accessible rows. Action state updates
             // preserve the page's delegates and keyboard focus.
             model: {

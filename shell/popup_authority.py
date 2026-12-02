@@ -8,7 +8,7 @@ from dataclasses import dataclass
 import secrets
 import time
 
-from PySide6.QtCore import QObject, SIGNAL, Signal, QTimer, Qt, QPointF, QEvent
+from PySide6.QtCore import QObject, SIGNAL, Signal, QTimer, Qt, QPointF, QEvent, QRect, QSize
 from PySide6.QtGui import QGuiApplication, QWindow
 from PySide6.QtQuick import QQuickItem
 import shiboken6
@@ -294,7 +294,7 @@ class PopupAuthority(QObject):
         entry = self.menu_opening(popup)
         return f'{entry.identity}:{entry.generation}:{entry.handle}' if entry else ''
 
-    def reposition(self, popup):
+    def reposition(self, popup, width=0, height=0):
         entry = self.menu_opening(popup)
         if entry is None or popup.property('explicitPosition') is not True:
             return
@@ -310,11 +310,17 @@ class PopupAuthority(QObject):
         if parent is None:
             return
         point = position.toPoint()
-        if window.property(QT_POPUP_POSITION) == point:
-            return
-        window.setProperty(QT_POPUP_POSITION, point)
+        anchor_changed = window.property(QT_POPUP_POSITION) != point
+        if anchor_changed:
+            window.setProperty(QT_POPUP_POSITION, point)
+        target = parent.position() + point
         # Qt sends xdg_popup.reposition for position changes as well as for resizes.
-        window.setPosition(parent.position() + point)
+        if width > 0 and height > 0:
+            geometry = QRect(target, QSize(width, height))
+            if anchor_changed or window.geometry() != geometry:
+                window.setGeometry(geometry)
+        elif anchor_changed:
+            window.setPosition(target)
 
     def menu_focused(self, popup):
         if self.menu_opening(popup) is None:
