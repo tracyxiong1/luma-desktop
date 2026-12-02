@@ -420,23 +420,52 @@ def exercise_compact_primary(desk, folder, tokens, result):
     window = wait(lambda: window_fits(primary['work_area']) and ui()['compactWidth'] and desk.window(APP_ID),
                   'the same Files window returns to its compact size')
 
-    desk.click(window, ui()['compactPlacesButton'])
-    wait(lambda: ui().get('compactPlacesOpen'), 'the Places drawer is open during the next resize')
+    toolbar_focus('compactPlacesButton')
+    desk.send('key', 'space')
+    wait(lambda: ui()['compactPlacesOpen'] and ui()['favoriteToggle']['focused'],
+         'the Places drawer opens from its keyboard button')
+    desk.send('key', 'Tab')
+    wait(lambda: focused_favorite(favorites[0], 'open'), 'the first saved folder is focused during the next resize')
+    compact_frame = dict(x=0, y=0, width=window['width'], height=window['height'])
+    result['places_before_expansion'] = ui()['places']
     primary = resize(1280, 800)
+
     def expanded():
         restored = window_fits(primary['work_area'])
         if not restored or (restored['width'], restored['height']) != (original['width'], original['height']):
             return None
         view = ui()
+        result['places_after_expansion'] = {key: view[key] for key in ('compactWidth', 'compactPlacesOpen', 'places',
+                                                                      'listing', 'listingFocused', 'focusItem')}
         frame = dict(x=0, y=0, width=restored['width'], height=restored['height'])
         if not view.get('compactWidth') and not view.get('compactPlacesOpen') and inside(view['places'], frame):
             return restored
 
     restored = wait(expanded, 'the same Files window and wide toolbar return after expansion')
     assert restored['id'] == original['id'] and restored['pid'] == original['pid']
-    assert at(destination)
+    assert at(destination)['selected_rows'] == selected
     result['expanded'] = result['last_geometry'].copy()
     result['checks'].append('expansion restores the original size, wide layout and selected folder')
+    assert inside(result['places_before_expansion'], compact_frame), result['places_before_expansion']
+    wide = result['places_after_expansion']
+    assert wide['places']['x'] + wide['places']['width'] <= wide['listing']['x'], wide
+    result['checks'].append('Places fits the compact drawer and returns to the left of the wide file list')
+    wait(lambda: ui()['listingFocused'], 'expansion with Places open returns keyboard focus to the original file list')
+    probe_dir = desk.run/'places-atspi'
+    probe_dir.mkdir()
+    actor = Accessibility(desk.session, probe_dir)
+    try:
+        wait(lambda: actor.request('retarget', pid=window['pid']), 'the original Files AT-SPI application is available')
+        result['expanded_list_focus'] = actor.node('Files in this folder', 'list', focused=True)
+    finally:
+        actor.close()
+    if not desk.remote:
+        screenshot = desk.run/'places-expanded.png'
+        capture(desk.session['display'], desk.session['xauthority'], screenshot, desk.session['host_window'])
+        result['expanded_screenshot'] = str(screenshot.relative_to(ROOT))
+    desk.send('key', 'Return')
+    wait(lambda: at(created) and ui()['listingFocused'], 'the first Enter after expansion opens the originally selected folder')
+    result['checks'].append('expanding with Places open restores keyboard focus and opens the original selection with Enter')
 
 
 def main():

@@ -1528,7 +1528,10 @@ ApplicationWindow {
             if (favoriteToggle.enabled) favoriteToggle.forceActiveFocus(Qt.TabFocusReason)
             else if (!places.focusLocation(0, 1)) places.forceActiveFocus(Qt.TabFocusReason)
         }
-        onClosed: if (root.compactWidth && root.active) root.focusFiles()
+        onClosed: Qt.callLater(function() {
+            if (root.active && !placesDrawer.visible && !actionsMenu.visible && !previewDialog.visible && !root.chromeBlocked)
+                root.focusFiles()
+        })
         Connections {
             target: browser
             enabled: placesDrawer.visible
@@ -2036,17 +2039,20 @@ ApplicationWindow {
             Label { Layout.fillWidth: true; text: fileOpener.message; textFormat: Text.PlainText; elide: Text.ElideRight; color: theme.tokens.colors.text }
         }
         RowLayout {
-            id: browserPanes
             Layout.fillWidth: true
             Layout.fillHeight: true
             spacing: 0
-            Rectangle {
-                id: sidebar
-                parent: root.compactWidth ? placesDrawer.contentItem : browserPanes
-                anchors.fill: root.compactWidth ? placesDrawer.contentItem : null
-                Accessible.name: "Favorite folders and locations"
+            Item {
+                id: sidebarSlot
+                visible: !root.compactWidth
                 Layout.preferredWidth: root.width < 700 ? 130 : 170
                 Layout.fillHeight: true
+            }
+            Rectangle {
+                id: sidebar
+                parent: root.compactWidth ? placesDrawer.contentItem : sidebarSlot
+                anchors.fill: parent
+                Accessible.name: "Favorite folders and locations"
                 color: theme.tokens.colors.sidebar
                 ColumnLayout {
                     anchors.fill: parent
