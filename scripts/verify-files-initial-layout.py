@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Exercise Files startup and navigation when the work-area snapshot is delayed."""
 import argparse
+from contextlib import ExitStack
 import hashlib
 import json
 from pathlib import Path
@@ -17,6 +18,7 @@ from control_client import ControlClient
 from desktop_catalog import read_entry
 from profile_record import write_private_json
 from validation import wait
+from validation_orca import OrcaSpeech
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -109,7 +111,7 @@ def exercise(desk, remote, folder, result):
     result['checks'].append('close_in_fitted_window')
 
 
-def exercise_compact_primary(desk, folder, tokens, result):
+def exercise_compact_primary(desk, folder, tokens, result, orca):
     def resize(width, height):
         subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), str(width), str(height)],
                        env=desk.env, check=True, timeout=5)
@@ -428,6 +430,9 @@ def exercise_compact_primary(desk, folder, tokens, result):
     wait(lambda: focused_favorite(favorites[0], 'open'), 'the first saved folder is focused during the next resize')
     compact_frame = dict(x=0, y=0, width=window['width'], height=window['height'])
     result['places_before_expansion'] = ui()['places']
+    if orca:
+        result['orca_startup'] = orca.start(key_echo=False)
+        speech_mark = orca.checkpoint()
     primary = resize(1280, 800)
 
     def expanded():
@@ -459,6 +464,12 @@ def exercise_compact_primary(desk, folder, tokens, result):
         result['expanded_list_focus'] = actor.node('Files in this folder', 'list', focused=True)
     finally:
         actor.close()
+    if orca:
+        try:
+            result['expanded_list_speech'] = orca.hear(speech_mark, 'Files in this folder', timeout=12)
+        finally:
+            result['expanded_list_utterances'] = list(orca.utterances_since(speech_mark))
+        result['checks'].append('Orca announces the file list after the drawer closes on expansion')
     if not desk.remote:
         screenshot = desk.run/'places-expanded.png'
         capture(desk.session['display'], desk.session['xauthority'], screenshot, desk.session['host_window'])
@@ -472,10 +483,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--compact-primary', action='store_true')
+    parser.add_argument('--places-orca-runtime', type=Path, help='verify spoken file-list focus after Places expansion')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     if args.installed_bundle and not args.compact_primary:
         parser.error('--installed-bundle requires --compact-primary')
+    if args.places_orca_runtime and not args.compact_primary:
+        parser.error('--places-orca-runtime requires --compact-primary')
     report = Path(tempfile.mkdtemp(prefix='files-initial-layout-', dir=ROOT/'.local/verification'))
     print(report, flush=True)
     run, home = report/'live', report/'home'
@@ -507,19 +521,24 @@ def main():
             if bundle:
                 core = Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True)
                 assert core == product/'target'/profile/'luma-compositor', core
-            with ControlClient(session['runtime']) as control:
+            with ControlClient(session['runtime']) as control, ExitStack() as cleanup:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
-                try:
-                    desk = SESSION.Desktop(run, session, control, remote)
-                    if args.compact_primary:
-                        tokens = json.loads((product/'ui/tokens.json').read_text())
-                        exercise_compact_primary(desk, folder, tokens, result)
-                    else:
-                        exercise(desk, remote, folder, result)
-                finally:
-                    if remote:
-                        remote.close(control)
+                if remote:
+                    cleanup.callback(remote.close, control)
+                desk = SESSION.Desktop(run, session, control, remote)
+                orca = None
+                if args.places_orca_runtime:
+                    orca = OrcaSpeech(args.places_orca_runtime, session, run)
+                    result['orca_runtime'] = str(args.places_orca_runtime)
+                    cleanup.callback(lambda: result.update(orca_cleanup=orca.close(wake=lambda: desk.send('key', 'Shift_L'))))
+                if args.compact_primary:
+                    tokens = json.loads((product/'ui/tokens.json').read_text())
+                    exercise_compact_primary(desk, folder, tokens, result, orca)
+                else:
+                    exercise(desk, remote, folder, result)
         assert process.returncode == 0
+        if args.places_orca_runtime:
+            assert result['orca_cleanup']
         result['passed'] = True
     except Exception:
         result['error'] = traceback.format_exc()
