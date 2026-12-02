@@ -138,6 +138,8 @@ GTK 和 Qt 应用导出的菜单快捷键会显示在命令右侧，并提供读
 
 应用在菜单打开时禁用当前命令，列表焦点会移到邻近的可用命令。确认新命令需要重新按 Enter。[菜单焦点验证](docs/verification/2026-11-20-m3-gtk-menu-state.md#命令禁用后的焦点恢复)
 
+调整单屏尺寸时，打开的 **App Menu** 会跟随顶栏入口，保留当前子菜单，并把聚焦的命令完整显示在列表内。[应用菜单缩放验证](docs/verification/2026-11-16-m1-menu-entry.md#应用菜单打开时调整屏幕尺寸)
+
 通过 XWayland 运行的 GTK 3 和 GTK 4 应用导出菜单后，也可从 **App Menu** 使用。Shell 通过 XRes 核对菜单所属进程。用 `scripts/run-session.sh --with-gtk4-x11` 启动 XWayland 上的 GTK 4 样例。[动作命名空间和条件隐藏验证](docs/verification/2026-11-20-m3-gtk-menu-visibility.md)
 
 用 `scripts/run-session.sh --with-qt-appmenu` 启用 Qt Widgets 全局菜单。通过 XWayland 运行 Qt 应用时同时添加 `--with-x11`。支持导出菜单的 Qt 6.11.3 应用可在顶部栏使用 **App Menu**，默认会话使用应用自己的菜单。禁用的子菜单仍显示在原位置，键盘导航会跳过。[Qt 应用菜单验证](docs/verification/2026-11-20-m3-qt-application-menu.md) · [禁用子菜单验证](docs/verification/2026-11-20-m3-qt-lazy-submenus.md#禁用子菜单的显示与焦点)
