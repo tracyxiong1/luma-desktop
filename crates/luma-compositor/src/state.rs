@@ -8,7 +8,6 @@ use std::{
 use smithay::{
     desktop::{PopupManager, Space, Window, WindowSurfaceType},
     input::{Seat, SeatState},
-    output::Output,
     reexports::{
         calloop::{generic::Generic, EventLoop, Interest, LoopSignal, Mode, PostAction},
         wayland_server::{
@@ -16,7 +15,7 @@ use smithay::{
             Display, DisplayHandle,
         },
     },
-    utils::{Logical, Point, Rectangle, Transform},
+    utils::{Logical, Point},
     wayland::{
         compositor::{CompositorClientState, CompositorState},
         fractional_scale::FractionalScaleManagerState,
@@ -59,14 +58,7 @@ pub struct Luma {
     pub(crate) overview: crate::overview::Overview,
     pub(crate) grouped_work: crate::grouped_work::GroupedWork,
     pub(crate) dock_thumbnail: Option<crate::dock_thumbnail::DockThumbnail>,
-    pub(crate) dock_output_layout: Option<(
-        Rectangle<i32, Logical>,
-        f64,
-        crate::dock_visibility::DockSize,
-        crate::dock_visibility::DockEdge,
-        Output,
-        Transform,
-    )>,
+    pub(crate) dock_output_layout: Option<crate::dock_visibility::DockOutputLayout>,
     pub(crate) dock_auto_hide: bool,
     pub(crate) dock_size: crate::dock_visibility::DockSize,
     pub(crate) dock_edge: crate::dock_visibility::DockEdge,

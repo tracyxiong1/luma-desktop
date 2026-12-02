@@ -6,6 +6,7 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import subprocess
 import time
 
 from application_model import install_fixture_entry
@@ -170,10 +171,12 @@ def exercise_compact(desk, record, evidence, *, live_resize, short_output=False)
         return desk.control.request('metrics').get('shell_popup_geometry')
 
     def resize(width, height):
-        if desk.remote:
+        if desk.remote and live_resize:
             desk.remote.configure_output(width, height, 1)
         else:
-            desk.send('windowsize', '--sync', desk.session['host_window'], width, height)
+            # The virtual host can reach widths below the remote dual-output minimum.
+            subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), str(width), str(height)],
+                           env=desk.env, check=True, timeout=5)
         count = 1 if live_resize else 2
 
         def resized():

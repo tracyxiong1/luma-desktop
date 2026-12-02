@@ -20,7 +20,10 @@ use smithay::{
     wayland::{compositor::with_states, seat::WaylandFocus, shell::xdg::XdgToplevelSurfaceData},
 };
 
-use crate::{focus::KeyboardFocus, grabs::move_grab::MoveSurfaceGrab, Luma};
+use crate::{
+    dock_visibility::DockOutputLayout, focus::KeyboardFocus, grabs::move_grab::MoveSurfaceGrab,
+    Luma,
+};
 use smithay::wayland::input_method::InputMethodSeat;
 
 /// These mutation RPCs carried no original input authority. Standard client
@@ -1441,16 +1444,15 @@ impl Luma {
         let Some(geometry) = self.space.output_geometry(&output) else {
             return;
         };
-        let scale = output.current_scale().fractional_scale();
-        let transform = output.current_transform();
-        let layout = (
+        let layout = DockOutputLayout {
+            scale: output.current_scale().fractional_scale(),
+            transform: output.current_transform(),
+            primary: output,
             geometry,
-            scale,
-            self.dock_size,
-            self.dock_edge,
-            output.clone(),
-            transform,
-        );
+            size: self.dock_size,
+            edge: self.dock_edge,
+            single: self.space.outputs().nth(1).is_none(),
+        };
         let previous_layout = self.dock_output_layout.replace(layout.clone());
         let shells: Vec<_> = self
             .space
@@ -1458,17 +1460,16 @@ impl Luma {
             .filter(|w| self.is_shell(w))
             .cloned()
             .collect();
-        if let Some((old_geometry, old_scale, old_size, old_edge, old_output, old_transform)) =
-            previous_layout.filter(|previous| *previous != layout)
-        {
+        if let Some(old) = previous_layout.filter(|previous| *previous != layout) {
             // A secondary hotplug can resize the surviving primary in place.
             // A live press still belongs to the previous Dock layout.
-            let preserve = old_output == output
-                && old_geometry.loc == geometry.loc
-                && old_scale == scale
-                && old_transform == transform
-                && old_size == self.dock_size
-                && old_edge == self.dock_edge
+            let preserve = (old.single || layout.single)
+                && old.primary == layout.primary
+                && old.geometry.loc == geometry.loc
+                && old.scale == layout.scale
+                && old.transform == layout.transform
+                && old.size == layout.size
+                && old.edge == layout.edge
                 && self.pressed_pointer_buttons.is_empty()
                 && self
                     .seat
@@ -1480,8 +1481,8 @@ impl Luma {
                     })
                 });
             self.update_dock_reveal(None);
-            self.dock_thumbnail = None;
             if !preserve {
+                self.dock_thumbnail = None;
                 for window in &shells {
                     if self.is_dock(window) {
                         self.cancel_window_interactions(window);

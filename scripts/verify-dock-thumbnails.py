@@ -295,23 +295,23 @@ def exercise(base, run, desk, record, backend, dual_output=False):
         record('reopening targets the same secondary window at the new primary pixel coordinates', **frame)
 
         if desk.remote:
-            remote_output_change('/output/secondary', connected=False)
-            wait(lambda: len(state()['outputs']) == 1 and menu() is None
-                 and not state().get('dock_thumbnail'), 'secondary withdrawal retires the old primary popup')
-            assert windows()[first['title']]['id'] == first['id']
-            open_menu()
-            select(first)
-            frame = pixels('after-secondary-unplug', first, 0)
-            record('unplugging the secondary retires its old menu and the migrated window is still previewable', **frame)
-            remote_output_change('/output/secondary', connected=True)
-            wait(lambda: len(state()['outputs']) == 2 and menu() is None
-                 and not state().get('dock_thumbnail'), 'secondary return retires the old full-width primary popup')
-            assert state()['outputs'][1]['rotation'] == 180
-            opening = open_menu()['opening']
-            select(first)
-            frame = pixels('after-secondary-replug', first, 0)
-            assert all(x < state()['outputs'][0]['physical_width'] for x, _ in frame['points'])
-            record('reconnecting the rotated output opens a fresh menu on the narrower primary', **frame)
+            for connected, name in ((False, 'unplug'), (True, 'replug')):
+                wait(lambda: desk.control.request('metrics')['keyboard_pressed_count'] == 0,
+                     'no confirmation is held when changing the connector')
+                remote_output_change('/output/secondary', connected=connected)
+                wait(lambda: len(state()['outputs']) == (2 if connected else 1)
+                     and (row := menu()) and row['opening'] == opening
+                     and any(item['window'] == str(first['id']) and item['focused'] and item['in_view']
+                             for item in row['items']), f'the same menu retains its live selected window on {name}')
+                window = windows()[first['title']]
+                assert (window['id'], window['pid']) == (first['id'], first['pid'])
+                frame = pixels('after-secondary-'+name, window, 0)
+                assert frame['viewport']['window'] == first['id']
+                assert all(x < state()['outputs'][0]['physical_width'] for x, _ in frame['points'])
+                if connected:
+                    assert state()['outputs'][1]['rotation'] == 180
+                record(f'secondary {name} keeps the original menu and paints the same window on the resized primary',
+                       **frame)
 
     select(second)
     frame = pixels('minimized-preview', second, 1)

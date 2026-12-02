@@ -6,7 +6,8 @@ use crate::{
 use smithay::{
     desktop::Window,
     input::pointer::ClickGrab,
-    utils::{Logical, Point, Rectangle},
+    output::Output,
+    utils::{Logical, Point, Rectangle, Transform},
     wayland::compositor::get_parent,
 };
 
@@ -24,6 +25,17 @@ pub(crate) enum DockEdge {
     Bottom,
     Left,
     Right,
+}
+
+#[derive(Clone, PartialEq)]
+pub(crate) struct DockOutputLayout {
+    pub primary: Output,
+    pub geometry: Rectangle<i32, Logical>,
+    pub scale: f64,
+    pub transform: Transform,
+    pub size: DockSize,
+    pub edge: DockEdge,
+    pub single: bool,
 }
 
 impl DockEdge {

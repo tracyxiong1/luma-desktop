@@ -199,8 +199,16 @@ def exercise(desk, record, desktop_contexts, shell_recovery, minimized, resize_m
         primary = original['outputs'][0]
         dock_id, bar_id = (surface(original, panel)['id'] for panel in ('dock', 'menu_bar'))
         menu, opened = focus_dock_close(first['id'])
+
+        def focused_close(current):
+            return next((row for row in current['state_controls'] if row['operation'] == 'close'
+                         and row['window'] == str(first['id']) and row['focused'] and row['in_view']
+                         and row['geometry']['enabled']), None)
+
         before = wait(lambda: box if (box := desk.control.request('metrics')['shell_popup_geometry'])
                       and box['height'] == 520 else None, 'the full dual-output menu geometry')
+        before_button = wait(lambda: focused_close(row) if (row := menu()) else None,
+                             'the full dual-output menu exposes its original Close button')['geometry']
         samples = []
         for connected in (False, True):
             wait(lambda: desk.control.request('metrics')['keyboard_pressed_count'] == 0,
@@ -225,12 +233,12 @@ def exercise(desk, record, desktop_contexts, shell_recovery, minimized, resize_m
                                    for row in current['state_controls'])
                 if can_transfer != connected or (connected and box != before):
                     return None
-                action = next((row for row in current['state_controls'] if row['operation'] == 'close'
-                               and row['window'] == str(first['id']) and row['focused'] and row['in_view']
-                               and row['geometry']['enabled']), None)
+                action = focused_close(current)
                 if not action:
                     return None
                 geometry = action['geometry']
+                if connected and geometry != before_button:
+                    return None
                 offset = dock['geometry_offset']
                 x = dock['x'] - offset['x'] + geometry['x']
                 y = dock['y'] - offset['y'] + geometry['y']
