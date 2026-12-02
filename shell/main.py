@@ -1184,7 +1184,7 @@ class Desktop(QObject):
                 self.revision = message["revision"]
                 self.last_snapshot = message
                 if (self._dock_pin_drag
-                        and self._dock_pin_drag['layout'] != (self.dockPosition, self.dockGeometry)):
+                        and self._dock_pin_drag['layout'] != self.dock_drag_layout()):
                     self.abort_dock_pin_drag()
                 self._connected = True
                 if old_workspaces != self.workspaces or lock_available != self.sessionLockAvailable:
@@ -1492,6 +1492,13 @@ class Desktop(QObject):
     def dockDragDistance(self):
         return QGuiApplication.styleHints().startDragDistance()
 
+    def dock_drag_layout(self):
+        # Release and visibility travel over separate connections. A normal
+        # auto-hide transition must let the paired Wayland release settle.
+        dock = self.dockGeometry
+        auto_hide = self.last_snapshot['state'].get('dock_auto_hide', False)
+        return (self.dockPosition, auto_hide, dock['x'], dock['y'], dock['width'], dock['height'])
+
     def dock_drag_subject(self, item, row_id, desktop_id):
         if (not isinstance(item, QQuickItem) or not shiboken6.isValid(item)
                 or not item.isVisible() or not item.isEnabled() or not self.is_root_window(item.window())):
@@ -1529,7 +1536,7 @@ class Desktop(QObject):
         handle = secrets.token_hex(16)
         self._dock_pin_drag = dict(handle=handle, item=item, row_id=row_id, desktop_id=desktop_id,
                                    order=tuple(self._dock_pins.entries), epoch=self.epoch, press=press,
-                                   layout=(self.dockPosition, dock), subject=subject)
+                                   layout=self.dock_drag_layout(), subject=subject)
         return handle
 
     @Slot(str)

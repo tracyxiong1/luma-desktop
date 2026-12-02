@@ -287,6 +287,7 @@ impl Luma {
             return;
         }
         let pressed = button_state == ButtonState::Pressed;
+        let release_held_dock = !pressed && button == 0x110 && self.held_auto_hide_dock().is_some();
         if !pressed && self.system_keys.remote_input_cleanup {
             self.shell_input.cancel_held(GestureKind::Button, button);
         }
@@ -461,6 +462,10 @@ impl Luma {
             },
         );
         pointer.frame(self);
+        if release_held_dock {
+            // Deliver the held Dock gesture before restoring pointer-only visibility.
+            self.update_dock_reveal(self.cursor.inside.then(|| pointer.current_location()));
+        }
         if button == 0x110 && !pressed {
             self.finish_x11_title_click(time, origin);
         }

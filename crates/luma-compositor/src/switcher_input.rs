@@ -232,6 +232,7 @@ impl Luma {
                         // Withdraw the target before the browser's synthetic release.
                         self.shell_input
                             .cancel_held(GestureKind::Button, FIRST_BUTTON_CODE);
+                        self.cancel_held_auto_hide_dock();
                         self.retire_xwayland_file_drag_input(event.time);
                         self.cancel_client_drag(event.time);
                         self.cancel_interactive_resize();

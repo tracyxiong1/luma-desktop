@@ -21,6 +21,7 @@ from releasectl import Releases
 from session_profile import SessionProfile
 from validation import path_identity, wait
 from validation_remote import RemoteInput
+from x11_test_client import X11Windows
 
 ROOT = Path(__file__).resolve().parents[1]
 SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
@@ -40,7 +41,7 @@ def compact_output(desk):
 
 
 def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorder=False, drag=False,
-             drag_remove=None, drag_add=None, accessibility=None):
+             drag_remove=None, drag_add=None, auto_hide=False, accessibility=None):
     pin_file = profile/'config/luma/dock-pins.json'
 
     def shell():
@@ -200,8 +201,24 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
         offset = panel['geometry_offset']
         return round(panel['x']-offset['x']+x), round(panel['y']-offset['y']+y)
 
+    def dock_visible():
+        return any(w['shell_panel'] == 'dock' and w['visible'] for w in desk.state()['windows'])
+
+    def reveal_dock():
+        if not auto_hide:
+            return
+        output = desk.state()['outputs'][0]
+        side = drag_remove or drag_add
+        if side == 'bottom':
+            point = (output['width']//2, output['height']-2)
+        else:
+            point = (2 if side == 'left' else output['width']-2, (output['height']+28)//2)
+        desk.send('mousemove', *point)
+        wait(dock_visible, 'the pointer edge reveals the auto-hidden Dock')
+
     def start_grip(entry_id, click=False):
         focus_button(entry_id)
+        reveal_dock()
         desk.send('key', 'Escape')
         wait(lambda: not desk.state()['dock_keyboard']['active'], 'leave keyboard navigation for pointer drag')
         box = wait(lambda: next((item['pin_grip'] for item in view()['dock_buttons']
@@ -215,6 +232,8 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
     def pin_preview(panel, original_frame, action, text, message):
         hint = wait(lambda: h if (h := view().get('dock_name_hint', {})).get('text') == text
                     and drag_state().get(action) else None, message)
+        assert dock_visible()
+        assert panel['id'] in desk.control.request('metrics')['presented_windows']
         x = panel['x'] + hint['x']
         y = panel['y'] + hint['y']
         crop = tuple(round(value) for value in (x, y, x+hint['width'], y+hint['height']))
@@ -247,7 +266,7 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
         wait(lambda: desk.state()['dock_position'] == side
              and view().get('dock_scroll', {}).get('vertical') == (side != 'bottom'),
              'the requested Dock edge is presented')
-        probe = desk.open_app('Launcher Probe', PROBE)
+        probe = launch_entry_from_dock(PROBE_ENTRY, PROBE)
         instance = running_probe()['instance']
         saved([PROBE_ENTRY, NOTES_ENTRY])
         original = pin_file.read_bytes(), pin_file.stat().st_ino
@@ -255,12 +274,14 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
         panel, destination = grip(PROBE_ENTRY)
         try:
             desk.send('mousemove', *destination(32))
-            wait(lambda: drag_state().get('active') and not drag_state().get('anchor'),
+            wait(lambda: dock_visible() and drag_state().get('active') and not drag_state().get('anchor'),
                  'a short move outside the strip is a real drag')
             assert not drag_state().get('remove')
         finally:
             desk.send('mouseup', 1)
         wait(lambda: not drag_state().get('active'), 'short release ends the original drag')
+        if auto_hide:
+            wait(lambda: not dock_visible(), 'releasing outside returns the Dock to auto-hide')
         assert (pin_file.read_bytes(), pin_file.stat().st_ino) == original
         record('releasing a short distance outside the Dock preserves both pins')
 
@@ -298,6 +319,20 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
         compact_output(desk)
         record('changing the Dock layout during an armed drag preserves the pins after release')
 
+        if desk.remote and auto_hide:
+            panel, destination = grip(PROBE_ENTRY)
+            try:
+                before = frame()
+                desk.send('mousemove', *destination(100))
+                preview(panel, before)
+                desk.remote.cancel_pointer()
+                wait(lambda: not dock_visible() and not drag_state().get('active'),
+                     'browser pointer cancellation hides the Dock and retires the gesture')
+            finally:
+                desk.send('mouseup', 1)
+            assert (pin_file.read_bytes(), pin_file.stat().st_ino) == original
+            record('cancelling the remote pointer over the removal target hides the Dock and saves nothing')
+
         if desk.remote:
             panel, destination = grip(PROBE_ENTRY)
             before = frame()
@@ -306,9 +341,30 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
             desk.remote.close(desk.control)
             wait(lambda: not drag_state().get('active') and not view().get('dock_name_hint', {}),
                  'retiring the RFB pointer clears the removal preview')
+            if auto_hide:
+                wait(lambda: not dock_visible(), 'the original Dock hides with the retired pointer')
             assert (pin_file.read_bytes(), pin_file.stat().st_ino) == original
             desk.remote = RemoteInput(desk.session, desk.run, desk.control)
             record('disconnecting over the removal target keeps both pins')
+        elif auto_hide:
+            panel, destination = grip(PROBE_ENTRY)
+            session = desk.session
+            other = X11Windows(session['display'], session['xauthority'])
+            try:
+                before = frame()
+                desk.send('mousemove', *destination(100))
+                preview(panel, before)
+                window = other.create('Private Dock drag focus target')
+                other.map(window)
+                desk.send('windowfocus', '--sync', window)
+                wait(lambda: not dock_visible() and not drag_state().get('active'),
+                     'losing the host focus retires the held Dock drag')
+            finally:
+                other.close()
+                desk.send('windowfocus', '--sync', session['host_window'])
+                desk.send('mouseup', 1)
+            assert (pin_file.read_bytes(), pin_file.stat().st_ino) == original
+            record('losing native host focus over the removal target hides the Dock and saves nothing')
 
         panel, destination = grip(PROBE_ENTRY)
         try:
@@ -323,6 +379,8 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
         assert running['window_count'] == 1 and desk.window(PROBE)['id'] == probe['id']
         wait(lambda: not drag_state().get('active') and not view().get('dock_name_hint', {}),
              'confirming removal clears the preview')
+        if auto_hide:
+            wait(lambda: not dock_visible(), 'committing outside hides the Dock after the paired release')
         record('dropping a running pin removes its shortcut and keeps the same application and window')
 
         panel, destination = grip(NOTES_ENTRY)
@@ -373,6 +431,7 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
         wait(lambda: desk.state()['dock_position'] == side
              and view().get('dock_scroll', {}).get('vertical') == (side != 'bottom'),
              'the requested Dock edge is presented')
+        reveal_dock()
         probe = desk.open_app('Launcher Probe', PROBE)
         original = running_probe()
         saved([])
@@ -441,6 +500,7 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
         assert desk.window(PROBE)['id'] == probe['id']
         record('dropping into an empty pinned section preserves the original running app and window')
 
+        reveal_dock()
         notes = desk.open_app('Luma Notes', NOTES, desktop_id=NOTES_ENTRY)
         original_notes = wait(lambda: (item := row(NOTES_ENTRY)) and item['window_count'] == 1 and item,
                               'the original Notes window is associated with the running row')
@@ -454,6 +514,7 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
         assert row(PROBE_ENTRY)['id'] == original['id']
         record('dropping in front of a pin inserts the live Notes at the indicated position')
 
+        reveal_dock()
         files = desk.open_app('Files', 'org.luma.Files', desktop_id=files_entry)
         original_files = wait(lambda: (item := row(files_entry)) and item['window_count'] == 1 and item,
                               'the original Files window is associated with the running row')
@@ -1003,13 +1064,16 @@ def main():
     mode.add_argument('--drag', action='store_true', help='check direct pointer reordering in the compact Dock')
     mode.add_argument('--drag-remove', choices=('bottom','left','right'), help='check pointer removal on this Dock edge')
     mode.add_argument('--drag-add', choices=('bottom','left','right'), help='check pointer pinning on this Dock edge')
+    parser.add_argument('--auto-hide', action='store_true', help='test the selected drag with auto-hide enabled')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if args.auto_hide and not (args.drag_remove or args.drag_add):
+        parser.error('--auto-hide requires --drag-remove or --drag-add')
     target = Path(tempfile.mkdtemp(prefix='dock-pins-', dir=ROOT/'.local/verification'))
     print(target, flush=True)
     result = dict(passed=False, checks=[], remote_input=args.remote_input,
                   from_launcher=args.from_launcher, reorder=args.reorder, drag=args.drag,
-                  drag_remove=args.drag_remove, drag_add=args.drag_add)
+                  drag_remove=args.drag_remove, drag_add=args.drag_add, auto_hide=args.auto_hide)
     launcher, product = None, ROOT
     if args.installed_bundle:
         store, name = args.installed_bundle
@@ -1036,7 +1100,8 @@ def main():
                 settings = profile/'config/luma'
                 settings.mkdir(mode=0o700)
                 write_private_json(settings/'appearance.json',
-                                   dict(version=1, scheme='light', dock_position=args.drag_remove or args.drag_add))
+                                   dict(version=1, scheme='light', dock_position=args.drag_remove or args.drag_add,
+                                        dock_auto_hide=args.auto_hide))
                 initial_pins = [PROBE_ENTRY, NOTES_ENTRY] if args.drag_remove else []
                 write_private_json(settings/'dock-pins.json', dict(version=1, entries=initial_pins))
             command = [ROOT/'.local/venv/bin/python', ROOT/'tests/clients/launcher_probe.py']
@@ -1063,7 +1128,7 @@ def main():
                             cleanup.callback(accessibility.close)
                         exercise(desk, profile, entry, phase, record, from_launcher=args.from_launcher,
                                  reorder=args.reorder, drag=args.drag, drag_remove=args.drag_remove,
-                                 drag_add=args.drag_add, accessibility=accessibility)
+                                 drag_add=args.drag_add, auto_hide=args.auto_hide, accessibility=accessibility)
                 assert process.returncode == 0
                 if phase == 'create':
                     checkpoint = Path(directory)/'checkpoint'

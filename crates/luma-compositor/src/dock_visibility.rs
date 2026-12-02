@@ -4,7 +4,9 @@ use crate::{
 };
 use smithay::{
     desktop::Window,
+    input::pointer::ClickGrab,
     utils::{Logical, Point, Rectangle},
+    wayland::compositor::get_parent,
 };
 
 #[derive(Clone, Copy, PartialEq, Eq, Default)]
@@ -175,10 +177,53 @@ impl Luma {
                         strip.size.w = right - strip.loc.x;
                     }
                 }
-                !self.session_locked() && strip.to_f64().contains(point)
+                !self.session_locked()
+                    && (strip.to_f64().contains(point) || self.held_auto_hide_dock().is_some())
             });
         self.needs_redraw |= self.dock_pointer_revealed != revealed;
         self.dock_pointer_revealed = revealed;
+    }
+
+    pub(crate) fn held_auto_hide_dock(&self) -> Option<Window> {
+        if !self.dock_auto_hide || !self.pressed_pointer_buttons.contains(&0x110) {
+            return None;
+        }
+        let start = self.seat.get_pointer()?.with_grab(|_, grab| {
+            grab.downcast_ref::<ClickGrab<Luma>>()?;
+            let start = grab.start_data();
+            if start.button != 0x110 {
+                return None;
+            }
+            start.focus.as_ref().map(|(focus, _)| focus.surface.clone())
+        })??;
+        let mut root = start;
+        while let Some(parent) = get_parent(&root) {
+            root = parent;
+        }
+        self.space
+            .elements()
+            .find(|window| {
+                self.is_dock(window)
+                    && window
+                        .toplevel()
+                        .is_some_and(|top| top.wl_surface() == &root)
+            })
+            .cloned()
+    }
+
+    pub(crate) fn retire_dock_pointer(&mut self) {
+        if !self.cancel_held_auto_hide_dock() {
+            self.update_dock_reveal(None);
+        }
+    }
+
+    pub(crate) fn cancel_held_auto_hide_dock(&mut self) -> bool {
+        let Some(dock) = self.held_auto_hide_dock() else {
+            return false;
+        };
+        self.update_dock_reveal(None);
+        self.cancel_window_interactions(&dock);
+        true
     }
 
     pub(crate) fn dock_admitted(&self, window: &Window) -> bool {
