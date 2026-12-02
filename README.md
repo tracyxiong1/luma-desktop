@@ -664,6 +664,8 @@ X11后台晚出窗的画面与输入可附加 `--first-map-admission` 验证；�
 原生子进程准入可用 `python3 scripts/verify-workspaces.py --wayland-child-admission` 验证；附加 `--native-owner-admission` 暂扣原owner登记，附加 `--remote-input` 检查真实RFB。两级暂停、实际父子进程和独立原生应用范围见[原生连接准入](docs/verification/2026-11-16-m1-workspace-native-child.md)。
 当前策略为单输出上的全局工作区。使用 `--session-profile` 时可跨启动恢复已保存的桌面列表、当前桌面和编号。真实 Qt/GTK/Chromium/XWayland 指定操作已验证，同一应用的多窗口归属、多屏、总览和完整故障与输入矩阵仍待实现或验收。[工作区持久化验证](docs/verification/2026-11-19-m1-workspace-profile.md)
 
+移入新工作区的窗口可立即使用，其归属会等目标工作区保存后再写盘。保存暂时失败时，会话自动重试。[新工作区保存与崩溃恢复验证](docs/verification/2026-12-02-m1-workspace-creation-crash.md)
+
 按 **Super+D** 或从 **Desktops → Show Desktop** 暂时隐藏当前工作区的应用窗口。再次按 **Super+D** 或选择 **Restore Windows** 返回。通过 Dock、切换器或 Launcher 激活应用也会退出显示桌面。[显示桌面验证](docs/verification/2026-11-19-m2-show-desktop.md)
 
 新会话默认显示内置的 Blue Hour 壁纸。在 **System Settings → Wallpaper** 选择本地 PNG、JPEG 或 WebP，可即时更换桌面背景。设置会保存独立的图片副本，使用同一会话配置重启后仍可显示。选 **Use Default** 恢复内置壁纸。无法解码已保存的图片时，桌面和设置预览也会使用内置壁纸。[默认壁纸验证](docs/verification/2026-11-21-m2-bundled-wallpaper.md)
