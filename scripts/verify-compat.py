@@ -32,17 +32,22 @@ parser.add_argument('--gtk-paste-trace', action='store_true',
                     help='verify protocol and DOM evidence for each GTK paste, ending with Chinese when IME is on')
 parser.add_argument('--gtk-paste-output-cycle', action='store_true',
                     help='change the live output scale between each GTK copy and Chromium paste')
+parser.add_argument('--gtk-paste-reconnect', action='store_true',
+                    help='reconnect RFB with Control held after Chromium takes focus and before each paste')
 args = parser.parse_args()
 if args.gtk_paste_rounds < 1:
     parser.error('--gtk-paste-rounds must be positive')
 if args.gtk_paste_output_cycle and not args.gtk_paste_trace:
     parser.error('--gtk-paste-output-cycle requires --gtk-paste-trace')
+if args.gtk_paste_reconnect and not (args.remote_input and args.gtk_paste_trace):
+    parser.error('--gtk-paste-reconnect requires --remote-input and --gtk-paste-trace')
 kind = 'compat-rfb' if args.remote_input else 'compat'
 run = ROOT / '.local/verification' / f"{kind}-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
 result = {'scope': 'One isolated software output; GTK 3, Qt Quick and sandboxed Chromium',
           'input': 'authenticated RFB' if args.remote_input else 'native XTEST', 'checks': [],
           'gtk_paste_rounds': args.gtk_paste_rounds,
           'gtk_paste_output_cycle': args.gtk_paste_output_cycle,
+          'gtk_paste_reconnect': args.gtk_paste_reconnect,
           'verifier_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}
 product, bundle = ROOT, None
 launcher = [str(ROOT/'scripts/run-session.sh'), '--profile', args.profile]
@@ -283,6 +288,33 @@ try:
                 assert control.request('metrics')['clipboard_generation'] == generation
             paste_progress['step'] = 'activate Chromium'
             activate(chrome)
+            if args.gtk_paste_reconnect:
+                paste_progress['step'] = 'retire the RFB lease with Control held in Chromium'
+                remote.input('keydown', 'Control_L')
+                held = wait(lambda: m if (m := control.request('metrics'))['keyboard_pressed_count'] == 1
+                            and m['keyboard_modifiers']['ctrl'] else None,
+                            'the old lease holds Control')
+                assert held['clipboard_generation'] == generation
+                previous = remote
+                retired = previous.close(control)
+                fenced = control.request('metrics')
+                assert fenced['clipboard_generation'] == generation
+                assert fenced['keyboard_pressed_count'] == fenced['keyboard_forwarded_pressed_count'] == 0
+                assert not fenced['keyboard_modifiers']['ctrl']
+                paste_progress['step'] = 'restore the original Chromium focus on the new RFB lease'
+                remote = RemoteInput(session, run, control, cookie=previous.cookie)
+                assert remote.lease != previous.lease
+                assert remote.active['lease_generation'] > previous.active['lease_generation']
+                assert remote.active['terminal_count'] == retired['terminal_count']
+                wait(lambda: any(w['id'] == chromium_identity[0] and w['active'] for w in windows()),
+                     'the new lease restores focus to the original Chromium window')
+                attached = control.request('metrics')
+                assert attached['clipboard_generation'] == generation
+                assert attached['keyboard_pressed_count'] == attached['keyboard_forwarded_pressed_count'] == 0
+                assert not attached['keyboard_modifiers']['ctrl']
+                paste_details['reconnect'] = dict(previous_lease=previous.active['lease_generation'],
+                                                  new_lease=remote.active['lease_generation'],
+                                                  terminal_count=retired['terminal_count'])
             replace_text = ['ctrl+a'] if index else []
             paste_progress['step'] = 'paste in Chromium'
             current_window = next(w for w in windows() if w['id'] == chromium_identity[0])
@@ -298,7 +330,7 @@ try:
                 result.setdefault('gtk_paste_trace', []).append(
                     dict(round=index+1, clipboard_generation=generation, chromium_window=chrome['id'],
                          **paste_details, **trace))
-            if args.gtk_paste_output_cycle:
+            if args.gtk_paste_output_cycle or args.gtk_paste_reconnect:
                 assert control.request('metrics')['clipboard_generation'] == generation
             result.setdefault('gtk_paste_values', []).append(text)
             paste_progress = None
