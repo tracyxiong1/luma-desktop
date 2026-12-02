@@ -55,11 +55,11 @@ def live_process(pid, start):
         return False
 
 
-def popup_subtree(nodes):
+def popup_subtree(nodes, name='Applications'):
     """Follow real GetChildren edges, not every historical event's object path."""
     by_path = {node['path']: node for node in nodes if not node.get('error')}
     queue = [node['path'] for node in nodes if node.get('role') == 'dialog'
-             and node.get('name') == 'Applications' and 'showing' in node.get('states', [])]
+             and node.get('name') == name and 'showing' in node.get('states', [])]
     seen, result = set(), []
     while queue:
         path = queue.pop(0)

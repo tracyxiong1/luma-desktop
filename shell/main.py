@@ -461,11 +461,13 @@ class ApplicationDirectory(QObject):
                         self.epoch = message['epoch']
                     elif message.get('epoch') != epoch:
                         self.socket.abort(); return
-                    if message.get('status') == 'rejected':
-                        self.error = message.get('reason', 'Application request failed')
-                        self.changed.emit()
+                    # Correlated requests report failures through their owning UI.
+                    # Publishing them here also leaves launch errors in unrelated rows.
                     if action_id:
                         self.requestFinished.emit(command, action_id, message['id'], message)
+                    elif message.get('status') == 'rejected':
+                        self.error = message.get('reason', 'Application request failed')
+                        self.changed.emit()
                 elif message.get('event') == 'snapshot' and message.get('epoch') == self.epoch:
                     if message['revision'] < self.revision:
                         continue

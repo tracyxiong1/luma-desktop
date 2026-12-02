@@ -643,8 +643,8 @@ def exercise_action_accessibility(desk, base, record, owners, orca_runtime):
     run = desk.run
     app = 'Bus desktop actions'
     error_text = 'The probe refused this desktop action'
-    actor_class = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
-    actor = actor_class(desk.session, run)
+    accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))
+    actor = accessibility['Accessibility'](desk.session, run)
     speech = OrcaSpeech(orca_runtime, desk.session, run)
     install_action_entries(run, base)
     install_service(run, base, ACTION_APP, 'cold')
@@ -677,13 +677,22 @@ def exercise_action_accessibility(desk, base, record, owners, orca_runtime):
         desk.send('key', 'Return')
         reason = wait(lambda: value if error_text in (value := shell().get('switcher_ui', {})
                       .get('catalog_actions', {}).get('error', '')) else None, 'real ActivateAction refusal')
-        actor.node(reason, 'notification')
+        standard = any(value.casefold().rstrip(':') == 'object:announcement'
+                       for value in actor.request('registered_event_types'))
+        feedback_role = 'label' if standard else 'notification'
+
+        def popup_feedback():
+            return next((node for node in accessibility['popup_subtree'](actor.snapshot(), name=app)
+                         if node['name'] == reason and node['role'] == feedback_role
+                         and {'showing', 'visible'} <= set(node['states'])), None)
+
+        wait(popup_feedback, 'the original action dialog exposes the failure')
         actor.node('Reject action', 'list item', focused=True)
         record('Orca speaks the real rejection while the attempted action retains focus',
                action=rejected, speech=speech.hear(checkpoint, error_text))
 
         second = focus('Second action', 'Down')
-        wait(lambda: actor.find(reason, 'notification') is None, 'previous action notification is withdrawn')
+        wait(lambda: popup_feedback() is None, 'previous action feedback is withdrawn from its own popup')
         assert shell()['catalog_popup_visible']
         record('selecting another action withdraws the prior failure and speaks the new selection', speech=second)
         focus(app, 'Left')
