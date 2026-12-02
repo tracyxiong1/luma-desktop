@@ -824,7 +824,13 @@ def exercise_dock_actions(desk, base, record, owners):
                 and popup['y'] <= y < popup['y'] + popup['height']):
             return box
 
-    click_on_dock(wait(presented_toggle, 'the Actions button is inside the presented native popup'))
+    move_on_dock(wait(presented_toggle, 'the Actions button is inside the presented native popup'))
+    desk.send('mousedown', 1)
+    try:
+        wait(lambda: desk.control.request('metrics')['pointer_buttons_pressed'] == 1
+             and presented_toggle(), 'the pointer press reaches the original Actions button')
+    finally:
+        desk.send('mouseup', 1)
     first = wait(lambda: action(menu, 'First'), 'the exact First action in the original popup')
     assert menu()['opening'] == opened['opening'] and first['name'] == '第一个动作'
     click_action(menu, 'First')
