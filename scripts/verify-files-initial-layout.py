@@ -166,6 +166,13 @@ def exercise_address_submission(desk, window, initial, destination, result):
         state = APPLICATION['files_state'](desk.run)
         assert state['path'] == state['ui']['addressText'] == str(initial), state
         result['checks'].append('the address caret reports only its committed position and Escape restores the current folder')
+        entry = next(row for row in state['rows'] if row['name'] == 'file-00.txt')
+        name = f"{entry['name']}, {entry['kind']}, {entry['size_label']}"
+        item = actor.node(name, 'list item')
+        assert item['description'] == 'Modified ' + entry['modified_label'], item
+        assert not item['children'], item
+        result['file_row_accessibility'] = item
+        result['checks'].append('the file row exposes its name, type, size and modification date once')
     finally:
         actor.close()
 

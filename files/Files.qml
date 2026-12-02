@@ -2719,6 +2719,7 @@ ApplicationWindow {
                         property alias nameLabel: fileName
                         property bool selectionEventsReady: false
                         readonly property bool dropTarget: fileDrop.showingTarget && fileDrop.folderRow === index
+                        readonly property bool moveTarget: dropTarget && fileDrop.mode === "move"
                         width: ListView.view.width
                         height: listing.rowHeight
                         highlighted: entryInfo.selected
@@ -2728,6 +2729,7 @@ ApplicationWindow {
                         Accessible.onSelectedChanged: if (selectionEventsReady && root.active)
                             selectionEvents.queue(row, highlighted)
                         Accessible.name: entryInfo.name + ", " + entryInfo.kind + ", " + entryInfo.size_label + (!entryInfo.readable ? ", not accessible" : (entryInfo.read_only ? ", read-only" : ""))
+                        Accessible.description: (moveTarget ? "Move here. " : "") + "Modified " + entryInfo.modified_label
                         Accessible.onPressAction: if (root.active && !root.chromeBlocked && !previewDialog.visible) selectRow()
                         Component.onCompleted: selectionEventsReady = true
                         onClicked: selectRow()
@@ -2795,6 +2797,7 @@ ApplicationWindow {
                             border.color: theme.tokens.colors.focus
                         }
                         contentItem: RowLayout {
+                            // The row exposes this metadata as one accessible item.
                             spacing: 10
                             Item {
                                 Layout.preferredWidth: 25
@@ -2802,6 +2805,7 @@ ApplicationWindow {
                                 Luma.PlatformIcon {
                                     anchors.fill: parent
                                     source: row.entryInfo.directory ? "../ui/icons/folder.png" : "../ui/icons/document.png"
+                                    Accessible.ignored: true
                                 }
                                 Label {
                                     anchors.right: parent.right
@@ -2817,12 +2821,12 @@ ApplicationWindow {
                             ColumnLayout {
                                 Layout.fillWidth: true
                                 spacing: 1
-                                Label { id: fileName; Layout.fillWidth: true; text: row.entryInfo.name; textFormat: Text.PlainText; elide: Text.ElideMiddle; color: theme.tokens.colors.text }
-                                Label { text: row.entryInfo.kind + (!row.entryInfo.readable ? " · Not accessible" : (row.entryInfo.read_only ? " · Read-only" : "")); font.pixelSize: theme.tokens.font.caption; color: theme.tokens.colors.muted }
+                                Label { id: fileName; Layout.fillWidth: true; text: row.entryInfo.name; textFormat: Text.PlainText; elide: Text.ElideMiddle; color: theme.tokens.colors.text; Accessible.ignored: true }
+                                Label { text: row.entryInfo.kind + (!row.entryInfo.readable ? " · Not accessible" : (row.entryInfo.read_only ? " · Read-only" : "")); font.pixelSize: theme.tokens.font.caption; color: theme.tokens.colors.muted; Accessible.ignored: true }
                             }
-                            Label { visible: root.width >= 760; text: row.entryInfo.modified_label; color: theme.tokens.colors.muted }
-                            Label { visible: row.dropTarget && fileDrop.mode === "move"; text: "Move"; color: theme.tokens.colors.text }
-                            Label { Layout.preferredWidth: 70; text: row.entryInfo.size_label; horizontalAlignment: Text.AlignRight; color: theme.tokens.colors.muted }
+                            Label { visible: root.width >= 760; text: row.entryInfo.modified_label; color: theme.tokens.colors.muted; Accessible.ignored: true }
+                            Label { visible: row.moveTarget; text: "Move"; color: theme.tokens.colors.text; Accessible.ignored: true }
+                            Label { Layout.preferredWidth: 70; text: row.entryInfo.size_label; horizontalAlignment: Text.AlignRight; color: theme.tokens.colors.muted; Accessible.ignored: true }
                         }
                     }
                     Label {
