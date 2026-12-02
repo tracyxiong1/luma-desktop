@@ -187,7 +187,7 @@ def exercise(desk, page, sources, record, *, backend, label):
         desk.send('mousemove', destination[0]+9, destination[1])
         over = wait(lambda: state if (state := page_state())['overs'] > entered['overs'] else None,
                     f'{label} processes a further motion inside the file input')
-        assert over['hoverFileCount'] == 0, over
+        assert (over['hoverFileCount'], over['drops'], over['changes']) == (0, before['drops'], before['changes']), over
 
     def no_grab():
         status = metrics()
