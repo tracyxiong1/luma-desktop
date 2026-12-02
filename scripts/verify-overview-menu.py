@@ -403,11 +403,135 @@ def exercise_compact_menus(desk, record, result, profile):
     record('the right Dock keeps arrow navigation and both menus open with Shift+F10')
 
 
+def exercise_live_resize(desk, record, result):
+    def panel():
+        return helpers.read(desk.run/'shell-state.json').get('top_panel', {})
+
+    def menu():
+        return panel().get('menu', {})
+
+    def resize(width, height):
+        subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), str(width), str(height)],
+                       env=desk.env, check=True, timeout=5)
+
+        def presented():
+            outputs = desk.state()['outputs']
+            return (len(outputs) == 1 and (outputs[0]['width'], outputs[0]['height']) == (width, height)
+                    and outputs[0]['configuration_id'] == outputs[0]['presented_configuration_id']
+                    and panel().get('width') == width)
+
+        wait(presented, f'the private output presents at {width}x{height}')
+
+    def open_menu(page):
+        desk.send('key', 'Super_L+F2')
+        wait(lambda: panel().get('desktop_focused'), 'the real bar receives keyboard focus')
+        desk.send('key', 'Down')
+        opening = wait(lambda: view['opening'] if (view := menu()).get('native_focused') else None,
+                       'the real Desktops popup opens')
+        if page == 'window':
+            desk.send('key', 'Right')
+            wait(lambda: menu().get('page') == page, 'the original popup switches to Window')
+        return opening
+
+    def workspace_count():
+        return len(desk.state()['workspaces']['entries'])
+
+    resize(320, 240)
+    open_menu('desktops')
+    wait(lambda: menu().get('focused_action') == 'New Desktop', 'the real creation action receives focus')
+    desk.send('key', 'Return')
+    wait(lambda: workspace_count() == 2 and not menu().get('visible'), 'the fixture creates a second desktop')
+
+    colors = json.loads((ROOT/'ui/tokens.json').read_bytes())['colors']['light']
+    focus_rgb, panel_rgb = (tuple(bytes.fromhex(colors[key].removeprefix('#'))) for key in ('focus', 'panel'))
+    samples = result['live_resize_samples'] = {}
+    for page, label in (('desktops', 'Close current Desktop'), ('window', 'Close Window')):
+        if page == 'window':
+            resize(320, 240)
+            first, second = launch_probe(desk, 'wayland')
+            activate_window_menu(desk.control, desk.run, first['id'], desk.send)
+        opening = open_menu(page)
+        original_window = menu()['window']
+        if page == 'window':
+            assert original_window == str(first['id']), (original_window, first['id'])
+        desk.send('key', 'End')
+        wait(lambda: menu().get('focused_action') == label, f'End focuses {label}')
+
+        def inspect(width, height, sample):
+            view = panel()
+            state = view['menu']
+            box = desk.control.request('metrics').get('shell_popup_geometry')
+            dock = next((row for row in desk.state()['windows'] if row.get('shell_panel') == 'dock'
+                         and row['visible'] and row['buffer']), None)
+            if not box or not dock:
+                return None
+            header = view['window_button']
+            expected_x = round(max(0, min(width - box['width'], header['x'] + header['width'] - box['width'])))
+            rect = next((action['geometry'] for action in state['actions'] if action['name'] == label
+                         and action['visible'] and action['enabled']), None)
+            sample.update(popup=box, expected_x=expected_x, dock_top=dock['y'],
+                          opening=state['opening'], focused=state['focused_action'], action=rect)
+            if ((state['opening'], state['page'], state['window'], state['focused_action'])
+                    != (opening, page, original_window, label) or not state['native_focused']):
+                return None
+            if box['width'] != min(360, width - 24) or box['x'] != expected_x or box['y'] != view['height']:
+                return None
+            if not rect or not (box['x'] <= rect['x'] <= box['x'] + box['width'] - rect['width']
+                    and box['y'] <= rect['y'] <= box['y'] + box['height'] - rect['height']):
+                return None
+            if box['y'] + box['height'] > height or (box['x'] < dock['x'] + dock['width']
+                    and dock['x'] < box['x'] + box['width'] and box['y'] + box['height'] > dock['y']):
+                return None
+            frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+            if frame.size != (width, height):
+                return None
+            backdrop = sum(frame.getpixel((box['x'] + offset, box['y'] + box['height'] - 20)) == panel_rgb
+                           for offset in range(3, 9))
+            sample['painted_backdrop_pixels'] = backdrop
+            x, y, w, h = (round(rect[key]) for key in ('x', 'y', 'width', 'height'))
+            cols = range(x + 6, x + w - 6)
+            edges = [max(sum(frame.getpixel((col, row)) == focus_rgb for col in cols)
+                         for row in range(edge - 1, edge + 2)) for edge in (y, y + h - 1)]
+            sample['painted_focus_edges'] = edges
+            return rect if backdrop >= 4 and min(edges) > len(cols) * .75 else None
+
+        cases = [(320, 240), (900, 660), (1040, 660)]
+        if page == 'window':
+            cases.append((320, 240))
+        samples[page] = []
+        for width, height in cases:
+            resize(width, height)
+            sample = dict(output=[width, height])
+            samples[page].append(sample)
+            rect = wait(lambda: inspect(width, height, sample), f'{page} stays anchored with {label} painted at {width}x{height}')
+        first_wide, wider = [sample['popup'] for sample in samples[page][1:3]]
+        assert first_wide['width'] == wider['width'] and first_wide['height'] == wider['height']
+        assert first_wide['x'] != wider['x'], (first_wide, wider)
+        if page == 'desktops':
+            bar = next(row for row in desk.state()['windows'] if row.get('shell_panel') == 'menu_bar')
+            desk.click(bar, rect)
+            wait(lambda: workspace_count() == 1 and not menu().get('visible'),
+                 'the moved action closes the original current desktop')
+            record('the open Desktops menu follows width and height changes and its moved action accepts a click')
+        else:
+            if not desk.remote:
+                shot = desk.run/'live-resize-window-menu.png'
+                capture(desk.session['display'], desk.session['xauthority'], shot, desk.session['host_window'])
+                result['live_resize_screenshot'] = str(shot.relative_to(ROOT))
+            desk.send('key', 'KP_Enter')
+            wait(lambda: not any(row['id'] == first['id'] and row['mapped'] for row in desk.state()['windows'])
+                 and not menu().get('visible'), 'keypad Enter closes the original window after narrowing')
+            assert any(row['id'] == second['id'] and row['mapped'] for row in desk.state()['windows'])
+            record('the Window menu keeps its focused action and original target through resizing in both directions')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
-    parser.add_argument('--compact-menus', action='store_true', help='exercise menu geometry and actions on a compact dual output')
+    mode = parser.add_mutually_exclusive_group()
+    mode.add_argument('--compact-menus', action='store_true', help='exercise menu geometry and actions on a compact dual output')
+    mode.add_argument('--live-resize', action='store_true', help='keep each top menu open during single-output resizing')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = ROOT/'.local/verification'/f'overview-menu-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
@@ -417,7 +541,8 @@ def main():
     if args.installed_bundle:
         product, manifest, launch = helpers.installed_launch(*args.installed_bundle)
     sources = [Path(__file__), *[ROOT/'shell'/name for name in ('WorkspaceMenu.qml', 'TopPanel.qml',
-               'Shell.qml', 'WindowMenuContent.qml', 'main.py', 'workspace_actions.py')], ROOT/'tests/clients/atspi_probe.py',
+               'Shell.qml', 'WindowMenuContent.qml', 'main.py', 'workspace_actions.py', 'popup_authority.py')],
+               ROOT/'ui/tokens.json', ROOT/'tests/clients/atspi_probe.py',
                ROOT/'tests/clients/dock_thumbnail_probe.py', *[ROOT/'scripts'/name for name in
                ('verify-overview-accessibility.py', 'verify-window-overview.py', 'verify-session-profile.py',
                 'verify-shell-accessibility.py', 'validation_dock.py', 'validation_remote.py', 'capture.py')],
@@ -429,7 +554,7 @@ def main():
         live_source = product/relative if relative.parts[0] in product_sources else path
         source_sha256[str(relative)] = hashlib.sha256(live_source.read_bytes()).hexdigest()
     result = dict(passed=False, checks=[], remote=args.remote_input, compact_menus=args.compact_menus,
-                  source_sha256=source_sha256)
+                  live_resize=args.live_resize, source_sha256=source_sha256)
 
     def record(name, **details):
         result['checks'].append(dict(name=name, passed=True, **details))
@@ -449,12 +574,14 @@ def main():
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 desk = helpers.Desktop(run, session, control, remote)
-                a11y = None if remote else Accessibility(session, run)
+                a11y = None if remote or args.live_resize else Accessibility(session, run)
                 try:
                     if a11y:
                         wait(lambda: a11y.request('locate'), 'actual Shell AT-SPI registration')
                     if args.compact_menus:
                         exercise_compact_menus(desk, record, result, base/'profile')
+                    elif args.live_resize:
+                        exercise_live_resize(desk, record, result)
                     else:
                         exercise(desk, a11y, record)
                 finally:
