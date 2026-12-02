@@ -839,19 +839,30 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
             chooser_key = f"chooser:{probe['id']}"
             wait(lambda: dock_control_focused(chooser_key), 'the chooser is focused and in view')
 
-            def open_chooser():
-                desk.send('key', 'space')
+            def open_chooser(key):
+                desk.send('key', key)
                 return wait(lambda: item if (item := live_menu()) and len(item['items']) == 2
                             and any(window['focused'] for window in item['items']) else None,
-                            'Space opens the native menu from the chooser')
+                            f'{key} opens the native menu from the chooser')
 
-            first_menu = open_chooser()
+            first_menu = open_chooser('space')
             desk.send('key', 'Escape')
             wait(lambda: not live_menu() and dock_control_focused(chooser_key),
                  'Escape returns to the chooser while both windows still exist')
-            previous = open_chooser()
-            assert previous['opening'] != first_menu['opening']
-            record('Escape returns focus to the visible chooser and fresh Space reopens it')
+            openings = [first_menu['opening']]
+            original_windows = {item['window'] for item in first_menu['items']}
+            for key in ('shift+F10', 'Menu'):
+                opened = open_chooser(key)
+                assert opened['opening'] not in openings
+                assert {item['window'] for item in opened['items']} == original_windows
+                openings.append(opened['opening'])
+                desk.send('key', 'Escape')
+                wait(lambda: not live_menu() and dock_control_focused(chooser_key),
+                     f'Escape returns to the same chooser after {key}')
+                record(f'{key} opens the original window list and Escape restores the chooser')
+            previous = open_chooser('space')
+            assert previous['opening'] not in openings
+            record('fresh Space reopens the original chooser after the menu shortcuts')
             probe_command('hide_window', instance=probe['instance'], index=2)
             wait(lambda: (item := live_menu()) and item['opening'] == previous['opening']
                  and len(item['items']) == 1 and item['items'][0]['window'] == str(original_probe['id'])
@@ -1350,7 +1361,8 @@ def main():
     result = dict(passed=False, checks=[], remote_input=args.remote_input,
                   from_launcher=args.from_launcher, reorder=args.reorder, drag=args.drag,
                   drag_remove=args.drag_remove, drag_add=args.drag_add, auto_hide=args.auto_hide,
-                  resize_confirmation=args.resize_confirmation)
+                  resize_confirmation=args.resize_confirmation,
+                  verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
     launcher, product = None, ROOT
     if args.installed_bundle:
         store, name = args.installed_bundle

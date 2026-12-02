@@ -575,10 +575,11 @@ ApplicationWindow {
         id: dockToolButton
         property string dockKey: ""
         property bool dockEntry: false
+        property var keyboardMenu: null
         property var cancelDockPress: null
         focusPolicy: Qt.StrongFocus
         Keys.priority: Keys.BeforeItem
-        Keys.onPressed: event => shellWindow.handleDockKey(dockToolButton, event)
+        Keys.onPressed: event => shellWindow.handleDockKey(dockToolButton, event, dockToolButton.keyboardMenu)
         Keys.onReleased: event => {
             event.accepted = event.key === Qt.Key_Space && event.isAutoRepeat
         }
@@ -2225,7 +2226,7 @@ ApplicationWindow {
                                 }
                                 keyboardMenu: function() {
                                     applicationButton.cancelActivation()
-                                    if (applicationEntry.hasMenu) windowsMenu.openKey()
+                                    if (applicationEntry.hasMenu) windowsMenu.openKey(applicationButton)
                                 }
                                 anchors.fill: parent
                                 anchors.leftMargin: shellWindow.compactBottom && pinGrip.visible ? pinGrip.width : 0
@@ -2509,6 +2510,10 @@ ApplicationWindow {
                                 id: windowChooser
                                 dockKey: "chooser:" + applicationInfo.id
                                 cancelDockPress: function() { cancelPopupPress() }
+                                keyboardMenu: function() {
+                                    windowChooser.cancelPopupPress()
+                                    windowsMenu.openKey(windowChooser)
+                                }
                                 dockEntry: true
                                 anchors.right: parent.right
                                 height: parent.height
@@ -2837,9 +2842,9 @@ ApplicationWindow {
                                         shellWindow.dockWindowMenuWidth, shellWindow.verticalDock ? 0 : heightLimit)
                                     open()
                                 }
-                                function openKey() {
+                                function openKey(opener) {
                                     if (desktop.beginPopupInput(windowsMenu, 1, desktop.capturePopupInput(), ""))
-                                        openAtEntry(applicationButton)
+                                        openAtEntry(opener)
                                 }
                                 function openPair(press, release, opener = null) {
                                     const fromKeyboard = opener && desktop.popupCaptureTrigger(press) === 3 // Space pair
