@@ -186,14 +186,7 @@ Window {
             onHeightChanged: Qt.callLater(revealSelection)
             ScrollBar.vertical: ScrollBar {}
         }
-        Label {
-            Layout.fillWidth: true
-            text: root.controller.message
-            visible: text.length > 0
-            textFormat: Text.PlainText
-            wrapMode: Text.WordWrap
-            color: theme.tokens.colors.text
-        }
+        Label { Layout.fillWidth: true; text: root.controller.message; textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: theme.tokens.colors.text }
         Label {
             Layout.fillWidth: true
             visible: !root.controller.revealingItem
