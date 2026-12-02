@@ -12,6 +12,7 @@ Rectangle {
     property bool canMinimize: true
     property bool canFullscreen: true
     property bool filledBeforeFullscreen: false
+    property Menu windowMenu: null
     readonly property alias closeButton: closeControl
     readonly property alias minimizeButton: minimizeControl
     readonly property alias fullscreenButton: fullscreenControl
@@ -80,12 +81,13 @@ Rectangle {
     }
     function diagnostics() {
         const point = dragZone.mapToItem(targetWindow.contentItem, 0, 0)
-        const selected = windowMenu.opened && windowMenu.currentIndex >= 0
+        const menuOpened = windowMenu !== null && windowMenu.opened
+        const selected = menuOpened && windowMenu.currentIndex >= 0
             ? windowMenu.itemAt(windowMenu.currentIndex) : null
         const selectedOrigin = selected ? selected.mapToItem(targetWindow.contentItem, 0, 0) : null
         return {active: targetWindow.active, blocked: modalBlocked, caption: caption, visibility: targetWindow.visibility,
             materialActive: materialActive,
-            menuOpened: windowMenu.opened,
+            menuOpened: menuOpened,
             menuSelection: selected ? selected.text : "",
             menuSelectionFocused: selected ? selected.activeFocus : false,
             menuSelectionRect: selected ? {x: selectedOrigin.x + targetWindow.contentItem.x,
@@ -101,31 +103,37 @@ Rectangle {
         }
         return false
     }
+    function openWindowMenu(anchor, x, y, keyboard) {
+        if (windowMenu) return
+        // A new accessible popup and rows let readers distinguish rapid reopenings.
+        windowMenu = windowMenuComponent.createObject(chrome, {
+            keyboardOpening: keyboard,
+            waitingForOpeningAltRelease: keyboard,
+            pointerNavigation: !keyboard || !windowMenuPointer.hovered,
+            openingPointer: windowMenuPointer.point.scenePosition
+        })
+        windowMenu.popup(anchor, x, y)
+    }
     HoverHandler {
         id: windowMenuPointer
         parent: chrome.targetWindow.contentItem
     }
     HoverHandler {
-        parent: windowMenu.visible ? windowMenu.contentItem : chrome
-        enabled: windowMenu.visible && !windowMenu.pointerNavigation
+        parent: chrome.windowMenu?.visible ? chrome.windowMenu.contentItem : chrome
+        enabled: !!chrome.windowMenu?.visible && !chrome.windowMenu.pointerNavigation
         onPointChanged: {
-            if (!hovered || windowMenu.pointerNavigation) return
+            const menu = chrome.windowMenu
+            if (!hovered || !menu?.visible || menu.pointerNavigation) return
             const position = point.scenePosition
-            if (position.x !== windowMenu.openingPointer.x || position.y !== windowMenu.openingPointer.y)
-                windowMenu.pointerNavigation = true
+            if (position.x !== menu.openingPointer.x || position.y !== menu.openingPointer.y)
+                menu.pointerNavigation = true
         }
     }
     Shortcut {
         sequence: "Alt+Space"
         autoRepeat: false
-        enabled: !chrome.modalBlocked && !windowMenu.visible && !chrome.popupHasFocus()
-        onActivated: {
-            windowMenu.keyboardOpening = true
-            windowMenu.waitingForOpeningAltRelease = true
-            windowMenu.pointerNavigation = !windowMenuPointer.hovered
-            windowMenu.openingPointer = windowMenuPointer.point.scenePosition
-            windowMenu.popup(chrome, 0, chrome.height)
-        }
+        enabled: !chrome.modalBlocked && !chrome.windowMenu && !chrome.popupHasFocus()
+        onActivated: chrome.openWindowMenu(chrome, 0, chrome.height, true)
     }
     Shortcut { sequence: "F11"; enabled: chrome.canFullscreen && !chrome.modalBlocked; onActivated: chrome.fullscreen() }
     Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: chrome.appearance.tokens.colors.border }
@@ -175,7 +183,10 @@ Rectangle {
             onActiveChanged: if (active) chrome.targetWindow.startSystemMove()
         }
         TapHandler { acceptedButtons: Qt.LeftButton; onDoubleTapped: chrome.zoom() }
-        TapHandler { acceptedButtons: Qt.RightButton; onTapped: point => windowMenu.popup(dragZone, point.position) }
+        TapHandler {
+            acceptedButtons: Qt.RightButton
+            onTapped: point => chrome.openWindowMenu(dragZone, point.position.x, point.position.y, false)
+        }
     }
     Label {
         id: captionLabel
@@ -191,14 +202,14 @@ Rectangle {
         id: action
         hoverEnabled: menu ? menu.pointerNavigation : true
         Keys.onPressed: event => {
-            if (!windowMenu.waitingForOpeningAltRelease) return
+            if (!menu?.waitingForOpeningAltRelease) return
             // AT-SPI can deliver the opening Alt press after the shortcut moves focus here.
             if (event.key === Qt.Key_Alt) event.accepted = true
-            else windowMenu.waitingForOpeningAltRelease = false
+            else menu.waitingForOpeningAltRelease = false
         }
         Keys.onReleased: event => {
-            if (event.key === Qt.Key_Alt && !event.isAutoRepeat)
-                windowMenu.waitingForOpeningAltRelease = false
+            if (menu && event.key === Qt.Key_Alt && !event.isAutoRepeat)
+                menu.waitingForOpeningAltRelease = false
         }
         Rectangle {
             anchors.fill: parent
@@ -211,33 +222,34 @@ Rectangle {
             Accessible.ignored: true
         }
     }
-    Menu {
-        id: windowMenu
-        Accessible.name: qsTr("Window actions")
-        property bool keyboardOpening: false
-        property bool waitingForOpeningAltRelease: false
-        property bool pointerNavigation: true
-        property point openingPointer
-        onOpened: {
-            if (!keyboardOpening) return
-            keyboardOpening = false
-            for (let index = 0; index < count; ++index) {
-                const item = itemAt(index)
-                if (!item || !item.enabled || !item.visible) continue
-                currentIndex = index
-                item.forceActiveFocus(Qt.TabFocusReason)
-                break
+    Component {
+        id: windowMenuComponent
+        Menu {
+            id: popup
+            Accessible.name: qsTr("Window actions")
+            property bool keyboardOpening: false
+            property bool waitingForOpeningAltRelease: false
+            property bool pointerNavigation: true
+            property point openingPointer
+            onOpened: {
+                if (!keyboardOpening) return
+                for (let index = 0; index < count; ++index) {
+                    const item = itemAt(index)
+                    if (!item || !item.enabled || !item.visible) continue
+                    currentIndex = index
+                    item.forceActiveFocus(Qt.TabFocusReason)
+                    break
+                }
             }
+            onClosed: {
+                chrome.windowMenu = null
+                popup.destroy()
+            }
+            WindowMenuItem { text: chrome.targetWindow.visibility === Window.Maximized ? "Restore size" : "Fill work area"; enabled: chrome.canFullscreen && !chrome.modalBlocked && chrome.targetWindow.visibility !== Window.FullScreen; onTriggered: chrome.zoom() }
+            WindowMenuItem { text: chrome.targetWindow.visibility === Window.FullScreen ? "Exit fullscreen" : "Enter fullscreen"; enabled: chrome.canFullscreen && !chrome.modalBlocked; onTriggered: chrome.fullscreen() }
+            WindowMenuItem { text: "Minimize"; enabled: minimizeControl.enabled; onTriggered: chrome.targetWindow.showMinimized() }
+            MenuSeparator { enabled: false }
+            WindowMenuItem { text: "Close"; enabled: closeControl.enabled; onTriggered: chrome.targetWindow.close() }
         }
-        onAboutToHide: {
-            keyboardOpening = false
-            waitingForOpeningAltRelease = false
-            pointerNavigation = true
-        }
-        WindowMenuItem { text: chrome.targetWindow.visibility === Window.Maximized ? "Restore size" : "Fill work area"; enabled: chrome.canFullscreen && !chrome.modalBlocked && chrome.targetWindow.visibility !== Window.FullScreen; onTriggered: chrome.zoom() }
-        WindowMenuItem { text: chrome.targetWindow.visibility === Window.FullScreen ? "Exit fullscreen" : "Enter fullscreen"; enabled: chrome.canFullscreen && !chrome.modalBlocked; onTriggered: chrome.fullscreen() }
-        WindowMenuItem { text: "Minimize"; enabled: minimizeControl.enabled; onTriggered: chrome.targetWindow.showMinimized() }
-        MenuSeparator { enabled: false }
-        WindowMenuItem { text: "Close"; enabled: closeControl.enabled; onTriggered: chrome.targetWindow.close() }
     }
 }

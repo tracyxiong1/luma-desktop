@@ -125,10 +125,15 @@ def exercise_speech(desk, runtime, result):
         editor = accessibility.node('Note text', focused=True)
         desk.send('mousemove', 24, 350)
 
-        def move(key, label):
+        def fullscreen_state(fullscreen):
+            return wait(lambda: (state := desk.window(NOTES['APP'])) and state['id'] == window['id']
+                        and state['fullscreen'] == fullscreen and not state['layout_pending'],
+                        'original Notes enters fullscreen' if fullscreen else 'original Notes leaves fullscreen')
+
+        def move(key, label, *, after_escape=False):
             checkpoint = orca.checkpoint()
             after = max((event['sequence'] for event in accessibility.request('events')), default=0)
-            desk.send('key', key)
+            desk.send('key', *(('Escape', key) if after_escape else (key,)))
             wait(lambda: menu_selection(desk, window, label), f'actual Qt focus on {label}')
             node = accessibility.node(label, 'menu item', focused=True)
             assert 'enabled' in node['states']
@@ -140,6 +145,7 @@ def exercise_speech(desk, runtime, result):
                 f'positive AT-SPI focus event for {label}')
             record(label, speech=orca.hear(checkpoint, label), node=node['path'], menu=menu['path'],
                    event_sequence=event['sequence'])
+            return node, menu
 
         def dismiss(key):
             checkpoint = orca.checkpoint()
@@ -155,12 +161,10 @@ def exercise_speech(desk, runtime, result):
         move('Up', 'Minimize')
         move('Up', 'Enter fullscreen')
         entering = dismiss('Return')
-        wait(lambda: (state := desk.window(NOTES['APP'])) and state['id'] == window['id']
-             and state['fullscreen'] and not state['layout_pending'], 'original Notes fills the whole output')
+        fullscreen_state(True)
         move('alt+space', 'Exit fullscreen')
         leaving = dismiss('Return')
-        wait(lambda: (state := desk.window(NOTES['APP'])) and state['id'] == window['id']
-             and not state['fullscreen'] and not state['layout_pending'], 'original Notes leaves fullscreen')
+        fullscreen_state(False)
         record('Enter executes each spoken fullscreen action on the original window',
                editor=editor['path'], returned_speech=[entering, leaving])
         move('alt+space', 'Fill work area')
@@ -170,6 +174,30 @@ def exercise_speech(desk, runtime, result):
         record('Escape restores the original accessible editor and draft', editor=editor['path'], speech=speech)
         move('alt+space', 'Fill work area')
         record('a fresh Alt press still dismisses the window menu', speech=dismiss('alt'))
+
+        first, first_menu = move('alt+space', 'Fill work area')
+        for _ in range(3):
+            row, menu = move('alt+space', 'Fill work area', after_escape=True)
+            assert row['path'] != first['path'] and menu['path'] != first_menu['path'], (first, row)
+            retired = accessibility.request('node', path=first_menu['path'])
+            assert 'error' in retired or 'defunct' in retired['states'], retired
+            first, first_menu = row, menu
+        record('rapid Escape and Alt+Space repeats speak a new first item without waiting for editor speech',
+               speech=dismiss('Escape'))
+
+        move('alt+space', 'Fill work area')
+        entering, _ = move('Down', 'Enter fullscreen')
+        desk.send('key', 'Return')
+        fullscreen_state(True)
+        leaving, _ = move('alt+space', 'Exit fullscreen')
+        assert entering['path'] != leaving['path'], (entering, leaving)
+        speech = dismiss('Return')
+        fullscreen_state(False)
+        NOTES['note_state'](desk.run, window, 'Window menu draft remains', dirty=True)
+        desk.send('key', 'space')
+        NOTES['note_state'](desk.run, window, 'Window menu draft remains ', dirty=True)
+        record('rapid reopening preserves the draft and plain Space still types in the same editor',
+               speech=speech)
     finally:
         accessibility.close()
         result['orca_clean'] = orca.close()

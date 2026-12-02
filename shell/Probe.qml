@@ -335,6 +335,11 @@ ApplicationWindow {
                 textFormat: TextEdit.PlainText
                 wrapMode: TextEdit.Wrap
                 persistentSelection: root.documentMode
+                Keys.onPressed: event => {
+                    // AT-SPI can replay the title menu shortcut after returning focus to the editor.
+                    if (event.key === Qt.Key_Space && event.modifiers === Qt.AltModifier)
+                        event.accepted = true
+                }
                 onTextChanged: {
                     probe.record(text)
                     root.editorViewChanged()
