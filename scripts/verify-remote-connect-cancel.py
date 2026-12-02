@@ -7,6 +7,7 @@ import os
 from pathlib import Path
 import runpy
 import signal
+import subprocess
 import tempfile
 
 from playwright.sync_api import expect, sync_playwright
@@ -16,10 +17,20 @@ from control_client import ControlClient
 from network_fault import FaultProxy
 from validation import wait
 from validation_dock import activate_window_menu, open_window_menu
+from validation_launch import build_fixture
 
 ROOT = Path(__file__).resolve().parents[1]
 CLIPBOARD = runpy.run_path(str(ROOT/'scripts/verify-remote-clipboard.py'))
 APP = 'org.luma.Probe'
+
+
+def browser_dock_key(page, *args):
+    if args == ('keydown', 'Super_L', 'key', 'F6', 'keyup', 'Super_L'):
+        page.keyboard.press('Meta+F6')
+        return
+    action, key = args
+    assert action == 'key', args
+    page.keyboard.press({'Down': 'ArrowDown', 'Right': 'ArrowRight', 'Return': 'Enter'}[key])
 
 
 def exercise(desk, browser, proxy, link, result, *, paused_exporter=False):
@@ -366,12 +377,7 @@ def lose_window_menu(desk, browser, proxy, link, result):
         return next(w for w in desktop.state()['windows'] if w['id'] == identity)
 
     def dock_keys(*args):
-        if args == ('keydown', 'Super_L', 'key', 'F6', 'keyup', 'Super_L'):
-            page.keyboard.press('Meta+F6')
-        else:
-            action, key = args
-            assert action == 'key', args
-            page.keyboard.press({'Down':'ArrowDown', 'Right':'ArrowRight', 'Return':'Enter'}[key])
+        browser_dock_key(page, *args)
 
     page.goto(link)
     desk.ready()
@@ -493,6 +499,109 @@ def lose_window_menu(desk, browser, proxy, link, result):
     interrupt(menu, opened, 'pointer', text)
 
 
+def lose_focus_target(desk, browser, proxy, link, result):
+    page = desk.page
+    canvas = page.locator('canvas')
+    fixture, _ = build_fixture(desk.run.parent/'client-build')
+    state_file = desk.run/'focus-probe.json'
+    environment = dict(os.environ, WAYLAND_DISPLAY=desk.session['wayland_display'],
+                       XDG_RUNTIME_DIR=desk.session['runtime'], LUMA_MODAL_PROTOCOL_LOG=str(state_file))
+    page.goto(link)
+    desk.ready()
+    browser.focus()
+
+    with (desk.run/'focus-probe.log').open('wb') as log, subprocess.Popen(
+        [fixture], env=environment, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT,
+    ) as process:
+        sequence = 0
+
+        def state():
+            assert process.poll() is None, process.returncode
+            return CLIPBOARD['READ'](state_file)
+
+        def command(line):
+            nonlocal sequence
+            sequence += 1
+            process.stdin.write((line+'\n').encode())
+            process.stdin.flush()
+            wait(lambda: state().get('sequence') == sequence, 'fixture command '+line)
+
+        def windows():
+            return desk.control.state()['state']['windows']
+
+        def by_index(index):
+            return next((w for w in windows() if w['pid'] == process.pid and w['mapped']
+                         and w['visible'] and w['buffer'] and w['title'] == f'Luma Protocol {index}'), None)
+
+        def activate(index):
+            original = wait(lambda: by_index(index), 'mapped focus fixture window')
+            activate_window_menu(desk.control, desk.run, original['id'], lambda *a: browser_dock_key(page, *a))
+            wait(lambda: state().get('keyboard') == index, 'original client receives keyboard focus')
+            return original
+
+        def counts():
+            return [w['keys'] for w in state()['windows'][:2]]
+
+        try:
+            wait(lambda: state().get('sequence') == 0, 'the fixture owns its first Wayland role')
+            command('create 1 -1 0')
+            other = wait(lambda: by_index(1), 'a second real window is available to choose explicitly')
+            for change in ('unchanged', 'remapped', 'destroyed'):
+                original = activate(0)
+                before = counts()
+                old_lease = desk.owner()
+                relay = proxy.latest()
+                relay['blocked'] = {'up', 'down'}
+                try:
+                    expect(page.locator('body')).to_have_attribute('data-state', 'lost', timeout=12000)
+                    fenced = wait(lambda: (owner if (owner := desk.owner())['phase'] == 'fenced' else None),
+                                  'the old input lease is completely retired')
+                    assert fenced['terminal_count'] == old_lease['expected_terminal']
+                    wait(lambda: state().get('keyboard') == -1, 'the old client keyboard focus is withdrawn')
+                    if change != 'unchanged':
+                        command('hide 0' if change == 'remapped' else 'destroy 0')
+                        wait(lambda: not any(w['id'] == original['id'] and w['mapped'] for w in windows()),
+                             'the original top-level stops presenting')
+                        if change == 'remapped':
+                            command('show 0 -1 0')
+                            remapped = wait(lambda: by_index(0), 'the same xdg role presents a new mapping')
+                            assert remapped['id'] == original['id'] and remapped['pid'] == original['pid']
+                    assert not any(w['active'] for w in windows()), 'no window may gain focus under the fenced lease'
+                finally:
+                    relay['blocked'] = set()
+
+                expect(page.locator('#reconnect')).to_be_focused()
+                page.keyboard.press('Enter')
+                desk.ready()
+                expect(canvas).to_be_focused()
+                assert desk.owner()['lease_generation'] > old_lease['lease_generation']
+                if change == 'unchanged':
+                    wait(lambda: state()['keyboard'] == 0 and by_index(0)['active'],
+                         'an uninterrupted mapping retains focus on reconnect')
+                    index = 0
+                else:
+                    active = [(w['id'], w['title']) for w in windows() if w['active']]
+                    assert not active, f'{change} old target must not focus on reconnect: {active}'
+                    assert state()['keyboard'] == -1
+                    page.keyboard.press('x')
+                    index = 0 if change == 'remapped' else 1
+                    chosen = activate(index)
+                    assert chosen['id'] == (original['id'] if index == 0 else other['id'])
+                    assert counts() == before, 'the key sent before the user chose a window must not leak'
+                page.keyboard.press('y')
+                expected = before.copy()
+                expected[index] += 1
+                wait(lambda: counts() == expected, 'only the intended window receives fresh key input')
+                result['checks'].append(dict(case=change, original=original['id'], window=by_index(index)['id'],
+                                             previous_generation=old_lease['lease_generation'],
+                                             new_generation=desk.owner()['lease_generation'],
+                                             keys_before=before, keys_after=expected))
+        finally:
+            if process.poll() is None:
+                process.terminate()
+            process.wait(timeout=5)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--firefox', action='store_true')
@@ -506,6 +615,8 @@ def main():
                        help='interrupt an active browser with Caps Lock, Control and a pointer button held')
     cases.add_argument('--window-menu-loss', action='store_true',
                        help='interrupt the browser with Close Window held for a draft on another desktop')
+    cases.add_argument('--withdrawn-target', action='store_true',
+                       help='change an original target mapping while the browser input lease is retired')
     args = parser.parse_args()
     if args.browser_crash and args.firefox:
         parser.error('--browser-crash requires the owned Chromium process')
@@ -542,6 +653,8 @@ def main():
                     lose_active_connection(desk, browser, proxy, link, result)
                 elif args.window_menu_loss:
                     lose_window_menu(desk, browser, proxy, link, result)
+                elif args.withdrawn_target:
+                    lose_focus_target(desk, browser, proxy, link, result)
                 else:
                     exercise(desk, browser, proxy, link, result, paused_exporter=args.paused_exporter)
             finally:

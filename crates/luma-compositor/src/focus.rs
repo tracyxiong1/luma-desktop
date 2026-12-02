@@ -631,6 +631,11 @@ impl Luma {
             }
         }
         self.invalidate_popup_return(window);
+        // An xdg toplevel may remap with the same Window identity. The
+        // retired lease can restore focus only to the mapping it left.
+        if self.remote_return_target.as_ref() == Some(window) {
+            self.remote_return_target = None;
+        }
         let was_active = self.active_window.as_ref() == Some(window);
         self.screenshot.retire_file_chooser_parent(window);
         let parent = self.window_parents.remove(window);
