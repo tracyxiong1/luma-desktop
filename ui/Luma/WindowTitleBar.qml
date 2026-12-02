@@ -187,7 +187,18 @@ Rectangle {
         color: chrome.targetWindow.active ? chrome.appearance.tokens.colors.text : chrome.appearance.tokens.colors.muted
     }
     component WindowMenuItem: MenuItem {
+        id: action
         hoverEnabled: menu ? menu.pointerNavigation : true
+        Rectangle {
+            anchors.fill: parent
+            anchors.margins: 2
+            z: 1
+            visible: chrome.appearance.highContrast && action.activeFocus && action.highlighted
+            color: "transparent"
+            border.width: 2
+            border.color: chrome.appearance.tokens.colors.onAccent
+            Accessible.ignored: true
+        }
     }
     Menu {
         id: windowMenu
