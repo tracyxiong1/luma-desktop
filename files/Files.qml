@@ -1506,10 +1506,16 @@ ApplicationWindow {
         height: root.height
         interactive: false
         focus: true
-        closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
+        closePolicy: Popup.CloseOnPressOutside
+        Shortcut {
+            sequence: "Escape"
+            enabled: placesDrawer.opened && placesDrawer.activeFocus
+            autoRepeat: false
+            onActivated: placesDrawer.close()
+        }
         onOpened: {
             if (favoriteToggle.enabled) favoriteToggle.forceActiveFocus(Qt.TabFocusReason)
-            else places.forceActiveFocus(Qt.TabFocusReason)
+            else if (!places.focusLocation(0, 1)) places.forceActiveFocus(Qt.TabFocusReason)
         }
         onClosed: if (root.compactWidth && root.active) root.focusFiles()
         Connections {
@@ -2050,7 +2056,7 @@ ApplicationWindow {
                                 if (favoriteList.count)
                                     favoriteList.focusRow(0)
                                 else
-                                    event.accepted = false
+                                    event.accepted = places.focusLocation(0, 1)
                             }
                             Connections {
                                 target: browser
@@ -2193,7 +2199,30 @@ ApplicationWindow {
                         Layout.fillHeight: true
                         clip: true
                         model: browser.places
+                        keyNavigationEnabled: false
                         Accessible.name: "Locations"
+                        function focusLocation(start, step) {
+                            const locations = model
+                            for (let index = start; index >= 0 && index < locations.length; index += step) {
+                                if (!locations[index].available) continue
+                                currentIndex = index
+                                positionViewAtIndex(index, ListView.Contain)
+                                forceLayout()
+                                if (!currentItem) return false
+                                currentItem.forceActiveFocus(Qt.TabFocusReason)
+                                return true
+                            }
+                            return false
+                        }
+                        Keys.onUpPressed: focusLocation(currentIndex - 1, -1)
+                        Keys.onDownPressed: focusLocation(currentIndex + 1, 1)
+                        Keys.onPressed: event => {
+                            if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
+                                const first = event.key === Qt.Key_Home
+                                focusLocation(first ? 0 : count - 1, first ? 1 : -1)
+                                event.accepted = true
+                            }
+                        }
                         delegate: ItemDelegate {
                             id: placeRow
                             objectName: "place-row-" + index
@@ -2205,6 +2234,10 @@ ApplicationWindow {
                             enabled: modelData.available
                             highlighted: browser.path === modelData.path
                             Accessible.name: modelData.label + (modelData.read_only ? ", read-only location" : "")
+                            onActiveFocusChanged: if (activeFocus) {
+                                places.currentIndex = index
+                                places.positionViewAtIndex(index, ListView.Contain)
+                            }
                             Keys.onReturnPressed: clicked()
                             onClicked: { browser.place(index); root.returnFromPlaces(); }
                             contentItem: Label { text: placeRow.text; textFormat: Text.PlainText; color: theme.tokens.colors.text; elide: Text.ElideRight }

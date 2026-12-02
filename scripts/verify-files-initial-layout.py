@@ -7,6 +7,7 @@ from pathlib import Path
 import runpy
 import subprocess
 import tempfile
+import time
 import traceback
 
 from application_model import install_fixture_entry
@@ -20,6 +21,7 @@ ROOT = Path(__file__).resolve().parents[1]
 APPLICATION = runpy.run_path(str(ROOT/'scripts/verify-application-recovery.py'))
 SESSION = APPLICATION['helpers']
 APP_ID, DESKTOP_ID = APPLICATION['FILES'], APPLICATION['FILES_ID']
+Accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
 
 
 def delay_files_connection(run, hold):
@@ -192,6 +194,63 @@ def exercise_compact_primary(desk, folder, result):
     wait(lambda: not ui().get('previewVisible') and ui()['listingFocused'], 'closing Quick Preview returns to the selected list')
     result['checks'].append('Quick Preview reads the original file and returns focus on the compact output')
 
+    for _ in range(32):
+        if ui()['compactPlacesButton']['focused']:
+            break
+        desk.send('key', 'Tab')
+        time.sleep(.05)
+    wait(lambda: ui()['compactPlacesButton']['focused'], 'Tab reaches the original Places button')
+    desk.send('key', 'space')
+    wait(lambda: ui()['compactPlacesOpen'] and ui()['favoriteToggle']['focused'],
+         'Space opens Places and focuses the star')
+
+    def focused_place(index):
+        view = ui()
+        return next((item for item in view['visiblePlaces'] if item['index'] == index
+                     and item['geometry']['focused'] and inside(item['geometry'], view['places'])), None)
+
+    locations = files()['places']
+    disabled = next(item for item in locations if item['path'] == str(folder.parent/'Desktop'))
+    assert not disabled['available'], disabled
+    options = [(index, item) for index, item in enumerate(locations) if item['available']]
+    downloads_index = next(index for index, item in options if item['path'] == str(folder.parent/'Downloads'))
+    desk.send('key', 'Tab')
+    wait(lambda: focused_place(options[0][0]), 'Tab reaches the first available Locations row')
+    desk.send('key', 'End')
+    wait(lambda: focused_place(options[-1][0]), 'End focuses and reveals the final available location')
+    desk.send('key', 'Up')
+    wait(lambda: focused_place(options[-2][0]), 'Up focuses the previous available location')
+    desk.send('key', 'Home')
+    wait(lambda: focused_place(options[0][0]), 'Home returns keyboard focus to the first location')
+    for index, _ in options[1:]:
+        desk.send('key', 'Down')
+        wait(lambda: focused_place(index), 'Down focuses the next available location')
+        if index == downloads_index:
+            break
+    actor = Accessibility(desk.session, desk.run)
+    try:
+        wait(lambda: actor.request('retarget', pid=window['pid']), 'the actual Files AT-SPI application is registered')
+        result['places_focus'] = actor.node('Downloads', focused=True)
+    finally:
+        actor.close()
+    result['checks'].append('keyboard navigation reveals Locations rows and AT-SPI sees the Downloads focus')
+    desk.send('key', 'Return')
+    wait(lambda: at(folder.parent/'Downloads') and not ui().get('compactPlacesOpen') and ui()['listingFocused'],
+         'Return opens the focused location and restores file list focus')
+    result['checks'].append('Return opens the keyboard-selected location in the original file window')
+
+    missing = folder/'not-present'
+    APPLICATION['navigate'](desk, missing)
+    wait(lambda: (state := at(missing)) and state['error'] and not ui()['favoriteToggle']['enabled'],
+         'an unreadable folder leaves the favorite button unavailable')
+    desk.click(window, ui()['compactPlacesButton'])
+    wait(lambda: ui()['compactPlacesOpen'] and focused_place(options[0][0]),
+         'Places focuses the first available row when the star is disabled')
+    desk.send('key', 'Escape')
+    wait(lambda: not ui()['compactPlacesOpen'] and ui()['listingFocused'] and at(missing),
+         'Escape closes Places and returns to the original listing without changing folders')
+    result['checks'].append('a disabled star falls back to an available location and Escape preserves the current folder')
+
     desk.click(window, view['compactPlacesButton'])
     wait(lambda: ui().get('compactPlacesOpen'), 'the real Places drawer opens')
     home = wait(lambda: next((item for item in ui()['visiblePlaces'] if item['path'] == str(folder.parent)), None),
@@ -245,25 +304,41 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--compact-primary', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if args.installed_bundle and not args.compact_primary:
+        parser.error('--installed-bundle requires --compact-primary')
     report = Path(tempfile.mkdtemp(prefix='files-initial-layout-', dir=ROOT/'.local/verification'))
     print(report, flush=True)
     run, home = report/'live', report/'home'
     folder = home/'Documents'
     folder.mkdir(parents=True)
-    paths = ('files/main.py', 'files/Files.qml', 'scripts/output_observer.py', 'scripts/capture.py',
-             'scripts/verify-files-initial-layout.py')
-    result = dict(passed=False, remote=args.remote_input, compact_primary=args.compact_primary, checks=[],
-                  sources={path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths})
-    flags = ('--profile', 'release')
     if args.compact_primary:
-        flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
-    if not args.remote_input:
-        flags += ('--max-output-size', '3200x2400')
+        (home/'Downloads').mkdir()
+        (home/'Desktop').mkdir(mode=0o000)
+    paths = ('files/main.py', 'files/Files.qml', 'scripts/output_observer.py')
+    result = dict(passed=False, remote=args.remote_input, compact_primary=args.compact_primary, checks=[])
     try:
-        with SESSION.launch(run, home, None, remote=args.remote_input, demo=False,
-                            extra_args=flags) as (process, session):
+        product, bundle, launch = ROOT, None, SESSION.launch
+        if args.installed_bundle:
+            product, bundle, launch = SESSION.installed_launch(*args.installed_bundle)
+            result['installed_bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
+        result['sources'] = {path: hashlib.sha256((product/path).read_bytes()).hexdigest() for path in paths}
+        verifier = Path(__file__).resolve()
+        for path in (verifier, ROOT/'scripts/capture.py'):
+            result['sources'][str(path.relative_to(ROOT))] = hashlib.sha256(path.read_bytes()).hexdigest()
+        profile = bundle['profile'] if bundle else 'release'
+        flags = ('--profile', profile)
+        if args.compact_primary:
+            flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
+        if not args.remote_input:
+            flags += ('--max-output-size', '3200x2400')
+        with launch(run, home, None, remote=args.remote_input, demo=False, extra_args=flags,
+                    extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'} if args.compact_primary else None) as (process, session):
             result['core'] = session['compositor_build']
+            if bundle:
+                core = Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True)
+                assert core == product/'target'/profile/'luma-compositor', core
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
@@ -281,6 +356,8 @@ def main():
         result['error'] = traceback.format_exc()
         print(result['error'], flush=True)
     finally:
+        if args.compact_primary:
+            (home/'Desktop').chmod(0o700)
         (report/'result.json').write_text(json.dumps(result, indent=2)+'\n')
     return 0 if result['passed'] else 1
 
