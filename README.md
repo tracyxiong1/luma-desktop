@@ -349,6 +349,8 @@ scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-x11
 
 点击菜单栏 **Notifications** 打开通知中心。键盘可按 **Super+F2**，用左右方向键选中 **Notifications** 后按 **↓**，用 **Tab** 选择控件、**Space** 执行。通知按应用名称分组，仍有效的通知可在中心执行动作。**Do Not Disturb** 会收起横幅并保留可回看的通知。**Clear history** 清除所有已关闭的记录。应用组标题旁的 **Clear** 只清理该应用的已关闭记录。Shell 重启会恢复当前会话的通知与历史。复用同一会话 profile 时可恢复勿扰偏好。Orca 会读出横幅和勿扰状态。在中心按 **Tab** 可逐条听取通知摘要并选择动作。[通知中心验证](docs/verification/2026-11-19-m3-notification-center.md) · [通知恢复验证](docs/verification/2026-11-19-m3-notification-recovery.md) · [通知 Orca 验证](docs/verification/2026-11-19-m3-notification-orca.md)
 
+调整单屏尺寸时，打开的通知中心跟随顶栏铃铛，已聚焦的通知操作仍可点按或用空格执行。[通知中心缩放验证](docs/verification/2026-11-19-m3-notification-center.md#缩放时跟随通知入口)
+
 窄屏通知中心在 Dock 上方显示，较长的操作标题可换行。按 Tab 会将当前操作滚入视野。[窄屏通知验证](docs/verification/2026-11-24-m3-notification-focus.md#窄屏长通知的操作)
 
 启动后也可搜索 **Files** 打开原生文件浏览器。支持路径、侧栏、面包屑、多标签、排序和隐藏项，目录读取及变化监听在独立进程中；快捷键和实现边界见[Files 说明](files/README.md)，[实际验证](docs/verification/2026-11-16-m2-files-browser.md)记录原生/RFB、2500 文件、权限、故障和恢复。现已提供[文件任务、撤销](docs/verification/2026-11-16-m2-file-tasks.md)、[中断恢复](docs/verification/2026-11-16-m2-file-recovery.md)和[多选批量队列](docs/verification/2026-11-16-m2-file-batch.md)基础；预览与[打开方式](docs/verification/2026-11-16-m2-open-with.md)已有分项实现；选中文件后使用 Open With… 或 Ctrl+O，经 Shell 选择应用后打开。选择窗口可用 Set as Default 保存当前文件类型的默认应用，配置冲突和持久化范围见[记录](docs/verification/2026-11-17-m2-default-applications.md)。选中文件后按回车或双击，可直接使用共同默认应用；没有共同默认项时显示选择窗口。原输入绑定、重放拒绝与当前验证范围见[默认打开记录](docs/verification/2026-11-17-m2-direct-default.md)。

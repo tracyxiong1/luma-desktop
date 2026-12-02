@@ -553,11 +553,24 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
     assert open_center() and banner() is None
     record('real pointer invokes a suppressed notification and its historical copy has no stale action')
 
-    transient = await notify('Transient quiet notice', timeout=900, hints={'transient': Variant('b', True)})
-    a11y.node('Transient quiet notice', 'label')
+    title = 'Transient quiet notice'
+    previous = a11y.request('events')
+    sequence = previous[-1]['sequence'] if previous else 0
+    transient = await notify(title, timeout=900, hints={'transient': Variant('b', True)})
+
+    def transient_shown():
+        # A full accessibility snapshot can outlast the transient notice.
+        events = a11y.request('events', after=sequence)
+        named = {(entry['sender'], entry['path']) for entry in events
+                 if entry['member'] == 'PropertyChange' and entry['args'][:4] == ['accessible-name', 0, 0, title]}
+        return next((entry for entry in events if entry['member'] == 'StateChanged'
+                     and entry['args'][:2] == ['showing', 1] and (entry['sender'], entry['path']) in named), None)
+
+    presented = wait(transient_shown, 'the original transient label is exposed while live')
     await event(('NotificationClosed', transient, 1))
-    wait(lambda: not a11y.find('Transient quiet notice'), 'transient notice leaves no history after expiry')
-    record('transient quiet notification is usable while live and omitted from history after expiry')
+    wait(lambda: not a11y.find(title), 'transient notice leaves no history after expiry')
+    record('transient quiet notification is usable while live and omitted from history after expiry',
+           showing_event=presented['sequence'])
 
     clear_app = 'Clear Fixture A history'
     send('mousemove', *point(clear_app, 'push button'), 'mousedown', 1)
