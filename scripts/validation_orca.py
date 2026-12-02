@@ -104,7 +104,7 @@ pcm.!default {{ type file slave.pcm "sink" file {sink} format "raw" }}
                 continue
             yield speech, 'Event from output module while speaking: |702 END' in match[2]
 
-    def hear(self, checkpoint, phrase, timeout=8):
+    def hear(self, checkpoint, phrase, timeout=8, *, exact=False):
         """Require the spoken text, its synthesis END and PCM in the same observation."""
         log_start, pcm_start = checkpoint
 
@@ -113,7 +113,9 @@ pcm.!default {{ type file slave.pcm "sink" file {sink} format "raw" }}
                 if child.poll() is not None:
                     raise RuntimeError(f'{Path(child.args[0]).name} exited with status {child.returncode}')
             for speech, completed in self.utterances_since(checkpoint):
-                if phrase not in speech or not completed:
+                matches = (speech.strip().removesuffix('.') == phrase.strip().removesuffix('.')
+                           if exact else phrase in speech)
+                if not matches or not completed:
                     continue
                 if not self.pcm.exists():
                     return None

@@ -2198,6 +2198,13 @@ ApplicationWindow {
                                     : iconHeadroom ? shellWindow.dockMetric(2) : padding
                                 bottomPadding: applicationEntry.compactRow ? 0 : padding
                                 text: applicationInfo.name
+                                readonly property string launchFailureReason: applicationInfo.launch_state === "failed"
+                                    ? (applicationInfo.detail || "") : ""
+                                onLaunchFailureReasonChanged: {
+                                    if (launchFailureReason.length && activeFocus && desktop.rootFocused
+                                            && desktop.dockKeyboard.active && desktop.hasAnnouncementListener())
+                                        Accessible.announce(launchFailureReason, Accessible.Polite)
+                                }
                                 Accessible.name: {
                                     const name = applicationInfo.name
                                     switch (applicationInfo.launch_state) {

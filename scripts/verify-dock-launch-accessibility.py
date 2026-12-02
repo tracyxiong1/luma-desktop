@@ -102,7 +102,7 @@ def exercise(desk, accessibility, orca, result, record, *, position, retry_menu)
                     if event['sender'] == node['service'] and event['member'] == 'StateChanged'
                     and event['args'][:2] == ['focused', 1]]
 
-        for attempt in range(3):
+        for _ in range(3):
             focus_actions(opened)
             previous = accessibility.node('Application actions', 'push button', focused=True)
             events = accessibility.request('events')
@@ -131,8 +131,7 @@ def exercise(desk, accessibility, orca, result, record, *, position, retry_menu)
             focus = wait(reported_focus, 'AT-SPI reports focus on the original window row')
             observations.append(dict(previous=previous['path'], selected=selected['path'], focus=focus))
             assert not any(event['path'] == previous['path'] for event in focus), observations[-1]
-            if attempt == 0:
-                observations[-1]['speech'] = orca.hear(speech, item['title'])
+            observations[-1]['speech'] = orca.hear(speech, name, exact=True)
             opened = reopened
         record('reopening the sidebar menu focuses and speaks the window without refocusing the old action')
         focus_actions(opened)
@@ -149,9 +148,15 @@ def exercise(desk, accessibility, orca, result, record, *, position, retry_menu)
         returned = wait(focused_window, 'clicking Back restores the selected window')
         assert returned['opening'] == opened['opening']
         restored = sidebar_menu_geometry(key, matching=windows)
+        focus_actions(returned)
+        accessibility.press('Application actions', 'push button')
+        wait(lambda: any(item['name'] == 'Run Helper' and item['focused']
+                         for item in menu()['desktop_actions']), 'AT-SPI opens the Actions page and focuses its first action')
+        accessibility.press('Back to windows', 'push button')
+        assert wait(focused_window, 'AT-SPI Back restores the selected window')['opening'] == opened['opening']
         desk.send('key', 'Escape')
         wait(lambda: not menu().get('visible') and view()['dock_focus'] == key, 'Escape returns to the sidebar row')
-        record('window and Actions pages fit beside the same sidebar row, and Back restores the original layout',
+        record('window and Actions pages fit beside the same sidebar row, and pointer and AT-SPI Back restore the selection',
                windows=windows, actions=actions, restored=restored)
 
     def retry_from_menu(failed, original):
@@ -378,11 +383,31 @@ def exercise(desk, accessibility, orca, result, record, *, position, retry_menu)
                first=first, first_speech=first_speech, last=last,
                last_speech=orca.hear(checkpoint, 'running without open windows'))
 
-    desk.send('key', 'Escape')
-    wait(lambda: not desk.state()['dock_keyboard']['active'], 'Dock returns keyboard access')
+    checkpoint = orca.checkpoint()
+    events = accessibility.request('events')
+    after = events[-1]['sequence'] if events else 0
+    standard = any(value.casefold().rstrip(':') == 'object:announcement'
+                   for value in accessibility.request('registered_event_types'))
+    focus = desk.state()['dock_keyboard']
+    assert focus['active'] and view()['dock_focus'] == key
     command(original, 'exit', code=28)
     failed = state('failed')
     assert failed['id'] == row['id'] and failed['window_count'] == 0 and launch()['exit_code'] == 28
+    focused_failure = accessibility.node(f'Retry {NAME}', 'push button', focused=True)
+    assert (focused_failure['service'], focused_failure['path']) == (background['service'], background['path'])
+    assert desk.state()['dock_keyboard'] == focus and view()['dock_focus'] == key
+    result['observations']['live_failure'] = focused_failure
+    reason = 'Application exited with code 28'
+    speech = orca.hear(checkpoint, reason)
+    announcements = [event for event in accessibility.request('events', after=after)
+                     if event['sender'] == focused_failure['service'] and event['member'] == 'Announcement'
+                     and event['args'][3] == reason]
+    assert len(announcements) == int(standard), announcements
+    assert all(event['path'] == focused_failure['path'] for event in announcements)
+    record('the application exit is spoken while the original Dock button stays focused',
+           speech=speech, standard=standard, announcements=announcements)
+    desk.send('key', 'Escape')
+    wait(lambda: not desk.state()['dock_keyboard']['active'], 'Dock returns keyboard access')
     failure, checkpoint = node('failure', key)
     visual('failed')
     assert failure['path'] == background['path'] and failure['service'] == background['service']
