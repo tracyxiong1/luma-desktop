@@ -110,6 +110,65 @@ def exercise(desk, remote, folder, result):
     result['checks'].append('close_in_fitted_window')
 
 
+def exercise_address_submission(desk, window, initial, destination, result):
+    probe_dir = desk.run/'address-atspi'
+    probe_dir.mkdir()
+    actor = Accessibility(desk.session, probe_dir)
+    try:
+        wait(lambda: actor.request('retarget', pid=window['pid']), 'the original Files AT-SPI application')
+
+        def submit(address, target):
+            desk.send('key', 'ctrl+l')
+            field = actor.node('Folder path', 'text', focused=True)
+            typed = actor.request('events')
+            typed_after = typed[-1]['sequence'] if typed else 0
+            desk.send('type', '--clearmodifiers', '--', address)
+
+            def carets(after):
+                return [event for event in actor.request('events', after=after)
+                        if event['sender'] == field['service'] and event['path'] == field['path']
+                        and event['member'] == 'TextCaretMoved']
+
+            def final_typed_caret():
+                events = carets(typed_after)
+                return events if events and events[-1]['args'][1] == len(address) else None
+
+            wait(lambda: actor.request('node', path=field['path']).get('text') == address,
+                 'the address is fully visible to AT-SPI')
+            typing = wait(final_typed_caret, 'the registry receives the final caret position during address entry')
+            before = typing[-1]['sequence']
+            desk.send('key', 'Return')
+            listing = actor.node('Files in this folder', 'list', focused=True)
+            wait(lambda: (state := APPLICATION['files_state'](desk.run))['path'] == str(target)
+                 and not state['busy'], 'the original Files window opens the requested folder')
+            assert actor.request('node', path=field['path'])['text'] == str(target)
+            events = actor.request('events', after=before)
+            assert any(event['sender'] == listing['service'] and event['path'] == listing['path']
+                       and event['member'] == 'StateChanged' and event['args'][:2] == ['focused', 1]
+                       for event in events), events
+            row = dict(address=address, target=str(target), typed_caret_events=len(typing),
+                       submitted_carets=[event['args'][1] for event in carets(before)])
+            result.setdefault('address_submissions', []).append(row)
+            return row['submitted_carets']
+
+        canonical = submit(str(destination), destination)
+        assert not canonical, canonical
+        relative = submit('..', initial)
+        assert relative == [len(str(initial))], relative
+        desk.send('key', 'ctrl+l')
+        actor.node('Folder path', 'text', focused=True)
+        desk.send('type', '--clearmodifiers', '--', 'unsubmitted-draft')
+        wait(lambda: APPLICATION['files_state'](desk.run)['ui']['addressText'] == 'unsubmitted-draft',
+             'the original window has an unsubmitted draft')
+        desk.send('key', 'Escape')
+        actor.node('Files in this folder', 'list', focused=True)
+        state = APPLICATION['files_state'](desk.run)
+        assert state['path'] == state['ui']['addressText'] == str(initial), state
+        result['checks'].append('the address caret reports only its committed position and Escape restores the current folder')
+    finally:
+        actor.close()
+
+
 def exercise_compact_primary(desk, folder, tokens, result, orca):
     cold_reader = orca if result['orca_from_start'] else None
 
@@ -187,6 +246,8 @@ def exercise_compact_primary(desk, folder, tokens, result, orca):
     result['compact_controls'] = {key: view[key] for key in
                                   ('address', 'listing', 'tabs', 'compactPlacesButton', 'compactActionsButton', 'queueButton')}
     result['checks'].append('the path, full-width list, tabs and compact controls lie inside the client')
+    if result['address_submit_events']:
+        exercise_address_submission(desk, window, folder, destination, result)
 
     desk.send('key', 'End')
     selected = wait(lambda: (row if (row := at(folder)) and row['selected'] == len(row['rows'])-1 else None),
@@ -671,6 +732,7 @@ def main():
     parser.add_argument('--places-orca-runtime', type=Path, help='verify spoken file-list focus after Places expansion')
     parser.add_argument('--orca-from-start', action='store_true', help='run the entire keyboard flow with Orca already active')
     parser.add_argument('--home-relative-addresses', action='store_true', help='type addresses with ~/ in the compact flow')
+    parser.add_argument('--address-submit-events', action='store_true', help='check AT-SPI caret events at address submission')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     if args.installed_bundle and not args.compact_primary:
@@ -681,6 +743,8 @@ def main():
         parser.error('--orca-from-start requires --places-orca-runtime')
     if args.home_relative_addresses and not args.compact_primary:
         parser.error('--home-relative-addresses requires --compact-primary')
+    if args.address_submit_events and not args.compact_primary:
+        parser.error('--address-submit-events requires --compact-primary')
     report = Path(tempfile.mkdtemp(prefix='files-initial-layout-', dir=ROOT/'.local/verification'))
     print(report, flush=True)
     run, home = report/'live', report/'home'
@@ -689,9 +753,10 @@ def main():
     if args.compact_primary:
         (home/'Downloads').mkdir(mode=0o555)
         (home/'Desktop').mkdir(mode=0o000)
-    paths = ('files/main.py', 'files/Files.qml', 'scripts/output_observer.py', 'ui/tokens.json')
+    paths = ('files/main.py', 'files/Files.qml', 'files/FolderAddress.qml', 'scripts/output_observer.py', 'ui/tokens.json')
     result = dict(passed=False, remote=args.remote_input, compact_primary=args.compact_primary,
-                  orca_from_start=args.orca_from_start, home_relative_addresses=args.home_relative_addresses, checks=[])
+                  orca_from_start=args.orca_from_start, home_relative_addresses=args.home_relative_addresses,
+                  address_submit_events=args.address_submit_events, checks=[])
     try:
         product, bundle, launch = ROOT, None, SESSION.launch
         if args.installed_bundle:

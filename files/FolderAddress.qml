@@ -12,19 +12,18 @@ TextField {
 
     function resetDraft() {
         edited = false
-        text = fileBrowser.path
+        if (text !== fileBrowser.path)
+            text = fileBrowser.path
     }
 
     Component.onCompleted: resetDraft()
     onTextEdited: edited = true
     onAccepted: {
-        const path = text
-        const hasDraft = edited || path !== fileBrowser.path
-        resetDraft()
-        if (hasDraft)
-            fileBrowser.go(path)
+        if (edited || text !== fileBrowser.path)
+            fileBrowser.go(text)
         else
             fileBrowser.refresh()
+        resetDraft()
         submitted()
     }
 
