@@ -69,16 +69,18 @@ impl Luma {
         );
         let right = self.space.outputs().nth(1).cloned();
         let size = self.host_canvas_size()?.to_physical(1);
-        // Let an already-held move or resize on the surviving primary finish in
-        // its own coordinate space. The output refresh defers fitting until release.
-        let held_window = self
-            .with_held_floating_move(|_, window| window.clone())
-            .or_else(|| self.held_resize_window())
-            .filter(|window| {
-                self.window_output(window) == Some(&primary)
-                    && primary.current_scale().fractional_scale() == primary_scale
-            });
-        let host_position = if held_window.is_none() {
+        let scale_changed = primary.current_scale().fractional_scale() != primary_scale;
+        let primary_resize = self
+            .held_resize_window()
+            .filter(|window| self.window_output(window) == Some(&primary));
+        let cancel_resize = scale_changed && primary_resize.is_some();
+        // Protect the primary resize through the output refresh. If the trial
+        // changes its coordinates, restore the original extent after refresh.
+        let held_window = primary_resize.or_else(|| {
+            self.with_held_floating_move(|_, window| window.clone())
+                .filter(|window| !scale_changed && self.window_output(window) == Some(&primary))
+        });
+        let host_position = if held_window.is_none() || cancel_resize {
             self.pointer_host_position()
         } else {
             None
@@ -268,6 +270,9 @@ impl Luma {
         self.output_request_serial = serial;
         self.output_applied_serial = serial;
         self.refresh_output_surfaces();
+        if cancel_resize {
+            self.cancel_resize_for_output_change();
+        }
         if connected {
             self.restore_reopened_secondary_windows();
         }

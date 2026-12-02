@@ -26,7 +26,8 @@ GTK_TRANSFER_MINIMUM = (432, 160)
 
 def exercise(desk, remote, result, *, oversized_rotation=False, transfer_position=False, dock_hotplug=False,
              hotplug_during_move=False, hotplug_during_resize=False, canvas_during_resize=None,
-             cancel_canvas_resize=None, resize_fitted_window=None, resize_mode_change=None):
+             cancel_canvas_resize=None, resize_fitted_window=None, resize_mode_change=None,
+             resize_preview_hotplug=None):
     def output(height, width=1920, *, dual=True):
         if remote:
             log = desk.run/'remote-exporter-1.log'
@@ -101,6 +102,14 @@ def exercise(desk, remote, result, *, oversized_rotation=False, transfer_positio
         windows = (('notes', wait(lambda: window('org.luma.Probe'), 'the real Notes window')),
                    ('gtk', wait(lambda: window('Gtk_probe.py'), 'the real GTK window')))
         exercise_transfer_position(desk, result, left, right, windows, state_of, capture, output, hotplug)
+        return
+
+    if resize_preview_hotplug:
+        left, right = output(800)
+        windows = (('notes', wait(lambda: window('org.luma.Probe'), 'the real Notes window')),
+                   ('gtk', wait(lambda: window('Gtk_probe.py'), 'the real GTK window')))
+        exercise_resize_preview_hotplug(desk, result, left, right, windows, state_of, hotplug, capture,
+                                       attach=resize_preview_hotplug == 'attach')
         return
 
     if resize_mode_change:
@@ -771,6 +780,95 @@ def exercise_resize_mode_change(desk, result, outputs, windows, state_of, captur
         result['checks'].append(label + '_incompatible_mode_cancels_resize_and_accepts_a_fresh_gesture')
 
 
+def exercise_resize_preview_hotplug(desk, result, left, right, windows, state_of, hotplug, capture, *, attach):
+    def rect(window):
+        return [window[key] for key in RECT]
+
+    def metrics():
+        return desk.control.request('metrics')
+
+    def visible_trial():
+        state = desk.state()
+        current = state['outputs'][0]
+        if current['scale'] == 1.25 and state['display_preview'] and state['display_preview']['presented']:
+            return current
+
+    def drag_edge(x, y, dx, scale):
+        for step in (1, 2, 3):
+            desk.send('sleep', .08, 'mousemove', x + round(dx * scale * step / 3), y)
+
+    observations = result['preview_hotplug_resizes'] = {}
+    for label, original in windows:
+        if attach:
+            hotplug(False)
+        arguments = dict(output=left['name'], scale=1.25) if attach else {
+            'output': right['name'], 'scale': 1.5, 'rotation': 90, 'primary_scale': 1.25,
+        }
+        reply = desk.control.request('preview_virtual_output', **arguments)
+        assert reply['status'] == 'accepted', reply
+        trial = wait(visible_trial, 'the output presents the temporary primary scale')
+        activate_window_menu(desk.control, desk.run, original['id'], desk.send)
+        before = wait(lambda: w if (w := state_of(original)) and w['active']
+                      and not w['layout_pending'] else None, 'the original window is active during the preview')
+        size = before['width'], before['height']
+        sample = observations[label] = dict(before=rect(before))
+        x, y = left_resize_handle(desk, before, trial)
+        desk.send('mousemove', x, y, 'mousedown', 1)
+        try:
+            drag_edge(x, y, 44, trial['scale'])
+            preview = [before['x'] + 44, before['y'], size[0] - 44, size[1]]
+            preview_window = wait(lambda: w if (w := state_of(original)) and rect(w) == preview else None,
+                                  'the held edge gesture paints a smaller window before changing the connectors')
+            sample['before_connector_change'] = preview
+            if label == 'notes':
+                pidfd = os.pidfd_open(original['pid'])
+                try:
+                    signal.pidfd_send_signal(pidfd, signal.SIGSTOP)
+                    status = Path(f"/proc/{original['pid']}/status")
+                    wait(lambda: '\nState:\tT' in status.read_text(), 'the isolated Notes client pauses')
+                    outputs = hotplug(attach, await_frame=False)
+                    still = state_of(original)
+                    assert rect(still) == preview and still['buffer'] == preview_window['buffer'], still
+                    sample['paused_after_connector_change'] = rect(still)
+                finally:
+                    try:
+                        signal.pidfd_send_signal(pidfd, signal.SIGCONT)
+                    finally:
+                        os.close(pidfd)
+            else:
+                outputs = hotplug(attach, await_frame=False)
+            primary = outputs[0]
+            assert primary['scale'] == 1.0 and desk.state()['display_preview'] is None, outputs
+            def restored():
+                current = state_of(original)
+                sample['after_connector_change'] = rect(current)
+                return rect(current) == rect(before) and not current['layout_pending']
+            wait(restored, 'the mode rollback restores the original primary resize anchor')
+            capture(label + '_restored_after_preview_hotplug', original, primary, size)
+            wait(lambda: desk.state()['outputs'][0]['presented_configuration_id'] == primary['configuration_id'],
+                 'the reverted mode is presented after the original client resumes')
+            desk.send('mousemove', x + 48, y + 60)
+            assert rect(state_of(original)) == rect(before) and metrics()['pointer_buttons_pressed'] == 1
+        finally:
+            desk.send('mouseup', 1)
+        wait(lambda: (m := metrics())['pointer_buttons_pressed'] == 0 and not m['pointer_grabbed'],
+             'the original press drains')
+        current = state_of(original)
+        x, y = left_resize_handle(desk, current, primary)
+        desk.send('mousemove', x, y, 'mousedown', 1)
+        try:
+            drag_edge(x, y, 20, primary['scale'])
+            wait(lambda: rect(state_of(original)) == [current['x']+20, current['y'], size[0]-20, size[1]],
+                 'a fresh resize works under the reverted mode')
+        finally:
+            desk.send('mouseup', 1)
+        final = capture(label + '_fresh_resize_after_preview_hotplug', original, primary, (size[0]-20, size[1]))
+        assert final['window_generation'] == original['window_generation']
+        second = outputs[1] if attach else hotplug(True)[1]
+        assert (second['scale'], second['rotation']) == (right['scale'], right['rotation'])
+        result['checks'].append(label + '_rolls_back_a_held_resize_when_hotplug_reverts_the_primary_scale')
+
+
 def exercise_hotplug_during_resize(desk, result, left, windows, state_of, hotplug):
     def rect(window):
         return [window[key] for key in RECT]
@@ -1271,8 +1369,12 @@ def main():
                        help='resize a temporarily fitted window and verify its preferred geometry')
     modes.add_argument('--resize-mode-change', choices=('rotation', 'scale', 'single-scale', 'standalone-scale'),
                        help='cancel a held resize when the active output changes its coordinate system')
+    modes.add_argument('--resize-preview-hotplug', choices=('attach', 'detach'),
+                       help='roll back a held primary resize when connector changes revert a display trial')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if args.resize_preview_hotplug and args.remote_input:
+        parser.error('--resize-preview-hotplug requires a native display trial')
     report = Path(tempfile.mkdtemp(prefix='floating-cross-output-', dir=ROOT/'.local/verification'))
     print(report, flush=True)
     paths = ('scripts/verify-floating-cross-output.py', 'tests/clients/gtk_probe.py',
@@ -1294,6 +1396,7 @@ def main():
                   cancel_canvas_resize=args.cancel_canvas_resize,
                   resize_fitted_window=args.resize_fitted_window,
                   resize_mode_change=args.resize_mode_change,
+                  resize_preview_hotplug=args.resize_preview_hotplug,
                   transfer_position=args.transfer_position, checks=[], sources={
         path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths})
     flags = ('--profile', 'release', '--with-x11')
@@ -1304,7 +1407,8 @@ def main():
     environment = None
     if not (args.oversized_rotation or args.transfer_position or args.dock_hotplug
             or args.hotplug_during_move or args.hotplug_during_resize or args.canvas_during_resize
-            or args.cancel_canvas_resize or args.resize_fitted_window or args.resize_mode_change):
+            or args.cancel_canvas_resize or args.resize_fitted_window or args.resize_mode_change
+            or args.resize_preview_hotplug):
         environment = {'LUMA_GTK_MIN_SIZE': 'x'.join(map(str, GTK_TRANSFER_MINIMUM))}
     try:
         product, launcher, bundle = ROOT, None, None
@@ -1333,7 +1437,8 @@ def main():
                                  hotplug_during_resize=args.hotplug_during_resize,
                                  canvas_during_resize=args.canvas_during_resize,
                                  cancel_canvas_resize=args.cancel_canvas_resize,
-                                 resize_fitted_window=args.resize_fitted_window, resize_mode_change=args.resize_mode_change)
+                                 resize_fitted_window=args.resize_fitted_window, resize_mode_change=args.resize_mode_change,
+                                 resize_preview_hotplug=args.resize_preview_hotplug)
                     finally:
                         if remote:
                             remote.close(control)
