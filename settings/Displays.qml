@@ -236,6 +236,19 @@ ApplicationWindow {
         while (item && item.parent !== sidebarNavigation) item = item.parent
         return item
     }
+    function navigateSidebar(event) {
+        const key = event.key
+        if (key !== Qt.Key_Up && key !== Qt.Key_Down && key !== Qt.Key_Home && key !== Qt.Key_End) return false
+        if (event.modifiers & (Qt.ShiftModifier | Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return false
+        const controls = sidebarNavigation.children.filter(item => item.activeFocusOnTab && item.visible && item.enabled)
+        const current = controls.indexOf(focusedSidebarItem())
+        if (current < 0) return false
+        let next = 0
+        if (key === Qt.Key_End) next = controls.length - 1
+        else if (key === Qt.Key_Up) next = Math.max(0, current - 1)
+        else if (key === Qt.Key_Down) next = Math.min(controls.length - 1, current + 1)
+        return focusNavigation(controls[next])
+    }
     function revealSidebarFocus() {
         const item = focusedSidebarItem()
         if (!item) return
@@ -351,7 +364,7 @@ ApplicationWindow {
                 if (event.key === Qt.Key_Escape && sectionsDrawer.visible) {
                     sectionsDrawer.close()
                     event.accepted = true
-                }
+                } else event.accepted = window.navigateSidebar(event)
             }
             Flickable {
                 id: sidebar

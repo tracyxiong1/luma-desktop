@@ -237,6 +237,14 @@ def exercise(desk, args, record, orca):
         desk.send('key', 'Return')
         wait(lambda: page('battery')['battery_navigation']['focused'], 'Battery navigation receives focus')
         record('Escape restores search and a battery keyword opens the Battery page', speech=speech)
+        last = ('usage_navigation', 'Usage Time') if args.optionals else ('battery_navigation', 'Battery')
+        for key, control, label in (('Home', 'displays_navigation', 'Displays'), ('Down', 'appearance', 'Appearance'),
+                                    ('End', *last)):
+            checkpoint = orca.checkpoint()
+            desk.send('key', key)
+            wait(lambda: (ui := view())['section'] == 'battery' and ui[control]['focused'],
+                 f'{key} focuses {label} without changing the current page')
+            record(f'Orca reads the focused {label} category', speech=orca.hear(checkpoint, label))
         exercise_file_types(desk, orca, record)
         return
 
@@ -373,6 +381,7 @@ def main():
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--optionals', action='store_true', help='enable Widgets and Usage Time')
     parser.add_argument('--orca-runtime', type=Path, help='verify actual Orca speech in the isolated session')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='settings-finder-', dir=ROOT / '.local/verification'))
     print(base, flush=True)
@@ -388,19 +397,25 @@ def main():
     result = dict(passed=False, remote_input=args.remote_input, optionals=args.optionals, checks=[],
                   orca=bool(args.orca_runtime),
                   source_sha256={str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources})
+    product, bundle, launch = ROOT, None, SESSION['launch']
+    if args.installed_bundle:
+        product, bundle, launch = SESSION['installed_launch'](*args.installed_bundle)
+        result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
+    result['product_sha256'] = {str(p.relative_to(ROOT)): hashlib.sha256((product/p.relative_to(ROOT)).read_bytes()).hexdigest()
+                                for p in sources if p.parent == ROOT/'settings'}
 
     def record(name, **detail):
         result['checks'].append(dict(name=name, **detail))
         print(name, flush=True)
 
-    flags = ['--profile', args.profile]
+    flags = ['--profile', bundle['profile'] if bundle else args.profile]
     if not args.remote_input:
         flags += ['--max-output-size', '3200x2400']
     if args.optionals:
         flags += ['--with-widget-manager', '--with-usage-time']
     try:
-        with SESSION['launch'](run, home, None, demo=False, remote=args.remote_input, extra_args=flags,
-                               extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (process, session):
+        with launch(run, home, None, demo=False, remote=args.remote_input, extra_args=flags,
+                    extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (process, session):
             result['compositor_build'] = session['compositor_build']
             with ControlClient(session['runtime']) as control, ExitStack() as stack:
                 remote = None

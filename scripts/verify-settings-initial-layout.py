@@ -265,9 +265,20 @@ def exercise_compact(desk, result, record, accessibility=None):
     opened = open_sections()
     assert inside(opened['appearance'], opened['sections_viewport'])
     wait(lambda: ui()['displays_navigation']['focused'], 'the active category receives drawer focus')
-    click('appearance')
+
+    def move_section(key, name):
+        desk.send('key', key)
+        wait(lambda: (state := ui())['section'] == 'displays' and state[name]['focused']
+             and inside(state[name], state['sections_viewport']), f'{key} focuses the visible {name} category')
+
+    move_section('End', 'battery_navigation')
+    move_section('Up', 'keyboard_navigation')
+    move_section('Home', 'displays_navigation')
+    move_section('Down', 'appearance')
+    desk.send('key', 'space')
     wait(lambda: ui()['section'] == 'appearance' and not ui()['sections_visible'] and ui()['sections_button']['focused'],
          'opening Appearance dismisses the drawer and restores focus')
+    record('compact arrow and endpoint navigation scrolls the focused category and opens only on Space')
     find('dark appearance', 'Dark appearance', 'dark')
     assert ui()['scheme'] == 'light'
     record('the compact drawer opens Appearance and search focuses Dark with no preference change')
@@ -366,6 +377,10 @@ def exercise_compact(desk, result, record, accessibility=None):
     wide_focus('appearance', 'widening with the drawer open')
     assert ui()['section'] == 'displays'
     record('widening transfers the focused, unselected category from the drawer to the sidebar')
+    move_section('End', 'battery_navigation')
+    move_section('Home', 'displays_navigation')
+    move_section('Down', 'appearance')
+    record('wide sidebar arrow and endpoint navigation keeps the current page and reveals the original category')
     if accessibility:
         updated = []
         for node, output in zip(nodes, desk.state()['outputs'], strict=True):
