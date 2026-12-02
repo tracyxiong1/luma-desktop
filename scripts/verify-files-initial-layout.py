@@ -9,7 +9,6 @@ import runpy
 from struct import iter_unpack
 import subprocess
 import tempfile
-import time
 import traceback
 
 from application_model import install_fixture_entry
@@ -112,6 +111,8 @@ def exercise(desk, remote, folder, result):
 
 
 def exercise_compact_primary(desk, folder, tokens, result, orca):
+    cold_reader = orca if result['orca_from_start'] else None
+
     def resize(width, height):
         subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), str(width), str(height)],
                        env=desk.env, check=True, timeout=5)
@@ -121,6 +122,16 @@ def exercise_compact_primary(desk, folder, tokens, result, orca):
 
     def files():
         return APPLICATION['files_state'](desk.run)
+
+    def navigate(path):
+        if not result['home_relative_addresses']:
+            APPLICATION['navigate'](desk, path)
+            return
+        address = '~/' + path.relative_to(folder.parent).as_posix()
+        desk.send('key', 'ctrl+l')
+        desk.send('type', '--clearmodifiers', '--', address)
+        wait(lambda: files()['ui']['addressText'] == address, 'typed home-relative folder address')
+        desk.send('key', 'Return')
 
     def at(path):
         state = files()
@@ -142,9 +153,12 @@ def exercise_compact_primary(desk, folder, tokens, result, orca):
     destination = folder/'zz-inspected'
     destination.mkdir()
     resize(1280, 800)
+    speech_mark = cold_reader.checkpoint() if cold_reader else None
     original = desk.open_app('Files', APP_ID)
     wait(lambda: desk.window(APP_ID)['active'], 'the original Files receives actual keyboard focus')
-    APPLICATION['navigate'](desk, folder)
+    if cold_reader:
+        result['files_window_speech'] = cold_reader.hear(speech_mark, folder.parent.name + ' — Files', timeout=12)
+    navigate(folder)
     wait(lambda: at(folder), 'Files displays the original fixture')
     original = desk.window(APP_ID)
     primary = resize(640, 480)
@@ -201,17 +215,39 @@ def exercise_compact_primary(desk, folder, tokens, result, orca):
     def toolbar_focus(control):
         desk.send('key', 'ctrl+l')
         wait(lambda: ui()['address']['focused'], 'the address field has keyboard focus')
-        for _ in range(32):
-            if ui()[control]['focused']:
-                return
+        steps = [
+            ('Refresh', lambda view: view['refresh']['focused']),
+            ('the active tab', lambda view: any(tab['geometry']['focused'] for tab in view['tabTargets'])),
+            ('New tab', lambda view: view['newTab']['focused']),
+            ('Close tab', lambda view: view['closeTab']['focused']),
+            ('Places', lambda view: view['compactPlacesButton']['focused']),
+        ]
+        if control == 'compactActionsButton':
+            steps.append(('Actions', lambda view: view['compactActionsButton']['focused']))
+        for label, focused in steps:
             desk.send('key', 'Tab')
-            time.sleep(.12)
-        wait(lambda: ui()[control]['focused'], f'Tab reaches {control}')
+            wait(lambda: focused(ui()), f'Tab reaches {label}')
 
+    speech_mark = cold_reader.checkpoint() if cold_reader else None
     toolbar_focus('compactPlacesButton')
+    if cold_reader:
+        result['places_button_speech'] = cold_reader.hear(speech_mark, 'Places', timeout=12)
+        speech_mark = cold_reader.checkpoint()
+
+    def places_entry():
+        view = ui()
+        return {key: view[key] for key in ('compactPlacesButton', 'compactPlacesOpen', 'compactActionsOpen',
+                                          'favoriteToggle', 'focusItem', 'listingFocused', 'previewVisible')}
+
+    result['places_entry_before_space'] = places_entry()
     desk.send('key', 'space')
-    wait(lambda: ui()['compactPlacesOpen'] and ui()['favoriteToggle']['focused'],
-         'Space opens Places and focuses the star')
+    try:
+        wait(lambda: ui()['compactPlacesOpen'] and ui()['favoriteToggle']['focused'],
+             'Space opens Places and focuses the star')
+    finally:
+        result['places_entry_after_space'] = places_entry()
+    if cold_reader:
+        result['places_star_speech'] = cold_reader.hear(speech_mark, 'Add current folder to favorites', timeout=12)
 
     def focused_place(index):
         view = ui()
@@ -231,6 +267,7 @@ def exercise_compact_primary(desk, folder, tokens, result, orca):
     wait(lambda: focused_place(options[-2][0]), 'Up focuses the previous available location')
     desk.send('key', 'Home')
     wait(lambda: focused_place(options[0][0]), 'Home returns keyboard focus to the first location')
+    speech_mark = cold_reader.checkpoint() if cold_reader else None
     for index, _ in options[1:]:
         desk.send('key', 'Down')
         wait(lambda: focused_place(index), 'Down focuses the next available location')
@@ -242,6 +279,9 @@ def exercise_compact_primary(desk, folder, tokens, result, orca):
         result['places_focus'] = actor.node('Downloads', focused=True)
     finally:
         actor.close()
+    if cold_reader:
+        result['places_downloads_speech'] = cold_reader.hear(speech_mark, 'Downloads', timeout=12)
+        result['checks'].append('Orca announces the Places button, favorite control and focused Downloads location')
     result['checks'].append('keyboard navigation reveals Locations rows and AT-SPI sees the Downloads focus')
     desk.send('key', 'Return')
     wait(lambda: at(folder.parent/'Downloads') and not ui().get('compactPlacesOpen') and ui()['listingFocused'],
@@ -250,12 +290,12 @@ def exercise_compact_primary(desk, folder, tokens, result, orca):
 
     desk.send('key', 'ctrl+d')
     wait(lambda: files()['current_favorite'], 'the actual keyboard adds Downloads to Favorites')
-    APPLICATION['navigate'](desk, folder)
+    navigate(folder)
     wait(lambda: at(folder) and ui()['listingFocused'], 'Documents is ready to become a second favorite')
     desk.send('key', 'ctrl+d')
     favorites = [str(folder.parent/'Downloads'), str(folder)]
     wait(lambda: [row['path'] for row in files()['favorites']] == favorites, 'both private folders are saved')
-    APPLICATION['navigate'](desk, folder.parent/'Downloads')
+    navigate(folder.parent/'Downloads')
     wait(lambda: at(folder.parent/'Downloads') and ui()['listingFocused'], 'the original Downloads is active again')
     desk.click(window, ui()['compactPlacesButton'])
     wait(lambda: ui()['compactPlacesOpen'] and ui()['favoriteToggle']['focused'],
@@ -282,7 +322,7 @@ def exercise_compact_primary(desk, folder, tokens, result, orca):
     result['checks'].append('the same Tab path goes from Favorites to Locations without changing the saved folder')
 
     missing = folder/'not-present'
-    APPLICATION['navigate'](desk, missing)
+    navigate(missing)
     wait(lambda: (state := at(missing)) and state['error'] and not ui()['favoriteToggle']['enabled'],
          'an unreadable folder leaves the favorite button unavailable')
     desk.click(window, ui()['compactPlacesButton'])
@@ -300,7 +340,7 @@ def exercise_compact_primary(desk, folder, tokens, result, orca):
     desk.click(window, home['geometry'])
     wait(lambda: at(folder.parent) and not ui().get('compactPlacesOpen') and ui()['listingFocused'],
          'choosing Home closes the drawer and restores list focus')
-    APPLICATION['navigate'](desk, destination)
+    navigate(destination)
     wait(lambda: at(destination) and ui()['listingFocused'], 'Ctrl+L and Enter navigate from the compact address')
     result['checks'].append('Places and the address field navigate the original file window')
 
@@ -401,7 +441,7 @@ def exercise_compact_primary(desk, folder, tokens, result, orca):
     wait(lambda: not ui()['queueVisible'], 'the queue withdraws from the original window')
     result['checks'].append('the file task queue remains reachable at the compact width')
 
-    APPLICATION['navigate'](desk, destination)
+    navigate(destination)
     wait(lambda: at(destination) and ui()['listingFocused'], 'file list is ready before the Actions resize')
     desk.send('key', 'End')
     selected = wait(lambda: state if (state := at(destination)) and state['selected_rows'] else None,
@@ -431,7 +471,8 @@ def exercise_compact_primary(desk, folder, tokens, result, orca):
     compact_frame = dict(x=0, y=0, width=window['width'], height=window['height'])
     result['places_before_expansion'] = ui()['places']
     if orca:
-        result['orca_startup'] = orca.start(key_echo=False)
+        if 'orca_startup' not in result:
+            result['orca_startup'] = orca.start(key_echo=False)
         speech_mark = orca.checkpoint()
     primary = resize(1280, 800)
 
@@ -484,12 +525,18 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--compact-primary', action='store_true')
     parser.add_argument('--places-orca-runtime', type=Path, help='verify spoken file-list focus after Places expansion')
+    parser.add_argument('--orca-from-start', action='store_true', help='run the entire keyboard flow with Orca already active')
+    parser.add_argument('--home-relative-addresses', action='store_true', help='type addresses with ~/ in the compact flow')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     if args.installed_bundle and not args.compact_primary:
         parser.error('--installed-bundle requires --compact-primary')
     if args.places_orca_runtime and not args.compact_primary:
         parser.error('--places-orca-runtime requires --compact-primary')
+    if args.orca_from_start and not args.places_orca_runtime:
+        parser.error('--orca-from-start requires --places-orca-runtime')
+    if args.home_relative_addresses and not args.compact_primary:
+        parser.error('--home-relative-addresses requires --compact-primary')
     report = Path(tempfile.mkdtemp(prefix='files-initial-layout-', dir=ROOT/'.local/verification'))
     print(report, flush=True)
     run, home = report/'live', report/'home'
@@ -499,7 +546,8 @@ def main():
         (home/'Downloads').mkdir()
         (home/'Desktop').mkdir(mode=0o000)
     paths = ('files/main.py', 'files/Files.qml', 'scripts/output_observer.py', 'ui/tokens.json')
-    result = dict(passed=False, remote=args.remote_input, compact_primary=args.compact_primary, checks=[])
+    result = dict(passed=False, remote=args.remote_input, compact_primary=args.compact_primary,
+                  orca_from_start=args.orca_from_start, home_relative_addresses=args.home_relative_addresses, checks=[])
     try:
         product, bundle, launch = ROOT, None, SESSION.launch
         if args.installed_bundle:
@@ -531,6 +579,8 @@ def main():
                     orca = OrcaSpeech(args.places_orca_runtime, session, run)
                     result['orca_runtime'] = str(args.places_orca_runtime)
                     cleanup.callback(lambda: result.update(orca_cleanup=orca.close(wake=lambda: desk.send('key', 'Shift_L'))))
+                    if args.orca_from_start:
+                        result['orca_startup'] = orca.start(key_echo=False, debug=False)
                 if args.compact_primary:
                     tokens = json.loads((product/'ui/tokens.json').read_text())
                     exercise_compact_primary(desk, folder, tokens, result, orca)
