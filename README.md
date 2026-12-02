@@ -283,6 +283,8 @@ PID 解析所属的 logind 会话，只接收该会话的 Lock 信号。绑定�
 
 从主屏窗口边缘调整大小时，拔插虚拟副屏后可以继续拖动。松手后，窗口按主屏当前工作区调整位置。若正在调整的窗口位于断开的副屏，窗口迁回主屏并结束这次缩放。[窗口缩放与拔插验证](docs/verification/2026-11-19-m1-virtual-output-hotplug.md#按住窗口边缘缩放时拔插副屏)
 
+Wayland 窗口松手后仍在等待最终画面时，副屏拔插会保留已显示的尺寸和缩放锚点。窗口所在屏幕消失时，旧画面和锚点一起迁回主屏。最终画面到达后按当前工作区调整。[晚到的缩放画面验证](docs/verification/2026-11-19-m1-virtual-output-hotplug.md#松手后等待缩放画面时拔插副屏)
+
 会话运行时可在 **System Settings → Displays** 用 **Primary display scale** 和 **Secondary display scale** 分别选取 100%、125%、150% 或 200%，再点击一次 **Apply** 试用。副屏断开时仍可调整主屏缩放。新画面呈现后有 15 秒选择 **Keep**，也可以按 Esc 恢复。两侧物理像素尺寸由宿主窗口决定。[实时缩放验证](docs/verification/2026-11-19-m1-live-virtual-output-scale.md)
 
 双屏连接时，**Displays** 按实际逻辑尺寸和相对位置绘制布局图。原生会话可点选屏幕并跳到对应的缩放控件。远程会话可查看当前布局。
