@@ -515,10 +515,57 @@ def exercise(desk, base, commands, selection_binary, record, *, keyboard=False, 
 
             desk.send('key', 'Down', 'End')
             a11y.node(ALPHA, focused=True)
+            opening = ui.center()['opening']
+            output = desk.state()['outputs'][0]
+            original_size = (output['width'], output['height'])
+
+            def resize(width, height):
+                desk.send('windowsize', '--sync', desk.session['host_window'], width, height)
+                wait(lambda: (desk.state()['outputs'][0]['width'], desk.state()['outputs'][0]['height'])
+                     == (width, height) and ui.panel()['width'] == width, 'the isolated host presents the new size')
+
+            def focused_paint(reference=None):
+                observed = {}
+
+                def visible():
+                    item = a11y.find(ALPHA, focused=True)
+                    popup = control.request('metrics').get('shell_popup_geometry')
+                    history = ui.view()
+                    viewport, selected = history.get('list_viewport'), history.get('selected')
+                    observed.update(item=item, popup=popup, viewport=viewport, selected=selected)
+                    if not item or not popup or ui.center()['opening'] != opening:
+                        return None
+                    if viewport and selected and not (
+                            viewport['y'] <= selected['y'] < selected['y'] + selected['height']
+                            <= viewport['y'] + viewport['height']):
+                        return None
+                    x, y, w, h = item['rect']
+                    if not (popup['x'] <= x < x + w <= popup['x'] + popup['width']
+                            and popup['y'] <= y < y + h <= popup['y'] + popup['height']):
+                        return None
+                    frame = capture(desk.session['display'], desk.session['xauthority'], None,
+                                    desk.session['host_window'])
+                    if x + w > frame.width or y + h > frame.height:
+                        return None
+                    pixels = [frame.getpixel((x + w - 14, row)) for row in (y + 5, y + h - 6)]
+                    observed['pixels'] = pixels
+                    return pixels if reference is None or pixels == reference else None
+
+                try:
+                    return wait(visible, 'the same focused clipboard row is wholly painted inside the popup')
+                except AssertionError as error:
+                    raise AssertionError(f'{error}: {observed}') from error
+
+            paint = focused_paint()
+            resize(320, 240)
+            focused_paint(paint)
+            resize(640, 480)
+            focused_paint(paint)
             desk.send('key', 'Return')
             wait(lambda: not ui.center().get('visible'), 'keyboard copy closes the popup')
+            resize(*original_size)
             paste_text(ALPHA)
-            record('End scrolls to an older focused item and Return restores its original text')
+            record('the older result stays fully visible across compact resize and Return restores its original text')
 
             ui.open()
             ui.click('search')

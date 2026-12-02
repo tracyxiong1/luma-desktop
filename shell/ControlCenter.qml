@@ -80,6 +80,13 @@ Popup {
         }
         if (!ancestor) return
         if (inDeviceList) revealIn(deviceScroll, item)
+        const clipboardList = clipboardPage.list
+        if (activePage === clipboardPage && item === clipboardList.currentItem) {
+            // Resize can clip the focused delegate inside the list even after
+            // the outer page scrolls. Settle the inner list before mapping it.
+            clipboardList.positionViewAtIndex(clipboardList.currentIndex, ListView.Contain)
+            clipboardList.forceLayout()
+        }
         revealIn(viewport, item)
     }
     function revealIn(flick, item) {
@@ -119,6 +126,7 @@ Popup {
             activation_pending: clipboardPage.activationPending,
             matches: clipboardPage.list.count, enable: popupBox(clipboardPage.enableBox),
             clear: popupBox(clipboardPage.clearButton), search: popupBox(clipboardPage.searchField),
+            list_viewport: popupBox(clipboardPage.list), selected: popupBox(clipboardPage.list.currentItem),
             first: popupBox(clipboardPage.list.itemAtIndex(0)), back: popupBox(clipboardPage.backButton)}
     }
     function openClipboard() {
