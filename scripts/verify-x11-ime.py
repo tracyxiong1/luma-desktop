@@ -171,7 +171,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--gtk3', choices=('system', 'luma'), default='system')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    product, manifest, launch = ROOT, None, SESSION['launch']
+    if args.installed_bundle:
+        product, manifest, launch = SESSION['installed_launch'](*args.installed_bundle)
     base = Path(tempfile.mkdtemp(prefix='x11-ime-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     run, home = base/'live', base/'home'
@@ -181,8 +185,14 @@ def main():
     sources = [Path(__file__), *[ROOT/p for p in ('scripts/run-session.py', 'scripts/launch-ime.py',
                'scripts/verify-session-profile.py', 'scripts/validation_dock.py', 'scripts/validation_remote.py',
                'tests/clients/gtk_probe.py', 'dependencies/ime-host-packages.tsv')]]
-    result = dict(passed=False, remote=args.remote_input, gtk3=args.gtk3, checks=[],
-                  source_sha256={str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources})
+    source_sha256 = {}
+    for source in sources:
+        relative = source.relative_to(ROOT)
+        live_source = source if source == Path(__file__) else product/relative
+        source_sha256[str(relative)] = hashlib.sha256(live_source.read_bytes()).hexdigest()
+    result = dict(passed=False, remote=args.remote_input, gtk3=args.gtk3, checks=[], source_sha256=source_sha256)
+    if manifest:
+        result['bundle'] = {key: manifest[key] for key in ('name', 'commit', 'profile')}
 
     def record(name):
         result['checks'].append(name)
@@ -190,7 +200,9 @@ def main():
 
     try:
         flags = ('--with-x11', '--with-ime', '--with-x11-ime', '--gtk3', args.gtk3)
-        with SESSION['launch'](run, home, None, remote=args.remote_input, extra_args=flags) as (process, session):
+        if manifest:
+            flags += ('--profile', manifest['profile'])
+        with launch(run, home, None, remote=args.remote_input, extra_args=flags) as (process, session):
             result['core_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
                 seat = RemoteInput(session, run, control) if args.remote_input else None

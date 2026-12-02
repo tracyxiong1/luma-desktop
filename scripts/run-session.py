@@ -58,6 +58,7 @@ SHELL_STARTUP_TIMEOUT_NS = 10_000_000_000
 SHELL_PROBE_TIMEOUT_NS = 5_000_000_000
 SHELL_HEALTH_RESET_NS = 10_000_000_000
 SHELL_RESTART_GRACE_NS = 2_000_000_000
+IME_RESTART_GRACE_NS = 2_000_000_000
 SHELL_RESTART_LIMIT = 5
 
 
@@ -1624,6 +1625,7 @@ def launch_generation(parser, args, core_recovery=None):
         manifest["shell_ready_ns"] = None
         manifest["ime_restarts"] = 0
         manifest["ime_status"] = "running" if ime else "disabled"
+        manifest["ime_last_exit"] = None
         manifest["widgets"] = widget_host.state() if widget_host else {"status": "disabled"}
         save_manifest()
         if not core_recovery:
@@ -1639,6 +1641,7 @@ def launch_generation(parser, args, core_recovery=None):
         last_shell_check_ns = time.monotonic_ns()
         ime_restarts = []
         ime_circuit_open = False
+        ime_restart_deadline_ns = None
         remote_restarts = []
         remote_circuit_open = initial_remote_status in ('restart_limited', 'source_blocked')
         core_probe_sent_ns = None
@@ -1866,9 +1869,16 @@ def launch_generation(parser, args, core_recovery=None):
                 ime_restart_requested = False
                 ime_restarts.clear()
                 ime_circuit_open = False
-                if ime and ime.poll() is None:
+                if ime and ime.poll() is None and ime_restart_deadline_ns is None:
+                    ime_restart_deadline_ns = time.monotonic_ns() + IME_RESTART_GRACE_NS
                     ime.terminate()
-            if ime and ime.poll() is not None and not ime_circuit_open:
+                    manifest['ime_status'] = 'restarting'
+                    save_manifest()
+            ime_exit = ime.poll() if ime else None
+            if ime_exit is not None and not ime_circuit_open:
+                reason = 'restart_requested' if ime_restart_deadline_ns is not None else 'process_exit'
+                manifest['ime_last_exit'] = dict(pid=ime.pid, exit_code=ime_exit, reason=reason)
+                ime_restart_deadline_ns = None
                 now = time.monotonic()
                 ime_restarts = [stamp for stamp in ime_restarts if now - stamp < 10]
                 if len(ime_restarts) < 5:
@@ -1886,9 +1896,14 @@ def launch_generation(parser, args, core_recovery=None):
                     ime_circuit_open = True
                     manifest['ime_status'] = 'restart_limited'
                     save_manifest()
-            elif ime and ime.poll() is None and manifest['ime_status'] != 'running':
-                manifest['ime_status'] = 'running'
-                save_manifest()
+            elif ime and ime_exit is None:
+                if ime_restart_deadline_ns is not None:
+                    # Repeated restart requests leave the original deadline intact.
+                    if time.monotonic_ns() >= ime_restart_deadline_ns:
+                        ime.kill()
+                elif manifest['ime_status'] != 'running':
+                    manifest['ime_status'] = 'running'
+                    save_manifest()
             if args.with_x11_ime:
                 target = None
                 if (xwayland_state['xwayland_status'] == 'running' and ime.poll() is None
