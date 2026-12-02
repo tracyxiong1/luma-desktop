@@ -120,9 +120,9 @@ ApplicationWindow {
             .map(output => [output.name, output.width, output.height, output.scale].join(":")).join(";")
         function finishOutputReset() { resettingForOutput = false }
         onOutputLayoutChanged: {
-            if (!keyboardAnchor) return
+            if (!keyboardAnchor && !pointerAnchor) return
             // The compositor retires the old popup role when it relays out the Dock.
-            // Present the passive hint again based on the current local focus.
+            // Present the passive hint again from its current hover or keyboard anchor.
             resettingForOutput = true
             Qt.callLater(finishOutputReset)
         }

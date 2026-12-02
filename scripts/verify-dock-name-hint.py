@@ -26,7 +26,7 @@ LONG = ('org.luma.LongDockLabel.desktop', 'Studio Notebook for Field Recordings'
 NOTES = 'org.luma.Probe'
 
 
-def exercise(desk, position, size, scale, report, record, *, cycle_output):
+def exercise(desk, position, size, scale, report, record, *, cycle_output, pointer_resize):
     width, height = size
 
     def ui():
@@ -139,6 +139,41 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output):
     record('the full name is painted beside the compact Dock with no pointer grab or focus change',
            geometry=shown, pixels=crop, changed_pixels_box=delta)
 
+    if pointer_resize:
+        panel = dock()
+        old_button = entry(LONG[0])['geometry']
+        width = 800
+        output = configure_output(width, height, scale)
+        wait(lambda: presented_size() and (current := dock()) and current['id'] == panel['id']
+             and (current['x'], current['y']) == (panel['x'], panel['y'])
+             and entry(LONG[0])['geometry'] == old_button,
+             'widening the output leaves the original button under the stationary pointer')
+        assert desk.control.request('metrics')['pointer_window'] == panel['id']
+        # Leave time for the compositor and Qt to apply the new popup role.
+        time.sleep(.9)
+        layout = wait(lambda: box if (box := hint()).get('text') == LONG[1] else None,
+                      'the hovered name stays visible after the output is widened')
+        crop = sample_logical(layout)
+        with_hint = frame()
+        assert with_hint.size == (round(width*scale), round(height*scale))
+        with_hint.save(report/'dock-pointer-hint-after-resize.png')
+        notes = desk.window(NOTES)
+        move(notes['x']+100, notes['y']+106)
+        wait(lambda: desk.control.request('metrics')['pointer_window'] == window['id'] and not hint(),
+             'the pointer moves to the original application and hides the hint')
+
+        def cleared():
+            delta = ImageChops.difference(with_hint.crop(crop), frame().crop(crop)).getbbox()
+            if delta and delta[2]-delta[0] > (crop[2]-crop[0])/2 and delta[3]-delta[1] >= 12:
+                return delta
+
+        delta = wait(cleared, 'the widened frame contained the real pointer hint pixels')
+        assert desk.window(NOTES)['id'] == window['id'] and desk.window(NOTES)['active']
+        record('widening the output keeps the pointer hint painted over the same Dock app',
+               configuration=output['presented_configuration_id'], geometry=layout, pixels=crop,
+               changed_pixels_box=delta)
+        return
+
     hover(SHORT[0])
     if position == 'bottom' and width > 320:
         wait(lambda: not hint(), 'the truncated name hint closes when leaving its entry')
@@ -162,9 +197,11 @@ def exercise(desk, position, size, scale, report, record, *, cycle_output):
 
     wait(lambda: current_menu().get('native_focused') and not hint(), 'the real Dock menu replaces the passive hint')
     desk.send('key', 'Escape')
-    wait(lambda: not current_menu().get('visible'), 'Escape closes the actual menu')
+    wait(lambda: not current_menu().get('visible') and not desk.control.request('metrics')['pointer_grabbed'],
+         'Escape closes the actual menu and releases its pointer grab')
     move(window['x']+100, window['y']+106)
-    wait(lambda: not hint(), 'leaving the Dock clears its tooltip')
+    wait(lambda: desk.control.request('metrics')['pointer_window'] == window['id'] and not hint(),
+         'the pointer actually leaves the Dock for the original app')
     assert desk.window(NOTES)['id'] == window['id'] and desk.window(NOTES)['active']
     record('right click opens the standard menu and leaving the Dock restores the original app context')
 
@@ -301,17 +338,21 @@ def main():
     parser.add_argument('--scale', default=1.5, type=float, choices=(1, 1.25, 1.5, 2))
     parser.add_argument('--cycle-output', action='store_true',
                         help='change both size and scale of a standard output while a Dock name is visible')
+    parser.add_argument('--pointer-resize', action='store_true',
+                        help='widen the output while the pointer stays over the same left Dock button')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     if args.narrow and args.remote_input:
         parser.error('--narrow uses a native output below the remote size minimum')
     if args.narrow and args.cycle_output:
         parser.error('--cycle-output requires the standard-size starting output')
+    if args.pointer_resize and (args.narrow or args.cycle_output or args.dock_position != 'left'):
+        parser.error('--pointer-resize requires a standard-size left Dock')
     size = (320, 360) if args.narrow else (640, 480)
     base = Path(tempfile.mkdtemp(prefix='dock-name-hint-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     result = dict(passed=False, position=args.dock_position, size=size, scale=args.scale, scheme=args.scheme,
-                  remote=args.remote_input, cycle_output=args.cycle_output, checks=[])
+                  remote=args.remote_input, cycle_output=args.cycle_output, pointer_resize=args.pointer_resize, checks=[])
 
     def record(name, **details):
         result['checks'].append(dict(name=name, **details))
@@ -350,7 +391,8 @@ def main():
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
                     exercise(SESSION['Desktop'](run, session, control, remote), args.dock_position,
-                             size, args.scale, base, record, cycle_output=args.cycle_output)
+                             size, args.scale, base, record, cycle_output=args.cycle_output,
+                             pointer_resize=args.pointer_resize)
                 finally:
                     if remote:
                         remote.close(control)
