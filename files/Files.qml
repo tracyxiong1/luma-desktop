@@ -23,6 +23,7 @@ ApplicationWindow {
     header: Luma.WindowTitleBar { id: chrome; targetWindow: root; appearance: theme; modalBlocked: root.chromeBlocked || placesDrawer.visible || actionsMenu.visible }
     onCompactWidthChanged: if (!compactWidth) {
         placesDrawer.close()
+        actionsMenu.returnFocusToList = actionsMenu.opened
         actionsMenu.close()
     }
     function fitToOutput() {
@@ -1496,8 +1497,15 @@ ApplicationWindow {
     Action { id: newWindowAction; text: "New Window"; onTriggered: fileWindows.newWindow(browser) }
     component CompactActionItem: MenuItem {
         hoverEnabled: false
-        Keys.onDownPressed: actionsMenu.focusStep(1)
-        Keys.onUpPressed: actionsMenu.focusStep(-1)
+        Keys.onDownPressed: actionsMenu.focusFrom(actionsMenu.currentIndex + 1, 1)
+        Keys.onUpPressed: actionsMenu.focusFrom(actionsMenu.currentIndex - 1, -1)
+        Keys.onPressed: event => {
+            if (event.key === Qt.Key_Home || event.key === Qt.Key_End) {
+                const first = event.key === Qt.Key_Home
+                actionsMenu.focusFrom(first ? 0 : actionsMenu.count - 1, first ? 1 : -1)
+                event.accepted = true
+            }
+        }
     }
     Drawer {
         id: placesDrawer
@@ -1968,9 +1976,10 @@ ApplicationWindow {
                     margins: 8
                     width: Math.min(256, root.width - 16)
                     height: Math.min(implicitHeight, root.contentItem.height - 16)
-                    function focusStep(direction) {
-                        for (let step = 1; step <= count; ++step) {
-                            const index = (currentIndex + step * direction + count) % count
+                    property bool returnFocusToList: false
+                    function focusFrom(start, direction) {
+                        for (let step = 0; step < count; ++step) {
+                            const index = (start + step * direction + count) % count
                             const candidate = itemAt(index)
                             if (!candidate || !candidate.text || !candidate.enabled || !candidate.visible) continue
                             currentIndex = index
@@ -1979,9 +1988,14 @@ ApplicationWindow {
                             break
                         }
                     }
-                    onOpened: {
-                        currentIndex = -1
-                        focusStep(1)
+                    onOpened: focusFrom(0, 1)
+                    onClosed: {
+                        if (!returnFocusToList) return
+                        returnFocusToList = false
+                        Qt.callLater(function() {
+                            if (root.active && !root.compactWidth && !root.chromeBlocked)
+                                root.focusFiles()
+                        })
                     }
                     CompactActionItem { objectName: "newFolderTask"; action: newFolderAction }
                     CompactActionItem { action: openWithAction }
@@ -1996,7 +2010,7 @@ ApplicationWindow {
                     MenuSeparator {}
                     CompactActionItem { objectName: "undoTask"; action: undoAction }
                     CompactActionItem { objectName: "taskHistory"; action: historyAction }
-                    CompactActionItem { action: newWindowAction }
+                    CompactActionItem { objectName: "newWindowTask"; action: newWindowAction }
                 }
             }
             Button { id: copyTask; visible: !root.compactWidth; action: copyAction }

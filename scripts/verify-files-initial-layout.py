@@ -194,14 +194,17 @@ def exercise_compact_primary(desk, folder, result):
     wait(lambda: not ui().get('previewVisible') and ui()['listingFocused'], 'closing Quick Preview returns to the selected list')
     result['checks'].append('Quick Preview reads the original file and returns focus on the compact output')
 
-    desk.send('key', 'ctrl+l')
-    wait(lambda: ui()['address']['focused'], 'the address field has keyboard focus')
-    for _ in range(32):
-        if ui()['compactPlacesButton']['focused']:
-            break
-        desk.send('key', 'Tab')
-        time.sleep(.12)
-    wait(lambda: ui()['compactPlacesButton']['focused'], 'Tab reaches the original Places button')
+    def toolbar_focus(control):
+        desk.send('key', 'ctrl+l')
+        wait(lambda: ui()['address']['focused'], 'the address field has keyboard focus')
+        for _ in range(32):
+            if ui()[control]['focused']:
+                return
+            desk.send('key', 'Tab')
+            time.sleep(.12)
+        wait(lambda: ui()[control]['focused'], f'Tab reaches {control}')
+
+    toolbar_focus('compactPlacesButton')
     desk.send('key', 'space')
     wait(lambda: ui()['compactPlacesOpen'] and ui()['favoriteToggle']['focused'],
          'Space opens Places and focuses the star')
@@ -297,11 +300,46 @@ def exercise_compact_primary(desk, folder, result):
     wait(lambda: at(destination) and ui()['listingFocused'], 'Ctrl+L and Enter navigate from the compact address')
     result['checks'].append('Places and the address field navigate the original file window')
 
-    desk.click(window, ui()['compactActionsButton'])
-    entry = wait(lambda: next((row['geometry'] for row in ui().get('compactActions', [])
-                              if row['name'] == 'newFolderTask' and row['geometry']['enabled']), None),
-                 'New Folder is available in the compact actions menu')
-    desk.click(window, entry)
+    toolbar_focus('compactActionsButton')
+    desk.send('key', 'space')
+    wait(lambda: ui()['compactActionsOpen'], 'Space opens the compact Actions menu')
+
+    def focused_action(name):
+        return next((row for row in ui()['compactActions'] if row['name'] == name and row['geometry']['focused']
+                     and row['geometry']['enabled'] and row['inView']), None)
+
+    actor = Accessibility(desk.session, desk.run)
+    try:
+        wait(lambda: actor.request('retarget', pid=window['pid']), 'the original Files AT-SPI application is available')
+        actor.node('New Folder…', focused=True)
+        desk.send('key', 'End')
+        result['actions_end_focus'] = actor.node('New Window', focused=True)
+        result['actions_end_geometry'] = wait(lambda: focused_action('newWindowTask'),
+                                              'End reveals the final command in the viewport')
+        if not desk.remote:
+            screenshot = desk.run/'compact-actions-keyboard.png'
+            capture(desk.session['display'], desk.session['xauthority'], screenshot, desk.session['host_window'])
+            result['actions_screenshot'] = str(screenshot.relative_to(ROOT))
+        desk.send('key', 'Up')
+        wait(lambda: focused_action('taskHistory'), 'Up reaches the previous enabled command')
+        desk.send('key', 'Home')
+        result['actions_home_focus'] = actor.node('New Folder…', focused=True)
+        wait(lambda: focused_action('newFolderTask'), 'Home reveals the first command in the viewport')
+        desk.send('key', 'Down')
+        wait(lambda: focused_action('taskHistory'), 'Down skips the disabled file commands and separators')
+        desk.send('key', 'Home')
+        wait(lambda: focused_action('newFolderTask'), 'the first available command is focused again')
+    finally:
+        actor.close()
+    result['checks'].append('Home and End focus the first and final enabled compact Actions in AT-SPI')
+    desk.send('key', 'Escape')
+    wait(lambda: not ui()['compactActionsOpen'] and ui()['compactActionsButton']['focused'] and at(destination),
+         'Escape closes Actions and returns to its original button')
+    result['checks'].append('Escape restores the original Actions button and preserves the original folder')
+    desk.send('key', 'space')
+    wait(lambda: ui()['compactActionsOpen'] and focused_action('newFolderTask'),
+         'the original button reopens Actions at the first available command')
+    desk.send('key', 'Return')
     wait(lambda: ui()['operationVisible'] and ui()['operationKind'] == 'mkdir' and ui()['destination']['focused'],
          'the genuine New Folder dialog receives its named input')
     desk.send('type', '--clearmodifiers', '--', 'Compact folder')
@@ -315,6 +353,26 @@ def exercise_compact_primary(desk, folder, result):
     desk.send('key', 'Escape')
     wait(lambda: not ui()['queueVisible'], 'the queue withdraws from the original window')
     result['checks'].append('the file task queue remains reachable at the compact width')
+
+    APPLICATION['navigate'](desk, destination)
+    wait(lambda: at(destination) and ui()['listingFocused'], 'file list is ready before the Actions resize')
+    desk.send('key', 'End')
+    selected = wait(lambda: state if (state := at(destination)) and state['selected_rows'] else None,
+                    'the original folder is selected before the Actions resize')['selected_rows']
+    toolbar_focus('compactActionsButton')
+    desk.send('key', 'space')
+    wait(lambda: ui()['compactActionsOpen'], 'the real Actions menu is open during expansion')
+    desk.send('key', 'End')
+    wait(lambda: focused_action('newWindowTask'), 'the last command is focused before expansion')
+    resize(1280, 800)
+    wait(lambda: not ui()['compactWidth'] and not ui()['compactActionsOpen'] and ui()['listingFocused'],
+         'expansion closes Actions and returns keyboard focus to the main file list')
+    assert at(destination)['selected_rows'] == selected
+    assert desk.window(APP_ID)['id'] == original['id']
+    result['checks'].append('expanding with Actions open restores the original list selection and focus')
+    primary = resize(640, 480)
+    window = wait(lambda: window_fits(primary['work_area']) and ui()['compactWidth'] and desk.window(APP_ID),
+                  'the same Files window returns to its compact size')
 
     desk.click(window, ui()['compactPlacesButton'])
     wait(lambda: ui().get('compactPlacesOpen'), 'the Places drawer is open during the next resize')
