@@ -137,7 +137,7 @@ def exercise_live_commands(desk, a11y, record, result, panel, open_commands, gtk
                else 'shrinking revokes held keypad Enter and the original command accepts fresh keypad input')
 
 
-def exercise(desk, a11y, orca, record, xwayland, compact_result=None, live_result=None):
+def exercise(desk, a11y, orca, record, xwayland, compact_result=None, live_result=None, typeahead=False):
     def panel():
         return SESSION['read'](desk.run/'shell-state.json').get('top_panel', {})
 
@@ -215,6 +215,47 @@ def exercise(desk, a11y, orca, record, xwayland, compact_result=None, live_resul
     endpoint = wait(lambda: gtk_window().get('gtk_menu'), 'the original window provides menu and action paths')
     assert endpoint['application_actions'] and endpoint['window_actions']
     wait(lambda: menu().get('window') == str(window['id']) and menu().get('visible'), 'GTK 4 App Menu is visible')
+    if typeahead:
+        open_root(keyboard=True)
+        desk.send('key', 'Down')
+        wait(lambda: menu().get('selection') == 1, 'the Commands submenu is focused')
+        turn_page('Right', 1, 'Commands')
+        opening = menu()['opening']
+        original_title = title()
+        for edge, command, confirm, letter in (
+                ('End', 'Command 16', 'Return', 'z'),
+                ('Home', 'Command 01', 'KP_Enter', 'u')):
+            desk.send('key', edge)
+            a11y.node(command, 'menu item', focused=True)
+            desk.send('keydown', confirm)
+            try:
+                wait(lambda: desk.control.request('metrics')['system_keys']['physical_keys'] == 1,
+                     f'{confirm} is held before searching for {letter}')
+                desk.send('key', letter)
+                a11y.node(command, 'menu item', focused=True)
+            finally:
+                desk.send('keyup', confirm)
+            wait(lambda: desk.control.request('metrics')['system_keys']['physical_keys'] == 0,
+                 f'{confirm} releases after searching for {letter}')
+            current = gtk_window()
+            view = menu()
+            assert (current['title'], current['id'], view['opening'], view['opened']) == (
+                original_title, window['id'], opening, True
+            ), dict(title=current['title'], window=current['id'], opening=view['opening'], opened=view['opened'])
+            a11y.node(command, 'menu item', focused=True)
+            record('searching by label cancels held confirmation without changing focus',
+                   letter=letter, command=command, key=confirm, opening=opening, window=current['id'])
+        desk.send('key', 'KP_Enter')
+        wait(lambda: title() == 'GTK 4 command 01' and gtk_window()['id'] == window['id']
+             and not menu().get('opened'), 'fresh confirmation executes the selected command')
+        if desk.state()['dock_keyboard']['active']:
+            wait(lambda: panel().get('native_focused') and panel().get('selected_menu') == 'application',
+                 'keyboard focus returns to the opening Application Menu header')
+            desk.send('key', 'Escape')
+        wait(lambda: gtk_window()['active'] and not desk.state()['dock_keyboard']['active'],
+             'leaving the menu bar restores focus to the original GTK window')
+        record('a fresh confirmation executes the selected command and keyboard exit restores the original application')
+        return
     if live_result is not None:
         exercise_live_commands(desk, a11y, record, live_result, panel, open_commands, gtk_window)
         return
@@ -454,6 +495,7 @@ bus.call_sync(sys.argv[1], sys.argv[2], 'org.gtk.Actions', sys.argv[3],
     assert area[1] <= found['rect'][1] and found['rect'][1] + found['rect'][3] <= area[1] + area[3], (found, area)
     record('typing menu labels cycles enabled commands and selects a full name without submitting',
            matched='Command 16', bounds=found['rect'])
+
     desk.send('key', 'Home')
     first = focused_command('Command 01')
 
@@ -660,10 +702,12 @@ def main():
     modes.add_argument('--compact-commands', action='store_true',
                        help='check a scrolling GTK submenu above the Dock on a short virtual primary')
     modes.add_argument('--live-resize', action='store_true', help='keep the original GTK submenu open during resize')
+    modes.add_argument('--typeahead-confirmation', action='store_true',
+                       help='check that typing labels cancels held confirmation without changing selection')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
-    if (args.compact_commands or args.live_resize) and args.orca_runtime:
-        parser.error('geometry modes check AT-SPI without the Orca speech suite')
+    if (args.compact_commands or args.live_resize or args.typeahead_confirmation) and args.orca_runtime:
+        parser.error('focused modes check AT-SPI without the Orca speech suite')
     base = Path(tempfile.mkdtemp(prefix='gtk4-application-menu-', dir=ROOT/'.local/verification'))
     run, home = base/'session', base/'home'
     home.mkdir(mode=0o700)
@@ -679,6 +723,7 @@ def main():
                'dependencies/smithay/0024-x11-gtk-menu-properties.patch', 'scripts/x11_client_identity.py')
     result = dict(passed=False, remote=args.remote_input, orca=bool(args.orca_runtime), xwayland=args.xwayland,
                   compact_commands=args.compact_commands, live_resize=args.live_resize,
+                  typeahead_confirmation=args.typeahead_confirmation,
                   checks=[], source_sha256={
         path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in sources})
 
@@ -717,7 +762,7 @@ def main():
                         record('the private Orca and eSpeak NG runtime synthesize audio', speech=orca.start())
                     exercise(SESSION['Desktop'](run, session, control, remote), a11y, orca, record, args.xwayland,
                              compact_result=result if args.compact_commands else None,
-                             live_result=result if args.live_resize else None)
+                             live_result=result if args.live_resize else None, typeahead=args.typeahead_confirmation)
                 finally:
                     try:
                         a11y.close()

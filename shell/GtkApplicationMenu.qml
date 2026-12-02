@@ -118,6 +118,7 @@ Popup {
         if (/[\x00-\x1f\x7f-\x9f]/.test(event.text)) return false
         if (!event.text.trim() && !(event.key === Qt.Key_Space && labelPrefix)) return false
         if (event.isAutoRepeat) return true
+        list.currentItem?.cancel()
         const key = event.text.toLowerCase()
         let prefix = labelPrefix + key
         let index = findLabelPrefix(prefix, labelPrefix !== "")
