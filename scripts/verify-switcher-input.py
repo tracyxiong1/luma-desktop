@@ -385,19 +385,49 @@ def main():
         command('create 3 -1 0'); wait(lambda: raw(3), 'temporary candidate')
         fixture.wait_for_claims(control)
         doomed = raw(3)['id']
+        activate(doomed, 3)
         activate(raw(1)['id'], 1)
-        begin('windows')
-        for _ in range(4):
-            if selected()['window'] == doomed:
-                break
-            tap('grave')
-        assert selected()['window'] == doomed
+        preview = begin('windows')
+        assert selected()['window'] == doomed and len(preview['entries']) >= 3
+        before_keys = len(wire())
         command('destroy 3')
-        wait(lambda: all(entry['window'] != doomed for entry in switcher()['entries']), 'destroyed candidate pruned')
+        wait(lambda: window(doomed) is None, 'the selected native root has been destroyed')
+        result['after_selected_destroy'] = dict(before=preview, retired=switcher())
         assert client()['keyboard'] == 1 and raw(1)['active']
-        cancel()
-        assert window(doomed) is None
-        record('destroying the selected candidate prunes its ID without changing origin focus or resurrecting it')
+        up('Super_L')
+        clean_keys()
+        result['after_selected_destroy']['after_release'] = dict(
+            active=[row['id'] for row in state()['windows'] if row['active']], keyboard=client()['keyboard'])
+        assert not switcher()['active'] and raw(1)['active'] and client()['keyboard'] == 1
+        assert len(wire()) == before_keys
+        presses = client()['windows'][1]['keys']
+        tap('x')
+        wait(lambda: client()['windows'][1]['keys'] == presses + 1,
+             'fresh ordinary input still reaches the original window')
+        clean_keys()
+        record('releasing the original Super after the selected root closes keeps native focus',
+               destroyed=doomed, origin=raw(1)['id'])
+
+        current_check = 'native application fallback retains the selected application'
+        command('create 3 -1 0'); wait(lambda: raw(3), 'replacement root with a new identity')
+        fixture.wait_for_claims(control)
+        doomed = raw(3)['id']
+        activate(doomed, 3)
+        activate(notes['id'])
+        application_preview = begin()
+        assert selected()['application'] == raw_app and selected()['window'] == doomed
+        command('destroy 3')
+        def surviving_entry():
+            value = switcher()
+            return next((entry for entry in value['entries'] if entry['id'] == value['selected']
+                         and entry['application'] == raw_app and entry['window'] != doomed), None)
+
+        remaining = wait(surviving_entry, 'same application keeps a live representative')
+        assert switcher()['generation'] == application_preview['generation']
+        up('Super_L')
+        wait(lambda: window(remaining['window'])['active'], 'the surviving window of the chosen application gets focus')
+        clean_keys()
+        record('an application preview keeps its selected app when it still has another live window')
 
         current_check = 'ordinary modifier compatibility'
         activate(raw(1)['id'], 1)

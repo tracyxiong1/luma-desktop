@@ -215,12 +215,13 @@ impl Luma {
         if !self.switcher.active {
             return;
         }
-        let index = self
+        let selection = self
             .switcher
             .entries
             .iter()
-            .position(|entry| Some(entry.id) == self.switcher.selected)
-            .unwrap_or(0);
+            .enumerate()
+            .find(|(_, entry)| Some(entry.id) == self.switcher.selected)
+            .map(|(index, entry)| (index, entry.window));
         let app_mode = self.switcher.mode == "applications";
         let mut regrouped = false;
         self.switcher.entries.retain_mut(|entry| {
@@ -300,8 +301,19 @@ impl Luma {
             .iter()
             .any(|entry| Some(entry.id) == self.switcher.selected)
         {
-            self.switcher.selected =
-                Some(self.switcher.entries[index.min(self.switcher.entries.len() - 1)].id);
+            if selection.is_some_and(|(_, id)| {
+                !windows
+                    .iter()
+                    .any(|window| window["id"] == id && window["mapped"] == true)
+            }) {
+                // The old confirmation must never select a different app
+                // or window after the selected entry closes.
+                self.cancel_switcher();
+            } else {
+                let index = selection.map_or(0, |(index, _)| index);
+                self.switcher.selected =
+                    Some(self.switcher.entries[index.min(self.switcher.entries.len() - 1)].id);
+            }
         }
     }
 
@@ -353,10 +365,10 @@ impl Luma {
             .and_then(|entry| self.window_ids.iter().find(|(_, id)| **id == entry.window))
             .map(|(window, _)| window.clone());
         self.cancel_switcher_input();
-        self.discard_pending_ime_keys();
         let Some(window) = target else {
             return false;
         };
+        self.discard_pending_ime_keys();
         let leaving_workspace = !self.on_current_workspace(&window);
         // The confirmation owns the next focus. A plain workspace switch
         // would first send keyboard enter to that desktop's saved window.

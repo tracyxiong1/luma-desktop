@@ -70,7 +70,7 @@ class ModalWindows(STARTUP['StartupWindows']):
         self.x.XSync(self.display, 0)
 
 
-def exercise(desk, client, record):
+def exercise(desk, client, result, record):
     leader = client.input_only()
     other_leader = client.input_only()
 
@@ -130,6 +130,22 @@ def exercise(desk, client, record):
         assert {row['window']: row['name'] for row in preview['entries']}[tool_id] == 'Non-modal X11 tool'
         return preview
 
+    def close_selected(preview, xid, origin):
+        selected = next(row for row in preview['entries'] if row['id'] == preview['selected'])
+        assert selected['window'] == window(xid)['id'] and len(preview['entries']) >= 3
+        client.destroy(xid)
+        wait(lambda: not window(xid), 'the chosen X11 window disappears')
+        evidence = dict(before=preview, retired=switcher(), origin=window(origin)['id'], xid=xid)
+        result.setdefault('closed_selections', {})[preview['mode']] = evidence
+        return evidence
+
+    def check_released_selection(origin, evidence):
+        wait(lambda: desk.control.request('metrics')['system_keys']['physical_keys'] == 0,
+             'the original Super release reached the compositor')
+        evidence['active_after_release'] = [row['id'] for row in desk.state()['windows'] if row['active']]
+        assert evidence['active_after_release'] == [evidence['origin']] and not switcher()['active'], evidence
+        key_arrives(origin, 'q')
+
     desk.send('keydown', 'Super_L')
     try:
         preview = preview_tool(sibling)
@@ -156,7 +172,14 @@ def exercise(desk, client, record):
         desk.send('keyup', 'Super_L')
     wait(lambda: window(tool)['active'], 'Super release activates the independent X11 tool')
     key_arrives(tool, 'z')
-    client.destroy(tool)
+    activate(sibling, sibling)
+    desk.send('keydown', 'Super_L')
+    try:
+        closed = close_selected(preview_tool(sibling), tool, sibling)
+    finally:
+        desk.send('keyup', 'Super_L')
+    check_released_selection(sibling, closed)
+    record('closing the selected X11 tool cannot use the original Super release to focus another window')
     client.destroy(sibling)
     record('the same X11 tool reappears as a selectable window after becoming non-modal')
 
@@ -308,6 +331,19 @@ def exercise(desk, client, record):
         desk.send('keyup', 'Super_L')
     assert window(first)['active'] and window(unrelated)['id'] == target['id']
     record('a standalone XWayland application updates its fallback label and respects the UTF-8 byte limit')
+
+    activate(second, second)
+    activate(unrelated, unrelated)
+    activate(first, first)
+    desk.send('keydown', 'Super_L')
+    try:
+        desk.send('key', 'Tab')
+        preview = wait(lambda: model if (model := switcher())['active'] else None, 'application preview before closing')
+        closed = close_selected(preview, unrelated, first)
+    finally:
+        desk.send('keyup', 'Super_L')
+    check_released_selection(first, closed)
+    record('closing the selected X11 application cannot redirect the old release to a different application')
 
 
 @contextmanager
@@ -700,7 +736,7 @@ def main():
                         exercise_workspace_focus(desk, client, result, record, delayed=args.delayed_restore,
                                                  shell_recovery=args.shell_recovery)
                     else:
-                        exercise(desk, client, record)
+                        exercise(desk, client, result, record)
                 finally:
                     client.close()
                     if remote:
