@@ -6,9 +6,11 @@ import importlib.util
 import json
 import os
 from pathlib import Path
+import sys
 import time
 
 from control_client import ControlClient
+from releasectl import Releases
 from selection_fixture import SelectionFixture, build_client
 from validation import path_identity, wait
 from validation_dock import activate_window_menu
@@ -130,6 +132,62 @@ def exercise(base, home, desk, fixture, record):
     assert {batch['id'] for batch in state(2)['batches']} == previous
     assert {path.name for path in independent.iterdir()} == {external_file.name, raw_name}
     record('a mixed local and remote URI offer is rejected without admitting a batch')
+
+    locked, writable = home/'read-only-source', home/'writable-paste'
+    locked.mkdir()
+    writable.mkdir()
+    locked_file = locked/'readable.txt'
+    locked_file.write_bytes(b'copy remains available from read-only folders\x00')
+    locked.chmod(0o555)
+    try:
+        set_external(uri+b'\r\n')
+        navigate(locked, 2)
+        def locked_controls():
+            current = state(2)
+            ui = current['ui']
+            if (current['read_only'] and ui['path'] == str(locked) and ui['generation'] == current['generation']
+                    and not ui['busy'] and ui['listingFocused'] and ui['selectedRows'] == current['selected_rows'] == [0]):
+                return ui
+
+        ui = wait(locked_controls, 'the presented read-only folder has a focused selected file')
+        actions = {key: ui[key]['enabled'] for key in ('copyFiles', 'cutFiles', 'pasteFiles')}
+        generation = desk.control.request('metrics')['clipboard_generation']
+        desk.send('key', 'ctrl+x')
+        message = wait(lambda: text if (text := state(2).get('task_message')) in (
+            'Open a writable folder before cutting.', 'Cut 1 item.') else None, 'Files handles the Cut shortcut')
+        assert (actions, message) == ({'copyFiles': True, 'cutFiles': False, 'pasteFiles': False},
+                                     'Open a writable folder before cutting.'), (actions, message)
+        desk.send('key', 'shift+F10')
+        entries = wait(lambda: current['contextEntries'] if (current := state(2)['ui'])['contextVisible']
+                       and current['contextRow'] == 0 and current['contextEntries'] else None,
+                       'the read-only file menu opens')
+        assert {entry['text']: entry['geometry']['enabled'] for entry in entries if entry['text'] in ('Copy', 'Cut')} == {
+            'Copy': True, 'Cut': False}
+        desk.send('key', 'Escape')
+        wait(lambda: (current := state(2)['ui'])['listingFocused'] and not current['contextVisible'],
+             'the list receives input again after dismissing the file menu')
+        desk.send('key', 'ctrl+v')
+        wait(lambda: state(2).get('task_message') == 'Open a writable folder before pasting.',
+             'the Paste shortcut also reports the read-only destination')
+        assert {batch['id'] for batch in state(2)['batches']} == previous
+        assert desk.control.request('metrics')['clipboard_generation'] == generation
+        assert list(locked.iterdir()) == [locked_file]
+        navigate(writable, 2)
+        wait(lambda: state(2)['ui']['pasteFiles']['enabled'], 'pasting is available again in a writable folder')
+        paste_result(2, {'completed': 1})
+        assert (writable/external_file.name).read_bytes() == external_file.read_bytes()
+        assert external_file.exists()
+        record('read-only Cut and Paste preserve an external clipboard offer and leave the task queue untouched')
+
+        navigate(locked, 2)
+        copy_selected(2)
+        navigate(writable, 2)
+        paste_result(2, {'completed': 1})
+        assert (writable/locked_file.name).read_bytes() == locked_file.read_bytes()
+        assert (writable/locked_file.name).stat().st_ino != locked_file.stat().st_ino
+        record('Copy still transfers the selected read-only source into a writable folder')
+    finally:
+        locked.chmod(0o755)
 
     def click_box(box):
         desk.click(files.by_id(desk.control, second['id']), box)
@@ -264,7 +322,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    product, launcher, bundle = ROOT, None, None
+    profile = args.profile
+    if args.installed_bundle:
+        store, name = args.installed_bundle
+        releases = Releases(Path(store))
+        product, bundle = releases.validate(name)
+        profile = bundle['profile']
+        launcher = [sys.executable, '-B', str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
+                    'launch', '--bundle', name, '--']
     base = ROOT/'.local/verification'/f'files-clipboard-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
@@ -277,6 +345,10 @@ def main():
     sources = files.sources() | {path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in files_used}
     result = dict(passed=False, checks=[], source_sha256=sources,
                   input_mode='authenticated RFB' if args.remote_input else 'native XTEST')
+    result['product_sha256'] = {path: hashlib.sha256((product/path).read_bytes()).hexdigest()
+                                for path in ('files/Files.qml', 'files/tasks.py')}
+    if bundle:
+        result['bundle'] = bundle
 
     def record(name):
         result['checks'].append(dict(name=name, passed=True))
@@ -286,8 +358,11 @@ def main():
     reference_before = [path_identity(path) for path in references]
     try:
         with helpers.launch(run, home, base/'profile', remote=args.remote_input, demo=False,
-                            extra_args=('--profile', args.profile)) as (_, session):
+                            extra_args=('--profile', profile), session_root=product, launcher=launcher) as (_, session):
             result['running_core_sha256'] = session['compositor_build']['sha256']
+            if bundle:
+                binary_path = Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True)
+                assert binary_path == product/'target'/profile/'luma-compositor'
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
@@ -299,6 +374,9 @@ def main():
         assert [path_identity(path) for path in references] == reference_before
         record('isolated session stops and leaves the reference display intact')
         result['passed'] = True
+    except Exception as error:
+        result['error'] = str(error)
+        raise
     finally:
         (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
         print(base, flush=True)

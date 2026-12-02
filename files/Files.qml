@@ -226,7 +226,7 @@ ApplicationWindow {
         ContextAction {
             text: "Cut"
             included: !fileMenu.backgroundMenu
-            enabled: fileMenu.actions.transfer === true && browser.canCreateFolder
+            enabled: fileMenu.actions.transfer === true && cutFilesAction.enabled
             onTriggered: if (fileMenu.current()) fileTasks.cutFiles()
         }
         ContextAction {
@@ -256,7 +256,7 @@ ApplicationWindow {
         ContextAction {
             text: "Paste"
             included: fileMenu.backgroundMenu
-            enabled: fileClipboard.available && browser.canCreateFolder
+            enabled: pasteFilesAction.enabled
             onTriggered: if (fileMenu.current()) fileTasks.pasteFiles()
         }
         ContextAction {
@@ -1481,8 +1481,18 @@ ApplicationWindow {
     Action { id: newFolderAction; text: "New Folder…"; enabled: browser.canCreateFolder; onTriggered: root.taskDialog("mkdir") }
     Action { id: openWithAction; text: "Open With…"; enabled: copyAction.enabled; onTriggered: fileOpener.showSelected() }
     Action { id: copyFilesAction; text: "Copy Files"; enabled: copyAction.enabled; onTriggered: fileTasks.copyFiles() }
-    Action { id: cutFilesAction; text: "Cut Files"; enabled: copyAction.enabled; onTriggered: fileTasks.cutFiles() }
-    Action { id: pasteFilesAction; text: "Paste Files"; enabled: fileClipboard.available && !browser.busy; onTriggered: fileTasks.pasteFiles() }
+    Action {
+        id: cutFilesAction
+        text: "Cut Files"
+        enabled: copyFilesAction.enabled && browser.canCreateFolder && !browser.busy
+        onTriggered: fileTasks.cutFiles()
+    }
+    Action {
+        id: pasteFilesAction
+        text: "Paste Files"
+        enabled: fileClipboard.available && browser.canCreateFolder && !browser.busy
+        onTriggered: fileTasks.pasteFiles()
+    }
     Action { id: newWindowAction; text: "New Window"; onTriggered: fileWindows.newWindow(browser) }
     component CompactActionItem: MenuItem {
         hoverEnabled: false

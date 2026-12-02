@@ -274,6 +274,10 @@ class FileTasks(QObject):
     def publishFiles(self, operation):
         if self.closing or not self.clipboard:
             return
+        if operation == 'move' and (self.browser.busy or not self.browser.canCreateFolder):
+            self._message = 'Open a writable folder before cutting.'
+            self.changed.emit()
+            return
         items = self.selected_items()
         if not items:
             return
