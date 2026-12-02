@@ -126,8 +126,8 @@ def exercise(desk, result, record, directory, accent):
     shot('notes-compact.png')
     record('the original Notes window renders without downscaling and continues editing')
 
-    def focused_window_action(label):
-        chrome = NOTES['diagnostic'](desk.run,resized)[1].get('chrome', {}).get('chrome', {})
+    def focused_window_action(label, window=None, *, slot=1):
+        chrome = NOTES['diagnostic'](desk.run, window or resized, slot)[1].get('chrome', {}).get('chrome', {})
         return chrome if (chrome.get('menuOpened') and chrome.get('menuSelection') == label
                           and chrome.get('menuSelectionFocused')) else None
 
@@ -178,6 +178,83 @@ def exercise(desk, result, record, directory, accent):
     second = wait(lambda: fits(second['id'],narrow,'new_window',(184,212)), 'the new window fits on its first output')
     NOTES['note_state'](desk.run,second,'',slot=2)
     assert saved.read_text() == original_text
+
+    edit('Second draft')
+    second_draft = 'Second draft'
+
+    def select_minimize():
+        desk.send('key', 'alt+space')
+        wait(lambda: focused_window_action('Fill work area', second, slot=2), 'the second window opens its own menu')
+        desk.send('key', 'End')
+        wait(lambda: focused_window_action('Close', second, slot=2), 'End focuses Close on the second window')
+        desk.send('key', 'Up')
+        wait(lambda: focused_window_action('Minimize', second, slot=2), 'Up focuses Minimize on the second window')
+
+    select_minimize()
+    desk.send('keydown', 'Return')
+    try:
+        desk.send('key', 'End')
+        wait(lambda: focused_window_action('Close', second, slot=2), 'End moves focus during an older confirmation')
+    finally:
+        desk.send('keyup', 'Return')
+    desk.send('key', 'Home')
+    wait(lambda: focused_window_action('Fill work area', second, slot=2),
+         'the same menu stays open after release of the older confirmation')
+    assert present(second['id'])['active'] and not present(second['id'])['minimized']
+    desk.send('key', 'Escape')
+    wait(lambda: NOTES['diagnostic'](desk.run, second, 2)[1].get('focused'),
+         'cancel returns to the second editor')
+    NOTES['note_state'](desk.run, second, second_draft, dirty=True, slot=2)
+    record('moving from Minimize to Close cancels an already held Return')
+
+    restores = []
+    for attempt in range(2):
+        NOTES['note_state'](desk.run, second, second_draft, dirty=True, slot=2)
+        select_minimize()
+        desk.send('key', 'Return')
+        hidden = wait(lambda: state if (state := present(second['id'])) and state['minimized'] and not state['visible']
+                      else None, 'the action minimizes the original second surface')
+        assert hidden['pid'] == second['pid'] and hidden['buffer'] == second['buffer']
+        wait(lambda: second['id'] not in desk.control.request('metrics')['presented_windows'],
+             'the renderer stops presenting the minimized window')
+        wait(lambda: (other := present(first['id'])) and other['visible'] and other['active'],
+             'the independent first window remains visible and receives focus')
+        NOTES['note_state'](desk.run, first, original_text, name='A.txt')
+        if attempt == 1:
+            previous = SESSION.read(desk.run/'session.json')
+            assert SESSION.command(desk.run, 'restart-shell').returncode == 0
+
+            def replacement():
+                current = SESSION.read(desk.run/'session.json')
+                if current.get('shell_status') != 'running' or current['shell_pid'] == previous['shell_pid']:
+                    return None
+                dock = next((window for window in desk.state()['windows'] if window['shell_panel'] == 'dock'
+                             and window['pid'] == current['shell_pid'] and window['mapped'] and window['buffer']), None)
+                return current if dock else None
+
+            current = wait(replacement, 'a different Shell process presents its new Dock', 20)
+            assert current['compositor_pid'] == previous['compositor_pid']
+            assert present(second['id'])['minimized'] and not present(second['id'])['visible']
+            assert present(first['id'])['visible']
+            result['minimized_shell_restart'] = dict(before=previous['shell_pid'], after=current['shell_pid'],
+                                                     compositor=current['compositor_pid'])
+        restores.append(activate_window_menu(desk.control, desk.run, second['id'], desk.send))
+        restored = wait(lambda: state if (state := present(second['id'])) and state['active'] and state['visible']
+                        and not state['minimized'] and not state['layout_pending'] else None,
+                        'the restored second surface is visible and active')
+        assert {key: restored[key] for key in ('pid', 'x', 'y', 'width', 'height', 'buffer')} == {
+            key: second[key] for key in ('pid', 'x', 'y', 'width', 'height', 'buffer')}, restored
+        wait(lambda: second['id'] in desk.control.request('metrics')['presented_windows'],
+             'the renderer again presents the original second window')
+        wait(lambda: NOTES['diagnostic'](desk.run, second, 2)[1].get('focused'),
+             'the restored second editor receives actual keyboard focus')
+        edit('!')
+        second_draft += '!'
+        NOTES['note_state'](desk.run, second, second_draft, dirty=True, slot=2)
+    result['title_menu_dock_restores'] = restores
+    record('keyboard Dock restores preserve the original minimized window and draft before and after Shell restart')
+    desk.send('key', 'ctrl+a', 'BackSpace')
+    NOTES['note_state'](desk.run, second, '', slot=2)
     click(second,'close',title_bar=True)
     wait(lambda: not present(second['id']), 'the title bar closes only the new Notes window')
     activate_window_menu(desk.control,desk.run,first['id'],desk.send)
