@@ -19,6 +19,7 @@ from network_fault import FaultProxy
 from validation import wait
 from validation_dock import activate_window_menu, open_window_menu
 from validation_launch import build_fixture
+from validation_shell_supervision import replace_shell
 
 ROOT = Path(__file__).resolve().parents[1]
 CLIPBOARD = runpy.run_path(str(ROOT/'scripts/verify-remote-clipboard.py'))
@@ -829,6 +830,82 @@ def resize_while_disconnected(desk, browser, proxy, link, result):
     assert not desk.errors
 
 
+def reconnect_during_shell_restart(desk, browser, proxy, link, result, *, product):
+    page, control, run = desk.page, desk.control, desk.run
+    notes = run/'input.txt'
+    gtk = 'Luma GTK Probe'
+    reconnect = page.locator('#reconnect')
+    page.goto(link)
+    desk.ready()
+    browser.focus()
+    original = desk.window(APP)
+    other = desk.window(gtk)
+    desk.click_window(APP, 100, 180)
+    page.keyboard.type('before')
+    wait(lambda: notes.exists() and notes.read_text() == 'before', 'the original Notes receives input')
+    page.keyboard.down('Shift')
+
+    def keys():
+        state = control.request('metrics')
+        return (state['keyboard_pressed_count'], state['keyboard_forwarded_pressed_count'],
+                state['keyboard_modifiers']['shift'])
+
+    wait(lambda: keys() == (1, 1, True), 'the remote keyboard holds Shift in the original Notes')
+    original_lease = desk.owner()
+    relay = proxy.latest()
+    relay['blocked'] = {'up', 'down'}
+    try:
+        expect(page.locator('body')).to_have_attribute('data-state', 'lost', timeout=12000)
+        fenced = wait(lambda: owner if (owner := desk.owner())['phase'] == 'fenced' else None,
+                      'the input lease is fenced before Shell replacement')
+        assert fenced['terminal_count'] == original_lease['expected_terminal']
+        expect(reconnect).to_be_focused()
+        page.keyboard.up('Shift')
+
+        def reconnect_now():
+            relay['blocked'] = set()
+            page.keyboard.press('Enter')
+            desk.ready()
+            expect(page.locator('canvas')).to_be_focused()
+            owner = desk.owner()
+            assert owner['lease_generation'] > original_lease['lease_generation']
+            assert owner['terminal_count'] == fenced['terminal_count']
+            assert keys() == (0, 0, False)
+            active = desk.window(APP)
+            assert active['active'] and (active['id'], active['pid']) == (original['id'], original['pid'])
+            assert notes.read_text() == 'before'
+            page.keyboard.press('Control+End')
+            page.keyboard.type(' during')
+            wait(lambda: notes.read_text() == 'before during', 'Notes accepts input while replacement Shell is stopped', 3)
+            current = CLIPBOARD['READ'](run/'session.json')
+            assert current['shell_status'] == 'restarting'
+            panels = [w for w in control.state()['state']['windows']
+                      if w.get('shell_panel') in ('dock', 'menu_bar') and w['visible'] and w['buffer']]
+            assert not panels
+            page.screenshot(path=str(run/'reconnected-before-shell-panels.png'))
+            result['checks'].append(dict(case='reconnect_and_edit_during_shell_startup', window=original['id'],
+                                         before_lease=original_lease['lease_generation'], after_lease=owner['lease_generation'],
+                                         pending_shell=current['shell_pid'], presented_panels=len(panels)))
+
+        replacement = replace_shell(control, run, product=product, while_starting=reconnect_now)
+    finally:
+        relay['blocked'] = set()
+
+    assert replacement['new_pid'] == result['checks'][-1]['pending_shell']
+    desk.focus_window(gtk)
+    chosen = wait(lambda: w if (w := desk.window(gtk))['active'] else None, 'replacement Dock activates the original GTK')
+    assert (chosen['id'], chosen['pid']) == (other['id'], other['pid'])
+    desk.focus_window(APP)
+    chosen = wait(lambda: w if (w := desk.window(APP))['active'] else None, 'replacement Dock activates the original Notes')
+    assert (chosen['id'], chosen['pid']) == (original['id'], original['pid'])
+    page.keyboard.press('Control+End')
+    page.keyboard.type(' after')
+    wait(lambda: notes.read_text() == 'before during after', 'Notes still accepts input after both panels present')
+    assert not desk.errors
+    result['checks'].append(dict(case='replacement_dock_switches_the_surviving_windows', gtk=other['id'],
+                                 notes=original['id'], replacement=replacement))
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--firefox', action='store_true')
@@ -848,6 +925,8 @@ def main():
                        help='replace XWayland while a browser with an original X11 target is disconnected')
     cases.add_argument('--offline-resize', action='store_true',
                        help='change the follow-mode viewport while the browser is disconnected')
+    cases.add_argument('--shell-loss', action='store_true',
+                       help='reconnect while the replacement Shell is still starting')
     args = parser.parse_args()
     if args.browser_crash and args.firefox:
         parser.error('--browser-crash requires the owned Chromium process')
@@ -860,6 +939,8 @@ def main():
         product, manifest, launch = CLIPBOARD['LOCK']['HELPERS']['installed_launch'](*args.installed_bundle)
     sources = ('remote/index.html', 'remote/viewer.js', 'remote/gateway.py',
                'scripts/verify-remote-connect-cancel.py', 'scripts/browser_fixture.py', 'scripts/network_fault.py')
+    if args.shell_loss:
+        sources += ('scripts/validation_shell_supervision.py',)
     result = dict(passed=False, checks=[], sources={name: hashlib.sha256(
                       ((product if name.startswith('remote/') else ROOT)/name).read_bytes()).hexdigest()
                                                   for name in sources})
@@ -871,6 +952,8 @@ def main():
         flags = ('--profile', manifest['profile'] if manifest else 'release')
         if args.xwayland_loss:
             flags += ('--with-x11',)
+        if args.shell_loss:
+            flags += ('--with-gtk',)
         with launch(run, home, profile, remote=True, demo=not args.window_menu_loss, extra_env=env,
                     extra_args=flags) as (_, session), \
                 ControlClient(session['runtime']) as control, sync_playwright() as playwright:
@@ -899,6 +982,8 @@ def main():
                     lose_xwayland_target(desk, browser, proxy, link, result)
                 elif args.offline_resize:
                     resize_while_disconnected(desk, browser, proxy, link, result)
+                elif args.shell_loss:
+                    reconnect_during_shell_restart(desk, browser, proxy, link, result, product=product if manifest else None)
                 else:
                     exercise(desk, browser, proxy, link, result, paused_exporter=args.paused_exporter)
             finally:

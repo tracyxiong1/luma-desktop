@@ -15,48 +15,10 @@ from control_client import ControlClient
 from validation import path_identity, wait
 from validation_dock import activate_window
 from validation_remote import RemoteInput
-from validation_shell_supervision import pause_shell, presented_shell, send_owned
+from validation_shell_supervision import replace_shell
 
 ROOT = Path(__file__).resolve().parents[1]
 SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
-
-
-def replace_shell(desk, product, *, installed, while_starting):
-    control, run = desk.control, desk.run
-    old, _, _, old_generation = wait(lambda: presented_shell(control, run), 'the current Shell is presented')
-    old_pid = old['shell_pid']
-    epoch = control.epoch
-    fd = os.pidfd_open(old_pid)
-    try:
-        signal.pidfd_send_signal(fd, signal.SIGKILL)
-
-        def pending():
-            session = SESSION['read'](run/'session.json')
-            if session.get('shell_status') == 'restarting' and session['shell_pid'] != old_pid:
-                return session['shell_pid']
-
-        new_pid = wait(pending, 'the new Shell starts while the old one exits', 4)
-        pause_shell(new_pid)
-        try:
-            assert select.select([fd], [], [], 0)[0]
-            assert not any(w['pid'] == new_pid and w['buffer'] and w.get('shell_panel') in ('dock', 'menu_bar')
-                           for w in desk.state()['windows'])
-            while_starting()
-        finally:
-            send_owned(new_pid, signal.SIGCONT)
-        current, panels, _, generation = wait(lambda: presented_shell(control, run, previous=old_pid),
-                                              'replacement Shell registers and presents both panels', 5)
-        assert current['shell_pid'] == new_pid and generation > old_generation and control.epoch == epoch
-        assert current['shell_last_exit']['pid'] == old_pid and current['shell_last_exit']['exit_code'] == -signal.SIGKILL
-        for key in ('compositor_pid', 'ime_pid', 'ime_restarts'):
-            assert current[key] == old[key]
-        if installed:
-            assert Path('/proc', str(new_pid), 'cwd').resolve(strict=True) == product
-        return dict(old_pid=old_pid, new_pid=new_pid, generation_before=old_generation,
-                    generation_after=generation, ime_pid=current['ime_pid'],
-                    panels={name: panels[name]['id'] for name in ('dock', 'menu_bar')})
-    finally:
-        os.close(fd)
 
 
 def exercise(desk, product, result, client, *, shell_recovery=False):
@@ -149,7 +111,7 @@ def exercise(desk, product, result, client, *, shell_recovery=False):
             record('the old composition accepts the remaining letters while the replacement is stopped',
                    preedit=editor()['preedit'], popup=application_window()['input_popups'])
 
-        replacement = replace_shell(desk, product, installed=bool(result.get('bundle')),
+        replacement = replace_shell(control, run, product=product if result.get('bundle') else None,
                                     while_starting=composition_while_starting)
         window = application_window()
         assert identity(window) == identity(original) and window['active']
@@ -278,6 +240,9 @@ def main():
                   shell_recovery=args.shell_recovery)
     result['supervisor_sha256'] = hashlib.sha256((product/'scripts/run-session.py').read_bytes()).hexdigest()
     result['verifier_sha256'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    if args.shell_recovery:
+        result['shell_validation_sha256'] = hashlib.sha256(
+            (ROOT/'scripts/validation_shell_supervision.py').read_bytes()).hexdigest()
     if manifest:
         result['bundle'] = {key: manifest[key] for key in ('name', 'commit', 'profile')}
     references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
