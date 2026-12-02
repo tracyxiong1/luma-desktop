@@ -194,22 +194,32 @@ def exercise(desk, page, sources, record, *, backend, label):
         return not (status['pointer_grabbed'] or status['pointer_buttons_pressed']
                     or status['pointer_internal_pressed_count'])
 
-    def expect_files(changes):
-        observed = wait(lambda: state if (state := page_state())['changes'] == changes else None,
-                        f'{label} reads both files from the trusted input change')
-        assert observed['drops'] == changes, observed
-        assert sorted(observed['droppedNames']) == [file['name'] for file in contents], observed
-        assert sorted(observed['files'], key=lambda file: file['name']) == contents, observed
+    failures = []
+
+    def drop_and_verify(description):
+        before = page_state()
+        desk.send('mouseup', 1)
+        observed = wait(lambda: state if (state := page_state())['drops'] > before['drops'] else None,
+                        f'{label} receives a trusted drop')
         wait(no_grab, 'drop ends the pointer grab')
         assert files_state()['selected_rows'] == selection
         assert metrics()['clipboard_generation'] == generation
         for path, (identity, payload) in sources.items():
             assert (path.stat().st_ino, path.read_bytes()) == (identity, payload)
-        return observed
+        assert observed['drops'] == before['drops'] + 1, observed
+        expected_names = [file['name'] for file in contents]
+        if sorted(observed['droppedNames']) != expected_names:
+            failures.append(dict(name=description, expected_names=expected_names, browser_state=observed))
+            return
+        observed = wait(lambda: state if (state := page_state())['changes'] > before['changes'] else None,
+                        f'{label} reads both files from the trusted input change')
+        assert observed['drops'] == before['drops'] + 1, observed
+        assert observed['changes'] == before['changes'] + 1, observed
+        assert sorted(observed['files'], key=lambda file: file['name']) == contents, observed
+        record(description, contents=observed)
 
     start_drag()
-    desk.send('mouseup', 1)
-    record(f'{label} receives both selected filenames and exact file bytes', contents=expect_files(1))
+    drop_and_verify(f'{label} receives both selected filenames and exact file bytes')
 
     activate_files()
     start_drag()
@@ -218,7 +228,7 @@ def exercise(desk, page, sources, record, *, backend, label):
     wait(no_grab, 'Escape cancels the drag and releases its button')
     canceled = wait(lambda: state if (state := page_state())['leaves'] > previous['leaves'] else None,
                     f'{label} observes that Escape retracts the offer')
-    assert canceled['changes'] == canceled['drops'] == 1
+    assert (canceled['changes'], canceled['drops']) == (previous['changes'], previous['drops']), canceled
     record('Escape cancels the offer without selecting another file')
 
     if desk.remote:
@@ -229,7 +239,7 @@ def exercise(desk, page, sources, record, *, backend, label):
         wait(no_grab, 'RFB retirement releases the drag and button')
         canceled = wait(lambda: state if (state := page_state())['leaves'] > previous['leaves'] else None,
                         f'{label} observes that RFB retirement retracts the offer')
-        assert canceled['changes'] == canceled['drops'] == 1
+        assert (canceled['changes'], canceled['drops']) == (previous['changes'], previous['drops']), canceled
         desk.remote = RemoteInput(desk.session, desk.run, desk.control)
         record('RFB retirement cancels the offer before releasing its held button', terminal=terminal)
 
@@ -237,10 +247,10 @@ def exercise(desk, page, sources, record, *, backend, label):
     page.locator('#upload').evaluate('(field) => { field.value = ""; }')
     activate_files()
     start_drag()
-    desk.send('mouseup', 1)
+    drop_and_verify(f'a fresh drag in the original {label} window works after cancellation')
     original = browser_window()
     assert (original['id'], original['pid']) == (receiver['id'], receiver['pid'])
-    record(f'a fresh drag in the original {label} window works after cancellation', contents=expect_files(2))
+    return failures
 
 
 def main():
@@ -318,7 +328,9 @@ def main():
                                 backend=args.backend) as (page, version):
                             result['browser_version'] = version
                             try:
-                                exercise(desk, page, sources, record, backend=args.backend, label=label)
+                                failures = exercise(desk, page, sources, record, backend=args.backend, label=label)
+                                if failures:
+                                    result['failed_checks'] = failures
                             finally:
                                 with suppress(Error):
                                     result['browser_state'] = page.evaluate('state')
@@ -330,6 +342,7 @@ def main():
                 assert releases.validate(name) == (product, bundle)
         assert [path_identity(path) for path in references] == identities
         record('the private session exits and releases its runtime')
+        assert not failures, f'{label} trusted drop carried unexpected filenames in {len(failures)} case(s)'
         result['passed'] = True
     except Exception as error:
         result['error'] = str(error)
