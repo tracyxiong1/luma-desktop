@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Sample the shared window menu while changing the real appearance profile."""
+"""Verify the shared window menu with live appearance changes or actual Orca speech."""
 import argparse
 from collections import Counter
 import hashlib
@@ -15,6 +15,7 @@ from control_client import ControlClient
 from profile_record import write_private_json
 from session_profile import SessionProfile
 from validation import path_identity, wait
+from validation_orca import OrcaSpeech
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -32,19 +33,20 @@ def contrast(ink, background):
     return round(light / dark, 3)
 
 
+def menu_selection(desk, window, label):
+    chrome = NOTES['diagnostic'](desk.run, window)[1].get('chrome', {}).get('chrome', {})
+    return chrome if (chrome.get('menuOpened') and chrome.get('menuSelectionFocused')
+                      and chrome.get('menuSelection') == label) else None
+
+
 def exercise(desk, base, preference, tokens, result):
     note = desk.open_app('Notes', NOTES['APP'], desktop_id=NOTES['DESKTOP'])
     desk.send('type', '--clearmodifiers', '--', 'Window menu draft')
     NOTES['note_state'](desk.run, note, 'Window menu draft', dirty=True)
     desk.send('mousemove', 24, 350, 'key', 'alt+space')
 
-    def selection(label):
-        chrome = NOTES['diagnostic'](desk.run, note)[1].get('chrome', {}).get('chrome', {})
-        return chrome if (chrome.get('menuOpened') and chrome.get('menuSelectionFocused')
-                          and chrome.get('menuSelection') == label) else None
-
     def sample(name, label, colors, high_contrast):
-        chrome = selection(label)
+        chrome = menu_selection(desk, note, label)
         if not chrome:
             return None
         window = desk.window(NOTES['APP'])
@@ -94,7 +96,7 @@ def exercise(desk, base, preference, tokens, result):
             wait(lambda: sample('focus-after-down', 'Enter fullscreen', colors, True),
                  'the visible outline moves with the real keyboard focus', 6)
             desk.send('key', 'Up')
-            wait(lambda: selection('Fill work area'), 'the original selection is restored')
+            wait(lambda: menu_selection(desk, note, 'Fill work area'), 'the original selection is restored')
             result['checks'].append('the high contrast focus outline follows Down and Up')
 
     desk.send('key', 'Escape')
@@ -104,14 +106,87 @@ def exercise(desk, base, preference, tokens, result):
     result['checks'].append('the original editor retains the draft and receives input after the palette changes')
 
 
+def exercise_speech(desk, runtime, result):
+    accessibility_type = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+    window = desk.open_app('Notes', NOTES['APP'], desktop_id=NOTES['DESKTOP'])
+    desk.send('type', '--clearmodifiers', '--', 'Window menu draft')
+    NOTES['note_state'](desk.run, window, 'Window menu draft', dirty=True)
+    accessibility = accessibility_type(dict(desk.session, shell_pid=window['pid']), desk.run)
+    orca = OrcaSpeech(runtime, desk.session, desk.run)
+    result['speech'] = {}
+
+    def record(label, **details):
+        result['checks'].append(dict(name=label, **details))
+        print(label, flush=True)
+
+    try:
+        registration = wait(lambda: accessibility.request('locate'), 'original Notes AT-SPI registration')
+        result['speech']['startup'] = orca.start(key_echo=False)
+        editor = accessibility.node('Note text', focused=True)
+        desk.send('mousemove', 24, 350)
+
+        def move(key, label):
+            checkpoint = orca.checkpoint()
+            after = max((event['sequence'] for event in accessibility.request('events')), default=0)
+            desk.send('key', key)
+            wait(lambda: menu_selection(desk, window, label), f'actual Qt focus on {label}')
+            node = accessibility.node(label, 'menu item', focused=True)
+            assert 'enabled' in node['states']
+            menu = accessibility.node('Window actions', 'popup menu')
+            assert menu['service'] == registration['service'] and node['parent'] == [menu['service'], menu['path']], node
+            event = wait(lambda: next((event for event in accessibility.request('events', after=after)
+                if event['sender'] == registration['service'] and event['path'] == node['path']
+                and event['member'] == 'StateChanged' and event['args'][:2] == ['focused', 1]), None),
+                f'positive AT-SPI focus event for {label}')
+            record(label, speech=orca.hear(checkpoint, label), node=node['path'], menu=menu['path'],
+                   event_sequence=event['sequence'])
+
+        move('alt+space', 'Fill work area')
+        move('Down', 'Enter fullscreen')
+        move('Down', 'Minimize')
+        move('Down', 'Close')
+        move('Up', 'Minimize')
+        move('Up', 'Enter fullscreen')
+        desk.send('key', 'Return')
+        wait(lambda: (state := desk.window(NOTES['APP'])) and state['id'] == window['id']
+             and state['fullscreen'] and not state['layout_pending'], 'original Notes fills the whole output')
+        move('alt+space', 'Exit fullscreen')
+        desk.send('key', 'Return')
+        wait(lambda: (state := desk.window(NOTES['APP'])) and state['id'] == window['id']
+             and not state['fullscreen'] and not state['layout_pending'], 'original Notes leaves fullscreen')
+        record('Enter executes each spoken fullscreen action on the original window')
+        move('alt+space', 'Fill work area')
+        desk.send('key', 'Escape')
+        restored = accessibility.node('Note text', focused=True)
+        assert editor['path'] == restored['path'] and not accessibility.find('Window actions', 'popup menu')
+        desk.send('type', '--clearmodifiers', '--', ' remains')
+        NOTES['note_state'](desk.run, window, 'Window menu draft remains', dirty=True)
+        record('Escape restores the original accessible editor and draft', editor=restored['path'])
+        move('alt+space', 'Fill work area')
+        desk.send('key', 'alt')
+        restored = accessibility.node('Note text', focused=True)
+        assert editor['path'] == restored['path'] and not accessibility.find('Window actions', 'popup menu')
+        record('a fresh Alt press still dismisses the window menu')
+    finally:
+        accessibility.close()
+        result['orca_clean'] = orca.close()
+    assert result['orca_clean']
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--orca-runtime', type=Path)
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
-    base = Path(tempfile.mkdtemp(prefix='title-menu-palette-', dir=ROOT/'.local/verification'))
+    suite = 'orca' if args.orca_runtime else 'palette'
+    base = Path(tempfile.mkdtemp(prefix=f'title-menu-{suite}-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     result = dict(passed=False, remote=args.remote_input, checks=[], samples={})
+    environment = {'LUMA_VERIFY_NOTE_DIGEST': '1'}
+    if args.orca_runtime:
+        result['orca_runtime'] = args.orca_runtime.resolve().parent.name
+        environment.update(QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1', GSETTINGS_BACKEND='memory')
     product, bundle, launch = ROOT, None, SESSION.launch
     if args.installed_bundle:
         product, bundle, launch = SESSION.installed_launch(*args.installed_bundle)
@@ -131,7 +206,7 @@ def main():
             run = base/'session'
             with launch(run, home, profile, remote=args.remote_input, demo=False,
                         extra_args=('--profile', bundle['profile'] if bundle else 'release'),
-                        extra_env={'LUMA_VERIFY_NOTE_DIGEST': '1'}) as (process, session), \
+                        extra_env=environment) as (process, session), \
                     ControlClient(session['runtime']) as control:
                 result['core'] = session['compositor_build']
                 if bundle:
@@ -139,7 +214,11 @@ def main():
                         product/'target'/bundle['profile']/'luma-compositor')
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
-                    exercise(SESSION.Desktop(run, session, control, remote), base, preference, tokens, result)
+                    desk = SESSION.Desktop(run, session, control, remote)
+                    if args.orca_runtime:
+                        exercise_speech(desk, args.orca_runtime, result)
+                    else:
+                        exercise(desk, base, preference, tokens, result)
                 finally:
                     if remote:
                         remote.close(control)

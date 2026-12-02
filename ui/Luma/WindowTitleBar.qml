@@ -121,6 +121,7 @@ Rectangle {
         enabled: !chrome.modalBlocked && !windowMenu.visible && !chrome.popupHasFocus()
         onActivated: {
             windowMenu.keyboardOpening = true
+            windowMenu.waitingForOpeningAltRelease = true
             windowMenu.pointerNavigation = !windowMenuPointer.hovered
             windowMenu.openingPointer = windowMenuPointer.point.scenePosition
             windowMenu.popup(chrome, 0, chrome.height)
@@ -189,6 +190,16 @@ Rectangle {
     component WindowMenuItem: MenuItem {
         id: action
         hoverEnabled: menu ? menu.pointerNavigation : true
+        Keys.onPressed: event => {
+            if (!windowMenu.waitingForOpeningAltRelease) return
+            // AT-SPI can deliver the opening Alt press after the shortcut moves focus here.
+            if (event.key === Qt.Key_Alt) event.accepted = true
+            else windowMenu.waitingForOpeningAltRelease = false
+        }
+        Keys.onReleased: event => {
+            if (event.key === Qt.Key_Alt && !event.isAutoRepeat)
+                windowMenu.waitingForOpeningAltRelease = false
+        }
         Rectangle {
             anchors.fill: parent
             anchors.margins: 2
@@ -202,7 +213,9 @@ Rectangle {
     }
     Menu {
         id: windowMenu
+        Accessible.name: qsTr("Window actions")
         property bool keyboardOpening: false
+        property bool waitingForOpeningAltRelease: false
         property bool pointerNavigation: true
         property point openingPointer
         onOpened: {
@@ -218,6 +231,7 @@ Rectangle {
         }
         onAboutToHide: {
             keyboardOpening = false
+            waitingForOpeningAltRelease = false
             pointerNavigation = true
         }
         WindowMenuItem { text: chrome.targetWindow.visibility === Window.Maximized ? "Restore size" : "Fill work area"; enabled: chrome.canFullscreen && !chrome.modalBlocked && chrome.targetWindow.visibility !== Window.FullScreen; onTriggered: chrome.zoom() }
