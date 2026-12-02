@@ -653,8 +653,10 @@ async function retireLease(connectionLease) {
 function offerReconnect() {
   reconnect.disabled = false;
   const active = document.activeElement;
+  // A closed dialog can retain its active descendant until focusout is delivered.
+  const closedDialog = active?.closest('dialog:not([open])');
   if (document.hasFocus() && !document.querySelector('dialog[open]') &&
-      (!active || active === document.body || active.matches(':disabled'))) {
+      (!active || active === document.body || active.matches(':disabled') || closedDialog)) {
     // Let focus scroll the button into view in a narrow toolbar.
     reconnect.focus();
   }
@@ -1011,9 +1013,10 @@ async function updateOutput(client, connectionLease, secondaryChange = null) {
             let priorFocus = targetFocus;
             if (fixedSizePanel.contains(targetFocus)) priorFocus = fixedSizeOpen;
             else if (clipboardPanel.contains(targetFocus)) priorFocus = clipboardOpen;
+            else if (shortcutPanel.contains(targetFocus)) priorFocus = shortcutOpen;
             const panning = priorFocus === client._screen && !client.scaleViewport;
             if (priorFocus && priorFocus !== document.body && (panning || !desktop.contains(priorFocus))) {
-              priorFocus.focus({ preventScroll: priorFocus !== clipboardOpen });
+              priorFocus.focus({ preventScroll: priorFocus !== clipboardOpen && priorFocus !== shortcutOpen });
             }
             if (document.activeElement === document.body) client.focus();
           }

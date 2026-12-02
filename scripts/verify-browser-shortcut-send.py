@@ -11,7 +11,7 @@ import subprocess
 import tempfile
 from urllib.parse import urlsplit
 
-from playwright.sync_api import sync_playwright
+from playwright.sync_api import expect, sync_playwright
 
 from browser_fixture import BrowserFixture
 from control_client import ControlClient
@@ -143,17 +143,46 @@ def exercise(base, session, run, home, result, record):
                 record('the toolbar closes only the selected remote tab and returns focus on the original lease')
 
                 assert page.locator('#resize').is_checked()
-                opener.click()
-                start = len(frames)
                 size = lambda: tuple(control.state()['state']['outputs'][0][axis] for axis in ('width', 'height'))
-                original_size = size()
-                page.set_viewport_size({'width': 1210, 'height': 920})
-                panel.wait_for(state='hidden')
+                opener.click()
+                result['resize_focus'] = []
+                for width, height in ((1210, 920), (520, 280)):
+                    start = len(frames)
+                    original_size = size()
+                    page.set_viewport_size(dict(width=width, height=height))
+                    panel.wait_for(state='hidden')
+                    desk.ready()
+                    wait(lambda: size() != original_size and clean(), 'real output resized with the remote seat idle')
+                    assert all(x == CANCEL for x, _ in frames[start:]) and remote_context.pages == [original_tab]
+                    assert desk.owner()['browser_lease'] == lease and not desk.errors
+                    observed = page.evaluate('document.activeElement.id || document.activeElement.tagName')
+                    result['resize_focus'].append(dict(viewport=[width, height], remote_size=size(), focus=observed))
+                    expect(opener).to_be_focused()
+                    expect(opener).to_be_in_viewport(ratio=1)
+                    drive('key', 'Return')
+                    panel.wait_for(state='visible')
+                record('wide and narrow output negotiation return keyboard access to the shortcut dialog without sending keys')
+
+                start = len(frames)
+                response = page.request.post(desk.base+'/disconnect', data={'lease': lease},
+                                             headers={'Origin': desk.base})
+                assert response.status == 202, response.status
+                expect(page.locator('body')).to_have_attribute('data-state', 'lost')
+                expect(page.locator('body')).to_have_attribute('data-health-reason', 'transport_closed')
+                expect(panel).to_be_hidden()
+                result['loss_focus'] = page.evaluate("""() => ({
+                    active: document.activeElement.id || document.activeElement.tagName,
+                    has_focus: document.hasFocus(),
+                    dialog_open: Boolean(document.querySelector('dialog[open]')),
+                })""")
+                expect(page.locator('#reconnect')).to_be_focused()
+                assert opener.is_disabled()
+                drive('key', 'Return')
                 desk.ready()
-                wait(lambda: size() != original_size and clean(), 'real output resized with the remote seat idle')
-                assert all(x == CANCEL for x, _ in frames[start:]) and remote_context.pages == [original_tab]
-                assert desk.owner()['browser_lease'] == lease and not desk.errors
-                record('output negotiation dismisses an open shortcut dialog without sending keys')
+                assert desk.owner()['browser_lease'] != lease
+                assert not any(symbol in (ord('t'), ord('w')) for symbol, _ in frames[start:])
+                assert remote_context.pages == [original_tab] and guest_window()['active'] and not desk.errors
+                record('a closed connection dismisses the dialog and keyboard reconnect keeps the original remote tab')
             finally:
                 viewer.close()
                 remote.close()
