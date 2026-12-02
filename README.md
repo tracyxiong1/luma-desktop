@@ -291,6 +291,8 @@ Wayland 窗口松手后仍在等待最终画面时，副屏拔插会保留已显
 
 窗口因工作区变窄而临时缩小时，按 Esc 取消新的缩放，或拖回手势起点再松手，会保留适配前的位置和尺寸。完成一次新的缩放后，窗口采用用户选定的尺寸。[临时适配验证](docs/verification/2026-11-06-m1-window-layout.md#撤销临时适配窗口的缩放)
 
+拖动窗框时，若窗口所在屏幕改变倍率或旋转，系统会取消这次缩放。窗口先按新工作区恢复原矩形，松手后即可开始新的缩放手势。[模式切换验证](docs/verification/2026-11-06-m1-window-layout.md#旋转或改变倍率时取消窗口缩放)
+
 会话运行时可在 **System Settings → Displays** 用 **Primary display scale** 和 **Secondary display scale** 分别选取 100%、125%、150% 或 200%，再点击一次 **Apply** 试用。副屏断开时仍可调整主屏缩放。新画面呈现后有 15 秒选择 **Keep**，也可以按 Esc 恢复。两侧物理像素尺寸由宿主窗口决定。[实时缩放验证](docs/verification/2026-11-19-m1-live-virtual-output-scale.md)
 
 双屏连接时，**Displays** 按实际逻辑尺寸和相对位置绘制布局图。原生会话可点选屏幕并跳到对应的缩放控件。远程会话可查看当前布局。
