@@ -3194,14 +3194,18 @@ ApplicationWindow {
                                                     required property var windowInfo
                                                     required property string windowTarget
                                                     property alias workspaceLabel: windowWorkspace
+                                                    readonly property string windowTitle: windowInfo.title || qsTr("Untitled window")
                                                     width: windowList.width
-                                                    text: (windowInfo.minimized ? "↙ " : "") + (windowInfo.title || qsTr("Untitled window"))
+                                                    text: (windowInfo.minimized ? "↙ " : "") + windowTitle
                                                     focusPolicy: Qt.StrongFocus
                                                     hoverEnabled: false
                                                     highlighted: activeFocus || windowList.currentIndex === index
                                                     Accessible.role: Accessible.MenuItem
-                                                    Accessible.name: windowWorkspace.text.length
-                                                        ? qsTr("%1, %2").arg(text).arg(windowWorkspace.text) : text
+                                                    Accessible.name: {
+                                                        const name = windowWorkspace.text.length
+                                                            ? qsTr("%1, %2").arg(windowTitle).arg(windowWorkspace.text) : windowTitle
+                                                        return windowInfo.minimized ? qsTr("%1, Minimized").arg(name) : name
+                                                    }
                                                     Accessible.description: windowTarget === windowsMenu.selectedWindowTarget
                                                         ? (windowsMenu.windowInfo.tile_size_summary || "") : ""
                                                     Accessible.selected: windowList.currentIndex === index

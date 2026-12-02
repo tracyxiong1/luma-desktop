@@ -6,6 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 import runpy
+import signal
 import tempfile
 
 from capture import capture
@@ -14,7 +15,9 @@ from profile_record import write_private_json
 from session_profile import SessionProfile
 from validation import wait
 from validation_dock import activate_window_menu, open_window_menu
+from validation_orca import OrcaSpeech
 from validation_remote import RemoteInput
+from validation_shell_supervision import presented_shell, send_owned
 
 ROOT = Path(__file__).resolve().parents[1]
 RECOVERY = runpy.run_path(str(ROOT/'scripts/verify-notes-window-recovery.py'))
@@ -118,20 +121,125 @@ def exercise(desk, accessibility, record, compact):
     record('workspace labels follow relocation and disappear on the common destination')
 
 
+def exercise_minimized_recovery(desk, accessibility, cleanup, record, orca):
+    if desk.remote:
+        desk.remote.configure_output(640, 480, 1.5)
+        wait(lambda: desk.state()['outputs'][0]['scale'] == 1.5, 'desktop presents fractional scale')
+    first = desk.open_app('Luma Notes', NOTES.APP, desktop_id=NOTES.DESKTOP)
+    FOCUS_NOTES(desk, first, 1)
+    NOTES.click_button(desk, first, 'newNoteWindow')
+    second = wait(lambda: next((w for w in ROOTS(desk.control) if w['id'] != first['id']), None),
+                  'second Notes window')
+    assert first['pid'] == second['pid'] and first['title'] == second['title']
+    FOCUS_NOTES(desk, second, 2)
+    draft = 'Original draft on Desktop 2'
+    desk.send('type', '--clearmodifiers', '--', draft)
+    NOTES.note_state(desk.run, second, draft, dirty=True, slot=2)
+    create_workspace(desk)
+    desk.send('key', 'Super_L+Left')
+    wait(lambda: desk.state()['workspaces']['active'] == '1', 'Desktop 1 is active')
+    FOCUS_NOTES(desk, second, 2)
+    desk.send('key', 'Super_L+Shift_L+Right')
+
+    def window(original):
+        return next(w for w in ROOTS(desk.control) if w['id'] == original['id'])
+
+    wait(lambda: window(second)['workspace'] == '2' and window(first)['active'],
+         'the original foreground window is on Desktop 1 and the draft is on Desktop 2')
+    activate_window_menu(desk.control, desk.run, second['id'], desk.send, operation='minimize')
+
+    def hidden():
+        actual = window(second)
+        return actual['workspace'] == '2' and actual['mapped'] and actual['minimized'] and not actual['visible']
+
+    wait(hidden, 'the original draft remains mapped and minimized on Desktop 2')
+    expected = f"{second['title']}, Desktop 2, Minimized"
+    if orca:
+        orca.start(key_echo=False)
+
+    def focused_row(probe):
+        checkpoint = orca.checkpoint() if orca else None
+        menu, opened, _ = open_window_menu(desk.control, desk.run, first['id'], desk.send)
+        assert len(opened['items']) == 2
+        target = str(second['id'])
+        desk.send('key', 'Home' if opened['items'][0]['window'] == target else 'End')
+        row = wait(lambda: next((item for item in (menu() or {}).get('items', [])
+                                 if item['window'] == target and item['focused']), None),
+                   'the minimized Desktop 2 window row has focus')
+        assert row['title'] == f"↙ {second['title']}" and row['workspace_label'] == 'Desktop 2'
+        node = wait(lambda: next((item for item in probe.snapshot() if item.get('role') == 'menu item'
+                                  and {'focused', 'showing', 'visible'} <= set(item.get('states', []))), None),
+                    'AT-SPI sees focus on the window row')
+        speech = orca.hear(checkpoint, expected) if orca else None
+        return menu, opened['opening'], dict(name=node['name'], speech=speech)
+
+    _, opening, before = focused_row(accessibility)
+    accessibility.close()
+    original, _, _, generation = wait(lambda: presented_shell(desk.control, desk.run),
+                                      'the original Shell is presented')
+    epoch = desk.control.epoch
+    send_owned(original['shell_pid'], signal.SIGKILL)
+    replacement, _, _, new_generation = wait(
+        lambda: presented_shell(desk.control, desk.run, previous=original['shell_pid']), 'replacement Shell is presented', 20)
+    assert replacement['shell_last_exit']['pid'] == original['shell_pid']
+    assert replacement['shell_last_exit']['exit_code'] == -signal.SIGKILL
+    assert replacement['compositor_pid'] == original['compositor_pid'] and desk.control.epoch == epoch
+    assert int(new_generation) > int(generation) and hidden()
+    assert desk.state()['workspaces']['active'] == '1' and window(first)['active']
+    new_accessibility = Accessibility(replacement, desk.run)
+    cleanup.callback(new_accessibility.close)
+    menu, reopened, after = focused_row(new_accessibility)
+    assert reopened != opening
+    record('Shell replacement preserves the two original windows and the minimized row',
+           before=dict(pid=original['shell_pid'], generation=generation, **before),
+           after=dict(pid=replacement['shell_pid'], generation=new_generation, **after),
+           window=second['id'], expected_name=expected)
+    assert before['name'] == after['name'] == expected, (before['name'], after['name'], expected)
+
+    desk.send('key', 'Return')
+
+    def restored():
+        actual = window(second)
+        if (not menu() and desk.state()['workspaces']['active'] == '2' and actual['active']
+                and actual['visible'] and not actual['minimized']
+                and actual['id'] in desk.control.request('metrics')['presented_windows']):
+            return actual
+
+    actual = wait(restored, 'the original minimized window is restored and presented on Desktop 2')
+    for field in ('pid', 'window_generation', 'x', 'y', 'width', 'height'):
+        assert actual[field] == second[field], (field, actual[field], second[field])
+    if desk.remote:
+        lease = desk.control.request('remote_input_status')['remote_input']
+        assert lease['phase'] == 'active' and lease['browser_lease'] == desk.remote.lease
+    NOTES.note_state(desk.run, second, draft, dirty=True, slot=2)
+    desk.send('key', 'End', 'type', '--clearmodifiers', '--', '!')
+    NOTES.note_state(desk.run, second, draft+'!', dirty=True, slot=2)
+    NOTES.note_state(desk.run, first, '', dirty=False)
+    record('the new Dock restores and edits only the original minimized draft',
+           window=actual['id'], pid=actual['pid'], workspace=actual['workspace'])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--dock-position', choices=('left', 'bottom', 'right'), default='bottom')
     parser.add_argument('--scheme', choices=('light', 'dark'), default='light')
     parser.add_argument('--compact', action='store_true', help='resize the native host window to 320×360')
+    parser.add_argument('--minimized-recovery', action='store_true',
+                        help='verify the minimized window name across Shell replacement and real Dock restore')
+    parser.add_argument('--orca-runtime', type=Path, help='also require synthesized speech in the recovery scenario')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     if args.compact and args.remote_input:
         parser.error('--compact uses the native host window')
+    if args.compact and args.minimized_recovery:
+        parser.error('--compact uses the workspace label layout scenario')
+    if args.orca_runtime and not args.minimized_recovery:
+        parser.error('--orca-runtime requires --minimized-recovery')
     base = Path(tempfile.mkdtemp(prefix='dock-workspace-labels-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     result = dict(passed=False, checks=[], remote=args.remote_input, position=args.dock_position,
-                  scheme=args.scheme, compact=args.compact)
+                  scheme=args.scheme, compact=args.compact, minimized_recovery=args.minimized_recovery)
     product, bundle, launch = ROOT, None, HELPERS.launch
     if args.installed_bundle:
         product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
@@ -166,7 +274,14 @@ def main():
                     cleanup.callback(remote.close, control)
                 accessibility = Accessibility(session, run)
                 cleanup.callback(accessibility.close)
-                exercise(HELPERS.Desktop(run, session, control, remote), accessibility, record, args.compact)
+                desk = HELPERS.Desktop(run, session, control, remote)
+                if args.minimized_recovery:
+                    orca = OrcaSpeech(args.orca_runtime, session, run) if args.orca_runtime else None
+                    if orca:
+                        cleanup.callback(orca.close)
+                    exercise_minimized_recovery(desk, accessibility, cleanup, record, orca)
+                else:
+                    exercise(desk, accessibility, record, args.compact)
             assert process.returncode == 0
         result['passed'] = True
     except Exception as error:
