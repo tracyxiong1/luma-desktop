@@ -126,10 +126,14 @@ def main():
                 def editor_focused():
                     return json.loads((run/'qt-ime.json').read_text()).get('focused')
 
-                def open_keyboard_menu():
+                def open_keyboard_menu(expected='Fill work area'):
                     ev('key', 'alt+space')
-                    return wait(lambda: row if (row := title_state())['menuOpened'] else None,
-                                'the keyboard opens the visible shared title menu', 4)
+                    opening = wait(lambda: row if (row := title_state())['menuOpened'] else None,
+                                   'the keyboard opens the visible shared title menu', 4)
+                    result['last_keyboard_menu_opening'] = opening
+                    return wait(lambda: row if (row := title_state()).get('menuSelection') == expected
+                                and row.get('menuSelectionFocused') else None,
+                                'opening focuses the first enabled title menu action', 4)
 
                 def choose_menu(label):
                     for _ in range(6):
@@ -154,9 +158,13 @@ def main():
                 record('Alt+Space opens the window menu and Escape lets the original editor resume typing', opening=opening)
 
                 open_keyboard_menu()
+                ev('key', 'Down')
+                wait(lambda: title_state().get('menuSelection') == 'Enter fullscreen', 'Down selects the next action')
+                ev('key', 'Up')
+                wait(lambda: title_state().get('menuSelection') == 'Fill work area', 'Up returns to the first action')
                 choose_menu('Fill work area')
                 mode(True, False, rect(output()['work_area']))
-                open_keyboard_menu()
+                open_keyboard_menu('Restore size')
                 choose_menu('Restore size')
                 mode(False, False, original_rect)
                 assert note()['id'] == original['id'] and note()['pid'] == original['pid']
@@ -164,7 +172,14 @@ def main():
                 text('!', 'geometry!')
                 ev('key', 'BackSpace')
                 wait(lambda: (run/'input.txt').read_text() == 'geometry', 'the same restored editor accepts input')
-                record('Alt+Space can fill and restore the original window through the title menu')
+                record('opening selects Fill or Restore, and arrow keys still navigate without activating')
+
+                ev('key', 'F11')
+                mode(False, True)
+                open_keyboard_menu('Exit fullscreen')
+                choose_menu('Exit fullscreen')
+                mode(False, False, original_rect)
+                record('the keyboard menu skips the disabled first row in fullscreen')
             active_colors = {'close': light['chromeClose'], 'minimize': light['chromeMinimize'],
                              'fullscreen': light['chromeFullscreen']}
             def rendered_buttons():
@@ -450,7 +465,7 @@ def main():
                 capture(session['display'], session['xauthority'], run/'title-keyboard-menu-2x.png', session['host_window'])
                 choose_menu('Fill work area')
                 mode(True, False, narrow_fill)
-                open_keyboard_menu()
+                open_keyboard_menu('Restore size')
                 choose_menu('Restore size')
                 mode(False, False, restored)
                 assert (run/'input.txt').read_text() == 'geometry-fill-full-serial-2x'

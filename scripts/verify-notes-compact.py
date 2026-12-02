@@ -111,6 +111,35 @@ def exercise(desk, result, record, directory):
     shot('notes-compact.png')
     record('the original Notes window renders without downscaling and continues editing')
 
+    def focused_window_action(label):
+        chrome = NOTES['diagnostic'](desk.run,resized)[1].get('chrome', {}).get('chrome', {})
+        return chrome if (chrome.get('menuOpened') and chrome.get('menuSelection') == label
+                          and chrome.get('menuSelectionFocused')) else None
+
+    desk.send('key','alt+space')
+    menu = wait(lambda: focused_window_action('Fill work area'), 'the first enabled compact window action receives focus')
+    result['keyboard_window_menu'] = menu['menuSelectionRect']
+    assert contained(menu['menuSelectionRect'],184,212), menu
+    shot('notes-compact-window-menu.png')
+    desk.send('key','Down')
+    next_action = wait(lambda: focused_window_action('Enter fullscreen'), 'the next compact window action receives focus')
+    assert contained(next_action['menuSelectionRect'],184,212), next_action
+    desk.send('key','Up')
+    wait(lambda: focused_window_action('Fill work area'), 'the compact keyboard selection returns to the first row')
+    box = next_action['menuSelectionRect']
+    offset = resized['geometry_offset']
+    desk.send('mousemove', round(resized['x']-offset['x']+box['x']+box['width']/2),
+              round(resized['y']-offset['y']+box['y']+box['height']/2))
+    wait(lambda: focused_window_action('Enter fullscreen'), 'a real mouse move takes over the menu selection', 4)
+    desk.send('key','Escape')
+    wait(lambda: not geometry(resized,'menuOpened',title_bar=True)
+         and NOTES['diagnostic'](desk.run,first)[1].get('focused'), 'Escape returns to the compact Notes editor')
+    edit('!')
+    NOTES['note_state'](desk.run,first,original_text+'!',dirty=True)
+    desk.send('key','BackSpace')
+    NOTES['note_state'](desk.run,first,original_text,dirty=True)
+    record('the keyboard window menu fits and keeps both focused actions and the original editor reachable')
+
     click(resized,'close',title_bar=True)
     cancel = click(resized,'cancelDiscard')
     result['discard_cancel'] = cancel

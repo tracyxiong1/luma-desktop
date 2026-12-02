@@ -1549,6 +1549,15 @@ asyncio.run(probe())
             (folder/'existing.txt').write_text('external update during prompt');click('overwriteYes');wait(lambda:not ui()['busy']and'changed after'in ui()['message'],'actual changed save identity refused')
             assert'response'not in read(current['client_state']);click('cancel');response(1);(folder/'existing.txt').write_text('original save target')
             record('a real file change during overwrite confirmation cannot publish the previously reviewed save selection')
+            request();navigate(folder)
+            ev('key','alt+space')
+            def focused_close():
+                chrome = ui().get('ui', {}).get('chrome', {})
+                return chrome if (chrome.get('menuOpened') and chrome.get('menuSelection') == 'Close'
+                                  and chrome.get('menuSelectionFocused')) else None
+            result['keyboard_menu_close'] = wait(focused_close, 'the window menu focuses the only enabled chooser action')
+            ev('key','Return');response(1)
+            record('the keyboard window menu skips disabled chooser actions and cancels only the original request')
             request();navigate(folder);victim=ui()['reader_pid'];birth=_transport.identity(victim)
             chrome=ui()['ui']['chrome']
             assert chrome['close']['enabled'] and not (chrome['minimize']['enabled'] or chrome['fullscreen']['enabled'])

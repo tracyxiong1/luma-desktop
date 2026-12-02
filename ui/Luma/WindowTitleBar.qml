@@ -80,11 +80,16 @@ Rectangle {
     }
     function diagnostics() {
         const point = dragZone.mapToItem(targetWindow.contentItem, 0, 0)
+        const selected = windowMenu.opened && windowMenu.currentIndex >= 0
+            ? windowMenu.itemAt(windowMenu.currentIndex) : null
+        const selectedOrigin = selected ? selected.mapToItem(targetWindow.contentItem, 0, 0) : null
         return {active: targetWindow.active, blocked: modalBlocked, caption: caption, visibility: targetWindow.visibility,
             materialActive: materialActive,
             menuOpened: windowMenu.opened,
-            menuSelection: windowMenu.opened && windowMenu.currentIndex >= 0
-                ? windowMenu.itemAt(windowMenu.currentIndex).text : "",
+            menuSelection: selected ? selected.text : "",
+            menuSelectionFocused: selected ? selected.activeFocus : false,
+            menuSelectionRect: selected ? {x: selectedOrigin.x + targetWindow.contentItem.x,
+                y: selectedOrigin.y + targetWindow.contentItem.y, width: selected.width, height: selected.height} : null,
             height: height, captionWidth: captionLabel.width,
             close: box(closeControl), minimize: box(minimizeControl), fullscreen: box(fullscreenControl),
             drag: {x:point.x + targetWindow.contentItem.x,y:point.y + targetWindow.contentItem.y,width:dragZone.width,height:dragZone.height}}
@@ -96,11 +101,30 @@ Rectangle {
         }
         return false
     }
+    HoverHandler {
+        id: windowMenuPointer
+        parent: chrome.targetWindow.contentItem
+    }
+    HoverHandler {
+        parent: windowMenu.visible ? windowMenu.contentItem : chrome
+        enabled: windowMenu.visible && !windowMenu.pointerNavigation
+        onPointChanged: {
+            if (!hovered || windowMenu.pointerNavigation) return
+            const position = point.scenePosition
+            if (position.x !== windowMenu.openingPointer.x || position.y !== windowMenu.openingPointer.y)
+                windowMenu.pointerNavigation = true
+        }
+    }
     Shortcut {
         sequence: "Alt+Space"
         autoRepeat: false
         enabled: !chrome.modalBlocked && !windowMenu.visible && !chrome.popupHasFocus()
-        onActivated: windowMenu.popup(chrome, 0, chrome.height)
+        onActivated: {
+            windowMenu.keyboardOpening = true
+            windowMenu.pointerNavigation = !windowMenuPointer.hovered
+            windowMenu.openingPointer = windowMenuPointer.point.scenePosition
+            windowMenu.popup(chrome, 0, chrome.height)
+        }
     }
     Shortcut { sequence: "F11"; enabled: chrome.canFullscreen && !chrome.modalBlocked; onActivated: chrome.fullscreen() }
     Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: chrome.appearance.tokens.colors.border }
@@ -162,12 +186,33 @@ Rectangle {
         font.bold: chrome.targetWindow.active
         color: chrome.targetWindow.active ? chrome.appearance.tokens.colors.text : chrome.appearance.tokens.colors.muted
     }
+    component WindowMenuItem: MenuItem {
+        hoverEnabled: menu ? menu.pointerNavigation : true
+    }
     Menu {
         id: windowMenu
-        MenuItem { text: chrome.targetWindow.visibility === Window.Maximized ? "Restore size" : "Fill work area"; enabled: chrome.canFullscreen && !chrome.modalBlocked && chrome.targetWindow.visibility !== Window.FullScreen; onTriggered: chrome.zoom() }
-        MenuItem { text: chrome.targetWindow.visibility === Window.FullScreen ? "Exit fullscreen" : "Enter fullscreen"; enabled: chrome.canFullscreen && !chrome.modalBlocked; onTriggered: chrome.fullscreen() }
-        MenuItem { text: "Minimize"; enabled: minimizeControl.enabled; onTriggered: chrome.targetWindow.showMinimized() }
-        MenuSeparator {}
-        MenuItem { text: "Close"; enabled: closeControl.enabled; onTriggered: chrome.targetWindow.close() }
+        property bool keyboardOpening: false
+        property bool pointerNavigation: true
+        property point openingPointer
+        onOpened: {
+            if (!keyboardOpening) return
+            keyboardOpening = false
+            for (let index = 0; index < count; ++index) {
+                const item = itemAt(index)
+                if (!item || !item.enabled || !item.visible) continue
+                currentIndex = index
+                item.forceActiveFocus(Qt.TabFocusReason)
+                break
+            }
+        }
+        onAboutToHide: {
+            keyboardOpening = false
+            pointerNavigation = true
+        }
+        WindowMenuItem { text: chrome.targetWindow.visibility === Window.Maximized ? "Restore size" : "Fill work area"; enabled: chrome.canFullscreen && !chrome.modalBlocked && chrome.targetWindow.visibility !== Window.FullScreen; onTriggered: chrome.zoom() }
+        WindowMenuItem { text: chrome.targetWindow.visibility === Window.FullScreen ? "Exit fullscreen" : "Enter fullscreen"; enabled: chrome.canFullscreen && !chrome.modalBlocked; onTriggered: chrome.fullscreen() }
+        WindowMenuItem { text: "Minimize"; enabled: minimizeControl.enabled; onTriggered: chrome.targetWindow.showMinimized() }
+        MenuSeparator { enabled: false }
+        WindowMenuItem { text: "Close"; enabled: closeControl.enabled; onTriggered: chrome.targetWindow.close() }
     }
 }
