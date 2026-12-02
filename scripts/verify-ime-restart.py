@@ -20,43 +20,76 @@ ROOT = Path(__file__).resolve().parents[1]
 SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 
 
-def exercise(desk, product, result):
+def exercise(desk, product, result, client):
     run, control, session = desk.run, desk.control, desk.session
+    pid = session[{'qt': 'demo_pid', 'gtk': 'gtk_pid', 'chromium': 'chromium_pid'}[client]]
 
     def record(name, **details):
-        result['checks'].append(dict(name=name, **details))
-        print(name, flush=True)
+        result['checks'].append(dict(name=name, client=client, **details))
+        print(f'{client}: {name}', flush=True)
 
     def manifest():
         return SESSION['read'](run/'session.json')
 
-    def editor():
-        return SESSION['read'](run/'qt-ime.json')
+    def chromium_text():
+        decoder = json.JSONDecoder()
+        for line in reversed((run/'chromium.log').read_text(errors='replace').splitlines()):
+            _, marker, data = line.partition('LUMA_PROBE_INPUT ')
+            if marker:
+                try:
+                    event, _ = decoder.raw_decode(data)
+                except json.JSONDecodeError:
+                    continue
+                if event['type'] == 'input' and event['target'] == 'entry':
+                    return event['value']
 
-    def note_window():
+    def editor():
+        if client == 'chromium':
+            window = application_window()
+            title = window['title'] if window else ''
+            composing = 'Luma Chromium composing | '
+            committed = 'Luma Chromium | '
+            return dict(preedit=title.removeprefix(composing) if title.startswith(composing) else '',
+                        text=chromium_text() if title.startswith(committed) else None)
+        return SESSION['read'](run/('qt-ime.json' if client == 'qt' else 'gtk-state.json'))
+
+    def application_window():
         return next((row for row in desk.state()['windows']
-                     if row['pid'] == session['demo_pid'] and row['mapped'] and row['buffer']), None)
+                     if row['pid'] == pid and row['mapped'] and row['buffer']), None)
 
     def edit_ready():
         m = control.request('metrics')
         return m['keyboard_pressed_count'] == m['ime_gate']['pending_keys'] == m['ime_gate']['suppressed_keys'] == 0
 
-    def compose():
-        wait(lambda: desk.state()['input_method_keyboard_grabbed'], 'Fcitx grabs the actual focused editor')
-        desk.send('key', 'ctrl+space')
-        for key in 'nihao':
+    def compose(pinyin='nihao', *, switch_on=True):
+        wait(lambda: application_window()['active'] and desk.state()['input_method_keyboard_grabbed'],
+             'Fcitx grabs the actual focused editor')
+        if switch_on:
+            desk.send('key', 'ctrl+space')
+        for key in pinyin:
             desk.send('key', key)
-        wait(lambda: editor().get('preedit', '').replace(' ', '') == 'nihao', 'real Pinyin composition')
-        wait(lambda: note_window()['input_popups'], 'the old composition has a visible candidate popup')
+        wait(lambda: editor().get('preedit', '').replace(' ', '') == pinyin, 'real Pinyin composition')
+        wait(lambda: application_window()['input_popups'], 'the composition has a visible candidate popup')
         wait(edit_ready, 'all composition keys have been released')
 
-    original = wait(note_window, 'the original Notes window maps')
+    def identity(window):
+        return (window['id'], window['pid'], window['window_generation'])
+
+    original = wait(application_window, f'the original {client} window maps')
+    assert original['backend'] == 'wayland', original
     activate_window(control, run, original['id'], desk.send)
+    if client == 'gtk':
+        geometry = wait(lambda: SESSION['read'](run/'gtk-geometry.json').get('entry'), 'real GTK entry geometry')
+        desk.click(application_window(), dict(zip(('x', 'y', 'width', 'height'), geometry, strict=True)))
+    elif client == 'chromium':
+        window = application_window()
+        scale = desk.state()['outputs'][0]['scale']
+        desk.send('mousemove', round((window['x']+120)*scale), round((window['y']+150)*scale), 'click', 1)
     desk.send('key', 'ctrl+a', 'BackSpace', 'type', '--clearmodifiers', '--', 'before')
     wait(lambda: editor().get('text') == 'before', 'initial text commits before the fault')
     compose()
-    record('the live Notes editor holds an uncommitted Pinyin composition', window=original['id'],
-           process=original['pid'])
+    record('the live editor holds an uncommitted Pinyin composition', identity=identity(original),
+           initial_text='before', state=editor())
 
     def restart(old, *, paused):
         old_pid = old['ime_pid']
@@ -85,7 +118,7 @@ def exercise(desk, product, result):
             try:
                 current = wait(replacement, 'restart-ime attaches a replacement without resuming the original', 6)
             except AssertionError:
-                result['timed_out'] = dict(ime_pid=manifest()['ime_pid'], old_pid=old_pid, paused=paused,
+                result['timed_out'] = dict(client=client, ime_pid=manifest()['ime_pid'], old_pid=old_pid, paused=paused,
                                            original_exited=bool(select.select([descriptor], [], [], 0)[0]))
                 raise
             assert select.select([descriptor], [], [], 0)[0]
@@ -104,21 +137,38 @@ def exercise(desk, product, result):
             finally:
                 os.close(descriptor)
 
+    def require_retirement(text):
+        def retired():
+            current = editor()
+            window = application_window()
+            result['observed_after_restart'] = dict(client=client, editor=current, expected_text=text,
+                visible_popups=len(window['input_popups']), active=window['active'])
+            return (current.get('text') == text and not current.get('preedit')
+                    and window['active'] and not window['input_popups'] and edit_ready())
+
+        wait(retired, 'old preedit and candidate are withdrawn with the committed text intact')
+        assert identity(application_window()) == identity(original)
+
     replaced = restart(manifest(), paused=True)
-    wait(lambda: not editor().get('preedit') and not note_window()['input_popups'] and edit_ready(),
-         'old preedit and candidate are withdrawn')
-    assert editor()['text'] == 'before'
-    assert (note_window()['id'], note_window()['pid']) == (original['id'], original['pid'])
+    require_retirement('before')
+    desk.send('key', 'space')
+    wait(lambda: editor().get('text') == 'before ' and not editor().get('preedit') and edit_ready(),
+         'the first plain Space after replacement goes to the same editor')
+    record('the old composition ends and the first Space inserts exactly one space', state=editor())
     compose()
     desk.send('key', 'space')
-    wait(lambda: editor().get('text') == 'before你好' and not editor().get('preedit') and edit_ready(),
-         'fresh Pinyin commits exactly once in the same Notes process')
-    record('the old composition is discarded and a new Chinese commit reaches the original editor')
+    wait(lambda: editor().get('text') == 'before 你好' and not editor().get('preedit') and edit_ready(),
+         'fresh Pinyin commits exactly once in the original editor')
+    record('a new Chinese commit reaches the original editor', state=editor())
+    compose('ceshi', switch_on=False)
+    record('a different uncommitted composition remains open before graceful restart', state=editor())
     restart(replaced, paused=False)
+    require_retirement('before 你好')
     desk.send('key', 'x')
-    wait(lambda: editor().get('text') == 'before你好x' and not editor().get('preedit') and edit_ready(),
+    wait(lambda: editor().get('text') == 'before 你好x' and not editor().get('preedit') and edit_ready(),
          'ordinary input reaches the same editor after a graceful restart')
-    assert (note_window()['id'], note_window()['pid']) == (original['id'], original['pid'])
+    assert identity(application_window()) == identity(original)
+    record('graceful restart discards the pending composition and preserves English input', state=editor())
     if desk.remote:
         owner = control.request('remote_input_status')['remote_input']
         assert owner['phase'] == 'active' and owner['browser_lease'] == desk.remote.lease
@@ -128,6 +178,7 @@ def exercise(desk, product, result):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--toolkits', action='store_true', help='also verify real Wayland GTK 3 and Chromium')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     product, manifest, launch = ROOT, None, SESSION['launch']
@@ -137,7 +188,8 @@ def main():
     print(base, flush=True)
     run, home = base/'session', base/'home'
     home.mkdir(mode=0o700)
-    result = dict(passed=False, checks=[], remote=args.remote_input)
+    clients = ('qt', 'gtk', 'chromium') if args.toolkits else ('qt',)
+    result = dict(passed=False, checks=[], remote=args.remote_input, toolkits=list(clients))
     result['supervisor_sha256'] = hashlib.sha256((product/'scripts/run-session.py').read_bytes()).hexdigest()
     result['verifier_sha256'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
     if manifest:
@@ -145,19 +197,37 @@ def main():
     references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in references]
     try:
-        with launch(run, home, None, remote=args.remote_input,
-                    extra_args=('--profile', manifest['profile'] if manifest else 'release', '--with-ime')) as (process, session):
+        flags = ['--profile', manifest['profile'] if manifest else 'release', '--with-ime']
+        if args.toolkits:
+            flags += ['--with-gtk', '--with-chromium']
+        with launch(run, home, None, remote=args.remote_input, extra_args=flags,
+                    extra_env={'LUMA_IME_WAYLAND_DEBUG': '1', 'LUMA_CHROMIUM_INPUT_TRACE': '1',
+                               'LUMA_CLIENT_WAYLAND_DEBUG': 'client'}) as (process, session):
             result['core_sha256'] = session['compositor_build']['sha256']
+            if manifest:
+                running = Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True)
+                assert running == product/'target'/manifest['profile']/'luma-compositor'
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
-                    exercise(SESSION['Desktop'](run, session, control, remote), product, result)
+                    desk = SESSION['Desktop'](run, session, control, remote)
+                    if remote and args.toolkits:
+                        remote.configure_output(960, 600, 1.5)
+                        wait(lambda: desk.state()['outputs'][0]['scale'] == 1.5, 'fractional output presents')
+                    result['scale'] = desk.state()['outputs'][0]['scale']
+                    for client in clients:
+                        result['current_toolkit'] = client
+                        exercise(desk, product, result, client)
                 finally:
                     if remote:
                         remote.close(control)
         assert process.returncode == 0 and [path_identity(path) for path in references] == before
         result['passed'] = True
+    except Exception as error:
+        result['error'] = str(error)
+        raise
     finally:
+        result['reference_display_unchanged'] = [path_identity(path) for path in references] == before
         (base/'result.json').write_text(json.dumps(result, ensure_ascii=False, indent=2)+'\n')
 
 
