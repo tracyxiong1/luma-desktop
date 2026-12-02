@@ -254,6 +254,61 @@ def exercise_compact_primary(desk, folder, tokens, result, orca):
         return next((item for item in view['visiblePlaces'] if item['index'] == index
                      and item['geometry']['focused'] and inside(item['geometry'], view['places'])), None)
 
+    def appearances():
+        preference = desk.run/'config/luma/appearance.json'
+        for scheme, high in (('light', False), ('dark', False), ('dark', True), ('light', True), ('light', False)):
+            write_private_json(preference, dict(version=1, scheme=scheme, high_contrast=high))
+            yield f'{scheme}-high' if high else scheme, tokens['highContrastColors' if high else 'colors'][scheme]
+
+    def label_pixels(frame, window, box):
+        offset = window['geometry_offset']
+        x = round(window['x'] - offset['x'] + box['x'])
+        y = round(window['y'] - offset['y'] + box['y'])
+        region = frame.crop((x + 4, y + 2, x + min(round(box['width']) - 4, 116), y + round(box['height']) - 2))
+        return list(iter_unpack('BBB', region.tobytes()))
+
+    def check_place_status(actor, layout):
+        disabled_path = folder.parent/'Desktop'
+        read_only_path = folder.parent/'Downloads'
+        expected = {'disabled': (disabled_path, 'Desktop, unavailable location', 'disabled'),
+                    'read_only': (read_only_path, 'Downloads, read-only location', 'text')}
+        samples = result.setdefault('place_status', {})[layout] = {}
+        result.setdefault('place_status_observed_nodes', {})[layout] = [
+            node for node in actor.snapshot() if node.get('role') == 'list item'
+            and node.get('name', '').startswith(('Desktop', 'Downloads')) and 'showing' in node['states']]
+        for theme, colors in appearances():
+            def painted():
+                view = ui()
+                rows = {row['path']: row['geometry'] for row in view['visiblePlaces']
+                        if inside(row['geometry'], view['places'])}
+                if not all(str(path) in rows for path, _, _ in expected.values()):
+                    return None
+                current = desk.window(APP_ID)
+                assert current['id'] == original['id']
+                frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+                measured = samples[theme] = {}
+                for status, (path, _, role) in expected.items():
+                    box = rows[str(path)]
+                    assert box['enabled'] == (status == 'read_only')
+                    pixels = label_pixels(frame, current, box)
+                    foreground = tuple(bytes.fromhex(colors[role][1:]))
+                    opposite = tuple(bytes.fromhex(colors['text' if role == 'disabled' else 'disabled'][1:]))
+                    measured[status] = dict(foreground=pixels.count(foreground), opposite=pixels.count(opposite))
+                if (measured['disabled']['foreground'] >= 3 and measured['disabled']['opposite'] == 0
+                        and measured['read_only']['foreground'] >= 3):
+                    if not desk.remote and theme == 'light':
+                        preview = desk.run/f'places-status-{layout}.png'
+                        frame.save(preview)
+                        result.setdefault('place_status_screenshots', {})[layout] = str(preview.relative_to(ROOT))
+                    return measured
+
+            wait(painted, f'{layout} Places paints unavailable Desktop and readable Downloads in {theme}', 5)
+        for status, (_, name, _) in expected.items():
+            node = actor.node(name, 'list item')
+            assert ('enabled' in node['states']) == (status == 'read_only'), node
+            result.setdefault('place_status_accessible', {}).setdefault(layout, {})[status] = node
+        result['checks'].append(f'{layout} Places distinguishes unavailable and read-only locations in pixels and AT-SPI')
+
     locations = files()['places']
     disabled = next(item for item in locations if item['path'] == str(folder.parent/'Desktop'))
     assert not disabled['available'], disabled
@@ -276,16 +331,18 @@ def exercise_compact_primary(desk, folder, tokens, result, orca):
     actor = Accessibility(desk.session, desk.run)
     try:
         wait(lambda: actor.request('retarget', pid=window['pid']), 'the actual Files AT-SPI application is registered')
-        result['places_focus'] = actor.node('Downloads', focused=True)
+        result['places_focus'] = actor.node('Downloads, read-only location', focused=True)
+        if cold_reader:
+            result['places_downloads_speech'] = cold_reader.hear(speech_mark, 'Downloads, read-only location', timeout=12)
+            result['checks'].append('Orca announces Places, the favorite control and the read-only Downloads location')
+        check_place_status(actor, 'compact')
     finally:
         actor.close()
-    if cold_reader:
-        result['places_downloads_speech'] = cold_reader.hear(speech_mark, 'Downloads', timeout=12)
-        result['checks'].append('Orca announces the Places button, favorite control and focused Downloads location')
     result['checks'].append('keyboard navigation reveals Locations rows and AT-SPI sees the Downloads focus')
     desk.send('key', 'Return')
-    wait(lambda: at(folder.parent/'Downloads') and not ui().get('compactPlacesOpen') and ui()['listingFocused'],
-         'Return opens the focused location and restores file list focus')
+    wait(lambda: (state := at(folder.parent/'Downloads')) and state['read_only']
+         and not ui().get('compactPlacesOpen') and ui()['listingFocused'],
+         'Return browses the read-only location and restores file list focus')
     result['checks'].append('Return opens the keyboard-selected location in the original file window')
 
     desk.send('key', 'ctrl+d')
@@ -353,13 +410,9 @@ def exercise_compact_primary(desk, folder, tokens, result, orca):
                      and row['geometry']['enabled'] and row['inView']), None)
 
     def check_action_colors(enabled):
-        preference = desk.run/'config/luma/appearance.json'
         state = 'enabled' if enabled else 'disabled'
         samples = result.setdefault('actions_colors', {})[state] = {}
-        for scheme, high in (('light', False), ('dark', False), ('dark', True), ('light', True), ('light', False)):
-            write_private_json(preference, dict(version=1, scheme=scheme, high_contrast=high))
-            colors = tokens['highContrastColors' if high else 'colors'][scheme]
-            name = f'{scheme}-high' if high else scheme
+        for name, colors in appearances():
             expected = tuple(bytes.fromhex(colors['text' if enabled else 'disabled'][1:]))
             alternate = tuple(bytes.fromhex(colors['disabled' if enabled else 'text'][1:]))
             background = tuple(bytes.fromhex(colors['surface'][1:]))
@@ -373,13 +426,8 @@ def exercise_compact_primary(desk, folder, tokens, result, orca):
                     return None
                 current = desk.window(APP_ID)
                 assert current['id'] == original['id']
-                box = action['geometry']
-                offset = current['geometry_offset']
-                x = round(current['x'] - offset['x'] + box['x'])
-                y = round(current['y'] - offset['y'] + box['y'])
                 frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
-                label = frame.crop((x + 4, y + 2, x + 116, y + round(box['height']) - 2))
-                pixels = list(iter_unpack('BBB', label.tobytes()))
+                pixels = label_pixels(frame, current, action['geometry'])
                 sample = samples[name] = dict(foreground=expected, background=background,
                                               expected_pixels=pixels.count(expected),
                                               alternate_pixels=pixels.count(alternate),
@@ -503,14 +551,15 @@ def exercise_compact_primary(desk, folder, tokens, result, orca):
     try:
         wait(lambda: actor.request('retarget', pid=window['pid']), 'the original Files AT-SPI application is available')
         result['expanded_list_focus'] = actor.node('Files in this folder', 'list', focused=True)
+        if orca:
+            try:
+                result['expanded_list_speech'] = orca.hear(speech_mark, 'Files in this folder', timeout=12)
+            finally:
+                result['expanded_list_utterances'] = list(orca.utterances_since(speech_mark))
+            result['checks'].append('Orca announces the file list after the drawer closes on expansion')
+        check_place_status(actor, 'wide')
     finally:
         actor.close()
-    if orca:
-        try:
-            result['expanded_list_speech'] = orca.hear(speech_mark, 'Files in this folder', timeout=12)
-        finally:
-            result['expanded_list_utterances'] = list(orca.utterances_since(speech_mark))
-        result['checks'].append('Orca announces the file list after the drawer closes on expansion')
     if not desk.remote:
         screenshot = desk.run/'places-expanded.png'
         capture(desk.session['display'], desk.session['xauthority'], screenshot, desk.session['host_window'])
@@ -543,7 +592,7 @@ def main():
     folder = home/'Documents'
     folder.mkdir(parents=True)
     if args.compact_primary:
-        (home/'Downloads').mkdir()
+        (home/'Downloads').mkdir(mode=0o555)
         (home/'Desktop').mkdir(mode=0o000)
     paths = ('files/main.py', 'files/Files.qml', 'scripts/output_observer.py', 'ui/tokens.json')
     result = dict(passed=False, remote=args.remote_input, compact_primary=args.compact_primary,
@@ -596,6 +645,7 @@ def main():
     finally:
         if args.compact_primary:
             (home/'Desktop').chmod(0o700)
+            (home/'Downloads').chmod(0o700)
         (report/'result.json').write_text(json.dumps(result, indent=2)+'\n')
     return 0 if result['passed'] else 1
 

@@ -2270,11 +2270,13 @@ ApplicationWindow {
                             required property int index
                             required property var modelData
                             readonly property string dropMode: placeDrop.showingTarget ? placeDrop.mode : ""
+                            readonly property bool readOnlyLocation: modelData.available && modelData.read_only
                             width: ListView.view.width
-                            text: modelData.label + (modelData.read_only ? " ⌑" : "")
+                            text: modelData.label + (readOnlyLocation ? " ⌑" : "")
                             enabled: modelData.available
                             highlighted: browser.path === modelData.path
-                            Accessible.name: modelData.label + (modelData.read_only ? ", read-only location" : "")
+                            Accessible.name: modelData.label + (!modelData.available ? ", unavailable location"
+                                : readOnlyLocation ? ", read-only location" : "")
                             onActiveFocusChanged: if (activeFocus) {
                                 places.currentIndex = index
                                 places.positionViewAtIndex(index, ListView.Contain)
@@ -2291,7 +2293,12 @@ ApplicationWindow {
                             }
                             Keys.onReturnPressed: clicked()
                             onClicked: { browser.place(index); root.returnFromPlaces(); }
-                            contentItem: Label { text: placeRow.text; textFormat: Text.PlainText; color: theme.tokens.colors.text; elide: Text.ElideRight }
+                            contentItem: Label {
+                                text: placeRow.text
+                                textFormat: Text.PlainText
+                                color: placeRow.enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
+                                elide: Text.ElideRight
+                            }
                             background: Rectangle {
                                 color: placeRow.highlighted ? theme.tokens.colors.selection : (placeRow.hovered ? theme.tokens.colors.panel : theme.tokens.colors.transparent)
                                 border.width: placeRow.visualFocus || placeRow.dropMode.length > 0 ? 2 : 0
