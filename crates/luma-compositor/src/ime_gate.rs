@@ -380,9 +380,8 @@ impl Luma {
         }
     }
 
-    /// For the trusted Dock escape after claiming all held host keys, or a
-    /// permanently fenced private host after releasing its popup grab. Never
-    /// dispatch queued or synthetic releases into a control or returning app.
+    /// Drain a retired Shell keyboard borrow after claiming or fencing the
+    /// held host keys. Never dispatch releases into a control or returning app.
     pub(crate) fn drain_dock_keyboard_seat(&mut self, time: u32) {
         let keyboard = self.seat.get_keyboard().unwrap();
         keyboard.unset_grab(self);
@@ -408,7 +407,7 @@ impl Luma {
     pub fn release_host_keys(&mut self) {
         self.overview_host_focus_lost();
         self.launch_intents.revoke_foreground();
-        let dock_return = self.dock_return_on_host_loss();
+        let dock_return = self.dock_context_return();
         self.cancel_dock_keyboard();
         self.shell_input.revoke();
         if !self.remote_input.enabled() {

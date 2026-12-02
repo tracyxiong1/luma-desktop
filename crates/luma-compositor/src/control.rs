@@ -1171,30 +1171,37 @@ impl Control {
             peer.flush();
             // Release an EOF we have already observed before processing a
             // later connection's one-shot Shell registration in this turn.
-            if peer.closed && peer.shell && state.shell_identity.closed(peer.id).is_some() {
-                state.retire_screencast();
-                state.launch_intents.revoke_foreground();
-                state.shell_input.revoke();
-                state.shell_input_delivery = None;
-                state.cancel_dock_keyboard();
-                // A completed switcher confirmation belongs to Core. Shell
-                // may disappear while XWayland is still preparing its buffer.
-                if state
-                    .pending_activation
-                    .as_ref()
-                    .is_some_and(|pending| !pending.confirmed_switcher)
-                {
-                    state.cancel_pending_activation();
+            if peer.closed && peer.shell {
+                let dock_return = state.dock_context_return();
+                if state.shell_identity.closed(peer.id).is_some() {
+                    state.retire_screencast();
+                    state.launch_intents.revoke_foreground();
+                    state.shell_input.revoke();
+                    state.shell_input_delivery = None;
+                    // A completed switcher confirmation belongs to Core. Shell
+                    // may disappear while XWayland is still preparing its buffer.
+                    if state
+                        .pending_activation
+                        .as_ref()
+                        .is_some_and(|pending| !pending.confirmed_switcher)
+                    {
+                        state.cancel_pending_activation();
+                    }
+                    if let Some(target) = dock_return {
+                        state.restore_after_borrow_loss(target);
+                    } else {
+                        state.cancel_dock_keyboard();
+                    }
+                    state.shell_pid = None;
+                    state.menu_bar_material = false;
+                    state.dock_material_radius = None;
+                    state.popup_material_radius = None;
+                    state.background_effects.set_enabled(false);
+                    state.shell_popup_focus = None;
+                    state.cancel_switcher_input();
+                    state.cancel_overview();
+                    state.needs_redraw = true;
                 }
-                state.shell_pid = None;
-                state.menu_bar_material = false;
-                state.dock_material_radius = None;
-                state.popup_material_radius = None;
-                state.background_effects.set_enabled(false);
-                state.shell_popup_focus = None;
-                state.cancel_switcher_input();
-                state.cancel_overview();
-                state.needs_redraw = true;
             }
             if peer.closed {
                 state.output_preview_peer_closed(peer.id);

@@ -17,7 +17,7 @@ import traceback
 from capture import capture
 from control_client import ControlClient
 from validation import path_identity, wait
-from validation_dock import activate_window_menu
+from validation_dock import activate_window_menu, open_window_menu
 from validation_launch import launch_fifo_fixture
 from validation_remote import RemoteInput
 from validation_shell_supervision import pause_shell, presented_shell, send_owned
@@ -62,6 +62,8 @@ def main():
                           help='preserve 22 long-title windows across replacement and cancel a held switcher')
     scenario.add_argument('--dock-startup', action='store_true',
                           help='pause the replacement before readiness and exercise the first fresh Dock shortcut')
+    scenario.add_argument('--dock-held-key', action='store_true',
+                          help='replace the Shell while a key is held in the keyboard-focused Dock')
     args = parser.parse_args()
     if args.cycles < 1:
         parser.error('cycles must be positive')
@@ -80,7 +82,7 @@ def main():
                     *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
     hashes = {str(path.relative_to(ROOT)): digest(path) for path in source_files}
     result = dict(scope='SIGKILL to supervised Shell startup and actual rendered panels',
-                  input='RFB' if args.remote_input else 'Native XTEST', toolkits=args.toolkits,
+                  input='RFB' if args.remote_input else 'Native XTEST', toolkits=args.toolkits, dock_held_key=args.dock_held_key,
                   gpu_validation=False, dock_startup=args.dock_startup, large_snapshot=args.large_snapshot,
                   checks=[], cycles=[], source_sha256=hashes)
     flags = ['--with-gtk', '--with-chromium', '--with-x11'] if args.toolkits else []
@@ -103,6 +105,7 @@ def main():
     session = remote = fixture = None
     replaced = []
     held_switcher = False
+    held_dock_key = False
     reference = (Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock'))
     reference_before = tuple(map(path_identity, reference))
 
@@ -144,6 +147,11 @@ def main():
                 send = native
             def state():
                 return control.state()['state']
+
+            def released_system_keys():
+                metrics = control.request('metrics')
+                keys = metrics['system_keys']
+                return metrics['keyboard_pressed_count'] == keys['physical_keys'] == keys['consumed_keys'] == 0
 
             initial = wait(lambda: presented_shell(control, run), 'original ready Shell with both presented panels', 25)
             result['initial_shell'] = initial[0]['shell_pid']
@@ -205,6 +213,18 @@ def main():
                     selected = next(w['window'] for w in preview['entries'] if w['id'] == preview['selected'])
                     assert selected != note['id']
                     result['interrupted_switcher'] = dict(generation=preview['generation'], selected=selected)
+                if args.dock_held_key:
+                    borrowed_surface = 'dock' if cycle % 2 else 'window_menu'
+                    if borrowed_surface == 'dock':
+                        send('key', 'Super_L+F6')
+                    else:
+                        open_window_menu(control, run, note['id'], send)
+                    wait(lambda: (dock := state()['dock_keyboard'])['active']
+                         and dock['return_window'] == note['id'], 'the Dock has borrowed the original Notes focus')
+                    send('keydown', 'Shift_L')
+                    wait(lambda: control.request('metrics')['keyboard_pressed_count'] == 1,
+                         'the actual keyboard seat holds Shift in the Dock')
+                    held_dock_key = True
                 fd = os.pidfd_open(previous)
                 try:
                     failed_ns = time.monotonic_ns()
@@ -295,16 +315,25 @@ def main():
                     send('keyup', 'Super_L')
                     held_switcher = False
 
-                    def released():
-                        metrics = control.request('metrics')
-                        keys = metrics['system_keys']
-                        return metrics['keyboard_pressed_count'] == keys['physical_keys'] == keys['consumed_keys'] == 0
-
-                    wait(released, 'original Super release has drained')
+                    wait(released_system_keys, 'original Super release has drained')
                     renewed = state()
                     assert not renewed['switcher']['active']
                     assert next(w['id'] for w in renewed['windows'] if w['active']) == note['id']
                     record('releasing the old Super after replacement keeps focus on the original Notes')
+                if held_dock_key:
+                    metrics = control.request('metrics')
+                    active = next((w['id'] for w in state()['windows'] if w['active']), None)
+                    observation = dict(pressed=metrics['keyboard_pressed_count'], system_keys=metrics['system_keys'],
+                                       active_window=active, original_window=note['id'], surface=borrowed_surface)
+                    result['cycles'][-1]['dock_held_key'] = observation
+                    assert not state()['dock_keyboard']['active'] and active == note['id'], observation
+                    assert observation['pressed'] == 0, observation
+                    assert metrics['system_keys']['physical_keys'] == metrics['system_keys']['consumed_keys'] == 1, observation
+                    send('keyup', 'Shift_L')
+                    held_dock_key = False
+                    wait(released_system_keys, 'the old physical Shift release is consumed')
+                    assert text_path.read_text() == text
+                    record('Shell replacement returns to the original editor without the old Dock modifier')
                 assert text_path.read_text() == text
                 suffix = str(cycle % 10)
                 send('type', '--clearmodifiers', suffix)
@@ -363,6 +392,11 @@ def main():
         if held_switcher:
             try:
                 send('keyup', 'Super_L')
+            except (OSError, subprocess.SubprocessError) as error:
+                result['input_cleanup_error'] = str(error)
+        if held_dock_key:
+            try:
+                send('keyup', 'Shift_L')
             except (OSError, subprocess.SubprocessError) as error:
                 result['input_cleanup_error'] = str(error)
         if remote and remote.socket:

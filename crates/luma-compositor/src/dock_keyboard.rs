@@ -128,9 +128,12 @@ impl Luma {
     }
 
     fn dock_context_valid(&self, saved: &DockFocus) -> bool {
+        self.dock_origin_valid(saved) && self.dock_anchor_valid(saved)
+    }
+
+    fn dock_origin_valid(&self, saved: &DockFocus) -> bool {
         self.capture_shell_input_origin() == Some(saved.origin)
             && self.focus_choice_order() == saved.order
-            && self.dock_anchor_valid(saved)
     }
 
     fn dock_anchor_valid(&self, saved: &DockFocus) -> bool {
@@ -323,9 +326,9 @@ impl Luma {
             .and_then(|saved| self.resolve_dock_return(&saved.target))
     }
 
-    /// Host focus loss revokes the borrowed seat, including when it had no
-    /// original app. Copy only that app's resource for neutral focus restoration.
-    pub(crate) fn dock_return_on_host_loss(&self) -> Option<Option<Window>> {
+    /// Copy the application return target before revoking the borrowed seat.
+    /// An existing borrow can have no application to return to.
+    pub(crate) fn dock_context_return(&self) -> Option<Option<Window>> {
         self.dock_keyboard
             .current
             .as_ref()
@@ -333,19 +336,15 @@ impl Luma {
             .map(|saved| self.resolve_dock_return(&saved.target))
     }
 
-    /// Save the app return before retiring the active grid or a chooser
-    /// whose grid has already been withdrawn.
-    pub(crate) fn desktop_items_return_on_withdrawal(
-        &self,
-        window: &Window,
-    ) -> Option<Option<Window>> {
+    /// Match the exact focused root (or the surviving desktop chooser) even
+    /// after its Wayland resource has started to disappear.
+    pub(crate) fn dock_return_on_withdrawal(&self, window: &Window) -> Option<Option<Window>> {
         self.dock_keyboard
             .current
             .as_ref()
             .filter(|saved| {
-                saved.kind == ShellEntryTarget::DesktopItems
-                    && self.active_window.as_ref() == Some(window)
-                    && self.dock_context_valid(saved)
+                self.active_window.as_ref() == Some(window)
+                    && self.dock_origin_valid(saved)
                     && saved
                         .root
                         .as_ref()
@@ -353,6 +352,16 @@ impl Luma {
                         .is_some_and(|anchor| &anchor.window == window)
             })
             .map(|saved| self.resolve_dock_return(&saved.target))
+    }
+
+    pub(crate) fn restore_after_borrow_loss(&mut self, target: Option<Window>) {
+        self.cancel_dock_keyboard();
+        self.system_keys.claim_dock_exit();
+        if let Some(grab) = self.popup_grab.as_mut() {
+            grab.ungrab(smithay::desktop::PopupUngrabStrategy::All);
+        }
+        self.release_popup_grab();
+        self.restore_dock_keyboard_focus(target, self.start_time.elapsed().as_millis() as u32);
     }
 
     fn dock_seat_ready(&self) -> bool {

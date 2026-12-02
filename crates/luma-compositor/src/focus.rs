@@ -564,7 +564,7 @@ impl Luma {
         self.cancel_startup_fit(window);
         self.window_placements.cancel_secondary_restore(window);
         self.floating_position_offsets.remove(window);
-        let desktop_return = self.desktop_items_return_on_withdrawal(window);
+        let dock_return = self.dock_return_on_withdrawal(window);
         self.retire_selected_screenshot_window(window);
         self.withdraw_screencast_window(window);
         if self.grouped_work.anchor.as_ref() == Some(window) {
@@ -644,9 +644,8 @@ impl Luma {
         if let Some(parent) = parent.as_ref() {
             self.restore_reopened_secondary_window(parent);
         }
-        if let Some(target) = desktop_return {
-            self.system_keys.claim_dock_exit();
-            self.restore_dock_keyboard_focus(target, self.start_time.elapsed().as_millis() as u32);
+        if let Some(target) = dock_return {
+            self.restore_after_borrow_loss(target);
         } else if was_active && !self.return_from_desktop_items_dialog(window) {
             self.focus_next_window(parent.or(group_return));
         }
