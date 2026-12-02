@@ -25,7 +25,7 @@ ROOTS, FOCUS_NOTES = RECOVERY['roots'], RECOVERY['focused']
 
 
 def exercise(desk, record, desktop_contexts, shell_recovery, minimized, resize_menu, hotplug_menu,
-             dual_resize_menu=False):
+             dual_resize_menu=False, scale_menu_return=False):
     def shell():
         return HELPERS.read(desk.run/'shell-state.json')
 
@@ -78,8 +78,16 @@ def exercise(desk, record, desktop_contexts, shell_recovery, minimized, resize_m
 
         return wait(submitted, 'the original menu submits an application close for the selected window')
 
-    def focus_dock_close(window_id, *, pointer_entry=False):
-        if pointer_entry:
+    def focus_dock_close(window_id, *, pointer_entry=False, from_focused_app=False, via_chooser=False):
+        if from_focused_app:
+            desk.send('key', 'space' if via_chooser else 'Down')
+
+            def menu():
+                return next((row for row in shell()['switcher_ui']['window_menus']
+                             if row['visible'] and row['native_focused']
+                             and any(item['window'] == str(window_id) for item in row['items'])), None)
+            opened = wait(menu, 'the focused application opens a new window menu')
+        elif pointer_entry:
             # Super+F6 requires a clean key chord. A real pointer can open the
             # next popup while the original Return is still physically down.
             state = desk.state()
@@ -96,7 +104,7 @@ def exercise(desk, record, desktop_contexts, shell_recovery, minimized, resize_m
                              if row['visible'] and row['native_focused'] and row['application'] == app), None)
             opened = wait(menu, 'the replacement window menu opens with a real right click')
         else:
-            menu, opened, _ = open_window_menu(desk.control, desk.run, window_id, desk.send)
+            menu, opened, _ = open_window_menu(desk.control, desk.run, window_id, desk.send, via_chooser=via_chooser)
         for _ in opened['items']:
             row = wait(lambda: next((item for item in menu()['items'] if item['focused']), None),
                        'an original window row is focused')
@@ -173,6 +181,68 @@ def exercise(desk, record, desktop_contexts, shell_recovery, minimized, resize_m
     record('Escape cancels a held Close Window confirmation and the original draft remains editable')
 
     assert find_window(first['id'])['can_close']
+    if scale_menu_return:
+        def configure_scale(scale):
+            size = dict(width=640, height=480, scale=scale)
+            change = (desk.remote.configure_output(**size) if desk.remote
+                      else desk.control.request('configure_output', **size))
+            assert change['status'] == 'accepted', change
+            wait(lambda: (out := desk.state()['outputs'][0])['presented_configuration_id'] == change['configuration_id']
+                 and out['scale'] == scale, 'the compositor presents the new scale')
+
+        configure_scale(1)
+        for via_chooser, scale, held_key in ((False, 1.5, 'Return'), (True, 2, 'KP_Enter')):
+            menu, opened = focus_dock_close(first['id'], via_chooser=via_chooser)
+            navigation = desk.state()['dock_keyboard']
+            control = 'chooser' if via_chooser else 'application'
+            app_key = f'{control}:{opened["dock_id"]}'
+            previous = shell()['window_actions']['last']
+            desk.send('keydown', held_key)
+            try:
+                wait(lambda: shell()['window_actions']['pending'] == 1, 'Close Window holds the physical confirmation')
+                configure_scale(scale)
+                wait(lambda: not menu() and shell()['window_actions']['pending'] == 0,
+                     'the old popup closes and its pending confirmation is retired')
+            finally:
+                desk.send('keyup', held_key)
+            wait(lambda: desk.control.request('metrics')['keyboard_pressed_count'] == 0, 'the old key release drains')
+            assert not discard_visible() and shell()['window_actions']['last'] == previous
+            record('changing scale closes the menu and the old release does not close either window',
+                   retired_opening=opened['opening'], scale=scale, opener=app_key, held_key=held_key)
+
+            def returned():
+                ui = shell()['switcher_ui']
+                return ui.get('root_focused') and any(item['key'] == app_key and item['focused']
+                                                      and item['in_view'] for item in ui['dock_controls'])
+
+            try:
+                wait(returned, 'the closing menu restores focus to its original Dock opener')
+            except AssertionError:
+                diagnostic = shell()
+                (desk.run/'dock-scale-return-failure.json').write_text(json.dumps(dict(
+                    original=app_key, navigation=navigation, current=desk.state()['dock_keyboard'],
+                    dock_focus=diagnostic['switcher_ui'].get('dock_focus'),
+                    controls=diagnostic['switcher_ui']['dock_controls']), indent=2)+'\n')
+                raise
+            assert desk.state()['dock_keyboard'] == navigation
+            record('the original Dock opener regains focus in the same navigation session',
+                   control=app_key, generation=navigation['generation'])
+            fresh_menu, fresh = focus_dock_close(first['id'], from_focused_app=True, via_chooser=via_chooser)
+            assert fresh['opening'] != opened['opening']
+            desk.send('key', 'Return')
+            wait(lambda: not fresh_menu() and discard_visible(), 'a real press in the new menu reaches the original Notes')
+            reply = shell()['window_actions']['last']
+            assert (reply['window'], reply['opening'], reply['operation'], reply['action_state']) == (
+                str(first['id']), fresh['opening'].split(':')[-1], 'close', 'submitted'), reply
+            assert reply['consumed'], reply
+            desk.send('key', 'Escape')
+            wait(lambda: not discard_visible() and find_window(first['id'])['active'],
+                 'Escape returns to the original Note')
+            NOTES.note_state(desk.run, first, 'First unsaved note', dirty=True)
+            NOTES.note_state(desk.run, second, 'Second unsaved note', dirty=True, slot=2)
+            record('the new menu action reaches the exact original window and both unsaved notes survive', reply=reply)
+        return
+
     if hotplug_menu:
         def toggle_secondary(connected):
             reply = (desk.remote.set_secondary_connected(connected) if desk.remote else
@@ -647,6 +717,8 @@ def main():
     modes.add_argument('--dual-resize-menu', action='store_true',
                        help='resize a mixed-scale canvas without disconnecting its secondary')
     modes.add_argument('--hotplug-menu', action='store_true', help='unplug and replug the secondary with the Dock window menu open')
+    modes.add_argument('--scale-menu-return', action='store_true',
+                       help='change scale during a held Dock confirmation, then check keyboard focus and reopen')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='window-menu-close-', dir=ROOT/'.local/verification'))
@@ -654,7 +726,8 @@ def main():
     desktop_contexts = args.desktop_contexts or args.shell_recovery
     result = dict(passed=False, remote=args.remote_input, desktop_contexts=desktop_contexts,
                   shell_recovery=args.shell_recovery, minimized=args.minimized, resize_menu=args.resize_menu,
-                  hotplug_menu=args.hotplug_menu, dual_resize_menu=args.dual_resize_menu, checks=[])
+                  hotplug_menu=args.hotplug_menu, dual_resize_menu=args.dual_resize_menu,
+                  scale_menu_return=args.scale_menu_return, checks=[])
 
     def record(name, **details):
         result['checks'].append(dict(name=name, **details))
@@ -667,6 +740,8 @@ def main():
             result['installed_bundle'] = {name: bundle[name] for name in ('name', 'commit', 'profile')}
         profile_name = bundle['profile'] if bundle else 'release'
         flags = ('--profile', profile_name, '--with-x11')
+        if args.scale_menu_return and not args.remote_input:
+            flags += ('--max-output-size', '3200x2400')
         if args.hotplug_menu or args.dual_resize_menu:
             flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
             result['source_sha256'] = {name: hashlib.sha256((store/name).read_bytes()).hexdigest()
@@ -691,7 +766,7 @@ def main():
                 try:
                     exercise(HELPERS.Desktop(run, session, control, remote), record, desktop_contexts,
                              args.shell_recovery, args.minimized, args.resize_menu or args.dual_resize_menu,
-                             args.hotplug_menu, args.dual_resize_menu)
+                             args.hotplug_menu, args.dual_resize_menu, args.scale_menu_return)
                 finally:
                     if remote:
                         remote.close(control)

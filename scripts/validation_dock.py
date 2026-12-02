@@ -132,7 +132,7 @@ def activate_window(control, run, window_id, send_input, *, overflow='drag'):
                 method='pointer', input='native XTEST')
 
 
-def open_window_menu(control, run, window_id, send_input):
+def open_window_menu(control, run, window_id, send_input, *, via_chooser=False):
     """Open the live window's original Dock menu using keyboard navigation."""
     def shell_state():
         return json.loads((run/'shell-state.json').read_text())
@@ -186,7 +186,8 @@ def open_window_menu(control, run, window_id, send_input):
     visited = []
     for _ in range(128):
         row = wait(current_row, 'current original window application Dock entry')
-        key, application = row['key'], row['application']
+        application = row['application']
+        key = 'chooser:' + row['key'].split(':', 1)[1] if via_chooser else row['key']
         focus = wait(lambda: dock_focus(shell_state(), generation), 'live Dock control has focus')
         if focus['key']==key:
             break
@@ -206,7 +207,7 @@ def open_window_menu(control, run, window_id, send_input):
         raise AssertionError('Original application is not reachable in the Dock')
     previous_openings = {m['opening'] for m in ui().get('window_menus', []) if m['opening']}
     position = shell_state()['state'].get('dock_position', 'bottom')
-    send_input('key', 'Down' if position == 'bottom' else 'Menu')
+    send_input('key', 'space' if via_chooser else ('Down' if position == 'bottom' else 'Menu'))
 
     def menu():
         # The application association can change while Qt opens the popup.
