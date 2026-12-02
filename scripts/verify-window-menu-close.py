@@ -499,6 +499,8 @@ def exercise(desk, record, desktop_contexts, shell_recovery, minimized, resize_m
                 wait(lambda: shell()['window_actions']['pending'] == 1,
                      'the original Dock owns a pending Close Window press')
                 assert menu()['opening'] == old['opening'] and not discard_visible()
+                held = desk.control.request('metrics')
+                assert held['keyboard_pressed_count'] == held['system_keys']['physical_keys'] == 1
                 send_owned(manifest['shell_pid'], signal.SIGKILL)
                 replacement, _, diagnostic, new_generation = wait(
                     lambda: presented_shell(desk.control, desk.run, previous=manifest['shell_pid']),
@@ -512,17 +514,24 @@ def exercise(desk, record, desktop_contexts, shell_recovery, minimized, resize_m
                 assert desk.state()['workspaces'] == original_workspaces
                 wait(lambda: find_window(second['id'])['active'] and not desk.state()['dock_keyboard']['active'],
                      'actual focus returns to the other draft on Desktop 2')
+                retired = desk.control.request('metrics')
+                keys = retired['system_keys']
+                assert retired['keyboard_pressed_count'] == 0 and keys['physical_keys'] == keys['consumed_keys'] == 1, keys
                 record('replacing the Shell retires a held Close Window action and restores the original workspace focus',
                        old_shell=manifest['shell_pid'], new_shell=replacement['shell_pid'],
                        old_generation=generation, new_generation=new_generation,
-                       workspace=original_workspaces['active'], focused_window=second['id'])
-                assert desk.control.request('metrics')['keyboard_pressed_count'] == 1
+                       workspace=original_workspaces['active'], focused_window=second['id'],
+                       retired_seat_keys=retired['keyboard_pressed_count'], retired_system_keys=keys)
                 fresh, reopened = focus_dock_close(first['id'], pointer_entry=True)
                 assert reopened['opening'] != old['opening']
             finally:
                 desk.send('keyup', 'Return')
-            wait(lambda: desk.control.request('metrics')['keyboard_pressed_count'] == 0,
-                 'the physical Return release drains in the replacement Shell')
+            def released():
+                current = desk.control.request('metrics')
+                keys = current['system_keys']
+                return current['keyboard_pressed_count'] == keys['physical_keys'] == keys['consumed_keys'] == 0
+
+            wait(released, 'the old physical Return release is consumed')
             desk.send('key', 'Left')
             wait(lambda: (current := fresh()) and any(item['focused'] and item['operation'] != 'close'
                  for item in current['state_controls']), 'the replacement popup processes a new key after the old release')
