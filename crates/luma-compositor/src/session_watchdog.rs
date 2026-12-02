@@ -10,9 +10,11 @@ use smithay::reexports::calloop::{generic::Generic, Interest, LoopHandle, Mode, 
 
 use crate::Luma;
 
-pub fn install(handle: &LoopHandle<'static, Luma>) -> Result<(), Box<dyn std::error::Error>> {
+pub fn install(
+    handle: &LoopHandle<'static, Luma>,
+) -> Result<Option<UnixDatagram>, Box<dyn std::error::Error>> {
     let Some(value) = std::env::var_os("LUMA_CORE_HEALTH_FD") else {
-        return Ok(());
+        return Ok(None);
     };
     let fd: RawFd = value
         .to_str()
@@ -30,6 +32,7 @@ pub fn install(handle: &LoopHandle<'static, Luma>) -> Result<(), Box<dyn std::er
     let channel = unsafe { UnixDatagram::from_raw_fd(fd) };
     rustix::io::fcntl_setfd(&channel, rustix::io::FdFlags::CLOEXEC)?;
     channel.set_nonblocking(true)?;
+    let requests = channel.try_clone()?;
     handle.insert_source(
         Generic::new(channel, Interest::READ, Mode::Level),
         |_, channel, state: &mut Luma| {
@@ -48,5 +51,21 @@ pub fn install(handle: &LoopHandle<'static, Luma>) -> Result<(), Box<dyn std::er
             Ok(PostAction::Continue)
         },
     )?;
-    Ok(())
+    Ok(Some(requests))
+}
+
+impl Luma {
+    pub(crate) fn request_emergency_exit(&self) -> bool {
+        let Some(channel) = &self.session_requests else {
+            return false;
+        };
+        match channel.send(b"S") {
+            Ok(1) => true,
+            Ok(_) => false,
+            Err(error) => {
+                tracing::warn!(%error, "Cannot request supervised session shutdown");
+                false
+            }
+        }
+    }
 }

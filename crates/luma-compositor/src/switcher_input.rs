@@ -19,6 +19,8 @@ const PREFIX_LIMIT: usize = 32;
 const POINTER_CANCEL_KEY: u32 = 200; // Private remote F22.
 const SEPARATE_WORK_APP_KEY: u32 = 95; // F11
 const GROUPED_WORK_KEY: u32 = 96; // F12
+const EMERGENCY_EXIT_KEY: u32 = 115; // Physical End, excluding KP_End.
+const LEFT_ALT: u32 = 64; // Right Alt can be AltGr.
 
 fn logo(key: Keycode) -> bool {
     matches!(key.raw(), 133 | 134)
@@ -74,6 +76,18 @@ impl SystemKeys {
 
     pub(crate) fn shift_held(&self) -> bool {
         self.physical.iter().any(|&key| shift(key))
+    }
+
+    fn emergency_exit_chord(&self, key: Keycode) -> bool {
+        !self.remote_input_cleanup
+            && key.raw() == EMERGENCY_EXIT_KEY
+            && self.physical.len() == 4
+            && self.physical.iter().any(|key| key.raw() == LEFT_ALT)
+            && self
+                .physical
+                .iter()
+                .any(|key| matches!(key.raw(), 37 | 105))
+            && self.shift_held()
     }
 
     pub(crate) fn is_cancel_marker(&self, key: Keycode) -> bool {
@@ -252,6 +266,12 @@ impl Luma {
             // Hardware repeats are handled by the focused client. Winit already
             // removes repeats; this also avoids duplicate prefix ownership.
             if !self.system_keys.physical.insert(event.code) {
+                return true;
+            }
+            // Only fresh physical input in an unlocked seat reaches this path.
+            // The supervisor closes ingress and drains the session while Core is live.
+            if self.system_keys.emergency_exit_chord(event.code) && self.request_emergency_exit() {
+                self.system_keys.consumed.insert(event.code);
                 return true;
             }
         } else if !self.system_keys.physical.remove(&event.code) {

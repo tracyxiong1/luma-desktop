@@ -88,7 +88,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
     }
 
     let mut event_loop: EventLoop<Luma> = EventLoop::try_new()?;
-    session_watchdog::install(&event_loop.handle())?;
+    let session_requests = session_watchdog::install(&event_loop.handle())?;
     logind_lock::install(&event_loop.handle())?;
     screenshot::install(&event_loop.handle())?;
     screencast::install(&event_loop.handle())?;
@@ -97,6 +97,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
 
     let display: Display<Luma> = Display::new()?;
     let mut data = Luma::new(&mut event_loop, display)?;
+    data.session_requests = session_requests;
     data.remote_input = remote_input;
     data.remote_clipboard.bind_png()?;
     if let Some(path) = std::env::var_os("LUMA_SCROLL_PREFERENCE_PATH") {

@@ -382,12 +382,14 @@ def verify_lock(desktop, run, commands, binary, dual, record, result, premature,
     (commands/'draw').touch()
     mark('painted')
     solid('02-locker', LOCK_COLOR)
+    desktop.send('key', 'ctrl+alt+shift+End')
     desktop.send('key', 'z', 'Return')
     mark('keyboard')
     mark('rejected')
     assert metric()['session_lock'] == 'locked' and metric()['presented_windows'] == []
     assert text() == 'before'
     record('only the locker receives keyboard input and a rejected credential leaves the session locked')
+    record('the emergency exit shortcut leaves the locked session protected and responsive')
 
     (commands/'retire').touch()
     mark('retired')

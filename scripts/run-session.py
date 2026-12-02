@@ -1647,6 +1647,10 @@ def launch_generation(parser, args, core_recovery=None):
         core_early_sample = None
         next_core_probe_ns = last_core_check_ns = time.monotonic_ns()
         while True:
+            response = watchdog_reply(core_health)
+            if response == b'S':
+                manifest['session_stop_reason'] = 'emergency_shortcut'
+                stop(None, None)
             if usage_process and manifest['usage_time_pid'] is not None and usage_process.poll() is not None:
                 (runtime/'usage-time.ready').unlink(missing_ok=True)
                 manifest['usage_time_pid'] = None
@@ -1703,7 +1707,6 @@ def launch_generation(parser, args, core_recovery=None):
             core_check_gap_ns = core_check_ns - last_core_check_ns
             last_core_check_ns = core_check_ns
             if core_probe_sent_ns is not None:
-                response = watchdog_reply(core_health)
                 if response == b'A':
                     next_core_probe_ns = core_probe_sent_ns + PROBE_INTERVAL_NS
                     core_probe_sent_ns = None
@@ -1723,7 +1726,7 @@ def launch_generation(parser, args, core_recovery=None):
                     sample = stalled_process_sample(compositor.pid)
                     # Sampling can block while the peer recovers. Keep a
                     # queued reply available for normal processing next tick.
-                    if watchdog_reply(core_health, socket.MSG_PEEK) != b'A':
+                    if watchdog_reply(core_health, socket.MSG_PEEK) not in (b'A', b'S'):
                         core_unresponsive = True
                         manifest['session_failure'] = dict(component='compositor', pid=compositor.pid,
                                                            reason='health_timeout', probe_sent_ns=core_probe_sent_ns,

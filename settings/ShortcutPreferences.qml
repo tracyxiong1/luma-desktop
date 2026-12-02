@@ -84,5 +84,11 @@ Pane {
             color: theme.tokens.colors.muted
             wrapMode: Text.WordWrap
         }
+        Label {
+            Layout.fillWidth: true
+            text: qsTr("Emergency exit ends this session. Hold Ctrl, left Alt and Shift, then press End.")
+            color: theme.tokens.colors.muted
+            wrapMode: Text.WordWrap
+        }
     }
 }

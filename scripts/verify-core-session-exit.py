@@ -68,12 +68,16 @@ def session_code(url, *, cookie=None, token=None):
 
 def verify_exit(run, fault, previous, remote_input, launcher, session_root):
     remote_flags = ['--with-remote'] if remote_input else []
+    emergency = fault == 'emergency-shortcut'
+    recovery = emergency and remote_input
+    recovery_flags = ['--recover-core', '--session-profile', str(run.with_name(run.name + '-profile'))] if recovery else []
     process = subprocess.Popen([*launcher, '--with-demo', '--with-gtk',
-                                '--with-chromium', '--with-x11', *remote_flags, '--output-dir', str(run)],
+                                '--with-chromium', '--with-x11', *remote_flags, *recovery_flags,
+                                '--output-dir', str(run)],
                                cwd=session_root, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
     operator_stop = fault == 'stop-stalled-core'
     resume_after_stop = fault == 'stop-briefly-paused-core'
-    failed = fault is not None and not (operator_stop or resume_after_stop)
+    failed = fault is not None and not (operator_stop or resume_after_stop or emergency)
     client = None
     descriptors = {}
     display_pins = ExitStack()
@@ -86,12 +90,21 @@ def verify_exit(run, fault, previous, remote_input, launcher, session_root):
             if not path.exists():
                 return None
             state = json.loads(path.read_text())
-            return state if state['shell_status'] == 'running' else None
+            return state if state.get('shell_status') == 'running' else None
         original = wait(ready, 'Shell has published readiness', 35)
         assert original['session_status'] == 'running'
+        core_binary = session_root/'target'/original['compositor_build']['profile']/'luma-compositor'
+        running = Path('/proc', str(original['compositor_pid']), 'exe')
+        assert running.resolve(strict=True) == core_binary.resolve(strict=True)
+        with running.open('rb') as executable:
+            core_digest = hashlib.file_digest(executable, 'sha256').hexdigest()
+        assert original['compositor_build']['sha256'] == core_digest
+        live = Path(original['run_directory']) if recovery else run
+        input_log = live/'input.txt'
         credentials = None
         with ControlClient(original['runtime']) as control:
             if remote_input:
+                assert original['remote'], original['remote_error']
                 url = original['remote']['url']
                 for old in previous:
                     assert control.epoch != old['core_epoch']
@@ -99,7 +112,7 @@ def verify_exit(run, fault, previous, remote_input, launcher, session_root):
                     assert original['runtime'] != old['runtime']
                     assert session_code(url, cookie=old['cookie']) == 401
                     assert session_code(url, token=old['cookie'].split('=', 1)[1]) == 403
-                client = RemoteInput(original, run, control)
+                client = RemoteInput(original, live, control)
                 assert all(client.lease != old['lease'] for old in previous)
                 send = client.input
                 credentials = dict(cookie=client.cookie, lease=client.lease, core_epoch=control.epoch,
@@ -134,10 +147,10 @@ def verify_exit(run, fault, previous, remote_input, launcher, session_root):
                 return notes if toolkits and chromium_window else None
 
             note = wait(windows, 'original Qt, GTK, Chromium and XWayland windows', 15)
-            activate_window_menu(control, run, note['id'], send)
+            activate_window_menu(control, live, note['id'], send)
             text = 'editable-before-exit'
             send('type', '--clearmodifiers', '--', text)
-            wait(lambda: (run/'input.txt').is_file() and (run/'input.txt').read_text() == text,
+            wait(lambda: input_log.is_file() and input_log.read_text() == text,
                  'live input reaches original Notes')
             core_pidfd = descriptors['compositor_pid']
             core_stat = Path('/proc', str(original['compositor_pid']), 'stat')
@@ -164,13 +177,26 @@ def verify_exit(run, fault, previous, remote_input, launcher, session_root):
                     active = control.request('remote_input_status')['remote_input']
                     assert active['phase'] == 'active' and active['browser_lease'] == client.lease
                 send('type', '--clearmodifiers', '--', '-after-brief-pause')
-                wait(lambda: (run/'input.txt').read_text() == text+'-after-brief-pause',
+                wait(lambda: input_log.read_text() == text+'-after-brief-pause',
                      'original Notes receives input after a short Core pause')
             if operator_stop or resume_after_stop:
                 signal.pidfd_send_signal(core_pidfd, signal.SIGSTOP)
                 wait(core_stopped, 'Core is paused before requesting stop')
+            if emergency:
+                send('key', 'ctrl+alt+End', 'alt+shift+End', 'ctrl+alt+shift+F5', 'ctrl+End')
+                send('type', '--clearmodifiers', '--', '-after-other-chords')
+                text += '-after-other-chords'
+                wait(lambda: input_log.read_text() == text,
+                     'related chords leave the session running and preserve real Notes input')
+                shell_pid = original['shell_pid']
+                signal.pidfd_send_signal(descriptors['shell_pid'], signal.SIGSTOP)
+                shell_stat = Path('/proc', str(shell_pid), 'stat')
+                wait(lambda: shell_stat.read_text().rsplit(') ', 1)[1].startswith('T '),
+                     'the original Shell is stopped before the emergency shortcut')
             fired_ns = time.monotonic_ns()
-            if fault == 'core_stall':
+            if emergency:
+                send('key', 'ctrl+alt+shift+End')
+            elif fault == 'core_stall':
                 signal.pidfd_send_signal(core_pidfd, signal.SIGSTOP)
                 wait(core_stopped, 'Core stays stopped until the watchdog acts')
             elif failed:
@@ -227,7 +253,7 @@ def verify_exit(run, fault, previous, remote_input, launcher, session_root):
         assert terminal['shell_status'] == 'stopped' and terminal['shell_ready_ns'] is None
         assert terminal['session_finished_ns'] >= fired_ns
         assert status(run, 'restart-shell').returncode != 0
-        remote = json.loads((run/'remote-supervisor.json').read_text())['source_failures'][-1] if remote_input else {}
+        remote = json.loads((live/'remote-supervisor.json').read_text())['source_failures'][-1] if remote_input else {}
         failure = terminal['session_failure']
         if failed:
             assert failure['exit_code'] == -signal.SIGKILL
@@ -250,8 +276,14 @@ def verify_exit(run, fault, previous, remote_input, launcher, session_root):
             assert failure is None
             if remote_input:
                 assert remote['reason'] == 'session_shutdown' and remote['acknowledged'] is not operator_stop
+        if emergency:
+            assert terminal['session_stop_reason'] == 'emergency_shortcut' and terminal.get('core_shutdown') is None
+            assert terminal['shell_pid'] == original['shell_pid']
+            assert input_log.read_text() == text
+            if recovery:
+                assert terminal['core_recovery']['generation'] == 1 and not (run/'generation-002').exists()
         if operator_stop:
-            assert (run/'input.txt').read_text() == text
+            assert input_log.read_text() == text
             observation = dict(websocket_closed_ns=websocket_elapsed_ns, listener_closed_ns=listener_elapsed_ns,
                                finished_ns=elapsed_ns, remote_fence_acknowledged=remote.get('acknowledged'),
                                terminal_status=terminal['session_status'], core_shutdown=terminal.get('core_shutdown'))
@@ -262,9 +294,12 @@ def verify_exit(run, fault, previous, remote_input, launcher, session_root):
                     exit=process.returncode, finished_ns=elapsed_ns, fired_ns=fired_ns,
                     websocket_closed_ns=websocket_elapsed_ns, listener_closed_ns=listener_elapsed_ns, failure=failure,
                     core_shutdown=terminal.get('core_shutdown'),
+                    stop_reason=terminal.get('session_stop_reason'),
+                    shell_stopped_before_shortcut=emergency,
+                    recovery_generation=terminal.get('core_recovery', {}).get('generation'),
                     remote_reason=remote.get('reason'), remote_fence_acknowledged=remote.get('acknowledged'),
                     tested_pids=resolved_pids, prior_credentials_rejected=len(previous),
-                    source_sha256=original['compositor_build']['sha256'], cleanup=True), credentials
+                    source_sha256=core_digest, cleanup=True), credentials
     finally:
         display_pins.close()
         if client and client.socket:
@@ -284,10 +319,12 @@ def main():
     scenarios_option = parser.add_mutually_exclusive_group()
     scenarios_option.add_argument('--core-stall', action='store_true')
     scenarios_option.add_argument('--operator-stop', action='store_true')
+    scenarios_option.add_argument('--emergency-shortcut', action='store_true')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     session_root = ROOT
-    launcher = [str(ROOT/'scripts/run-session.sh')]
+    launcher = [str(ROOT/'scripts/run-session.sh'), '--profile', args.profile]
     package = {}
     if args.installed_bundle:
         store, name = args.installed_bundle
@@ -295,7 +332,8 @@ def main():
         session_root, package = releases.validate(name)
         launcher = ['/usr/bin/python3', str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
                     'launch', '--bundle', name, '--']
-    scope = 'core-stall' if args.core_stall else 'operator-stop' if args.operator_stop else 'core-session-exit'
+    scope = ('core-stall' if args.core_stall else 'operator-stop' if args.operator_stop else
+             'emergency-shortcut' if args.emergency_shortcut else 'core-session-exit')
     root = ROOT/'.local/verification'/f"{scope}-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     root.mkdir(parents=True, mode=0o700)
     result = dict(passed=False, source_hashes=sources(), bundle_commit=package.get('commit'), checks=[])
@@ -306,6 +344,8 @@ def main():
     elif args.operator_stop:
         scenarios = ((None, False), ('stop-stalled-core', False), (None, True),
                      ('stop-briefly-paused-core', True), ('stop-stalled-core', True))
+    elif args.emergency_shortcut:
+        scenarios = (('emergency-shortcut', False), ('emergency-shortcut', True))
     else:
         scenarios = (('compositor', True), ('display_backend', True), (None, True))
     try:
