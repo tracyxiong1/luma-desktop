@@ -9,6 +9,7 @@ import runpy
 from struct import iter_unpack
 import subprocess
 import tempfile
+import time
 import traceback
 
 from application_model import install_fixture_entry
@@ -183,13 +184,19 @@ def exercise_compact_primary(desk, folder, tokens, result, orca):
         return APPLICATION['files_state'](desk.run)
 
     def navigate(path):
-        if not result['home_relative_addresses']:
+        pause = result['address_pause_ms']
+        if not result['home_relative_addresses'] and not pause:
             APPLICATION['navigate'](desk, path)
             return
-        address = '~/' + path.relative_to(folder.parent).as_posix()
+        address = '~/' + path.relative_to(folder.parent).as_posix() if result['home_relative_addresses'] else str(path)
         desk.send('key', 'ctrl+l')
-        desk.send('type', '--clearmodifiers', '--', address)
-        wait(lambda: files()['ui']['addressText'] == address, 'typed home-relative folder address')
+        if pause:
+            for character in address:
+                desk.send('type', '--clearmodifiers', '--', character)
+                time.sleep(pause / 1000)
+        else:
+            desk.send('type', '--clearmodifiers', '--', address)
+        wait(lambda: files()['ui']['addressText'] == address, 'typed folder address')
         desk.send('key', 'Return')
 
     def at(path):
@@ -732,6 +739,8 @@ def main():
     parser.add_argument('--places-orca-runtime', type=Path, help='verify spoken file-list focus after Places expansion')
     parser.add_argument('--orca-from-start', action='store_true', help='run the entire keyboard flow with Orca already active')
     parser.add_argument('--home-relative-addresses', action='store_true', help='type addresses with ~/ in the compact flow')
+    parser.add_argument('--address-pause-ms', type=int, default=0,
+                        help='add a pause after each typed address character in the compact flow')
     parser.add_argument('--address-submit-events', action='store_true', help='check AT-SPI caret events at address submission')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
@@ -743,6 +752,8 @@ def main():
         parser.error('--orca-from-start requires --places-orca-runtime')
     if args.home_relative_addresses and not args.compact_primary:
         parser.error('--home-relative-addresses requires --compact-primary')
+    if args.address_pause_ms < 0 or (args.address_pause_ms and not args.compact_primary):
+        parser.error('--address-pause-ms must be nonnegative and requires --compact-primary when set')
     if args.address_submit_events and not args.compact_primary:
         parser.error('--address-submit-events requires --compact-primary')
     report = Path(tempfile.mkdtemp(prefix='files-initial-layout-', dir=ROOT/'.local/verification'))
@@ -756,7 +767,7 @@ def main():
     paths = ('files/main.py', 'files/Files.qml', 'files/FolderAddress.qml', 'scripts/output_observer.py', 'ui/tokens.json')
     result = dict(passed=False, remote=args.remote_input, compact_primary=args.compact_primary,
                   orca_from_start=args.orca_from_start, home_relative_addresses=args.home_relative_addresses,
-                  address_submit_events=args.address_submit_events, checks=[])
+                  address_pause_ms=args.address_pause_ms, address_submit_events=args.address_submit_events, checks=[])
     try:
         product, bundle, launch = ROOT, None, SESSION.launch
         if args.installed_bundle:
