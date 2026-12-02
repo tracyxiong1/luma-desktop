@@ -708,6 +708,76 @@ async def exercise_center(desk, a11y, record, notify, close, event, signals, ban
     a11y.node('Archive sample 65', 'label')
     assert not a11y.find('Archive sample 0', 'label') and not a11y.find('Archive sample 1', 'label')
     a11y.node('Do Not Disturb', 'check box', focused=True)
+    opening = center()['opening']
+    service = a11y.request('locate')['service']
+    checkpoint = max((event['sequence'] for event in a11y.request('events')), default=0)
+
+    def archive_summary(index):
+        return f'Luma fixture. Archive sample {index}. Archive witness'
+
+    def history_focus():
+        # A full tree sample is bounded. Read the newly focused object by path,
+        # including entries near the end of a completely full history.
+        for event in reversed(a11y.request('events', after=checkpoint)):
+            if event['sender'] == service and event['member'] == 'StateChanged' and event['args'][:2] == ['focused', 1]:
+                item = a11y.request('node', path=event['path'])
+                if 'focused' in item.get('states', []):
+                    return item
+        return None
+
+    def visible_summary(index):
+        observed = {}
+
+        def presented():
+            item = history_focus()
+            popup = desk.control.request('metrics').get('shell_popup_geometry')
+            observed.update(focus=item, popup=popup)
+            if item and item.get('name') == archive_summary(index) and popup and center()['opening'] == opening:
+                x, y, w, h = item['rect']
+                if (0 < w and 0 < h and popup['x'] <= x < x + w <= popup['x'] + popup['width']
+                        and popup['y'] <= y < y + h <= popup['y'] + popup['height']):
+                    return item
+        try:
+            return wait(presented, f'archive summary {index} is focused and wholly inside the original popup')
+        except AssertionError as error:
+            raise AssertionError(f'{error}: {observed}') from error
+
+    def moved_summary(previous):
+        names = {archive_summary(index): index for index in range(65, 1, -1) if index != previous}
+
+        def current():
+            item = history_focus()
+            return names.get(item['name']) if item else None
+        return wait(current, 'paging changes the actual focused notification')
+
+    send('key', 'End')
+    visible_summary(2)
+    send('key', 'Page_Down', 'Page_Up')
+    near_end = moved_summary(2)
+    assert 3 < near_end < 65
+    visible_summary(near_end)
+    send('key', 'Home')
+    visible_summary(65)
+    send('key', 'Tab')
+    remove = 'Remove Archive sample 65'
+    a11y.node(remove, 'push button', focused=True)
+    send('keydown', 'space')
+    try:
+        wait(lambda: captured_press(a11y, remove), 'the focused archive removal holds its original press')
+        send('key', 'Page_Down')
+        next_page = moved_summary(65)
+        assert 2 < next_page < 64
+        bounds = visible_summary(next_page)['rect']
+    finally:
+        send('keyup', 'space')
+    send('key', 'Page_Up')
+    visible_summary(65)
+    assert center()['count'] == 64 and a11y.find(remove, 'push button')
+    leave_center()
+    record('Home, End and paging keep notification focus visible and retire a held removal',
+           older_page=near_end, newer_page=next_page, focused_summary=bounds)
+    open_mouse()
+    a11y.node('Do Not Disturb', 'check box', focused=True)
     send('key', 'Tab')
     a11y.node('Clear history', 'push button', focused=True)
     send('key', 'Tab')
@@ -1147,6 +1217,9 @@ def main():
         if args.installed_bundle:
             assert releases.validate(name) == (product, bundle)
         result['passed'] = True
+    except Exception as error:
+        result['error'] = repr(error)
+        raise
     finally:
         (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
         print(base, flush=True)

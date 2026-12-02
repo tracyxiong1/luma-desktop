@@ -166,6 +166,35 @@ Popup {
             Qt.callLater(center.reveal, target)
     }
 
+    function navigateHistory(event) {
+        const key = event.key
+        if (key !== Qt.Key_Home && key !== Qt.Key_End
+                && key !== Qt.Key_PageUp && key !== Qt.Key_PageDown) return false
+        if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return false
+        if (!history.count || !opened || !bridge.windowMenuFocused(center)) return false
+        let target = 0
+        if (key === Qt.Key_End) target = history.count - 1
+        else if (key === Qt.Key_PageUp || key === Qt.Key_PageDown) {
+            const direction = key === Qt.Key_PageUp ? -1 : 1
+            const anchor = captureHistoryFocus()
+            if (anchor) {
+                target = anchor.index
+                const origin = history.itemAt(target).y
+                for (let index = target + direction; index >= 0 && index < history.count; index += direction) {
+                    const distance = Math.abs(history.itemAt(index).y - origin)
+                    if (target !== anchor.index && distance > scroll.contentItem.height) break
+                    target = index
+                }
+            } else if (direction < 0) return true
+        }
+        const summary = history.itemAt(target)?.focusTarget({operation: "summary"})
+        if (summary) {
+            summary.forceActiveFocus(Qt.TabFocusReason)
+            reveal(summary)
+        }
+        return true
+    }
+
     component CenterButton: Button {
         id: button
         required property string operation
@@ -177,6 +206,8 @@ Popup {
         property var pressedIntent: null
         enabled: center.controller.centerAvailable
         Accessible.pressed: pressedIntent !== null
+        Keys.priority: Keys.BeforeItem
+        Keys.onPressed: event => { event.accepted = center.navigateHistory(event) }
         onPressed: {
             opening = center.bridge.captureInput() ? center.bridge.windowMenuOpening(center) : ""
             pressedIntent = opening.length ? [operation, ticket, key] : null
@@ -196,7 +227,11 @@ Popup {
         }
         onActiveFocusChanged: {
             if (activeFocus && revealOnFocus) Qt.callLater(center.reveal, button)
-            if (!activeFocus) Qt.callLater(center.restoreFocus)
+            if (!activeFocus) {
+                opening = ""
+                pressedIntent = null
+                Qt.callLater(center.restoreFocus)
+            }
         }
         background: Rectangle {
             radius: theme.tokens.radius.small
@@ -385,6 +420,8 @@ Popup {
                                         Layout.fillWidth: true
                                         implicitHeight: summaryTitle.implicitHeight
                                         activeFocusOnTab: true
+                                        Keys.priority: Keys.BeforeItem
+                                        Keys.onPressed: event => { event.accepted = center.navigateHistory(event) }
                                         Accessible.role: Accessible.StaticText
                                         Accessible.focusable: true
                                         Accessible.name: [row.notificationInfo.application, row.title, row.notificationInfo.body]
