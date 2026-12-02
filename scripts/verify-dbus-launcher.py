@@ -722,6 +722,72 @@ def exercise_action_accessibility(desk, base, record, owners, orca_runtime):
     record('isolated screen reader and speech synthesis processes exit')
 
 
+def exercise_dock_action_accessibility(desk, base, record, owners, orca_runtime):
+    run = desk.run
+    error_text = 'The probe refused this desktop action'
+    accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))
+    actor = accessibility['Accessibility'](desk.session, run)
+    speech = OrcaSpeech(orca_runtime, desk.session, run)
+    install_action_entries(run, base)
+    install_service(run, base, ACTION_APP, 'cold')
+
+    def observed():
+        return helpers.read(base/(ACTION_APP+'.json'))
+
+    try:
+        record('the private Orca starts real synthesis', speech=speech.start(key_echo=False))
+        original = desk.open_app('Bus desktop actions', ACTION_APP)
+        owner = observed()['pid']
+        owners[owner] = os.pidfd_open(owner)
+        subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), '640', '480'],
+                       env=desk.env, check=True, timeout=5)
+        wait(lambda: (desk.state()['outputs'][0]['width'], desk.state()['outputs'][0]['height']) == (640, 480)
+             and helpers.read(run/'shell-state.json').get('top_panel', {}).get('width') == 640,
+             'the compact output and shell layout are presented')
+        menu, opened, _ = open_window_menu(desk.control, run, original['id'], desk.send)
+        opening = opened['opening']
+        desk.send('key', 'Down')
+        wait(lambda: (current := menu()) and current['desktop_action_toggle']['focused'],
+             'the original Dock menu focuses Actions')
+        desk.send('key', 'Return')
+        actor.node('First action', 'menu item', focused=True)
+        checkpoint = speech.checkpoint()
+        desk.send('key', 'Down')
+        rejection = actor.node('Reject action', 'menu item', focused=True)
+        selected_rejection = speech.hear(checkpoint, 'Reject action', timeout=18)
+
+        attempts = []
+        for _ in range(2):
+            checkpoint = speech.checkpoint()
+            desk.send('key', 'Return')
+            reason = wait(lambda: current['error'] if (current := menu()) and current['opening'] == opening
+                          and error_text in current['error'] else None, 'the original Dock action reports refusal')
+            attempts.append(speech.hear(checkpoint, error_text))
+            current = actor.node('Reject action', 'menu item', focused=True)
+            assert (current['service'], current['path']) == (rejection['service'], rejection['path'])
+            assert observed()['actions'] == []
+        record('Orca completes both rejection announcements while the same Dock action keeps focus',
+               selection=selected_rejection, speech=attempts, opening=opening, error=reason)
+
+        checkpoint = speech.checkpoint()
+        desk.send('key', 'Down')
+        actor.node('Second action', 'menu item', focused=True)
+        selected = speech.hear(checkpoint, 'Second action')
+        wait(lambda: (current := menu()) and current['opening'] == opening and not current['error'],
+             'moving to the next action withdraws the previous feedback')
+        desk.send('key', 'Return')
+        wait(lambda: [item['name'] for item in observed()['actions']] == ['Second'],
+             'only the newly confirmed action reaches the original D-Bus owner')
+        assert observed()['pid'] == owner and desk.window(ACTION_APP)['id'] == original['id']
+        wait(lambda: menu() is None, 'successful confirmation closes the original Dock menu')
+        record('the next action is spoken and its confirmation uses the original app process', speech=selected)
+    finally:
+        cleaned = speech.close()
+        actor.close()
+    assert cleaned
+    record('the private screen reader and speech synthesis processes stop')
+
+
 def exercise_dock_actions(desk, base, record, owners):
     run = desk.run
     entry, entry_text, fallback = install_action_entries(run, base)
@@ -995,18 +1061,18 @@ def main():
     group.add_argument('--actions', action='store_true', help='exercise Launcher desktop actions')
     group.add_argument('--short-actions', action='store_true', help='resize a live action list, pin and run the original entry')
     group.add_argument('--dock-actions', action='store_true', help='exercise desktop actions in the actual Dock popup')
-    parser.add_argument('--orca-runtime', type=Path, help='exercise Launcher desktop actions with real Orca')
+    parser.add_argument('--orca-runtime', type=Path, help='exercise Launcher or Dock desktop actions with real Orca')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--report-dir', type=Path, help='new directory for isolated sessions and results')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
-    if args.orca_runtime and not args.actions:
-        parser.error('--orca-runtime requires --actions')
+    if args.orca_runtime and not (args.actions or args.dock_actions):
+        parser.error('--orca-runtime requires --actions or --dock-actions')
     scenario = 'open' if args.open else 'actions' if args.actions else 'dock-actions' if args.dock_actions else 'launcher'
     if args.short_actions:
         scenario = 'short-actions'
     if args.orca_runtime:
-        scenario = 'actions-orca'
+        scenario = 'dock-actions-orca' if args.dock_actions else 'actions-orca'
     base = args.report_dir.resolve() if args.report_dir else (
         ROOT/'.local/verification'/f'dbus-{scenario}-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}')
     base.mkdir(parents=True, mode=0o700)
@@ -1071,7 +1137,8 @@ def main():
                 try:
                     desk = helpers.Desktop(run, session, control, remote)
                     if args.orca_runtime:
-                        exercise_action_accessibility(desk, base, record, owners, args.orca_runtime)
+                        check = exercise_dock_action_accessibility if args.dock_actions else exercise_action_accessibility
+                        check(desk, base, record, owners, args.orca_runtime)
                     elif args.short_actions:
                         exercise_short_actions(desk, record, owners, result['short_actions'])
                     else:

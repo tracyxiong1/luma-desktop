@@ -444,6 +444,29 @@ ApplicationWindow {
     // Publish hit targets only after Qt has polished and presented this layout.
     onFrameSwapped: recordSwitcherUi()
 
+    component PopupFeedbackAnnouncement: Item {
+        required property bool popupOpen
+        required property string announcement
+        visible: false
+        property bool standardAnnouncement: false
+        Accessible.role: standardAnnouncement ? Accessible.StaticText : Accessible.Notification
+        Accessible.name: announcement
+        Accessible.focusable: false
+        onAnnouncementChanged: queue()
+        onPopupOpenChanged: queue()
+        function queue() {
+            visible = false
+            if (popupOpen && announcement.length) Qt.callLater(publish)
+        }
+        function publish() {
+            if (!popupOpen || !announcement.length || visible) return
+            standardAnnouncement = desktop.hasAnnouncementListener()
+            visible = true
+            if (standardAnnouncement)
+                Accessible.announce(announcement, Accessible.Polite)
+        }
+    }
+
     component DockFocusRing: Rectangle {
         anchors.fill: parent
         anchors.margins: theme.tokens.space.hairline
@@ -541,6 +564,7 @@ ApplicationWindow {
         }
         function canLaunch() {
             if (menu.pendingLaunch.length || !enabled) return false
+            menu.actionError = ""
             if (!launchBlocked) return true
             menu.actionError = blockedReason
             desktop.directory.refresh()
@@ -1589,7 +1613,6 @@ ApplicationWindow {
                                         : applicationSearch.settledEmpty ? applicationDirectory.emptyMessage : "")
                                     readonly property string speechText: applicationDirectory.actionError || (applicationDirectory.unavailableItem
                                         ? text : applicationDirectory.fileNotice || text)
-                                    onSpeechTextChanged: catalogFeedbackSpeech.queue()
                                     textFormat: Text.PlainText
                                     wrapMode: Text.Wrap
                                     color: applicationDirectory.actionError.length || applicationDirectory.unavailableItem
@@ -1597,26 +1620,11 @@ ApplicationWindow {
                                     font.pixelSize: theme.tokens.font.small
                                     Accessible.ignored: true
                                 }
-                                Item {
+                                PopupFeedbackAnnouncement {
                                     id: catalogFeedbackSpeech
                                     anchors.fill: catalogFeedback
-                                    visible: false
-                                    property bool standardAnnouncement: false
-                                    Accessible.role: standardAnnouncement ? Accessible.StaticText : Accessible.Notification
-                                    Accessible.name: catalogFeedback.speechText
-                                    Accessible.focusable: false
-                                    function queue() {
-                                        visible = false
-                                        if (applicationDirectory.opened && catalogFeedback.speechText.length)
-                                            Qt.callLater(publish)
-                                    }
-                                    function publish() {
-                                        if (!applicationDirectory.opened || !catalogFeedback.speechText.length || visible) return
-                                        standardAnnouncement = desktop.hasAnnouncementListener()
-                                        visible = true
-                                        if (standardAnnouncement)
-                                            Accessible.announce(catalogFeedback.speechText, Accessible.Polite)
-                                    }
+                                    popupOpen: applicationDirectory.opened
+                                    announcement: catalogFeedback.speechText
                                 }
                             }
                             ToolButton {
@@ -2780,6 +2788,10 @@ ApplicationWindow {
                                     const total = count + footer.length
                                     if (!total) return
                                     const next = (index + total) % total
+                                    if (actionError.length) {
+                                        const previous = focusedDesktopActionIndex()
+                                        if (previous >= 0 && previous !== next) actionError = ""
+                                    }
                                     const item = next < count ? desktopActionItems.itemAt(next) : null
                                     if (item) {
                                         item.forceActiveFocus(Qt.TabFocusReason)
@@ -3444,15 +3456,24 @@ ApplicationWindow {
                                             }
                                         }
                                     }
-                                    Label {
-                                        id: windowMenuError
+                                    Item {
                                         Layout.fillWidth: true
+                                        implicitHeight: windowMenuError.implicitHeight
                                         visible: windowsMenu.actionError.length > 0
-                                        text: windowsMenu.actionError
-                                        textFormat: Text.PlainText
-                                        wrapMode: Text.Wrap
-                                        color: theme.tokens.colors.errorStrong
-                                        Accessible.name: text
+                                        Label {
+                                            id: windowMenuError
+                                            width: parent.width
+                                            text: windowsMenu.actionError
+                                            textFormat: Text.PlainText
+                                            wrapMode: Text.Wrap
+                                            color: theme.tokens.colors.errorStrong
+                                            Accessible.ignored: true
+                                        }
+                                        PopupFeedbackAnnouncement {
+                                            anchors.fill: windowMenuError
+                                            popupOpen: windowsMenu.opened
+                                            announcement: windowMenuError.text
+                                        }
                                     }
                                 }
                             }
