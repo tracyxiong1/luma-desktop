@@ -2419,6 +2419,24 @@ ApplicationWindow {
                                     viewport.contentY = Math.max(0, Math.min(viewport.contentHeight - viewport.height,
                                         Math.max(bottom - viewport.height, Math.min(top, viewport.contentY))))
                                 }
+                                function revealFocusedControl() {
+                                    if (!visible || !desktop.windowMenuFocused(windowsMenu)) return
+                                    let control = focusedStateControl() || footerControls().find(item => item.activeFocus)
+                                    if (!control && showingDesktopActions) {
+                                        control = desktopActionItems.itemAt(focusedDesktopActionIndex())
+                                        if (control) reveal(control, desktopActionFlick)
+                                    } else if (!control) {
+                                        const row = windowItems.itemAt(windowList.currentIndex)
+                                        if (row && row.activeFocus) {
+                                            control = row
+                                            reveal(control, windowFlick)
+                                        }
+                                    }
+                                    if (control && control.visible && control.enabled) {
+                                        reveal(control, windowMenuViewport)
+                                        shellWindow.recordSwitcherUi()
+                                    }
+                                }
                                 function refreshThumbnail() {
                                     if (visible && selectedWindowTarget.length && itemInView(windowThumbnail, windowMenuViewport))
                                         desktop.showDockThumbnail(windowsMenu, windowThumbnail,
@@ -2790,7 +2808,11 @@ ApplicationWindow {
                                     clip: true
                                     boundsBehavior: Flickable.StopAtBounds
                                     onContentYChanged: Qt.callLater(windowsMenu.refreshThumbnail)
-                                    onHeightChanged: Qt.callLater(windowsMenu.refreshThumbnail)
+                                    onHeightChanged: {
+                                        Qt.callLater(windowsMenu.revealFocusedControl)
+                                        Qt.callLater(windowsMenu.refreshThumbnail)
+                                    }
+                                    onContentHeightChanged: Qt.callLater(windowsMenu.revealFocusedControl)
                                     ScrollBar.vertical: ScrollBar {}
                                 }
                                 ColumnLayout {

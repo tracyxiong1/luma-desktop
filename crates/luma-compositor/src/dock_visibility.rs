@@ -133,6 +133,25 @@ impl Luma {
         Rectangle::new(location.into(), size.into())
     }
 
+    pub(crate) fn dock_popup_area(
+        &self,
+        mut output: Rectangle<i32, Logical>,
+    ) -> Rectangle<i32, Logical> {
+        let dock = self.dock_bounds(output);
+        output.loc.y += MENU_BAR_HEIGHT;
+        output.size.h = (output.size.h - MENU_BAR_HEIGHT).max(1);
+        match self.dock_edge {
+            DockEdge::Bottom => output.size.h = (dock.loc.y - output.loc.y).max(1),
+            DockEdge::Left => {
+                let dock_end = dock.loc.x + dock.size.w;
+                output.size.w = (output.loc.x + output.size.w - dock_end).max(1);
+                output.loc.x = dock_end;
+            }
+            DockEdge::Right => output.size.w = (dock.loc.x - output.loc.x).max(1),
+        }
+        output
+    }
+
     pub(crate) fn set_dock_layout(&mut self, auto_hide: bool, size: DockSize, edge: DockEdge) {
         if (self.dock_auto_hide, self.dock_size, self.dock_edge) != (auto_hide, size, edge) {
             self.dock_auto_hide = auto_hide;

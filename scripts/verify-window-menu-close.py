@@ -22,7 +22,7 @@ HELPERS, NOTES = RECOVERY['helpers'], RECOVERY['notes']
 ROOTS, FOCUS_NOTES = RECOVERY['roots'], RECOVERY['focused']
 
 
-def exercise(desk, record, desktop_contexts, shell_recovery, minimized):
+def exercise(desk, record, desktop_contexts, shell_recovery, minimized, resize_menu):
     def shell():
         return HELPERS.read(desk.run/'shell-state.json')
 
@@ -110,7 +110,9 @@ def exercise(desk, record, desktop_contexts, shell_recovery, minimized):
                            'an original window control is focused')
             assert control['window'] == str(window_id)
             if control['operation'] == 'close':
-                assert control['in_view'] and control['geometry']['enabled']
+                wait(lambda: any(item['focused'] and item['in_view'] and item['geometry']['enabled']
+                                 and item['operation'] == 'close' and item['window'] == str(window_id)
+                                 for item in menu()['state_controls']), 'the original Close Window is in view')
                 return menu, opened
             desk.send('key', 'Right')
             wait(lambda: any(item['focused'] and item['operation'] != control['operation']
@@ -168,8 +170,94 @@ def exercise(desk, record, desktop_contexts, shell_recovery, minimized):
     record('Escape cancels a held Close Window confirmation and the original draft remains editable')
 
     assert find_window(first['id'])['can_close']
-    reply = activate_window_menu(desk.control, desk.run, first['id'], desk.send, operation='close',
-                                 pointer=not desk.remote)['window_action']
+    if resize_menu:
+        output = desk.state()['outputs'][0]
+        narrow = (640, 480) if desk.remote else (320, 320)
+
+        def resize(width, height):
+            if desk.remote:
+                desk.remote.configure_output(width, height, output['scale'])
+            else:
+                desk.send('windowsize', '--sync', desk.session['host_window'], width, height)
+            def settled():
+                current = desk.state()['outputs'][0]
+                shell_output = shell()['state']['outputs'][0]
+                return (current['width'], current['height']) == (width, height) \
+                    and current['configuration_id'] == current['presented_configuration_id'] \
+                    and (shell_output['width'], shell_output['height']) == (width, height)
+
+            wait(settled, 'Core presents the requested size and Shell observes it')
+
+        menu, opened = focus_dock_close(first['id'])
+        popup_before = desk.control.request('metrics')['shell_popup_geometry']
+        resize(*narrow)
+
+        def focused_close():
+            current = menu()
+            if not current or current['opening'] != opened['opening'] or not current['native_focused']:
+                return None
+            return next((item for item in current['state_controls']
+                         if item['operation'] == 'close' and item['window'] == str(first['id'])
+                         and item['focused'] and item['in_view'] and item['geometry']['enabled']), None)
+
+        popup, *_, opening = opened['opening'].split(':')
+
+        def submitted_dock_close():
+            last = shell()['window_actions']['last'] or {}
+            return last if last.get('popup') == popup and last.get('opening') == opening \
+                and last.get('operation') == 'close' and last.get('window') == str(first['id']) \
+                and last.get('consumed') and menu() is None else None
+
+        try:
+            close_button = wait(focused_close, 'resizing keeps the focused Close Window within the original menu viewport')
+            popup_after = wait(lambda: rect if (rect := desk.control.request('metrics')['shell_popup_geometry'])
+                               and rect['height'] < popup_before['height'] else None,
+                               'Core presents the resized geometry for the original popup')
+            resize(output['width'], output['height'])
+            wait(lambda: focused_close()
+                 and desk.control.request('metrics')['shell_popup_geometry'] == popup_before,
+                 'the same popup restores its original geometry and focus when widened')
+            resize(*narrow)
+            wait(lambda: focused_close()
+                 and desk.control.request('metrics')['shell_popup_geometry'] == popup_after,
+                 'the same popup fits when narrowed again')
+            state = desk.state()
+            dock = next(w for w in state['windows'] if w['shell_panel'] == 'dock' and w['visible'])
+            bar = next(w for w in state['windows'] if w['shell_panel'] == 'menu_bar' and w['visible'])
+            assert bar['y'] + bar['height'] <= popup_after['y']
+            assert popup_after['y'] + popup_after['height'] <= dock['y']
+            if desk.remote:
+                desk.send('key', 'Return')
+            else:
+                def button_center():
+                    chosen = focused_close()
+                    if not chosen:
+                        return None
+                    rect = chosen['geometry']
+                    offset = dock['geometry_offset']
+                    x = dock['x'] - offset['x'] + rect['x'] + rect['width'] / 2
+                    y = dock['y'] - offset['y'] + rect['y'] + rect['height'] / 2
+                    if (popup_after['x'] <= x < popup_after['x'] + popup_after['width']
+                            and popup_after['y'] <= y < popup_after['y'] + popup_after['height']):
+                        return round(x * output['scale']), round(y * output['scale'])
+
+                desk.send('mousemove', *wait(button_center, 'the original Close button is inside the resized popup'),
+                          'click', 1)
+            reply = wait(submitted_dock_close, 'the same resized popup submits Close for the original window')
+        except AssertionError:
+            snapshot = shell()
+            core = desk.control.request('metrics')
+            (desk.run/'resized-window-menu-failure.json').write_text(json.dumps(
+                dict(opened=opened, current=menu(), shell=snapshot,
+                     popup_before=popup_before, popup_after=core['shell_popup_geometry'],
+                     core_input=core['shell_input']), indent=2)+'\n')
+            raise
+        record('the focused Close Window follows the narrowed viewport and still targets the original window',
+               before=[output['width'], output['height']], after=list(narrow), button=close_button,
+               popup_before=popup_before, popup_after=popup_after, reply=reply)
+    else:
+        reply = activate_window_menu(desk.control, desk.run, first['id'], desk.send, operation='close',
+                                     pointer=not desk.remote)['window_action']
     assert reply['action_state'] == 'submitted'
 
     wait(discard_visible, 'the original Notes receives its real unsaved document prompt')
@@ -181,6 +269,24 @@ def exercise(desk, record, desktop_contexts, shell_recovery, minimized):
     NOTES.note_state(desk.run, first, 'First unsaved note', dirty=True)
     NOTES.note_state(desk.run, second, 'Second unsaved note', dirty=True, slot=2)
     record('the Dock requests close for the selected Notes window and cancel keeps both drafts', reply=reply)
+    if resize_menu:
+        resize(output['width'], output['height'])
+        menu, opened = focus_dock_close(first['id'])
+        previous = shell()['window_actions']['last']
+        desk.send('keydown', 'Return')
+        wait(lambda: shell()['window_actions']['pending'] == 1, 'the original Dock button holds its confirmation')
+        resize(*narrow)
+        wait(lambda: menu() is None and shell()['window_actions']['pending'] == 0,
+             'resizing retires the menu and cancels a confirmation already held')
+        desk.send('keyup', 'Return')
+        desk.send('key', 'Escape')
+        wait(lambda: find_window(first['id'])['active'], 'the original Notes regains focus')
+        assert shell()['window_actions']['last'] == previous and not discard_visible()
+        NOTES.note_state(desk.run, first, 'First unsaved note', dirty=True)
+        NOTES.note_state(desk.run, second, 'Second unsaved note', dirty=True, slot=2)
+        resize(output['width'], output['height'])
+        record('resizing with Return held retires the original opening and preserves both Notes drafts',
+               retired_opening=opened['opening'])
 
     if desktop_contexts:
         create_workspace = runpy.run_path(str(ROOT/'scripts/verify-window-overview.py'))['create_workspace']
@@ -339,13 +445,14 @@ def main():
     parser.add_argument('--desktop-contexts', action='store_true')
     parser.add_argument('--minimized', action='store_true', help='close minimized Notes and XWayland windows through the Dock')
     parser.add_argument('--shell-recovery', action='store_true', help='replace the Shell while holding Close Window across workspaces')
+    parser.add_argument('--resize-menu', action='store_true', help='shrink the output while the Dock Close Window button has focus')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='window-menu-close-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     desktop_contexts = args.desktop_contexts or args.shell_recovery
     result = dict(passed=False, remote=args.remote_input, desktop_contexts=desktop_contexts,
-                  shell_recovery=args.shell_recovery, minimized=args.minimized, checks=[])
+                  shell_recovery=args.shell_recovery, minimized=args.minimized, resize_menu=args.resize_menu, checks=[])
 
     def record(name, **details):
         result['checks'].append(dict(name=name, **details))
@@ -373,7 +480,7 @@ def main():
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
                     exercise(HELPERS.Desktop(run, session, control, remote), record, desktop_contexts,
-                             args.shell_recovery, args.minimized)
+                             args.shell_recovery, args.minimized, args.resize_menu)
                 finally:
                     if remote:
                         remote.close(control)

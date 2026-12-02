@@ -221,7 +221,8 @@ def exercise_compact(desk, record, evidence):
         evidence['last_result'] = dict(row=row, title=view['result_title'], in_view=view['result_in_view'])
         if (compact['x'] <= tray['x']+row['x'] < tray['x']+row['x']+row['width'] <= compact['x']+compact['width']
                 and compact['y'] <= tray['y']+row['y'] < tray['y']+row['y']+row['height'] <= compact['y']+compact['height']
-                and view['result_in_view'] and view['result_title'] == {'lines': 2, 'truncated': False}):
+                and view['result_in_view'] and view['result_title']['lines'] == 2
+                and not view['result_title']['truncated']):
             return row
 
     row = wait(last_result, 'the last result is fully visible with an untruncated two-line title')

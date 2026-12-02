@@ -464,9 +464,19 @@ impl Luma {
 
         // The target geometry for the positioner should be relative to its parent's geometry, so
         // we will compute that here.
-        let mut target = self
-            .presentation_fit(window)
-            .map_or(output_geo, |fit| fit.source_bounds());
+        let mut target = if self.is_dock(window)
+            && self.space.outputs().nth(1).is_none()
+            && self
+                .active_shell_popup()
+                .is_some_and(|(_, active)| active == popup.wl_surface())
+        {
+            // The first positioner used the previous output geometry. When Qt
+            // resizes the live menu, slide it between the bar and the Dock.
+            self.dock_popup_area(output_geo)
+        } else {
+            self.presentation_fit(window)
+                .map_or(output_geo, |fit| fit.source_bounds())
+        };
         target.loc -= get_popup_toplevel_coords(&PopupKind::Xdg(popup.clone()));
         target.loc -= window_geo.loc;
 

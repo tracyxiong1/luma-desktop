@@ -1442,25 +1442,49 @@ impl Luma {
         }) else {
             return;
         };
-        let layout = (geometry, scale, self.dock_size, self.dock_edge);
-        let dock_layout_changed = self
-            .dock_output_layout
-            .replace(layout)
-            .is_some_and(|previous| previous != layout);
+        let single_output = self.space.outputs().nth(1).is_none();
+        let layout = (
+            geometry,
+            scale,
+            self.dock_size,
+            self.dock_edge,
+            single_output,
+        );
+        let previous_layout = self.dock_output_layout.replace(layout);
         let shells: Vec<_> = self
             .space
             .elements()
             .filter(|w| self.is_shell(w))
             .cloned()
             .collect();
-        if dock_layout_changed {
+        if let Some((old_geometry, old_scale, old_size, old_edge, was_single_output)) =
+            previous_layout.filter(|previous| *previous != layout)
+        {
+            // Keep the focused popup through a size-only change on the same
+            // single output. A live press belongs to the previous layout.
+            let preserve = single_output
+                && was_single_output
+                && old_geometry.loc == geometry.loc
+                && old_scale == scale
+                && old_size == self.dock_size
+                && old_edge == self.dock_edge
+                && self.pressed_pointer_buttons.is_empty()
+                && self
+                    .seat
+                    .get_keyboard()
+                    .is_some_and(|keyboard| keyboard.pressed_keys().is_empty())
+                && self.active_shell_popup().is_some_and(|(root, _)| {
+                    shells.iter().any(|window| {
+                        self.is_dock(window) && window.wl_surface().as_deref() == Some(root)
+                    })
+                });
             self.update_dock_reveal(None);
             self.dock_thumbnail = None;
-            // A popup is configured against its old Dock position. End its
-            // native grab before the root moves to the new output layout.
-            for window in &shells {
-                if self.is_dock(window) {
-                    self.cancel_window_interactions(window);
+            if !preserve {
+                for window in &shells {
+                    if self.is_dock(window) {
+                        self.cancel_window_interactions(window);
+                    }
                 }
             }
         }

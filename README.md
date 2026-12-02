@@ -305,7 +305,7 @@ scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-x11
 
 顶部状态栏显示当前应用、桌面和服务器本地时钟。窄屏会截断长应用名并收起桌面文字；应用填满时预留顶部28逻辑像素，全屏按现有策略隐藏栏与Dock。顶部栏的 Desktops 按钮可打开桌面菜单；键盘用 Super+F2 直接进入菜单栏，再按 Space 打开。支持创建、切换与关闭桌面，Tab 选择动作、Space 执行；第一下 Escape 关闭菜单，第二下返回原应用。Super+F6 仍进入 Dock，可选择 Menus 使用原入口。栏上有 Desktops 和 Window 两个功能菜单，左右键可选标题；菜单打开后左右键切换内容页，Tab 选择动作。Window 支持激活、最小化、填满/还原及全屏/退出全屏，目标固定为打开时选定的窗口。支持悬停切页、按住标题拖到动作后松开、在原弹窗上重新按下接续操作及移出取消；原生/RFB与640×480、1.5×路径见[真实指针手势验证](docs/verification/2026-11-16-m1-bar-pointer.md)。原调用/绑定排队释放和live重复预留的实际负例见[排队释放验证](docs/verification/2026-11-16-m1-menu-queued-release.md)。Window动作按原窗口状态禁用；[窗口状态与逆向导航](docs/verification/2026-11-16-m1-window-menu-state.md)记录应用自行变更取消、延迟回复以及真实RFB Shift+Tab修复。更多第三方菜单协议、系统状态服务和完整输入矩阵仍待验收。菜单位置需要最新项目 Qt 补丁，已有环境先运行 `scripts/bootstrap-qt-wayland.sh`；[实际菜单验证](docs/verification/2026-11-16-m1-top-menu.md)记录两种原生窗口归属及窄屏结果；[专用原生键盘入口](docs/verification/2026-11-16-m1-menu-entry.md)记录新窗口观察器、全屏和真实Shell替换；[双菜单导航与窗口动作](docs/verification/2026-11-16-m1-bar-navigation.md)记录同一原生弹窗切页、目标撤回和显式Native AT。
 
-在 Dock 窗口菜单或顶栏 **Window** 菜单中选择 **Close Window**，可以请求关闭选中的窗口。对另一个工作区的窗口执行关闭时，桌面切到该窗口所在的工作区。处于「显示桌面」时，关闭会重新显示所选窗口。未保存内容由应用自己提示。最小化的窗口需要先还原，XWayland 窗口需要支持关闭协议。[窗口关闭验证](docs/verification/2026-11-16-m1-window-menu-state.md#跨工作区和显示桌面时的关闭确认)
+在 Dock 窗口菜单或顶栏 **Window** 菜单中选择 **Close Window**，可以请求关闭选中的窗口。对另一个工作区的窗口执行关闭时，桌面切到该窗口所在的工作区。处于「显示桌面」时，关闭会重新显示所选窗口。未保存内容由应用自己提示。Dock 会自动还原所选的最小化窗口。XWayland 窗口需要支持关闭协议。[窗口关闭验证](docs/verification/2026-11-16-m1-window-menu-state.md#从-dock-关闭最小化窗口)
 
 主屏宽度低于 480 逻辑像素时，顶栏收紧间距，优先显示菜单和时钟。通知中心和应用菜单分别显示为 **Alerts** 和 **App**。[紧凑顶栏验证](docs/verification/2026-11-16-m1-top-menu.md#320-像素主屏的紧凑顶栏)
 
@@ -591,6 +591,8 @@ Dock 与顶栏的窗口菜单按当前窗口状态启用操作。应用自行改
 在 Dock 的逐窗菜单选中最小化的窗口，可直接选择 **Close Window**。Luma 会恢复原窗口，让应用显示保存确认等提示。
 在顶栏 **Window** 菜单中，可用 Enter、数字键盘 Enter 或空格确认当前操作。
 逐窗菜单从 Dock 向主屏内侧展开。窗口列表可以滚动，按方向键会把当前窗口滚入视野。空间足够时显示所选窗口的预览。[窄屏逐窗菜单验证](docs/verification/2026-11-06-m1-dock-applications.md#窄屏逐窗菜单)
+
+单屏桌面调整宽高时，已打开的 Dock 窗口菜单会随之调整并保留聚焦项。如果调整时仍按住鼠标或确认键，菜单会关闭并撤销这次操作。
 
 应用有窗口位于其他工作区时，Dock 逐窗菜单会在标题旁显示桌面名。读屏会一起读取标题和桌面名，可以区分位于不同桌面的同名窗口。[工作区标签验证](docs/verification/2026-11-06-m1-dock-applications.md#逐窗菜单中的工作区名称)
 

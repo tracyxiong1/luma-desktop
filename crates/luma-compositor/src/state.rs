@@ -63,6 +63,7 @@ pub struct Luma {
         f64,
         crate::dock_visibility::DockSize,
         crate::dock_visibility::DockEdge,
+        bool,
     )>,
     pub(crate) dock_auto_hide: bool,
     pub(crate) dock_size: crate::dock_visibility::DockSize,

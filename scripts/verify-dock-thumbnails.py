@@ -336,10 +336,25 @@ def exercise(base, run, desk, record, backend, dual_output=False):
         wait(survivor_focused, 'the surviving original row takes keyboard focus in the same menu')
     finally:
         desk.send('keyup', 'Return')
-    assert all(not item['geometry']['enabled'] for item in menu()['state_controls'])
+    can_close = windows()[second['title']]['can_close']
+    assert [item['operation'] for item in menu()['state_controls'] if item['geometry']['enabled']] == (
+        ['close'] if can_close else [])
+
+    def focused_close():
+        row = menu()
+        return row and row['opening'] == opening and any(
+            item['operation'] == 'close' and item['window'] == str(second['id'])
+            and item['focused'] and item['in_view'] for item in row['state_controls'])
+
+    if can_close:
+        desk.send('key', 'Tab')
+        wait(focused_close, 'Tab reaches the available Close action for the original minimized window')
     desk.send('key', 'Tab')
     wait(lambda: (row := menu()) and row['opening'] == opening and row['pin_action']['focused'],
          'Tab skips disabled operations on the minimized window and reaches Pin to Dock')
+    if can_close:
+        desk.send('key', 'shift+Tab')
+        wait(focused_close, 'reverse navigation reaches the original Close action again')
     desk.send('key', 'shift+Tab')
     wait(survivor_focused, 'reverse navigation returns to the original surviving row')
     assert windows()[second['title']]['minimized']
