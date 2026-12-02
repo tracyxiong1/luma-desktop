@@ -764,10 +764,11 @@ ApplicationWindow {
                     readonly property bool shortFileResults: veryShortLayout && searchMode === "file"
                     readonly property bool shortSystemResults: veryShortLayout && searchMode === "system" && !automationMode
                     readonly property bool denseSearchResults: shortAppResults || shortFileResults
-                    readonly property bool compactResultRows: shortActions || denseSearchResults || shortSystemResults
-                    readonly property bool inlineSearch: shortLayout && !showingActions && !automationMode
+                    readonly property bool shortPlanLayout: automationMode && height < 360
+                    readonly property bool compactResultRows: shortActions || denseSearchResults || shortSystemResults || shortPlanLayout
+                    readonly property bool inlineSearch: !showingActions && (shortLayout || shortPlanLayout)
                     padding: theme.tokens.space.section
-                    topPadding: shortFileResults || shortSystemResults ? theme.tokens.space.xxs
+                    topPadding: shortFileResults || shortSystemResults || shortPlanLayout ? theme.tokens.space.xxs
                         : shortLayout ? theme.tokens.space.xs : padding
                     bottomPadding: topPadding
                     focus: true
@@ -819,6 +820,7 @@ ApplicationWindow {
                     function actionSnapshot() {
                         const item = applicationList.currentItem
                         const surface = item?.Window.window?.contentItem
+                        const planSurface = automationMode && opened ? applicationSearch.Window.window?.contentItem : null
                         return {
                             desktop_id: desktop.directory.actionDesktop,
                             focused: item && item.activeFocus ? item.launchDesktopAction : "",
@@ -834,6 +836,7 @@ ApplicationWindow {
                             review: shellWindow.buttonGeometry(reviewPlan, opened),
                             review_focused: reviewPlan.activeFocus,
                             cancel_plan: shellWindow.buttonGeometry(cancelPlan, opened),
+                            plan_preview: planSurface && planPreview.visible ? planPreview.snapshot(planSurface) : null,
                             search: shellWindow.buttonGeometry(applicationSearch, opened),
                             opening: openingKey,
                             search_focused: applicationSearch.activeFocus,
@@ -942,6 +945,7 @@ ApplicationWindow {
                         desktop.directory.popup(true)
                         desktop.directory.refresh()
                         applicationSearch.forceActiveFocus()
+                        if (shortPlanLayout) Qt.callLater(planPreview.revealStep)
                         catalogFeedbackSpeech.queue()
                     }
                     onAboutToHide: {
@@ -971,11 +975,15 @@ ApplicationWindow {
                             // an exact core action/plan acceptance and commit.
                         }
                     }
-                    ColumnLayout {
+                    GridLayout {
                         anchors.fill: parent
-                        spacing: applicationDirectory.compactResultRows ? theme.tokens.space.xxs
+                        columns: 2
+                        columnSpacing: theme.tokens.space.xs
+                        rowSpacing: applicationDirectory.compactResultRows ? theme.tokens.space.xxs
                             : applicationDirectory.shortLayout ? theme.tokens.space.xs : theme.tokens.space.lg
                         GridLayout {
+                            Layout.row: 0
+                            Layout.columnSpan: 2
                             Layout.fillWidth: true
                             columns: 2
                             columnSpacing: theme.tokens.space.sm
@@ -1045,7 +1053,10 @@ ApplicationWindow {
                                 Accessible.name: applicationDirectory.automationMode ? "Edit automation instructions"
                                     : desktop.directory.fileMode ? applicationDirectory.fileSearchName
                                     : desktop.directory.systemMode ? qsTr("Search desktop actions") : "Search applications"
-                                Accessible.description: applicationDirectory.automationMode ? "Edit the instructions to update the preview."
+                                Accessible.description: applicationDirectory.automationMode
+                                    ? (applicationDirectory.shortPlanLayout && planPreview.visible
+                                        ? "Edit the instructions to update the preview. Use Page Up and Page Down to scroll the steps."
+                                        : "Edit the instructions to update the preview.")
                                     : "Type two greater-than signs for automation, one for desktop actions, one question mark for filenames, or two for document text."
                                 readonly property bool emptyResults: applicationDirectory.opened && !applicationDirectory.automationMode
                                     && !desktop.directory.fileMode && !applicationDirectory.showingActions
@@ -1075,6 +1086,8 @@ ApplicationWindow {
                                     applicationDirectory.actionError = ""
                                     applicationDirectory.unavailableTarget = ""
                                     desktop.directory.search(text)
+                                    if (applicationDirectory.shortPlanLayout && planPreview.visible)
+                                        planPreview.contentItem.contentY = 0
                                     applicationList.currentIndex = applicationList.count > 0 ? 0 : -1
                                     updateEmptyFeedback()
                                     if (desktop.directory.fileMode) applicationDirectory.scheduleFileNotice()
@@ -1088,7 +1101,11 @@ ApplicationWindow {
                                 }
                                 Keys.priority: Keys.BeforeItem
                                 Keys.onPressed: event => {
-                                    if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                                    if (applicationDirectory.shortPlanLayout && planPreview.visible
+                                            && (event.key === Qt.Key_PageUp || event.key === Qt.Key_PageDown)) {
+                                        event.accepted = true
+                                        planPreview.scrollPage(event.key === Qt.Key_PageUp ? -1 : 1)
+                                    } else if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
                                         event.accepted = true
                                         if (!event.isAutoRepeat && !applicationDirectory.keyboardHandle.length)
                                             applicationDirectory.beginCurrent(event.key)
@@ -1106,22 +1123,66 @@ ApplicationWindow {
                             }
                         }
                         ScrollView {
+                            id: planPreview
                             visible: applicationDirectory.automationMode && applicationDirectory.automation.steps.length > 0
+                            Layout.row: 1
+                            Layout.columnSpan: 2
                             Layout.fillWidth: true
+                            Layout.fillHeight: applicationDirectory.shortPlanLayout
+                            Layout.minimumHeight: applicationDirectory.shortPlanLayout ? 0 : -1
                             Layout.preferredHeight: visible ? Math.min(125, planRows.implicitHeight) : 0
                             contentWidth: availableWidth
                             clip: true
+                            readonly property int appliedSteps: applicationDirectory.automation.applied || 0
+                            readonly property string planStatus: applicationDirectory.automation.status
+                            onAppliedStepsChanged: Qt.callLater(revealStep)
+                            onPlanStatusChanged: Qt.callLater(revealStep)
+                            onHeightChanged: if (applicationDirectory.shortPlanLayout) Qt.callLater(revealStep)
+                            function scrollPage(direction) {
+                                const view = contentItem
+                                view.contentY = Math.min(Math.max(0, view.contentHeight - view.height),
+                                    Math.max(0, view.contentY + direction * view.height))
+                            }
+                            function revealStep() {
+                                if (!applicationDirectory.shortPlanLayout || !visible || planStatus === "draft") return
+                                const terminal = planStatus === "canceled" || planStatus === "completed"
+                                const index = terminal ? Math.max(0, appliedSteps - 1) : appliedSteps
+                                const item = planSteps.itemAt(index)
+                                if (!item) return
+                                const view = contentItem
+                                if (terminal || item.y < view.contentY)
+                                    view.contentY = Math.max(0, Math.min(item.y, view.contentHeight - view.height))
+                                else if (item.y + item.height > view.contentY + view.height)
+                                    view.contentY = item.y + item.height - view.height
+                            }
+                            function snapshot(surface) {
+                                const view = contentItem
+                                const steps = []
+                                for (let i = 0; i < planSteps.count; ++i) {
+                                    const item = planSteps.itemAt(i)
+                                    if (item && item.y >= view.contentY && item.y + item.height <= view.contentY + view.height)
+                                        steps.push(i)
+                                }
+                                return {geometry: shellWindow.buttonGeometry(planPreview, true, surface), visible_steps: steps}
+                            }
+                            Connections {
+                                target: planPreview.contentItem
+                                function onContentYChanged() {
+                                    if (applicationDirectory.opened && planPreview.visible) Qt.callLater(shellWindow.recordSwitcherUi)
+                                }
+                            }
                             Column {
                                 id: planRows
                                 width: parent.width
-                                spacing: theme.tokens.space.xxs
+                                spacing: applicationDirectory.shortPlanLayout ? 0 : theme.tokens.space.xxs
                                 Repeater {
+                                    id: planSteps
                                     model: applicationDirectory.automationMode ? applicationDirectory.automation.steps : []
                                     Label {
                                         required property int index
                                         required property var modelData
                                         width: planRows.width
-                                        padding: theme.tokens.space.xxs
+                                        padding: applicationDirectory.shortPlanLayout ? theme.tokens.space.hairline : theme.tokens.space.xxs
                                         text: (index + 1) + ". " + modelData.name + " · " + modelData.status
                                         textFormat: Text.PlainText
                                         elide: Text.ElideRight
@@ -1133,13 +1194,22 @@ ApplicationWindow {
                         RowLayout {
                             id: planControls
                             visible: applicationDirectory.automationMode
-                            Layout.fillWidth: true
+                                && (applicationDirectory.automation.status === "draft" || applicationDirectory.automation.status === "ready")
+                            Layout.row: applicationDirectory.shortPlanLayout ? 4 : 2
+                            Layout.column: applicationDirectory.shortPlanLayout ? 1 : 0
+                            Layout.columnSpan: applicationDirectory.shortPlanLayout ? 1 : 2
+                            Layout.fillWidth: !applicationDirectory.shortPlanLayout
+                            Layout.alignment: applicationDirectory.shortPlanLayout ? Qt.AlignRight | Qt.AlignVCenter : Qt.AlignLeft
                             onYChanged: if (applicationDirectory.opened && visible) Qt.callLater(shellWindow.recordSwitcherUi)
                             Button {
                                 id: reviewPlan
                                 visible: applicationDirectory.automation.status === "draft"
                                 enabled: desktop.ready && applicationDirectory.automation.canReview
                                 text: "Review plan"
+                                Layout.preferredHeight: applicationDirectory.shortPlanLayout ? 24 : implicitHeight
+                                topPadding: applicationDirectory.shortPlanLayout ? theme.tokens.space.xxs : padding
+                                bottomPadding: topPadding
+                                onActiveFocusChanged: if (applicationDirectory.opened) Qt.callLater(shellWindow.recordSwitcherUi)
                                 onClicked: {
                                     applicationDirectory.cancelAttempt()
                                     desktop.directory.reviewAutomation()
@@ -1151,7 +1221,11 @@ ApplicationWindow {
                             Button {
                                 id: cancelPlan
                                 visible: applicationDirectory.automation.status === "ready"
-                                text: "Cancel remaining steps"
+                                text: applicationDirectory.shortPlanLayout ? "Cancel remaining" : "Cancel remaining steps"
+                                Accessible.name: "Cancel remaining steps"
+                                Layout.preferredHeight: applicationDirectory.shortPlanLayout ? 24 : implicitHeight
+                                topPadding: applicationDirectory.shortPlanLayout ? theme.tokens.space.xxs : padding
+                                bottomPadding: topPadding
                                 onClicked: {
                                     applicationDirectory.cancelAttempt()
                                     desktop.directory.cancelAutomation()
@@ -1163,8 +1237,12 @@ ApplicationWindow {
                         }
                         ListView {
                             id: applicationList
+                            visible: !applicationDirectory.shortPlanLayout || count > 0
+                            Layout.row: 3
+                            Layout.columnSpan: 2
                             Layout.fillWidth: true
-                            Layout.fillHeight: true
+                            Layout.fillHeight: !applicationDirectory.shortPlanLayout
+                            Layout.preferredHeight: applicationDirectory.shortPlanLayout ? contentHeight : -1
                             model: desktop.directory.model
                             clip: true
                             spacing: theme.tokens.space.xs
@@ -1449,6 +1527,8 @@ ApplicationWindow {
                             }
                         }
                         RowLayout {
+                            Layout.row: 4
+                            Layout.columnSpan: applicationDirectory.shortPlanLayout && planControls.visible ? 1 : 2
                             Layout.fillWidth: true
                             Item {
                                 Layout.fillWidth: true
@@ -1457,7 +1537,10 @@ ApplicationWindow {
                                     id: catalogStatus
                                     width: parent.width
                                     visible: !catalogFeedback.visible
-                                    text: applicationDirectory.automationMode ? applicationDirectory.automation.summary
+                                    text: applicationDirectory.shortPlanLayout && applicationDirectory.automation.status === "ready"
+                                        ? qsTr("%1 of %2 steps applied.").arg(applicationDirectory.automation.applied)
+                                            .arg(applicationDirectory.automation.steps.length)
+                                        : applicationDirectory.automationMode ? applicationDirectory.automation.summary
                                         : desktop.directory.fileMode ? desktop.directory.fileFeedback
                                         : desktop.directory.systemMode ? desktop.directory.systemFeedback
                                         : desktop.directory.message || (applicationDirectory.showingActions
@@ -1467,7 +1550,8 @@ ApplicationWindow {
                                     color: desktop.directory.message ? theme.tokens.colors.error : theme.tokens.colors.muted
                                     font.pixelSize: theme.tokens.font.small
                                     Accessible.focusable: false
-                                    Accessible.name: desktop.directory.fileMode ? "File search status" : text
+                                    Accessible.name: applicationDirectory.automationMode ? applicationDirectory.automation.summary
+                                        : desktop.directory.fileMode ? "File search status" : text
                                     Accessible.ignored: desktop.directory.fileMode
                                     onTextChanged: {
                                         if (!desktop.directory.fileMode && applicationDirectory.visible && catalogStatus.text

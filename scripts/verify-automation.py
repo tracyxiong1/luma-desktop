@@ -19,7 +19,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HELPERS = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 
 
-def exercise(desk, record):
+def exercise(desk, record, short_output=None):
     send = desk.send
 
     def shell():
@@ -98,6 +98,103 @@ def exercise(desk, record):
         return wait(accepted, f'actual accepted gesture for {operation}')
 
     notes = wait(lambda: desk.window('org.luma.Probe'), 'existing Notes window')
+    if short_output is not None:
+        output_size = (640, 480) if desk.remote else (320, 240)
+        short_output['output'] = list(output_size)
+
+        def resize(size):
+            width, height = size
+            if desk.remote:
+                desk.remote.configure_output(width, height, 1)
+            else:
+                send('windowsize', '--sync', desk.session['host_window'], width, height)
+
+            def presented():
+                output, = desk.state()['outputs']
+                return ((output['width'], output['height']) == size
+                        and output['configuration_id'] == output['presented_configuration_id']
+                        and shell().get('top_panel', {}).get('width') == width)
+
+            wait(presented, f'the private output presents {size}')
+
+        def in_popup(name, label, opening):
+            def current():
+                view = ui()
+                box = view.get(name)
+                popup = desk.control.request('metrics')['shell_popup_geometry']
+                tray = panel('dock')
+                if not (popup and tray and box and box['visible'] and box['enabled']
+                        and view.get('opening') == opening):
+                    return None
+                x, y = tray['x'] + box['x'], tray['y'] + box['y']
+                width = desk.state()['outputs'][0]['width']
+                short_output[label] = dict(control=box, popup=popup, absolute=dict(x=x, y=y))
+                if (popup['height'] == min(484, tray['y'] - 36)
+                        and 0 <= popup['x'] < popup['x'] + popup['width'] <= width
+                        and 28 <= popup['y'] < popup['y'] + popup['height'] <= tray['y']
+                        and popup['x'] <= x < x + box['width'] <= popup['x'] + popup['width']
+                        and popup['y'] <= y < y + box['height'] <= popup['y'] + popup['height']
+                        and (name != 'result' or view['result_in_view'])):
+                    return box
+
+            return wait(current, f'{name} is fully visible inside the same plan popup')
+
+        def preview_contains(index, label):
+            def current():
+                preview = ui().get('plan_preview')
+                if preview and index in preview['visible_steps']:
+                    short_output[label] = preview
+                    return preview
+
+            return wait(current, f'preview row {index + 1} is fully visible')
+
+        resize((1280, 800))
+        edit('switch to desktop 4 then switch to desktop 1 then show desktop then restore windows'
+             ' then switch to desktop 7 then switch to desktop 1')
+        draft('Switch to Desktop 4', 'Switch to Desktop 1', 'Show Desktop',
+              'Restore Windows', 'Switch to Desktop 7', 'Switch to Desktop 1')
+        opening = ui()['opening']
+        in_popup('review', 'review_wide', opening)
+        resize(output_size)
+        in_popup('review', 'review_short', opening)
+        review('Next', *(['Pending'] * 5))
+        in_popup('result', 'first_action', opening)
+        in_popup('cancel_plan', 'first_cancel', opening)
+        record('a six-step plan keeps Review, Run step and Cancel inside the resized popup')
+
+        preview_contains(0, 'preview_start')
+        send('key', *(['Page_Down'] * 6))
+        preview_contains(5, 'preview_end')
+        send('key', *(['Page_Up'] * 6))
+        preview_contains(0, 'preview_return')
+        assert ui()['search_focused'] and ui()['opening'] == opening and state()['active'] == '1'
+        record('paging the preview from the search field reaches the last and first steps without running them')
+        if not desk.remote:
+            screenshot('short-reviewed-plan')
+
+        step('switch', '4', click=True)
+        plan('ready', ['Applied', 'Next'] + ['Pending'] * 4, 1)
+        wait(lambda: state()['active'] == '4' and not shell()['catalog_popup_visible'],
+             'resized plan executes only its first individually confirmed step')
+        open_launcher()
+        opening = ui()['opening']
+        preview_contains(1, 'preview_next')
+        in_popup('result', 'next_action', opening)
+        resize((1280, 800))
+        resize(output_size)
+        in_popup('result', 'next_action_after_resize', opening)
+        preview_contains(1, 'preview_after_resize')
+        in_popup('cancel_plan', 'next_cancel', opening)
+        launcher_click('cancel_plan')
+        plan('canceled', ['Applied'] + ['Canceled'] * 5, 1)
+        preview_contains(0, 'preview_canceled_applied')
+        send('key', 'Return')
+        assert state()['active'] == '4' and not shell()['filtered_catalog']
+        if not desk.remote:
+            screenshot('short-canceled-plan')
+        record('resizing preserves the next step and cancel leaves the applied workspace switch intact')
+        return
+
     prev = shell()['system_actions']['last']
     edit('show desktop then run an unknown command')
     wait(lambda: shell()['automation']['summary'] == 'Step 2 could not be interpreted.', 'invalid draft feedback')
@@ -189,6 +286,9 @@ def exercise(desk, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--short-output', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='automation-', dir=ROOT/'.local/verification'))
     home, run, profile = base/'home', base/'session', base/'profile'
@@ -202,7 +302,8 @@ def main():
              ('automation.py', 'system_actions.py', 'main.py', 'Shell.qml', 'workspace_actions.py',
               'launch_owners.py', 'switcher_actions.py', 'catalog_search.py')),
              ROOT/'crates/luma-compositor/src/shell_actions.rs', ROOT/'crates/luma-compositor/src/workspaces.rs']
-    result = dict(passed=False, remote=args.remote_input, checks=[], source_sha256={
+    result = dict(passed=False, remote=args.remote_input, checks=[],
+                  short_output={} if args.short_output else None, source_sha256={
         str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in paths})
 
     def record(check):
@@ -210,12 +311,21 @@ def main():
         print(check, flush=True)
 
     try:
-        with HELPERS['launch'](run, home, profile, remote=args.remote_input) as (process, session):
+        product, bundle, launch = ROOT, None, HELPERS['launch']
+        if args.installed_bundle:
+            product, bundle, launch = HELPERS['installed_launch'](*args.installed_bundle)
+            result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
+        flags = ('--profile', bundle['profile'] if bundle else args.profile)
+        with launch(run, home, profile, remote=args.remote_input, extra_args=flags) as (process, session):
+            if bundle:
+                assert Path('/proc', str(session['shell_pid']), 'cwd').resolve(strict=True) == product
+                assert Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True) == (
+                    product/'target'/bundle['profile']/'luma-compositor')
             result['compositor_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
-                    exercise(HELPERS['Desktop'](run, session, control, remote), record)
+                    exercise(HELPERS['Desktop'](run, session, control, remote), record, result['short_output'])
                 finally:
                     if remote:
                         remote.close(control)
