@@ -9,6 +9,7 @@ import subprocess
 import sys
 import tempfile
 
+from appearance_preferences import Preferences, palette_colors
 from capture import capture
 from control_client import ControlClient
 from profile_record import write_private_json
@@ -24,7 +25,7 @@ NOTES = runpy.run_path(str(ROOT/'scripts/verify-notes-recovery.py'))
 SESSION = NOTES['helpers']
 
 
-def exercise(desk, result, record, directory):
+def exercise(desk, result, record, directory, accent):
     def resize(width, height):
         subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), str(width), str(height)],
                        env=desk.env, check=True, timeout=5)
@@ -219,7 +220,18 @@ def exercise(desk, result, record, directory):
     desk.send('key', 'End')
     last = wait(lambda: focused_window_action('Close'), 'End focuses the last enabled action')
     assert contained(last['menuSelectionRect'], 184, 152), last
-    shot('notes-short-window-menu-end.png')
+    box = last['menuSelectionRect']
+    offset = resized['geometry_offset']
+    position = (round(resized['x'] - offset['x'] + box['x'] + box['width'] - 8),
+                round(resized['y'] - offset['y'] + box['y'] + box['height']/2))
+
+    def painted_end():
+        pixels = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+        return pixels if pixels.getpixel(position) == accent else None
+
+    frame = wait(painted_end, 'the presented Close row has the active accent')
+    frame.save(directory/'notes-short-window-menu-end.png')
+    result['short_window_end_highlight'] = dict(point=position, rgb=frame.getpixel(position))
     desk.send('key', 'Escape')
     wait(lambda: NOTES['diagnostic'](desk.run, first)[1].get('focused'), 'the short window restores its editor focus')
     NOTES['note_state'](desk.run, first, short_draft, dirty=True)
@@ -278,7 +290,10 @@ def main():
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session,run,control) if args.remote_input else None
                 try:
-                    exercise(SESSION.Desktop(run,session,control,remote),result,record,directory)
+                    tokens = json.loads((product/'ui/tokens.json').read_text())
+                    colors = palette_colors(tokens, Preferences(), 'light')
+                    accent = tuple(bytes.fromhex(colors['accent'].removeprefix('#')))
+                    exercise(SESSION.Desktop(run,session,control,remote),result,record,directory,accent)
                 finally:
                     if remote:
                         remote.close(control)

@@ -18,7 +18,7 @@ System Settings 的 **Sound** 页面可选择会话的默认音频输出、调�
 
 在 **Mouse and Trackpad** 勾选 **Reverse scrolling**，可立即反转当前会话收到的横向和纵向滚动。使用同一个 `--session-profile` 重开会话时会恢复已保存的选择。
 
-Notes、Files、System Settings 和文件选择器使用共享标题栏。在这些窗口中按 **Alt+Space** 可打开窗口菜单并聚焦首个可用动作。用方向键切换动作，按 Enter 执行。拖动标题可移动窗口，拖动四边或角落可调整尺寸。支持全屏的应用可用 F11 切换，双击标题在工作区填满与原尺寸之间切换。文件选择器标题栏提供关闭，审阅期间暂停标题栏动作。组件接入方式与验证见[共享窗口装饰](docs/verification/2026-11-19-m1-window-chrome.md)。
+Notes、Files、System Settings 和文件选择器使用共享标题栏。在这些窗口中按 **Alt+Space** 可打开窗口菜单并聚焦首个可用动作。用方向键切换动作，Home 和 End 跳到首末可用项，按 Enter 执行。拖动标题可移动窗口，拖动四边或角落可调整尺寸。支持全屏的应用可用 F11 切换，双击标题在工作区填满与原尺寸之间切换。文件选择器标题栏提供关闭，审阅期间暂停标题栏动作。组件接入方式与验证见[共享窗口装饰](docs/verification/2026-11-19-m1-window-chrome.md)。
 
 窗口拖动和缩放会显示对应指针。Wayland 应用还可设置忙碌指针、自定义位图或隐藏指针。原生隔离会话和认证 RFB 已通过实际指针验证。[指针验证](docs/verification/2026-11-20-m2-pointer.md)
 
