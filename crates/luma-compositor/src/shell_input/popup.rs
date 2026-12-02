@@ -57,6 +57,7 @@ struct Context {
     id: u64,
     binding: Binding,
     focus_order: u64,
+    dock_window_menu: bool,
 }
 const MAX_CONTEXTS: usize = 64;
 // Actual host observations only: cancellation may race the Shell's queued arm.
@@ -115,6 +116,19 @@ impl PopupAuthority {
 }
 impl Luma {
     pub(crate) fn active_shell_popup(&self) -> Option<(&WlSurface, &WlSurface)> {
+        let context = self.active_shell_popup_context()?;
+        Some((
+            context.binding.root.wl_surface(),
+            context.binding.popup.wl_surface(),
+        ))
+    }
+
+    pub(crate) fn dock_resize_popup_root(&self, single_output: bool) -> Option<&WlSurface> {
+        let context = self.active_shell_popup_context()?;
+        (single_output || context.dock_window_menu).then(|| context.binding.root.wl_surface())
+    }
+
+    fn active_shell_popup_context(&self) -> Option<&Context> {
         let origin = self.capture_shell_input_origin()?;
         let grabbed = self
             .popup_grab
@@ -129,12 +143,6 @@ impl Luma {
                 context.binding.origin == origin
                     && context.binding.popup.wl_surface() == grabbed.surface()
                     && context.binding.role_alive()
-            })
-            .map(|context| {
-                (
-                    context.binding.root.wl_surface(),
-                    context.binding.popup.wl_surface(),
-                )
             })
     }
 
@@ -670,6 +678,7 @@ impl Luma {
             id: grant.context_id,
             binding,
             focus_order: order,
+            dock_window_menu: false,
         });
     }
     pub(crate) fn cancel_popup_context(&mut self, surface: &WlSurface) {
@@ -944,6 +953,45 @@ impl Luma {
                 LockEntry::Launcher => "launcher_popup_required",
             })
         }
+    }
+
+    pub(crate) fn dock_window_menu_command(
+        &mut self,
+        peer: u64,
+        pid: i32,
+        request: &Value,
+    ) -> Result<(), &'static str> {
+        if !self
+            .shell_identity
+            .current()
+            .is_some_and(|identity| identity.peer_id == peer && identity.pid == pid)
+        {
+            return Err("shell_not_registered");
+        }
+        let id = crate::launch_intents::decimal(&request["popup_context"])?;
+        let origin = self
+            .capture_shell_input_origin()
+            .ok_or("remote_input_not_active")?;
+        let (root, _) = self
+            .focused_dock_preview_popup(id, origin)
+            .ok_or("popup_context_unavailable")?;
+        if !self.space.elements().any(|window| {
+            self.is_dock(window)
+                && window
+                    .toplevel()
+                    .is_some_and(|top| top.xdg_toplevel() == root.xdg_toplevel())
+        }) {
+            return Err("dock_popup_unavailable");
+        }
+        let context = self
+            .shell_input
+            .popup_authority
+            .contexts
+            .iter_mut()
+            .find(|context| context.id == id)
+            .ok_or("popup_context_unavailable")?;
+        context.dock_window_menu = true;
+        Ok(())
     }
 
     pub(crate) fn focused_dock_preview_popup(

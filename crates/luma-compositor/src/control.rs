@@ -831,6 +831,12 @@ impl Control {
                                 Err(reason) => reply["reason"] = json!(reason),
                             }
                         }
+                        "dock_window_menu" => {
+                            match state.dock_window_menu_command(peer.id, peer.pid, &request) {
+                                Ok(()) => reply["status"] = json!("accepted"),
+                                Err(reason) => reply["reason"] = json!(reason),
+                            }
+                        }
                         "dock_folder_reserve" | "dock_folder_deliver" => {
                             reply["action_id"] = request["action_id"].clone();
                             match state.dock_folder_command(peer.id, peer.pid, &request) {
@@ -1504,11 +1510,13 @@ impl Luma {
                     .seat
                     .get_keyboard()
                     .is_some_and(|keyboard| keyboard.pressed_keys().is_empty())
-                && self.active_shell_popup().is_some_and(|(root, _)| {
-                    shells.iter().any(|window| {
-                        self.is_dock(window) && window.wl_surface().as_deref() == Some(root)
-                    })
-                });
+                && self
+                    .dock_resize_popup_root(old.single || layout.single)
+                    .is_some_and(|root| {
+                        shells.iter().any(|window| {
+                            self.is_dock(window) && window.wl_surface().as_deref() == Some(root)
+                        })
+                    });
             self.update_dock_reveal(None);
             if !preserve {
                 self.dock_thumbnail = None;

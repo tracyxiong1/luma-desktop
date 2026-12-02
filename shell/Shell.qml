@@ -2577,6 +2577,8 @@ ApplicationWindow {
                                     }
                                 }
                                 function refreshThumbnail() {
+                                    // The menu can stay open with its preview scrolled out of view.
+                                    if (visible) desktop.identifyDockWindowMenu(windowsMenu)
                                     if (visible && selectedWindowTarget.length && itemInView(windowThumbnail, windowMenuViewport))
                                         desktop.showDockThumbnail(windowsMenu, windowThumbnail,
                                             applicationTarget, selectedWindowTarget)
@@ -2879,6 +2881,7 @@ ApplicationWindow {
                                     showingDesktopActions = !windowItems.count && applicationEntry.desktopActions.length > 0
                                     refreshWindowInfo()
                                     openingKey = desktop.windowMenuOpening(windowsMenu)
+                                    Qt.callLater(refreshThumbnail)
                                     const original = openingKey
                                     Qt.callLater(function() {
                                         if (visible && openingKey === original
