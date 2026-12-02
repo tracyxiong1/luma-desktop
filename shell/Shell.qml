@@ -336,8 +336,8 @@ ApplicationWindow {
             Qt.callLater(shellWindow.recordDockKeyboardFocus)
         }
     }
-    function buttonGeometry(button, shown) {
-        const point = button.mapToItem(shellWindow.contentItem, 0, 0)
+    function buttonGeometry(button, shown, reference = shellWindow.contentItem) {
+        const point = button.mapToItem(reference, 0, 0)
         return {x: point.x, y: point.y, width: button.width, height: button.height,
                 visible: shown && button.visible, enabled: button.enabled}
     }
@@ -757,7 +757,7 @@ ApplicationWindow {
                         launcherButton, shellWindow.launcherPopupWidth, shellWindow.launcherPopupHeight)
                     readonly property bool compactLayout: width < 360
                     readonly property bool shortLayout: height < 260
-                    readonly property bool inlineSearch: shortLayout && searchMode === "app"
+                    readonly property bool inlineSearch: shortLayout && searchMode !== "system"
                         && !showingActions && !automationMode
                     padding: theme.tokens.space.section
                     topPadding: shortLayout ? theme.tokens.space.xs : padding
@@ -810,12 +810,14 @@ ApplicationWindow {
                     onShowingActionsChanged: Qt.callLater(shellWindow.recordSwitcherUi)
                     function actionSnapshot() {
                         const item = applicationList.currentItem
+                        const surface = item?.Window.window?.contentItem
                         return {
                             desktop_id: desktop.directory.actionDesktop,
                             focused: item && item.activeFocus ? item.launchDesktopAction : "",
                             result_desktop_id: item ? item.launchTarget : "",
                             result_title: item ? item.titleSnapshot() : null,
                             result: item ? shellWindow.buttonGeometry(item, opened) : null,
+                            result_popup_geometry: surface && opened ? shellWindow.buttonGeometry(item, true, surface) : null,
                             result_focused: item !== null && item.activeFocus,
                             result_viewport: shellWindow.buttonGeometry(applicationList, opened),
                             result_in_view: item !== null && item.y >= applicationList.contentY

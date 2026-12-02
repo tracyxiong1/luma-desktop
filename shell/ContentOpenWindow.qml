@@ -17,6 +17,7 @@ Window {
     width: Math.min(600, Math.max(1, bridge.outputWidth - 32))
     height: Math.min(controller.revealingItem ? 252 : 500, Math.max(1, bridge.outputHeight - 64))
     readonly property bool compactLayout: width < 360
+    readonly property bool shortLayout: !controller.revealingItem && height < 280
     color: theme.tokens.colors.panel
     property bool initialRevealFocusPending: false
     function focusInitialReveal() {
@@ -62,8 +63,8 @@ Window {
     }
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: root.compactLayout ? 12 : 16
-        spacing: root.compactLayout ? 8 : 10
+        anchors.margins: root.shortLayout ? 8 : root.compactLayout ? 12 : 16
+        spacing: root.shortLayout ? 4 : root.compactLayout ? 8 : 10
         Label {
             Layout.fillWidth: true
             text: root.controller.revealingItem ? "Show in Files" : root.controller.dockAppName
@@ -75,7 +76,7 @@ Window {
         }
         Label {
             Layout.fillWidth: true
-            visible: !root.controller.dockAppName
+            visible: !root.shortLayout && !root.controller.dockAppName
             text: root.controller.revealingItem ? "Open the containing folder and select this item."
                 : root.controller.folder ? "Open this folder in Files." : "Choose an application for these files."
             wrapMode: Text.WordWrap
@@ -83,7 +84,8 @@ Window {
         }
         ScrollView {
             Layout.fillWidth: true
-            Layout.preferredHeight: root.compactLayout && !root.controller.revealingItem ? 64 : 84
+            Layout.preferredHeight: root.shortLayout ? 36
+                : root.compactLayout && !root.controller.revealingItem ? 64 : 84
             clip: true
             TextArea {
                 id: itemPath
@@ -184,7 +186,14 @@ Window {
             onHeightChanged: Qt.callLater(revealSelection)
             ScrollBar.vertical: ScrollBar {}
         }
-        Label { Layout.fillWidth: true; text: root.controller.message; textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: theme.tokens.colors.text }
+        Label {
+            Layout.fillWidth: true
+            text: root.controller.message
+            visible: text.length > 0
+            textFormat: Text.PlainText
+            wrapMode: Text.WordWrap
+            color: theme.tokens.colors.text
+        }
         Label {
             Layout.fillWidth: true
             visible: !root.controller.revealingItem

@@ -23,7 +23,7 @@ SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 DOCUMENTS = runpy.run_path(str(ROOT/'scripts/verify-document-recovery.py'))
 
 
-def exercise(desk, home, document, restricted, record):
+def exercise(desk, home, document, restricted, record, *, short_results=None):
     def shell():
         return SESSION['read'](desk.run/'shell-state.json')
 
@@ -81,6 +81,103 @@ def exercise(desk, home, document, restricted, record):
     def shot(name):
         session = desk.session
         capture(session['display'], session['xauthority'], desk.run/(name+'.png'), session['host_window'])
+
+    if short_results is not None:
+        narrow = (640, 480) if desk.remote else (320, 280)
+
+        def resize(width, height):
+            if desk.remote:
+                desk.remote.configure_output(width, height, 1)
+            else:
+                desk.send('windowsize', '--sync', desk.session['host_window'], width, height)
+
+            def presented():
+                output, = desk.state()['outputs']
+                panel = shell().get('top_panel', {})
+                return ((output['width'], output['height']) == (width, height)
+                        and output['configuration_id'] == output['presented_configuration_id']
+                        and panel.get('width') == width)
+
+            wait(presented, 'the private single output presents the selected size')
+
+        def focused_result(opening, target, label):
+            def current():
+                state = shell()
+                row = state['switcher_ui']['catalog_actions']
+                if (not row['result'] or row['result_desktop_id'] != target
+                        or not row['result_focused'] or row['opening'] != opening
+                        or not state['switcher_ui']['catalog_popup_native_focused']):
+                    return None
+                popup = desk.control.request('metrics')['shell_popup_geometry']
+                tray = dock()
+                width = state['state']['outputs'][0]['width']
+                if (not popup or not tray or popup['height'] != min(484, tray['y'] - 36)
+                        or not 28 <= popup['y'] < popup['y'] + popup['height'] <= tray['y']
+                        or not 0 <= popup['x'] < popup['x'] + popup['width'] <= width):
+                    return None
+                short_results[label] = dict(row=row, popup=popup, dock=tray['y'])
+                if row['result_in_view'] and not row['result_title']['truncated']:
+                    box = row.get('result_popup_geometry')
+                    if (box and 0 <= box['x'] < box['x'] + box['width'] <= popup['width']
+                            and 0 <= box['y'] < box['y'] + box['height'] <= popup['height']):
+                        return popup, box
+
+            return wait(current, f'the focused original file result is fully visible after {label}')
+
+        resize(1280, 800)
+        sentence = 'Luma file search opened original content'
+        note = desk.open_app('Notes', 'org.luma.Probe', desktop_id='org.luma.Notes.desktop')
+        for mode, text in [('filename', '? cafe'), ('contents', '?? opened original content')]:
+            query(text)
+            search = matches(document.name)
+            assert search['file_search']['contents'] == (mode == 'contents')
+            opening = search['switcher_ui']['catalog_actions']['opening']
+            target = search['filtered_catalog'][0]['file_result']
+            desk.send('key', 'Down')
+            focused_result(opening, target, f'{mode}_wide')
+            resize(*narrow)
+            popup, box = focused_result(opening, target, f'{mode}_short')
+            assert shell()['catalog_query'] == ('??' if mode == 'contents' else text)
+            assert note['id'] in {window['id'] for window in desk.state()['windows']}
+            if not desk.remote:
+                shot(f'{mode}-short-output')
+            if desk.remote:
+                desk.send('key', 'Return')
+            else:
+                desk.send('mousemove', round(popup['x'] + box['x'] + box['width']/2),
+                          round(popup['y'] + box['y'] + box['height']/2), 'click', 1)
+            window, _ = chooser(document, DOCUMENTS['DESKTOP'])
+            assert (window['width'], window['height']) == (min(600, narrow[0] - 32), narrow[1] - 64)
+
+            def fitted_chooser():
+                state = shell()['content_open']
+                current = state['ui']
+                handler = next((item for item in current.get('handlers', [])
+                                if item['index'] == state['selected']), None)
+                short_results[f'{mode}_chooser'] = dict(window=window['id'], ui=current)
+                if (not handler or not handler['in_view'] or not current['list_focused']
+                        or not current['open']['enabled'] or current['request'] != state['request']):
+                    return None
+                if all(0 <= box['x'] < box['x']+box['width'] <= window['width']
+                       and 0 <= box['y'] < box['y']+box['height'] <= window['height']
+                       for box in (handler, current['cancel'], current['open'], current['defaults'])):
+                    return current
+
+            ui = wait(fitted_chooser, 'the chosen handler and confirmation buttons fully fit the short output')
+            if not desk.remote and mode == 'contents':
+                shot('contents-short-chooser')
+            if mode == 'filename':
+                cancel(window, ui)
+                assert not desk.window(DOCUMENTS['APP'])
+                record('a focused filename result stays visible and opens a chooser for the original file')
+                resize(1280, 800)
+            else:
+                desk.click(window, ui['open'])
+                reader = wait(lambda: w if opened(w := desk.window(DOCUMENTS['APP'])) else None,
+                              'the confirmed short-output selection opens in the original reader')
+                assert reader['title'] == sentence
+                record('a focused document text result stays visible and confirms the original content')
+        return
 
     query('? roster')
     state = matches(document.name, 'Roster download.txt', 'Roster desktop.txt')
@@ -422,7 +519,10 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
-    parser.add_argument('--compact', action='store_true')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--compact', action='store_true')
+    modes.add_argument('--short-results', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = ROOT/'.local/verification'/f'file-search-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, profile, run = base/'home', base/'profile', base/'session'
@@ -454,7 +554,8 @@ def main():
     sources = ('scripts/verify-file-search.py', 'scripts/file_search_worker.py', 'shell/file_search.py',
                'shell/Shell.qml', 'shell/ContentOpenWindow.qml', 'shell/main.py', 'shell/launch_owners.py', 'shell/content_open.py',
                'scripts/content_open_worker.py', 'scripts/application_content.py')
-    result = dict(passed=False, remote=args.remote_input, checks=[], compact=None, source_sha256={
+    result = dict(passed=False, remote=args.remote_input, checks=[], compact=None,
+                  short_results={} if args.short_results else None, source_sha256={
         path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in sources})
 
     def record(name):
@@ -462,11 +563,19 @@ def main():
         print(name, flush=True)
 
     try:
-        flags = ('--profile', args.profile)
+        product, bundle, launch = ROOT, None, SESSION['launch']
+        if args.installed_bundle:
+            product, bundle, launch = SESSION['installed_launch'](*args.installed_bundle)
+            result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
+        flags = ('--profile', bundle['profile'] if bundle else args.profile)
         if args.compact:
             flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
-        with SESSION['launch'](run, home, profile, demo=False, remote=args.remote_input,
-                               extra_args=flags) as (proc, session):
+        with launch(run, home, profile, demo=False, remote=args.remote_input,
+                    extra_args=flags) as (proc, session):
+            if bundle:
+                assert Path('/proc', str(session['shell_pid']), 'cwd').resolve(strict=True) == product
+                assert Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True) == (
+                    product/'target'/bundle['profile']/'luma-compositor')
             result['compositor_sha256'] = session['compositor_build']['sha256']
             DOCUMENTS['install_reader'](base, profile)
             with ControlClient(session['runtime']) as control:
@@ -476,7 +585,7 @@ def main():
                     if args.compact:
                         exercise_compact(desk, profile, document, record, result)
                     else:
-                        exercise(desk, home, document, restricted, record)
+                        exercise(desk, home, document, restricted, record, short_results=result['short_results'])
                 finally:
                     if remote:
                         remote.close(control)
