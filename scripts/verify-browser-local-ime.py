@@ -300,8 +300,8 @@ def exercise(view, browser, record, use_system_ime):
 
     page.route('**/text-input', try_to_dismiss_while_submitting, times=1)
     page.keyboard.press('Enter')
-    read(qt_log, '你好')
     expect(field).not_to_be_visible()
+    read(qt_log, '你好')
     assert pending == {'open': True, 'value': '你好', 'closeDisabled': True, 'status': '正在插入…'}, pending
     expect(page.locator('#local-text-result')).to_have_text('已插入远端输入框。')
     assert view.leases[-1] == original_lease and view.window(QT_NOTE)['id'] == original_window
@@ -449,23 +449,76 @@ def exercise(view, browser, record, use_system_ime):
     read(qt_log, '你好')
     record('retiring a lease discards a draft held while selecting a new remote field')
 
-    # The compositor accepts the commit, but its acknowledgement is lost.
-    def lose_acknowledgement(route):
-        assert route.fetch().ok
+    # The compositor accepts the commit, but the browser loses the reply.
+    submitted = {}
+
+    def lose_commit_reply(route):
+        submitted.update(route.request.post_data_json)
+        assert submitted['operation'] == 'commit' and route.fetch().ok
+        read(qt_log, '你好核对🙂')
         route.fulfill(status=503, json={'error': 'text_input_unavailable'})
 
     page.keyboard.press('End')
     field = view.open_editor()
     field.fill('核对🙂')
-    page.route('**/text-input', lose_acknowledgement, times=1)
+    page.route('**/text-input', lose_commit_reply, times=1)
+    view.submit()
+    read(qt_log, '你好核对🙂')
+    ticket = submitted['ticket']
+    assert view.text_input('receipt', ticket=ticket) == (200, {'committed': True})
+    assert view.text_input('commit', ticket=ticket, text='核对🙂') == (409, {'error': 'text_input_changed'})
+    read(qt_log, '你好核对🙂')
+    record('a lost reply is resolved by the original receipt and does not replay the insertion')
+
+    focus(GTK_EDITOR, ('gtk-geometry.json','entry'))
+    assert view.text_input('receipt', ticket=ticket) == (200, {'committed': True})
+    status, newer = view.text_input('prepare')
+    assert status == 200 and view.text_input('receipt', ticket=newer['ticket']) == (200, {'committed': False})
+    assert view.text_input('cancel', ticket=newer['ticket']) == (200, {})
+    record('a receipt confirms the accepted insertion after refocus but cannot confirm an unused ticket')
+
+    replies = []
+
+    def lose_both_replies(route):
+        body = route.request.post_data_json
+        reply = route.fetch()
+        assert reply.ok
+        replies.append((body['operation'], body['ticket']))
+        if body['operation'] == 'receipt':
+            assert reply.json() == {'committed': True} and 'text' not in body
+            page.keyboard.press('Escape')
+            expect(field).to_have_value('保留🙂')
+            expect(page.locator('#local-text-close')).to_be_disabled()
+        route.fulfill(status=503, json={'error': 'text_input_unavailable'})
+
+    focus(QT_NOTE, None)
+    page.keyboard.press('End')
+    field = view.open_editor()
+    field.fill('保留🙂')
+    page.route('**/text-input', lose_both_replies, times=2)
     submit.click()
     expect(page.locator('#local-text-status')).to_have_text('无法确认是否已插入，请核对远端文本。')
-    expect(field).to_have_value('核对🙂')
+    expect(field).to_have_value('保留🙂')
     expect(submit).to_be_disabled()
     expect(reselect).to_be_hidden()
+    receipt_ticket = replies[0][1]
+    assert replies == [('commit', receipt_ticket), ('receipt', receipt_ticket)], replies
     page.locator('#local-text-close').click()
-    read(qt_log, '你好核对🙂')
-    record('an unconfirmed response leaves the draft visible without offering to insert it again')
+    read(qt_log, '你好核对🙂保留🙂')
+    assert view.text_input('receipt', ticket=ticket) == (200, {'committed': False})
+    assert view.text_input('receipt', ticket=receipt_ticket) == (200, {'committed': True})
+    record('when both replies are lost the original draft remains and no duplicate commit is sent')
+
+    old_lease = view.leases[-1]
+    page.locator('#disconnect').click()
+    expect(page.locator('#reconnect')).to_be_visible()
+    page.locator('#reconnect').click()
+    view.ready()
+    assert view.leases[-1] != old_lease
+    assert view.text_input('receipt', ticket=receipt_ticket, lease=old_lease) == (409, {'error': 'stale_connection'})
+    assert view.text_input('receipt', ticket=receipt_ticket) == (200, {'committed': False})
+    read(qt_log, '你好核对🙂保留🙂')
+    record('a new connection cannot claim the old connection receipt')
 
     assert view.generation()==clipboard_generation and not view.errors, view.errors
     record('retirement clears the browser draft and the new lease preserves the original editor')

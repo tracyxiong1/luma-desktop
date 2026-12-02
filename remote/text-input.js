@@ -86,11 +86,12 @@ export class TextInputPanel {
   }
 
   async request(edit, operation, text) {
+    const timeout = operation === 'receipt' ? 1500 : 3500;
     const response = await fetch('/text-input', {
       method: 'POST',
       headers: { 'Content-Type': 'application/json' },
       body: JSON.stringify({ lease: edit.lease, operation, ticket: edit.ticket, text }),
-      signal: AbortSignal.any([edit.controller.signal, AbortSignal.timeout(3500)]),
+      signal: AbortSignal.any([edit.controller.signal, AbortSignal.timeout(timeout)]),
     });
     const body = await response.json();
     if (!response.ok) throw new Error(response.status < 500 ? body.error : undefined);
@@ -129,19 +130,28 @@ export class TextInputPanel {
     this.status.textContent = '正在插入…';
     try {
       await this.request(edit, 'commit', this.field.value);
-      if (this.edit !== edit) return;
-      edit.ticket = null;
-      this.close({ refocus: true });
-      this.result.textContent = '已插入远端输入框。';
     } catch (error) {
       if (this.edit !== edit) return;
       const known = errors[error.message];
-      if (error.message !== 'text_input_invalid') edit.ticket = null;
-      edit.submitting = false;
-      edit.canReselect = reselectErrors.has(error.message);
-      this.status.textContent = known ?? '无法确认是否已插入，请核对远端文本。';
-      this.render();
+      let confirmed = false;
+      if (!known) {
+        this.status.textContent = '正在核对插入结果…';
+        confirmed = await this.request(edit, 'receipt').then(result => result?.committed === true, () => false);
+        if (this.edit !== edit) return;
+      }
+      if (!confirmed) {
+        if (error.message !== 'text_input_invalid') edit.ticket = null;
+        edit.submitting = false;
+        edit.canReselect = reselectErrors.has(error.message);
+        this.status.textContent = known ?? '无法确认是否已插入，请核对远端文本。';
+        this.render();
+        return;
+      }
     }
+    if (this.edit !== edit) return;
+    edit.ticket = null;
+    this.close({ refocus: true });
+    this.result.textContent = '已插入远端输入框。';
   }
 
   close({ refocus = false, keepDraft = false } = {}) {

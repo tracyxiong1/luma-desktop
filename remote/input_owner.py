@@ -469,7 +469,7 @@ class InputOwner:
         return result
 
     def text_input(self, lease, operation, ticket, text):
-        if operation not in ('prepare', 'commit', 'cancel'):
+        if operation not in ('prepare', 'commit', 'cancel', 'receipt'):
             raise OwnerError('text_input_invalid', 400)
         if operation != 'prepare' and (
             not isinstance(ticket, str) or not re.fullmatch(r'[1-9][0-9]{0,19}', ticket)

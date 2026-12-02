@@ -31,6 +31,7 @@ struct Target {
 pub(crate) struct RemoteTextInput {
     next_ticket: u64,
     target: Option<Target>,
+    last_commit: Option<(u64, InputSource)>,
     pending: HashMap<ObjectId, ContextUpdate>,
     context: Option<(ObjectId, bool)>,
     native_preedit: bool,
@@ -39,6 +40,11 @@ pub(crate) struct RemoteTextInput {
 }
 
 impl RemoteTextInput {
+    pub(crate) fn retire_source(&mut self) {
+        self.reset();
+        self.last_commit = None;
+    }
+
     pub(crate) fn reset(&mut self) {
         self.revoke();
         self.pending.clear();
@@ -146,6 +152,14 @@ impl Luma {
         let ticket = request["ticket"]
             .as_str()
             .and_then(|value| value.parse::<u64>().ok());
+        if operation == Some("receipt") {
+            let ticket = ticket
+                .filter(|ticket| *ticket > 0)
+                .ok_or("text_input_invalid")?;
+            return Ok(
+                json!({"committed": self.remote_text_input.last_commit == Some((ticket, source))}),
+            );
+        }
         if operation == Some("cancel") {
             if self
                 .remote_text_input
@@ -217,12 +231,13 @@ impl Luma {
                                 .all(|ch| !ch.is_control() || matches!(ch, '\n' | '\r' | '\t'))
                     })
                     .ok_or("text_input_invalid")?;
+                let ticket = ticket.ok_or("text_input_changed")?;
                 if !self
                     .remote_text_input
                     .target
                     .as_ref()
                     .is_some_and(|target| {
-                        Some(target.ticket) == ticket
+                        target.ticket == ticket
                             && target.source == source
                             && target.focus_epoch == focus_epoch
                             && target.input == input
@@ -233,6 +248,7 @@ impl Luma {
                 self.remote_text_input.revoke();
                 input.commit_string(Some(text.to_owned()));
                 handle.done(false);
+                self.remote_text_input.last_commit = Some((ticket, source));
                 Ok(json!({}))
             }
             _ => Err("text_input_invalid"),

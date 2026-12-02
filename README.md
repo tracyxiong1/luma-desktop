@@ -485,7 +485,7 @@ scripts/run-session.sh --with-demo --with-remote --remote-port 18442 --remote-ht
 [输入法焦点修复](docs/verification/2026-11-06-m0-ime-focus.md)。
 尚未就绪的切换按键最多等待 1 秒、暂存 128 个事件；达到限额后回退普通按键，中文切换不作保证。
 
-也可以先聚焦远端 Wayland 文本框，再点击浏览器工具栏的「本机输入」。用本机输入法选词，点击「插入」后直接送入原输入框。同一连接调整桌面尺寸时会保留输入内容。远端输入框失效时，可点击「选输入框并保留草稿」，选好新输入框后重新打开并确认插入。断开连接会清除草稿。该入口适用于支持 text-input-v3 的普通文本框，已实测 Qt、GTK3 和远端 Chromium。[浏览器本机输入验证](docs/verification/2026-11-22-m4-browser-local-ime.md)
+也可以先聚焦远端 Wayland 文本框，再点击浏览器工具栏的「本机输入」。用本机输入法选词，点击「插入」后直接送入原输入框。同一连接调整桌面尺寸时会保留输入内容。远端输入框失效时，可点击「选输入框并保留草稿」，选好新输入框后重新打开并确认插入。插入回执丢失时，浏览器会查询原请求。无法确认时会保留草稿并提示核对远端文本。断开连接会清除草稿。该入口适用于支持 text-input-v3 的普通文本框，已实测 Qt、GTK3 和远端 Chromium。[浏览器本机输入验证](docs/verification/2026-11-22-m4-browser-local-ime.md)
 
 远程声音默认关闭。启动时合用 `--with-remote --with-remote-audio`，连接后点工具栏的“播放声音”。应用会使用独立的会话音频设备。点“停止声音”、锁屏或断开会结束播放。该选项独占会话音频服务，须省略 `--audio-socket`。[远程声音验证](docs/verification/2026-11-20-m4-remote-audio.md)
 
