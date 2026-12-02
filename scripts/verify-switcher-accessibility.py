@@ -6,6 +6,7 @@ import hashlib
 import json
 from pathlib import Path
 import runpy
+import subprocess
 import tempfile
 
 from capture import capture
@@ -61,12 +62,13 @@ def exercise(desk, accessibility, orca, result, standard, cross_workspace, short
     focus(notes)
     desk.send('key', 'q')
     if short_sidebar:
-        if desk.remote:
-            desk.remote.configure_output(320, 240, 1)
-        else:
-            desk.send('windowsize', '--sync', desk.session['host_window'], 320, 240)
+        subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), '320', '240'],
+                       env=desk.env, check=True, timeout=5)
         wait(lambda: (out := desk.state()['outputs'][0])['width'] == 320 and out['height'] == 240,
              'isolated output has the short sidebar viewport')
+        wait(lambda: any(w.get('shell_panel') == 'dock' and w['width'] == 104
+                         and w['x'] == 200 and w['height'] == 180 for w in desk.state()['windows']),
+             'the large right Dock has the expected short geometry')
 
     def note_text():
         return SESSION['read'](desk.run/'qt-ime.json').get('text')
@@ -239,7 +241,8 @@ def main():
             SessionProfile(profile).close()
             config = profile/'config/luma'
             config.mkdir(mode=0o700)
-            write_private_json(config/'appearance.json', dict(version=1, dock_position='right', dock_size='large'))
+            write_private_json(config/'appearance.json',
+                               dict(version=1, scheme='light', dock_position='right', dock_size='large'))
         with launch(run, home, profile, remote=args.remote_input,
                     extra_args=('--profile', manifest['profile']),
                     extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (process, session):
