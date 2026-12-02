@@ -18,6 +18,7 @@ Window {
     height: Math.min(controller.revealingItem ? 252 : 500, Math.max(1, bridge.outputHeight - 64))
     readonly property bool compactLayout: width < 360
     readonly property bool shortLayout: !controller.revealingItem && height < 280
+    readonly property bool veryShortLayout: shortLayout && height < 200
     color: theme.tokens.colors.panel
     property bool initialRevealFocusPending: false
     function focusInitialReveal() {
@@ -63,15 +64,15 @@ Window {
     }
     ColumnLayout {
         anchors.fill: parent
-        anchors.margins: root.shortLayout ? 8 : root.compactLayout ? 12 : 16
-        spacing: root.shortLayout ? 4 : root.compactLayout ? 8 : 10
+        anchors.margins: root.veryShortLayout ? 6 : root.shortLayout ? 8 : root.compactLayout ? 12 : 16
+        spacing: root.veryShortLayout ? 2 : root.shortLayout ? 4 : root.compactLayout ? 8 : 10
         Label {
             Layout.fillWidth: true
             text: root.controller.revealingItem ? "Show in Files" : root.controller.dockAppName
                 ? "Open in " + root.controller.dockAppName : root.controller.folder ? "Open Folder" : "Open With"
             textFormat: Text.PlainText
             elide: Text.ElideRight
-            font.pixelSize: 22
+            font.pixelSize: root.veryShortLayout ? theme.tokens.font.editor : theme.tokens.font.title
             color: theme.tokens.colors.text
         }
         Label {
@@ -84,7 +85,7 @@ Window {
         }
         ScrollView {
             Layout.fillWidth: true
-            Layout.preferredHeight: root.shortLayout ? 36
+            Layout.preferredHeight: root.veryShortLayout ? 24 : root.shortLayout ? 36
                 : root.compactLayout && !root.controller.revealingItem ? 64 : 84
             clip: true
             TextArea {

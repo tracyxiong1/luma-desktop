@@ -23,7 +23,7 @@ SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 DOCUMENTS = runpy.run_path(str(ROOT/'scripts/verify-document-recovery.py'))
 
 
-def exercise(desk, home, document, restricted, record, *, short_results=None):
+def exercise(desk, home, document, restricted, record, *, short_results=None, short_height=280):
     def shell():
         return SESSION['read'](desk.run/'shell-state.json')
 
@@ -83,7 +83,7 @@ def exercise(desk, home, document, restricted, record, *, short_results=None):
         capture(session['display'], session['xauthority'], desk.run/(name+'.png'), session['host_window'])
 
     if short_results is not None:
-        narrow = (640, 480) if desk.remote else (320, 280)
+        narrow = (640, 480) if desk.remote else (320, short_height)
 
         def resize(width, height):
             if desk.remote:
@@ -116,7 +116,14 @@ def exercise(desk, home, document, restricted, record, *, short_results=None):
                         or not 0 <= popup['x'] < popup['x'] + popup['width'] <= width):
                     return None
                 short_results[label] = dict(row=row, popup=popup, dock=tray['y'])
-                if row['result_in_view'] and not row['result_title']['truncated']:
+                title = row['result_title']
+                if not label.endswith('_wide') and not desk.remote and short_height == 240:
+                    detail = title['detail']
+                    start = row['result']['y']
+                    if (title['lines'] != 2 or not detail['visible']
+                            or not start <= detail['y'] < detail['y'] + detail['height'] <= start + row['result']['height']):
+                        return None
+                if row['result_in_view'] and not title['truncated']:
                     box = row.get('result_popup_geometry')
                     if (box and 0 <= box['x'] < box['x'] + box['width'] <= popup['width']
                             and 0 <= box['y'] < box['y'] + box['height'] <= popup['height']):
@@ -167,6 +174,26 @@ def exercise(desk, home, document, restricted, record, *, short_results=None):
             if not desk.remote and mode == 'contents':
                 shot('contents-short-chooser')
             if mode == 'filename':
+                if short_height == 240:
+                    state = shell()['content_open']
+                    request = state['request']
+                    last = len(state['handlers']) - 1
+                    assert 0 == state['selected'] < last
+                    desk.send('key', 'End')
+                    wait(lambda: shell()['content_open']['selected'] == last, 'End selects the last reader')
+                    ui = wait(fitted_chooser, 'the last reader scrolls fully into view')
+                    assert ui['request'] == request
+                    resize(1280, 800)
+                    resize(*narrow)
+                    wait(lambda: any(w['id'] == window['id'] and w['active'] and w['height'] == narrow[1] - 64
+                                     for w in desk.state()['windows']), 'the same chooser returns to the short size')
+                    ui = wait(fitted_chooser, 'the last reader stays visible after resizing the open chooser')
+                    assert ui['request'] == request and shell()['content_open']['selected'] == last
+                    desk.send('key', 'Home')
+                    wait(lambda: shell()['content_open']['selected'] == 0, 'Home returns to the original reader')
+                    ui = wait(fitted_chooser, 'the original reader and footer fit again')
+                    assert ui['request'] == request
+                    record('the original chooser keeps its request, reader navigation and footer across resizing')
                 cancel(window, ui)
                 assert not desk.window(DOCUMENTS['APP'])
                 record('a focused filename result stays visible and opens a chooser for the original file')
@@ -522,8 +549,13 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--compact', action='store_true')
     modes.add_argument('--short-results', action='store_true')
+    parser.add_argument('--short-height', type=int, choices=(240, 280),
+                        help='native output height for --short-results (default: 280)')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if args.short_height is not None and not args.short_results:
+        parser.error('--short-height requires --short-results')
+    short_height = args.short_height or 280
     base = ROOT/'.local/verification'/f'file-search-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, profile, run = base/'home', base/'profile', base/'session'
     home.mkdir(parents=True, mode=0o700)
@@ -531,7 +563,8 @@ def main():
     project.mkdir(parents=True)
     (home/'Desktop').mkdir()
     (home/'Downloads').mkdir()
-    document = project/'Café 中文 Roster.txt'
+    document_name = 'Café 中文 Roster for the summer team.txt' if short_height == 240 else 'Café 中文 Roster.txt'
+    document = project/document_name
     document.write_text('Luma file search opened original content\n')
     (home/'Downloads/Roster download.txt').touch()
     (home/'Desktop/Roster desktop.txt').touch()
@@ -555,7 +588,8 @@ def main():
                'shell/Shell.qml', 'shell/ContentOpenWindow.qml', 'shell/main.py', 'shell/launch_owners.py', 'shell/content_open.py',
                'scripts/content_open_worker.py', 'scripts/application_content.py')
     result = dict(passed=False, remote=args.remote_input, checks=[], compact=None,
-                  short_results={} if args.short_results else None, source_sha256={
+                  short_results={'output': [640, 480] if args.remote_input else [320, short_height]}
+                  if args.short_results else None, source_sha256={
         path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in sources})
 
     def record(name):
@@ -578,6 +612,9 @@ def main():
                     product/'target'/bundle['profile']/'luma-compositor')
             result['compositor_sha256'] = session['compositor_build']['sha256']
             DOCUMENTS['install_reader'](base, profile)
+            if short_height == 240:
+                install_fixture_entry(profile/'data', 'org.example.ShortChooser.desktop', 'Short Output Test Reader',
+                                      ['/bin/true'], visible=True, file_argument=True, mime_types=['text/plain'])
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
@@ -585,7 +622,8 @@ def main():
                     if args.compact:
                         exercise_compact(desk, profile, document, record, result)
                     else:
-                        exercise(desk, home, document, restricted, record, short_results=result['short_results'])
+                        exercise(desk, home, document, restricted, record,
+                                 short_results=result['short_results'], short_height=short_height)
                 finally:
                     if remote:
                         remote.close(control)

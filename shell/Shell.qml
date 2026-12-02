@@ -760,10 +760,13 @@ ApplicationWindow {
                     readonly property bool shortActions: shortLayout && showingActions
                     readonly property bool shortAppResults: height < 140 && searchMode === "app"
                         && !showingActions && !automationMode
-                    readonly property bool compactResultRows: shortActions || shortAppResults
+                    readonly property bool shortFileResults: height < 140 && searchMode === "file"
+                    readonly property bool denseSearchResults: shortAppResults || shortFileResults
+                    readonly property bool compactResultRows: shortActions || denseSearchResults
                     readonly property bool inlineSearch: shortLayout && !showingActions && !automationMode
                     padding: theme.tokens.space.section
-                    topPadding: shortLayout ? theme.tokens.space.xs : padding
+                    topPadding: shortFileResults ? theme.tokens.space.xxs
+                        : shortLayout ? theme.tokens.space.xs : padding
                     bottomPadding: topPadding
                     focus: true
                     property string openingKey: ""
@@ -1263,7 +1266,8 @@ ApplicationWindow {
                                 width: ListView.view.width
                                 height: applicationDirectory.compactResultRows ? implicitHeight
                                     : applicationDirectory.compactLayout ? Math.max(62, implicitHeight) : 62
-                                topPadding: applicationDirectory.compactResultRows ? theme.tokens.space.xxs : padding
+                                topPadding: applicationDirectory.shortFileResults ? theme.tokens.space.hairline
+                                    : applicationDirectory.compactResultRows ? theme.tokens.space.xxs : padding
                                 bottomPadding: topPadding
                                 enabled: systemAction.length ? desktop.ready : desktop.directory.ready
                                 focus: ListView.isCurrentItem
@@ -1388,12 +1392,12 @@ ApplicationWindow {
                                     Luma.PlatformIcon {
                                         visible: !applicationResult.launchDesktopAction && !applicationResult.systemAction
                                         source: visible ? catalogInfo.icon_url : ""
-                                        Layout.preferredWidth: applicationDirectory.shortAppResults ? 24 : 36
+                                        Layout.preferredWidth: applicationDirectory.denseSearchResults ? 24 : 36
                                         Layout.preferredHeight: Layout.preferredWidth
                                     }
                                     ColumnLayout {
                                         Layout.fillWidth: true
-                                        spacing: applicationDirectory.shortAppResults ? 0 : theme.tokens.space.xxs
+                                        spacing: applicationDirectory.denseSearchResults ? 0 : theme.tokens.space.xxs
                                         Label {
                                             id: resultTitle
                                             text: catalogInfo.name
