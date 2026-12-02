@@ -305,6 +305,14 @@ ApplicationWindow {
         const control = dockControls().find(item => item.focus)
         if (control && control !== launcherButton) control.focus = false
     }
+    property Popup returningDockMenu: null
+    function restoreDockMenuOpener() {
+        const menu = returningDockMenu
+        if (!menu || menu.visible || !desktop.rootFocused) return
+        returningDockMenu = null
+        if (!switcherState.active && !dockControls().some(control => control.activeFocus))
+            menu.restoreOpener()
+    }
     // Retire the remembered item on deactivation. A deferred scan can find
     // and clear focus already assigned by the next physical pointer press.
     onActiveChanged: clearInactiveDockFocus()
@@ -337,11 +345,17 @@ ApplicationWindow {
             // Only the real window-focus edge enters the Dock. A late control
             // snapshot never moves local focus, even while the root is active.
             if (desktop.rootFocused) {
+                shellWindow.returningDockMenu = null
                 shellWindow.pendingUnpinRow = ""
                 shellWindow.clearRemovedDockFocus()
                 launcherButton.forceActiveFocus(Qt.TabFocusReason)
                 shellWindow.recordDockKeyboardFocus()
             }
+        }
+        function onNativeFocusChanged() {
+            // An Escape return belongs to the next native focus change.
+            if (!desktop.rootFocused) shellWindow.returningDockMenu = null
+            else Qt.callLater(shellWindow.restoreDockMenuOpener)
         }
         function onRootFocusChanged() {
             if (!desktop.rootFocused) {
@@ -2448,7 +2462,7 @@ ApplicationWindow {
                                 PopupPress { id: chooserPopupPress }
                                 function cancelPopupPress() { if (chooserPopupPress) chooserPopupPress.cancel() }
                                 onPressed: chooserPopupPress.begin()
-                                onClicked: windowsMenu.openPair(chooserPopupPress.take(), desktop.capturePopupInput())
+                                onClicked: windowsMenu.openPair(chooserPopupPress.take(), desktop.capturePopupInput(), windowChooser)
                                 Accessible.onPressAction: {
                                     cancelPopupPress()
                                     windowsMenu.openAccessible()
@@ -2569,6 +2583,7 @@ ApplicationWindow {
                                 focus: true
                                 closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
                                 property string openingKey: ""
+                                property Item keyboardOpener: null
                                 property string pendingAction: ""
                                 property string pendingLaunch: ""
                                 property string pendingLaunchError: ""
@@ -2747,7 +2762,9 @@ ApplicationWindow {
                                     }
                                 }
                                 Component.onCompleted: desktop.registerPopup(windowsMenu)
-                                function openAtEntry() {
+                                function openAtEntry(opener = null) {
+                                    shellWindow.returningDockMenu = null
+                                    keyboardOpener = desktop.rootFocused && opener?.activeFocus ? opener : null
                                     // Read the live position after any strip scrolling. On the side,
                                     // let Wayland constrain the requested top using the actual size.
                                     parentPosition = shellWindow.popupAlongDockButton(applicationEntry,
@@ -2755,16 +2772,29 @@ ApplicationWindow {
                                     open()
                                 }
                                 function openKey() {
-                                    if (desktop.beginPopupInput(windowsMenu, 1, desktop.capturePopupInput(), "")) openAtEntry()
+                                    if (desktop.beginPopupInput(windowsMenu, 1, desktop.capturePopupInput(), ""))
+                                        openAtEntry(applicationButton)
                                 }
-                                function openPair(press, release) {
-                                    if (desktop.beginPopupInput(windowsMenu, 0, press, release)) openAtEntry()
+                                function openPair(press, release, opener = null) {
+                                    const fromKeyboard = opener && desktop.popupCaptureTrigger(press) === 3 // Space pair
+                                    if (desktop.beginPopupInput(windowsMenu, 0, press, release))
+                                        openAtEntry(fromKeyboard ? opener : null)
                                 }
                                 function openHeld(press) {
                                     if (desktop.beginPopupInput(windowsMenu, 5, press, "")) openAtEntry()
                                 }
                                 function openAccessible() {
                                     if (desktop.beginPopupAccessible(windowsMenu)) openAtEntry()
+                                }
+                                function restoreOpener() {
+                                    const opener = keyboardOpener
+                                    keyboardOpener = null
+                                    const control = opener?.visible && opener.enabled ? opener : applicationButton
+                                    if (opener && control.visible && control.enabled) {
+                                        control.forceActiveFocus(Qt.TabFocusReason)
+                                        shellWindow.revealDockEntry(control)
+                                        shellWindow.recordDockKeyboardFocus()
+                                    }
                                 }
                                 function cancelPresses() {
                                     // The repeater can still reference a delegate whose QML methods
@@ -2928,6 +2958,8 @@ ApplicationWindow {
                                     if (event.key === Qt.Key_Escape) {
                                         event.accepted = true
                                         if (!event.isAutoRepeat) {
+                                            if (keyboardOpener && desktop.windowMenuFocused(windowsMenu))
+                                                shellWindow.returningDockMenu = windowsMenu
                                             cancelPresses()
                                             desktop.cancelWindowMenu(windowsMenu)
                                             close()
@@ -3023,7 +3055,12 @@ ApplicationWindow {
                                     openingKey = ""
                                     pendingAction = ""
                                 }
-                                onClosed: shellWindow.recordSwitcherUi()
+                                onClosed: {
+                                    if (shellWindow.returningDockMenu === windowsMenu)
+                                        Qt.callLater(shellWindow.restoreDockMenuOpener)
+                                    else keyboardOpener = null
+                                    shellWindow.recordSwitcherUi()
+                                }
                                 Connections {
                                     target: windowsMenu.contentItem ? windowsMenu.contentItem.Window.window : null
                                     function onFrameSwapped() {

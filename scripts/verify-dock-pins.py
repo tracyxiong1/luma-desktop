@@ -741,13 +741,57 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
                  and window['active'], 'fresh Space activates the original remaining window')
             record('the disappearing window chooser returns focus to its own app and retires the held key')
 
-            focus_button(PROBE_ENTRY)
-            desk.send('key', 'Down')
-
             def live_menu():
                 return next((item for item in view()['window_menus'] if item['dock_id'] == probe['id']
                              and item['visible'] and item['native_focused'] and item['opening']), None)
 
+            def dock_control_focused(key):
+                return desk.state()['dock_keyboard']['active'] and any(
+                    item['key'] == key and item['focused'] and item['in_view'] for item in view()['dock_controls'])
+
+            probe_command('new_window', instance=probe['instance'])
+            wait(lambda: row(PROBE_ENTRY)['window_count'] == 2, 'the original app has a second visible window again')
+            focus_button(PROBE_ENTRY)
+            desk.send('key', 'Tab')
+            chooser_key = f"chooser:{probe['id']}"
+            wait(lambda: dock_control_focused(chooser_key), 'the chooser is focused and in view')
+
+            def open_chooser():
+                desk.send('key', 'space')
+                return wait(lambda: item if (item := live_menu()) and len(item['items']) == 2
+                            and any(window['focused'] for window in item['items']) else None,
+                            'Space opens the native menu from the chooser')
+
+            first_menu = open_chooser()
+            desk.send('key', 'Escape')
+            wait(lambda: not live_menu() and dock_control_focused(chooser_key),
+                 'Escape returns to the chooser while both windows still exist')
+            previous = open_chooser()
+            assert previous['opening'] != first_menu['opening']
+            record('Escape returns focus to the visible chooser and fresh Space reopens it')
+            probe_command('hide_window', instance=probe['instance'], index=2)
+            wait(lambda: (item := live_menu()) and item['opening'] == previous['opening']
+                 and len(item['items']) == 1 and item['items'][0]['window'] == str(original_probe['id'])
+                 and item['items'][0]['focused'], 'the original menu keeps the surviving window after the chooser hides')
+            desk.send('key', 'Escape')
+            wait(lambda: not live_menu() and view().get('root_focused'), 'Escape closes only the native popup')
+            wait(lambda: dock_control_focused(app_key),
+                 'the original application receives visible Dock focus after its chooser was removed')
+            desk.send('key', 'space')
+            wait(lambda: (window := desk.window(PROBE)) and window['id'] == original_probe['id'] and window['active'],
+                 'fresh Space activates the same surviving window after Escape')
+            record('Escape from a menu whose opener disappeared restores keyboard focus to the same app')
+
+            focus_button(PROBE_ENTRY)
+            desk.send('key', 'Down')
+            wait(live_menu, 'Down opens the native menu from the primary button')
+            desk.send('key', 'Escape')
+            wait(lambda: not live_menu() and dock_control_focused(app_key),
+                 'Escape returns focus to the primary button that opened the menu')
+            record('Escape restores the primary Dock button after a keyboard menu opened from it')
+
+            focus_button(PROBE_ENTRY)
+            desk.send('key', 'Down')
             opened = wait(lambda: item if (item := live_menu()) and len(item['items']) == 1
                           and item['items'][0]['focused'] else None, 'the unpinned window menu focuses the last window')
 
