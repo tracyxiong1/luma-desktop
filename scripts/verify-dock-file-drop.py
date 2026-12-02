@@ -99,6 +99,24 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
         return wait(lambda: next((w for w in application.windows(control, application.FILES)
                                   if w['id'] == files_id), None), 'original Files window')
 
+    def reconnect_pointer():
+        desk.remote = RemoteInput(desk.session, run, control)
+        if x11_payload is not None:
+            window_menu(x11_id)
+            wait(lambda: any(w['id'] == x11_id and w['active'] for w in desk.state()['windows']),
+                 'the new controller has reactivated the original XWayland source')
+            dock = reveal_dock()
+            for _ in range(12):
+                ui = shell()['switcher_ui']
+                position = ui['dock_scroll']['position']
+                if position <= 0:
+                    break
+                desk.send('mousemove', *point(dock, ui['dock_area']), 'click', 4)
+                wait(lambda: shell()['switcher_ui']['dock_scroll']['position'] < position,
+                     'a real wheel step brings the pinned section back into view')
+            else:
+                raise AssertionError('The pinned section did not scroll into view after reactivation')
+
     def navigate(folder):
         activate_source()
         application.navigate(desk, folder)
@@ -144,9 +162,27 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
         desk.send('mousemove', sx, sy)
         if auto_hide:
             wait(lambda: dock_surface().get('visible') is False, 'moving to the drag source hides the Dock')
-        desk.send('mousedown', 1)
-        desk.send('sleep', .08, 'mousemove', sx+24, sy)
         if previous is not None:
+            # A newly connected RFB pointer can have an older motion queued.
+            # Confirm the original X11 window owns the point before pressing.
+            try:
+                wait(lambda: control.request('metrics')['pointer_window'] == x11_id,
+                     'the actual pointer reaches the original XWayland source')
+            except AssertionError:
+                (base/'dock-source-timeout.json').write_text(json.dumps(dict(
+                    requested=(sx, sy), source=origin, observed=control.request('metrics'),
+                ), indent=2)+'\n')
+                raise
+        desk.send('mousedown', 1)
+        if previous is None:
+            desk.send('sleep', .08, 'mousemove', sx+24, sy)
+        else:
+            wait(lambda: control.request('metrics')['pointer_internal_pressed_count'] == 1,
+                 'the compositor has routed the physical press')
+            for delta in (8, 16, 24, 32):
+                desk.send('sleep', .06, 'mousemove', sx+delta, sy)
+                if x11_state()['file_drags_started'] > previous['file_drags_started']:
+                    break
             wait(lambda: x11_state()['file_drags_started'] > previous['file_drags_started'],
                  'the XWayland source starts before crossing to the Dock')
         if auto_hide:
@@ -227,7 +263,7 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
             wait(lambda: dock_surface().get('visible') is False, 'retiring RFB hides the pointer-revealed Dock')
         assert not review().get('request') and launches() == original_count
         check_source(previous, False)
-        desk.remote = RemoteInput(desk.session, run, control)
+        reconnect_pointer()
         record('disconnect while held withdraws the Dock offer without a review or launch')
 
     previous = drag([first, second], documents.DESKTOP)
@@ -328,7 +364,7 @@ def exercise(base, home, desk, record, x11_payload=None, *, pinned=False, auto_h
         assert not desk.state().get('dock_folder_drop') and not review().get('request')
         application.expect_tabs(run, [home/'Folders'], 0)
         check_source(previous, False)
-        desk.remote = RemoteInput(desk.session, run, control)
+        reconnect_pointer()
         record('retiring a live RFB drag cannot open a folder in the existing Files window')
 
     previous = drag([home/'Folders/Open me'], FOLDER_HANDLER)
