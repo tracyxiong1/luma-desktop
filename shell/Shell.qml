@@ -2682,7 +2682,11 @@ ApplicationWindow {
                                                 if (focusedDesktopActionIndex() < 0) focusDesktopAction(0)
                                             } else if (lostSelection) {
                                                 if (row && !row.activeFocus) choose(windowList.currentIndex)
-                                                else if (!windowItems.count && samePinnedApplication) focusEmptyPin()
+                                                else if (!windowItems.count) {
+                                                    const sameInstance = openingInstance.length && desktopActionOwnerAvailable
+                                                        && String(applicationInfo.id) === dockActionRow
+                                                    if (samePinnedApplication || sameInstance) focusEmptyMenu()
+                                                }
                                             }
                                         }
                                         shellWindow.recordSwitcherUi()
@@ -2759,7 +2763,7 @@ ApplicationWindow {
                                     reveal(control, windowMenuViewport)
                                     Qt.callLater(shellWindow.recordSwitcherUi)
                                 }
-                                function focusEmptyPin() {
+                                function focusEmptyMenu() {
                                     if (dockRetry.visible && dockRetry.enabled) focusMenuControl(dockRetry)
                                     else if (applicationEntry.desktopActions.length) showDesktopActions(true)
                                     else {

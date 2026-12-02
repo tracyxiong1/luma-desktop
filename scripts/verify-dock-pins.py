@@ -740,6 +740,52 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
             wait(lambda: (window := desk.window(PROBE)) and window['id'] == original_probe['id']
                  and window['active'], 'fresh Space activates the original remaining window')
             record('the disappearing window chooser returns focus to its own app and retires the held key')
+
+            focus_button(PROBE_ENTRY)
+            desk.send('key', 'Down')
+
+            def live_menu():
+                return next((item for item in view()['window_menus'] if item['dock_id'] == probe['id']
+                             and item['visible'] and item['native_focused'] and item['opening']), None)
+
+            opened = wait(lambda: item if (item := live_menu()) and len(item['items']) == 1
+                          and item['items'][0]['focused'] else None, 'the unpinned window menu focuses the last window')
+
+            def pin_focused():
+                menu = live_menu()
+                if menu and menu['opening'] == opened['opening'] and not menu['items']:
+                    pin = menu['pin_action']
+                    if pin['focused'] and pin['enabled'] and pin['in_view']:
+                        return pin
+
+            desk.send('keydown', 'Return')
+            try:
+                probe_command('hide_window', instance=probe['instance'], index=0)
+                background = state(PROBE_ENTRY, 'running_no_window')
+                assert background['id'] == probe['id'] and background['instance'] == probe['instance']
+                assert not background['pinned'] and background['window_count'] == 0
+                pin = wait(pin_focused, 'the still-open unpinned menu focuses its available Pin to Dock')
+                assert pin['name'] == 'Pin to Dock'
+            finally:
+                desk.send('keyup', 'Return')
+
+            probe_command('new_window', instance=probe['instance'])
+            replacement = wait(lambda: w if (w := desk.window(PROBE)) and w['id'] != original_probe['id'] else None,
+                               'the same unpinned process opens a replacement window')
+            assert replacement['pid'] == original_probe['pid']
+            wait(lambda: (menu := live_menu()) and menu['opening'] == opened['opening']
+                 and any(item['window'] == str(replacement['id']) for item in menu['items']),
+                 'the old confirmation leaves the same menu open as the new window arrives')
+            desk.send('key', 'Home')
+            wait(lambda: (menu := live_menu()) and menu['opening'] == opened['opening']
+                 and any(item['window'] == str(replacement['id']) and item['focused'] and item['in_view']
+                         for item in menu['items']), 'Home focuses the exact new window in the original menu')
+            desk.send('key', 'Return')
+            wait(lambda: not live_menu() and any(w['id'] == replacement['id'] and w['active']
+                                                 for w in desk.state()['windows']),
+                 'a fresh confirmation activates the new window')
+            assert not layout() and not pin_file.exists()
+            record('the unpinned menu recovers focus when its last window hides and confirms only the new window')
             focus_button(PROBE_ENTRY)
         desk.send('keydown', 'space')
         try:
