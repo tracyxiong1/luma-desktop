@@ -1435,37 +1435,38 @@ impl Luma {
     }
 
     pub fn layout_shell(&mut self) {
-        let Some((geometry, scale)) = self.space.outputs().next().and_then(|output| {
-            self.space
-                .output_geometry(output)
-                .map(|geometry| (geometry, output.current_scale().fractional_scale()))
-        }) else {
+        let Some(output) = self.space.outputs().next().cloned() else {
             return;
         };
-        let single_output = self.space.outputs().nth(1).is_none();
+        let Some(geometry) = self.space.output_geometry(&output) else {
+            return;
+        };
+        let scale = output.current_scale().fractional_scale();
+        let transform = output.current_transform();
         let layout = (
             geometry,
             scale,
             self.dock_size,
             self.dock_edge,
-            single_output,
+            output.clone(),
+            transform,
         );
-        let previous_layout = self.dock_output_layout.replace(layout);
+        let previous_layout = self.dock_output_layout.replace(layout.clone());
         let shells: Vec<_> = self
             .space
             .elements()
             .filter(|w| self.is_shell(w))
             .cloned()
             .collect();
-        if let Some((old_geometry, old_scale, old_size, old_edge, was_single_output)) =
+        if let Some((old_geometry, old_scale, old_size, old_edge, old_output, old_transform)) =
             previous_layout.filter(|previous| *previous != layout)
         {
-            // Keep the focused popup through a size-only change on the same
-            // single output. A live press belongs to the previous layout.
-            let preserve = single_output
-                && was_single_output
+            // A secondary hotplug can resize the surviving primary in place.
+            // A live press still belongs to the previous Dock layout.
+            let preserve = old_output == output
                 && old_geometry.loc == geometry.loc
                 && old_scale == scale
+                && old_transform == transform
                 && old_size == self.dock_size
                 && old_edge == self.dock_edge
                 && self.pressed_pointer_buttons.is_empty()

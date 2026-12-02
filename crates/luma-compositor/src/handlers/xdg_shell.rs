@@ -465,7 +465,6 @@ impl Luma {
         // The target geometry for the positioner should be relative to its parent's geometry, so
         // we will compute that here.
         let mut target = if self.is_dock(window)
-            && self.space.outputs().nth(1).is_none()
             && self
                 .active_shell_popup()
                 .is_some_and(|(_, active)| active == popup.wl_surface())

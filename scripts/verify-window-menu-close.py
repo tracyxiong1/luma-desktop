@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
 """Verify graceful window close from actual Dock and menu-bar input."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -10,6 +11,7 @@ import subprocess
 import tempfile
 import traceback
 
+from capture import capture
 from control_client import ControlClient
 from validation import wait
 from validation_dock import activate_window_menu, open_window_menu
@@ -22,7 +24,7 @@ HELPERS, NOTES = RECOVERY['helpers'], RECOVERY['notes']
 ROOTS, FOCUS_NOTES = RECOVERY['roots'], RECOVERY['focused']
 
 
-def exercise(desk, record, desktop_contexts, shell_recovery, minimized, resize_menu):
+def exercise(desk, record, desktop_contexts, shell_recovery, minimized, resize_menu, hotplug_menu):
     def shell():
         return HELPERS.read(desk.run/'shell-state.json')
 
@@ -170,7 +172,109 @@ def exercise(desk, record, desktop_contexts, shell_recovery, minimized, resize_m
     record('Escape cancels a held Close Window confirmation and the original draft remains editable')
 
     assert find_window(first['id'])['can_close']
-    if resize_menu:
+    if hotplug_menu:
+        def toggle_secondary(connected):
+            reply = (desk.remote.set_secondary_connected(connected) if desk.remote else
+                     desk.control.request('set_virtual_secondary_connected', connected=connected))
+            assert reply['status'] == 'accepted', reply
+
+            def ready():
+                state = desk.state()
+                view = shell()
+                outputs, observed = state['outputs'], view['state']['outputs']
+                if (len(outputs) == len(observed) == (2 if connected else 1)
+                        and outputs[0]['presented_configuration_id'] == reply['configuration_id']
+                        and observed[0]['configuration_id'] == reply['configuration_id']
+                        and view['top_panel']['width'] == outputs[0]['width']
+                        and any(w['title'] == 'Luma Desktop Background: winit-right' and w['visible'] and w['buffer']
+                                for w in state['windows']) == connected):
+                    return state
+
+            return wait(ready, 'the original primary and its Shell present the requested connector change')
+
+        def surface(state, name):
+            return next(w for w in state['windows'] if w.get('shell_panel') == name and w['visible'] and w['buffer'])
+
+        original = desk.state()
+        primary = original['outputs'][0]
+        dock_id, bar_id = (surface(original, panel)['id'] for panel in ('dock', 'menu_bar'))
+        menu, opened = focus_dock_close(first['id'])
+        before = wait(lambda: box if (box := desk.control.request('metrics')['shell_popup_geometry'])
+                      and box['height'] == 520 else None, 'the full dual-output menu geometry')
+        samples = []
+        for connected in (False, True):
+            wait(lambda: desk.control.request('metrics')['keyboard_pressed_count'] == 0,
+                 'all physical keys are released before hotplug')
+            state = toggle_secondary(connected)
+            output = state['outputs'][0]
+            bar, dock = (surface(state, panel) for panel in ('menu_bar', 'dock'))
+            assert (dock['id'], bar['id'], output['name'], output['scale']) == (
+                dock_id, bar_id, primary['name'], primary['scale'])
+            assert output['width'] == primary['width'] * (1 if connected else 2)
+            sample = dict(connected=connected, output=[output['width'], output['height']], dock_y=dock['y'])
+            samples.append(sample)
+
+            def actionable():
+                current = menu()
+                box = desk.control.request('metrics')['shell_popup_geometry']
+                sample['observed_opening'] = current and current['opening']
+                sample['popup'] = box
+                if not current or current['opening'] != opened['opening'] or not current['native_focused'] or not box:
+                    return None
+                can_transfer = any(row['operation'] == 'move_to_other_display' and row['visible']
+                                   for row in current['state_controls'])
+                if can_transfer != connected or (connected and box != before):
+                    return None
+                action = next((row for row in current['state_controls'] if row['operation'] == 'close'
+                               and row['window'] == str(first['id']) and row['focused'] and row['in_view']
+                               and row['geometry']['enabled']), None)
+                if not action:
+                    return None
+                geometry = action['geometry']
+                offset = dock['geometry_offset']
+                x = dock['x'] - offset['x'] + geometry['x']
+                y = dock['y'] - offset['y'] + geometry['y']
+                sample['action'] = [x, y, geometry['width'], geometry['height']]
+                if (0 <= box['x'] <= output['width'] - box['width'] and bar['y'] + bar['height'] <= box['y']
+                        and box['y'] + box['height'] <= dock['y']
+                        and box['x'] <= x <= box['x'] + box['width'] - geometry['width']
+                        and box['y'] <= y <= box['y'] + box['height'] - geometry['height']):
+                    return round((x + geometry['width']/2)*output['scale']), round((y + geometry['height']/2)*output['scale'])
+
+            try:
+                point = wait(actionable, 'the same focused Close Window fits above the Dock after hotplug')
+            except AssertionError:
+                (desk.run/'dock-hotplug-menu-failure.json').write_text(json.dumps(dict(
+                    opening=opened['opening'], popup_before=before, samples=samples, current_menu=menu()), indent=2)+'\n')
+                raise
+        assert samples[0]['popup']['x'] != samples[1]['popup']['x'], samples
+        if not desk.remote:
+            screenshot = desk.run/'dock-menu-after-hotplug.png'
+            capture(desk.session['display'], desk.session['xauthority'], screenshot, desk.session['host_window'])
+            desk.send('mousemove', *point, 'click', 1)
+        else:
+            screenshot = None
+            desk.send('key', 'Return')
+        popup, *_, opening = opened['opening'].split(':')
+
+        def submitted_dock_close():
+            last = shell()['window_actions']['last'] or {}
+            if (last.get('popup') == popup and last.get('opening') == opening and last.get('consumed')
+                    and last.get('operation') == 'close' and last.get('window') == str(first['id']) and menu() is None):
+                return last
+
+        try:
+            reply = wait(submitted_dock_close, 'the original menu submits Close to the original Notes')
+        except AssertionError:
+            metrics = desk.control.request('metrics')
+            (desk.run/'dock-hotplug-click-failure.json').write_text(json.dumps(dict(
+                samples=samples, click=point, popup=metrics['shell_popup_geometry'], menu=menu(),
+                input=metrics['shell_input']), indent=2)+'\n')
+            raise
+        record('the original Dock menu and focused Close Window survive unplug and replug',
+               opening=opened['opening'], samples=samples, reply=reply,
+               screenshot=str(screenshot.relative_to(ROOT)) if screenshot else None)
+    elif resize_menu:
         output = desk.state()['outputs'][0]
         narrow = (640, 480) if desk.remote else (320, 320)
 
@@ -269,6 +373,29 @@ def exercise(desk, record, desktop_contexts, shell_recovery, minimized, resize_m
     NOTES.note_state(desk.run, first, 'First unsaved note', dirty=True)
     NOTES.note_state(desk.run, second, 'Second unsaved note', dirty=True, slot=2)
     record('the Dock requests close for the selected Notes window and cancel keeps both drafts', reply=reply)
+    if hotplug_menu:
+        menu, opened = focus_dock_close(first['id'])
+        previous = shell()['window_actions']['last']
+        desk.send('keydown', 'Return')
+        try:
+            wait(lambda: shell()['window_actions']['pending'] == 1, 'the original Dock Close Window is held')
+            toggle_secondary(False)
+            wait(lambda: menu() is None and shell()['window_actions']['pending'] == 0,
+                 'hotplug retires the original held confirmation')
+        finally:
+            desk.send('keyup', 'Return')
+        if desk.state()['dock_keyboard']['active']:
+            desk.send('key', 'Escape')
+        wait(lambda: find_window(first['id'])['active'], 'the original Notes regains actual focus')
+        wait(lambda: desk.control.request('metrics')['keyboard_pressed_count'] == 0, 'the held key release drains')
+        assert shell()['window_actions']['last'] == previous and not discard_visible()
+        if not NOTES.diagnostic(desk.run, first)[1].get('focused'):
+            NOTES.click_button(desk, find_window(first['id']), 'noteEditor')
+        wait(lambda: NOTES.diagnostic(desk.run, first)[1].get('focused'), 'the original Notes editor has focus')
+        desk.send('key', 'End', 'type', '--clearmodifiers', '--', ' after unplug')
+        NOTES.note_state(desk.run, first, 'First unsaved note after unplug', dirty=True)
+        NOTES.note_state(desk.run, second, 'Second unsaved note', dirty=True, slot=2)
+        record('hotplug cancels a held confirmation and original Notes accepts new typing', retired=opened['opening'])
     if resize_menu:
         resize(output['width'], output['height'])
         menu, opened = focus_dock_close(first['id'])
@@ -445,14 +572,17 @@ def main():
     parser.add_argument('--desktop-contexts', action='store_true')
     parser.add_argument('--minimized', action='store_true', help='close minimized Notes and XWayland windows through the Dock')
     parser.add_argument('--shell-recovery', action='store_true', help='replace the Shell while holding Close Window across workspaces')
-    parser.add_argument('--resize-menu', action='store_true', help='shrink the output while the Dock Close Window button has focus')
+    modes = parser.add_mutually_exclusive_group()
+    modes.add_argument('--resize-menu', action='store_true', help='shrink the output while the Dock Close Window button has focus')
+    modes.add_argument('--hotplug-menu', action='store_true', help='unplug and replug the secondary with the Dock window menu open')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='window-menu-close-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     desktop_contexts = args.desktop_contexts or args.shell_recovery
     result = dict(passed=False, remote=args.remote_input, desktop_contexts=desktop_contexts,
-                  shell_recovery=args.shell_recovery, minimized=args.minimized, resize_menu=args.resize_menu, checks=[])
+                  shell_recovery=args.shell_recovery, minimized=args.minimized, resize_menu=args.resize_menu,
+                  hotplug_menu=args.hotplug_menu, checks=[])
 
     def record(name, **details):
         result['checks'].append(dict(name=name, **details))
@@ -464,12 +594,20 @@ def main():
             product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
             result['installed_bundle'] = {name: bundle[name] for name in ('name', 'commit', 'profile')}
         profile_name = bundle['profile'] if bundle else 'release'
+        flags = ('--profile', profile_name, '--with-x11')
+        if args.hotplug_menu:
+            flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
+            result['source_sha256'] = {name: hashlib.sha256((store/name).read_bytes()).hexdigest()
+                for store, name in ((ROOT, 'scripts/verify-window-menu-close.py'), (product, 'shell/Shell.qml'),
+                                    (product, 'shell/input_receipts.py'),
+                                    (product, 'crates/luma-compositor/src/control.rs'),
+                                    (product, 'crates/luma-compositor/src/handlers/xdg_shell.rs'))}
         with tempfile.TemporaryDirectory(prefix='luma-menu-close-') as temp:
             home, profile = (Path(temp)/name for name in ('home', 'profile'))
             home.mkdir(mode=0o700)
             run = base/'session'
             with launch(run, home, profile, remote=args.remote_input, demo=False,
-                        extra_args=('--profile', profile_name, '--with-x11'),
+                        extra_args=flags,
                         extra_env={'LUMA_VERIFY_NOTE_DIGEST': '1'}) as (process, session), \
                     ControlClient(session['runtime']) as control:
                 result['compositor'] = session['compositor_build']
@@ -480,7 +618,7 @@ def main():
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
                     exercise(HELPERS.Desktop(run, session, control, remote), record, desktop_contexts,
-                             args.shell_recovery, args.minimized, args.resize_menu)
+                             args.shell_recovery, args.minimized, args.resize_menu, args.hotplug_menu)
                 finally:
                     if remote:
                         remote.close(control)

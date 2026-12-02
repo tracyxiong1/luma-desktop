@@ -9,7 +9,7 @@ import ctypes
 import os
 import sys
 
-from PySide6.QtCore import QThread
+from PySide6.QtCore import QEvent, QThread, Qt
 from PySide6.QtGui import QGuiApplication
 import shiboken6
 
@@ -131,6 +131,14 @@ class ReceiptApplication(QGuiApplication):
             return super().notify(receiver, event)
         if QThread.currentThread() != self.thread():
             return bridge.deliver(receiver, event)
+        if receiver is self and event.type() == QEvent.OrientationChange:
+            popup = self.focusWindow()
+            root = popup.transientParent() if popup and popup.type() == Qt.Popup else None
+            if root is not None and root.property('_luma_dock_root_identity'):
+                # Qt also emits this event for an aspect ratio change and
+                # would close every popup. Core owns the Dock grab and retires
+                # it if the layout or a held input can no longer be reused.
+                return False
         try:
             token = bridge.begin(receiver, event)
         except Exception:
