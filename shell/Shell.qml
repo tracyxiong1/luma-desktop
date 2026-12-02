@@ -236,17 +236,32 @@ ApplicationWindow {
         const index = controls.indexOf(row)
         const next = index < 0 ? (direction < 0 ? controls.length - 1 : 0)
             : (index + direction + controls.length) % controls.length
-        const control = controls[next]
-        pendingUnpinRow = ""
-        clearRemovedDockFocus()
         if (current === null && direction > 0) {
             dockApplications.cancelFlick()
             dockApplications.scrollTo(0)
         }
+        return focusDockControl(controls[next], direction)
+    }
+    function focusDockControl(control, direction) {
+        pendingUnpinRow = ""
+        clearRemovedDockFocus()
         revealDockEntry(control)
         control.forceActiveFocus(direction < 0 ? Qt.BacktabFocusReason : Qt.TabFocusReason)
         desktop.recordDockKeyboardFocus(control.activeFocus ? control.dockKey : "", true)
         return true
+    }
+    function pageDockFocus(current, direction) {
+        if (!desktop.rootFocused || switcherState.active) return false
+        const controls = dockControls().filter(control => control.dockEntry && control === control.parent.activationButton)
+        if (!controls.length || dockApplications.viewportExtent <= 0) return false
+        const row = current.dockEntry ? current.parent.activationButton : null
+        const index = controls.indexOf(row)
+        if (index < 0) return direction < 0 || focusDockControl(controls[0], direction)
+        // Match the visible extent of the strip, including space between app rows.
+        const stride = dockExtent(row.parent) + apps.spacing
+        const step = Math.max(1, Math.floor((dockApplications.viewportExtent + apps.spacing) / stride))
+        const next = Math.max(0, Math.min(controls.length - 1, index + direction * step))
+        return focusDockControl(controls[next], direction)
     }
     function handleDockKey(control, event, openMenu = null) {
         // Qt's repeat release is not the end of a physical Space gesture.
@@ -263,6 +278,10 @@ ApplicationWindow {
         if (!shifted && (key === Qt.Key_Home || key === Qt.Key_End)) {
             // With no current row, the direction selects the first or last row.
             event.accepted = moveDockFocus(null, key === Qt.Key_Home ? 1 : -1, true)
+            return
+        }
+        if (!shifted && (key === Qt.Key_PageUp || key === Qt.Key_PageDown)) {
+            event.accepted = pageDockFocus(control, key === Qt.Key_PageUp ? -1 : 1)
             return
         }
         if (openMenu && (key === Qt.Key_Menu || (shifted && key === Qt.Key_F10)
@@ -2000,7 +2019,10 @@ ApplicationWindow {
                             property alias dropActive: applicationDrop.containsDrag
                             readonly property bool hasMenu: applicationInfo.window_count > 0 || desktopActions.length > 0
                                 || applicationInfo.can_pin || applicationInfo.launch_state === "failed"
-                            height: shellWindow.dockMetric(54)
+                            readonly property int normalHeight: shellWindow.dockMetric(54)
+                            readonly property bool compactRow: shellWindow.verticalDock && height < normalHeight
+                            height: shellWindow.verticalDock && dockApplications.viewportExtent > 0
+                                ? Math.min(normalHeight, dockApplications.viewportExtent) : normalHeight
                             width: Math.min(shellWindow.dockMetric(120), dockApplications.width)
                             onXChanged: Qt.callLater(shellWindow.revealFocusedDockEntry)
                             onYChanged: Qt.callLater(shellWindow.revealFocusedDockEntry)
@@ -2077,7 +2099,8 @@ ApplicationWindow {
                                 // Keep the passive popup alive through the pointer gesture.
                                 readonly property bool showNameHint: hovered && showPointerFeedback
                                     && (!dockLabel.visible || dockLabel.truncated)
-                                readonly property int iconHeadroom: theme.dockMagnification ? shellWindow.dockMetric(10) : 0
+                                readonly property int iconHeadroom: theme.dockMagnification && !applicationEntry.compactRow
+                                    ? shellWindow.dockMetric(10) : 0
                                 onHoveredChanged: {
                                     if (hovered) dockNameHint.anchorItem = applicationButton
                                     else if (dockNameHint.anchorItem === applicationButton) dockNameHint.anchorItem = null
@@ -2098,9 +2121,10 @@ ApplicationWindow {
                                 leftPadding: shellWindow.compactBottom ? theme.tokens.space.xxs
                                     : pinGrip.visible ? pinGrip.width + shellWindow.dockMetric(theme.tokens.space.xxs) : padding
                                 rightPadding: shellWindow.verticalDock || shellWindow.compactBottom ? theme.tokens.space.xxs : padding
-                                topPadding: shellWindow.verticalDock
+                                topPadding: applicationEntry.compactRow ? 0 : shellWindow.verticalDock
                                     ? Math.max(0, (height - shellWindow.dockMetric(41) - iconHeadroom) / 2)
                                     : iconHeadroom ? shellWindow.dockMetric(2) : padding
+                                bottomPadding: applicationEntry.compactRow ? 0 : padding
                                 text: applicationInfo.name
                                 Accessible.name: {
                                     const name = applicationInfo.name
@@ -2168,15 +2192,20 @@ ApplicationWindow {
                                     else if (launchFingerprint.length)
                                         pendingLaunch = desktop.launchAccessible(null, applicationButton, launchTarget)
                                 }
-                                contentItem: Column {
+                                contentItem: Item {
                                     id: dockButtonContent
-                                    spacing: 1
-                                    topPadding: applicationButton.iconHeadroom
+                                    readonly property int statusGap: shellWindow.dockMetric(2)
+                                    readonly property real alongside: applicationEntry.compactRow && dockStatus.visible
+                                        ? dockStatus.width + statusGap : 0
                                     Luma.PlatformIcon {
                                         id: dockIcon
                                         anchors.horizontalCenter: parent.horizontalCenter
-                                        width: Math.min(shellWindow.dockMetric(26), parent.width)
-                                        height: shellWindow.dockMetric(26)
+                                        anchors.horizontalCenterOffset: -dockButtonContent.alongside / 2
+                                        y: applicationEntry.compactRow ? (parent.height - height) / 2 : applicationButton.iconHeadroom
+                                        width: Math.min(height, Math.max(0, parent.width - dockButtonContent.alongside))
+                                        height: applicationEntry.compactRow
+                                            ? Math.min(shellWindow.dockMetric(26), Math.max(0, parent.height - 2))
+                                            : shellWindow.dockMetric(26)
                                         readonly property real maximumScale: width > 0 && height > 0
                                             ? Math.min(1 + applicationButton.iconHeadroom / height, parent.width / width)
                                             : 1
@@ -2194,9 +2223,12 @@ ApplicationWindow {
                                     Row {
                                         id: dockCaption
                                         anchors.horizontalCenter: parent.horizontalCenter
+                                        anchors.horizontalCenterOffset: applicationEntry.compactRow && dockStatus.visible
+                                            ? (dockIcon.width + dockButtonContent.statusGap) / 2 : 0
+                                        y: applicationEntry.compactRow ? (parent.height - height) / 2 : dockIcon.y + dockIcon.height + 1
                                         height: Math.max(dockStatus.visible ? dockStatus.height : 0,
                                             dockLabel.visible ? dockLabel.implicitHeight : 0)
-                                        spacing: shellWindow.dockMetric(2)
+                                        spacing: dockButtonContent.statusGap
                                         Item {
                                             id: dockStatus
                                             anchors.verticalCenter: parent.verticalCenter
@@ -2402,7 +2434,7 @@ ApplicationWindow {
                                 anchors.verticalCenter: parent.verticalCenter
                                 z: theme.tokens.layer.overlay
                                 width: shellWindow.dockMetric(18)
-                                height: shellWindow.dockMetric(34)
+                                height: Math.min(parent.height, shellWindow.dockMetric(34))
                                 visible: applicationInfo.pinned || (applicationInfo.can_pin
                                     && Boolean(applicationInfo.entry_fingerprint)
                                     && (applicationInfo.launch_state === "running"

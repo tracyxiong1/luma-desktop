@@ -211,6 +211,110 @@ def exercise_keyboard_resize(desk, record, result):
     record('Space activates the original application after the layout roundtrip', window=window['id'])
 
 
+def exercise_keyboard_pages(desk, record, result, position):
+    vertical = position != 'bottom'
+    coordinate, extent = ('y', 'height') if vertical else ('x', 'width')
+
+    def view():
+        return SESSION['read'](desk.run/'shell-state.json').get('switcher_ui', {})
+
+    def geometry_ready(width, height, scale):
+        def presented():
+            output = desk.state()['outputs'][0]
+            if (output['width'], output['height'], output['scale']) != (width, height, scale):
+                return None
+            ui = view()
+            rows = ui.get('dock_buttons', [])
+            dock = next((w for w in desk.state()['windows'] if w['shell_panel'] == 'dock'
+                         and w['visible'] and w['buffer']), None)
+            if (dock and len(rows) == 4 and ui.get('dock_scroll', {}).get('vertical') == vertical
+                    and dock['buffer']['width'] == dock['width'] * scale
+                    and dock['buffer']['height'] == dock['height'] * scale and ui['dock_area'][extent] > 0):
+                return ui
+            return None
+
+        return wait(presented, 'the real Dock presents its application controls at the requested scale')
+
+    def focus(key):
+        def visible():
+            ui = view()
+            row = next((control for control in ui.get('dock_controls', []) if control['key'] == key), None)
+            return row if row and row['focused'] and row['in_view'] else None
+        try:
+            return wait(visible, f'keyboard focus is fully visible on {key}', 5)
+        except AssertionError:
+            ui = view()
+            result['focus_failure'] = dict(target=key, area=ui.get('dock_area'),
+                                           controls=ui.get('dock_controls'), scroll=ui.get('dock_scroll'))
+            raise
+
+    def page_layout(initial):
+        rows = initial['dock_buttons']
+        boxes = [row['geometry'] for row in rows]
+        spacing = boxes[1][coordinate] - boxes[0][coordinate] - boxes[0][extent]
+        page_size = max(1, int((initial['dock_area'][extent] + spacing) // (boxes[0][extent] + spacing)))
+        return [row['key'] for row in rows], page_size
+
+    def check_pages(width, height, scale):
+        initial = geometry_ready(width, height, scale)
+        last = initial['dock_buttons'][-1]['key']
+        desk.send('key', 'Super_L+F6')
+        focus('launcher')
+        desk.send('key', 'End')
+        focus(last)
+        keys, page_size = page_layout(view())
+        desk.send('key', 'Home')
+        focus('launcher')
+        desk.send('key', 'Page_Up')
+        desk.send('key', 'Page_Down')
+        focus(keys[0])
+        generation = desk.state()['dock_keyboard']['generation']
+        path = [0]
+        result.setdefault('page_trace', []).append(dict(scale=scale, page_size=page_size, keys=keys, visited=path))
+        while path[-1] < len(keys)-1:
+            index = min(len(keys)-1, path[-1] + page_size)
+            desk.send('key', 'Page_Down')
+            focus(keys[index])
+            path.append(index)
+        desk.send('key', 'Page_Down')
+        focus(keys[-1])
+        index = len(keys)-1
+        while index > 0:
+            index = max(0, index - page_size)
+            desk.send('key', 'Page_Up')
+            focus(keys[index])
+            path.append(index)
+        desk.send('key', 'Page_Up')
+        focus(keys[0])
+        desk.send('key', 'Page_Down')
+        focus(keys[min(len(keys)-1, page_size)])
+        assert desk.state()['dock_keyboard']['generation'] == generation
+        record('Page keys move by the visible Dock rows and stop at each end', scale=scale,
+               page_size=page_size, visited=path)
+        desk.send('key', 'End')
+        focus(keys[-1])
+        current = view()
+        last = next(row for row in current['dock_buttons'] if row['key'] == keys[-1])
+        original = next(w['id'] for w in desk.state()['windows']
+                        if w['role'] == 'application' and w['application'] == last['application'])
+        desk.send('key', 'space')
+        wait(lambda: not desk.state()['dock_keyboard']['active'] and any(
+            w['id'] == original and w['active'] for w in desk.state()['windows']),
+            'Space activates the exact application selected in the Dock')
+        record('the paged Dock still activates the original application', scale=scale, window=original)
+        return page_size
+
+    subprocess.run(['xdotool','windowsize','--sync',str(desk.session['host_window']),'320','240'],
+                   env=desk.env,check=True,timeout=5)
+    compact = check_pages(320, 240, 1)
+    change = desk.remote.configure_output(640,480,2) if desk.remote else desk.control.request(
+        'configure_output', width=640, height=480, scale=2)
+    assert change['configuration_id']
+    expanded = check_pages(640, 480, 2)
+    assert expanded > compact
+    result['keyboard_pages'] = dict(position=position, compact_step=compact, expanded_step=expanded)
+
+
 def exercise_compact_switcher(desk, record, result, *, sidebar=None):
     def view():
         return SESSION['read'](desk.run/'shell-state.json').get('switcher_ui', {})
@@ -420,6 +524,8 @@ def main():
     modes.add_argument('--keyboard-resize', action='store_true', help='verify the focused Dock while resizing a dual output')
     modes.add_argument('--compact-switcher', action='store_true', help='verify the active switcher at 320×360')
     modes.add_argument('--short-sidebar', choices=('left', 'right'), help='verify a Large side Dock switcher at 320×240')
+    modes.add_argument('--keyboard-pages', choices=('bottom', 'left', 'right'),
+                       help='page through actual application controls at compact 1× and expanded 2×')
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='dock-scroll-', dir=ROOT / '.local/verification'))
     print(base, flush=True)
@@ -440,6 +546,8 @@ def main():
     flags = ('--with-gtk', '--with-x11', '--with-chromium', '--profile', args.profile)
     if args.keyboard_resize:
         flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
+    if args.keyboard_pages and not args.remote_input:
+        flags += ('--max-output-size', '3200x2400')
     try:
         launcher, product = None, ROOT
         if args.installed_bundle:
@@ -450,13 +558,13 @@ def main():
                         'launch', '--bundle', name, '--']
         result['product_shell_sha256'] = hashlib.sha256((product/'shell/Shell.qml').read_bytes()).hexdigest()
         profile = None
-        if args.short_sidebar:
+        if args.short_sidebar or args.keyboard_pages:
             profile = base/'profile'
             SessionProfile(profile).close()
             config = profile/'config/luma'
             config.mkdir(mode=0o700)
             write_private_json(config/'appearance.json', dict(version=1, scheme='light', dock_size='large',
-                                                               dock_position=args.short_sidebar))
+                                                               dock_position=args.short_sidebar or args.keyboard_pages))
         with SESSION['launch'](run, home, profile, remote=args.remote_input, extra_args=flags,
                                launcher=launcher, session_root=product) as (process, session):
             result['compositor_build'] = session['compositor_build']
@@ -473,6 +581,8 @@ def main():
                 desk = SESSION['Desktop'](run, session, control, remote)
                 if args.keyboard_resize:
                     exercise_keyboard_resize(desk, record, result)
+                elif args.keyboard_pages:
+                    exercise_keyboard_pages(desk, record, result, args.keyboard_pages)
                 elif args.compact_switcher or args.short_sidebar:
                     exercise_compact_switcher(desk, record, result, sidebar=args.short_sidebar)
                 else:
