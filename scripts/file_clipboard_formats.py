@@ -8,6 +8,7 @@ from desktop_catalog import parse_local_uri_list
 
 URI_LIST = 'text/uri-list'
 GNOME_FILES = 'x-special/gnome-copied-files'
+KDE_CUT_SELECTION = 'application/x-kde-cutselection'
 DESKTOP_COPY = 'application/x-luma-desktop-file-copy+json'
 DESKTOP_CUT = 'application/x-luma-desktop-file-cut+json'
 MAX_FILES = 4096
@@ -28,6 +29,7 @@ def set_file_formats(offer, payload, operation):
         raise ValueError('The list of file paths is too large.')
     offer.setData(URI_LIST, payload)
     offer.setData(GNOME_FILES, gnome_payload)
+    offer.setData(KDE_CUT_SELECTION, b'1' if operation == 'move' else b'0')
 
 
 def desktop_copy_binding(path, identity, target_identity=None):

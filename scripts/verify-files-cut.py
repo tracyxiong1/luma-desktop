@@ -22,6 +22,107 @@ files = importlib.util.module_from_spec(spec)
 spec.loader.exec_module(files)
 application, helpers = files.application, files.helpers
 GNOME_FILES, URI_LIST = 'x-special/gnome-copied-files', 'text/uri-list'
+KDE_CUT_SELECTION = 'application/x-kde-cutselection'
+
+
+def exercise_kde(base, home, desk, fixture, record):
+    source, target = (home/name for name in ('external', 'target'))
+    move = source/os.fsdecode(b'cut-\xfe.txt')
+    copy = source/'copy #%.txt'
+    consistent = source/'mutual.txt'
+    for item in (move, copy, consistent):
+        item.write_bytes(b'clipboard bytes\0'+os.fsencode(item.name))
+
+    window = desk.open_app('Files', files.FILES)
+    application.navigate(desk, target)
+    application.expect_tabs(desk.run, [target], 0)
+    probe = wait(lambda: desk.window('org.luma.SelectionProtocol'), 'a separate Wayland clipboard client maps')
+
+    def state():
+        return application.files_state(desk.run, 1)
+
+    def generation():
+        return desk.control.request('metrics')['clipboard_generation']
+
+    def offer(formats, *, files_available=True):
+        activate_window_menu(desk.control, desk.run, probe['id'], desk.send)
+        desk.send('key', 'a')
+        fixture.wait(lambda value: value['keyboard_focus'] and value['input_serial'], 'actual clipboard key serial')
+        arguments = ['offer']
+        for index, (mime, data) in enumerate(formats):
+            payload = base/f'kde-offer-{fixture.seq}-{index}.bin'
+            payload.write_bytes(data)
+            arguments.extend((mime, payload))
+        before = generation()
+        fixture.command(*arguments)
+        wait(lambda: generation() > before, 'the source publishes its KDE selection')
+        files.activate(desk, window)
+        wait(lambda: (ui := state()['ui'])['listingFocused'] and ui['pasteFiles']['enabled'] is files_available,
+             'Files receives the current clipboard offer and regains list focus')
+
+    def formats(path, marker):
+        return [(URI_LIST, (path.as_uri()+'\r\n').encode('ascii')), (KDE_CUT_SELECTION, marker)]
+
+    def batches():
+        return {batch['id'] for batch in state()['batches']}
+
+    def paste(path, payloads, operation):
+        data, inode = path.read_bytes(), path.stat().st_ino
+        offer(payloads)
+        before = batches()
+        desk.send('key', 'ctrl+v')
+        batch = wait(lambda: next((item for item in state()['batches'] if item['id'] not in before
+                                  and item['state'] in ('completed', 'failed')), None),
+                     'paste completes through the actual Files queue')
+        assert batch['operation'] == operation and batch['counts'] == {'completed': 1}, batch
+        output = target/path.name
+        assert output.read_bytes() == data
+        if operation == 'move':
+            assert not path.exists() and output.stat().st_ino == inode
+            wait(lambda: not state()['ui']['pasteFiles']['enabled'], 'the admitted cut is consumed')
+        else:
+            assert path.exists() and output.stat().st_ino != inode
+
+    paste(move, formats(move, b'1'), 'move')
+    record('KDE cut moves the file with its original bytes and inode, then consumes the cut')
+    paste(copy, formats(copy, b'0'), 'copy')
+    record('KDE copy creates a second inode and preserves the source')
+    paste(consistent, formats(consistent, b'0') + [(GNOME_FILES, b'copy\n'+consistent.as_uri().encode('ascii'))], 'copy')
+    record('matching GNOME and KDE actions admit only one copy')
+
+    for payloads, error, available in (
+        (formats(copy, b'1') + [(GNOME_FILES, b'copy\n'+copy.as_uri().encode('ascii'))],
+         'The clipboard file actions do not match.', True),
+        (formats(copy, b'10'), 'The clipboard file action is invalid.', True),
+        ([(KDE_CUT_SELECTION, b'1')], 'The clipboard does not contain files.', False),
+    ):
+        offer(payloads, files_available=available)
+        original = batches(), generation()
+        desk.send('key', 'ctrl+v')
+        wait(lambda: state()['task_message'] == error, error)
+        assert (batches(), generation()) == original and copy.is_file()
+    record('conflicting, malformed and marker-only offers leave the file queue and clipboard unchanged')
+
+    application.navigate(desk, source)
+    application.expect_tabs(desk.run, [source], 0)
+    wait(lambda: not state()['busy'] and state()['ui']['listingFocused'], 'the original source list is ready')
+    desk.send('key', 'ctrl+a')
+    wait(lambda: count if (count := len(state()['selected_rows'])) == 2 else None, 'select the two remaining source files')
+    for shortcut, marker in [('ctrl+x', b'1'), ('ctrl+c', b'0')]:
+        files.activate(desk, window)
+        wait(lambda: state()['ui']['listingFocused'], 'the source list keeps focus')
+        before = generation()
+        desk.send('key', shortcut)
+        wait(lambda: generation() > before, 'Files publishes its clipboard selection')
+        activate_window_menu(desk.control, desk.run, probe['id'], desk.send)
+        fixture.wait(lambda value: {KDE_CUT_SELECTION, URI_LIST, GNOME_FILES} <= set(value.get('mimes', [])),
+                     'the independent client receives all three file clipboard formats')
+        received = base/f'files-kde-{shortcut}.bin'
+        fixture.command('receive', KDE_CUT_SELECTION, received, 0)
+        fixture.wait(lambda value: value['receive']['eof'], 'read the complete marker bytes')
+        assert received.read_bytes() == marker
+    assert copy.is_file() and consistent.is_file()
+    record('Files Cut and Copy publish byte-exact KDE markers alongside the URI list and GNOME action')
 
 
 def exercise(base, home, desk, fixture, record):
@@ -283,7 +384,13 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
+    parser.add_argument('--kde', action='store_true', help='exercise real clipboard transfers in KDE file selection format')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    product, bundle, launch = ROOT, None, helpers.launch
+    if args.installed_bundle:
+        product, bundle, launch = helpers.installed_launch(*args.installed_bundle)
+    profile = bundle['profile'] if bundle else args.profile
     base = ROOT/'.local/verification'/f'files-cut-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
     home.mkdir(parents=True, mode=0o700)
@@ -291,11 +398,16 @@ def main():
         (home/name).mkdir()
     binary = build_client(base/'build')
     paths = ('files/file_clipboard.py','files/file_queue.py','files/tasks.py','scripts/desktop_catalog.py',
+             'scripts/file_clipboard_formats.py',
              'scripts/selection_fixture.py','scripts/validation_dock.py','tests/clients/selection_protocol.c',
              str(Path(__file__).relative_to(ROOT)))
     sources = files.sources() | {path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths}
-    result = dict(passed=False, checks=[], source_sha256=sources, profile=args.profile,
+    result = dict(passed=False, checks=[], source_sha256=sources, profile=profile, kde=args.kde,
                   input_mode='authenticated RFB' if args.remote_input else 'native XTEST')
+    result['product_sha256'] = {path: hashlib.sha256((product/path).read_bytes()).hexdigest()
+                                for path in ('files/file_clipboard.py', 'scripts/file_clipboard_formats.py')}
+    if bundle:
+        result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
 
     def record(name):
         result['checks'].append(dict(name=name, passed=True))
@@ -304,20 +416,28 @@ def main():
     references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     reference_before = [path_identity(path) for path in references]
     try:
-        with helpers.launch(run, home, base/'profile', remote=args.remote_input, demo=False,
-                            extra_args=('--profile', args.profile)) as (_, session):
+        with launch(run, home, base/'profile', remote=args.remote_input, demo=False,
+                    extra_args=('--profile', profile)) as (_, session):
             result['running_core_sha256'] = session['compositor_build']['sha256']
+            if bundle:
+                assert Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True) == (
+                    product/'target'/profile/'luma-compositor')
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
                     with SelectionFixture(binary, session, run) as fixture:
-                        exercise(base, home, helpers.Desktop(run, session, control, remote), fixture, record)
+                        desk = helpers.Desktop(run, session, control, remote)
+                        verify = exercise_kde if args.kde else exercise
+                        verify(base, home, desk, fixture, record)
                 finally:
                     if remote:
                         remote.close(control)
         assert [path_identity(path) for path in references] == reference_before
         record('isolated session stops and leaves the reference display intact')
         result['passed'] = True
+    except Exception as error:
+        result['error'] = str(error)
+        raise
     finally:
         (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
         print(base, flush=True)

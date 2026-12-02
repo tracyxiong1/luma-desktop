@@ -9,7 +9,7 @@ import runpy
 import time
 
 from control_client import ControlClient
-from file_clipboard_formats import DESKTOP_COPY, DESKTOP_CUT, GNOME_FILES, URI_LIST
+from file_clipboard_formats import DESKTOP_COPY, DESKTOP_CUT, GNOME_FILES, KDE_CUT_SELECTION, URI_LIST
 from selection_fixture import SelectionFixture, build_client
 from session_profile import SessionProfile
 from validation import path_identity, wait
@@ -116,15 +116,18 @@ def exercise(base, home, desk, fixture, actor, record, *, cut):
 
     probe = wait(lambda: desk.window('org.luma.SelectionProtocol'), 'independent Wayland clipboard client')
     activate_window_menu(desk.control, desk.run, probe['id'], desk.send)
-    mime = fixture.wait(lambda value: value if {URI_LIST, GNOME_FILES, private_format} <= set(value.get('mimes', ())) else None,
-                        'the desktop selection exposes standard clipboard formats')
+    required = {URI_LIST, GNOME_FILES, KDE_CUT_SELECTION, private_format}
+    mime = fixture.wait(lambda value: value if required <= set(value.get('mimes', ())) else None,
+                        'the desktop selection exposes the file clipboard formats')
     action = 'cut' if cut else 'copy'
-    for index, (kind, expected) in enumerate(((URI_LIST, raw.as_uri()+'\r\n'), (GNOME_FILES, action+'\n'+raw.as_uri()))):
+    payloads = ((URI_LIST, raw.as_uri()+'\r\n'), (GNOME_FILES, action+'\n'+raw.as_uri()),
+                (KDE_CUT_SELECTION, '1' if cut else '0'))
+    for index, (kind, expected) in enumerate(payloads):
         data = base/f'payload-{index}.txt'
         fixture.command('receive', kind, data, 0)
         fixture.wait(lambda value: value['receive']['eof'], f'external client reads all of {kind}')
         assert data.read_bytes() == expected.encode('ascii')
-    record('an independent Wayland client reads the exact URI and GNOME clipboard action after the desktop shortcut',
+    record('an independent Wayland client reads the exact URI and GNOME and KDE actions after the desktop shortcut',
            mimes=mime['mimes'], action=action)
 
     activate_window_menu(desk.control, desk.run, files['id'], desk.send)
@@ -198,7 +201,11 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--cut', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    product, bundle, launch = ROOT, None, HELPERS.launch
+    if args.installed_bundle:
+        product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
     label = 'cut' if args.cut else 'copy'
     base = ROOT/'.local/verification'/f'desktop-file-{label}-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run, profile = (base/name for name in ('home', 'session', 'profile'))
@@ -214,6 +221,10 @@ def main():
                'shell/DesktopItemsWindow.qml', 'files/file_queue.py', 'files/task_worker.py')
     result = dict(passed=False, remote_input=args.remote_input, operation=label, checks=[],
                   sources={name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in sources})
+    result['product_sha256'] = {name: hashlib.sha256((product/name).read_bytes()).hexdigest()
+                                for name in ('files/file_clipboard.py', 'scripts/file_clipboard_formats.py')}
+    if bundle:
+        result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
     display_paths = (Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock'))
     references = [path_identity(path) for path in display_paths]
 
@@ -224,9 +235,13 @@ def main():
     try:
         binary = build_client(base/'build')
         flags = dict(QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1', GSETTINGS_BACKEND='memory')
-        with HELPERS.launch(run, home, profile, remote=args.remote_input, demo=False, extra_env=flags,
-                            extra_args=('--profile', 'release')) as (_, session), ControlClient(session['runtime']) as control:
+        profile_name = bundle['profile'] if bundle else 'release'
+        with launch(run, home, profile, remote=args.remote_input, demo=False, extra_env=flags,
+                    extra_args=('--profile', profile_name)) as (_, session), ControlClient(session['runtime']) as control:
             result['core'] = session['compositor_build']['sha256']
+            if bundle:
+                assert Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True) == (
+                    product/'target'/profile_name/'luma-compositor')
             client = RemoteInput(session, run, control) if args.remote_input else None
             actor = None
             try:
@@ -243,6 +258,9 @@ def main():
         assert [path_identity(path) for path in display_paths] == references
         record('the isolated session stops and leaves the reference display intact')
         result['passed'] = True
+    except Exception as error:
+        result['error'] = str(error)
+        raise
     finally:
         (base/'result.json').write_text(json.dumps(result, indent=2, ensure_ascii=False)+'\n')
         print(base, flush=True)

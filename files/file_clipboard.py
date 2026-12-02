@@ -5,9 +5,9 @@ from PySide6.QtCore import QMimeData, QObject, Property, Signal
 from PySide6.QtGui import QGuiApplication
 
 from desktop_catalog import parse_local_uri_list
-from file_clipboard_formats import (DESKTOP_COPY, DESKTOP_CUT, GNOME_FILES, MAX_BYTES, MAX_FILES,
-                                    URI_LIST, bind_desktop_item, desktop_copy_binding, set_file_formats,
-                                    uri_payload)
+from file_clipboard_formats import (DESKTOP_COPY, DESKTOP_CUT, GNOME_FILES, KDE_CUT_SELECTION,
+                                    MAX_BYTES, MAX_FILES, URI_LIST, bind_desktop_item, desktop_copy_binding,
+                                    set_file_formats, uri_payload)
 from file_locations import location_text
 
 
@@ -116,7 +116,8 @@ class FileClipboard(QObject):
             if offer.move_consumed:
                 raise ValueError('The cut files have already been queued.')
             return offer.operation, offer.items, offer
-        if offer.hasFormat(GNOME_FILES):
+        has_gnome_action = offer.hasFormat(GNOME_FILES)
+        if has_gnome_action:
             payload = bytes(offer.data(GNOME_FILES))
             if len(payload) > MAX_BYTES:
                 raise ValueError('The clipboard file list is too large.')
@@ -128,6 +129,14 @@ class FileClipboard(QObject):
             operation, items = 'copy', self.parse_items(bytes(offer.data(URI_LIST)), 'clipboard')
         else:
             raise ValueError('The clipboard does not contain files.')
+        if offer.hasFormat(KDE_CUT_SELECTION):
+            marker = bytes(offer.data(KDE_CUT_SELECTION))
+            if marker not in (b'0', b'1'):
+                raise ValueError('The clipboard file action is invalid.')
+            kde_action = 'move' if marker == b'1' else 'copy'
+            if has_gnome_action and operation != kde_action:
+                raise ValueError('The clipboard file actions do not match.')
+            operation = kde_action
         if offer.hasFormat(DESKTOP_CUT):
             items = bind_desktop_item(bytes(offer.data(DESKTOP_CUT)), operation, items, cut=True)
         elif offer.hasFormat(DESKTOP_COPY):
