@@ -136,11 +136,13 @@ Popup {
     function focusFirst() { focusRow(selectableRow(0, 1)) }
     function moveSelection(start, direction) {
         clearLabelPrefix()
+        list.currentItem?.cancel()
         const index = selectableRow(start, direction)
         if (index >= 0) focusRow(index)
     }
     function movePage(direction) {
         clearLabelPrefix()
+        list.currentItem?.cancel()
         const rowsPerPage = Math.max(1, Math.floor(list.height / rowHeight))
         const current = list.currentIndex
         const start = current < 0 ? (direction > 0 ? 0 : rowCount - 1)

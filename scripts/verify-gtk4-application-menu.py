@@ -484,6 +484,29 @@ bus.call_sync(sys.argv[1], sys.argv[2], 'org.gtk.Actions', sys.argv[3],
     focused_command('Command 16')
     record('End scrolls to the last enabled command and Down stops before the unavailable tail', bounds=last['rect'])
 
+    original = menu()
+    original_title = title()
+    for edge, boundary, keys, step, neighbor in (
+            ('End', 'Command 16', ('Page_Down', 'End', 'Down'), 'Up', 'Command 15'),
+            ('Home', 'Command 01', ('Page_Up', 'Home', 'Up'), 'Down', 'Command 02')):
+        for key in keys:
+            desk.send('key', edge)
+            focused_command(boundary)
+            desk.send('keydown', 'Return')
+            try:
+                wait(lambda: desk.control.request('metrics')['system_keys']['physical_keys'] == 1,
+                     f'Return is held before {key} at the menu boundary')
+                desk.send('key', key)
+                focused_command(boundary)
+            finally:
+                desk.send('keyup', 'Return')
+            desk.send('key', step)
+            focused_command(neighbor)
+            view = menu()
+            assert view['opening'] == original['opening'] and view['window'] == original['window']
+            assert title() == original_title
+    record('paging, endpoints and arrows revoke held Return even when the boundary selection stays put')
+
     desk.send('key', 'Home')
     focused_command('Command 01')
     desk.send('key', 'Down')
