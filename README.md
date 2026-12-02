@@ -335,6 +335,8 @@ scripts/run-session.sh --with-demo --with-gtk --with-chromium --with-x11
 
 调整单屏尺寸时，打开的 **Desktops** 和 **Window** 菜单会随顶栏移动，并保留当前聚焦的操作。[菜单缩放验证](docs/verification/2026-11-16-m1-top-menu.md#菜单打开时调整屏幕尺寸)
 
+缩放前已按住 Enter 或 Space 时，松手不会执行菜单动作。调整后可用一次新按键操作当前选项。[缩放期间的菜单确认验证](docs/verification/2026-12-02-m1-workspace-menu-resize-press.md)
+
 在 **Desktops** 和 **Window** 菜单中，Page Up、Page Down 按当前可视高度翻页，Home、End 跳到首末可用操作。导航会撤销已按住的确认键，重新按 Enter 或 Space 才执行当前操作。[菜单键盘翻页验证](docs/verification/2026-12-02-m1-workspace-menu-pages.md)
 
 在 Dock 窗口菜单或顶栏 **Window** 菜单中选择 **Close Window**，可以请求关闭选中的窗口。对另一个工作区的窗口执行关闭时，桌面切到该窗口所在的工作区。处于「显示桌面」时，关闭会重新显示所选窗口。未保存内容由应用自己提示。Dock 会自动还原所选的最小化窗口。XWayland 窗口需要支持关闭协议。[窗口关闭验证](docs/verification/2026-11-16-m1-window-menu-state.md#从-dock-关闭最小化窗口)
