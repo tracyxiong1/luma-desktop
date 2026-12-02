@@ -546,6 +546,35 @@ def main():
             record('real browser Shift before Super+grave changes roots without losing the held modifier',
                    preview=reverse_preview, keys=key_sequence(start), metrics=clean())
 
+            first_id, second_id = root(0)['id'], root(1)['id']
+            page.keyboard.down('Meta'); page.keyboard.press('Backquote')
+            original = wait(lambda: model if (model := state()['switcher'])['active'] else None,
+                            'browser preview before the real title update')
+            assert original['selected'] == first_id and root(1)['active'], original
+            title = 'Browser-draft-renamed'
+            fixture.stdin.write(f'title 0 {title}\n'.encode()); fixture.stdin.flush()
+            wait(lambda: any(w['id'] == first_id and w['title'] == title for w in state()['windows']),
+                 'the real Wayland root publishes its new title')
+            renamed = wait(lambda: model if (model := state()['switcher'])['active']
+                           and any(entry['window'] == first_id and entry['name'] == title for entry in model['entries'])
+                           else None, 'the browser-invoked switcher updates its selection label')
+            assert renamed['selected'] == first_id and renamed['generation'] == original['generation']
+            assert [entry['id'] for entry in renamed['entries']] == [entry['id'] for entry in original['entries']]
+            assert any(w['id'] == second_id and w['active'] for w in state()['windows'])
+
+            def presented_title():
+                layout = json.loads((run/'shell-state.json').read_text()).get('switcher_ui', {})
+                return (layout.get('generation'), layout.get('selected'), layout.get('name')) == (
+                    original['generation'], first_id, title)
+
+            wait(presented_title, 'the real Shell presents the updated label during the remote preview')
+            page.keyboard.up('Meta')
+            wait(lambda: not state()['switcher']['active'] and native()['keyboard'] == 0
+                 and any(w['id'] == first_id and w['active'] for w in state()['windows']),
+                 'the same renamed window receives the confirmed browser focus')
+            record('browser window cycling keeps the same selected window when its title changes',
+                   before=original, renamed=renamed, metrics=clean())
+
             fixture.stdin.write(b'quit\n'); fixture.stdin.flush()
             assert fixture.wait(timeout=5) == 0
             result['lifecycle'] = page.evaluate('inputLifecycle')

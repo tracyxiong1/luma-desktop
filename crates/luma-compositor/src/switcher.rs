@@ -7,6 +7,24 @@ use serde_json::Value;
 use crate::{applications::Application, ime_gate::KeyEvent, Luma};
 
 const MAX_ENTRIES: usize = 64;
+const MAX_NAME_CHARS: usize = 256;
+
+fn bounded_name(name: &str) -> &str {
+    let end = name
+        .char_indices()
+        .nth(MAX_NAME_CHARS)
+        .map_or(name.len(), |(index, _)| index);
+    &name[..end]
+}
+
+fn window_name<'a>(window: &'a Value, app: &'a Application) -> &'a str {
+    bounded_name(
+        window["title"]
+            .as_str()
+            .filter(|title| !title.is_empty())
+            .unwrap_or(&app.name),
+    )
+}
 
 fn attached_modal_parent(window: &Value, app: &Application) -> Option<u64> {
     window["parent"]
@@ -116,7 +134,7 @@ impl Luma {
                         id: app.id,
                         application: app.id,
                         window,
-                        name: app.name.chars().take(256).collect(),
+                        name: bounded_name(&app.name).to_owned(),
                         minimized: app.minimized,
                     });
                 }
@@ -157,13 +175,7 @@ impl Luma {
                     id,
                     application: app.id,
                     window: id,
-                    name: window["title"]
-                        .as_str()
-                        .filter(|title| !title.is_empty())
-                        .unwrap_or(&app.name)
-                        .chars()
-                        .take(256)
-                        .collect(),
+                    name: window_name(window, app).to_owned(),
                     minimized: window["minimized"] == true,
                 });
             }
@@ -231,7 +243,7 @@ impl Luma {
             let Some(app) = app else {
                 return false;
             };
-            if app_mode {
+            let name = if app_mode {
                 // A withdrawn window may fall back within its original app.
                 if !app.mapped_window_ids.contains(&entry.window) {
                     let Some(window) = self.applications.activation_target(app.id) else {
@@ -239,11 +251,9 @@ impl Luma {
                     };
                     entry.window = window;
                 }
-                if entry.application != app.id {
-                    entry.name = app.name.chars().take(256).collect();
-                    regrouped = true;
-                }
+                regrouped |= entry.application != app.id;
                 entry.minimized = app.minimized;
+                bounded_name(&app.name)
             } else {
                 let Some(window) = windows
                     .iter()
@@ -256,6 +266,11 @@ impl Luma {
                     return false;
                 };
                 entry.minimized = window["minimized"] == true;
+                window_name(window, app)
+            };
+            // Presentation changes do not assign a new entry or change its order.
+            if name != entry.name {
+                name.clone_into(&mut entry.name);
             }
             entry.application = app.id;
             true

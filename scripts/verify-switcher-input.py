@@ -531,6 +531,40 @@ def main():
         assert not switcher()['active']
         clean_keys()
         record('ordinary Shift-click keeps the existing application pointer path', text='Abcdef', selection=selection)
+
+        current_check = 'mapped titles change during a real same-application preview'
+        command('destroy 2')
+        wait(lambda: raw(2) is None and raw(0)['blocked_by'] is None, 'the earlier modal fixture has closed')
+        target, origin = raw(0)['id'], raw(1)['id']
+        activate(origin, 1)
+        preview = begin('windows')
+        assert selected()['window'] == target, preview
+        order = [entry['id'] for entry in preview['entries']]
+        command('title 0 更新后的草稿')
+        wait(lambda: window(target)['title'] == '更新后的草稿', 'the original Wayland client publishes a new title')
+        command('title 1 原窗口改名')
+        wait(lambda: window(origin)['title'] == '原窗口改名', 'the unselected Wayland window publishes a new title')
+        names = {target: '更新后的草稿', origin: '原窗口改名'}
+        updated = wait(lambda: model if (model := switcher())['active']
+                       and {entry['window']: entry['name'] for entry in model['entries']} == names else None,
+                       'both candidate titles refresh in the original preview')
+        assert (updated['generation'], updated['selected']) == (preview['generation'], preview['selected'])
+        assert [entry['id'] for entry in updated['entries']] == order and window(origin)['active']
+        presented = wait(lambda: view if (view := read_json(run/'shell-state.json').get('switcher_ui', {})).get('active')
+                         and view['generation'] == preview['generation'] and view['selected'] == preview['selected']
+                         and view['name'] == names[target] else None, 'the Qt switcher presents the renamed selection')
+        up('Super_L')
+        wait(lambda: window(target)['active'] and client()['keyboard'] == 0, 'the original renamed window receives focus')
+        count = client()['windows'][0]['keys']
+        tap('z')
+        wait(lambda: client()['windows'][0]['keys'] == count+1, 'real input reaches the confirmed window')
+        clean_keys()
+        applications = begin()
+        assert next(row['name'] for row in applications['entries'] if row['application'] == raw_app) == 'Switcher Probe'
+        cancel()
+        assert window(target)['active']
+        record('live window titles update without changing the order, selected entry or confirmation target',
+               before=preview, updated=updated, presented_name=presented['name'])
         result['final_metrics'] = metrics()
         result['passed'] = True
     except (Exception, KeyboardInterrupt) as error:

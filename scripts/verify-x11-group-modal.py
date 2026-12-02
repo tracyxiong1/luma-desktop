@@ -4,8 +4,10 @@ import argparse
 import ctypes as C
 import hashlib
 import json
+import os
 from pathlib import Path
 import runpy
+import subprocess
 import sys
 import tempfile
 
@@ -273,6 +275,34 @@ def exercise(desk, client, record):
     assert active == ['Second window group'], active
     key_arrives(unrelated, 'h')
     record('destroying a group dialog restores the last selected member over an unrelated top window')
+
+    origin = window(first)['id']
+    target = window(unrelated)
+    activate(first, first)
+    desk.send('keydown', 'Super_L')
+    try:
+        desk.send('key', 'Tab')
+        preview = wait(lambda: model if (model := switcher())['active'] else None, 'X11 application preview')
+        entry = next(row for row in preview['entries'] if row['id'] == preview['selected'])
+        assert (entry['application'], entry['window'], entry['name']) == (
+            target['application'], target['id'], 'Second window group'), preview
+        title = 'Live X11 title ' + '改' * 270
+        subprocess.run(['xprop', '-id', str(unrelated), '-f', '_NET_WM_NAME', '8u', '-set', '_NET_WM_NAME', title],
+                       env=dict(os.environ, DISPLAY=desk.session['xwayland_display'],
+                                XAUTHORITY=desk.session['xwayland_authority']), capture_output=True, check=True, timeout=5)
+        wait(lambda: window(unrelated)['title'] == title, 'the same X11 window publishes its new title')
+        expected = title.encode()[:256].decode(errors='ignore')
+        updated = wait(lambda: model if (model := switcher())['active']
+                       and any(row['id'] == entry['id'] and row['name'] == expected for row in model['entries']) else None,
+                       'the fallback application shows the bounded current title')
+        assert updated['generation'] == preview['generation'] and updated['selected'] == entry['id']
+        assert [row['id'] for row in updated['entries']] == [row['id'] for row in preview['entries']]
+        assert window(first)['id'] == origin and window(first)['active']
+        desk.send('key', 'Escape')
+    finally:
+        desk.send('keyup', 'Super_L')
+    assert window(first)['active'] and window(unrelated)['id'] == target['id']
+    record('a standalone XWayland application updates its fallback label and respects the UTF-8 byte limit')
 
 
 def main():
