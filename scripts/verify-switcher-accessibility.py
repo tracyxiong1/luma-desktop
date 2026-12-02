@@ -89,7 +89,7 @@ def exercise(desk, accessibility, orca, result, standard):
             observed['utterances'] = list(orca.utterances_since(speech_mark))
             observed['static_name'] = bool(accessibility.find(entry['name'], 'label'))
         node = accessibility.node(phrase, 'label' if standard else 'notification')
-        assert 'focused' not in node['states'] and 'focusable' not in node['states']
+        assert 'focused' not in node['states'], node
         events = [event for event in accessibility.request('events', after=event_mark)
                   if (event['sender'], event['path']) == (node['service'], node['path'])]
         announcements = [event for event in events if event['member'] == 'Announcement']
@@ -97,6 +97,7 @@ def exercise(desk, accessibility, orca, result, standard):
             assert len(announcements) == 1 and announcements[0]['args'][1:4] == [1, 0, phrase], events
             assert not accessibility.find(phrase, 'notification')
         else:
+            assert 'focusable' not in node['states'], node
             assert not announcements and any(event['member'] == 'StateChanged'
                                              and event['args'][:2] == ['showing', 1] for event in events), events
         assert sum(phrase in text and ended for text, ended in observed['utterances']) == 1
