@@ -525,6 +525,158 @@ def exercise_live_resize(desk, record, result):
             record('the Window menu keeps its focused action and original target through resizing in both directions')
 
 
+def exercise_keyboard_pages(desk, record, result):
+    light = json.loads((ROOT/'ui/tokens.json').read_bytes())['colors']['light']
+    focus_rgb = tuple(bytes.fromhex(light['focus'].removeprefix('#')))
+
+    def panel():
+        return helpers.read(desk.run/'shell-state.json').get('top_panel', {})
+
+    def menu():
+        return panel().get('menu', {})
+
+    def workspaces():
+        return desk.state()['workspaces']
+
+    def resize(width, height):
+        if desk.remote:
+            desk.remote.configure_output(width, height, 1)
+        else:
+            subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']),
+                            str(width), str(height)], env=desk.env, check=True, timeout=5)
+
+        def presented():
+            output = desk.state()['outputs'][0]
+            return ((output['width'], output['height']) == (width, height)
+                    and output['configuration_id'] == output['presented_configuration_id']
+                    and panel().get('width') == width)
+
+        wait(presented, f'the actual desktop presents at {width}x{height}')
+
+    def open_menu(page):
+        desk.send('key', 'Super_L+F2')
+        wait(lambda: panel().get('desktop_focused'), 'the real menu bar takes focus')
+        desk.send('key', 'Down')
+        opening = wait(lambda: view['opening'] if (view := menu()).get('native_focused')
+                       and view.get('visible') else None, 'open the original native popup')
+        if page == 'window':
+            desk.send('key', 'Right')
+            wait(lambda: menu().get('page') == page, 'switch to the actual Window page')
+        return opening
+
+    def focused(opening, name=None, different=None):
+        def locate():
+            view = menu()
+            if view.get('opening') != opening or not view.get('native_focused'):
+                return None
+            label = view.get('focused_action')
+            if (name is not None and label != name) or label == different:
+                return None
+            actions = [row for row in view.get('actions', []) if row['enabled']]
+            index = next((i for i, action in enumerate(actions)
+                          if action['name'] == label and action['visible']), None)
+            popup = desk.control.request('metrics').get('shell_popup_geometry')
+            if index is None or not popup:
+                return None
+            rect = actions[index]['geometry']
+            if not (popup['y'] <= rect['y'] <= popup['y'] + popup['height'] - rect['height']):
+                return None
+            frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+            x, y, width, height = (round(rect[key]) for key in ('x', 'y', 'width', 'height'))
+            if x < 0 or y < 1 or x + width > frame.width or y + height >= frame.height:
+                return None
+            cols = range(x + 6, x + width - 6)
+            edges = [max(sum(frame.getpixel((col, row)) == focus_rgb for col in cols)
+                         for row in range(edge - 1, edge + 2)) for edge in (y, y + height - 1)]
+            if min(edges) > len(cols) * .75:
+                return dict(name=label, index=index, geometry=rect, popup=popup, painted_focus_edges=edges)
+
+        return wait(locate, f'focus {name or "a new menu item"} stays entirely visible')
+
+    def still_open_after_release(opening, label, key, navigation='End', windows=()):
+        before = workspaces()
+        desk.send('keydown', key)
+        wait(lambda: desk.control.request('metrics')['keyboard_pressed_count'] >= 1,
+             'the actual confirmation press reaches the seat')
+        desk.send('key', navigation)
+        # Record focus before release as navigation may leave the same row focused.
+        before_release = focused(opening, label)
+        desk.send('keyup', key)
+        wait(lambda: desk.control.request('metrics')['keyboard_pressed_count'] == 0,
+             'the original confirmation is released')
+        time.sleep(.30)
+        result['last_release'] = dict(label=label, key=key, navigation=navigation, focus=before_release,
+                                      menu=menu(), desktops=len(workspaces()['entries']))
+        assert menu().get('opening') == opening and menu().get('visible'), result['last_release']
+        assert workspaces()['entries'] == before['entries'], result['last_release']
+        if windows:
+            live = {row['id'] for row in desk.state()['windows'] if row['mapped']}
+            assert set(windows) <= live, result['last_release']
+        return before_release
+
+    def end(opening, label):
+        desk.send('key', 'End')
+        return focused(opening, label)
+
+    compact = (640, 480) if desk.remote else (320, 240)
+    resize(*compact)
+    for count in range(2, 9):
+        opening = open_menu('desktops')
+        focused(opening, 'New Desktop')
+        desk.send('key', 'Return')
+        wait(lambda: len(workspaces()['entries']) == count and not menu().get('visible'),
+             f'create workspace {count} via the real menu')
+
+    label = 'Close current Desktop'
+    opening = open_menu('desktops')
+    end(opening, label)
+    safe = still_open_after_release(opening, label, 'Return')
+    record('End at the last Desktops action cancels the held Return without closing the desktop', focus=safe)
+
+    pages = []
+    for width, height in (compact, (900, 660)):
+        resize(width, height)
+        desk.send('key', 'Home')
+        first = focused(opening, 'New Desktop')
+        desk.send('key', 'Page_Down')
+        down = focused(opening, different=first['name'])
+        desk.send('key', 'Page_Up')
+        back = focused(opening, 'New Desktop')
+        assert 0 < down['index'] < safe['index'] and back['index'] == first['index']
+        pages.append(dict(output=[width, height], first=first, next=down, back=back))
+    assert pages[0]['next']['index'] < pages[1]['next']['index'], pages
+    end(opening, label)
+    still_open_after_release(opening, label, 'space', 'Page_Down')
+    desk.send('key', 'space')
+    wait(lambda: len(workspaces()['entries']) == 7 and not menu().get('visible'),
+         'a fresh confirmation closes the original desktop')
+    record('Desktops pages by popup height, cancels held Space at the page boundary, and accepts a new Space',
+           pages=pages)
+
+    resize(*compact)
+    first, second = launch_probe(desk, 'wayland')
+    activate_window_menu(desk.control, desk.run, first['id'], desk.send)
+    opening = open_menu('window')
+    original = menu()['window']
+    assert original == str(first['id'])
+    label = 'Close Window'
+    last = end(opening, label)
+    safe = still_open_after_release(opening, label, 'KP_Enter', windows=(first['id'], second['id']))
+    record('End at the last Window action cancels the held keypad Enter and preserves both original windows',
+           focus=safe, window=original)
+    desk.send('key', 'Page_Up')
+    upper = focused(opening, different=label)
+    assert upper['index'] < last['index'] and menu()['window'] == original
+    desk.send('key', 'Page_Down')
+    focused(opening, label)
+    desk.send('key', 'KP_Enter')
+    wait(lambda: not any(row['id'] == first['id'] and row['mapped'] for row in desk.state()['windows']),
+         'a new keypad Enter closes only the original selected window')
+    assert any(row['id'] == second['id'] and row['mapped'] for row in desk.state()['windows'])
+    record('the Window page reveals the moved focus and a fresh confirmation reaches only the original window',
+           upper=upper, last=last, window=original, survivor=second['id'])
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
@@ -532,6 +684,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--compact-menus', action='store_true', help='exercise menu geometry and actions on a compact dual output')
     mode.add_argument('--live-resize', action='store_true', help='keep each top menu open during single-output resizing')
+    mode.add_argument('--keyboard-pages', action='store_true', help='page both top menus and cancel held confirmations')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = ROOT/'.local/verification'/f'overview-menu-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
@@ -554,7 +707,7 @@ def main():
         live_source = product/relative if relative.parts[0] in product_sources else path
         source_sha256[str(relative)] = hashlib.sha256(live_source.read_bytes()).hexdigest()
     result = dict(passed=False, checks=[], remote=args.remote_input, compact_menus=args.compact_menus,
-                  live_resize=args.live_resize, source_sha256=source_sha256)
+                  live_resize=args.live_resize, keyboard_pages=args.keyboard_pages, source_sha256=source_sha256)
 
     def record(name, **details):
         result['checks'].append(dict(name=name, passed=True, **details))
@@ -574,7 +727,7 @@ def main():
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 desk = helpers.Desktop(run, session, control, remote)
-                a11y = None if remote or args.live_resize else Accessibility(session, run)
+                a11y = None if remote or args.live_resize or args.keyboard_pages else Accessibility(session, run)
                 try:
                     if a11y:
                         wait(lambda: a11y.request('locate'), 'actual Shell AT-SPI registration')
@@ -582,6 +735,8 @@ def main():
                         exercise_compact_menus(desk, record, result, base/'profile')
                     elif args.live_resize:
                         exercise_live_resize(desk, record, result)
+                    elif args.keyboard_pages:
+                        exercise_keyboard_pages(desk, record, result)
                     else:
                         exercise(desk, a11y, record)
                 finally:

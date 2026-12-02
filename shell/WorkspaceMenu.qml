@@ -83,15 +83,21 @@ Popup {
     property string alternateTitle: "Window"
     readonly property string title: alternatePage ? alternateTitle : "Desktops"
     signal navigate(int direction)
+    function isConfirmKey(key) {
+        return key === Qt.Key_Return || key === Qt.Key_Enter || key === Qt.Key_Space
+    }
     function handleMenuKey(event) {
         if (event.modifiers & (Qt.ControlModifier | Qt.AltModifier | Qt.MetaModifier)) return false
         const key = event.key
         const pageKey = navigationEnabled && (key === Qt.Key_Left || key === Qt.Key_Right)
         const actionKey = key === Qt.Key_Up || key === Qt.Key_Down || key === Qt.Key_Home || key === Qt.Key_End
+            || key === Qt.Key_PageUp || key === Qt.Key_PageDown
         if (!pageKey && !actionKey) return false
         event.accepted = true
         pointerGestureActive = false
         if (!pendingAction.length) {
+            // Navigation also cancels a confirmation at a boundary where focus stays put.
+            if (focusedItem?.confirmKey) focusedItem.cancel()
             if (pageKey) navigate(key === Qt.Key_Left ? -1 : 1)
             else moveActionFocus(key)
         }
@@ -109,13 +115,27 @@ Popup {
         }
         addActions(alternatePage ? alternateLoader.item : desktopsPage)
         if (!actions.length) return
-        const previous = key === Qt.Key_Up || key === Qt.Key_End
+        const previous = key === Qt.Key_Up || key === Qt.Key_End || key === Qt.Key_PageUp
         let index = actions.indexOf(focusedItem)
         if (key === Qt.Key_Home) index = 0
         else if (key === Qt.Key_End) index = actions.length - 1
         else if (index < 0) index = previous ? actions.length - 1 : 0
+        else if (key === Qt.Key_PageUp || key === Qt.Key_PageDown) index = pageIndex(actions, index, previous ? -1 : 1)
         else index = (index + (previous ? -1 : 1) + actions.length) % actions.length
         actions[index].forceActiveFocus(previous ? Qt.BacktabFocusReason : Qt.TabFocusReason)
+    }
+    function pageIndex(actions, index, direction) {
+        const flick = menuScroll.contentItem
+        const current = actions[index]
+        const origin = current.mapToItem(flick.contentItem, 0, 0).y
+        const extent = Math.max(0, flick.height - current.height)
+        let target = index
+        for (let i = index + direction; i >= 0 && i < actions.length; i += direction) {
+            const y = actions[i].mapToItem(flick.contentItem, 0, 0).y
+            if (target !== index && Math.abs(y - origin) > extent) break
+            target = i
+        }
+        return target
     }
     function focusEntry() {
         if (!visible || pendingAction.length) return
@@ -290,11 +310,11 @@ Popup {
         Keys.priority: Keys.BeforeItem
         Keys.onPressed: event => {
             if (menu.handleMenuKey(event)) return
-            event.accepted = event.key === Qt.Key_Return || event.key === Qt.Key_Enter
+            event.accepted = menu.isConfirmKey(event.key)
             if (event.accepted && enabled && !event.isAutoRepeat && !handle.length) begin(event.key)
         }
         Keys.onReleased: event => {
-            event.accepted = event.key === Qt.Key_Return || event.key === Qt.Key_Enter
+            event.accepted = menu.isConfirmKey(event.key)
             if (event.accepted && !event.isAutoRepeat && confirmKey === event.key) complete()
         }
         onCanceled: cancel()

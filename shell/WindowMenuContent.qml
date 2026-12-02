@@ -127,11 +127,11 @@ ColumnLayout {
             Keys.priority: Keys.BeforeItem
             Keys.onPressed: event => {
                 if (content.menu.handleMenuKey(event)) return
-                event.accepted = event.key === Qt.Key_Return || event.key === Qt.Key_Enter
+                event.accepted = content.menu.isConfirmKey(event.key)
                 if (event.accepted && !event.isAutoRepeat && enabled && !handle.length) begin(event.key)
             }
             Keys.onReleased: event => {
-                event.accepted = event.key === Qt.Key_Return || event.key === Qt.Key_Enter
+                event.accepted = content.menu.isConfirmKey(event.key)
                 if (event.accepted && !event.isAutoRepeat && confirmKey === event.key) complete()
             }
             onCanceled: cancel()
