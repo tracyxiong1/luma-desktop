@@ -146,15 +146,18 @@ def exercise(desk, record):
     record('a pinyin result uses the original desktop-file ID and command arguments')
 
 
-def exercise_compact(desk, record, evidence, *, live_resize):
+def exercise_compact(desk, record, evidence, *, live_resize, short_output=False):
     run = desk.run
-    query = 'Luma Compact Fixture'
+    query = 'Compact' if short_output else 'Luma Compact Fixture'
     entries = [f'org.luma.CompactFixture{index:02}.desktop' for index in range(12)]
     for index, identity in enumerate(entries):
         cmd = ([ROOT/'.local/venv/bin/python', ROOT/'tests/clients/launcher_probe.py', 'compact-last']
                if identity == entries[-1] else ['/bin/true'])
-        install_fixture_entry(run/'data', identity, f'{query} {index:02}', cmd,
-                              visible=True, app_ids=[APP_ID] if identity == entries[-1] else ())
+        name = f'{query} {index:02}'
+        if short_output and index == len(entries) - 1:
+            name = f'{query} fixture opens the original document'
+        install_fixture_entry(run/'data', identity, name, cmd, visible=True,
+                              app_ids=[APP_ID] if identity == entries[-1] else ())
 
     def shell():
         return helpers.read(run/'shell-state.json')
@@ -218,7 +221,7 @@ def exercise_compact(desk, record, evidence, *, live_resize):
             return view if view['opening'] and view['result_desktop_id'] == entries[-1] and view['result_in_view'] else None
 
         selected = wait(original_result, 'End reaches the final result before resizing')
-        narrow = (640, 480) if desk.remote else (320, 280)
+        narrow = (640, 480) if desk.remote else (320, 240 if short_output else 280)
         resize(*narrow)
         compact = bounds('compact_live', narrow[0])
         assert compact['height'] < first['height'] and shell()['catalog_query'] == query
@@ -235,7 +238,6 @@ def exercise_compact(desk, record, evidence, *, live_resize):
         record('the actual Launcher stays within the compact primary work area')
         search()
         desk.send('key', 'Down', 'End')
-    tray = dock()
 
     def last_result():
         view = shell()['switcher_ui']['catalog_actions']
@@ -245,14 +247,35 @@ def exercise_compact(desk, record, evidence, *, live_resize):
             return None
         evidence['last_result'] = dict(row=row, title=view['result_title'], in_view=view['result_in_view'],
                                        viewport=view.get('result_viewport'), focused=view.get('result_focused'))
-        if (compact['x'] <= tray['x']+row['x'] < tray['x']+row['x']+row['width'] <= compact['x']+compact['width']
-                and compact['y'] <= tray['y']+row['y'] < tray['y']+row['y']+row['height'] <= compact['y']+compact['height']
+        box = view['result_popup_geometry']
+        if (box and 0 <= box['x'] < box['x'] + box['width'] <= compact['width']
+                and 0 <= box['y'] < box['y'] + box['height'] <= compact['height']
                 and view['result_in_view'] and view['result_title']['lines'] == (1 if live_resize and desk.remote else 2)
                 and not view['result_title']['truncated'] and view.get('result_focused', True)):
-            return row
+            return box
 
     row = wait(last_result, 'the last result is fully visible with an untruncated title')
     record('the last result retains its full title and focus in the compact list')
+    if short_output:
+        def first_result_with_detail():
+            view = shell()['switcher_ui']['catalog_actions']
+            if (view['opening'] == selected['opening'] and view['result_desktop_id'] == entries[0]
+                    and view['result_focused'] and view['result_in_view']
+                    and view['result_title']['detail']['visible']):
+                return view
+
+        desk.send('key', 'Home')
+        wait(first_result_with_detail, 'a shorter application result still shows its detail line')
+        desk.send('key', 'End')
+        row = wait(last_result, 'End brings the original full two-line result back into view')
+        desk.send('key', 'Right')
+        wait(lambda: (view := shell()['switcher_ui']['catalog_actions'])['opening'] == selected['opening']
+             and view['desktop_id'] == entries[-1] and view['pin_button']['focused'],
+             'the original compact result opens its own Actions page')
+        desk.send('key', 'Left')
+        row = wait(last_result, 'Back returns to the original visible result on the same short screen')
+        assert shell()['catalog_query'] == query
+        record('the short app list retains details and returns from Actions to the same selected result')
     if live_resize:
         resize(1280, 800)
         bounds('wide_live', 1280, size=(first['width'], first['height']))
@@ -261,7 +284,6 @@ def exercise_compact(desk, record, evidence, *, live_resize):
              'the original result and query stay focused in the same widened Launcher')
         resize(*narrow)
         compact = bounds('compact_live_again', narrow[0], size=(compact['width'], compact['height']))
-        tray = dock()
         row = wait(last_result, 'the original result still fits after narrowing again')
         record('expanding and narrowing the same Launcher keeps its selected result')
     if not desk.remote:
@@ -271,7 +293,8 @@ def exercise_compact(desk, record, evidence, *, live_resize):
     if live_resize and desk.remote:
         desk.send('key', 'Return')
     else:
-        desk.click(tray, row)
+        desk.send('mousemove', round(compact['x'] + row['x'] + row['width']/2),
+                  round(compact['y'] + row['y'] + row['height']/2), 'click', 1)
     window = wait(lambda: desk.window(APP_ID), 'the last scrolled launch target maps')
     launches = helpers.read(run/'application-service-state.json')['launches']
     launch, = [item for item in launches if item['desktop_id'] in entries]
@@ -296,6 +319,7 @@ def main():
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--compact', action='store_true')
     modes.add_argument('--live-resize', action='store_true')
+    modes.add_argument('--short-output', action='store_true', help='resize the live Launcher and return from Actions on a 320x240 native output')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = ROOT/'.local/verification'/f'launcher-search-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
@@ -307,7 +331,10 @@ def main():
                ROOT/'tests/clients/launcher_probe.py', ROOT/'shell/catalog_search.py', ROOT/'scripts/launcher_pinyin.py',
                ROOT/'shell/search-requirements.txt']
     hashes = {str(p.relative_to(ROOT)): hashlib.sha256(p.read_bytes()).hexdigest() for p in sources if p.exists()}
-    result = dict(passed=False, checks=[], source_sha256=hashes, compact={} if (args.compact or args.live_resize) else None,
+    live_resize = args.live_resize or args.short_output
+    result = dict(passed=False, checks=[], source_sha256=hashes,
+                  layout='short-output' if args.short_output else 'live-resize' if args.live_resize
+                  else 'compact' if args.compact else 'standard', compact={} if args.compact or live_resize else None,
                   input_mode='authenticated RFB' if args.remote_input else 'native XTEST')
     paths = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in paths]
@@ -337,8 +364,9 @@ def main():
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
                     desk = helpers.Desktop(run, session, control, remote)
-                    if args.compact or args.live_resize:
-                        exercise_compact(desk, record, result['compact'], live_resize=args.live_resize)
+                    if args.compact or live_resize:
+                        exercise_compact(desk, record, result['compact'], live_resize=live_resize,
+                                         short_output=args.short_output)
                     else:
                         exercise(desk, record)
                 finally:

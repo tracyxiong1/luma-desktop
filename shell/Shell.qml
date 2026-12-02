@@ -758,6 +758,9 @@ ApplicationWindow {
                     readonly property bool compactLayout: width < 360
                     readonly property bool shortLayout: height < 260
                     readonly property bool shortActions: shortLayout && showingActions
+                    readonly property bool shortAppResults: height < 140 && searchMode === "app"
+                        && !showingActions && !automationMode
+                    readonly property bool compactResultRows: shortActions || shortAppResults
                     readonly property bool inlineSearch: shortLayout && !showingActions && !automationMode
                     padding: theme.tokens.space.section
                     topPadding: shortLayout ? theme.tokens.space.xs : padding
@@ -965,7 +968,7 @@ ApplicationWindow {
                     }
                     ColumnLayout {
                         anchors.fill: parent
-                        spacing: applicationDirectory.shortActions ? theme.tokens.space.xxs
+                        spacing: applicationDirectory.compactResultRows ? theme.tokens.space.xxs
                             : applicationDirectory.shortLayout ? theme.tokens.space.xs : theme.tokens.space.lg
                         GridLayout {
                             Layout.fillWidth: true
@@ -1258,9 +1261,9 @@ ApplicationWindow {
                                 readonly property string actionDescription: actionText + ". " + detailText
                                 readonly property string launchErrorMessage: catalogInfo.name + ". " + actionDescription
                                 width: ListView.view.width
-                                height: applicationDirectory.shortActions ? implicitHeight
+                                height: applicationDirectory.compactResultRows ? implicitHeight
                                     : applicationDirectory.compactLayout ? Math.max(62, implicitHeight) : 62
-                                topPadding: applicationDirectory.shortActions ? theme.tokens.space.xxs : padding
+                                topPadding: applicationDirectory.compactResultRows ? theme.tokens.space.xxs : padding
                                 bottomPadding: topPadding
                                 enabled: systemAction.length ? desktop.ready : desktop.directory.ready
                                 focus: ListView.isCurrentItem
@@ -1385,12 +1388,12 @@ ApplicationWindow {
                                     Luma.PlatformIcon {
                                         visible: !applicationResult.launchDesktopAction && !applicationResult.systemAction
                                         source: visible ? catalogInfo.icon_url : ""
-                                        Layout.preferredWidth: 36
-                                        Layout.preferredHeight: 36
+                                        Layout.preferredWidth: applicationDirectory.shortAppResults ? 24 : 36
+                                        Layout.preferredHeight: Layout.preferredWidth
                                     }
                                     ColumnLayout {
                                         Layout.fillWidth: true
-                                        spacing: theme.tokens.space.xxs
+                                        spacing: applicationDirectory.shortAppResults ? 0 : theme.tokens.space.xxs
                                         Label {
                                             id: resultTitle
                                             text: catalogInfo.name
@@ -1400,7 +1403,7 @@ ApplicationWindow {
                                             wrapMode: applicationDirectory.compactLayout ? Text.WrapAtWordBoundaryOrAnywhere : Text.NoWrap
                                             maximumLineCount: applicationDirectory.compactLayout ? 2 : 1
                                             color: applicationResult.enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
-                                            font.pixelSize: applicationDirectory.shortActions ? theme.tokens.font.body : theme.tokens.font.subtitle
+                                            font.pixelSize: applicationDirectory.compactResultRows ? theme.tokens.font.body : theme.tokens.font.subtitle
                                             Accessible.ignored: true
                                             onLineCountChanged: if (applicationList.currentItem === applicationResult && applicationDirectory.opened)
                                                 Qt.callLater(shellWindow.recordSwitcherUi)
@@ -1408,8 +1411,8 @@ ApplicationWindow {
                                         Label {
                                             id: resultDetail
                                             text: applicationResult.detailText
-                                            visible: text.length > 0
-                                                || (!applicationDirectory.shortActions && !applicationResult.systemAction)
+                                            visible: (!applicationDirectory.shortAppResults || resultTitle.lineCount < 2)
+                                                && (text.length > 0 || (!applicationDirectory.shortActions && !applicationResult.systemAction))
                                             textFormat: Text.PlainText
                                             Layout.fillWidth: true
                                             elide: Text.ElideRight
