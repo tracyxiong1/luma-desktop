@@ -650,16 +650,24 @@ async function retireLease(connectionLease) {
   } catch { /* The transport's own deadline remains in force when HTTP also fails. */ }
 }
 
-function offerReconnect() {
-  reconnect.disabled = false;
+function focusReconnect() {
   const active = document.activeElement;
   // A closed dialog can retain its active descendant until focusout is delivered.
   const closedDialog = active?.closest('dialog:not([open])');
-  if (document.hasFocus() && !document.querySelector('dialog[open]') &&
+  if (!document.hidden && document.hasFocus() && !document.querySelector('dialog[open]') &&
       (!active || active === document.body || active.matches(':disabled') || closedDialog)) {
     // Let focus scroll the button into view in a narrow toolbar.
     reconnect.focus();
   }
+}
+
+function offerReconnect() {
+  reconnect.disabled = false;
+  focusReconnect();
+}
+
+function focusReconnectOnReturn() {
+  if (!rfb && !reconnect.disabled) focusReconnect();
 }
 
 function connectionLost(client, connectionLease, reason, details) {
@@ -1449,7 +1457,11 @@ for (const button of shortcutPanel.querySelectorAll('[data-shortcut]')) {
 // noVNC registers a bubbling blur handler that also calls _allKeysUp(). Run
 // cancellation first and empty that key list before its handler can run.
 window.addEventListener('blur', event => release(event.target === window || event.target === rfb?._canvas), true);
-document.addEventListener('visibilitychange', () => { if (document.hidden) release(); }, true);
+window.addEventListener('focus', focusReconnectOnReturn);
+document.addEventListener('visibilitychange', () => {
+  if (document.hidden) release();
+  else focusReconnectOnReturn();
+}, true);
 // A browser can miss focus loss or the hardware release while another window
 // owns focus. Reconcile at the next trusted event, before noVNC handles it.
 for (const type of ['keydown', 'keyup', 'pointermove', 'pointerdown', 'pointerup']) {
