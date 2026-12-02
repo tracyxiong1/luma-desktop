@@ -452,7 +452,9 @@ ApplicationWindow {
         color: theme.tokens.colors.transparent
         border.width: 2
         border.color: theme.tokens.colors.focus
+        // A pointer menu can return Qt focus to an otherwise empty Dock.
         visible: desktop.rootFocused && parent.activeFocus
+            && (desktop.dockKeyboard.active || parent.visualFocus)
         Rectangle {
             anchors.fill: parent
             anchors.margins: theme.tokens.space.xxs

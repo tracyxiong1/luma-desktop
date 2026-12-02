@@ -7,7 +7,7 @@ from pathlib import Path
 import runpy
 import tempfile
 
-from PIL import Image, ImageChops
+from PIL import Image, ImageChops, ImageColor
 
 from application_model import install_fixture_entry
 from capture import capture
@@ -25,7 +25,7 @@ SETTINGS = 'org.luma.Settings'
 COLOR = (226, 39, 161)
 
 
-def exercise(desk, scale, preference, marker, record, *, settings_round_trip, empty_desktop):
+def exercise(desk, scale, preference, marker, record, *, settings_round_trip, empty_desktop, focus_color):
     def ui():
         return SESSION['read'](desk.run/'shell-state.json').get('switcher_ui', {})
 
@@ -61,16 +61,38 @@ def exercise(desk, scale, preference, marker, record, *, settings_round_trip, em
     work_area = desk.state()['outputs'][0]['work_area']
     offset = panel['geometry_offset']
     x, y = panel['x']-offset['x']+box['x'], panel['y']-offset['y']+box['y']
-    hover = (x + box['width']/2, y + box['height']/2)
+    # Keep the rendered pointer below the image while it remains over the button.
+    hover = (x + box['width']/2, y + box['height'] - 5)
     crop = tuple(round(value*scale) for value in (x, y, x+box['width'], y+box['height']))
 
-    def icon_pixels():
+    def capture_crop():
         frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
-        rgb = frame.crop(crop).convert('RGB')
-        diff = ImageChops.difference(rgb, Image.new('RGB', rgb.size, COLOR))
+        return frame.crop(crop)
+
+    def color_pixels(rgb, color):
+        diff = ImageChops.difference(rgb, Image.new('RGB', rgb.size, color))
         red, green, blue = diff.split()
         return ImageChops.lighter(red, ImageChops.lighter(green, blue)).point(
             lambda value: 255 if value <= 4 else 0).getbbox()
+
+    def magnified_pixels(normal):
+        def grown():
+            pixels = color_pixels(capture_crop(), COLOR)
+            if (pixels and pixels[2]-pixels[0] >= 1.25*(normal[2]-normal[0])
+                    and pixels[3]-pixels[1] >= 1.25*(normal[3]-normal[1])
+                    and abs(pixels[3]-normal[3]) <= 1):
+                return pixels
+            return None
+
+        try:
+            return wait(grown, 'the visible icon grows upward by at least 25 percent')
+        except AssertionError as error:
+            frame = capture_crop()
+            frame.save(desk.run/'dock-magnification-failure.png')
+            latest = color_pixels(frame, COLOR)
+            outline = color_pixels(frame, focus_color)
+            raise AssertionError(f'{error}; original={normal}, latest={latest}, '
+                                 f'focus_outline={outline}, last_reported_scale={entry().get("icon_scale")}') from error
 
     if settings_round_trip:
         assert 'dock_magnification' not in SESSION['read'](preference)
@@ -108,15 +130,12 @@ def exercise(desk, scale, preference, marker, record, *, settings_round_trip, em
     move(*outside)
     wait(lambda: ui().get('dock_magnification'), 'the independent Shell adopts the preference')
     bottom = round((panel['y']-offset['y']+entry()['icon_bottom'])*scale)-crop[1]
-    normal = wait(lambda: pixels if (pixels := icon_pixels()) and abs(pixels[3]-bottom) <= 1 else None,
+    normal = wait(lambda: pixels if (pixels := color_pixels(capture_crop(), COLOR))
+                  and abs(pixels[3]-bottom) <= 1 else None,
                   'the real unscaled fixture icon is painted at its updated position')
     assert entry()['icon_scale'] == 1
     move(*hover)
-    wait(lambda: entry().get('icon_scale', 0) >= 1.3, 'the hovered icon grows')
-    large = wait(lambda: pixels if (pixels := icon_pixels()) and pixels[2]-pixels[0] >=
-                 1.25*(normal[2]-normal[0]) else None, 'the actual icon pixels become wider')
-    assert large[3]-large[1] >= 1.25*(normal[3]-normal[1]), (normal, large)
-    assert abs(large[3]-normal[3]) <= 1, (normal, large)
+    large = magnified_pixels(normal)
     assert entry()['geometry'] == box and desk.state()['outputs'][0]['work_area'] == work_area
     record('the rendered icon grows above its caption with stable hit target and work area',
            normal=normal, magnified=large, dock_button=box)
@@ -134,18 +153,27 @@ def exercise(desk, scale, preference, marker, record, *, settings_round_trip, em
     move(*outside)
     wait(lambda: desk.control.request('metrics')['pointer_window'] != panel['id'],
          'the compositor moves the pointer out of the Dock')
-    wait(lambda: icon_pixels() == normal, 'the original icon pixels return')
-    move(hover[0]-4, hover[1]+5)
+    wait(lambda: color_pixels(capture_crop(), COLOR) == normal, 'the original icon pixels return')
+    move(hover[0]-4, hover[1]-3)
     wait(lambda: desk.control.request('metrics')['pointer_window'] == panel['id'],
          'the compositor routes the pointer back to the Dock')
     move(*hover)
-    wait(lambda: entry()['icon_scale'] >= 1.3, 'moving back to the same icon reenables magnification')
+    returned = magnified_pixels(normal)
+    assert color_pixels(capture_crop(), focus_color) is None, 'pointer reentry paints a keyboard focus outline'
     desk.send('key', 'Super_L+F6')
-    wait(lambda: desk.state()['dock_keyboard']['active'] and entry()['icon_scale'] == 1,
+    wait(lambda: desk.state()['dock_keyboard']['active'] and color_pixels(capture_crop(), COLOR) == normal,
          'real Dock keyboard navigation restores the normal icon size')
+    if empty_desktop:
+        desk.send('key', 'End')
+        wait(lambda: ui().get('dock_focus') == entry()['key'], 'End focuses the only app')
+        def focused_frame():
+            frame = capture_crop()
+            return color_pixels(frame, focus_color) if color_pixels(frame, COLOR) == normal else None
+        outline = wait(focused_frame, 'the focused icon is normal size with a visible keyboard outline')
+        record('the keyboard focus outline remains visible on the pinned app', outline=outline)
     desk.send('key', 'Escape')
     wait(lambda: not desk.state()['dock_keyboard']['active'], 'Escape leaves Dock keyboard navigation')
-    record('keyboard navigation suppresses the pointer effect until Escape')
+    record('keyboard navigation suppresses the pointer effect until Escape', magnified_again=returned)
     assert desk.control.request('metrics')['pointer_window'] == panel['id']
     desk.send('click', 1)
     wait(marker.is_file, 'the first click without moving after Escape launches the pinned target')
@@ -191,6 +219,7 @@ def main():
             result['installed_bundle'] = {k: bundle[k] for k in ('name', 'commit', 'profile')}
         profile_name = bundle['profile'] if bundle else 'release'
         result['shell_sha256'] = hashlib.sha256((product/'shell/Shell.qml').read_bytes()).hexdigest()
+        focus_color = ImageColor.getrgb(SESSION['read'](product/'ui/tokens.json')['colors']['light']['focus'])
         with tempfile.TemporaryDirectory(prefix='luma-dock-magnification-') as private:
             home, profile, icon, marker = (Path(private)/name for name in ('home', 'profile', 'icon.png', 'launched'))
             home.mkdir(mode=0o700)
@@ -219,7 +248,8 @@ def main():
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
                     exercise(SESSION['Desktop'](run, session, control, remote), args.scale, preference, marker,
-                             record, settings_round_trip=args.settings, empty_desktop=args.empty_desktop)
+                             record, settings_round_trip=args.settings, empty_desktop=args.empty_desktop,
+                             focus_color=focus_color)
                 finally:
                     if remote:
                         remote.close(control)
