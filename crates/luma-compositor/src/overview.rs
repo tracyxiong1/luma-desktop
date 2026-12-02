@@ -16,6 +16,8 @@ const PRIMARY_BUTTON: u32 = 0x110;
 const DRAG_DISTANCE: f64 = 8.0;
 const STATUS_HEIGHT: i32 = 62;
 const WORKSPACE_BUTTON_PITCH: i32 = 32;
+const KEY_HOME: u32 = 110;
+const KEY_END: u32 = 115;
 
 fn status_layout(output_width: i32, workspaces: usize) -> ((i32, i32), i32) {
     let width = (output_width - 32).clamp(1, 560);
@@ -289,7 +291,11 @@ impl Scene {
             114 => Some((true, 1)),
             _ => None,
         };
-        let next = if let Some((horizontal, sign)) = direction {
+        let next = if code == KEY_HOME {
+            self.slots.iter().position(Option::is_some)
+        } else if code == KEY_END {
+            self.slots.iter().rposition(Option::is_some)
+        } else if let Some((horizontal, sign)) = direction {
             let Some(origin) = self.card_rect(current) else {
                 return;
             };
@@ -818,7 +824,7 @@ impl Luma {
             }
             9 => self.cancel_overview(),
             36 | 104 => self.accept_overview(selected),
-            23 | 111 | 113 | 114 | 116 if !scene.slots.is_empty() => {
+            KEY_HOME | KEY_END | 23 | 111 | 113 | 114 | 116 if !scene.slots.is_empty() => {
                 self.step_overview(code, shift);
             }
             _ if logo && Scope::shortcut(code).is_some() => self.cancel_overview(),

@@ -642,6 +642,46 @@ def exercise_dual(desk, backend, record):
     record('both displays present the live window assigned to them in one overview', pixels=frames,
            secondary_buffer=moved['buffer'])
 
+    def painted_selection(identity, display_number):
+        def painted():
+            model = overview()
+            if not model or model['selected_slot'] is None or model['slots'][model['selected_slot']]['window'] != identity:
+                return None
+            summary = state().get('overview', {}).get('selection')
+            if not summary or summary['display'] != display_number or summary['name'] != window(identity)['title']:
+                return None
+            row = slot(model, identity)
+            x, y = host_point(row['output'], row['x'] + 1, row['y'] + row['height']/2)
+            image = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+            color = image.getpixel((x, y))
+            return dict(window=identity, display=display_number, geometry=row, border=color) if color[2] > 230 else None
+
+        return wait(painted, f'the selected window is painted on display {display_number}')
+
+    assert [row['window'] for row in view['slots']] == [first, second]
+    desk.send('key', 'End')
+    last = painted_selection(second, 2)
+
+    def resize_canvas(height):
+        if desk.remote:
+            desk.remote.configure_output(1280, height * 4 // 5, 1.25)
+        else:
+            desk.send('windowsize', '--sync', desk.session['host_window'], 1600, height)
+        wait(lambda: len(rows := outputs()) == 2 and all(
+            row['physical_height'] == height and row['configuration_id'] == row['presented_configuration_id']
+            for row in rows), 'the mixed-scale canvas presents the new height')
+
+    resize_canvas(700)
+    compact = painted_selection(second, 2)
+    assert compact['geometry'] != last['geometry']
+    desk.send('key', 'Home')
+    initial = painted_selection(first, 1)
+    resize_canvas(900)
+    painted_selection(first, 1)
+    assert active() == first
+    record('Home and End select the first and last live windows across a dual-output resize',
+           first=initial, last=last, resized_selection=compact)
+
     launch = wait(lambda: next((item for item in helpers.read(run/'application-service-state.json').get('launches', [])
                               if item['desktop_id'] == APP+'.desktop' and item['pid'] == source['pid']), None),
                   'real fixture process directory')
@@ -709,12 +749,16 @@ def exercise_dual(desk, backend, record):
         release()
         assert window(second)['workspace'] == '1'
         frames = samples('secondary-withdrawn', [(slot(view, second), 2, second)])
+        desk.send('key', 'End')
+        remaining = painted_selection(second, 1)
+        desk.send('key', 'Home')
+        assert painted_selection(second, 1) == remaining
         output_change('/output/secondary', connected=True)
         view = wait(lambda: model if (model := overview()) and model['outputs'] == [left, right]
                     and outputs()[1]['rotation'] == 90 else None, 'replug publishes a fresh rotated board')
         assert view['drag'] is None and slot(view, second)['output'] == left
         record('unplug and replug retain the original window, rebuild the output scene and revoke the old release',
-               pixels=frames)
+               pixels=frames, endpoint_after_unplug=remaining)
 
     desktop_one_focus = active()
     desk.send('mousemove', *point(target(view, right)), 'click', 1)
@@ -736,6 +780,7 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--xwayland', action='store_true')
     parser.add_argument('--dual-output', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = ROOT/'.local/verification'/f'window-overview-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run = base/'home', base/'session'
@@ -758,13 +803,23 @@ def main():
     references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     original = [path_identity(path) for path in references]
     try:
+        product, bundle, launch = ROOT, None, helpers.launch
+        if args.installed_bundle:
+            product, bundle, launch = helpers.installed_launch(*args.installed_bundle)
+            result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
         flags = ['--with-x11'] if args.xwayland else []
+        if bundle:
+            flags += ['--profile', bundle['profile']]
         if args.dual_output:
             flags += ['--with-virtual-dual-output', '--virtual-secondary-scale', '1.5']
             if not args.remote_input:
                 flags += ['--max-output-size', '3200x2400']
-        with helpers.launch(run, home, base/'profile', remote=args.remote_input,
-                            extra_args=flags) as (process, session):
+        with launch(run, home, base/'profile', remote=args.remote_input,
+                    extra_args=flags) as (process, session):
+            if bundle:
+                assert Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True) == (
+                    product/'target'/bundle['profile']/'luma-compositor')
+                assert Path('/proc', str(session['shell_pid']), 'cwd').resolve(strict=True) == product
             result['running_core_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
