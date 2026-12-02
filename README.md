@@ -80,7 +80,7 @@ System Settings 的 **Default Apps** 页面可按类型搜索、选择并保存�
 
 在启动器输入 `? 报告` 可查找同名或部分匹配的文件和文件夹。结果显示所在目录。选中结果后，在 **Open With** 确认打开。[文件名搜索验证](docs/verification/2026-11-20-m3-file-search.md)
 
-矮屏上，文件名和正文搜索使用紧凑的结果区，**Open With** 也会给应用列表和确认按钮留出空间。选中文件后可保持当前桌面尺寸，直接在 **Open With** 确认。[矮屏打开文件验证](docs/verification/2026-11-20-m3-file-search.md#矮屏搜索与打开文件)
+矮屏上，文件名和正文搜索使用紧凑的结果区，**Open With** 也会给应用列表和确认按钮留出空间。在 320×240 下，聚焦结果可展示两行文件名及所在目录。进入 **Open With** 后可用 Home 和 End 选择应用，再确认打开。[矮屏打开文件验证](docs/verification/2026-11-20-m3-file-search.md#文件搜索与打开方式在-320240-下)
 
 文件名索引分批扫描目录。单次查询最多显示 64 条，结果有截断时会显示 **Search limits reached**，可继续缩小关键词。在原生与认证 RFB 会话中已用 32,000 个文件的目录验证。[大目录验证](docs/verification/2026-11-20-m3-large-file-search.md)
 
