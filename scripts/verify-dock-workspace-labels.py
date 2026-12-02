@@ -156,21 +156,33 @@ def exercise_minimized_recovery(desk, accessibility, cleanup, record, orca):
     expected = f"{second['title']}, Desktop 2, Minimized"
     if orca:
         orca.start(key_echo=False)
+        subscriptions = {'object:statechanged:focused', 'window:activate'}
+        wait(lambda: subscriptions <= {value.casefold().replace('-', '').rstrip(':')
+                                       for value in accessibility.request('registered_event_types')},
+             'Orca has subscribed to actual focus and activation events')
 
     def focused_row(probe):
         checkpoint = orca.checkpoint() if orca else None
         menu, opened, _ = open_window_menu(desk.control, desk.run, first['id'], desk.send)
         assert len(opened['items']) == 2
         target = str(second['id'])
-        desk.send('key', 'Home' if opened['items'][0]['window'] == target else 'End')
-        row = wait(lambda: next((item for item in (menu() or {}).get('items', [])
-                                 if item['window'] == target and item['focused']), None),
-                   'the minimized Desktop 2 window row has focus')
+
+        def focused():
+            return next((item for item in (menu() or {}).get('items', []) if item['focused']), None)
+
+        row = wait(focused, 'a window row has focus')
+        if row['window'] != target:
+            if orca:
+                orca.hear(checkpoint, f"{first['title']}, Desktop 1", exact=True)
+                checkpoint = orca.checkpoint()
+            desk.send('key', 'Down')
+            row = wait(lambda: (item := focused()) and item['window'] == target and item,
+                       'the minimized Desktop 2 window row has focus')
         assert row['title'] == f"↙ {second['title']}" and row['workspace_label'] == 'Desktop 2'
         node = wait(lambda: next((item for item in probe.snapshot() if item.get('role') == 'menu item'
                                   and {'focused', 'showing', 'visible'} <= set(item.get('states', []))), None),
                     'AT-SPI sees focus on the window row')
-        speech = orca.hear(checkpoint, expected) if orca else None
+        speech = orca.hear(checkpoint, expected, exact=True) if orca else None
         return menu, opened['opening'], dict(name=node['name'], speech=speech)
 
     _, opening, before = focused_row(accessibility)
