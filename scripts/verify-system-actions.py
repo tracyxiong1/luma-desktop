@@ -25,7 +25,7 @@ ROOT = Path(__file__).resolve().parents[1]
 HELPERS = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 
 
-def exercise(desk, record, preference):
+def exercise(desk, record, preference, *, short_output=None):
     send, run = desk.send, desk.run
 
     def shell():
@@ -59,10 +59,12 @@ def exercise(desk, record, preference):
         query(query_text)
         wait(lambda: matches(key), 'original action result '+key)
 
-    def apply(label, operation, expected, *, click=False, assist=None, feedback_suffix=''):
+    def apply(label, operation, expected, *, click=False, point=None, assist=None, feedback_suffix=''):
         previous = (shell().get('system_actions', {}).get('last') or {}).get('action_id')
         if assist:
-            assist.press(label)
+            assist.press(label, 'list item')
+        elif point is not None:
+            send('mousemove', *point, 'click', 1)
         elif click:
             box = wait(lambda: shell()['switcher_ui']['catalog_actions']['result'], 'real selected action geometry')
             desk.click(wait(dock, 'Dock owning Launcher placement'), box)
@@ -82,6 +84,111 @@ def exercise(desk, record, preference):
         return result
 
     notes = wait(lambda: desk.window('org.luma.Probe'), 'original Notes')
+    if short_output is not None:
+        narrow = (640, 480) if desk.remote else (320, 280)
+
+        def resize(width, height):
+            if desk.remote:
+                desk.remote.configure_output(width, height, 1)
+            else:
+                send('windowsize', '--sync', desk.session['host_window'], width, height)
+
+            def presented():
+                output, = desk.state()['outputs']
+                return ((output['width'], output['height']) == (width, height)
+                        and output['configuration_id'] == output['presented_configuration_id']
+                        and shell().get('top_panel', {}).get('width') == width)
+
+            wait(presented, 'the new standalone output size is presented')
+
+        def visible_action(opening, key, step):
+            def focused():
+                view = shell()
+                ui = view['switcher_ui']
+                row = ui['catalog_actions']
+                if (row['opening'] != opening or row['result_desktop_id'] != key
+                        or not row.get('result_focused') or not ui['catalog_popup_native_focused']):
+                    return None
+                popup = desk.control.request('metrics')['shell_popup_geometry']
+                tray = dock()
+                output = view['state']['outputs'][0]
+                if (not popup or not tray or popup['height'] != min(484, tray['y'] - 36)
+                        or not 0 <= popup['x'] < popup['x'] + popup['width'] <= output['width']
+                        or not 28 <= popup['y'] < popup['y'] + popup['height'] <= tray['y']):
+                    return None
+                box = row['result_popup_geometry']
+                short_output[step] = dict(popup=popup, row=row)
+                if (row['result_in_view'] and box and box['enabled'] and not row['result_title']['truncated']
+                        and 0 <= box['x'] < box['x'] + box['width'] <= popup['width']
+                        and 0 <= box['y'] < box['y'] + box['height'] <= popup['height']):
+                    return (round(popup['x'] + box['x'] + box['width']/2),
+                            round(popup['y'] + box['y'] + box['height']/2))
+
+            return wait(focused, f'the focused desktop action fully fits after {step}')
+
+        resize(1280, 800)
+        action('> switch desktop 4', 'system:workspace.4')
+        opening = shell()['switcher_ui']['catalog_actions']['opening']
+        send('key', 'Down')
+        visible_action(opening, 'system:workspace.4', 'wide')
+        resize(*narrow)
+        point = visible_action(opening, 'system:workspace.4', 'short')
+        assert shell()['catalog_query'] == '> switch desktop 4'
+        if not desk.remote:
+            access = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+            actor = access(desk.session, run)
+            try:
+                actor.node('Desktop Actions', 'dialog')
+                actor.node('Search desktop actions', 'text')
+                actor.node('Switch to Desktop 4', 'list item', focused=True)
+                record('the short popup exposes the desktop action dialog, search and focused row to AT-SPI')
+            finally:
+                actor.close()
+            capture(desk.session['display'], desk.session['xauthority'],
+                    run/'short-desktop-action.png', desk.session['host_window'])
+        reply = apply('Switch to Desktop 4', 'switch', lambda s: s['active'] == '4',
+                      point=None if desk.remote else point)
+        assert reply['action']['workspace'] == '4'
+        record('the same selected action stays visible through resize and switches only to Desktop 4')
+
+        action('> undo', 'system:undo')
+        opening = shell()['switcher_ui']['catalog_actions']['opening']
+        send('key', 'Down')
+        visible_action(opening, 'system:undo', 'undo')
+        reply = apply('Undo Switch to Desktop 4', 'switch', lambda s: s['active'] == '1')
+        assert reply['action']['workspace'] == '1'
+        wait(lambda: (window := desk.window('org.luma.Probe')) and window['id'] == notes['id'],
+             'the original Notes returns after undo')
+        record('the visible Undo result returns to Desktop 1 and the same Notes window')
+
+        action('> turn on do not disturb', 'system:dnd.on')
+        opening = shell()['switcher_ui']['catalog_actions']['opening']
+        previous = shell()['system_actions']['last']['action_id']
+        send('key', 'Down')
+        visible_action(opening, 'system:dnd.on', 'quiet_before')
+        send('key', 'Return')
+
+        def quiet_applied():
+            view = shell()['system_actions']
+            last = view['last'] or {}
+            return (last.get('action_id') != previous and last.get('notification_status') == 'applied'
+                    and last['action'] == {'type': 'notification_quiet', 'enabled': True}
+                    and last['consumed'] and 'Do Not Disturb is on.' in view['feedback'])
+
+        wait(quiet_applied, 'the original notification action was acknowledged and reports its state')
+        assert preference.read_bytes() == b'1\n'
+        visible_action(opening, 'system:dnd.on', 'quiet_after')
+        after = short_output['quiet_after']
+        status = after['row']['status_popup_geometry']
+        assert status['visible']
+        assert 0 <= status['x'] < status['x'] + status['width'] <= after['popup']['width']
+        assert 0 <= status['y'] < status['y'] + status['height'] <= after['popup']['height']
+        if not desk.remote:
+            capture(desk.session['display'], desk.session['xauthority'],
+                    run/'short-desktop-action-feedback.png', desk.session['host_window'])
+        record('Do Not Disturb reports its outcome in the same short popup with the original action still visible')
+        return
+
     query('> switch desktop 99')
     wait(matches, 'nonexistent desktop does not resolve to a command')
     send('key', 'Return')
@@ -179,7 +286,7 @@ def exercise(desk, record, preference):
         action('> ' + label.lower(), 'system:dnd.' + verb.lower())
         previous = (shell()['system_actions'].get('last') or {}).get('action_id')
         if assist is not None:
-            assist.press(label)
+            assist.press(label, 'list item')
         elif click:
             box = wait(lambda: shell()['switcher_ui']['catalog_actions']['result'], 'notification action geometry')
             desk.click(wait(dock, 'Dock owning the notification action'), box)
@@ -340,6 +447,7 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--short-output', action='store_true', help='shrink a live desktop action and execute its visible undo')
     args = parser.parse_args()
     base = ROOT/'.local/verification'/f'system-actions-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, run, profile = base/'home', base/'session', base/'profile'
@@ -361,7 +469,8 @@ def main():
         product, bundle = releases.validate(name)
         options = dict(session_root=product, launcher=[sys.executable, str(ROOT/'scripts/releasectl.py'),
                        '--store', str(releases.store), 'launch', '--bundle', name, '--'])
-    result = dict(passed=False, remote=args.remote_input, checks=[], source_sha256={
+    result = dict(passed=False, remote=args.remote_input, checks=[], short_output={} if args.short_output else None,
+                  source_sha256={
         str(p.relative_to(ROOT)): hashlib.sha256((product/p.relative_to(ROOT)).read_bytes()).hexdigest()
         for p in paths})
     if bundle:
@@ -385,7 +494,7 @@ def main():
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
                     exercise(HELPERS['Desktop'](run, session, control, remote), record,
-                             profile/'config/luma/notification-quiet')
+                             profile/'config/luma/notification-quiet', short_output=result['short_output'])
                 finally:
                     if remote:
                         remote.close(control)
@@ -393,7 +502,8 @@ def main():
         if bundle:
             assert releases.validate(name) == (product, bundle)
             result['installed_bundle']['sealed_after_run'] = True
-        exercise_preference_revision(product, base/'broker-fixture/notification-quiet', record)
+        if not args.short_output:
+            exercise_preference_revision(product, base/'broker-fixture/notification-quiet', record)
         record('the isolated session shuts down with its reference display untouched')
         result['passed'] = True
     except Exception as error:

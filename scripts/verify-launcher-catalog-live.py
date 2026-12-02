@@ -255,7 +255,7 @@ def exercise_accessible_context(desk, record, evidence):
         for query, heading, field in (
             ('?', 'Search Files', 'Search filenames'),
             ('??', 'Search File Contents', 'Search document text'),
-            ('>', 'Desktop Actions', 'Search applications'),
+            ('>', 'Desktop Actions', 'Search desktop actions'),
             ('>>', 'Review Automation', 'Edit automation instructions'),
             ('', 'Applications', 'Search applications'),
         ):

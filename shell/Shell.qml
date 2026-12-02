@@ -757,8 +757,7 @@ ApplicationWindow {
                         launcherButton, shellWindow.launcherPopupWidth, shellWindow.launcherPopupHeight)
                     readonly property bool compactLayout: width < 360
                     readonly property bool shortLayout: height < 260
-                    readonly property bool inlineSearch: shortLayout && searchMode !== "system"
-                        && !showingActions && !automationMode
+                    readonly property bool inlineSearch: shortLayout && !showingActions && !automationMode
                     padding: theme.tokens.space.section
                     topPadding: shortLayout ? theme.tokens.space.xs : padding
                     bottomPadding: topPadding
@@ -818,6 +817,7 @@ ApplicationWindow {
                             result_title: item ? item.titleSnapshot() : null,
                             result: item ? shellWindow.buttonGeometry(item, opened) : null,
                             result_popup_geometry: surface && opened ? shellWindow.buttonGeometry(item, true, surface) : null,
+                            status_popup_geometry: surface && opened ? shellWindow.buttonGeometry(catalogStatus, true, surface) : null,
                             result_focused: item !== null && item.activeFocus,
                             result_viewport: shellWindow.buttonGeometry(applicationList, opened),
                             result_in_view: item !== null && item.y >= applicationList.contentY
@@ -1027,7 +1027,8 @@ ApplicationWindow {
                                 readOnly: applicationDirectory.automationMode && applicationDirectory.automation.status === "running"
                                 placeholderText: "Search apps, > actions, >> plans, ? files, ?? text"
                                 Accessible.name: applicationDirectory.automationMode ? "Edit automation instructions"
-                                    : desktop.directory.fileMode ? applicationDirectory.fileSearchName : "Search applications"
+                                    : desktop.directory.fileMode ? applicationDirectory.fileSearchName
+                                    : desktop.directory.systemMode ? qsTr("Search desktop actions") : "Search applications"
                                 Accessible.description: applicationDirectory.automationMode ? "Edit the instructions to update the preview."
                                     : "Type two greater-than signs for automation, one for desktop actions, one question mark for filenames, or two for document text."
                                 readonly property bool emptyResults: applicationDirectory.opened && !applicationDirectory.automationMode
