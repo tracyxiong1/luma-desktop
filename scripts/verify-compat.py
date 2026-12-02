@@ -6,6 +6,7 @@ import hashlib
 import json
 import os
 from pathlib import Path
+import re
 import signal
 import subprocess
 import sys
@@ -27,6 +28,8 @@ parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
 parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
 parser.add_argument('--gtk-paste-rounds', type=int, default=1,
                     help='repeat GTK to Chromium clipboard transfer with a new value each round')
+parser.add_argument('--gtk-paste-trace', action='store_true',
+                    help='verify protocol and DOM evidence for each GTK paste, ending with Chinese when IME is on')
 args = parser.parse_args()
 if args.gtk_paste_rounds < 1:
     parser.error('--gtk-paste-rounds must be positive')
@@ -53,12 +56,67 @@ if not args.native_only:
     flags += ['--with-x11']
 if args.remote_input:
     flags += ['--with-remote']
-process = subprocess.Popen([*launcher, *flags, '--output-dir', str(run)],
-                           cwd=ROOT, stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
+environment = os.environ.copy()
+if args.gtk_paste_trace:
+    environment.update(LUMA_CHROMIUM_INPUT_TRACE='1', LUMA_CLIENT_WAYLAND_DEBUG='client')
+process = subprocess.Popen([*launcher, *flags, '--output-dir', str(run)], cwd=ROOT, env=environment,
+                           stdout=subprocess.PIPE, stderr=subprocess.PIPE, start_new_session=True)
 session = None
 remote = None
 display_pins = ExitStack()
 displays = {}
+paste_progress = None
+
+
+def trace_lines(client, offset):
+    path = run/f'{client}.log'
+    with path.open('rb') as handle:
+        end = handle.seek(0, os.SEEK_END)
+        handle.seek(max(offset, end-256*1024))
+        return handle.read(end-handle.tell()).decode(errors='replace').splitlines()
+
+
+def paste_trace(offsets, text):
+    gtk = '\n'.join(trace_lines('gtk', offsets['gtk']))
+    chrome = trace_lines('chromium', offsets['chromium'])
+    sources = re.findall(r'\.set_selection\(wl_data_source([@#]\d+),', gtk)
+    if not sources:
+        return None
+    mimes = re.findall(r'wl_data_source'+re.escape(sources[-1])+r'\.send\("([^"]+)"', gtk)
+    selected = None
+    receive = None
+    key = None
+    decoder = json.JSONDecoder()
+    for line in chrome:
+        if 'wl_data_device' in line and '.selection(' in line:
+            match = re.search(r'\.selection\(wl_data_offer([@#]\d+)\)', line)
+            selected = match[1] if match else None
+        request = re.search(r'wl_data_offer([@#]\d+)\.receive\("([^"]+)"', line)
+        if request and request[1] == selected and request[2] in mimes:
+            receive = request.groups()
+        if 'LUMA_PROBE_INPUT ' not in line:
+            continue
+        try:
+            event, _ = decoder.raw_decode(line.split('LUMA_PROBE_INPUT ',1)[1])
+        except ValueError:
+            continue  # The browser may still be appending the final log line.
+        if event.get('target') != 'entry' or not event['entryFocused'] or not event['documentFocused']:
+            continue
+        if event['type']=='keydown' and event['code']=='KeyV':
+            key = event
+        if key and receive and event['type']=='input' and event.get('value')==text:
+            return dict(source=sources[-1], offer=receive[0], mime=receive[1],
+                        key_wall_ms=key['wallMs'], input_wall_ms=event['wallMs'])
+    return None
+
+
+def trace_on_failure(offsets):
+    protocol = ('wl_keyboard', 'wl_data_source', 'wl_data_offer', '.selection(', '.set_title(')
+    return {
+        client: [line for line in trace_lines(client, offset)
+                 if ('LUMA_PROBE_INPUT ' in line or any(event in line for event in protocol))][-48:]
+        for client, offset in offsets.items()
+    }
 
 def record(name, **details):
     result['checks'].append(dict(name=name, passed=True, **details))
@@ -109,6 +167,21 @@ try:
 
             connection.callback(retire_remote)
 
+        def capture_paste_failure(_error_type, error, _traceback):
+            if error is None or not paste_progress:
+                return
+            result['gtk_paste_failure'] = paste_progress
+            if not args.gtk_paste_trace:
+                return
+            try:
+                paste_progress['trace'] = trace_on_failure(paste_progress['offsets'])
+                paste_progress['active_windows'] = [w['id'] for w in control.state()['state']['windows'] if w['active']]
+                paste_progress['clipboard_generation'] = control.request('metrics')['clipboard_generation']
+            except Exception as trace_error:
+                paste_progress['snapshot_error'] = str(trace_error)
+
+        connection.push(capture_paste_failure)
+
         def windows():
             return control.state()['state']['windows']
 
@@ -123,7 +196,8 @@ try:
         def copy_selection():
             generation = control.request('metrics')['clipboard_generation']
             ev('key', 'ctrl+a', 'ctrl+c')
-            wait(lambda: control.request('metrics')['clipboard_generation'] > generation, 'client owns clipboard')
+            return wait(lambda: current if (current := control.request('metrics')['clipboard_generation']) > generation
+                        else None, 'client owns clipboard')
 
         def click_widget(kind, title, name):
             w = window(title)
@@ -141,23 +215,50 @@ try:
         wait(lambda: any(w['role'] == 'shell' for w in windows()), 'Shell')
         if not remote:
             ev('search', '--name', '^Luma Desktop$', 'windowfocus', '--sync')
+        chromium_identity = (chrome['id'], chrome['pid'], chrome['window_generation'])
         for index in range(args.gtk_paste_rounds):
             result['gtk_paste_iteration'] = index + 1
             text = f'GTK-to-Chromium-{index+1}' if args.gtk_paste_rounds > 1 else 'GTK-to-Chromium'
+            paste_progress = dict(round=index+1, step='type in GTK')
+            if args.gtk_paste_trace:
+                paste_progress['offsets'] = {client: (run/f'{client}.log').stat().st_size
+                                             for client in ('gtk','chromium')}
             activate(gtk)
             click_widget('gtk', 'Luma GTK Probe', 'entry')
-            if index:
-                ev('key', 'ctrl+a')
-            type_text(text, paced=True)
+            if args.gtk_paste_trace and args.with_ime and index+1 == args.gtk_paste_rounds:
+                ev('key', 'ctrl+a', 'BackSpace', 'ctrl+space')
+                type_text('nihao', paced=True)
+                wait(lambda: client_state('gtk').get('preedit','').replace(' ', '') == 'nihao',
+                     'the GTK editor shows the actual Fcitx preedit')
+                ev('key', 'space')
+                text = '你好'
+                wait(lambda: (state := client_state('gtk')).get('text') == text and not state.get('preedit'),
+                     'Fcitx commits the Chinese clipboard text in GTK')
+                ev('key', 'ctrl+space')
+            else:
+                if index:
+                    ev('key', 'ctrl+a')
+                type_text(text, paced=True)
             wait(lambda: client_state('gtk').get('text') == text, 'GTK real input')
             if not index:
                 capture(session['display'], session['xauthority'], run / 'gtk.png')
-            copy_selection()
+            paste_progress['step'] = 'publish GTK clipboard'
+            generation = copy_selection()
+            paste_progress['step'] = 'activate Chromium'
             activate(chrome)
             replace_text = ['ctrl+a'] if index else []
+            paste_progress['step'] = 'paste in Chromium'
             ev('mousemove', chrome['x'] + 120, chrome['y'] + 150, 'click', 1, 'key', *replace_text, 'ctrl+v')
             chrome = wait(lambda: window('Luma Chromium | ' + text), 'GTK to Chromium clipboard')
+            assert (chrome['id'], chrome['pid'], chrome['window_generation']) == chromium_identity
+            if args.gtk_paste_trace:
+                paste_progress['step'] = 'correlate clipboard messages and DOM input'
+                trace = wait(lambda: paste_trace(paste_progress['offsets'], text),
+                             'GTK sends the requested MIME and Chromium records the pasted text', 4)
+                result.setdefault('gtk_paste_trace', []).append(
+                    dict(round=index+1, clipboard_generation=generation, chromium_window=chrome['id'], **trace))
             result.setdefault('gtk_paste_values', []).append(text)
+            paste_progress = None
         capture(session['display'], session['xauthority'], run / 'chromium.png')
         record('GTK input and GTK -> Chromium clipboard' if remote else 'native GTK input and GTK -> Chromium clipboard',
                text=text, browser_sandbox_disabled=False)
