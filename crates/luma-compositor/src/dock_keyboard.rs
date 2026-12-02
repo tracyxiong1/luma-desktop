@@ -49,7 +49,7 @@ impl ShellEntryTarget {
 #[derive(Clone)]
 enum DockReturn {
     Original(Window),
-    Fallback,
+    Fallback(Window),
     Unfocused,
 }
 
@@ -57,7 +57,7 @@ impl DockReturn {
     fn original(&self) -> Option<&Window> {
         match self {
             Self::Original(window) => Some(window),
-            Self::Fallback | Self::Unfocused => None,
+            Self::Fallback(_) | Self::Unfocused => None,
         }
     }
 }
@@ -264,8 +264,10 @@ impl Luma {
         } else if saved.root.is_none() && dialog == Some(window) {
             self.cancel_dock_keyboard();
         } else if saved.target.original() == Some(window) {
-            // Resolve the next eligible app when the user leaves the Shell.
-            self.dock_keyboard.current.as_mut().unwrap().target = DockReturn::Fallback;
+            // Resolve another eligible window when the user leaves the Shell.
+            // An xdg role can remap before then without changing its identity.
+            self.dock_keyboard.current.as_mut().unwrap().target =
+                DockReturn::Fallback(window.clone());
         }
     }
 
@@ -304,10 +306,14 @@ impl Luma {
             DockReturn::Original(window) if self.popup_return_target_valid(window) => {
                 Some(window.clone())
             }
-            DockReturn::Original(_) | DockReturn::Fallback => self
+            DockReturn::Original(excluded) | DockReturn::Fallback(excluded) => self
                 .space
                 .elements()
-                .rfind(|window| self.popup_return_target_valid(window))
+                .rfind(|window| {
+                    *window != excluded
+                        && self.popup_return_target_valid(window)
+                        && &self.modal_target(window) != excluded
+                })
                 .cloned(),
             DockReturn::Unfocused => None,
         }

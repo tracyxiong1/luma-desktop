@@ -1,18 +1,21 @@
 #!/usr/bin/env python3
 """Verify delayed app windows after a user enters an existing Dock menu."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
 import runpy
 import select
+import subprocess
 import tempfile
 
 from application_model import install_fixture_entry
 from control_client import ControlClient
 from session_profile import SessionProfile
 from validation import path_identity, wait
-from validation_dock import open_window_menu
+from validation_dock import activate_window_menu, open_window_menu
+from validation_launch import build_fixture
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -116,10 +119,114 @@ def exercise(desk, result, record):
         wait(lambda: desk.window(PROBE) is None, 'the original window clears before starting a fresh process')
 
 
+def exercise_withdrawn_focus(desk, result, record):
+    binary, _ = build_fixture(desk.run.parent/'client-build')
+    diagnostic = desk.run/'focus-probe.json'
+    env = dict(os.environ, XDG_RUNTIME_DIR=desk.session['runtime'],
+               WAYLAND_DISPLAY=desk.session['wayland_display'], LUMA_MODAL_PROTOCOL_LOG=str(diagnostic))
+    env.pop('WAYLAND_SOCKET', None)
+    observations = result['focus_observations'] = []
+
+    with (desk.run/'focus-probe.log').open('wb') as log, subprocess.Popen(
+        [binary], env=env, stdin=subprocess.PIPE, stdout=log, stderr=subprocess.STDOUT,
+    ) as probe:
+        sequence = 0
+
+        def client():
+            assert probe.poll() is None, probe.returncode
+            return SESSION['read'](diagnostic)
+
+        def command(name):
+            nonlocal sequence
+            sequence += 1
+            probe.stdin.write((name+'\n').encode())
+            probe.stdin.flush()
+            wait(lambda: client().get('sequence') == sequence, 'the native fixture completes '+name)
+
+        def window(index):
+            return next((w for w in desk.state()['windows']
+                         if w['pid'] == probe.pid and w['mapped'] and w['buffer']
+                         and w['title'] == f'Luma Protocol {index}'), None)
+
+        def focus(index):
+            item = wait(lambda: window(index), 'the selected native window is mapped')
+            activate_window_menu(desk.control, desk.run, item['parent'] or item['id'], desk.send,
+                                 expected_window_id=item['id'])
+            wait(lambda: client()['keyboard'] == index and window(index)['active'],
+                 'the selected client receives actual keyboard focus')
+            return item
+
+        def counts():
+            return [w['keys'] for w in client()['windows'][:2]]
+
+        def borrow():
+            return desk.state()['dock_keyboard']
+
+        try:
+            wait(lambda: window(0), 'the first native role maps')
+            command('create 1 -1 0')
+            sibling = wait(lambda: window(1), 'the second native role maps')
+            for remaining in ('unchanged', 'sibling', 'modal', 'alone'):
+                original = focus(0)
+                before = counts()
+                if remaining == 'alone':
+                    command('destroy 1')
+                    wait(lambda: not window(1), 'the only other application window is gone')
+                    desk.send('keydown', 'Super_L', 'key', 'F6', 'keyup', 'Super_L')
+                    wait(lambda: borrow()['active'], 'the real Dock borrows the keyboard')
+                    menu = None
+                else:
+                    menu, opening, _ = open_window_menu(desk.control, desk.run, sibling['id'], desk.send)
+                assert borrow()['return_window'] == original['id']
+                if remaining != 'unchanged':
+                    command('hide 0')
+                    wait(lambda: not window(0), 'the original target withdraws from Dock')
+                    assert borrow()['active'] and borrow()['return_window'] is None
+                    command('show 0 1 1' if remaining == 'modal' else 'show 0 -1 0')
+                    remapped = wait(lambda: window(0), 'the original Wayland role remaps behind Dock')
+                    assert remapped['id'] == original['id'] and remapped['pid'] == original['pid']
+                    if remaining == 'modal':
+                        assert remapped['parent'] == sibling['id'] and remapped['modal_hint']
+                assert borrow()['active'] and client()['keyboard'] == -1
+                if menu:
+                    assert menu() and menu()['opening'] == opening['opening']
+                    desk.send('key', 'Escape')
+                    wait(lambda: not menu(), 'first Escape closes the same Dock menu')
+                    assert borrow()['active']
+                desk.send('key', 'Escape')
+                wait(lambda: not borrow()['active'], 'Escape releases the borrowed Dock keyboard')
+                observed = dict(case=remaining, original=original['id'], sibling=sibling['id'],
+                                active=[w['id'] for w in desk.state()['windows'] if w['active']],
+                                keyboard=client()['keyboard'], keys_before=before)
+                observations.append(observed)
+                expected_active = {'unchanged': [original['id']], 'sibling': [sibling['id']],
+                                   'modal': [], 'alone': []}[remaining]
+                assert observed['active'] == expected_active, observed
+                if remaining in ('modal', 'alone'):
+                    assert observed['keyboard'] == -1
+                    desk.send('key', 'x')
+                    focus(0)
+                    assert counts() == before
+                index = 1 if remaining == 'sibling' else 0
+                wait(lambda: client()['keyboard'] == index, 'the intended client owns the seat')
+                desk.send('key', 'y')
+                after = before.copy()
+                after[index] += 1
+                wait(lambda: counts() == after, 'only the intended client receives a new key')
+                observed.update(key_receiver=window(index)['id'], keys_after=after)
+                record(f'{remaining} focus after leaving the Dock')
+        finally:
+            if probe.poll() is None:
+                probe.terminate()
+            probe.wait(timeout=5)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--withdrawn-focus', action='store_true',
+                        help='remap the original return target while the Dock has keyboard focus')
     args = parser.parse_args()
     root = Path(tempfile.mkdtemp(prefix='dock-popup-launch-focus-', dir=ROOT/'.local/verification'))
     print(root, flush=True)
@@ -128,15 +235,17 @@ def main():
     product, bundle, launch = ROOT, None, SESSION['launch']
     if args.installed_bundle:
         product, bundle, launch = SESSION['installed_launch'](*args.installed_bundle)
-    result = dict(passed=False, remote_input=args.remote_input, checks=[])
+    result = dict(passed=False, remote_input=args.remote_input, checks=[], withdrawn_focus=args.withdrawn_focus,
+                  verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
     if bundle:
         result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
     references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
     before = [path_identity(path) for path in references]
     SessionProfile(profile).close()
-    install_fixture_entry(profile/'data', ENTRY, 'Launcher Probe',
-                          [ROOT/'.local/venv/bin/python', ROOT/'tests/clients/launcher_probe.py', '--no-window'],
-                          visible=True, app_ids=(PROBE,))
+    if not args.withdrawn_focus:
+        install_fixture_entry(profile/'data', ENTRY, 'Launcher Probe',
+                              [ROOT/'.local/venv/bin/python', ROOT/'tests/clients/launcher_probe.py', '--no-window'],
+                              visible=True, app_ids=(PROBE,))
 
     def record(name):
         result['checks'].append(name)
@@ -152,7 +261,11 @@ def main():
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
-                    exercise(SESSION['Desktop'](run, session, control, remote), result, record)
+                    desk = SESSION['Desktop'](run, session, control, remote)
+                    if args.withdrawn_focus:
+                        exercise_withdrawn_focus(desk, result, record)
+                    else:
+                        exercise(desk, result, record)
                 finally:
                     if remote:
                         remote.close(control)
