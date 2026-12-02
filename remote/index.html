@@ -34,6 +34,7 @@
       </select>
     </label>
     <button id="ime" disabled>中 / 英</button>
+    <button id="shortcut-open" type="button" aria-haspopup="dialog" disabled>发送快捷键</button>
     <button id="local-text-open" aria-haspopup="dialog" hidden disabled>本机输入</button>
     <button id="audio" disabled aria-pressed="false" aria-describedby="audio-status">播放声音</button>
     <label hidden title="适用于读屏和语音的低带宽单声道播放"><input id="audio-voice" type="checkbox" disabled>语音省流</label>
@@ -74,6 +75,16 @@
       </div>
     </div>
   </form>
+</dialog>
+<dialog id="shortcut-panel" aria-labelledby="shortcut-title">
+  <div class="dialog-heading">
+    <h2 id="shortcut-title">发送给当前远端应用</h2>
+    <form method="dialog"><button autofocus>取消</button></form>
+  </div>
+  <div class="dialog-body shortcut-actions">
+    <button type="button" data-shortcut="t">Ctrl+T</button>
+    <button type="button" data-shortcut="w">Ctrl+W</button>
+  </div>
 </dialog>
 <dialog id="local-text-panel" aria-labelledby="local-text-title">
   <div class="dialog-heading">

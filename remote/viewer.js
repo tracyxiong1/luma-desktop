@@ -296,6 +296,14 @@ class ClearRFB extends RFB {
   inputConnected() {
     return this.transportConnected && this._rfbConnectionState === 'connected' && !this.viewOnly;
   }
+  sendControlKey(keysym, code) {
+    this.sendKey(0xffe3, 'ControlLeft', true);
+    try {
+      this.sendKey(keysym, code);
+    } finally {
+      this.sendKey(0xffe3, 'ControlLeft', false);
+    }
+  }
   _sendMouse(x, y, mask) {
     const region = this.previewRegions[this.previewView];
     if (region) {
@@ -453,6 +461,8 @@ const linkStatus = document.querySelector('#link-status');
 const reconnect = document.querySelector('#reconnect');
 const disconnect = document.querySelector('#disconnect');
 const ime = document.querySelector('#ime');
+const shortcutOpen = document.querySelector('#shortcut-open');
+const shortcutPanel = document.querySelector('#shortcut-panel');
 const startupBitsPerSecond = startupDownloadRate();
 const audio = new RemoteAudio(document.querySelector('#audio'), document.querySelector('#audio-status'),
   document.querySelector('#audio-voice'), isNarrowDownload(startupBitsPerSecond));
@@ -500,6 +510,7 @@ const clipboardLimit = document.querySelector('#clipboard-limit');
 let rfb = null;
 let lease = null;
 let connected = false;
+let shortcutClient = null;
 let imeEnabled = false;
 let audioFormat = null;
 let audioVoiceFormat = null;
@@ -590,6 +601,11 @@ function state(name, text, canCancelConnect = false) {
   disconnect.disabled = activeLease === null && !canCancelConnect;
   disconnect.textContent = canCancelConnect ? '取消连接' : '断开';
   ime.disabled = !connected || !imeEnabled;
+  shortcutOpen.disabled = !connected;
+  if (!connected && shortcutPanel.open) {
+    shortcutClient = null;
+    shortcutPanel.close();
+  }
   audio.update(activeLease, audioFormat, audioVoiceFormat, audioHandoff);
   microphone.update(activeLease, microphoneFormat);
   files.update(activeLease, fileCapability, fileSource);
@@ -1404,11 +1420,29 @@ secondaryRotation.addEventListener('change', () => {
 ime.addEventListener('click', () => {
   const client = rfb;
   if (!connected || !client?.health.check()) return;
-  client.sendKey(0xffe3, 'ControlLeft', true);
-  client.sendKey(0x20, 'Space');
-  client.sendKey(0xffe3, 'ControlLeft', false);
+  client.sendControlKey(0x20, 'Space');
   if (rfb === client) client.focus();
 });
+shortcutOpen.addEventListener('click', () => {
+  if (shortcutPanel.open || !release()) return;
+  shortcutClient = rfb;
+  shortcutPanel.showModal();
+});
+shortcutPanel.addEventListener('close', () => {
+  if (!shortcutPanel.open) shortcutClient = null;
+});
+for (const button of shortcutPanel.querySelectorAll('[data-shortcut]')) {
+  button.addEventListener('click', event => {
+    const client = shortcutClient;
+    if (!event.isTrusted || !shortcutPanel.open || !connected ||
+        client !== rfb || !client?.inputConnected() || !client.health.check()) return;
+    shortcutClient = null;
+    shortcutPanel.close();
+    const key = button.dataset.shortcut;
+    client.sendControlKey(key.charCodeAt(0), 'Key' + key.toUpperCase());
+    if (client === rfb && client.inputConnected()) client.focus();
+  });
+}
 // noVNC registers a bubbling blur handler that also calls _allKeysUp(). Run
 // cancellation first and empty that key list before its handler can run.
 window.addEventListener('blur', event => release(event.target === window || event.target === rfb?._canvas), true);
