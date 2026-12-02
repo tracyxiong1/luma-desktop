@@ -1492,11 +1492,19 @@ class Desktop(QObject):
     def dockDragDistance(self):
         return QGuiApplication.styleHints().startDragDistance()
 
-    def pinned_dock_grip(self, item, row_id, desktop_id):
-        return (isinstance(item, QQuickItem) and shiboken6.isValid(item)
-                and item.isVisible() and item.isEnabled() and self.is_root_window(item.window())
-                and any(str(row['id']) == row_id and row['pinned'] and row['pin_id'] == desktop_id
-                        for row in self._applications.rows))
+    def dock_drag_subject(self, item, row_id, desktop_id):
+        if (not isinstance(item, QQuickItem) or not shiboken6.isValid(item)
+                or not item.isVisible() or not item.isEnabled() or not self.is_root_window(item.window())):
+            return None
+        row = next((row for row in self._applications.rows if str(row['id']) == row_id
+                    and row['pin_id'] == desktop_id and row['can_pin']), None)
+        if row is None:
+            return None
+        if row['pinned']:
+            return ('pinned',)
+        if row['entry_fingerprint'] and row['launch_state'] in ('running', 'running_no_window'):
+            return ('running', row['entry_fingerprint'], row['application_id'], row['instance'])
+        return None
 
     def eventFilter(self, window, event):
         if (self._dock_pin_drag and event.type() == QEvent.Leave and event.spontaneous()
@@ -1514,13 +1522,14 @@ class Desktop(QObject):
     @Slot(QObject, str, str, result=str)
     def beginDockPinDrag(self, item, row_id, desktop_id):
         press = self.captureInput()
-        if (not canonical_u64(press) or not self.dockGeometry['visible']
-                or not self.pinned_dock_grip(item, row_id, desktop_id)):
+        dock = self.dockGeometry
+        subject = self.dock_drag_subject(item, row_id, desktop_id)
+        if not canonical_u64(press) or not dock['visible'] or subject is None:
             return ''
         handle = secrets.token_hex(16)
         self._dock_pin_drag = dict(handle=handle, item=item, row_id=row_id, desktop_id=desktop_id,
                                    order=tuple(self._dock_pins.entries), epoch=self.epoch, press=press,
-                                   layout=(self.dockPosition, self.dockGeometry))
+                                   layout=(self.dockPosition, dock), subject=subject)
         return handle
 
     @Slot(str)
@@ -1536,9 +1545,13 @@ class Desktop(QObject):
         self._dock_pin_drag = None
         release = self.captureInput()
         if (drag['epoch'] != self.epoch or not canonical_u64(release) or drag['press'] == release
-                or not self.pinned_dock_grip(item, drag['row_id'], drag['desktop_id'])):
+                or self.dock_drag_subject(item, drag['row_id'], drag['desktop_id']) != drag['subject']):
             return ''
-        if remove:
+        if drag['subject'][0] == 'running':
+            if remove:
+                return ''
+            error = self._dock_pins.insert_dragged(drag['desktop_id'], anchor, after, drag['order'])
+        elif remove:
             error = self._dock_pins.remove_dragged(drag['desktop_id'], drag['order'])
         else:
             error = self._dock_pins.place(drag['desktop_id'], anchor, after, drag['order'])
@@ -2247,6 +2260,9 @@ class Desktop(QObject):
             model.update(members)
             row['windowsModel'] = model
         self._applications.update(rows)
+        drag = self._dock_pin_drag
+        if drag and self.dock_drag_subject(drag['item'], drag['row_id'], drag['desktop_id']) != drag['subject']:
+            self.abort_dock_pin_drag()
         for identity in list(self._window_models):
             if identity not in used:
                 self._window_models.pop(identity).deleteLater()

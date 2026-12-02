@@ -94,18 +94,20 @@ ApplicationWindow {
     ToolTip {
         id: dockNameHint
         property Item anchorItem: null
-        readonly property Item removalAnchor: dockApplications.pinRemove ? dockApplications.pinDragGrip : null
-        readonly property Item hintAnchor: removalAnchor || anchorItem
+        readonly property Item dragAnchor: dockApplications.pinRemove || dockApplications.pinInsert
+            ? dockApplications.pinDragGrip : null
+        readonly property Item hintAnchor: dragAnchor || anchorItem
         readonly property point anchorPosition: hintAnchor
             ? shellWindow.dockNameHintPosition(hintAnchor, width, height) : Qt.point(0, 0)
         readonly property var toolTipWindow: contentItem.Window.window
         parent: shellWindow.contentItem
         popupType: Popup.Window
         focus: false
-        delay: removalAnchor ? 0 : 600
+        delay: dragAnchor ? 0 : 600
         timeout: -1
-        visible: removalAnchor !== null || (anchorItem !== null && anchorItem.showNameHint)
-        text: removalAnchor ? qsTr("Remove from Dock") : anchorItem ? anchorItem.text : ""
+        visible: dragAnchor !== null || (anchorItem !== null && anchorItem.showNameHint)
+        text: dragAnchor ? (dockApplications.pinRemove ? qsTr("Remove from Dock") : qsTr("Pin to Dock"))
+            : anchorItem ? anchorItem.text : ""
         padding: theme.tokens.space.md
         topPadding: theme.tokens.space.xs
         bottomPadding: theme.tokens.space.xs
@@ -408,7 +410,7 @@ ApplicationWindow {
             dock_pin_drag: {active: dockApplications.pinDragActive, source: dockApplications.pinDragSource,
                 anchor: dockApplications.pinDrop ? dockApplications.pinDrop.anchor : "",
                 after: dockApplications.pinDrop ? dockApplications.pinDrop.after : false,
-                remove: dockApplications.pinRemove},
+                remove: dockApplications.pinRemove, insert: dockApplications.pinInsert},
             buttons: {desktops: buttonGeometry(workspaceButton, true), launcher: buttonGeometry(launcherButton, true),
                 apps: buttonGeometry(switchApps, !switcherState.active),
                 windows: buttonGeometry(switchWindows, !switcherState.active),
@@ -1681,13 +1683,16 @@ ApplicationWindow {
                 property string pinDragHandle: ""
                 property string pinDragSource: ""
                 property Item pinDragGrip: null
+                property bool pinDragWasPinned: false
                 property point pinDragStart: Qt.point(0, 0)
                 property point pinDragPoint: Qt.point(-1, -1)
                 property bool pinDragActive: false
                 onPinDragActiveChanged: Qt.callLater(shellWindow.recordSwitcherUi)
                 readonly property var pinDrop: pinDragActive ? targetPin(pinDragPoint) : null
-                readonly property bool pinRemove: pinDragActive && pinRemovalZone(pinDragPoint)
+                readonly property bool pinRemove: pinDragActive && pinDragWasPinned && pinRemovalZone(pinDragPoint)
+                readonly property bool pinInsert: pinDragActive && !pinDragWasPinned && pinDrop !== null
                 onPinRemoveChanged: Qt.callLater(shellWindow.recordSwitcherUi)
+                onPinInsertChanged: Qt.callLater(shellWindow.recordSwitcherUi)
                 readonly property real pinDragEndLimit: {
                     if (!pinDragActive) return 0
                     let edge = 0
@@ -1723,7 +1728,12 @@ ApplicationWindow {
                                     marker: Math.max(0, start - apps.spacing / 2)}
                         last = item
                     }
-                    if (!last) return null
+                    if (!last) {
+                        // A Dock with only running apps still has a first pin slot.
+                        const first = dockRepeater.itemAt(0)
+                        return !pinDragWasPinned && first && position < Math.min(24, shellWindow.dockExtent(first) / 2)
+                            ? {anchor: "", after: false, marker: 2} : null
+                    }
                     const end = shellWindow.dockAxis(last) + shellWindow.dockExtent(last)
                     return position < end ? {anchor: last.applicationInfo.pin_id, after: true, marker: end} : null
                 }
@@ -1734,6 +1744,7 @@ ApplicationWindow {
                     cancelFlick()
                     pinDragSource = row.pin_id
                     pinDragGrip = grip
+                    pinDragWasPinned = row.pinned
                     pinDragStart = point
                     pinDragPoint = point
                 }
@@ -1750,13 +1761,18 @@ ApplicationWindow {
                     pinDragSource = ""
                     pinDragGrip = null
                     pinDragActive = false
+                    pinDragWasPinned = false
                     pinDragPoint = Qt.point(-1, -1)
                     Qt.callLater(shellWindow.recordSwitcherUi)
                 }
                 function finishPinDrag(grip, point) {
                     const remove = pinRemove && pinRemovalZone(point)
+                    const shown = pinDrop
                     updatePinDrag(point)
-                    const dropped = pinDragActive ? targetPin(point) : null
+                    let dropped = pinDragActive ? targetPin(point) : null
+                    if (!pinDragWasPinned && dropped && (!shown || shown.anchor !== dropped.anchor
+                            || shown.after !== dropped.after))
+                        dropped = null
                     const error = remove || dropped ? desktop.completeDockPinDrag(grip, pinDragHandle,
                         dropped ? dropped.anchor : "", dropped ? dropped.after : false, remove) : ""
                     cancelPinDrag()
@@ -2248,7 +2264,10 @@ ApplicationWindow {
                                 z: theme.tokens.layer.overlay
                                 width: shellWindow.dockMetric(18)
                                 height: shellWindow.dockMetric(34)
-                                visible: applicationInfo.pinned
+                                visible: applicationInfo.pinned || (applicationInfo.can_pin
+                                    && Boolean(applicationInfo.entry_fingerprint)
+                                    && (applicationInfo.launch_state === "running"
+                                        || applicationInfo.launch_state === "running_no_window"))
                                 acceptedButtons: Qt.LeftButton
                                 hoverEnabled: true
                                 preventStealing: true
@@ -2257,8 +2276,9 @@ ApplicationWindow {
                                 Accessible.ignored: true
                                 ToolTip.visible: containsMouse && !pressed
                                 ToolTip.delay: 600
-                                ToolTip.text: errorText || (applicationInfo.pin_left || applicationInfo.pin_right
-                                    ? qsTr("Drag to reorder or remove") : qsTr("Drag away to remove"))
+                                ToolTip.text: errorText || (!applicationInfo.pinned ? qsTr("Drag to pin")
+                                    : applicationInfo.pin_left || applicationInfo.pin_right
+                                        ? qsTr("Drag to reorder or remove") : qsTr("Drag away to remove"))
                                 Rectangle {
                                     anchors.fill: parent
                                     radius: theme.tokens.radius.small
@@ -2280,7 +2300,7 @@ ApplicationWindow {
                                     }
                                 }
                                 function cancelDrag() {
-                                    if (dockApplications.pinDragSource === applicationInfo.pin_id)
+                                    if (dockApplications.pinDragGrip === pinGrip)
                                         dockApplications.cancelPinDrag()
                                 }
                                 onPressed: mouse => {
@@ -2292,7 +2312,7 @@ ApplicationWindow {
                                     if (pressed) dockApplications.updatePinDrag(mapToItem(dockApplications, mouse.x, mouse.y))
                                 }
                                 onReleased: mouse => {
-                                    if (dockApplications.pinDragSource === applicationInfo.pin_id)
+                                    if (dockApplications.pinDragGrip === pinGrip)
                                         errorText = dockApplications.finishPinDrag(pinGrip, mapToItem(dockApplications, mouse.x, mouse.y))
                                 }
                                 onCanceled: cancelDrag()

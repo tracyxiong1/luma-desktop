@@ -62,6 +62,19 @@ class DockPins:
             return 'The pinned order changed. Drag the item again.'
         return self.set(entry, False)
 
+    def insert_dragged(self, entry, anchor, after, original):
+        if self.error:
+            return self.error
+        if tuple(self.entries) != original or entry in self.entries:
+            return 'The pinned order changed. Drag the item again.'
+        if not original and not anchor:
+            return self.set(entry, True)
+        if anchor not in self.entries:
+            return 'The pinned order changed. Drag the item again.'
+        updated = self.entries.copy()
+        updated.insert(updated.index(anchor) + int(after), entry)
+        return self._save(updated)
+
     def _save(self, updated):
         try:
             self.path.parent.mkdir(mode=0o700, parents=True, exist_ok=True)
