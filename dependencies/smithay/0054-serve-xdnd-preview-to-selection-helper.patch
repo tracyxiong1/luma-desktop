@@ -1,0 +1,33 @@
+diff --git a/src/xwayland/xwm/xdnd.rs b/src/xwayland/xwm/xdnd.rs
+--- a/src/xwayland/xwm/xdnd.rs
++++ b/src/xwayland/xwm/xdnd.rs
+@@ -430,15 +430,24 @@
+                 true
+             }
+             atom if atom == atoms.TEXT_URI_LIST
+-                && (drag.dropped.is_some() || request.requestor == drag.target.window_id())
+                 && drag.transfer.as_ref().is_none_or(|transfer| {
+                     transfer.token.is_none() && (!transfer.incr || transfer.sent_finished)
+                 }) =>
+             {
+-                // Some X11 clients fetch the offered URI list to decide
+-                // whether they accept XdndPosition. During hover the request
+-                // must address the exact hit-tested window; the broader
+-                // same-client requestor rule only applies after release.
++                if drag.dropped.is_none() && request.requestor != drag.target.window_id() {
++                    // Firefox reads the offer through a mapped 1×1 override-redirect
++                    // window. The requestor is already scoped to the hit-tested X11
++                    // connection above. Keep ordinary sibling windows behind release.
++                    let selection_helper = self.windows.iter().any(|window| {
++                        window.window_id() == request.requestor && window.is_override_redirect()
++                    }) && conn
++                        .get_geometry(request.requestor)?
++                        .reply()
++                        .is_ok_and(|geometry| geometry.width == 1 && geometry.height == 1);
++                    if !selection_helper {
++                        return send_selection_notify_resp(conn, &request, false);
++                    }
++                }
+                 if let Some(requestor) = drag.subscribed_requestor.take() {
+                     conn.change_window_attributes(
+                         requestor,

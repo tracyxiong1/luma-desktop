@@ -215,6 +215,10 @@
     {
       "path": "dependencies/smithay/0053-expose-x11-frame-resize-policy.patch",
       "sha256": "788553f94ea41b6764c55b9aa84b69a45ba38e453500761dab5f11c160efbb49"
+    },
+    {
+      "path": "dependencies/smithay/0054-serve-xdnd-preview-to-selection-helper.patch",
+      "sha256": "7a27df687e9ee460d0048d83a93f35a61f0899f7751e15874ce062229a94acde"
     }
   ]
 }
