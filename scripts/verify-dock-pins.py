@@ -33,14 +33,61 @@ PROBE_ENTRY = PROBE+'.desktop'
 NOTES_ENTRY = 'org.luma.Notes.desktop'
 
 
-def compact_output(desk):
+def request_output_size(desk, size):
     if desk.remote:
-        desk.remote.configure_output(640, 480, 1)
+        desk.remote.configure_output(*size, 1)
     else:
-        desk.send('windowsize', '--sync', desk.session['host_window'], 640, 480)
-    wait(lambda: [desk.state()['outputs'][0][key] for key in ('width', 'height')] == [640, 480],
-         'the private desktop really uses the compact output')
+        desk.send('windowsize', '--sync', desk.session['host_window'], *size)
 
+
+def output_size(snapshot):
+    output = snapshot['outputs'][0]
+    return output['width'], output['height']
+
+
+def compact_output(desk):
+    request_output_size(desk, (640, 480))
+    wait(lambda: output_size(desk.state()) == (640, 480), 'the private desktop really uses the compact output')
+
+
+def resize_with_confirmation(desk, shell, key, size, ready, *, paused=False):
+    assert output_size(desk.state()) != size
+    reports_down = 'down' in wait(ready, 'the original preference button is focused')
+    assert reports_down or not paused
+    pid = desk.session['shell_pid']
+    released = False
+    desk.send('keydown', key)
+    try:
+        before = wait(lambda: metrics if (metrics := desk.control.request('metrics'))['keyboard_pressed_count'] == 1
+                      else None, 'the original preference confirmation is physically held')
+        press = before['shell_input']['last']
+        assert (press['kind'], press['code'], press['state']) == ('key', 96 if key == 'KP_Enter' else 28, 1)
+        assert before['shell_registration']['pid'] == pid and before['shell_popup_geometry']
+        if reports_down:
+            wait(lambda: (item := ready()) and item['down'], 'the original preference button is armed before resizing')
+        if paused:
+            pause_shell(pid)
+        request_output_size(desk, size)
+        wait(lambda: output_size(desk.state()) == size, 'Core commits the new output size', 2)
+        if not paused:
+            wait(lambda: output_size(shell()['state']) == size and (item := ready()) and not item.get('down'),
+                 'the visible preference control is ready before the old key is released')
+        resized = desk.control.request('metrics')
+        assert resized['shell_input']['revoked'] > before['shell_input']['revoked']
+        assert resized['shell_popup_geometry'] and resized['keyboard_pressed_count'] == 1
+        desk.send('keyup', key)
+        released = True
+        after = wait(lambda: metrics if not (metrics := desk.control.request('metrics'))['keyboard_pressed_count']
+                     else None, 'Core handles the release of the old confirmation', 2)
+        assert after['shell_input']['issued'] == resized['shell_input']['issued']
+        if paused:
+            assert Path('/proc', str(pid), 'stat').read_text().rsplit(') ', 1)[1].startswith('T ')
+            assert after['shell_registration'] == before['shell_registration']
+    finally:
+        if paused:
+            send_owned(pid, signal.SIGCONT)
+        if not released:
+            desk.send('keyup', key)
 
 def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorder=False, drag=False,
              drag_remove=None, drag_add=None, auto_hide=False, accessibility=None, resize_confirmation=False):
@@ -84,49 +131,6 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
                             'Dock advances to next visible item')
         assert selected == key
         return current
-
-    def resize_with_confirmation(key, size, ready, *, paused):
-        def dimensions(snapshot):
-            output = snapshot['outputs'][0]
-            return output['width'], output['height']
-
-        assert dimensions(desk.state()) != size
-        pid = desk.session['shell_pid']
-        released = False
-        desk.send('keydown', key)
-        try:
-            before = wait(lambda: metrics if (metrics := desk.control.request('metrics'))['keyboard_pressed_count'] == 1
-                          else None, 'the original preference confirmation is physically held')
-            press = before['shell_input']['last']
-            assert (press['kind'], press['code'], press['state']) == ('key', 96 if key == 'KP_Enter' else 28, 1)
-            assert before['shell_registration']['pid'] == pid and before['shell_popup_geometry']
-            wait(lambda: (item := ready()) and item['down'], 'the original preference button is armed before resizing')
-            if paused:
-                pause_shell(pid)
-            if desk.remote:
-                desk.remote.configure_output(*size, 1)
-            else:
-                desk.send('windowsize', '--sync', desk.session['host_window'], *size)
-            wait(lambda: dimensions(desk.state()) == size, 'Core commits the new output size', 2)
-            if not paused:
-                wait(lambda: dimensions(shell()['state']) == size and (item := ready()) and not item['down'],
-                     'the visible preference control disarms before the old key is released')
-            resized = desk.control.request('metrics')
-            assert resized['shell_input']['revoked'] > before['shell_input']['revoked']
-            assert resized['shell_popup_geometry'] and resized['keyboard_pressed_count'] == 1
-            desk.send('keyup', key)
-            released = True
-            after = wait(lambda: metrics if not (metrics := desk.control.request('metrics'))['keyboard_pressed_count']
-                         else None, 'Core handles the release of the old confirmation', 2)
-            assert after['shell_input']['issued'] == resized['shell_input']['issued']
-            if paused:
-                assert Path('/proc', str(pid), 'stat').read_text().rsplit(') ', 1)[1].startswith('T ')
-                assert after['shell_registration'] == before['shell_registration']
-        finally:
-            if paused:
-                send_owned(pid, signal.SIGCONT)
-            if not released:
-                desk.send('keyup', key)
 
     def dock_action(desktop_id, action, label, *, cancel=False, pointer=False, moves=None, atspi=False,
                     confirm='Return', other_confirm=None, resize=None, paused=False):
@@ -198,7 +202,7 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
         else:
             if resize:
                 original = pin_file.read_bytes(), pin_file.stat().st_ino
-                resize_with_confirmation(confirm, resize, ready_to_confirm, paused=paused)
+                resize_with_confirmation(desk, shell, confirm, resize, ready_to_confirm, paused=paused)
                 wait(lambda: (item := ready_to_confirm()) and not item['down'],
                      'the same original preference control is disarmed after the resize')
                 desk.send('key', 'shift+Tab')
@@ -772,7 +776,7 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
     if drag_add:
         add_pins_by_drag(drag_add)
         return
-    if resize_confirmation:
+    if resize_confirmation and not from_launcher:
         if phase == 'reopen':
             saved([NOTES_ENTRY])
             assert not desk.window(NOTES) and not desk.window(PROBE)
@@ -788,7 +792,8 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
         return
 
     if phase == 'create' and from_launcher:
-        exercise_launcher(desk, entry, pin_file, shell, saved, record, accessibility)
+        exercise_launcher(desk, entry, pin_file, shell, saved, record, accessibility,
+                          resize_confirmation=resize_confirmation)
         launch_entry_from_dock(PROBE_ENTRY, PROBE)
         record('a pin created without launching can later open the ordinary app from the Dock')
         return
@@ -1166,7 +1171,7 @@ def exercise(desk, profile, entry, phase, record, *, from_launcher=False, reorde
         record('removing a stopped or running pin updates the record and preserves the open window')
 
 
-def exercise_launcher(desk, entry, pin_file, shell, saved, record, accessibility):
+def exercise_launcher(desk, entry, pin_file, shell, saved, record, accessibility, *, resize_confirmation):
     compact_output(desk)
 
     def view():
@@ -1184,15 +1189,16 @@ def exercise_launcher(desk, entry, pin_file, shell, saved, record, accessibility
         desk.send('type', '--clearmodifiers', '--', text)
         wait(lambda: shell().get('catalog_query') == text, 'the actual Launcher search uses the new query')
 
+    def observed_pin(entry_id, title, *, keyboard=True):
+        current = action()
+        pin = current.get('pin_button', {})
+        if (current.get('desktop_id') == entry_id and pin.get('visible') and pin.get('enabled')
+                and pin.get('text') == title and (pin.get('focused') or not keyboard)):
+            return pin
+        return None
+
     def ready(entry_id, title, *, keyboard=True):
-        def observed():
-            view = action()
-            pin = view.get('pin_button', {})
-            if (view.get('desktop_id') == entry_id and pin.get('visible') and pin.get('enabled')
-                    and pin.get('text') == title and (pin.get('focused') or not keyboard)):
-                return pin
-            return None
-        return wait(observed, 'the exact Launcher pin control for '+entry_id)
+        return wait(lambda: observed_pin(entry_id, title, keyboard=keyboard), 'the exact Launcher pin control for '+entry_id)
 
     def result_entry(entry_id):
         rows = shell().get('filtered_catalog', [])
@@ -1230,6 +1236,62 @@ def exercise_launcher(desk, entry, pin_file, shell, saved, record, accessibility
     ready(PROBE_ENTRY, 'Remove from Dock')
     assert not desk.window(PROBE) and desk.state()['launch_intents']['total_accepted'] == original_launch_count
     record('keyboard pins an app with no desktop actions without launching it')
+
+    if resize_confirmation:
+        opening = action()['opening']
+        request_output_size(desk, (960, 640))
+        wait(lambda: output_size(shell()['state']) == (960, 640) and action()['opening'] == opening,
+             'Launcher keeps the same opening when the output expands')
+        for title, size, key, paused, updated in (
+            ('Remove from Dock', (640, 480), 'KP_Enter', False, []),
+            ('Pin to Dock', (960, 640), 'Return', True, [PROBE_ENTRY]),
+        ):
+            original = pin_file.read_bytes(), pin_file.stat().st_ino
+
+            def same_pin():
+                if view().get('catalog_popup_native_focused') and action()['opening'] == opening:
+                    return observed_pin(PROBE_ENTRY, title)
+
+            resize_with_confirmation(desk, shell, key, size, same_pin, paused=paused)
+            desk.send('key', 'Left')
+            wait(lambda: action()['opening'] == opening and result_entry(PROBE_ENTRY)
+                 and action()['result_focused'], 'new navigation returns to the same application result')
+            actual = pin_file.read_bytes(), pin_file.stat().st_ino
+            assert actual == original, (title, 'the obsolete key release rewrote the Launcher pin file', actual)
+            assert shell()['catalog_query'] == PROBE_ENTRY
+            desk.send('key', 'Right')
+            wait(same_pin, 'the same application actions reopen inside the original Launcher')
+            desk.send('key', key)
+            saved(updated)
+            assert action()['opening'] == opening and not desk.window(PROBE)
+            record(f'{title} is disarmed by resize and saves only on a fresh confirmation'
+                   + (' after Shell resumes' if paused else ''))
+
+        original = pin_file.read_bytes(), pin_file.stat().st_ino
+        desk.send('keydown', 'Return')
+        try:
+            wait(lambda: (pin := observed_pin(PROBE_ENTRY, 'Remove from Dock')) and pin['down'],
+                 'Return arms removal at the original button')
+            desk.send('key', 'KP_Enter')
+            wait(lambda: (metrics := desk.control.request('metrics'))['keyboard_pressed_count'] == 1
+                 and metrics['shell_input']['last']['code'] == 96 and metrics['shell_input']['last']['state'] == 0,
+                 'the unrelated keypad key is released while Return stays down')
+            desk.send('key', 'Left')
+            wait(lambda: action()['opening'] == opening and result_entry(PROBE_ENTRY) and action()['result_focused'],
+                 'Launcher processed the second Enter before returning to its original result')
+            assert (pin_file.read_bytes(), pin_file.stat().st_ino) == original
+        finally:
+            desk.send('keyup', 'Return')
+        desk.send('key', 'Right')
+        ready(PROBE_ENTRY, 'Remove from Dock')
+        desk.send('key', 'space')
+        saved([])
+        ready(PROBE_ENTRY, 'Pin to Dock')
+        desk.send('key', 'space')
+        saved([PROBE_ENTRY])
+        record('the second Enter key cannot commit the first, and fresh Space still toggles the pin')
+        compact_output(desk)
+        wait(lambda: output_size(shell()['state']) == (640, 480), 'Launcher has applied the compact layout')
 
     desk.click(dock(), ready(PROBE_ENTRY, 'Remove from Dock', keyboard=False))
     saved([])
@@ -1275,10 +1337,12 @@ def main():
     mode.add_argument('--drag', action='store_true', help='check direct pointer reordering in the compact Dock')
     mode.add_argument('--drag-remove', choices=('bottom','left','right'), help='check pointer removal on this Dock edge')
     mode.add_argument('--drag-add', choices=('bottom','left','right'), help='check pointer pinning on this Dock edge')
-    mode.add_argument('--resize-confirmation', action='store_true', help='resize while holding a pin menu confirmation')
+    parser.add_argument('--resize-confirmation', action='store_true', help='resize while holding a pin confirmation')
     parser.add_argument('--auto-hide', action='store_true', help='test the selected drag with auto-hide enabled')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if args.resize_confirmation and (args.reorder or args.drag or args.drag_remove or args.drag_add):
+        parser.error('--resize-confirmation only combines with --from-launcher')
     if args.auto_hide and not (args.drag_remove or args.drag_add):
         parser.error('--auto-hide requires --drag-remove or --drag-add')
     target = Path(tempfile.mkdtemp(prefix='dock-pins-', dir=ROOT/'.local/verification'))
@@ -1317,7 +1381,7 @@ def main():
                                         dock_auto_hide=args.auto_hide))
                 initial_pins = [PROBE_ENTRY, NOTES_ENTRY] if args.drag_remove else []
                 write_private_json(settings/'dock-pins.json', dict(version=1, entries=initial_pins))
-            if args.resize_confirmation:
+            if args.resize_confirmation and not args.from_launcher:
                 settings = profile/'config/luma'
                 settings.mkdir(mode=0o700)
                 write_private_json(settings/'dock-pins.json', dict(version=1, entries=[PROBE_ENTRY, NOTES_ENTRY]))

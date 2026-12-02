@@ -829,6 +829,7 @@ ApplicationWindow {
                         if (!opened) return
                         cancelKeyboard()
                         applicationList.currentItem?.cancelActivation()
+                        catalogPinButton.cancelPin()
                     }
                     readonly property bool compactLayout: width < 360
                     readonly property bool shortLayout: height < 260
@@ -917,7 +918,7 @@ ApplicationWindow {
                             search_focused: applicationSearch.activeFocus,
                             button: shellWindow.buttonGeometry(catalogActionsButton, opened),
                             pin_button: Object.assign(shellWindow.buttonGeometry(catalogPinButton, opened),
-                                {text: catalogPinButton.text, focused: catalogPinButton.activeFocus}),
+                                {text: catalogPinButton.text, focused: catalogPinButton.activeFocus, down: catalogPinButton.down}),
                             pin_popup_geometry: surface && opened ? shellWindow.buttonGeometry(catalogPinButton, true, surface) : null,
                             error: actionError
                         }
@@ -1026,6 +1027,7 @@ ApplicationWindow {
                     }
                     onAboutToHide: {
                         cancelAttempt()
+                        catalogPinButton.cancelPin()
                         unavailableTarget = ""
                         catalogFeedbackSpeech.visible = false
                         desktop.cancelLaunchMenu(applicationDirectory)
@@ -1677,53 +1679,64 @@ ApplicationWindow {
                                 property var armedPin: null
                                 visible: applicationDirectory.showingActions && Boolean(target.desktop_id)
                                 enabled: !applicationDirectory.pendingAction.length
+                                down: pressed || Boolean(armedPin?.key)
                                 text: target.pinned ? qsTr("Remove from Dock") : qsTr("Pin to Dock")
                                 Accessible.name: text
-                                function capturePin() {
+                                function capturePin(key = 0) {
                                     return {opening: applicationDirectory.openingKey, desktop_id: target.desktop_id,
-                                            fingerprint: target.fingerprint, pinned: Boolean(target.pinned)}
+                                            fingerprint: target.fingerprint, pinned: Boolean(target.pinned), key: key}
                                 }
                                 function applyPin(intent) {
                                     if (!intent || !visible || !enabled) return
                                     applicationDirectory.actionError = desktop.setLauncherDockPin(applicationDirectory,
                                         catalogPinButton, intent.opening, intent.desktop_id, intent.fingerprint, !intent.pinned)
                                 }
-                                function finishPin() {
-                                    const intent = armedPin
+                                function cancelPin() {
                                     armedPin = null
-                                    applyPin(intent)
                                 }
-                                onPressed: armedPin = capturePin()
-                                onClicked: finishPin()
-                                onCanceled: armedPin = null
-                                onEnabledChanged: if (!enabled) armedPin = null
+                                function beginPin(key) {
+                                    if (armedPin || !applicationDirectory.openingKey.length) return
+                                    armedPin = capturePin(key)
+                                }
+                                function finishPin(key) {
+                                    if (armedPin?.key !== key) return
+                                    const intent = armedPin
+                                    cancelPin()
+                                    // A resize can retire the real press before this popup sees its new geometry.
+                                    if (!key || desktop.captureInput().length) applyPin(intent)
+                                }
+                                function confirmationKey(key) {
+                                    return key === Qt.Key_Return || key === Qt.Key_Enter || key === Qt.Key_Space
+                                }
+                                onPressed: beginPin(0)
+                                onClicked: finishPin(0)
+                                onCanceled: cancelPin()
+                                onEnabledChanged: if (!enabled) cancelPin()
                                 onVisibleChanged: {
-                                    if (!visible) armedPin = null
+                                    if (!visible) cancelPin()
                                     Qt.callLater(shellWindow.recordSwitcherUi)
                                 }
                                 onActiveFocusChanged: {
-                                    if (!activeFocus) armedPin = null
+                                    if (!activeFocus) cancelPin()
                                     Qt.callLater(shellWindow.recordSwitcherUi)
                                 }
+                                onDownChanged: Qt.callLater(shellWindow.recordSwitcherUi)
                                 onTextChanged: Qt.callLater(shellWindow.recordSwitcherUi)
                                 onXChanged: if (visible) Qt.callLater(shellWindow.recordSwitcherUi)
                                 onYChanged: if (visible) Qt.callLater(shellWindow.recordSwitcherUi)
                                 Accessible.onPressAction: {
-                                    armedPin = null
+                                    cancelPin()
                                     applyPin(capturePin())
                                 }
                                 Keys.priority: Keys.BeforeItem
                                 Keys.onPressed: event => {
-                                    if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                                        event.accepted = true
-                                        if (!event.isAutoRepeat) armedPin = capturePin()
-                                    } else event.accepted = false
+                                    event.accepted = confirmationKey(event.key)
+                                    if (event.accepted && !event.isAutoRepeat && desktop.captureInput().length)
+                                        beginPin(event.key)
                                 }
                                 Keys.onReleased: event => {
-                                    if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                                        event.accepted = true
-                                        if (!event.isAutoRepeat) finishPin()
-                                    } else event.accepted = false
+                                    event.accepted = confirmationKey(event.key)
+                                    if (event.accepted && !event.isAutoRepeat) finishPin(event.key)
                                 }
                                 Keys.onLeftPressed: applicationDirectory.showApplications()
                                 Keys.onTabPressed: directoryClose.forceActiveFocus()
