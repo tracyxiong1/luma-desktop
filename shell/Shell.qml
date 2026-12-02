@@ -756,7 +756,12 @@ ApplicationWindow {
                     readonly property point parentPosition: shellWindow.popupAlongDockButton(
                         launcherButton, shellWindow.launcherPopupWidth, shellWindow.launcherPopupHeight)
                     readonly property bool compactLayout: width < 360
+                    readonly property bool shortLayout: height < 260
+                    readonly property bool inlineSearch: shortLayout && searchMode === "app"
+                        && !showingActions && !automationMode
                     padding: theme.tokens.space.section
+                    topPadding: shortLayout ? theme.tokens.space.xs : padding
+                    bottomPadding: topPadding
                     focus: true
                     property string openingKey: ""
                     property string pendingAction: ""
@@ -811,6 +816,8 @@ ApplicationWindow {
                             result_desktop_id: item ? item.launchTarget : "",
                             result_title: item ? item.titleSnapshot() : null,
                             result: item ? shellWindow.buttonGeometry(item, opened) : null,
+                            result_focused: item !== null && item.activeFocus,
+                            result_viewport: shellWindow.buttonGeometry(applicationList, opened),
                             result_in_view: item !== null && item.y >= applicationList.contentY
                                 && item.y + item.height <= applicationList.contentY + applicationList.height,
                             review: shellWindow.buttonGeometry(reviewPlan, opened),
@@ -954,32 +961,46 @@ ApplicationWindow {
                     }
                     ColumnLayout {
                         anchors.fill: parent
-                        spacing: theme.tokens.space.lg
-                        RowLayout {
+                        spacing: applicationDirectory.shortLayout ? theme.tokens.space.xs : theme.tokens.space.lg
+                        GridLayout {
                             Layout.fillWidth: true
-                            ToolButton {
-                                id: actionBack
-                                visible: applicationDirectory.showingActions
-                                text: "Back"
-                                Accessible.name: "Back to applications"
-                                onClicked: applicationDirectory.showApplications()
-                                Keys.onLeftPressed: applicationDirectory.showApplications()
-                                Keys.onTabPressed: applicationList.focusResult(applicationList.currentIndex)
-                                Keys.onBacktabPressed: directoryClose.forceActiveFocus()
-                            }
-                            Label {
-                                text: applicationDirectory.title
+                            columns: 2
+                            columnSpacing: theme.tokens.space.sm
+                            rowSpacing: applicationDirectory.shortLayout ? theme.tokens.space.xs : theme.tokens.space.lg
+                            RowLayout {
+                                Layout.row: 0
+                                Layout.column: 0
                                 Layout.fillWidth: true
-                                elide: Text.ElideRight
-                                textFormat: Text.PlainText
-                                font.pixelSize: theme.tokens.font.title
-                                font.bold: true
-                                color: theme.tokens.colors.text
-                                Accessible.role: Accessible.Heading
-                                Accessible.name: text
+                                visible: !applicationDirectory.inlineSearch
+                                ToolButton {
+                                    id: actionBack
+                                    visible: applicationDirectory.showingActions
+                                    text: "Back"
+                                    Accessible.name: "Back to applications"
+                                    onClicked: applicationDirectory.showApplications()
+                                    Keys.onLeftPressed: applicationDirectory.showApplications()
+                                    Keys.onTabPressed: applicationList.focusResult(applicationList.currentIndex)
+                                    Keys.onBacktabPressed: directoryClose.forceActiveFocus()
+                                }
+                                Label {
+                                    text: applicationDirectory.title
+                                    Layout.fillWidth: true
+                                    elide: Text.ElideRight
+                                    textFormat: Text.PlainText
+                                    font.pixelSize: theme.tokens.font.title
+                                    font.bold: true
+                                    color: theme.tokens.colors.text
+                                    Accessible.role: Accessible.Heading
+                                    Accessible.name: text
+                                }
                             }
                             ToolButton {
                                 id: directoryClose
+                                Layout.row: 0
+                                Layout.column: 1
+                                Layout.preferredHeight: applicationDirectory.inlineSearch ? 24 : implicitHeight
+                                topPadding: applicationDirectory.inlineSearch ? theme.tokens.space.xxs : padding
+                                bottomPadding: topPadding
                                 text: "×"
                                 font.pixelSize: theme.tokens.font.title
                                 Accessible.name: desktop.directory.fileMode ? "Close file search" : "Close applications"
@@ -994,73 +1015,76 @@ ApplicationWindow {
                                     else applicationList.focusResult(applicationList.currentIndex)
                                 }
                             }
-                        }
-                        TextField {
-                            id: applicationSearch
-                            Layout.fillWidth: true
-                            visible: !applicationDirectory.showingActions
-                            readOnly: applicationDirectory.automationMode && applicationDirectory.automation.status === "running"
-                            placeholderText: "Search apps, > actions, >> plans, ? files, ?? text"
-                            Accessible.name: applicationDirectory.automationMode ? "Edit automation instructions"
-                                : desktop.directory.fileMode ? applicationDirectory.fileSearchName : "Search applications"
-                            Accessible.description: applicationDirectory.automationMode ? "Edit the instructions to update the preview."
-                                : "Type two greater-than signs for automation, one for desktop actions, one question mark for filenames, or two for document text."
-                            readonly property bool emptyResults: applicationDirectory.opened && !applicationDirectory.automationMode
-                                && !desktop.directory.fileMode && !applicationDirectory.showingActions
-                                && (desktop.directory.systemMode ? desktop.ready : desktop.directory.ready)
-                                && desktop.directory.count === 0
-                            property bool settledEmpty: false
-                            Timer {
-                                id: emptySearchDelay
-                                onTriggered: applicationSearch.settledEmpty = true
-                            }
-                            function updateEmptyFeedback() {
-                                if (!emptyResults) {
-                                    emptySearchDelay.stop()
-                                    settledEmpty = false
-                                } else if (!settledEmpty) {
-                                    // Legacy notifications can be interrupted by queued keyboard input.
-                                    emptySearchDelay.interval = desktop.hasAnnouncementListener() ? 250 : 1200
-                                    emptySearchDelay.restart()
+                            TextField {
+                                id: applicationSearch
+                                Layout.row: applicationDirectory.inlineSearch ? 0 : 1
+                                Layout.column: 0
+                                Layout.columnSpan: applicationDirectory.inlineSearch ? 1 : 2
+                                Layout.fillWidth: true
+                                visible: !applicationDirectory.showingActions
+                                readOnly: applicationDirectory.automationMode && applicationDirectory.automation.status === "running"
+                                placeholderText: "Search apps, > actions, >> plans, ? files, ?? text"
+                                Accessible.name: applicationDirectory.automationMode ? "Edit automation instructions"
+                                    : desktop.directory.fileMode ? applicationDirectory.fileSearchName : "Search applications"
+                                Accessible.description: applicationDirectory.automationMode ? "Edit the instructions to update the preview."
+                                    : "Type two greater-than signs for automation, one for desktop actions, one question mark for filenames, or two for document text."
+                                readonly property bool emptyResults: applicationDirectory.opened && !applicationDirectory.automationMode
+                                    && !desktop.directory.fileMode && !applicationDirectory.showingActions
+                                    && (desktop.directory.systemMode ? desktop.ready : desktop.directory.ready)
+                                    && desktop.directory.count === 0
+                                property bool settledEmpty: false
+                                Timer {
+                                    id: emptySearchDelay
+                                    onTriggered: applicationSearch.settledEmpty = true
                                 }
-                            }
-                            onEmptyResultsChanged: updateEmptyFeedback()
-                            selectByMouse: true
-                            selectionColor: theme.tokens.colors.accent
-                            selectedTextColor: theme.tokens.colors.onAccent
-                            onTextChanged: {
-                                applicationDirectory.cancelAttempt()
-                                applicationDirectory.actionError = ""
-                                applicationDirectory.unavailableTarget = ""
-                                desktop.directory.search(text)
-                                applicationList.currentIndex = applicationList.count > 0 ? 0 : -1
-                                updateEmptyFeedback()
-                                if (desktop.directory.fileMode) applicationDirectory.scheduleFileNotice()
-                            }
-                            onActiveFocusChanged: {
-                                Qt.callLater(shellWindow.recordSwitcherUi)
-                                if (!activeFocus) {
+                                function updateEmptyFeedback() {
+                                    if (!emptyResults) {
+                                        emptySearchDelay.stop()
+                                        settledEmpty = false
+                                    } else if (!settledEmpty) {
+                                        // Legacy notifications can be interrupted by queued keyboard input.
+                                        emptySearchDelay.interval = desktop.hasAnnouncementListener() ? 250 : 1200
+                                        emptySearchDelay.restart()
+                                    }
+                                }
+                                onEmptyResultsChanged: updateEmptyFeedback()
+                                selectByMouse: true
+                                selectionColor: theme.tokens.colors.accent
+                                selectedTextColor: theme.tokens.colors.onAccent
+                                onTextChanged: {
+                                    applicationDirectory.cancelAttempt()
+                                    applicationDirectory.actionError = ""
                                     applicationDirectory.unavailableTarget = ""
-                                    applicationDirectory.cancelKeyboard()
+                                    desktop.directory.search(text)
+                                    applicationList.currentIndex = applicationList.count > 0 ? 0 : -1
+                                    updateEmptyFeedback()
+                                    if (desktop.directory.fileMode) applicationDirectory.scheduleFileNotice()
                                 }
+                                onActiveFocusChanged: {
+                                    Qt.callLater(shellWindow.recordSwitcherUi)
+                                    if (!activeFocus) {
+                                        applicationDirectory.unavailableTarget = ""
+                                        applicationDirectory.cancelKeyboard()
+                                    }
+                                }
+                                Keys.priority: Keys.BeforeItem
+                                Keys.onPressed: event => {
+                                    if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                                        event.accepted = true
+                                        if (!event.isAutoRepeat && !applicationDirectory.keyboardHandle.length)
+                                            applicationDirectory.beginCurrent(event.key)
+                                    } else event.accepted = false
+                                }
+                                Keys.onReleased: event => {
+                                    if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
+                                        event.accepted = true
+                                        if (!event.isAutoRepeat) applicationDirectory.finishCurrent(event.key)
+                                    } else event.accepted = false
+                                }
+                                Keys.onDownPressed: applicationList.focusResult(0)
+                                Keys.onTabPressed: applicationDirectory.focusAfterSearch()
+                                Keys.onBacktabPressed: directoryClose.forceActiveFocus()
                             }
-                            Keys.priority: Keys.BeforeItem
-                            Keys.onPressed: event => {
-                                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                                    event.accepted = true
-                                    if (!event.isAutoRepeat && !applicationDirectory.keyboardHandle.length)
-                                        applicationDirectory.beginCurrent(event.key)
-                                } else event.accepted = false
-                            }
-                            Keys.onReleased: event => {
-                                if (event.key === Qt.Key_Return || event.key === Qt.Key_Enter) {
-                                    event.accepted = true
-                                    if (!event.isAutoRepeat) applicationDirectory.finishCurrent(event.key)
-                                } else event.accepted = false
-                            }
-                            Keys.onDownPressed: applicationList.focusResult(0)
-                            Keys.onTabPressed: applicationDirectory.focusAfterSearch()
-                            Keys.onBacktabPressed: directoryClose.forceActiveFocus()
                         }
                         ScrollView {
                             visible: applicationDirectory.automationMode && applicationDirectory.automation.steps.length > 0
@@ -1144,6 +1168,7 @@ ApplicationWindow {
                                     : qsTr("Application actions")) : "Application results"
                             Accessible.description: desktop.directory.fileMode ? applicationDirectory.fileNotice : catalogStatus.text
                             ScrollBar.vertical: ScrollBar {}
+                            onHeightChanged: Qt.callLater(revealFocusedResult)
                             function revealFocusedResult() {
                                 if (!activeFocus || !currentItem || !applicationDirectory.opened) return
                                 forceLayout()
@@ -1528,6 +1553,9 @@ ApplicationWindow {
                             }
                             ToolButton {
                                 id: catalogActionsButton
+                                Layout.preferredHeight: applicationDirectory.inlineSearch ? 24 : implicitHeight
+                                topPadding: applicationDirectory.inlineSearch ? theme.tokens.space.xxs : padding
+                                bottomPadding: topPadding
                                 visible: applicationDirectory.canShowActions
                                 enabled: !applicationDirectory.pendingAction.length
                                 text: "Actions"
