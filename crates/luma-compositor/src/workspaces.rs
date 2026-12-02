@@ -23,6 +23,7 @@ pub struct Workspaces {
     pub desktop_shown: bool,
     ids: Vec<u64>,
     next: u64,
+    created_revisions: HashMap<u64, u64>,
     members: HashMap<u64, u64>,
     focused: HashMap<u64, u64>,
     // First-map active instance and desktop, awaiting the new window identity.
@@ -54,6 +55,7 @@ impl Default for Workspaces {
             desktop_shown: false,
             ids: vec![1],
             next: 2,
+            created_revisions: HashMap::new(),
             members: HashMap::new(),
             focused: HashMap::new(),
             pending_owner: HashMap::new(),
@@ -135,6 +137,19 @@ impl Workspaces {
             _ => None,
         }
     }
+    pub(crate) fn creation_barrier(
+        &self,
+        workspaces: impl Iterator<Item = u64>,
+    ) -> Option<SaveBarrier<Layout>> {
+        let Storage::Active(writer) = &self.storage else {
+            return None;
+        };
+        // Only IDs created during this session need a storage checkpoint.
+        let revision = workspaces
+            .filter_map(|id| self.created_revisions.get(&id).copied())
+            .max()?;
+        Some(writer.barrier(revision))
+    }
     pub(crate) fn ids(&self) -> &[u64] {
         &self.ids
     }
@@ -203,6 +218,7 @@ impl Workspaces {
         self.active = id;
         self.desktop_shown = false;
         self.layout_changed();
+        self.created_revisions.insert(id, self.revision);
         Some(id)
     }
     pub fn select(&mut self, id: u64) -> bool {
@@ -223,6 +239,7 @@ impl Workspaces {
         }
         let successor = self.ids[if index == 0 { 1 } else { index - 1 }];
         self.ids.remove(index);
+        self.created_revisions.remove(&id);
         for desktop in self.members.values_mut() {
             if *desktop == id {
                 *desktop = successor;

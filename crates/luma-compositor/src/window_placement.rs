@@ -491,6 +491,23 @@ impl PlacementStorage {
 }
 
 impl Document {
+    fn referenced_workspaces(&self) -> impl Iterator<Item = u64> + '_ {
+        self.windows
+            .values()
+            .map(|placement| placement.workspace)
+            .chain(
+                self.files_windows
+                    .values()
+                    .chain(self.notes_windows.values())
+                    .map(|slot| slot.placement.workspace),
+            )
+            .chain(
+                self.document_windows
+                    .iter()
+                    .map(|entry| entry.placement.workspace),
+            )
+    }
+
     fn placements_mut(&mut self) -> impl Iterator<Item = &mut Placement> {
         self.windows
             .values_mut()
@@ -714,7 +731,7 @@ impl WindowPlacements {
             Ok(writer) => {
                 self.writer = Some(writer);
                 if needs_migration {
-                    self.submit();
+                    self.submit(None);
                 }
             }
             Err(error) => tracing::warn!(%error, "Could not start window placement storage"),
@@ -745,12 +762,18 @@ impl WindowPlacements {
         }
     }
 
-    fn store(&mut self, key: Key, identity: Option<String>, placement: Placement) {
+    fn store(
+        &mut self,
+        key: Key,
+        identity: Option<String>,
+        placement: Placement,
+        workspaces: &Workspaces,
+    ) {
         if !placement.valid() || self.document.get(key, identity.as_deref()) == Some(placement) {
             return;
         }
         self.document.set(key, identity, placement);
-        self.submit();
+        self.submit(workspaces.creation_barrier(self.document.referenced_workspaces()));
     }
 
     pub(crate) fn migrate_workspace(
@@ -777,7 +800,7 @@ impl WindowPlacements {
             }
         }
         if changed {
-            self.submit();
+            self.submit(None);
         }
     }
 
@@ -791,18 +814,24 @@ impl WindowPlacements {
             }
         }
         if changed {
-            self.submit();
+            self.submit(None);
         }
     }
 
-    fn submit(&mut self) {
+    fn submit(&mut self, creation: Option<SaveBarrier<Layout>>) {
         self.revision += 1;
         if let Some(writer) = &self.writer {
+            let topology = self
+                .topology
+                .iter()
+                .cloned()
+                .chain(creation)
+                .max_by_key(SaveBarrier::revision);
             writer.submit(
                 self.revision,
                 PlacementWrite {
                     document: self.document.clone(),
-                    topology: self.topology.clone(),
+                    topology,
                 },
             );
         }
@@ -1223,7 +1252,8 @@ impl Luma {
             self.window_workspace(window),
         ) {
             placement.workspace = workspace;
-            self.window_placements.store(key, identity, placement);
+            self.window_placements
+                .store(key, identity, placement, &self.workspaces);
         } else {
             self.save_window_placement(window);
         }
@@ -1245,7 +1275,8 @@ impl Luma {
             .get(key, identity.as_deref())
         {
             placement.minimized = minimized;
-            self.window_placements.store(key, identity, placement);
+            self.window_placements
+                .store(key, identity, placement, &self.workspaces);
         } else if minimized {
             // A user can minimize a window before it has ever moved or resized.
             // Preserve a previously saved layout above while any new configure is pending.
@@ -1338,7 +1369,8 @@ impl Luma {
             minimized: self.minimized_windows.contains_key(window),
             secondary_offset,
         };
-        self.window_placements.store(key, identity, placement);
+        self.window_placements
+            .store(key, identity, placement, &self.workspaces);
     }
 
     pub(crate) fn remember_initial_profile_placement(&mut self, window: &Window) {
@@ -1397,11 +1429,12 @@ mod tests {
             (Key::Document([b'a'; 64]), None),
         ];
         let mut placements = WindowPlacements::default();
+        let workspaces = Workspaces::default();
         for (key, identity) in saved {
-            placements.store(key, identity.map(str::to_owned), original);
+            placements.store(key, identity.map(str::to_owned), original, &workspaces);
         }
         let other = Key::Primary(App::Notes);
-        placements.store(other, None, unaffected);
+        placements.store(other, None, unaffected, &workspaces);
         let revision = placements.revision;
 
         placements.migrate_workspace(2, 1, None);

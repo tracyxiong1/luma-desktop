@@ -112,6 +112,10 @@ impl<T> Clone for SaveBarrier<T> {
 }
 
 impl<T> SaveBarrier<T> {
+    pub(crate) fn revision(&self) -> u64 {
+        self.revision
+    }
+
     pub(crate) fn wait(&self) -> io::Result<()> {
         let (writes, wake) = &*self.queue;
         let state = wake
