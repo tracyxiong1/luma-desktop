@@ -15,6 +15,7 @@ from browser_fixture import BrowserFixture
 from control_client import ControlClient
 from network_fault import FaultProxy
 from validation import wait
+from validation_dock import activate_window_menu, open_window_menu
 
 ROOT = Path(__file__).resolve().parents[1]
 CLIPBOARD = runpy.run_path(str(ROOT/'scripts/verify-remote-clipboard.py'))
@@ -325,6 +326,173 @@ def lose_active_connection(desk, browser, proxy, link, result):
     result['checks'].append(dict(case='keyboard_reconnect_restores_the_original_editor_with_lowercase_input'))
 
 
+def lose_window_menu(desk, browser, proxy, link, result):
+    page = desk.page
+    read = CLIPBOARD['READ']
+    notes = runpy.run_path(str(ROOT/'scripts/verify-notes-recovery.py'))
+    create_workspace = runpy.run_path(str(ROOT/'scripts/verify-window-overview.py'))['create_workspace']
+
+    class Desktop(CLIPBOARD['LOCK']['HELPERS']['Desktop']):
+        def click(self, window, box, *, button="left"):
+            output = self.state()['outputs'][0]
+            canvas = page.locator('canvas')
+            image = canvas.bounding_box()
+            width, height = canvas.evaluate('c => [c.width, c.height]')
+            offset = window['geometry_offset']
+            x = window['x']-offset['x']+box['x']+box['width']/2
+            y = window['y']-offset['y']+box['y']+box['height']/2
+            page.mouse.click(image['x'] + x*output['scale']*image['width']/width,
+                             image['y'] + y*output['scale']*image['height']/height, button=button)
+
+        def send(self, *args):
+            if args[0] == 'type':
+                page.keyboard.type(args[-1])
+            elif args == ('key', 'ctrl+a'):
+                page.keyboard.press('Control+A')
+            else:
+                dock_keys(*args)
+
+    desktop = Desktop(desk.run, desk.session, desk.control, remote=True)
+    canvas = page.locator('canvas')
+
+    def shell():
+        return read(desk.run/'shell-state.json')
+
+    def assert_drafts(second_text='second draft'):
+        notes['note_state'](desk.run, first, 'first draft', dirty=True)
+        notes['note_state'](desk.run, second, second_text, dirty=True, slot=2)
+
+    def window(identity):
+        return next(w for w in desktop.state()['windows'] if w['id'] == identity)
+
+    def dock_keys(*args):
+        if args == ('keydown', 'Super_L', 'key', 'F6', 'keyup', 'Super_L'):
+            page.keyboard.press('Meta+F6')
+        else:
+            action, key = args
+            assert action == 'key', args
+            page.keyboard.press({'Down':'ArrowDown', 'Right':'ArrowRight', 'Return':'Enter'}[key])
+
+    page.goto(link)
+    desk.ready()
+    browser.focus()
+    first = desktop.open_app('Notes', notes['APP'], desktop_id=notes['DESKTOP'])
+    notes['click_button'](desktop, first, 'noteEditor')
+    page.keyboard.type('first draft')
+    notes['note_state'](desk.run, first, 'first draft', dirty=True)
+    notes['click_button'](desktop, first, 'newNoteWindow')
+    second = wait(lambda: next((w for w in desktop.state()['windows']
+                                if w['id'] != first['id'] and w['pid'] == first['pid']
+                                and w['role'] == 'application' and w['visible'] and w['buffer']), None),
+                  'the same Notes process presents a second window')
+    assert first['title'] == second['title']
+    notes['click_button'](desktop, second, 'noteEditor', slot=2)
+    page.keyboard.type('second draft')
+    assert_drafts()
+    create_workspace(desktop)
+    page.keyboard.press('Meta+ArrowLeft')
+    wait(lambda: desktop.state()['workspaces']['active'] == '1', 'return to the first desktop')
+    if not window(second['id'])['active']:
+        activate_window_menu(desk.control, desk.run, second['id'], dock_keys)
+    page.keyboard.press('Meta+Shift+ArrowRight')
+    wait(lambda: window(second['id'])['workspace'] == '2', 'only the second Notes moves to Desktop 2')
+    page.keyboard.press('Meta+ArrowRight')
+    wait(lambda: desktop.state()['workspaces']['active'] == '2' and window(second['id'])['active'],
+         'the original editor on Desktop 2 has keyboard focus')
+    assert not window(first['id'])['visible']
+
+    def interrupt(menu, opening, entry, prior_text):
+        for _ in opening['items']:
+            row = wait(lambda: next((r for r in menu()['items'] if r['focused']), None), 'a window row is focused')
+            if row['window'] == str(first['id']):
+                break
+            dock_keys('key', 'Down')
+            wait(lambda: any(r['focused'] and r['window'] != row['window'] for r in menu()['items']),
+                 'the real keyboard focuses a different row')
+        else:
+            raise AssertionError('the Dock cannot reach the original first window')
+        dock_keys('key', 'Right')
+        for _ in opening['state_controls']:
+            selected = wait(lambda: next((r for r in menu()['state_controls'] if r['focused']), None),
+                            'the selected window has an actionable control')
+            assert selected['window'] == str(first['id'])
+            if selected['operation'] == 'close':
+                break
+            dock_keys('key', 'Right')
+            wait(lambda: any(r['focused'] and r['operation'] != selected['operation']
+                             for r in menu()['state_controls']), 'the real keyboard focuses the next action')
+        else:
+            raise AssertionError('the Dock cannot reach Close Window')
+        page.keyboard.down('Enter')
+        wait(lambda: shell()['window_actions']['pending'] == 1, 'Close Window is armed for the other draft')
+        assert desk.control.request('metrics')['keyboard_pressed_count'] == 1
+        lease = desk.owner()
+        relay = proxy.latest()
+        relay['blocked'] = {'up', 'down'}
+        try:
+            expect(page.locator('body')).to_have_attribute('data-state', 'lost', timeout=12000)
+            fenced = wait(lambda: status if (status := desk.owner())['phase'] == 'fenced' else None,
+                          'the input lease becomes neutral after the network interruption')
+            assert fenced['terminal_count'] == lease['expected_terminal']
+            wait(lambda: shell()['window_actions']['pending'] == 0 and not menu(),
+                 'the old menu and confirmation are retired')
+            assert desk.control.request('metrics')['keyboard_pressed_count'] == 0
+            assert_drafts(prior_text)
+            result['checks'].append(dict(case='network_loss_withdraws_a_held_close_for_another_workspace',
+                                         entry=entry, terminal_count=fenced['terminal_count'], target=first['id'], return_window=second['id']))
+        finally:
+            relay['blocked'] = set()
+
+        page.keyboard.up('Enter')
+        expect(page.locator('#reconnect')).to_be_focused()
+        page.keyboard.press('Enter')
+        desk.ready()
+        assert desk.owner()['lease_generation'] > lease['lease_generation']
+        wait(lambda: window(second['id'])['active'] and notes['diagnostic'](desk.run, second, 2)[1].get('focused'),
+             'the new lease restores the exact editor without any click')
+        assert desktop.state()['workspaces']['active'] == '2' and not window(first['id'])['visible']
+        assert all(window(w['id'])['window_generation'] == w['window_generation']
+                   and window(w['id'])['pid'] == w['pid'] for w in (first, second))
+        expect(canvas).to_be_focused()
+        page.keyboard.press('Control+End')
+        new_text = prior_text + ' ' + entry
+        page.keyboard.type(' ' + entry)
+        assert_drafts(new_text)
+        result['checks'].append(dict(case='keyboard_reconnect_restores_only_the_original_editor_on_desktop_2',
+                                     entry=entry, previous_generation=lease['lease_generation'],
+                                     new_generation=desk.owner()['lease_generation'], window=second['id']))
+        return new_text
+
+    def pointer_menu():
+        app = window(first['id'])['application']
+
+        def dock_button():
+            diagnostic = shell()
+            panel = next((w for w in desktop.state()['windows'] if w['shell_panel'] == 'dock'
+                          and w['visible'] and w['buffer']), None)
+            button = next((r['geometry'] for r in diagnostic['switcher_ui']['dock_buttons']
+                           if r['application'] == app and r['geometry']['visible']), None)
+            return (panel, button) if panel and button else None
+
+        panel, button = wait(dock_button, 'the original application button is visible')
+        desktop.click(panel, button, button='right')
+
+        def current():
+            return next((row for row in shell()['switcher_ui']['window_menus']
+                         if row['visible'] and row['opening'] and row['application'] == app), None)
+
+        opened = wait(lambda: (view if (view := current()) and view['native_focused'] else None),
+                      'the right-click window menu receives native keyboard focus')
+        return current, opened
+
+    menu, opened, _ = open_window_menu(desk.control, desk.run, first['id'], dock_keys)
+    assert desktop.state()['dock_keyboard']['return_window'] == second['id']
+    text = interrupt(menu, opened, 'keyboard', 'second draft')
+    menu, opened = pointer_menu()
+    assert not desktop.state()['dock_keyboard']['active']
+    interrupt(menu, opened, 'pointer', text)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--firefox', action='store_true')
@@ -336,6 +504,8 @@ def main():
                        help='kill the owned Chromium before the exporter can send its banner')
     cases.add_argument('--active-loss', action='store_true',
                        help='interrupt an active browser with Caps Lock, Control and a pointer button held')
+    cases.add_argument('--window-menu-loss', action='store_true',
+                       help='interrupt the browser with Close Window held for a draft on another desktop')
     args = parser.parse_args()
     if args.browser_crash and args.firefox:
         parser.error('--browser-crash requires the owned Chromium process')
@@ -353,7 +523,10 @@ def main():
     if manifest:
         result['bundle'] = {key: manifest[key] for key in ('name', 'commit', 'profile')}
     try:
-        with launch(run, home, None, remote=True, extra_args=('--profile', manifest['profile'] if manifest else 'release')) as (_, session), \
+        profile = base/'profile' if args.window_menu_loss else None
+        env = {'LUMA_VERIFY_NOTE_DIGEST': '1'} if args.window_menu_loss else None
+        with launch(run, home, profile, remote=True, demo=not args.window_menu_loss, extra_env=env,
+                    extra_args=('--profile', manifest['profile'] if manifest else 'release')) as (_, session), \
                 ControlClient(session['runtime']) as control, sync_playwright() as playwright:
             result['core'] = session['compositor_build']
             proxy = FaultProxy(session['remote']['port'], path='/websocket')
@@ -367,6 +540,8 @@ def main():
                     crash_during_handshake(desk, browser, playwright, proxy, link, result)
                 elif args.active_loss:
                     lose_active_connection(desk, browser, proxy, link, result)
+                elif args.window_menu_loss:
+                    lose_window_menu(desk, browser, proxy, link, result)
                 else:
                     exercise(desk, browser, proxy, link, result, paused_exporter=args.paused_exporter)
             finally:
