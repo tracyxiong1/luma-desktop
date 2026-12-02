@@ -235,6 +235,20 @@ def exercise_compact(desk, record, evidence, *, live_resize, short_output=False)
         assert not any(launch['desktop_id'] in entries for launch in launches)
         return selected
 
+    def resize_with_held_confirmation(size, label, *, key='Return', popup_size=None):
+        desk.send('keydown', key)
+        try:
+            wait(lambda: shell()['launch_actions']['presses'] == 1, f'{key} arms a launch before resizing')
+            resize(*size)
+            fitted = bounds(label, size[0], size=popup_size)
+            wait(lambda: shell()['launch_actions']['presses'] == 0,
+                 f'the resized Launcher revokes held {key} before key release', 3)
+        finally:
+            desk.send('keyup', key)
+        launches = helpers.read(run/'application-service-state.json')['launches']
+        assert not any(launch['desktop_id'] in entries for launch in launches)
+        return fitted
+
     resize(1280, 800)
     note = desk.open_app('Notes', 'org.luma.Probe', desktop_id='org.luma.Notes.desktop')
     first = open_launcher()
@@ -266,11 +280,10 @@ def exercise_compact(desk, record, evidence, *, live_resize, short_output=False)
 
         selected = wait(original_result, 'End reaches the final result before resizing')
         narrow = (640, 480) if desk.remote else (320, 240 if short_output else 280)
-        resize(*narrow)
-        compact = bounds('compact_live', narrow[0])
+        compact = resize_with_held_confirmation(narrow, 'compact_live')
         assert compact['height'] < first['height'] and shell()['catalog_query'] == query
         assert shell()['switcher_ui']['catalog_actions']['opening'] == selected['opening']
-        record('the same Launcher and query stay open within the resized primary work area')
+        record('shrinking keeps the result and query and retires its held Return')
     else:
         resize(640, 480)
         wait(lambda: not popup() and desk.window('org.luma.Probe')['active'],
@@ -341,10 +354,15 @@ def exercise_compact(desk, record, evidence, *, live_resize, short_output=False)
         wait(lambda: (view := original_result()) and view['opening'] == selected['opening']
              and view.get('result_focused', True) and shell()['catalog_query'] == query,
              'the original result and query stay focused in the same widened Launcher')
-        resize(*narrow)
-        compact = bounds('compact_live_again', narrow[0], size=(compact['width'], compact['height']))
+        desk.send('key', 'Shift_L+Tab')
+        wait(lambda: shell()['switcher_ui']['catalog_actions']['search_focused'],
+             'the original search field regains keyboard focus before resizing')
+        compact = resize_with_held_confirmation(narrow, 'compact_live_again', key='KP_Enter',
+                                                popup_size=(compact['width'], compact['height']))
+        assert shell()['switcher_ui']['catalog_actions']['search_focused'] and shell()['catalog_query'] == query
+        desk.send('key', 'Tab')
         row = wait(last_result, 'the original result still fits after narrowing again')
-        record('expanding and narrowing the same Launcher keeps its selected result')
+        record('shrinking again retires keypad Enter held in search and keeps the original selection')
     if not desk.remote:
         shot = run/'compact-launcher.png'
         capture(desk.session['display'], desk.session['xauthority'], shot, desk.session['host_window'])
@@ -369,6 +387,19 @@ def exercise_compact(desk, record, evidence, *, live_resize, short_output=False)
          'Escape after expansion returns to the launched window')
     assert any(row['id'] == note['id'] for row in desk.state()['windows'])
     record('after expansion the launcher regains its standard width and returns to the original focused window')
+    if live_resize:
+        open_launcher()
+        desk.send('keydown', 'Shift_L')
+        try:
+            wait(lambda: desk.control.request('metrics')['system_keys']['physical_keys'] == 1,
+                 'the modifier is physically held in the Launcher')
+            resize(*narrow)
+            wait(lambda: not popup() and desk.window(APP_ID)['active'],
+                 'resizing while holding a modifier closes Launcher and restores the original application')
+        finally:
+            desk.send('keyup', 'Shift_L')
+        assert desk.window(APP_ID)['id'] == window['id']
+        record('resizing with an unrelated held key still restores the original application')
 
 
 def main():

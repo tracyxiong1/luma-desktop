@@ -58,6 +58,7 @@ struct Context {
     binding: Binding,
     focus_order: u64,
     dock_window_menu: bool,
+    dock_launcher: bool,
 }
 const MAX_CONTEXTS: usize = 64;
 // Actual host observations only: cancellation may race the Shell's queued arm.
@@ -123,8 +124,18 @@ impl Luma {
         ))
     }
 
-    pub(crate) fn dock_resize_popup_root(&self, single_output: bool) -> Option<&WlSurface> {
+    pub(crate) fn dock_resize_popup_root(
+        &self,
+        single_output: bool,
+        held_confirmation: bool,
+    ) -> Option<&WlSurface> {
         let context = self.active_shell_popup_context()?;
+        if held_confirmation {
+            let focus = self.seat.get_keyboard()?.current_focus()?;
+            return (context.dock_launcher
+                && focus.surface() == context.binding.popup.wl_surface())
+            .then(|| context.binding.root.wl_surface());
+        }
         (single_output || context.dock_window_menu).then(|| context.binding.root.wl_surface())
     }
 
@@ -679,6 +690,7 @@ impl Luma {
             binding,
             focus_order: order,
             dock_window_menu: false,
+            dock_launcher: false,
         });
     }
     pub(crate) fn cancel_popup_context(&mut self, surface: &WlSurface) {
@@ -955,11 +967,12 @@ impl Luma {
         }
     }
 
-    pub(crate) fn dock_window_menu_command(
+    pub(crate) fn dock_popup_resize_command(
         &mut self,
         peer: u64,
         pid: i32,
         request: &Value,
+        launcher: bool,
     ) -> Result<(), &'static str> {
         if !self
             .shell_identity
@@ -990,7 +1003,11 @@ impl Luma {
             .iter_mut()
             .find(|context| context.id == id)
             .ok_or("popup_context_unavailable")?;
-        context.dock_window_menu = true;
+        if launcher {
+            context.dock_launcher = true;
+        } else {
+            context.dock_window_menu = true;
+        }
         Ok(())
     }
 

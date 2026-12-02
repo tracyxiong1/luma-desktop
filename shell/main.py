@@ -644,7 +644,7 @@ class Desktop(QObject):
         self._switcher_ui = {}
         self._dock_keyboard_focus = dict(key='', entry_generation='0', navigation=0)
         self._thumbnail_request = None
-        self._window_menu_layout_context = ''
+        self._dock_popup_layout_context = ''
         self._menu_window = None
         self._top_panel_ui = {}
         self._desktop_items_ui = {}
@@ -1310,7 +1310,7 @@ class Desktop(QObject):
         self.control_frames.clear()
         self._switcher_ui.clear()
         self._thumbnail_request = None
-        self._window_menu_layout_context = ''
+        self._dock_popup_layout_context = ''
         if self._content_open.folder_stage:
             self._content_open.cancel()
         self.refresh_system_results()
@@ -1666,12 +1666,15 @@ class Desktop(QObject):
 
     @Slot(QObject)
     def identifyDockWindowMenu(self, popup):
+        self.identify_dock_popup(popup, 'dock_window_menu')
+
+    def identify_dock_popup(self, popup, command):
         if not self.ready:
             return
         context = self._popups.menu_item_context(popup, popup.property('contentItem'))
-        if context and context != self._window_menu_layout_context:
-            self._window_menu_layout_context = context
-            self.command('dock_window_menu', popup_context=context)
+        if context and context != self._dock_popup_layout_context:
+            self._dock_popup_layout_context = context
+            self.command(command, popup_context=context)
 
     @Slot(QObject, QObject, str, str)
     def showDockThumbnail(self, popup, item, application, window):
@@ -1897,6 +1900,7 @@ class Desktop(QObject):
 
     @Slot(QObject, QObject, str, str, result=str)
     def beginCatalogActivation(self, popup, item, target, receipt):
+        self.identify_dock_popup(popup, 'dock_launcher')
         if target.startswith('file:'):
             owner = self._launch_owners.capture(popup, item, target)
             context = self._launch_owners.context(owner)

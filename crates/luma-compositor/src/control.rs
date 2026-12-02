@@ -22,7 +22,7 @@ use smithay::{
 
 use crate::{
     dock_visibility::DockOutputLayout, focus::KeyboardFocus, grabs::move_grab::MoveSurfaceGrab,
-    Luma,
+    shell_gestures::GestureKind, Luma,
 };
 use smithay::wayland::input_method::InputMethodSeat;
 
@@ -831,8 +831,13 @@ impl Control {
                                 Err(reason) => reply["reason"] = json!(reason),
                             }
                         }
-                        "dock_window_menu" => {
-                            match state.dock_window_menu_command(peer.id, peer.pid, &request) {
+                        "dock_window_menu" | "dock_launcher" => {
+                            match state.dock_popup_resize_command(
+                                peer.id,
+                                peer.pid,
+                                &request,
+                                command == "dock_launcher",
+                            ) {
                                 Ok(()) => reply["status"] = json!("accepted"),
                                 Err(reason) => reply["reason"] = json!(reason),
                             }
@@ -1508,6 +1513,16 @@ impl Luma {
             // A canvas resize or secondary hotplug can move the same Dock
             // without changing its coordinate scale or output ownership.
             // A live press still belongs to the previous Dock layout.
+            let pressed_keys = self
+                .seat
+                .get_keyboard()
+                .map(|keyboard| keyboard.pressed_keys());
+            let held_confirmation = pressed_keys
+                .as_ref()
+                .filter(|keys| old.single && layout.single && keys.len() == 1)
+                .and_then(|keys| keys.iter().next())
+                .map(|key| key.raw().saturating_sub(8))
+                .filter(|key| matches!(key, 28 | 96)); // Enter or keypad Enter
             let preserve = old.primary == layout.primary
                 && old.geometry.loc == geometry.loc
                 && old.scale == layout.scale
@@ -1515,19 +1530,25 @@ impl Luma {
                 && old.size == layout.size
                 && old.edge == layout.edge
                 && self.pressed_pointer_buttons.is_empty()
+                && (held_confirmation.is_some()
+                    || pressed_keys.as_ref().is_some_and(|keys| keys.is_empty()))
                 && self
-                    .seat
-                    .get_keyboard()
-                    .is_some_and(|keyboard| keyboard.pressed_keys().is_empty())
-                && self
-                    .dock_resize_popup_root(old.single || layout.single)
+                    .dock_resize_popup_root(
+                        old.single || layout.single,
+                        held_confirmation.is_some(),
+                    )
                     .is_some_and(|root| {
                         shells.iter().any(|window| {
                             self.is_dock(window) && window.wl_surface().as_deref() == Some(root)
                         })
                     });
             self.update_dock_reveal(None);
-            if !preserve {
+            if preserve {
+                if let Some(key) = held_confirmation {
+                    // Release may arrive before Shell sees the new dimensions.
+                    self.shell_input.cancel_held(GestureKind::Key, key);
+                }
+            } else {
                 self.dock_thumbnail = None;
                 for window in &shells {
                     if self.is_dock(window) {

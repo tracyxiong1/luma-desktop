@@ -802,6 +802,15 @@ ApplicationWindow {
                     readonly property bool explicitPosition: true
                     readonly property point parentPosition: shellWindow.popupAlongDockButton(
                         launcherButton, shellWindow.launcherPopupWidth, shellWindow.launcherPopupHeight)
+                    readonly property rect layoutGeometry: {
+                        const dock = desktop.dockGeometry
+                        return Qt.rect(dock.x + parentPosition.x, dock.y + parentPosition.y, width, height)
+                    }
+                    onLayoutGeometryChanged: {
+                        if (!opened) return
+                        cancelKeyboard()
+                        applicationList.currentItem?.cancelActivation()
+                    }
                     readonly property bool compactLayout: width < 360
                     readonly property bool shortLayout: height < 260
                     readonly property bool veryShortLayout: height < 140
