@@ -643,20 +643,31 @@ def exercise_dual(desk, backend, record):
            secondary_buffer=moved['buffer'])
 
     def painted_selection(identity, display_number):
+        observed = {}
+
         def painted():
             model = overview()
-            if not model or model['selected_slot'] is None or model['slots'][model['selected_slot']]['window'] != identity:
-                return None
+            selected = model['slots'][model['selected_slot']] if model and model['selected_slot'] is not None else None
             summary = state().get('overview', {}).get('selection')
-            if not summary or summary['display'] != display_number or summary['name'] != window(identity)['title']:
+            observed.update(selected=selected, summary=summary)
+            if not selected or selected['window'] != identity:
                 return None
-            row = slot(model, identity)
+            title = window(identity)['title']
+            observed['title'] = title
+            if not summary or summary['display'] != display_number or summary['name'] != title:
+                return None
+            row = selected
             x, y = host_point(row['output'], row['x'] + 1, row['y'] + row['height']/2)
             image = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
             color = image.getpixel((x, y))
+            observed.update(sample=(x, y), border=color)
             return dict(window=identity, display=display_number, geometry=row, border=color) if color[2] > 230 else None
 
-        return wait(painted, f'the selected window is painted on display {display_number}')
+        try:
+            return wait(painted, f'the selected window is painted on display {display_number}')
+        except AssertionError as error:
+            error.add_note(repr(observed))
+            raise
 
     assert [row['window'] for row in view['slots']] == [first, second]
     desk.send('key', 'End')
@@ -667,9 +678,17 @@ def exercise_dual(desk, backend, record):
             desk.remote.configure_output(1280, height * 4 // 5, 1.25)
         else:
             desk.send('windowsize', '--sync', desk.session['host_window'], 1600, height)
-        wait(lambda: len(rows := outputs()) == 2 and all(
-            row['physical_height'] == height and row['configuration_id'] == row['presented_configuration_id']
-            for row in rows), 'the mixed-scale canvas presents the new height')
+        try:
+            wait(lambda: len(rows := outputs()) == 2 and all(
+                row['physical_height'] == height and row['configuration_id'] == row['presented_configuration_id']
+                for row in rows), 'the mixed-scale canvas presents the new height')
+        except AssertionError as error:
+            fields = ('name', 'physical_height', 'configuration_id', 'presented_configuration_id')
+            error.add_note(repr([{key: output[key] for key in fields} for output in outputs()]))
+            fields = ('id', 'title', 'backend', 'width', 'height', 'layout_pending')
+            error.add_note(repr([{key: window[key] for key in fields} for window in state()['windows']
+                                 if window['layout_pending']]))
+            raise
 
     resize_canvas(700)
     compact = painted_selection(second, 2)
@@ -749,16 +768,18 @@ def exercise_dual(desk, backend, record):
         release()
         assert window(second)['workspace'] == '1'
         frames = samples('secondary-withdrawn', [(slot(view, second), 2, second)])
+        live = [row['window'] for row in view['slots'] if row['window'] is not None]
+        assert second in live and first not in live and len(live) < len(view['slots'])
         desk.send('key', 'End')
-        remaining = painted_selection(second, 1)
+        last_remaining = painted_selection(live[-1], 1)
         desk.send('key', 'Home')
-        assert painted_selection(second, 1) == remaining
+        first_remaining = painted_selection(live[0], 1)
         output_change('/output/secondary', connected=True)
         view = wait(lambda: model if (model := overview()) and model['outputs'] == [left, right]
                     and outputs()[1]['rotation'] == 90 else None, 'replug publishes a fresh rotated board')
         assert view['drag'] is None and slot(view, second)['output'] == left
         record('unplug and replug retain the original window, rebuild the output scene and revoke the old release',
-               pixels=frames, endpoint_after_unplug=remaining)
+               pixels=frames, endpoints_after_unplug=dict(first=first_remaining, last=last_remaining, live=live))
 
     desktop_one_focus = active()
     desk.send('mousemove', *point(target(view, right)), 'click', 1)

@@ -1517,6 +1517,23 @@ pub fn init_winit(
                                 send_frame(status, &primary.output);
                             }
                         }
+                        for window in presented.iter().filter(|window| {
+                            state
+                                .window_layouts
+                                .get(*window)
+                                .is_some_and(|layout| layout.is_pending())
+                                && !scene
+                                    .slots
+                                    .iter()
+                                    .flatten()
+                                    .any(|card| card.window == **window)
+                        }) {
+                            // A window outside the overview's scope can still
+                            // be waiting to draw its new layout for this output.
+                            if let Some(output) = state.window_output(window) {
+                                send_frame(window, output);
+                            }
+                        }
                         scene
                             .boards
                             .iter()
