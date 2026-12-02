@@ -1172,7 +1172,9 @@ impl Control {
             // Release an EOF we have already observed before processing a
             // later connection's one-shot Shell registration in this turn.
             if peer.closed && peer.shell {
-                let dock_return = state.dock_context_return();
+                let shell_return = state
+                    .dock_context_return()
+                    .or_else(|| state.shell_popup_return(|_| true).map(Some));
                 if state.shell_identity.closed(peer.id).is_some() {
                     state.retire_screencast();
                     state.launch_intents.revoke_foreground();
@@ -1187,7 +1189,7 @@ impl Control {
                     {
                         state.cancel_pending_activation();
                     }
-                    if let Some(target) = dock_return {
+                    if let Some(target) = shell_return {
                         state.restore_after_borrow_loss(target);
                     } else {
                         state.cancel_dock_keyboard();

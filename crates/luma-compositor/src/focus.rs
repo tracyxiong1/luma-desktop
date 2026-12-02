@@ -1,4 +1,4 @@
-use crate::Luma;
+use crate::{shell_input::InputOrigin, Luma};
 use smithay::{
     backend::input::KeyState,
     desktop::{PopupKind, Window},
@@ -6,7 +6,7 @@ use smithay::{
         keyboard::{KeyboardTarget, KeysymHandle, ModifiersState},
         Seat,
     },
-    reexports::wayland_server::protocol::wl_surface::WlSurface,
+    reexports::wayland_server::{protocol::wl_surface::WlSurface, Resource},
     utils::{IsAlive, Serial},
     wayland::seat::WaylandFocus,
     xwayland::X11Surface,
@@ -24,6 +24,7 @@ pub enum KeyboardFocus {
 /// A Shell popup borrows focus from an application. Keep the actual resources,
 /// including destroyed popup surfaces, instead of an asynchronously read ID.
 pub struct ShellPopupFocus {
+    origin: InputOrigin,
     shell: Window,
     target: Window,
     surfaces: Vec<WlSurface>,
@@ -224,9 +225,12 @@ impl Luma {
             return;
         }
         let focused = self.seat.get_keyboard().and_then(|k| k.current_focus());
+        let origin = self.capture_shell_input_origin();
         if self.is_shell(shell) {
             if let Some(saved) = self.shell_popup_focus.as_mut().filter(|saved| {
-                saved.shell == *shell && focused.as_ref().is_some_and(|f| saved.contains(f))
+                Some(saved.origin) == origin
+                    && saved.shell == *shell
+                    && focused.as_ref().is_some_and(|f| saved.contains(f))
             }) {
                 saved.surfaces.retain(|surface| {
                     surface.alive() || focused.as_ref().is_some_and(|f| f.surface() == surface)
@@ -244,20 +248,35 @@ impl Luma {
             }
         }
         self.shell_popup_focus = None;
-        if !self.is_shell(shell) {
+        let Some(origin) = origin.filter(|_| self.is_shell(shell)) else {
             return;
-        }
+        };
         let target = focused
             .as_ref()
             .and_then(|focus| self.window_for_keyboard_focus(focus))
             .filter(|window| self.popup_return_target_valid(window));
         if let Some(target) = target {
             self.shell_popup_focus = Some(ShellPopupFocus {
+                origin,
                 shell: shell.clone(),
                 target,
                 surfaces: vec![popup.clone()],
             });
         }
+    }
+
+    pub(crate) fn shell_popup_return(
+        &self,
+        matches_shell: impl FnOnce(&Window) -> bool,
+    ) -> Option<Window> {
+        let saved = self.shell_popup_focus.as_ref()?;
+        let focused = self.seat.get_keyboard()?.current_focus()?;
+        (self.capture_shell_input_origin() == Some(saved.origin)
+            && saved.contains(&focused)
+            && self.pending_activation.is_none()
+            && matches_shell(&saved.shell)
+            && self.popup_return_target_valid(&saved.target))
+        .then(|| saved.target.clone())
     }
 
     pub fn invalidate_popup_return(&mut self, window: &Window) {
@@ -319,6 +338,17 @@ impl Luma {
             .as_ref()
             .is_some_and(|grab| grab.has_ended())
         {
+            return;
+        }
+        // A dying Wayland connection can destroy its popup before Core reads
+        // EOF on the Shell control socket or withdraws the parent window.
+        if let Some(target) = self.shell_popup_return(|shell| {
+            shell
+                .wl_surface()
+                .and_then(|surface| surface.client())
+                .is_none()
+        }) {
+            self.restore_after_borrow_loss(Some(target));
             return;
         }
         // Pointer ungrab may itself move keyboard focus back to the Shell root.
@@ -564,7 +594,9 @@ impl Luma {
         self.cancel_startup_fit(window);
         self.window_placements.cancel_secondary_restore(window);
         self.floating_position_offsets.remove(window);
-        let dock_return = self.dock_return_on_withdrawal(window);
+        let shell_return = self
+            .dock_return_on_withdrawal(window)
+            .or_else(|| self.shell_popup_return(|shell| shell == window).map(Some));
         self.retire_selected_screenshot_window(window);
         self.withdraw_screencast_window(window);
         if self.grouped_work.anchor.as_ref() == Some(window) {
@@ -644,7 +676,7 @@ impl Luma {
         if let Some(parent) = parent.as_ref() {
             self.restore_reopened_secondary_window(parent);
         }
-        if let Some(target) = dock_return {
+        if let Some(target) = shell_return {
             self.restore_after_borrow_loss(target);
         } else if was_active && !self.return_from_desktop_items_dialog(window) {
             self.focus_next_window(parent.or(group_return));

@@ -64,6 +64,8 @@ def main():
                           help='pause the replacement before readiness and exercise the first fresh Dock shortcut')
     scenario.add_argument('--dock-held-key', action='store_true',
                           help='replace the Shell while a key is held in the keyboard-focused Dock')
+    scenario.add_argument('--pointer-menu-held-key', action='store_true',
+                          help='replace the Shell while a key is held in a right-click Dock menu')
     args = parser.parse_args()
     if args.cycles < 1:
         parser.error('cycles must be positive')
@@ -83,6 +85,7 @@ def main():
     hashes = {str(path.relative_to(ROOT)): digest(path) for path in source_files}
     result = dict(scope='SIGKILL to supervised Shell startup and actual rendered panels',
                   input='RFB' if args.remote_input else 'Native XTEST', toolkits=args.toolkits, dock_held_key=args.dock_held_key,
+                  pointer_menu_held_key=args.pointer_menu_held_key,
                   gpu_validation=False, dock_startup=args.dock_startup, large_snapshot=args.large_snapshot,
                   checks=[], cycles=[], source_sha256=hashes)
     flags = ['--with-gtk', '--with-chromium', '--with-x11'] if args.toolkits else []
@@ -193,6 +196,44 @@ def main():
             send('type', '--clearmodifiers', text)
             wait(lambda: text_path.is_file() and text_path.read_text() == text, 'real baseline input')
             record('original Shell panels, app identities and Notes input ready', app_count=len(pids))
+
+            def open_pointer_window_menu():
+                _, panels, diagnostic, _ = wait(lambda: presented_shell(control, run), 'current Dock presentation')
+                dock = panels['dock']
+                ui = diagnostic['switcher_ui']
+                row = next(row for row in ui['dock_buttons'] if row['application'] == note['application'])
+                button = next(item for item in ui['dock_controls'] if item['key'] == row['key'])
+                assert button['in_view']
+                box = button['geometry']
+                scale = state()['outputs'][0]['scale']
+                x = round(scale * (dock['x'] + box['x'] + box['width'] / 2))
+                y = round(scale * (dock['y'] + box['y'] + box['height'] / 2))
+                send('mousemove', x, y, 'click', 3)
+
+                def pointer_menu_focused():
+                    current = json.loads((run/'shell-state.json').read_text())
+                    return any(item['visible'] and item['native_focused'] and item['opening']
+                               and any(window['window'] == str(note['id']) for window in item['items'])
+                               for item in current['switcher_ui']['window_menus'])
+
+                wait(pointer_menu_focused, 'right-click opens the original Notes menu with native keyboard focus')
+                assert not state()['dock_keyboard']['active']
+
+            if args.pointer_menu_held_key:
+                open_pointer_window_menu()
+                send('keydown', 'Shift_L')
+                held_dock_key = True
+                wait(lambda: control.request('metrics')['keyboard_pressed_count'] == 1,
+                     'the right-click menu receives Shift before normal dismissal')
+                send('key', 'Escape')
+                wait(lambda: any(w['active'] and w['id'] == note['id'] for w in state()['windows']),
+                     'normal menu dismissal returns to the original editor')
+                assert control.request('metrics')['keyboard_pressed_count'] == 1
+                send('keyup', 'Shift_L')
+                held_dock_key = False
+                wait(released_system_keys, 'the real modifier release completes normal menu dismissal')
+                record('normal dismissal keeps a physically held modifier until release')
+
             next_failure = 0
             for cycle in range(1, args.cycles + 1):
                 # Stay outside the unchanged five exits per ten seconds budget.
@@ -221,6 +262,10 @@ def main():
                         open_window_menu(control, run, note['id'], send)
                     wait(lambda: (dock := state()['dock_keyboard'])['active']
                          and dock['return_window'] == note['id'], 'the Dock has borrowed the original Notes focus')
+                if args.pointer_menu_held_key:
+                    borrowed_surface = 'pointer_window_menu'
+                    open_pointer_window_menu()
+                if args.dock_held_key or args.pointer_menu_held_key:
                     send('keydown', 'Shift_L')
                     wait(lambda: control.request('metrics')['keyboard_pressed_count'] == 1,
                          'the actual keyboard seat holds Shift in the Dock')
