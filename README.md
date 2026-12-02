@@ -734,17 +734,19 @@ Files 通过 MIME 处理器打开所选文件，支持直接使用默认应用�
 
 应用操作页在矮屏上保留聚焦命令及 **Pin to Dock**。调整单屏宽高时保留所选命令，返回应用列表后可继续原搜索。
 
-**Super+Tab** 预览应用，**Super+反引号** 预览同一应用的窗口，包括可以独立操作的工具窗。选中有模态对话框的窗口时，对话框会接收焦点。按住 Shift 可反向切换，Shift 和 Super 的按下顺序均可。释放最后一个 Super 确认，Escape 取消。[工具窗切换验证](docs/verification/2026-11-06-m1-window-switcher.md#同应用切换中的工具窗)
+**Super+Tab** 预览应用，**Super+Tab 上方的实体键**预览同一应用的窗口，包括可以独立操作的工具窗。该键在 US 键盘上标为反引号。选中有模态对话框的窗口时，对话框会接收焦点。按住 Shift 可反向切换，Shift 和 Super 的按下顺序均可。释放最后一个 Super 确认，Escape 取消。[工具窗切换验证](docs/verification/2026-11-06-m1-window-switcher.md#同应用切换中的工具窗)
+
+启动时用 `scripts/run-session.sh --profile release --keyboard-layout de` 选择德语键盘，或用 `--keyboard-layout us --keyboard-variant dvorak` 选择 US Dvorak。快捷键 **Super+D** 和 **Super+L** 随布局的字母键位，分别显示桌面和锁定会话。[键盘布局验证](docs/verification/2026-12-02-m1-keyboard-layout.md)
 
 窗口在预览期间改名时，切换器会显示新标题，并保留当前选中窗口和候选顺序。[实时标题验证](docs/verification/2026-11-06-m1-window-switcher.md#预览期间更新窗口标题)
 
 预览其他桌面的窗口时，焦点留在当前桌面。确认后会进入目标桌面并直接聚焦选中的窗口。最小化的目标也会恢复。[跨桌面验证](docs/verification/2026-11-06-m1-window-switcher.md#跨桌面确认时直接聚焦选中的窗口)
-Dock 的 Apps/Windows 提供鼠标入口，预览保持原编辑焦点。键盘切换已在 US 布局下验证。[切换器验证](docs/verification/2026-11-06-m1-window-switcher.md#两种修饰键顺序)
+Dock 的 Apps/Windows 提供鼠标入口，预览保持原编辑焦点。US 布局下两种修饰键顺序均已验证。[切换器验证](docs/verification/2026-11-06-m1-window-switcher.md#两种修饰键顺序)
 [切换器首版验证](docs/verification/2026-11-06-m1-window-switcher.md)记录同一 debug 构建的 40 项专项，
 包括 IME 等待队列、健康远程取消、全屏、缩放与长标题消息预算。
 [Fcitx 在途键修复](docs/verification/2026-11-06-m1-ime-inflight.md)阻止新焦点握手前的旧虚拟键回送，
 普通键/Shift 专项、预算拒绝、Shell 重启及相关回归共 78 项和浏览器中文重新聚焦 40 轮通过。
-多布局、跨空间和完整异步输入法矩阵仍待验证；默认链路的断链旧输入切片见下。
+更多键盘布局和完整异步输入法矩阵仍待验证。
 [核心远程租约专项](docs/verification/2026-11-06-m1-remote-input-core.md)新增显式 source、连接 owner、
 输入退役与终止标记门禁；65 项运行检查及 24 项状态测试通过，包含冻结 Fcitx 的真实旧英文/中文回送阻断。
 默认远程 launcher 现要求固定四补丁 exporter、持久 gateway owner 与父进程监督连接；优先使用已校验的 `.local/remote-exporter-current` 选择，旧构建目录保留。第四补丁修复真实 RFB Shift+Tab，来源、宿主事件、持有断线及集成回归见[窗口状态与逆向导航](docs/verification/2026-11-16-m1-window-menu-state.md)。
