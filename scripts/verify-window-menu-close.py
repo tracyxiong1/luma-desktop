@@ -402,11 +402,21 @@ def exercise(desk, record, desktop_contexts, shell_recovery, minimized, resize_m
     assert find_window(first['id']) and find_window(second['id'])
     wait(lambda: find_window(first['id'])['active'] and not desk.state()['dock_keyboard']['active'],
          'keyboard focus leaves the Dock for the requesting window')
+    desk.send('keydown', 'alt', 'keydown', 'space')
+    try:
+        wait(lambda: desk.control.request('metrics')['system_keys']['physical_keys'] == 2,
+             'Core observes Alt+Space while the real application prompt has focus')
+    finally:
+        desk.send('keyup', 'space', 'keyup', 'alt')
+    wait(lambda: desk.control.request('metrics')['system_keys']['physical_keys'] == 0,
+         'both shortcut keys are released')
+    assert discard_visible() and not NOTES.diagnostic(desk.run, first)[1]['chrome']['chrome']['menuOpened']
     desk.send('key', 'Escape')
     wait(lambda: not discard_visible(), 'cancel dismisses the application prompt')
     NOTES.note_state(desk.run, first, 'First unsaved note', dirty=True)
     NOTES.note_state(desk.run, second, 'Second unsaved note', dirty=True, slot=2)
-    record('the Dock requests close for the selected Notes window and cancel keeps both drafts', reply=reply)
+    record('the Dock reaches the original Notes prompt, Alt+Space leaves it focused and Escape keeps both drafts',
+           reply=reply)
     if hotplug_menu:
         menu, opened = focus_dock_close(first['id'])
         previous = shell()['window_actions']['last']

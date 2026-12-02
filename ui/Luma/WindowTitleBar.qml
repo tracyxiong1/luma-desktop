@@ -83,9 +83,24 @@ Rectangle {
         return {active: targetWindow.active, blocked: modalBlocked, caption: caption, visibility: targetWindow.visibility,
             materialActive: materialActive,
             menuOpened: windowMenu.opened,
+            menuSelection: windowMenu.opened && windowMenu.currentIndex >= 0
+                ? windowMenu.itemAt(windowMenu.currentIndex).text : "",
             height: height, captionWidth: captionLabel.width,
             close: box(closeControl), minimize: box(minimizeControl), fullscreen: box(fullscreenControl),
             drag: {x:point.x + targetWindow.contentItem.x,y:point.y + targetWindow.contentItem.y,width:dragZone.width,height:dragZone.height}}
+    }
+    function popupHasFocus() {
+        const overlay = Overlay.overlay
+        for (let item = targetWindow.activeFocusItem; item; item = item.parent) {
+            if (item === overlay) return true
+        }
+        return false
+    }
+    Shortcut {
+        sequence: "Alt+Space"
+        autoRepeat: false
+        enabled: !chrome.modalBlocked && !windowMenu.visible && !chrome.popupHasFocus()
+        onActivated: windowMenu.popup(chrome, 0, chrome.height)
     }
     Shortcut { sequence: "F11"; enabled: chrome.canFullscreen && !chrome.modalBlocked; onActivated: chrome.fullscreen() }
     Rectangle { anchors.bottom: parent.bottom; width: parent.width; height: 1; color: chrome.appearance.tokens.colors.border }

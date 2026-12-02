@@ -29,6 +29,8 @@ def main():
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--resize-cancel', action='store_true')
+    parser.add_argument('--title-keyboard-menu', action='store_true',
+                        help='exercise the shared title menu through real keyboard navigation')
     args=parser.parse_args()
     run = ROOT/'.local/verification'/f"window-layout-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     result = {'scope':'native Qt Quick fill/fullscreen, software winit; no GPU acceptance','checks':[]}
@@ -117,6 +119,52 @@ def main():
             text('geometry','geometry');original=note(); original_rect=rect(original)
             initial_output = output()
             light = json.loads((ROOT/'ui/tokens.json').read_text())['colors']['light']
+            if args.title_keyboard_menu:
+                def title_state():
+                    return chrome().get('chrome', {})
+
+                def editor_focused():
+                    return json.loads((run/'qt-ime.json').read_text()).get('focused')
+
+                def open_keyboard_menu():
+                    ev('key', 'alt+space')
+                    return wait(lambda: row if (row := title_state())['menuOpened'] else None,
+                                'the keyboard opens the visible shared title menu', 4)
+
+                def choose_menu(label):
+                    for _ in range(6):
+                        if title_state().get('menuSelection') == label:
+                            ev('key', 'Return')
+                            wait(lambda: not title_state()['menuOpened'], 'the selected menu action runs')
+                            return
+                        ev('key', 'Down')
+                        ev('sleep', .08)
+                    raise AssertionError('the window menu did not focus ' + label)
+
+                assert editor_focused()
+                opening = open_keyboard_menu()
+                capture(session['display'], session['xauthority'], run/'title-keyboard-menu.png', session['host_window'])
+                ev('key', 'Escape')
+                wait(lambda: not title_state()['menuOpened'] and editor_focused(),
+                     'Escape returns to the original editor')
+                ev('type', '--clearmodifiers', '--', '!')
+                wait(lambda: (run/'input.txt').read_text() == 'geometry!', 'typing returns directly to the draft')
+                ev('key', 'BackSpace')
+                wait(lambda: (run/'input.txt').read_text() == 'geometry', 'the original draft is unchanged')
+                record('Alt+Space opens the window menu and Escape lets the original editor resume typing', opening=opening)
+
+                open_keyboard_menu()
+                choose_menu('Fill work area')
+                mode(True, False, rect(output()['work_area']))
+                open_keyboard_menu()
+                choose_menu('Restore size')
+                mode(False, False, original_rect)
+                assert note()['id'] == original['id'] and note()['pid'] == original['pid']
+                assert (run/'input.txt').read_text() == 'geometry'
+                text('!', 'geometry!')
+                ev('key', 'BackSpace')
+                wait(lambda: (run/'input.txt').read_text() == 'geometry', 'the same restored editor accepts input')
+                record('Alt+Space can fill and restore the original window through the title menu')
             active_colors = {'close': light['chromeClose'], 'minimize': light['chromeMinimize'],
                              'fullscreen': light['chromeFullscreen']}
             def rendered_buttons():
@@ -393,6 +441,20 @@ def main():
             capture(session['display'],session['xauthority'],run/'restored-2x.png',session['host_window'])
             assert note()['id']==original['id'] and note()['pid']==original['pid']
             record('output shrink reconfigures fullscreen/fill at 2x and restores a fitted floating window with editable content',restored=restored)
+            if args.title_keyboard_menu:
+                text('!', 'geometry-fill-full-serial-2x!', 2)
+                ev('key', 'BackSpace')
+                wait(lambda: (run/'input.txt').read_text() == 'geometry-fill-full-serial-2x',
+                     'the editor is focused on the compact output')
+                opening = open_keyboard_menu()
+                capture(session['display'], session['xauthority'], run/'title-keyboard-menu-2x.png', session['host_window'])
+                choose_menu('Fill work area')
+                mode(True, False, narrow_fill)
+                open_keyboard_menu()
+                choose_menu('Restore size')
+                mode(False, False, restored)
+                assert (run/'input.txt').read_text() == 'geometry-fill-full-serial-2x'
+                record('the shared keyboard menu fills and restores the same original window at 2x', opening=opening)
             command('maximize',pointer=True);mode(True,False,narrow_fill)
             command('unmaximize',pointer=True);mode(False,False,restored)
             text('-menu2x','geometry-fill-full-serial-2x-menu2x',2)
