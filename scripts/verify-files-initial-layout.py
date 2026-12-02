@@ -194,11 +194,13 @@ def exercise_compact_primary(desk, folder, result):
     wait(lambda: not ui().get('previewVisible') and ui()['listingFocused'], 'closing Quick Preview returns to the selected list')
     result['checks'].append('Quick Preview reads the original file and returns focus on the compact output')
 
+    desk.send('key', 'ctrl+l')
+    wait(lambda: ui()['address']['focused'], 'the address field has keyboard focus')
     for _ in range(32):
         if ui()['compactPlacesButton']['focused']:
             break
         desk.send('key', 'Tab')
-        time.sleep(.05)
+        time.sleep(.12)
     wait(lambda: ui()['compactPlacesButton']['focused'], 'Tab reaches the original Places button')
     desk.send('key', 'space')
     wait(lambda: ui()['compactPlacesOpen'] and ui()['favoriteToggle']['focused'],
@@ -238,6 +240,39 @@ def exercise_compact_primary(desk, folder, result):
     wait(lambda: at(folder.parent/'Downloads') and not ui().get('compactPlacesOpen') and ui()['listingFocused'],
          'Return opens the focused location and restores file list focus')
     result['checks'].append('Return opens the keyboard-selected location in the original file window')
+
+    desk.send('key', 'ctrl+d')
+    wait(lambda: files()['current_favorite'], 'the actual keyboard adds Downloads to Favorites')
+    APPLICATION['navigate'](desk, folder)
+    wait(lambda: at(folder) and ui()['listingFocused'], 'Documents is ready to become a second favorite')
+    desk.send('key', 'ctrl+d')
+    favorites = [str(folder.parent/'Downloads'), str(folder)]
+    wait(lambda: [row['path'] for row in files()['favorites']] == favorites, 'both private folders are saved')
+    APPLICATION['navigate'](desk, folder.parent/'Downloads')
+    wait(lambda: at(folder.parent/'Downloads') and ui()['listingFocused'], 'the original Downloads is active again')
+    desk.click(window, ui()['compactPlacesButton'])
+    wait(lambda: ui()['compactPlacesOpen'] and ui()['favoriteToggle']['focused'],
+         'Places enters the sidebar with two favorites present')
+
+    def focused_favorite(folder, control):
+        return any(row['path'] == folder and row[control]['focused'] for row in ui()['favoriteRows'])
+
+    for favorite in favorites:
+        desk.send('key', 'Tab')
+        wait(lambda: focused_favorite(favorite, 'open'), 'Tab reaches the saved folder')
+        desk.send('key', 'Tab')
+        wait(lambda: focused_favorite(favorite, 'remove'), 'Tab reaches Remove favorite')
+    desk.send('key', 'Tab')
+    wait(lambda: focused_place(options[0][0]), 'Tab leaves Favorites and enters Locations')
+    desk.send('key', 'shift+Tab')
+    wait(lambda: focused_favorite(favorites[-1], 'remove'), 'Shift+Tab returns to the last favorite')
+    desk.send('key', 'Tab')
+    wait(lambda: focused_place(options[0][0]), 'Tab returns to the first location')
+    desk.send('key', 'Escape')
+    wait(lambda: not ui()['compactPlacesOpen'] and ui()['listingFocused'] and at(folder.parent/'Downloads'),
+         'leaving the drawer preserves the saved folder and file list focus')
+    assert files()['current_favorite']
+    result['checks'].append('the same Tab path goes from Favorites to Locations without changing the saved folder')
 
     missing = folder/'not-present'
     APPLICATION['navigate'](desk, missing)

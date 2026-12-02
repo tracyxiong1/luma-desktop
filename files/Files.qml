@@ -2054,7 +2054,7 @@ ApplicationWindow {
                             ToolTip.text: Accessible.name
                             Keys.onTabPressed: event => {
                                 if (favoriteList.count)
-                                    favoriteList.focusRow(0)
+                                    event.accepted = favoriteList.focusRow(0, false, Qt.TabFocusReason)
                                 else
                                     event.accepted = places.focusLocation(0, 1)
                             }
@@ -2084,14 +2084,16 @@ ApplicationWindow {
                         model: browser.favorites
                         keyNavigationEnabled: false
                         Accessible.name: "Favorite folders"
-                        function focusRow(index) {
+                        function focusRow(index, remove = false, reason = Qt.OtherFocusReason) {
                             if (index < 0 || index >= count)
-                                return
+                                return false
                             currentIndex = index
                             positionViewAtIndex(index, ListView.Contain)
                             forceLayout()
-                            if (currentItem)
-                                currentItem.openButton.forceActiveFocus(Qt.OtherFocusReason)
+                            if (!currentItem) return false
+                            const button = remove ? currentItem.removeButton : currentItem.openButton
+                            button.forceActiveFocus(reason)
+                            return true
                         }
                         Keys.onUpPressed: focusRow(currentIndex - 1)
                         Keys.onDownPressed: focusRow(currentIndex + 1)
@@ -2140,6 +2142,16 @@ ApplicationWindow {
                                     favoriteList.positionViewAtIndex(favoriteRow.index, ListView.Contain)
                                 }
                                 Keys.onReturnPressed: clicked()
+                                Keys.onTabPressed: removeFavorite.forceActiveFocus(Qt.TabFocusReason)
+                                Keys.onBacktabPressed: event => {
+                                    if (favoriteRow.index > 0) {
+                                        event.accepted = favoriteList.focusRow(favoriteRow.index - 1, true, Qt.BacktabFocusReason)
+                                    } else if (favoriteToggle.enabled) {
+                                        favoriteToggle.forceActiveFocus(Qt.BacktabFocusReason)
+                                    } else {
+                                        event.accepted = false
+                                    }
+                                }
                                 onClicked: {
                                     browser.openFavorite(favoriteRow.modelData.key)
                                     root.returnFromPlaces()
@@ -2174,6 +2186,12 @@ ApplicationWindow {
                                     favoriteList.positionViewAtIndex(favoriteRow.index, ListView.Contain)
                                 }
                                 Keys.onReturnPressed: clicked()
+                                Keys.onBacktabPressed: openFavorite.forceActiveFocus(Qt.BacktabFocusReason)
+                                Keys.onTabPressed: event => {
+                                    const next = favoriteRow.index + 1
+                                    event.accepted = next < favoriteList.count
+                                        ? favoriteList.focusRow(next, false, Qt.TabFocusReason) : places.focusLocation(0, 1)
+                                }
                                 onClicked: {
                                     Qt.callLater(root.focusAfterFavoriteRemoval)
                                     browser.removeFavorite(favoriteRow.modelData.key)
@@ -2237,6 +2255,16 @@ ApplicationWindow {
                             onActiveFocusChanged: if (activeFocus) {
                                 places.currentIndex = index
                                 places.positionViewAtIndex(index, ListView.Contain)
+                            }
+                            Keys.onBacktabPressed: event => {
+                                event.accepted = false
+                                if (index !== places.model.findIndex(location => location.available)) return
+                                if (favoriteList.count) {
+                                    event.accepted = favoriteList.focusRow(favoriteList.count - 1, true, Qt.BacktabFocusReason)
+                                } else if (favoriteToggle.enabled) {
+                                    favoriteToggle.forceActiveFocus(Qt.BacktabFocusReason)
+                                    event.accepted = true
+                                }
                             }
                             Keys.onReturnPressed: clicked()
                             onClicked: { browser.place(index); root.returnFromPlaces(); }
