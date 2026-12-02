@@ -106,6 +106,53 @@ def exercise(desk, client, record):
         desk.send('key', character)
         wait(lambda: connection.keys(xid, character), 'real X11 key reaches intended window')
 
+    tool = mapped('Non-modal X11 tool', leader, parent=first)
+    sibling = mapped('Independent X11 tool', leader, parent=first)
+    tool_id, first_id = window(tool)['id'], window(first)['id']
+    sibling_id = window(sibling)['id']
+    activate(tool, tool)
+    activate(sibling, sibling)
+
+    def switcher():
+        return desk.state()['switcher']
+
+    def preview_tool(origin):
+        desk.send('key', 'grave')
+        preview = wait(lambda: model if (model := switcher())['active'] else None, 'real X11 window switcher')
+        assert preview['mode'] == 'windows' and preview['selected'] == tool_id and window(origin)['active'], preview
+        assert {row['window']: row['name'] for row in preview['entries']}[tool_id] == 'Non-modal X11 tool'
+        return preview
+
+    desk.send('keydown', 'Super_L')
+    try:
+        preview = preview_tool(sibling)
+        client.set_modal(tool, True)
+        blocked_as((first, tool))
+        refreshed = wait(lambda: model if (model := switcher())['active']
+                         and {entry['window'] for entry in model['entries']} == {first_id, sibling_id} else None,
+                         'a newly modal X11 tool is removed from the open preview')
+        assert refreshed['generation'] == preview['generation'] and refreshed['selected'] == first_id, refreshed
+        assert window(sibling)['active']
+    finally:
+        desk.send('keyup', 'Super_L')
+    wait(lambda: window(tool)['active'], 'confirmation follows the new parent modal route')
+    key_arrives(tool, 'v')
+    record('a live X11 modality change removes the independent entry and preserves the actual modal route')
+
+    client.set_modal(tool, False)
+    blocked_as((first, None))
+    activate(first, first)
+    desk.send('keydown', 'Super_L')
+    try:
+        preview_tool(first)
+    finally:
+        desk.send('keyup', 'Super_L')
+    wait(lambda: window(tool)['active'], 'Super release activates the independent X11 tool')
+    key_arrives(tool, 'z')
+    client.destroy(tool)
+    client.destroy(sibling)
+    record('the same X11 tool reappears as a selectable window after becoming non-modal')
+
     client.set_modal(dialog, True)
     wait(lambda: window(dialog)['modal_hint'], 'live group dialog modal state')
     blocked_as((first, dialog), (second, dialog), (unrelated, None))
@@ -260,7 +307,8 @@ def main():
                'dependencies/smithay/0030-x11-window-group-modality.patch',
                'crates/luma-compositor/src/modal.rs', 'crates/luma-compositor/src/xwayland.rs',
                'crates/luma-compositor/src/window_owners.rs', 'crates/luma-compositor/src/control.rs',
-               'crates/luma-compositor/src/focus.rs', 'crates/luma-compositor/src/state.rs']
+               'crates/luma-compositor/src/focus.rs', 'crates/luma-compositor/src/state.rs',
+               'crates/luma-compositor/src/switcher.rs']
     result = dict(passed=False, remote=args.remote_input, checks=[], source_sha256={
         path: hashlib.sha256((product_root/path).read_bytes()).hexdigest() for path in sources})
     if bundle:

@@ -1,12 +1,18 @@
 //! Fixed-order previews; only confirmation goes through the normal activation path.
-use std::collections::HashSet;
+use std::collections::{HashMap, HashSet};
 
 use serde::Serialize;
 use serde_json::Value;
 
-use crate::{ime_gate::KeyEvent, Luma};
+use crate::{applications::Application, ime_gate::KeyEvent, Luma};
 
 const MAX_ENTRIES: usize = 64;
+
+fn attached_modal_parent(window: &Value, app: &Application) -> Option<u64> {
+    window["parent"]
+        .as_u64()
+        .filter(|parent| window["modal_hint"] == true && app.mapped_window_ids.contains(parent))
+}
 
 #[derive(Clone, Serialize)]
 pub struct Entry {
@@ -116,38 +122,37 @@ impl Luma {
                 }
             }
         } else if let Some(app) = applications.first() {
-            // A modal descendant contributes recency to its root group.
-            let mut roots = app.root_window_ids.clone();
-            let root_for = |mut id| {
+            let by_id: HashMap<_, _> = windows
+                .iter()
+                .filter_map(|window| {
+                    let id = window["id"].as_u64()?;
+                    app.mapped_window_ids.contains(&id).then_some((id, window))
+                })
+                .collect();
+            let mut ranks = HashMap::new();
+            for (rank, mut id) in recent.iter().copied().enumerate() {
+                if !by_id.contains_key(&id) {
+                    continue;
+                }
+                // A modal contributes recency to its nearest independently
+                // selectable ancestor, which can itself be a transient.
                 for _ in 0..64 {
-                    let Some(parent) = windows
-                        .iter()
-                        .find(|window| window["id"] == id)
-                        .and_then(|window| window["parent"].as_u64())
-                        .filter(|parent| app.mapped_window_ids.contains(parent))
+                    let Some(parent) = by_id
+                        .get(&id)
+                        .and_then(|window| attached_modal_parent(window, app))
                     else {
                         break;
                     };
-                    if parent == id {
-                        break;
-                    }
                     id = parent;
                 }
-                id
-            };
-            roots.sort_by_key(|id| {
-                (
-                    recent
-                        .iter()
-                        .position(|w| root_for(*w) == *id)
-                        .unwrap_or(usize::MAX),
-                    *id,
-                )
-            });
-            for id in roots {
-                let Some(window) = windows.iter().find(|w| w["id"] == id) else {
-                    continue;
-                };
+                ranks.entry(id).or_insert(rank);
+            }
+            let mut targets: Vec<_> = by_id
+                .into_iter()
+                .filter(|(_, window)| attached_modal_parent(window, app).is_none())
+                .collect();
+            targets.sort_by_key(|(id, _)| (ranks.get(id).copied().unwrap_or(usize::MAX), *id));
+            for (id, window) in targets {
                 entries.push(Entry {
                     id,
                     application: app.id,
@@ -239,12 +244,18 @@ impl Luma {
                     regrouped = true;
                 }
                 entry.minimized = app.minimized;
-            } else if !app.root_window_ids.contains(&entry.window) {
-                return false;
             } else {
-                entry.minimized = windows
+                let Some(window) = windows
                     .iter()
-                    .any(|w| w["id"] == entry.window && w["minimized"] == true);
+                    .find(|window| window["id"] == entry.window)
+                    .filter(|window| {
+                        app.mapped_window_ids.contains(&entry.window)
+                            && attached_modal_parent(window, app).is_none()
+                    })
+                else {
+                    return false;
+                };
+                entry.minimized = window["minimized"] == true;
             }
             entry.application = app.id;
             true

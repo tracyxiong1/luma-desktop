@@ -277,15 +277,93 @@ runpy.run_path({str(product_root/'scripts/run-session.py')!r}, run_name='__main_
             wait(lambda: client()['windows']['parent']['clicks'] == 1, 'parent pointer restored')
             record('nested modal chain resolves to deepest target and closes back through parents')
 
-            create('tool', 'parent', False)
+            tool = create('tool', 'parent', False)
             assert not window('tool')['modal_hint'] and window('parent')['blocked_by'] is None
             activate('parent')
             widget('parent', 'entry')
             ev('type', '--clearmodifiers', 'nonmodal')
             text('parent', 'nonmodal')
-            destroy('tool')
+
+            parent_id, tool_id = window('parent')['id'], tool['id']
+
+            def switcher():
+                return control.state()['state']['switcher']
+
+            def open_switcher(key):
+                ev('key', key)
+                return wait(lambda: model if (model := switcher())['active'] and model['keyboard'] else None,
+                            'the real keyboard shortcut opens the switcher')
+
+            def names(model):
+                return {entry['window']: entry['name'] for entry in model['entries']}
+
+            activate('tool')
+            activate('parent')
+            ev('keydown', 'Super_L')
+            try:
+                preview = open_switcher('grave')
+                result['nonmodal_switcher'] = {'window_preview': preview}
+                rows = names(preview)
+                assert rows.get(parent_id) == 'Luma Modal parent' and rows.get(tool_id) == 'Luma Modal tool', rows
+                assert preview['mode'] == 'windows' and preview['selected'] == tool_id and active('parent'), preview
+            finally:
+                ev('keyup', 'Super_L')
+            wait(lambda: active('tool') and client()['windows']['tool']['active'], 'the keyboard activates the tool window')
+            ev('type', '--clearmodifiers', 'selected tool')
+            text('tool', 'selected tool')
+            text('parent', 'nonmodal')
+            record('same-application cycling names and focuses the non-modal transient independently of its parent')
+
+            ev('keydown', 'Super_L')
+            try:
+                app_preview = open_switcher('Tab')
+                app_id = next(entry['application'] for entry in preview['entries'] if entry['window'] == tool_id)
+                assert app_preview['mode'] == 'applications' and sum(
+                    entry['application'] == app_id for entry in app_preview['entries']) == 1, app_preview
+                ev('key', 'Escape')
+            finally:
+                ev('keyup', 'Super_L')
+            assert active('tool')
+            record('application cycling still groups the tool and its parent into one entry')
+
+            tool_modal = create('tool-modal', 'tool', True, [240, 140])
+            wait(lambda: active('tool-modal') and window('tool')['blocked_by'] == tool_modal['id'],
+                 'the attached modal takes the tool focus')
+            ev('keydown', 'Super_L')
+            try:
+                modal_origin = open_switcher('grave')
+                assert modal_origin['selected'] == parent_id and tool_modal['id'] not in names(modal_origin), modal_origin
+            finally:
+                ev('keyup', 'Super_L')
+            wait(lambda: active('parent'), 'the most recent modal represents its tool when cycling away')
+            ev('keydown', 'Super_L')
+            try:
+                modal_preview = open_switcher('grave')
+                result['nonmodal_switcher']['modal_preview'] = modal_preview
+                assert {parent_id, tool_id} <= names(modal_preview).keys() and tool_modal['id'] not in names(modal_preview)
+                assert modal_preview['selected'] == tool_id and active('parent'), modal_preview
+            finally:
+                ev('keyup', 'Super_L')
+            wait(lambda: active('tool-modal'), 'selecting the tool follows the actual modal focus route')
+            ev('type', '--clearmodifiers', 'selected modal')
+            text('tool-modal', 'selected modal')
+            text('tool', 'selected tool')
+            record('the tool modal contributes recency to the tool entry and receives confirmed input')
+            destroy('tool-modal')
+            activate('parent')
+            ev('keydown', 'Super_L')
+            try:
+                closing_preview = open_switcher('grave')
+                assert closing_preview['selected'] == tool_id and active('parent'), closing_preview
+                destroy('tool')
+                refreshed = wait(lambda: model if (model := switcher())['active'] and tool_id not in names(model) else None,
+                                 'the withdrawn tool disappears from the current preview')
+                assert refreshed['generation'] == closing_preview['generation'] and parent_id in names(refreshed)
+                ev('key', 'Escape')
+            finally:
+                ev('keyup', 'Super_L')
             assert active('parent')
-            record('non-modal transient does not block its parent or change focus when destroyed')
+            record('withdrawing the selected non-modal transient preserves the parent focus and the preview generation')
 
             if args.live_parent:
                 dialog = create('live-parent', 'parent', True)
