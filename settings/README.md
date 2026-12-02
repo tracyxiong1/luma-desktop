@@ -4,6 +4,8 @@
 
 窗口窄于 580 像素时，点 **Sections** 打开分类，按 Esc 返回。显示页使用整窗宽度，可查看主副屏尺寸与缩放。在支持调整副屏的本机会话中，搜索 **Secondary display scale** 可直接聚焦缩放控件，按 Tab 可到 **Reset** 和 **Apply**。
 
+焦点在分类栏时，按 ↑ 或 ↓ 浏览，按 Home 或 End 跳到首项或末项。分类会滚入视野，按空格打开对应页面。窄窗的 **Sections** 分类抽屉也支持这些按键。[键盘与读屏验证](../docs/verification/2026-12-02-m1-settings-category-keys.md)
+
 ## 查找设置
 
 点击 **Find a setting** 或按 **Ctrl+F**。可输入 `dark mode`、`深色`、`desktop background` 或 `mime handler`。按方向键选择，按 Enter 打开，或直接点击结果。Esc 清除搜索并返回原页面。搜索结果只打开对应页面或聚焦控件，设置仍由原控件应用。
