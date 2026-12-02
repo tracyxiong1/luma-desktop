@@ -70,6 +70,13 @@ impl InputMethodHandler for Luma {
 }
 
 impl Luma {
+    pub(crate) fn clear_focused_preedit(&self) {
+        if let Some(text_input) = self.seat.user_data().get::<TextInputHandle>() {
+            text_input.with_active_text_input(|input, _| input.preedit_string(None, 0, 0));
+            text_input.done(false);
+        }
+    }
+
     pub fn refresh_input_popups(&mut self) {
         // Window moves and output scale changes need not cause a new IME commit.
         let popups: Vec<_> = self
@@ -412,10 +419,7 @@ impl Dispatch<ZwpInputMethodV2, InputMethodUserData<Luma>> for Luma {
         state.ime_gate.ime_epoch += 1;
         state.ime_gate.required_grab_generation = state.ime_gate.grab_generation;
         state.ime_gate.pending_text_input.clear();
-        if let Some(text_input) = state.seat.user_data().get::<TextInputHandle>() {
-            text_input.with_active_text_input(|input, _| input.preedit_string(None, 0, 0));
-            text_input.done(false);
-        }
+        state.clear_focused_preedit();
         <InputMethodManagerState as Dispatch<ZwpInputMethodV2, InputMethodUserData<Self>, Self>>::destroyed(
             state, client, resource, data);
         state.needs_redraw = true;

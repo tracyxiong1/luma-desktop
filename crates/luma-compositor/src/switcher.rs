@@ -51,7 +51,7 @@ pub struct Switcher {
     pub entries: Vec<Entry>,
     pub truncated: bool,
     #[serde(skip)]
-    pub(super) sharing_shortcut_prefix: Option<KeyEvent>,
+    pub(super) shortcut_prefix: Option<KeyEvent>,
 }
 
 impl Switcher {
@@ -86,7 +86,7 @@ impl Luma {
             self.switcher.active = false;
             self.switcher.selected = None;
             self.switcher.entries.clear();
-            self.switcher.sharing_shortcut_prefix = None;
+            self.switcher.shortcut_prefix = None;
             self.needs_redraw = true;
         }
     }
@@ -197,7 +197,7 @@ impl Luma {
             selected: entries.first().map(|entry| entry.id),
             entries,
             truncated,
-            sharing_shortcut_prefix: None,
+            shortcut_prefix: None,
         };
         self.switcher.cycle(reverse);
         // Bound the complete state before reporting success to a key handler

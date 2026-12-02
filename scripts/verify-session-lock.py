@@ -17,6 +17,7 @@ from control_client import ControlClient
 from releasectl import Releases
 from session_profile import SessionProfile
 from validation import path_identity, wait
+from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -48,7 +49,7 @@ def digest(path):
 
 
 def exercise(base, binary, *, remote_input, dual, record, result, options, premature=False, startup_timeout=False,
-             manual_retry=False, launcher_entry=False, display_preview=False, profile='debug'):
+             manual_retry=False, launcher_entry=False, display_preview=False, preview_shortcut=False, profile='debug'):
     home, run, commands = base/'home', base/'live', base/'commands'
     home.mkdir(0o700, parents=True)
     commands.mkdir(0o700)
@@ -60,6 +61,8 @@ def exercise(base, binary, *, remote_input, dual, record, result, options, prema
     extra = ['--session-locker', str(locker)]
     if not result['bundle_commit']:
         extra += ['--profile', profile]
+    if preview_shortcut:
+        extra += ['--with-ime', '--with-gtk']
     if dual:
         extra += ['--with-virtual-dual-output', '--virtual-secondary-scale', '1.25']
     selected = base/'profile' if display_preview else None
@@ -95,6 +98,8 @@ def exercise(base, binary, *, remote_input, dual, record, result, options, prema
                 desktop = HELPERS['Desktop'](run, session, control, remote)
                 if display_preview:
                     verify_display_preview_lock(desktop, commands, saved_mode, record, result)
+                elif preview_shortcut:
+                    verify_preview_shortcut_lock(desktop, commands, record, result)
                 elif launcher_entry:
                     verify_launcher_lock(desktop, commands, record, result)
                 else:
@@ -181,6 +186,108 @@ def verify_display_preview_lock(desktop, commands, saved_mode, record, result):
          'a new preview can be started and reverted after unlock')
     assert saved_mode.read_bytes() == previous
     record('unlock returns to the same Settings window and a fresh trial can start')
+
+
+def verify_preview_shortcut_lock(desktop, commands, record, result):
+    run, session, control = desktop.run, desktop.session, desktop.control
+
+    def active():
+        return next((window['id'] for window in desktop.state()['windows'] if window['active']), None)
+
+    def client(pid):
+        return wait(lambda: next((w for w in desktop.state()['windows']
+                                   if w['pid'] == pid and w['mapped'] and w['buffer']), None),
+                    'mapped IME fixture')
+
+    def clean_keys():
+        def neutral():
+            response = control.request('metrics')
+            keys = response['system_keys']
+            return (not keys['physical_keys'] and not keys['consumed_keys'] and not keys['pending_prefix']
+                    and not response['keyboard_pressed_count'] and not response['keyboard_forwarded_pressed_count'])
+        wait(neutral, 'no shortcut keys remain held in the system or seat')
+
+    notes, gtk = (client(session[name]) for name in ('demo_pid', 'gtk_pid'))
+    result['preview_shortcuts'] = {}
+    scenarios = (('keyboard switcher', notes, 'qt-ime.json', 'Tab', 'l'),
+                 ('mouse switcher', gtk, 'gtk-state.json', None, 'F4'),
+                 ('keyboard overview', gtk, 'gtk-state.json', 'F9', 'F4'))
+    for scene, target, filename, opener, trigger in scenarios:
+        for path in commands.iterdir():
+            path.unlink()
+        clean_keys()
+        shortcuts = desktop.state()['shortcuts']
+        if shortcuts['bindings']['lock_session'] != trigger:
+            response = control.request('set_shortcuts', revision=shortcuts['revision'],
+                                       bindings=dict(shortcuts['bindings'], lock_session=trigger))
+            assert response['status'] == 'accepted', response
+        activate_window_menu(control, run, target['id'], desktop.send)
+        field = (100, 180, 0, 0)
+        if target == gtk:
+            field = wait(lambda: HELPERS['read'](run/'gtk-geometry.json').get('entry'), 'GTK editable bounds')
+        desktop.click(target, dict(zip(('x', 'y', 'width', 'height'), field)))
+        editor = lambda: HELPERS['read'](run/filename)
+        wait(lambda: active() == target['id'] and desktop.state()['input_method_keyboard_grabbed'], 'real Fcitx grab')
+        desktop.send('key', 'ctrl+a', 'BackSpace')
+
+        def pinyin():
+            return editor().get('preedit', '').replace(' ', '') == 'nihao'
+
+        def compose():
+            desktop.send('type', '--clearmodifiers', '--', 'nihao')
+            wait(lambda: pinyin() or editor().get('text') == 'nihao', 'typing reaches the original editor')
+            if not pinyin():
+                desktop.send('key', 'ctrl+a', 'BackSpace', 'ctrl+space')
+                desktop.send('type', '--clearmodifiers', '--', 'nihao')
+                wait(pinyin, 'real Pinyin preedit')
+
+        compose()
+        if opener is None:
+            dock = wait(lambda: next((w for w in desktop.state()['windows']
+                                      if w.get('shell_panel') == 'dock' and w['visible'] and w['buffer']), None),
+                        'mapped Dock')
+            apps = wait(lambda: HELPERS['read'](run/'shell-state.json').get('switcher_ui', {})
+                        .get('buttons', {}).get('apps'), 'Apps button')
+            desktop.click(dock, apps)
+        else:
+            desktop.send('keydown', 'Super_L', 'key', opener)
+        overview = opener == 'F9'
+        wait(lambda: desktop.state().get('overview') if overview else desktop.state()['switcher']['active'],
+             'original preview appears')
+        assert active() == target['id'] and editor()['preedit'].replace(' ', '') == 'nihao'
+        if opener is None:
+            desktop.send('keydown', 'Super_L')
+        if trigger != 'l':
+            desktop.send('keydown', 'l')
+            wait(lambda: control.request('metrics')['system_keys']['physical_keys'] == 2,
+                 'former lock key is handled in the preview')
+            assert control.request('metrics')['session_lock'] == 'unlocked'
+            desktop.send('keyup', 'l')
+            wait(lambda: control.request('metrics')['system_keys']['physical_keys'] == 1,
+                 'former lock key has been released')
+        desktop.send('key', trigger)
+        wait(lambda: control.request('metrics')['session_lock'] == 'locked', scene+' locks the session')
+        desktop.send('keyup', 'Super_L')
+        assert not desktop.state()['switcher']['active'] and desktop.state().get('overview') is None
+        assert control.request('metrics')['presented_windows'] == []
+        (commands/'draw').touch()
+        wait(lambda: (commands/'keyboard').exists() and (commands/'painted').exists(), 'lock surface has focus')
+        assert (commands/'enter-keys').read_text().strip() == '0'
+        desktop.send('key', 'a', 'Return')
+        wait(lambda: control.request('metrics')['session_lock'] == 'unlocked' and active() == target['id'],
+             'unlocks to the original editor')
+        wait(lambda: desktop.state()['input_method_keyboard_grabbed'], 'Fcitx owns the restored editor')
+        wait(lambda: not editor().get('preedit'), 'the original editor discards its old preedit at lock')
+        assert editor().get('text', '') == ''
+        compose()
+        desktop.send('key', 'space')
+        wait(lambda: editor().get('text') == '你好', 'original editor receives a real composition commit')
+        desktop.send('key', 'ctrl+a', 'BackSpace')
+        wait(lambda: editor().get('text') == '', 'ordinary Select All still reaches the original editor')
+        clean_keys()
+        result['preview_shortcuts'][scene] = dict(binding=trigger, window=target['id'], committed='你好',
+                                                 select_all_restored=True)
+        record(f'{scene} yields to the lock shortcut during Pinyin preedit and restores the original editor')
 
 
 def verify_launcher_lock(desktop, commands, record, result):
@@ -542,6 +649,7 @@ def main():
     scenario.add_argument('--manual-retry', action='store_true')
     scenario.add_argument('--launcher', action='store_true')
     scenario.add_argument('--display-preview', action='store_true')
+    scenario.add_argument('--preview-shortcut', action='store_true')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
@@ -558,13 +666,14 @@ def main():
             '/usr/bin/python3', str(ROOT/'scripts/releasectl.py'), '--store', str(releases.store),
             'launch', '--bundle', name, '--',
         ])
-    scope = 'launcher-lock' if args.launcher else 'session-lock'
+    scope = 'launcher-lock' if args.launcher else 'preview-shortcut-lock' if args.preview_shortcut else 'session-lock'
     base = Path(tempfile.mkdtemp(prefix=scope+'-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     files = [Path(__file__).resolve(), CLIENT, ROOT/'dependencies/smithay/0026-session-lock-lifecycle.patch',
              ROOT/'dependencies/smithay/source.json', ROOT/'scripts/run-session.py']
     files.extend(ROOT/'crates/luma-compositor/src'/name for name in (
-        'control.rs', 'focus.rs', 'handlers/mod.rs', 'handlers/xdg_shell.rs', 'ime_gate.rs', 'input.rs', 'main.rs',
+        'control.rs', 'focus.rs', 'handlers/mod.rs', 'handlers/text_input.rs', 'handlers/xdg_shell.rs',
+        'ime_gate.rs', 'input.rs', 'main.rs',
         'remote_seat.rs', 'session_lock.rs', 'state.rs', 'switcher_input.rs', 'window_layout.rs',
         'winit.rs', 'winit/render.rs', 'xwayland.rs',
     ))
@@ -576,9 +685,12 @@ def main():
         files.extend(ROOT/name for name in ('settings/Displays.qml', 'settings/main.py',
                                            'scripts/verify-display-profile.py', 'scripts/verify-virtual-output-rotation.py',
                                            'scripts/verify-live-output-scale.py'))
+    if args.preview_shortcut:
+        files.extend(ROOT/name for name in ('crates/luma-compositor/src/switcher.rs',
+                                           'crates/luma-compositor/src/overview.rs'))
     result = dict(passed=False, remote_input=args.remote_input, dual_output=args.dual_output, display_preview=args.display_preview,
                   startup_timeout=args.startup_timeout, manual_retry=args.manual_retry,
-                  launcher=args.launcher, profile=bundle.get('profile', args.profile),
+                  launcher=args.launcher, preview_shortcut=args.preview_shortcut, profile=bundle.get('profile', args.profile),
                   compositor_builds=[], checks=[], bundle_commit=bundle.get('commit'),
                   bundle_profile=bundle.get('profile'),
                   source_sha256={str(path.relative_to(ROOT)): digest(path) for path in files})
@@ -595,8 +707,10 @@ def main():
         result['protocol_sha256'] = digest(protocol)
         exercise(base, binary, remote_input=args.remote_input, dual=args.dual_output, record=record,
                  result=result, options=options, startup_timeout=args.startup_timeout, manual_retry=args.manual_retry,
-                 launcher_entry=args.launcher, display_preview=args.display_preview, profile=args.profile)
-        if not (args.remote_input or args.dual_output or args.startup_timeout or args.launcher or args.display_preview):
+                 launcher_entry=args.launcher, display_preview=args.display_preview, preview_shortcut=args.preview_shortcut,
+                 profile=args.profile)
+        if not (args.remote_input or args.dual_output or args.startup_timeout or args.launcher
+                or args.display_preview or args.preview_shortcut):
             exercise(base/'premature', binary, remote_input=False, dual=False, record=record,
                      result=result, options=options, premature=True, profile=args.profile)
         assert original == tuple(map(path_identity, reference))
