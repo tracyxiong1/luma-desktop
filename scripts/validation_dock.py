@@ -27,16 +27,34 @@ def activate_window(control, run, window_id, send_input, *, overflow='drag'):
                  and w['role'] == 'application' and not w.get('parent')]
         assert len(roots) == 1, 'Use actual window-menu selection for multiple roots'
         ui = diagnostic.get('switcher_ui', {})
-        button = next((r['geometry'] for r in ui.get('dock_buttons', [])
-                       if r['application'] == target['application']), None)
+        row = next((r for r in ui.get('dock_buttons', [])
+                    if r['application'] == target['application']), None)
         area = ui.get('dock_area')
-        if not button or not area or not button['visible'] or not button['enabled']:
+        if not row or not area:
+            return None
+        button = next((control['geometry'] for control in ui.get('dock_controls', [])
+                       if control['key'] == row.get('key')), row['geometry'])
+        if not button['visible'] or not button['enabled']:
             return None
         left = max(button['x'], area['x'])
         right = min(button['x'] + button['width'], area['x'] + area['width'])
+        top = max(button['y'], area['y'])
+        bottom = min(button['y'] + button['height'], area['y'] + area['height'])
+        if top >= bottom:
+            return None
+        y = (top + bottom) / 2
+        grip = row.get('pin_grip')
+        # The pin handle is a separate pointer target even though the
+        # activation control can occupy the full width of the same row.
+        if (grip and grip['visible'] and grip['enabled']
+                and grip['y'] <= y < grip['y'] + grip['height']
+                and left < grip['x'] + grip['width'] and right > grip['x']):
+            left, right = max(((left, min(right, grip['x'])),
+                               (max(left, grip['x'] + grip['width']), right)),
+                              key=lambda span: span[1] - span[0])
         scale = state['outputs'][0]['scale']
         return dict(shell=shell, button=button, area=area, scale=scale, ui=ui,
-                    left=left, right=right)
+                    left=left, right=right, y=y, pin_grip=grip)
 
     assert overflow in ('drag', 'keyboard')
     view = wait(ready, 'current unambiguous Dock application button')
@@ -102,14 +120,15 @@ def activate_window(control, run, window_id, send_input, *, overflow='drag'):
             send_input('key', 'Right')
             wait(lambda: ready()['ui'].get('dock_focus') != previous, 'actual Dock focus advances')
         raise AssertionError('Original target not reachable by Dock keyboard navigation')
-    shell, button, scale = (view[k] for k in ('shell', 'button', 'scale'))
+    shell, scale = (view[k] for k in ('shell', 'scale'))
     x = round((shell['x'] + (view['left'] + view['right']) / 2) * scale)
-    y = round((shell['y'] + button['y'] + button['height'] / 2) * scale)
+    y = round((shell['y'] + view['y']) * scale)
     send_input('mousemove', x, y, 'click', 1)
     wait(lambda: any(w['id'] == window_id and w['active']
                      for w in control.state()['state']['windows']),
          'single real Dock click activates the original window')
     return dict(window=window_id, x=x, y=y, clicks=1, drags=drags,
+                activation_span=[view['left'], view['right']], pin_grip=view['pin_grip'],
                 method='pointer', input='native XTEST')
 
 

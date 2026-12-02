@@ -30,6 +30,10 @@ CHROMIUM_EDITOR = 'Luma Chromium Probe'
 
 
 class Viewer(CLIPBOARD['Viewer']):
+    def __init__(self, *args):
+        super().__init__(*args)
+        self.dock_activations = []
+
     def focus_window(self, name):
         window = self.window(name)
         canvas = self.page.locator('canvas')
@@ -53,7 +57,7 @@ class Viewer(CLIPBOARD['Viewer']):
                     else:
                         {'mousedown': self.page.mouse.down, 'mouseup': self.page.mouse.up}[action]()
 
-        activate_window(self.control, self.run, window['id'], dock_input)
+        self.dock_activations.append(activate_window(self.control, self.run, window['id'], dock_input))
 
     def text_input(self, operation, *, ticket=None, text=None, lease=None):
         response = self.page.request.post(self.base+'/text-input',
@@ -471,7 +475,7 @@ def main():
     browser_run.mkdir(mode=0o700)
     ref = [Path('/tmp/.X11-unix/X1'),Path('/tmp/.X1-lock')]
     identities = [path_identity(path) for path in ref]
-    harness = ('scripts/verify-browser-local-ime.py','scripts/browser_fixture.py')
+    harness = ('scripts/verify-browser-local-ime.py','scripts/browser_fixture.py','scripts/validation_dock.py')
     sources = ('remote/text-input.js','remote/index.html','remote/style.css','remote/viewer.js','remote/connection-health.js',
                'remote/gateway.py','remote/input_owner.py',
                'crates/luma-compositor/src/remote_text_input.rs','crates/luma-compositor/src/handlers/text_input.rs')
@@ -507,6 +511,7 @@ def main():
                 result['browser_family'] = 'Firefox' if args.firefox_executable else 'Chromium'
                 result['browser'] = browser.browser.version
                 viewer = Viewer(browser.page, run, session, control)
+                result['dock_activations'] = viewer.dock_activations
                 try:
                     browser.page.goto((run/'remote-url').read_text().strip())
                     viewer.ready()
