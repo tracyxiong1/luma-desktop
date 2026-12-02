@@ -288,7 +288,7 @@ def session_options():
     parser.add_argument("--keyboard-layout", help="use an XKB layout such as us, de or fr for this session")
     parser.add_argument("--keyboard-variant", help="select a variant of --keyboard-layout, such as dvorak")
     parser.add_argument("--recover-core", action="store_true",
-                        help="restart after a compositor or private display failure with the same profile")
+                        help="restart after a compositor, private display or session bus failure with the same profile")
     locking = parser.add_mutually_exclusive_group()
     locking.add_argument("--with-lock-screen", action="store_true",
                          help="enable Super+L using the built-in PAM lock screen")

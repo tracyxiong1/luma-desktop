@@ -26,6 +26,7 @@ ROOT = Path(__file__).resolve().parents[1]
 LOCK = runpy.run_path(str(ROOT/'scripts/verify-session-lock.py'))
 EXIT = runpy.run_path(str(ROOT/'scripts/verify-core-session-exit.py'))
 LAYOUT = runpy.run_path(str(ROOT/'scripts/verify-window-layout-recovery.py'))
+DBUS = runpy.run_path(str(ROOT/'scripts/verify-session-bus.py'))
 HELPERS = LOCK['HELPERS']
 FILES = 'org.luma.Files'
 BLACK = ((0, 0),) * 3
@@ -33,7 +34,8 @@ BLACK = ((0, 0),) * 3
 
 def source_hashes():
     paths = (Path(__file__), ROOT/'scripts/core_recovery.py', ROOT/'scripts/verify-session-lock.py',
-             ROOT/'scripts/verify-core-session-exit.py', ROOT/'scripts/sessionctl.py')
+             ROOT/'scripts/verify-core-session-exit.py', ROOT/'scripts/sessionctl.py',
+             ROOT/'scripts/verify-session-bus.py', ROOT/'tests/clients/dbus_service_probe.py')
     return LAYOUT['sources']() | {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest()
                                  for path in paths}
 
@@ -99,6 +101,27 @@ def protected_recovery(base, binary, remote_input, fault, record, options, built
     flags = ('--recover-core', '--session-locker', str(locker), '--with-x11')
     layout_journal = profile/'state/window-placements.json'
     layout = None
+    bus_probe = base/'bus-probe.json'
+    if fault == 'session_bus':
+        SessionProfile(profile).close()
+        DBUS['service_entry'](profile/'data', DBUS['PROFILE_SERVICE'], bus_probe)
+        options = dict(options, extra_env={'PYTHONPATH': str(DBUS['verify_dbus_runtime']())})
+
+    def bus_service(session):
+        address = session['dbus_address']
+        name = DBUS['PROFILE_SERVICE']
+        daemon = DBUS['daemon']
+        bus_id = daemon(address, 'GetId')
+        assert daemon(address, 'NameHasOwner', 's', name) == 'b false'
+        bus_probe.unlink(missing_ok=True)
+        assert DBUS['call'](address, name, '/'+name.replace('.', '/'), 'org.freedesktop.Application',
+                            'Activate', 'a{sv}', '0') == ''
+        report = HELPERS['read'](bus_probe)
+        assert report['pid'] == int(daemon(address, 'GetConnectionUnixProcessID', 's', name).split()[1])
+        assert report['group'] == session['dbus_pid'] and not report['control_token_present']
+        assert report['environment']['XDG_RUNTIME_DIR'] == session['runtime']
+        assert report['connections'] == dict(wayland=True, x11=True)
+        return bus_id, report['pid']
 
     with HELPERS['launch'](run, home, profile, remote=remote_input, restore_apps=True,
                            demo=False, extra_args=flags, **options) as (process, first), ExitStack() as pids:
@@ -109,10 +132,13 @@ def protected_recovery(base, binary, remote_input, fault, record, options, built
         old_core = pidfd(pids, first['compositor_pid'])
         old_shell = pidfd(pids, first['shell_pid'])
         old_xwayland = pidfd(pids, first['xwayland_pid'])
+        old_bus = pidfd(pids, first['dbus_pid'])
         backend = private_display(first)
         old_display = pidfd(pids, backend['server_pid'])
         old_paths = pids.enter_context(pin_paths(map(Path, backend['files'])))
         assert {str(path): identity for path, identity in old_paths.items()} == backend['files']
+        owned = [old_core, old_shell, old_xwayland, old_display, old_bus]
+        old_locker = None
         with ControlClient(first['runtime']) as control:
             first_epoch = control.epoch
             old_remote = RemoteInput(first, first_dir, control) if remote_input else None
@@ -134,16 +160,23 @@ def protected_recovery(base, binary, remote_input, fault, record, options, built
                  'mapped Files profile saved')
             if fault == 'compositor':
                 layout = submit_fullscreen_exit(desk, window, layout_journal, pids, remote_input)
-            desk.send('keydown', 'Super_L', 'key', 'l', 'keyup', 'Super_L')
-            wait(lambda: control.request('metrics')['session_lock'] == 'locked', 'initial Core locks')
-            wait(lambda: (commands/'locked').is_file(), 'initial client receives the locked event')
-            old_locker = int((commands/'pid').read_text())
-            locker_descriptor = pidfd(pids, old_locker)
-            (commands/'locked').unlink()
+            if fault == 'session_bus':
+                assert control.request('metrics')['session_lock'] == 'unlocked'
+                first_bus_id, old_service = bus_service(first)
+                owned.append(pidfd(pids, old_service))
+                record('the original unlocked desktop cold-starts a service on its private bus')
+            else:
+                desk.send('keydown', 'Super_L', 'key', 'l', 'keyup', 'Super_L')
+                wait(lambda: control.request('metrics')['session_lock'] == 'locked', 'initial Core locks')
+                wait(lambda: (commands/'locked').is_file(), 'initial client receives the locked event')
+                old_locker = int((commands/'pid').read_text())
+                owned.append(pidfd(pids, old_locker))
+                (commands/'locked').unlink()
             if layout:
                 fullscreen, saved, previous_layout = layout
                 pending_fullscreen_exit(desk, fullscreen, layout_journal, saved)
-            signal.pidfd_send_signal(old_display if fault == 'display_backend' else old_core, signal.SIGKILL)
+            target_fd = {'compositor': old_core, 'display_backend': old_display, 'session_bus': old_bus}[fault]
+            signal.pidfd_send_signal(target_fd, signal.SIGKILL)
 
         second = ready(process, run, 2)
         built(second, options)
@@ -157,8 +190,8 @@ def protected_recovery(base, binary, remote_input, fault, record, options, built
         if layout:
             assert layout_journal.read_bytes() == saved
             assert not Path('/proc', str(fullscreen['pid'])).exists()
-        for descriptor in (old_core, old_shell, old_xwayland, old_display, locker_descriptor):
-            wait(lambda: select.select([descriptor], [], [], 0)[0], 'old Core, Shell, displays and locker retired')
+        for descriptor in owned:
+            wait(lambda: select.select([descriptor], [], [], 0)[0], 'the original display and session processes retired')
         assert all(path_identity(path) != identity for path, identity in old_paths.items())
         assert private_display(second)['server_pid'] != backend['server_pid']
         if fault == 'display_backend':
@@ -217,6 +250,19 @@ def protected_recovery(base, binary, remote_input, fault, record, options, built
                                 'restored Files reopens the persisted folder')
                 wait(lambda: restored['id'] in control.request('metrics')['presented_windows'],
                      'restored Files is presented after unlock')
+                if fault == 'session_bus':
+                    bus_id, new_service = bus_service(second)
+                    assert bus_id != first_bus_id and new_service != old_service
+                    assert second['dbus_address'] != first['dbus_address']
+                    destination = target/'After'
+                    destination.mkdir()
+                    LAYOUT['files'].activate(desk, restored)
+                    desk.send('key', 'ctrl+l', 'type', '--clearmodifiers', '--', str(destination))
+                    wait(lambda: HELPERS['read'](run/'files-state.json').get('ui', {}).get('addressText') == str(destination),
+                         'the restored application receives real input')
+                    desk.send('key', 'Return')
+                    LAYOUT['application'].expect_tabs(run, [destination], 0)
+                    record('the new bus activates a fresh service and the restored Files accepts real input')
                 if layout:
                     restored = LAYOUT['mode'](desk, restored['id'], maximized=not remote_input, fullscreen=True)
                     assert layout_journal.read_bytes() == saved
@@ -247,6 +293,13 @@ def protected_recovery(base, binary, remote_input, fault, record, options, built
         assert not Path(second['runtime']).exists() and not (run/'remote-url').exists()
         assert not (run/'generation-003').exists()
         record('an operator stop retires the replacement and ends recovery without another Core')
+        if fault == 'session_bus':
+            return dict(input='authenticated RFB' if remote_input else 'native XTEST',
+                        original_bus=first['dbus_pid'], replacement_bus=second['dbus_pid'],
+                        original_service=old_service, replacement_service=new_service,
+                        original_files=window['pid'], replacement_files=restored['pid'],
+                        same_supervisor=first['session_pid'] == second['session_pid'],
+                        old_bus_exit=failed['session_failure']['exit_code'])
         if layout:
             return dict(input='authenticated RFB' if remote_input else 'native XTEST',
                         underlying_layout=base_layout, journal_sha256=hashlib.sha256(saved).hexdigest(),
@@ -266,7 +319,8 @@ def circuit(base, record, options, built):
             with ControlClient(current['runtime']) as control:
                 assert control.request('metrics')['session_lock'] == 'unlocked'
             with ExitStack() as stack:
-                target = current['compositor_pid'] if generation == 1 else private_display(current)['server_pid']
+                target = {1: current['compositor_pid'], 2: private_display(current)['server_pid'],
+                          3: current['dbus_pid']}[generation]
                 fault = signal.SIGSTOP if generation == 1 else signal.SIGKILL
                 signal.pidfd_send_signal(pidfd(stack, target), fault)
             if generation < 3:
@@ -275,11 +329,11 @@ def circuit(base, record, options, built):
         terminal = HELPERS['read'](run/'session.json')
         assert terminal['session_status'] == 'failed' and terminal['core_recovery']['generation'] == 3
         assert HELPERS['read'](run/'generation-001/session.json')['session_failure']['reason'] == 'health_timeout'
-        for generation in (2, 3):
+        for generation, component in ((2, 'display_backend'), (3, 'session_bus')):
             failed = HELPERS['read'](run/f'generation-{generation:03d}'/'session.json')
-            assert failed['session_failure']['component'] == 'display_backend'
+            assert failed['session_failure']['component'] == component
         assert not (run/'generation-004').exists() and not Path(current['runtime']).exists()
-        record('the stalled Core and repeated display failures share a bounded restart budget')
+        record('Core, display and private bus failures share one bounded restart budget')
 
 
 def terminal_cases(base, record, options, built):
@@ -287,7 +341,8 @@ def terminal_cases(base, record, options, built):
     home.mkdir(parents=True, mode=0o700)
     for fault in ('session_bus', 'stop'):
         run, profile = base/fault, base/(fault+'-profile')
-        with HELPERS['launch'](run, home, profile, demo=False, extra_args=('--recover-core',),
+        flags = () if fault == 'session_bus' else ('--recover-core',)
+        with HELPERS['launch'](run, home, profile, demo=False, extra_args=flags,
                                **options) as (process, session), ExitStack() as stack:
             built(session, options)
             pid = session['dbus_pid'] if fault == 'session_bus' else private_display(session)['server_pid']
@@ -297,8 +352,8 @@ def terminal_cases(base, record, options, built):
                 final = HELPERS['read'](run/'session.json')
                 assert final['session_status'] == 'failed'
                 assert final['session_failure']['component'] == 'session_bus'
-                assert final['core_recovery']['generation'] == 1
-                record('session bus loss remains terminal with automatic Core recovery enabled')
+                assert 'core_recovery' not in final
+                record('session bus loss remains terminal without automatic recovery enabled')
             else:
                 wait(lambda: HELPERS['read'](run/'session.json').get('session_status') == 'recovering',
                      'owner publishes the recovery transition')
@@ -313,6 +368,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--session-bus-only', choices=('native', 'rfb'), help='test only the requested private D-Bus recovery path')
     args = parser.parse_args()
     options = dict(session_root=ROOT, launcher=[str(ROOT/'scripts/run-session.sh'), '--profile', args.profile])
     product, bundle = ROOT, None
@@ -328,6 +384,7 @@ def main():
     base = Path(tempfile.mkdtemp(prefix='core-recovery-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     result = dict(passed=False, checks=[], core_builds=[], source_sha256=source_hashes(), gpu_validation=False)
+    result['product_recovery_sha256'] = hashlib.sha256((product/'scripts/core_recovery.py').read_bytes()).hexdigest()
     if bundle:
         result['bundle_commit'] = bundle['commit']
         result['bundle_payload_sha256'] = bundle['payload']['sha256']
@@ -350,14 +407,21 @@ def main():
         assert invalid.returncode == 2 and '--recover-core requires --session-profile' in invalid.stderr
         record('automatic recovery requires a private profile')
         binary, _ = LOCK['build_fixture'](base)
-        result['pending_layouts'] = [
-            protected_recovery(base/'native', binary, False, 'compositor', record, options, built),
-            protected_recovery(base/'rfb', binary, True, 'compositor', record, options, built),
-        ]
-        protected_recovery(base/'display-native', binary, False, 'display_backend', record, options, built)
-        protected_recovery(base/'display-rfb', binary, True, 'display_backend', record, options, built)
-        circuit(base/'circuit', record, options, built)
-        terminal_cases(base/'terminal', record, options, built)
+        def bus_case(kind):
+            return protected_recovery(base/f'bus-{kind}', binary, kind == 'rfb', 'session_bus', record, options, built)
+
+        if args.session_bus_only:
+            result['session_bus'] = [bus_case(args.session_bus_only)]
+        else:
+            result['pending_layouts'] = [
+                protected_recovery(base/'native', binary, False, 'compositor', record, options, built),
+                protected_recovery(base/'rfb', binary, True, 'compositor', record, options, built),
+            ]
+            protected_recovery(base/'display-native', binary, False, 'display_backend', record, options, built)
+            protected_recovery(base/'display-rfb', binary, True, 'display_backend', record, options, built)
+            result['session_bus'] = [bus_case(kind) for kind in ('native', 'rfb')]
+            circuit(base/'circuit', record, options, built)
+            terminal_cases(base/'terminal', record, options, built)
         assert len(set(result['core_builds'])) == 1 and reference == EXIT['reference_display']()
         assert source_hashes() == result['source_sha256']
         result['reference_unchanged'] = True

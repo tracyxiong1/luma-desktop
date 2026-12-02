@@ -7,7 +7,7 @@ import time
 
 RESTART_LIMIT = 2
 RESTART_WINDOW_NS = 60 * 1_000_000_000
-RECOVERABLE_COMPONENTS = ('compositor', 'display_backend')
+RECOVERABLE_COMPONENTS = ('compositor', 'display_backend', 'session_bus')
 
 
 class CoreRecovery:
@@ -83,7 +83,7 @@ class CoreRecovery:
                         self.failures = [stamp for stamp in self.failures if detected - stamp < RESTART_WINDOW_NS]
                         self.failures.append(detected)
                         self.generation += 1
-                        print(f'Recovering after Core failure: {error}', flush=True)
+                        print(f'Recovering after {failure["component"]} failure: {error}', flush=True)
                         self.publish(dict(manifest, session_status='recovering', session_failure=None))
                         continue
                     if self.stopping:
