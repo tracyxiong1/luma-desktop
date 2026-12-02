@@ -30,6 +30,7 @@ from display_lease import DisplayLease, wait_xserver, snapshot_xserver_paths, cl
 from fcitx_gtk4_runtime import load as load_fcitx_gtk_modules, use_gtk3_module
 from gtk3_runtime import (apply as apply_gtk3, destination as gtk3_destination,
                           input_hashes as gtk3_inputs, load as load_gtk3)
+import keyboard_profile
 from logind_supervision import LogindMonitor
 from qt_runtime import prepare as prepare_qt
 from font_profile import CURRENT as FONT_PROFILE, VERIFIED_FONTS_FD_ENV, prepare_verified_profile
@@ -397,7 +398,7 @@ def main():
     if args.keyboard_variant is not None and args.keyboard_layout is None:
         parser.error('--keyboard-variant requires --keyboard-layout')
     for option, value in (('--keyboard-layout', args.keyboard_layout), ('--keyboard-variant', args.keyboard_variant)):
-        if value is not None and not re.fullmatch(r'[a-zA-Z0-9_][a-zA-Z0-9_+-]{0,31}', value):
+        if value is not None and not keyboard_profile.KEYBOARD_NAME.fullmatch(value):
             parser.error(f'{option} expects one XKB name')
     if not args.recover_core:
         return launch_generation(parser, args)
@@ -566,12 +567,6 @@ def launch_generation(parser, args, core_recovery=None):
     if cast_runtime is not None:
         cast_directory.mkdir(mode=0o700)
     env = os.environ.copy()
-    keyboard_layout = ()
-    if args.keyboard_layout is not None:
-        keyboard_layout = (args.keyboard_layout, args.keyboard_variant or '')
-        env.update(XKB_DEFAULT_RULES='evdev', XKB_DEFAULT_MODEL='pc105',
-                   XKB_DEFAULT_LAYOUT=keyboard_layout[0], XKB_DEFAULT_VARIANT=keyboard_layout[1],
-                   XKB_DEFAULT_OPTIONS='')
     env.pop('LUMA_SHELL_INPUT_RECEIPTS', None)
     env.pop('LUMA_REMOTE_FILE_ROOT', None)
     env.pop('LUMA_QT_GUI_LIBRARY', None)
@@ -787,6 +782,27 @@ def launch_generation(parser, args, core_recovery=None):
                 if core_recovery:
                     core_recovery.profile = session_profile
             env.update(session_profile.environment())
+        keyboard_path = (Path(env['XDG_CONFIG_HOME']) / keyboard_profile.NAME
+                         if session_profile else None)
+        keyboard_invalid = False
+        keyboard_origin = 'default'
+        keyboard_layout = ()
+        if args.keyboard_layout is not None:
+            keyboard_layout = (args.keyboard_layout, args.keyboard_variant or '')
+            keyboard_origin = 'argument'
+        elif keyboard_path is not None:
+            try:
+                selected = keyboard_profile.load(keyboard_path)
+                if selected[0]:
+                    keyboard_layout = selected
+                    keyboard_origin = 'profile'
+            except (OSError, ValueError):
+                keyboard_invalid = True
+                print('Saved keyboard layout is unavailable; using the session default.', file=sys.stderr)
+        if keyboard_layout:
+            env.update(XKB_DEFAULT_RULES='evdev', XKB_DEFAULT_MODEL='pc105',
+                       XKB_DEFAULT_LAYOUT=keyboard_layout[0], XKB_DEFAULT_VARIANT=keyboard_layout[1],
+                       XKB_DEFAULT_OPTIONS='')
         if args.with_usage_time:
             Path(env['XDG_STATE_HOME']).mkdir(mode=0o700, exist_ok=True)
         if args.with_widget_manager:
@@ -1109,6 +1125,8 @@ def launch_generation(parser, args, core_recovery=None):
         ], 'LUMA_SETTINGS_STATE_LOG=' + str(run / 'display-settings.json'),
             'LUMA_WIDGET_MANAGER=' + ('1' if args.with_widget_manager else '0'),
             'LUMA_USAGE_TIME=' + ('1' if args.with_usage_time else '0'),
+            'LUMA_KEYBOARD_PROFILE=' + (str(keyboard_path) if keyboard_path else ''),
+            'LUMA_KEYBOARD_STARTUP=' + json.dumps(dict(origin=keyboard_origin, selection=keyboard_layout)),
             str(ROOT / '.local/venv/bin/python'), str(ROOT / 'settings/main.py')]
         if audio_server:
             settings_command.insert(1, 'LUMA_AUDIO_SERVER=' + audio_server)
@@ -1463,7 +1481,9 @@ def launch_generation(parser, args, core_recovery=None):
                        dict(logind_lock_pid=None, logind_lock_status='disabled')),
                     "dbus_pid": session_bus.pid,
                     "compositor_build": compositor_build,
-                    "keyboard_layout": args.keyboard_layout, "keyboard_variant": args.keyboard_variant,
+                    "keyboard_layout": keyboard_layout[0] if keyboard_layout else None,
+                    "keyboard_variant": (keyboard_layout[1] or None) if keyboard_layout else None,
+                    "keyboard_layout_origin": keyboard_origin, "keyboard_layout_invalid": keyboard_invalid,
                     "host_keyboard": host_keyboard,
                     "shell_pid": shell.pid, "demo_pid": demo.pid if demo else None,
                     "qt_wayland": args.qt_wayland,

@@ -21,7 +21,9 @@ ApplicationWindow {
     readonly property string sidebarSection: finder.searching ? "" : section
     readonly property bool linkTypeAvailable: !preferences.saving && !preferences.closing
     property bool allowClose: false
-    onClosing: close => { if (!allowClose && !preferences.requestClose()) close.accepted = false }
+    onClosing: close => {
+        if (keyboardSettings.model.saving || (!allowClose && !preferences.requestClose())) close.accepted = false
+    }
     Connections { target: preferences; function onCloseReady() { window.allowClose = true; window.close() } }
     Shortcut { sequence: "Ctrl+F"; enabled: !sectionsDrawer.visible; onActivated: finder.focusSearch() }
     Component.onCompleted: updateNavigationLayout()
@@ -89,6 +91,7 @@ ApplicationWindow {
         case "search": return searchPage
         case "sound": return soundPage
         case "mouse": return mousePage
+        case "keyboard": return keyboardPage
         case "battery": return batteryPage
         case "widgets": return widgetsPage
         case "usage": return usagePage
@@ -216,6 +219,7 @@ ApplicationWindow {
                 : section === "search" ? searchPage.focusControls
                 : section === "sound" ? soundPage.focusControls()
                 : section === "mouse" ? mousePage.focusControls
+                : section === "keyboard" ? keyboardPage.focusControls
                 : section === "widgets" ? widgetsPage.focusControls()
                 : section === "usage" ? usagePage.focusControls
                 : [...outputArrangement.screenItems(), desktopWidth, desktopHeight, scaleChoice, virtualPrimaryScale,
@@ -290,6 +294,7 @@ ApplicationWindow {
             battery_navigation: box(batteryNavigation), battery: batteryPage.diagnostics(),
             sound_navigation: box(soundNavigation), sound: soundPage.diagnostics(),
             mouse_navigation: box(mouseNavigation), mouse: mousePage.diagnostics(),
+            keyboard_navigation: box(keyboardNavigation), keyboard: keyboardPage.diagnostics(),
             widgets_navigation: box(widgetsNavigation), widgets: widgetsPage.diagnostics(),
             usage_navigation: box(usageNavigation), usage: usagePage.diagnostics(),
             finder: finder.diagnostics(),
@@ -361,7 +366,7 @@ ApplicationWindow {
                 id: sidebarNavigation
                 parent: sidebar.contentItem
                 anchors { fill: parent; margins: theme.tokens.space.section }
-                spacing: sidebar.height < (420 + (widgetSettings.available ? 75 : 0) + (usageTime.available ? 45 : 0))
+                spacing: sidebar.height < (465 + (widgetSettings.available ? 75 : 0) + (usageTime.available ? 45 : 0))
                     ? theme.tokens.space.xs : theme.tokens.space.xl
                 Label { text: "System Settings"; font.pixelSize: theme.tokens.font.label; font.bold: true }
                 ToolButton {
@@ -435,6 +440,19 @@ ApplicationWindow {
                         color: window.sidebarSection === "mouse" ? theme.tokens.colors.selection : theme.tokens.colors.transparent
                         border.color: theme.tokens.colors.focus
                         border.width: mouseNavigation.visualFocus ? 2 : 0
+                    }
+                }
+                ToolButton {
+                    id: keyboardNavigation
+                    Layout.fillWidth: true
+                    text: qsTr("Keyboard")
+                    Accessible.name: text
+                    onClicked: window.openSection("keyboard")
+                    background: Rectangle {
+                        radius: theme.tokens.radius.medium
+                        color: window.sidebarSection === "keyboard" ? theme.tokens.colors.selection : theme.tokens.colors.transparent
+                        border.color: theme.tokens.colors.focus
+                        border.width: keyboardNavigation.visualFocus ? 2 : 0
                     }
                 }
                 ToolButton {
@@ -555,6 +573,8 @@ ApplicationWindow {
                     keywords: "audio playback device speaker headphone volume mute 声音 音频 耳机 扬声器 音量 静音"},
                 {title: qsTr("Reverse scrolling"), section: "mouse", navigation: mouseNavigation, destination: mousePage.reverseControl,
                     keywords: "mouse trackpad touchpad pointer scrolling direction natural wheel 鼠标 触控板 滚动 方向 自然滚动"},
+                {title: qsTr("Keyboard layout"), section: "keyboard", navigation: keyboardNavigation,
+                    keywords: "input language dvorak qwerty xkb 键盘 布局 键位"},
                 {title: "Battery", section: "battery", navigation: batteryNavigation,
                     keywords: "power electricity charge charging charger ac ups time remaining 电池 电源 电量 充电 续航"},
                 {title: "Desktop Widgets", section: "widgets", navigation: widgetsNavigation,
@@ -617,6 +637,14 @@ ApplicationWindow {
             id: mousePage
             settingsWindow: window
             visible: !finder.searching && window.section === "mouse"
+            Layout.row: 1; Layout.column: 1
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+        }
+        Keyboard {
+            id: keyboardPage
+            settingsWindow: window
+            visible: !finder.searching && window.section === "keyboard"
             Layout.row: 1; Layout.column: 1
             Layout.fillWidth: true
             Layout.fillHeight: true

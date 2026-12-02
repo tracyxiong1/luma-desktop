@@ -22,6 +22,7 @@ from audio_output import AudioOutput
 from desktop_preferences import DesktopVisibilityPreference
 from search_locations import SearchLocations
 from usage_settings import UsageTime
+from keyboard_settings import KeyboardSettings
 from widget_extensions import WidgetExtensions
 
 from PySide6.QtCore import QObject, Property, QEvent, QThread, Qt, QTimer, QUrl, Signal, Slot
@@ -552,6 +553,8 @@ def main():
     engine.rootContext().setContextProperty('widgetSettings', WidgetExtensions(displays))
     usage = UsageTime(displays)
     engine.rootContext().setContextProperty('usageTime', usage)
+    keyboard = KeyboardSettings(displays.windowFocused, displays)
+    engine.rootContext().setContextProperty('keyboardSettings', keyboard)
     engine.load(QUrl.fromLocalFile(str(Path(__file__).with_name('Displays.qml'))))
     if not engine.rootObjects():
         return 1
@@ -560,6 +563,7 @@ def main():
     try:
         return app.exec()
     finally:
+        keyboard.close()
         usage.close()
         displays.wallpapers.close()
 
