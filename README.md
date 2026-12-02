@@ -704,6 +704,8 @@ Files 通过 MIME 处理器打开所选文件，支持直接使用默认应用�
 
 在启动器选中应用后，点击 **Actions** 或按右方向键可查看应用声明的桌面动作。按左方向键或点 **Back** 返回原搜索。D-Bus 应用的动作使用 `ActivateAction`。其他应用执行动作自己的 `Exec` 命令。[桌面动作验证](docs/verification/2026-11-19-m1-desktop-actions.md)
 
+应用操作页在矮屏上保留聚焦命令及 **Pin to Dock**。调整单屏宽高时保留所选命令，返回应用列表后可继续原搜索。
+
 **Super+Tab** 预览应用，**Super+反引号** 预览同一应用的根窗口。按住 Shift 可反向切换，Shift 和 Super 的按下顺序均可。释放最后一个 Super 确认，Escape 取消。
 Dock 的 Apps/Windows 提供鼠标入口，预览保持原编辑焦点。键盘切换已在 US 布局下验证。[切换器验证](docs/verification/2026-11-06-m1-window-switcher.md#两种修饰键顺序)
 [切换器首版验证](docs/verification/2026-11-06-m1-window-switcher.md)记录同一 debug 构建的 40 项专项，

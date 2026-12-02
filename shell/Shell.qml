@@ -757,6 +757,7 @@ ApplicationWindow {
                         launcherButton, shellWindow.launcherPopupWidth, shellWindow.launcherPopupHeight)
                     readonly property bool compactLayout: width < 360
                     readonly property bool shortLayout: height < 260
+                    readonly property bool shortActions: shortLayout && showingActions
                     readonly property bool inlineSearch: shortLayout && !showingActions && !automationMode
                     padding: theme.tokens.space.section
                     topPadding: shortLayout ? theme.tokens.space.xs : padding
@@ -831,6 +832,7 @@ ApplicationWindow {
                             button: shellWindow.buttonGeometry(catalogActionsButton, opened),
                             pin_button: Object.assign(shellWindow.buttonGeometry(catalogPinButton, opened),
                                 {text: catalogPinButton.text, focused: catalogPinButton.activeFocus}),
+                            pin_popup_geometry: surface && opened ? shellWindow.buttonGeometry(catalogPinButton, true, surface) : null,
                             error: actionError
                         }
                     }
@@ -963,7 +965,8 @@ ApplicationWindow {
                     }
                     ColumnLayout {
                         anchors.fill: parent
-                        spacing: applicationDirectory.shortLayout ? theme.tokens.space.xs : theme.tokens.space.lg
+                        spacing: applicationDirectory.shortActions ? theme.tokens.space.xxs
+                            : applicationDirectory.shortLayout ? theme.tokens.space.xs : theme.tokens.space.lg
                         GridLayout {
                             Layout.fillWidth: true
                             columns: 2
@@ -976,6 +979,9 @@ ApplicationWindow {
                                 visible: !applicationDirectory.inlineSearch
                                 ToolButton {
                                     id: actionBack
+                                    Layout.preferredHeight: applicationDirectory.shortActions ? 24 : implicitHeight
+                                    topPadding: applicationDirectory.shortActions ? theme.tokens.space.xxs : padding
+                                    bottomPadding: topPadding
                                     visible: applicationDirectory.showingActions
                                     text: "Back"
                                     Accessible.name: "Back to applications"
@@ -989,7 +995,7 @@ ApplicationWindow {
                                     Layout.fillWidth: true
                                     elide: Text.ElideRight
                                     textFormat: Text.PlainText
-                                    font.pixelSize: theme.tokens.font.title
+                                    font.pixelSize: applicationDirectory.shortActions ? theme.tokens.font.body : theme.tokens.font.title
                                     font.bold: true
                                     color: theme.tokens.colors.text
                                     Accessible.role: Accessible.Heading
@@ -1000,8 +1006,10 @@ ApplicationWindow {
                                 id: directoryClose
                                 Layout.row: 0
                                 Layout.column: 1
-                                Layout.preferredHeight: applicationDirectory.inlineSearch ? 24 : implicitHeight
-                                topPadding: applicationDirectory.inlineSearch ? theme.tokens.space.xxs : padding
+                                Layout.preferredHeight: applicationDirectory.inlineSearch || applicationDirectory.shortActions
+                                    ? 24 : implicitHeight
+                                topPadding: applicationDirectory.inlineSearch || applicationDirectory.shortActions
+                                    ? theme.tokens.space.xxs : padding
                                 bottomPadding: topPadding
                                 text: "×"
                                 font.pixelSize: theme.tokens.font.title
@@ -1250,7 +1258,10 @@ ApplicationWindow {
                                 readonly property string actionDescription: actionText + ". " + detailText
                                 readonly property string launchErrorMessage: catalogInfo.name + ". " + actionDescription
                                 width: ListView.view.width
-                                height: applicationDirectory.compactLayout ? Math.max(62, implicitHeight) : 62
+                                height: applicationDirectory.shortActions ? implicitHeight
+                                    : applicationDirectory.compactLayout ? Math.max(62, implicitHeight) : 62
+                                topPadding: applicationDirectory.shortActions ? theme.tokens.space.xxs : padding
+                                bottomPadding: topPadding
                                 enabled: systemAction.length ? desktop.ready : desktop.directory.ready
                                 focus: ListView.isCurrentItem
                                 highlighted: activeFocus
@@ -1389,7 +1400,7 @@ ApplicationWindow {
                                             wrapMode: applicationDirectory.compactLayout ? Text.WrapAtWordBoundaryOrAnywhere : Text.NoWrap
                                             maximumLineCount: applicationDirectory.compactLayout ? 2 : 1
                                             color: applicationResult.enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
-                                            font.pixelSize: theme.tokens.font.subtitle
+                                            font.pixelSize: applicationDirectory.shortActions ? theme.tokens.font.body : theme.tokens.font.subtitle
                                             Accessible.ignored: true
                                             onLineCountChanged: if (applicationList.currentItem === applicationResult && applicationDirectory.opened)
                                                 Qt.callLater(shellWindow.recordSwitcherUi)
@@ -1397,7 +1408,8 @@ ApplicationWindow {
                                         Label {
                                             id: resultDetail
                                             text: applicationResult.detailText
-                                            visible: !applicationResult.systemAction || text.length > 0
+                                            visible: text.length > 0
+                                                || (!applicationDirectory.shortActions && !applicationResult.systemAction)
                                             textFormat: Text.PlainText
                                             Layout.fillWidth: true
                                             elide: Text.ElideRight
@@ -1495,6 +1507,9 @@ ApplicationWindow {
                             }
                             ToolButton {
                                 id: catalogPinButton
+                                Layout.preferredHeight: applicationDirectory.shortActions ? 24 : implicitHeight
+                                topPadding: applicationDirectory.shortActions ? theme.tokens.space.xxs : padding
+                                bottomPadding: topPadding
                                 readonly property var target: desktop.directory.actionPin
                                 property var armedPin: null
                                 visible: applicationDirectory.showingActions && Boolean(target.desktop_id)

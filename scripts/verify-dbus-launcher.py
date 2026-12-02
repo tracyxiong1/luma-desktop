@@ -12,6 +12,7 @@ import subprocess
 import time
 
 from application_model import install_fixture_entry
+from capture import capture
 from control_client import ControlClient
 from desktop_catalog import read_entry
 from portal_runtime import verify as verify_runtime
@@ -507,6 +508,137 @@ def exercise_actions(desk, base, record, owners):
     record('ordinary launch still runs the main entry after the separate Exec action')
 
 
+def exercise_short_actions(desk, record, owners, evidence):
+    desktop_id = EXEC_APP + '.desktop'
+    command = [ROOT/'.local/venv/bin/python', ROOT/'tests/clients/launcher_probe.py']
+    label = 'Open the last document in a separate window'
+    narrow = (640, 480) if desk.remote else (320, 240)
+    install_fixture_entry(desk.run/'data', desktop_id, 'Launcher Actions Fixture', [*command, 'ordinary'],
+                          visible=True, app_ids=(EXEC_APP,), desktop_actions=[
+                              ('First', 'Open a new window', [*command, 'first']),
+                              ('Last', label, [*command, 'original last action']),
+                          ])
+
+    def shell():
+        return helpers.read(desk.run/'shell-state.json')
+
+    def ui():
+        return shell().get('switcher_ui', {}).get('catalog_actions', {})
+
+    def inside(popup, box):
+        return (box and box['visible'] and box['enabled']
+                and 0 <= box['x'] < box['x'] + box['width'] <= popup['width']
+                and 0 <= box['y'] < box['y'] + box['height'] <= popup['height'])
+
+    def resize(width, height):
+        if desk.remote:
+            desk.remote.configure_output(width, height, 1)
+        else:
+            desk.send('windowsize', '--sync', desk.session['host_window'], width, height)
+
+        def presented():
+            output, = desk.state()['outputs']
+            return ((output['width'], output['height']) == (width, height)
+                    and output['configuration_id'] == output['presented_configuration_id']
+                    and shell().get('top_panel', {}).get('width') == width)
+
+        wait(presented, 'the private single output presents the requested size')
+
+    def focus_action(opening, step):
+        def observed():
+            current = ui()
+            if current.get('opening') != opening or current.get('focused') != 'Last':
+                return None
+            popup = desk.control.request('metrics')['shell_popup_geometry']
+            output, = desk.state()['outputs']
+            dock = next((row for row in desk.state()['windows'] if row['shell_panel'] == 'dock' and row['visible']), None)
+            if (not popup or not dock or popup['height'] != min(484, dock['y'] - 36)
+                    or not 0 <= popup['x'] < popup['x'] + popup['width'] <= output['width']
+                    or not 28 <= popup['y'] < popup['y'] + popup['height'] <= dock['y']):
+                return None
+            evidence[step] = dict(popup=popup, action=current)
+            if (current['result_in_view'] and not current['result_title']['truncated']
+                    and inside(popup, current['result_popup_geometry'])):
+                return current
+
+        return wait(observed, f'the original last action fully fits after {step}')
+
+    resize(1280, 800)
+    desk.send('key', 'Super_L+F6')
+    wait(lambda: shell().get('switcher_ui', {}).get('dock_focus') == 'launcher', 'trusted Launcher shortcut')
+    desk.send('key', 'space')
+    wait(lambda: ui().get('search_focused'), 'original Launcher search focus')
+    desk.send('type', '--clearmodifiers', '--', desktop_id)
+    wait(lambda: [row['desktop_id'] for row in shell()['filtered_catalog']] == [desktop_id],
+         'the original app is the only result')
+    opening = ui()['opening']
+    desk.send('key', 'Down', 'Right')
+    wait(lambda: ui()['desktop_id'] == desktop_id and ui()['focused'] == 'First',
+         'the original application opens its self-contained action list')
+    desk.send('key', 'End')
+    focus_action(opening, 'wide')
+    resize(*narrow)
+    focus_action(opening, 'short')
+    assert shell()['catalog_query'] == desktop_id
+    record('the same last desktop action and its full label stay focused when the screen gets shorter')
+
+    count = desk.state()['launch_intents']['total_accepted']
+    desk.send('key', 'Tab')
+
+    def visible_pin():
+        current = ui()
+        popup = desk.control.request('metrics')['shell_popup_geometry']
+        box = current.get('pin_popup_geometry')
+        if (popup and current['opening'] == opening and current['pin_button']['focused']
+                and current['pin_button']['text'] == 'Pin to Dock' and inside(popup, box)):
+            return popup, box
+
+    popup, box = wait(visible_pin, 'the original Pin control is focused and fully inside the popup')
+    evidence['pin'] = dict(popup=popup, button=box)
+    if desk.remote:
+        desk.send('key', 'Return')
+    else:
+        probe = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+        actor = probe(desk.session, desk.run)
+        try:
+            actor.node('Launcher Actions Fixture', 'dialog')
+            actor.node(label, 'list item')
+            actor.node('Pin to Dock', 'push button', focused=True)
+            record('AT-SPI exposes the short action dialog, full command name and focused Pin')
+        finally:
+            actor.close()
+        capture(desk.session['display'], desk.session['xauthority'],
+                desk.run/'short-launcher-actions.png', desk.session['host_window'])
+        desk.send('mousemove', round(popup['x'] + box['x'] + box['width']/2),
+                  round(popup['y'] + box['y'] + box['height']/2), 'click', 1)
+    wait(lambda: any(row['pin_id'] == desktop_id and row['pinned'] for row in shell()['dock_applications'])
+         and ui()['pin_button']['text'] == 'Remove from Dock', 'only this application becomes pinned')
+    assert desk.state()['launch_intents']['total_accepted'] == count and not desk.window(EXEC_APP)
+    desk.send('key', 'shift+Tab')
+    focus_action(opening, 'after_pin')
+    record('pinning the original app leaves it stopped and returns to the same selected action')
+
+    resize(1280, 800)
+    focus_action(opening, 'wider')
+    desk.send('key', 'Left')
+    wait(lambda: ui()['opening'] == opening and not ui()['desktop_id'] and ui()['result_focused']
+         and ui()['result_desktop_id'] == desktop_id, 'Back restores the original application search result')
+    assert shell()['catalog_query'] == desktop_id
+    desk.send('key', 'Right', 'End')
+    focus_action(opening, 'reentered')
+    resize(*narrow)
+    focus_action(opening, 'short_again')
+    desk.send('key', 'Return')
+    window = wait(lambda: w if (w := desk.window(EXEC_APP)) and w['active'] else None,
+                  'the original desktop action maps its own application window')
+    wait(lambda: not shell()['catalog_popup_visible'], 'the original action closes its popup')
+    owners[window['pid']] = os.pidfd_open(window['pid'])
+    launch = next(row for row in helpers.read(desk.run/'application-service-state.json')['launches']
+                  if row['desktop_id'] == desktop_id and row['pid'] == window['pid'])
+    assert helpers.read(desk.run/'applications'/launch['instance']/'probe.json')['argv'] == ['original last action']
+    record('Back and reopening retain the query and a fresh Enter starts only the declared action')
+
+
 def exercise_action_accessibility(desk, base, record, owners, orca_runtime):
     run = desk.run
     app = 'Bus desktop actions'
@@ -762,14 +894,18 @@ def main():
     group = parser.add_mutually_exclusive_group()
     group.add_argument('--open', action='store_true', help='exercise Files document delivery')
     group.add_argument('--actions', action='store_true', help='exercise Launcher desktop actions')
+    group.add_argument('--short-actions', action='store_true', help='resize a live action list, pin and run the original entry')
     group.add_argument('--dock-actions', action='store_true', help='exercise desktop actions in the actual Dock popup')
     parser.add_argument('--orca-runtime', type=Path, help='exercise Launcher desktop actions with real Orca')
     parser.add_argument('--profile', choices=('debug', 'release'), default='debug')
     parser.add_argument('--report-dir', type=Path, help='new directory for isolated sessions and results')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     if args.orca_runtime and not args.actions:
         parser.error('--orca-runtime requires --actions')
     scenario = 'open' if args.open else 'actions' if args.actions else 'dock-actions' if args.dock_actions else 'launcher'
+    if args.short_actions:
+        scenario = 'short-actions'
     if args.orca_runtime:
         scenario = 'actions-orca'
     base = args.report_dir.resolve() if args.report_dir else (
@@ -794,7 +930,7 @@ def main():
                         'validation_dock.py')] + [ROOT/name for name in ('files/Files.qml', 'files/open_content.py',
                         'shell/ContentOpenWindow.qml', 'shell/content_open.py',
                         'crates/luma-compositor/src/control.rs')])
-    if args.actions or args.dock_actions:
+    if args.actions or args.short_actions or args.dock_actions:
         sources.extend(ROOT/name for name in ('tests/clients/launcher_probe.py', 'shell/launch_owners.py',
                                               'crates/luma-compositor/src/control.rs'))
     if args.dock_actions:
@@ -803,7 +939,8 @@ def main():
         sources.extend(ROOT/name for name in ('scripts/verify-shell-accessibility.py', 'scripts/validation_orca.py',
                                               'tests/clients/atspi_probe.py'))
     hashes = {str(path.relative_to(ROOT)): hashlib.sha256(path.read_bytes()).hexdigest() for path in sources}
-    result = dict(passed=False, checks=[], source_sha256=hashes, remote=args.remote_input, scenario=scenario)
+    result = dict(passed=False, checks=[], source_sha256=hashes, remote=args.remote_input, scenario=scenario,
+                  short_actions={} if args.short_actions else None)
 
     def record(name, **details):
         result['checks'].append(dict(name=name, passed=True, **details))
@@ -816,8 +953,19 @@ def main():
                        GSETTINGS_SCHEMA_DIR='/usr/share/glib-2.0/schemas', LC_ALL='C.UTF-8')
         elif args.actions or args.dock_actions:
             env['LC_ALL'] = 'zh_CN.UTF-8'
-        with helpers.launch(run, home, None, remote=args.remote_input, extra_env=env,
-                            extra_args=('--profile', args.profile)) as (_, session):
+        elif args.short_actions:
+            env.update(QT_LINUX_ACCESSIBILITY_ALWAYS_ON='1', GSETTINGS_BACKEND='memory',
+                       GSETTINGS_SCHEMA_DIR='/usr/share/glib-2.0/schemas', LC_ALL='C.UTF-8')
+        product, bundle, launch = ROOT, None, helpers.launch
+        if args.installed_bundle:
+            product, bundle, launch = helpers.installed_launch(*args.installed_bundle)
+            result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
+        with launch(run, home, None, remote=args.remote_input, extra_env=env,
+                    extra_args=('--profile', bundle['profile'] if bundle else args.profile)) as (_, session):
+            if bundle:
+                assert Path('/proc', str(session['shell_pid']), 'cwd').resolve(strict=True) == product
+                assert Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True) == (
+                    product/'target'/bundle['profile']/'luma-compositor')
             result['compositor_sha256'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
@@ -825,6 +973,8 @@ def main():
                     desk = helpers.Desktop(run, session, control, remote)
                     if args.orca_runtime:
                         exercise_action_accessibility(desk, base, record, owners, args.orca_runtime)
+                    elif args.short_actions:
+                        exercise_short_actions(desk, record, owners, result['short_actions'])
                     else:
                         check = {'open': exercise_open, 'actions': exercise_actions, 'dock-actions': exercise_dock_actions,
                                  'launcher': exercise}[scenario]
@@ -836,7 +986,7 @@ def main():
                 finally:
                     if remote:
                         remote.close(control)
-        assert len(owners) == (1 if args.open or args.orca_runtime else 4 if args.dock_actions else 3)
+        assert len(owners) == (1 if args.open or args.orca_runtime or args.short_actions else 4 if args.dock_actions else 3)
         assert all(select.select([fd], [], [], 3)[0] for fd in owners.values())
         assert [path_identity(p) for p in paths] == references
         record('all real activated owners stop with the isolated session and the reference display stays intact')
