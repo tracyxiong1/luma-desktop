@@ -44,7 +44,7 @@ PDF 快速预览支持 Ctrl+F 文内查找。输入词句后按 Enter，预览�
 
 用 `--with-context-assistant` 启动后，可在 **Context Assistant** 中添加文本文件或粘贴文字，并按问题或关键词检索带来源的原文。配合 `--with-screen-text`，还可用经过授权的屏幕区域或窗口文字作为来源。排除、移除或撤回来源后会清除旧摘录。[上下文助手用法与验证](docs/verification/2026-11-20-m5-context-assistant.md)
 
-在 Launcher 输入 `>> show desktop then restore windows` 可预览并修改桌面操作。选择 **Review plan** 后逐步确认，也可随时取消尚未提交的步骤。[可审阅自动化](docs/verification/2026-11-20-m5-review-automation.md)
+在 Launcher 输入 `>> show desktop then restore windows` 可预览并修改桌面操作。选择 **Review plan** 后逐步确认，也可随时取消尚未提交的步骤。 在 320×240 下，输入框内按 Page Up 或 Page Down 可浏览计划，已执行步骤与取消结果留在预览里。[小屏验证](docs/verification/2026-11-20-m5-review-automation.md#在-320240-下审阅并取消计划)[可审阅自动化](docs/verification/2026-11-20-m5-review-automation.md)
 
 用 `--with-usage-time` 启动后，可在 **System Settings → Usage Time** 开启本地前台用时统计、查看最近七天和清除历史。记录归属当前会话配置。[使用时间](docs/verification/2026-11-20-m5-usage-time.md)
 

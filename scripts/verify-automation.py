@@ -252,7 +252,9 @@ def exercise(desk, record, short_output=None):
     send('key', 'Return')
     assert state()['desktop_shown'] and not shell()['filtered_catalog']
     send('key', 'Escape', 'Super_L+d')
-    wait(lambda: not state()['desktop_shown'], 'normal Show Desktop shortcut restores windows')
+    wait(lambda: not state()['desktop_shown'] and not shell()['catalog_popup_visible']
+         and not desk.control.request('metrics')['shell_popup_geometry'],
+         'normal Show Desktop shortcut restores windows and the previous Launcher closes')
     record('canceling the remaining work preserves the applied step and removes execution controls')
 
     edit('switch to desktop 4 then switch to desktop 7 then restore windows')
