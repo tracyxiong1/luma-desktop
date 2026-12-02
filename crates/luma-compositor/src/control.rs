@@ -1517,6 +1517,25 @@ impl Luma {
                 .seat
                 .get_keyboard()
                 .map(|keyboard| keyboard.pressed_keys());
+            let focused_bar_popup = self.active_shell_popup().is_some_and(|(root, popup)| {
+                self.seat
+                    .get_keyboard()
+                    .and_then(|keyboard| keyboard.current_focus())
+                    .is_some_and(|focus| focus.surface() == popup)
+                    && shells.iter().any(|window| {
+                        self.is_menu_bar(window) && window.wl_surface().as_deref() == Some(root)
+                    })
+            });
+            if focused_bar_popup {
+                // The same popup can stay open while its layout changes. Its
+                // previous confirmation must be retired before the new configure.
+                for key in pressed_keys.iter().flatten() {
+                    let code = key.raw().saturating_sub(8);
+                    if matches!(code, 28 | 57 | 96) {
+                        self.shell_input.cancel_held(GestureKind::Key, code);
+                    }
+                }
+            }
             let held_confirmation = pressed_keys
                 .as_ref()
                 .filter(|keys| old.single == layout.single && keys.len() == 1)

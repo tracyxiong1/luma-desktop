@@ -83,6 +83,9 @@ Popup {
     property string alternateTitle: "Window"
     readonly property string title: alternatePage ? alternateTitle : "Desktops"
     signal navigate(int direction)
+    function cancelFocusedConfirmation() {
+        if (focusedItem?.confirmKey) focusedItem.cancel()
+    }
     function isConfirmKey(key) {
         return key === Qt.Key_Return || key === Qt.Key_Enter || key === Qt.Key_Space
     }
@@ -97,7 +100,7 @@ Popup {
         pointerGestureActive = false
         if (!pendingAction.length) {
             // Navigation also cancels a confirmation at a boundary where focus stays put.
-            if (focusedItem?.confirmKey) focusedItem.cancel()
+            cancelFocusedConfirmation()
             if (pageKey) navigate(key === Qt.Key_Left ? -1 : 1)
             else moveActionFocus(key)
         }
@@ -162,6 +165,8 @@ Popup {
     }
     width: Math.min(360, Math.max(1, bridge.outputWidth - 2 * theme.tokens.space.xl))
     height: Math.min(480, bridge.outputHeight - 128)
+    readonly property rect layoutGeometry: Qt.rect(parentPosition.x, parentPosition.y, width, height)
+    onLayoutGeometryChanged: if (visible) cancelFocusedConfirmation()
     padding: theme.tokens.space.xl
     focus: true
     readonly property var nativeMenuWindow: menuScroll.Window.window

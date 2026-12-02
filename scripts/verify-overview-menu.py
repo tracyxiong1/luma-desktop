@@ -6,6 +6,7 @@ import json
 import os
 from pathlib import Path
 import runpy
+import signal
 import subprocess
 import time
 
@@ -386,6 +387,24 @@ def exercise_compact_menus(desk, record, result, profile):
         close_menu()
     record('both Dock popups regain the standard width after the output grows', bounds=wide)
 
+    for (button, view), shortcut in zip(dock_entries, ('Down', 'shift+F10')):
+        resize(1280, 800)
+        open_dock(button, view, shortcut=shortcut)
+        wait(lambda: dock_ui()[view]['focused_action'] == 'New Desktop', 'the actual Dock creation entry has focus')
+        previous = count()
+        desk.send('keydown', 'Return')
+        try:
+            wait(lambda: desk.control.request('metrics')['keyboard_pressed_count'] == 1,
+                 'the confirmation press reaches the Dock popup')
+            resize(640, 480)
+        finally:
+            desk.send('keyup', 'Return')
+        wait(lambda: desk.control.request('metrics')['keyboard_pressed_count'] == 0, 'the old key releases')
+        time.sleep(.30)
+        assert count() == previous
+        close_menu()
+    record('neither Dock desktop entry creates a workspace when a held confirmation crosses a resize')
+
     preference = profile/'config/luma/appearance.json'
     preference.parent.mkdir(parents=True, exist_ok=True)
     write_private_json(preference, dict(version=1, scheme='light', dock_position='right'))
@@ -403,17 +422,24 @@ def exercise_compact_menus(desk, record, result, profile):
     record('the right Dock keeps arrow navigation and both menus open with Shift+F10')
 
 
-def exercise_live_resize(desk, record, result):
+def exercise_live_resize(desk, record, result, *, held_confirmation=False):
+    def shell():
+        return helpers.read(desk.run/'shell-state.json')
+
     def panel():
-        return helpers.read(desk.run/'shell-state.json').get('top_panel', {})
+        return shell().get('top_panel', {})
 
     def menu():
         return panel().get('menu', {})
 
-    def resize(width, height):
-        subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']), str(width), str(height)],
-                       env=desk.env, check=True, timeout=5)
+    def request_resize(width, height):
+        if desk.remote and held_confirmation:
+            desk.remote.configure_output(width, height, 1)
+        else:
+            subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']),
+                            str(width), str(height)], env=desk.env, check=True, timeout=5)
 
+    def wait_for_resize(width, height):
         def presented():
             outputs = desk.state()['outputs']
             return (len(outputs) == 1 and (outputs[0]['width'], outputs[0]['height']) == (width, height)
@@ -421,6 +447,64 @@ def exercise_live_resize(desk, record, result):
                     and panel().get('width') == width)
 
         wait(presented, f'the private output presents at {width}x{height}')
+
+    def resize(width, height):
+        request_resize(width, height)
+        wait_for_resize(width, height)
+
+    def release_before_shell(key, code, size):
+        def metrics():
+            return desk.control.request('metrics')
+
+        shell_pid = desk.session['shell_pid']
+        shell_stat = Path('/proc', str(shell_pid), 'stat')
+        desk.send('keydown', key)
+        released = False
+        try:
+            wait(lambda: shell().get('window_actions', {}).get('pending') == 1,
+                 f'{key} arms the actual Window action')
+            before = metrics()
+            press = before['shell_input']['last']
+            assert before['shell_registration']['pid'] == shell_pid
+            assert (press['kind'], press['code'], press['state']) == ('key', code, 1), press
+            descriptor = os.pidfd_open(shell_pid)
+            try:
+                signal.pidfd_send_signal(descriptor, signal.SIGSTOP)
+                wait(lambda: shell_stat.read_text().rsplit(') ', 1)[1].startswith('T '), 'the private Shell stops', 2)
+                request_resize(*size)
+                wait(lambda: (desk.state()['outputs'][0]['width'], desk.state()['outputs'][0]['height']) == size,
+                     'Core applies the new size while Shell is paused', 2)
+                moved = metrics()
+                assert moved['keyboard_pressed_count'] == 1 and moved['shell_popup_geometry']
+                assert moved['shell_input']['revoked'] > before['shell_input']['revoked']
+                assert moved['shell_input']['last'] != press
+                desk.send('keyup', key)
+                released = True
+                after = wait(lambda: m if not (m := metrics())['keyboard_pressed_count']
+                             and not m['shell_input']['held_gestures'] else None,
+                             'Core receives the old release while Shell is paused', 2)
+                assert after['shell_registration'] == before['shell_registration']
+                assert after['shell_input']['issued'] == moved['shell_input']['issued']
+                assert shell_stat.read_text().rsplit(') ', 1)[1].startswith('T ')
+                assert shell()['window_actions']['pending'] == 1
+                evidence = dict(key=key, code=code, output=list(size), press=press, shell_pid=shell_pid,
+                                registration=before['shell_registration']['generation'],
+                                revoked_before=before['shell_input']['revoked'],
+                                revoked_after=moved['shell_input']['revoked'],
+                                issued_before_release=moved['shell_input']['issued'],
+                                issued_after_release=after['shell_input']['issued'])
+            finally:
+                try:
+                    signal.pidfd_send_signal(descriptor, signal.SIGCONT)
+                finally:
+                    os.close(descriptor)
+        finally:
+            if not released:
+                desk.send('keyup', key)
+        wait_for_resize(*size)
+        wait(lambda: shell().get('window_actions', {}).get('pending') == 0,
+             'the resumed Shell drops the local window confirmation')
+        return evidence
 
     def open_menu(page):
         desk.send('key', 'Super_L+F2')
@@ -436,7 +520,8 @@ def exercise_live_resize(desk, record, result):
     def workspace_count():
         return len(desk.state()['workspaces']['entries'])
 
-    resize(320, 240)
+    narrow = (640, 480) if held_confirmation and desk.remote else (320, 240)
+    resize(*narrow)
     open_menu('desktops')
     wait(lambda: menu().get('focused_action') == 'New Desktop', 'the real creation action receives focus')
     desk.send('key', 'Return')
@@ -447,7 +532,7 @@ def exercise_live_resize(desk, record, result):
     samples = result['live_resize_samples'] = {}
     for page, label in (('desktops', 'Close current Desktop'), ('window', 'Close Window')):
         if page == 'window':
-            resize(320, 240)
+            resize(*narrow)
             first, second = launch_probe(desk, 'wayland')
             activate_window_menu(desk.control, desk.run, first['id'], desk.send)
         opening = open_menu(page)
@@ -495,18 +580,41 @@ def exercise_live_resize(desk, record, result):
             sample['painted_focus_edges'] = edges
             return rect if backdrop >= 4 and min(edges) > len(cols) * .75 else None
 
-        cases = [(320, 240), (900, 660), (1040, 660)]
+        cases = [narrow, (900, 660), (1040, 660)]
         if page == 'window':
-            cases.append((320, 240))
+            cases.append(narrow)
         samples[page] = []
         for width, height in cases:
             resize(width, height)
             sample = dict(output=[width, height])
             samples[page].append(sample)
             rect = wait(lambda: inspect(width, height, sample), f'{page} stays anchored with {label} painted at {width}x{height}')
+            if held_confirmation and len(samples[page]) == 1:
+                held_key = 'Return' if page == 'desktops' else 'KP_Enter'
+                desk.send('keydown', held_key)
+                wait(lambda: desk.control.request('metrics')['keyboard_pressed_count'] == 1,
+                     f'the actual {held_key} press reaches {label}')
         first_wide, wider = [sample['popup'] for sample in samples[page][1:3]]
         assert first_wide['width'] == wider['width'] and first_wide['height'] == wider['height']
         assert first_wide['x'] != wider['x'], (first_wide, wider)
+        if held_confirmation:
+            previous_count = workspace_count()
+            before = {row['id'] for row in desk.state()['windows'] if row['mapped'] and not row.get('shell_panel')}
+            desk.send('keyup', held_key)
+            wait(lambda: desk.control.request('metrics')['keyboard_pressed_count'] == 0,
+                 'the original key is released without leaking a press')
+            time.sleep(.35)
+            after = {row['id'] for row in desk.state()['windows'] if row['mapped'] and not row.get('shell_panel')}
+            release = dict(page=page, desktops_before=previous_count, desktops=workspace_count(),
+                           before=sorted(before), after=sorted(after),
+                           opening=menu().get('opening'), visible=menu().get('visible'),
+                           focused_action=menu().get('focused_action'), target=menu().get('window'))
+            result.setdefault('held_confirmation_releases', []).append(release)
+            assert (release['desktops'], release['visible'], release['opening'], release['focused_action'],
+                    release['target'], after) == (previous_count, True, opening, label, original_window, before), release
+            wait(lambda: inspect(*cases[-1], samples[page][-1]), 'the original focus outline is still painted')
+            record(f'{page} keeps the original menu and target when releasing the held confirmation after resizing',
+                   release=release)
         if page == 'desktops':
             bar = next(row for row in desk.state()['windows'] if row.get('shell_panel') == 'menu_bar')
             desk.click(bar, rect)
@@ -514,6 +622,15 @@ def exercise_live_resize(desk, record, result):
                  'the moved action closes the original current desktop')
             record('the open Desktops menu follows width and height changes and its moved action accepts a click')
         else:
+            if held_confirmation:
+                for key, code, size in (('KP_Enter', 96, (952, 620)), ('space', 57, narrow)):
+                    evidence = release_before_shell(key, code, size)
+                    focus = {}
+                    wait(lambda: inspect(*size, focus), 'the same Window popup repaints after Shell resumes')
+                    assert all(any(row['id'] == identity and row['mapped'] for row in desk.state()['windows'])
+                               for identity in (first['id'], second['id']))
+                    record('Core revokes the old Window confirmation before Shell can process the new size',
+                           paused_release=evidence, focus=focus)
             if not desk.remote:
                 shot = desk.run/'live-resize-window-menu.png'
                 capture(desk.session['display'], desk.session['xauthority'], shot, desk.session['host_window'])
@@ -684,6 +801,7 @@ def main():
     mode = parser.add_mutually_exclusive_group()
     mode.add_argument('--compact-menus', action='store_true', help='exercise menu geometry and actions on a compact dual output')
     mode.add_argument('--live-resize', action='store_true', help='keep each top menu open during single-output resizing')
+    mode.add_argument('--held-resize', action='store_true', help='resize both top menus with a real confirmation held')
     mode.add_argument('--keyboard-pages', action='store_true', help='page both top menus and cancel held confirmations')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
@@ -707,7 +825,8 @@ def main():
         live_source = product/relative if relative.parts[0] in product_sources else path
         source_sha256[str(relative)] = hashlib.sha256(live_source.read_bytes()).hexdigest()
     result = dict(passed=False, checks=[], remote=args.remote_input, compact_menus=args.compact_menus,
-                  live_resize=args.live_resize, keyboard_pages=args.keyboard_pages, source_sha256=source_sha256)
+                  live_resize=args.live_resize, held_resize=args.held_resize,
+                  keyboard_pages=args.keyboard_pages, source_sha256=source_sha256)
 
     def record(name, **details):
         result['checks'].append(dict(name=name, passed=True, **details))
@@ -727,14 +846,14 @@ def main():
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 desk = helpers.Desktop(run, session, control, remote)
-                a11y = None if remote or args.live_resize or args.keyboard_pages else Accessibility(session, run)
+                a11y = None if remote or args.live_resize or args.held_resize or args.keyboard_pages else Accessibility(session, run)
                 try:
                     if a11y:
                         wait(lambda: a11y.request('locate'), 'actual Shell AT-SPI registration')
                     if args.compact_menus:
                         exercise_compact_menus(desk, record, result, base/'profile')
-                    elif args.live_resize:
-                        exercise_live_resize(desk, record, result)
+                    elif args.live_resize or args.held_resize:
+                        exercise_live_resize(desk, record, result, held_confirmation=args.held_resize)
                     elif args.keyboard_pages:
                         exercise_keyboard_pages(desk, record, result)
                     else:
