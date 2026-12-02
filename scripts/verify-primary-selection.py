@@ -10,7 +10,7 @@ import signal
 import time
 
 from control_client import ControlClient
-from validation import wait
+from validation import path_identity, wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
 from x11_selection_client import X11Selection
@@ -104,6 +104,17 @@ def exercise(desk, record):
     assert control.request('metrics')['clipboard_generation'] == clipboard
     record('real XWayland GTK gets different contents from middle click and Ctrl+V')
 
+    for value in ('first-replacement-primary', 'second-replacement-primary'):
+        enter('x11', '')
+        enter('gtk', value)
+        select_all()
+        activate(GTK['x11'])
+        click('x11', 2)
+        text('x11', value)
+        assert (named(GTK['x11'])['id'], named(GTK['x11'])['pid']) == (legacy['id'], legacy['pid'])
+        assert control.request('metrics')['clipboard_generation'] == clipboard
+    record('the same XWayland GTK editor pastes two replacements with the clipboard unchanged')
+
     enter('gtk', '')
     enter('x11', 'from-xwayland-primary')
     select_all()
@@ -139,6 +150,7 @@ def exercise(desk, record):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = ROOT/'.local/verification'/f'primary-selection-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     home, profile, run = base/'home', base/'profile', base/'session'
@@ -151,14 +163,26 @@ def main():
     sources.update({name: hashlib.sha256((ROOT/name).read_bytes()).hexdigest() for name in paths})
     result = dict(passed=False, checks=[], source_sha256=sources,
                   input_mode='authenticated RFB' if args.remote_input else 'native XTEST')
+    references = (Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock'))
+    reference_before = [path_identity(path) for path in references]
+    launch = helpers.launch
+    flags = ('--with-x11', '--with-gtk')
+    if args.installed_bundle:
+        product, bundle, launch = helpers.installed_launch(*args.installed_bundle)
+        result['installed_bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
+        result['installed_bundle']['payload_sha256'] = bundle['payload']['sha256']
+        flags += ('--profile', bundle['profile'])
 
     def record(name):
         result['checks'].append(dict(name=name, passed=True))
         print(name, flush=True)
 
     try:
-        with helpers.launch(run, home, profile, remote=args.remote_input, extra_args=('--with-x11', '--with-gtk')) as (_, session):
+        with launch(run, home, profile, remote=args.remote_input, extra_args=flags) as (process, session):
             result['running_core_sha256'] = session['compositor_build']['sha256']
+            if args.installed_bundle:
+                executable = Path('/proc', str(session['compositor_pid']), 'exe')
+                assert executable.resolve(strict=True) == product/'target'/bundle['profile']/'luma-compositor'
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
@@ -166,6 +190,7 @@ def main():
                 finally:
                     if remote:
                         remote.close(control)
+        assert process.returncode == 0 and [path_identity(path) for path in references] == reference_before
         result['passed'] = True
     finally:
         (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')

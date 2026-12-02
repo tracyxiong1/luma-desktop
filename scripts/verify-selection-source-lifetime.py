@@ -49,17 +49,17 @@ def exercise(desk, raw, client, binary, record, evidence):
 
     requester = raw.create('Selection lifetime recipient')
 
-    def x11_read(selection):
-        raw.convert(requester, 'UTF8_STRING', selection)
+    def x11_read(selection, target='UTF8_STRING'):
+        raw.convert(requester, target, selection)
         received = wait(lambda: raw.take(31, lambda event: event.requestor == requester
                                          and event.selection == raw.atom(selection)
-                                         and event.target == raw.atom('UTF8_STRING')),
+                                         and event.target == raw.atom(target)),
                         f'XWayland {selection} conversion')
         if not received.property:
             return None
         _, encoding, value = raw.property_value(requester, received.property)
         raw.delete(requester, received.property)
-        assert encoding == 8
+        assert encoding == (32 if target == 'TARGETS' else 8)
         return value
 
     initial = snapshot()
@@ -78,7 +78,18 @@ def exercise(desk, raw, client, binary, record, evidence):
             return value
 
     active = wait(both_published, 'GTK publishes both clipboard and primary')
+    assert all(x11_read(target, 'TARGETS') is None for target in TARGETS)
     activate(session['x11_pid'])
+    evidence['before_x11_focus'] = active
+
+    def fresh_owners():
+        focused = evidence['after_x11_focus'] = snapshot()
+        assert all(focused[t]['generation'] == active[t]['generation'] for t in TARGETS)
+        return all(item['owner'] and item['owner'] != active[t]['owner'] for t, item in focused.items())
+
+    wait(fresh_owners, 'both native selections announce fresh X11 owners on focus', 3)
+    assert all(raw.atom('UTF8_STRING') in x11_read(target, 'TARGETS') for target in TARGETS)
+    record('the two denied offers gain fresh X11 owners and publish their real formats on focus')
     assert all(x11_read(target) == text.encode() for target in TARGETS)
     record('the live Wayland GTK clipboard and primary both deliver exact bytes to the real X11 peer')
 
