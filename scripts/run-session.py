@@ -1369,7 +1369,10 @@ def launch_generation(parser, args, core_recovery=None):
                                '-setdefer', '-1',
                                '-nosel', '-noxrecord', '-nowireframe', '-noscrollcopyrect',
                                # Accept large MIT-SHM changes, including full-window damage.
-                               '-xdamage', '-xd_area', '0', '-clear_all', '-noadd_keysyms', '-cursor_drag', '-noremote'],
+                               '-xdamage', '-xd_area', '0', '-clear_all',
+                               # Auto-selection can prefer legacy translation for
+                               # a non-Latin map. The fenced exporter requires XKB.
+                               '-xkb', '-noadd_keysyms', '-cursor_drag', '-noremote'],
                               'remote-exporter-1', remote_environment)
             wait_until(rfb_socket.exists, [exporter])
             exporter_identity = exporter_build.verify_process(exporter, rfb_socket, source_epoch)
