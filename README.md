@@ -245,6 +245,8 @@ Wayland 宿主提供直接触摸时，Luma 会把接触、移动和释放送给�
 
 启动时加入 `--with-screen-keyboard`，点击或触摸桌面右下方的 **Keyboard** 即可展开屏幕键盘。按键送往当前应用。另加 `--with-ime` 后，可用 **中 / 英** 切换实际 Fcitx 输入模式。[屏幕键盘验证](docs/verification/2026-11-20-m5-screen-keyboard.md)
 
+屏幕键盘按会话布局显示字符。点 **Shift** 可输入下一枚大写字母或符号。布局支持右 Alt 三级选择时，可点 **AltGr** 输入额外符号。[多布局验证](docs/verification/2026-12-02-m1-screen-keyboard-layout.md)
+
 在隔离会话里可用 `scripts/run-session.sh --with-lock-screen` 启用内置 **Super+L** 锁屏。
 也可从菜单栏的 **Controls → Lock Screen** 锁定会话，或在启动器搜索 `> lock screen` 或 `> 锁屏`。
 键入当前系统账号的密码并按 Enter。按 Esc 可清空输入或取消正在进行的认证。单次认证到 15 秒仍未完成时，会提示超时，可以重新输入密码。认证使用管理员配置的
