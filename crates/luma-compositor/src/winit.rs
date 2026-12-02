@@ -550,18 +550,19 @@ impl Luma {
                 scale = previous;
             }
         }
-        // Preserve the stationary host cursor without injecting motion into
-        // an active drag or changing the target of a press/release pair.
+        let right = self.space.outputs().nth(1).cloned();
+        let resizing = self.held_resize_window().is_some();
+        // A cancelled resize drains its old press. For a drag that continues,
+        // keep the host cursor without injecting motion into the gesture.
         let position = self
             .seat
             .get_pointer()
-            .filter(|pointer| self.cursor.inside && !pointer.is_grabbed())
+            .filter(|pointer| self.cursor.inside && (resizing || !pointer.is_grabbed()))
             .and_then(|_| self.pointer_host_position());
         // Publish physical mode and scale together, then reposition surfaces
         // against the resulting logical geometry exactly once.
         self.cancel_touch_sequence();
-        let right = self.space.outputs().nth(1).cloned();
-        if let Some(right) = right {
+        let cancel_resize = if let Some(right) = right {
             let right_scale = if self.pending_output.is_some() {
                 self.fixed_remote_secondary_scale.unwrap_or(scale)
             } else {
@@ -574,15 +575,20 @@ impl Luma {
                 scale,
                 right_scale,
                 right.current_transform(),
-            );
+            )
         } else {
-            update_mode(&output, size, scale, 0, Transform::Normal);
-        }
+            self.apply_single_output_mode(&output, size, scale)
+        };
         if let Some(request) = self.pending_output.take() {
             self.output_applied_serial = request.serial;
         }
         self.refresh_output_surfaces();
-        self.restore_pointer_at_host_position(position);
+        if cancel_resize {
+            self.cancel_resize_for_output_change();
+        }
+        if cancel_resize || !resizing {
+            self.restore_pointer_at_host_position(position);
+        }
     }
     pub(crate) fn can_configure_virtual_scale(&self, output: &Output) -> bool {
         !self.remote_input.enabled() && self.space.outputs().nth(1) == Some(output)
@@ -697,13 +703,16 @@ impl Luma {
             let size = self.host_canvas_size()?.to_physical(1);
             self.cancel_touch_sequence();
             let position = self.pointer_host_position();
-            if let Some((scale, transform)) = mode.secondary {
+            let cancel_resize = if let Some((scale, transform)) = mode.secondary {
                 let right = self.space.outputs().nth(1)?.clone();
-                self.apply_virtual_modes(&left, &right, size, mode.primary_scale, scale, transform);
+                self.apply_virtual_modes(&left, &right, size, mode.primary_scale, scale, transform)
             } else {
-                update_mode(&left, size, mode.primary_scale, 0, Transform::Normal);
-            }
+                self.apply_single_output_mode(&left, size, mode.primary_scale)
+            };
             self.refresh_output_surfaces();
+            if cancel_resize {
+                self.cancel_resize_for_output_change();
+            }
             self.restore_pointer_at_host_position(position);
         }
         self.output_request_serial = serial;
@@ -745,6 +754,17 @@ impl Luma {
         }
     }
 
+    fn apply_single_output_mode(
+        &mut self,
+        output: &Output,
+        size: Size<i32, Physical>,
+        scale: f64,
+    ) -> bool {
+        let scale_changed = output.current_scale().fractional_scale() != scale;
+        update_mode(output, size, scale, 0, Transform::Normal);
+        scale_changed
+    }
+
     fn apply_virtual_modes(
         &mut self,
         left: &Output,
@@ -753,7 +773,7 @@ impl Luma {
         left_scale: f64,
         right_scale: f64,
         right_transform: Transform,
-    ) {
+    ) -> bool {
         let left_width = size.w / 2;
         let left_size: Size<i32, Physical> = (left_width, size.h).into();
         let new_x = virtual_output_seam(left_size, left_scale);
@@ -830,13 +850,23 @@ impl Luma {
                 ))
             })
             .collect();
+        let held_resize = self.held_resize_window();
+        let coordinates_changed = |use_right| {
+            if use_right {
+                right_changed
+            } else {
+                left_scale_changed
+            }
+        };
+        let cancel_resize = held_resize.as_ref().is_some_and(|window| {
+            track_output(self.window_output(window)).is_some_and(coordinates_changed)
+        });
         for (window, _, use_right) in &relocate {
-            if (*use_right && right_changed) || (!*use_right && left_scale_changed) {
+            if coordinates_changed(*use_right) && held_resize.as_ref() != Some(window) {
                 self.cancel_window_interactions_for_output_change(window);
             }
         }
         let held_window = self.with_held_floating_move(|_, window| window.clone());
-        let held_resize = self.held_resize_window();
         let resize_displacement = held_resize.as_ref().map(|window| {
             Point::from((
                 if self.window_output(window) == Some(right) {
@@ -868,7 +898,9 @@ impl Luma {
         if let Some((window, displacement)) = held_resize.as_ref().zip(resize_displacement) {
             // Translate the frame with its output and keep the last physical
             // pointer position from altering the drag delta in the new mode.
-            let remapped = resize_pointer.and_then(|pixel| self.host_to_logical(pixel));
+            let remapped = resize_pointer
+                .filter(|_| !cancel_resize)
+                .and_then(|pixel| self.host_to_logical(pixel));
             self.rebase_held_resize(window, displacement, remapped);
         }
         let left_area = self.space.output_geometry(left).unwrap();
@@ -950,7 +982,12 @@ impl Luma {
                 }
             }
         }
-        self.restore_pointer_at_host_position(resize_pointer);
+        // For an incompatible change, leave the resize active through the
+        // output refresh so it cannot fit the abandoned preview as a new layout.
+        if !cancel_resize {
+            self.restore_pointer_at_host_position(resize_pointer);
+        }
+        cancel_resize
     }
 }
 

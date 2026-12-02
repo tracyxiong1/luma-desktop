@@ -145,6 +145,14 @@ impl Luma {
     }
 
     pub(crate) fn cancel_interactive_resize(&mut self) -> bool {
+        self.cancel_resize(false)
+    }
+
+    pub(crate) fn cancel_resize_for_output_change(&mut self) {
+        self.cancel_resize(true);
+    }
+
+    fn cancel_resize(&mut self, output_changed: bool) -> bool {
         let Some(pointer) = self.seat.get_pointer() else {
             return false;
         };
@@ -175,7 +183,7 @@ impl Luma {
         let refit = self.window_work_area(&window) != initial_x11_work_area;
         // The cancelled grab drains the old press with no client focus.
         self.cancel_window_interactions(&window);
-        if let Some((top, frame)) = wayland {
+        if let Some((top, mut frame)) = wayland {
             if self.mapped_windows.contains(&window)
                 && !self.window_is_constrained(&window)
                 && !self
@@ -188,6 +196,7 @@ impl Luma {
                     state.size = Some(initial_rect.size);
                 });
                 let final_configure = crate::gtk_shell::send_configure(top);
+                frame.deferred_output_reflow |= output_changed;
                 ResizeSurfaceState::with(top.wl_surface(), |state| {
                     *state = ResizeSurfaceState::WaitingForLastCommit {
                         edges,

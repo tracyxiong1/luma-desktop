@@ -26,14 +26,14 @@ GTK_TRANSFER_MINIMUM = (432, 160)
 
 def exercise(desk, remote, result, *, oversized_rotation=False, transfer_position=False, dock_hotplug=False,
              hotplug_during_move=False, hotplug_during_resize=False, canvas_during_resize=None,
-             cancel_canvas_resize=None, resize_fitted_window=None):
-    def output(height, width=1920):
+             cancel_canvas_resize=None, resize_fitted_window=None, resize_mode_change=None):
+    def output(height, width=1920, *, dual=True):
         if remote:
             log = desk.run/'remote-exporter-1.log'
             offset = log.stat().st_size
             reply = remote.configure_output(width, height, 1)
             assert reply['status'] == 'accepted', reply
-            wait(lambda: desk.state()['output_canvas']['presented_configuration_id'] == reply['configuration_id'],
+            wait(lambda: desk.state()['outputs'][0]['presented_configuration_id'] == reply['configuration_id'],
                  'the remote canvas presents the requested size')
             def exporter_ready():
                 with log.open() as stream:
@@ -42,9 +42,10 @@ def exercise(desk, remote, result, *, oversized_rotation=False, transfer_positio
             wait(exporter_ready, 'the RFB exporter updates its actual framebuffer')
         else:
             desk.send('windowsize', '--sync', desk.session['host_window'], width, height)
-        return wait(lambda: outputs if len(outputs := desk.state()['outputs']) == 2
-                    and outputs[0]['physical_height'] == height and outputs[0]['physical_width'] == width//2 else None,
-                    'both outputs are ready')
+        count = 2 if dual else 1
+        return wait(lambda: outputs if len(outputs := desk.state()['outputs']) == count
+                    and (outputs[0]['physical_width'], outputs[0]['physical_height']) == (width//count, height) else None,
+                    'the requested outputs are ready')
 
     def window(app):
         return next((w for w in desk.state()['windows'] if w['app_id'] == app and w['visible'] and w['mapped']), None)
@@ -100,6 +101,16 @@ def exercise(desk, remote, result, *, oversized_rotation=False, transfer_positio
         windows = (('notes', wait(lambda: window('org.luma.Probe'), 'the real Notes window')),
                    ('gtk', wait(lambda: window('Gtk_probe.py'), 'the real GTK window')))
         exercise_transfer_position(desk, result, left, right, windows, state_of, capture, output, hotplug)
+        return
+
+    if resize_mode_change:
+        windows = (('notes', wait(lambda: window('org.luma.Probe'), 'the real Notes window')),
+                   ('gtk', wait(lambda: window('Gtk_probe.py'), 'the real GTK window')))
+        standalone = resize_mode_change == 'standalone-scale'
+        outputs = output(800, dual=not standalone)
+        if resize_mode_change == 'single-scale':
+            outputs = hotplug(False)
+        exercise_resize_mode_change(desk, result, outputs, windows, state_of, capture, resize_mode_change)
         return
 
     if resize_fitted_window:
@@ -667,6 +678,99 @@ def exercise_resize_fitted_window(desk, result, original, wide, output, state_of
         result['checks'].append(action + '_keeps_the_expected_preferred_rectangle')
 
 
+def exercise_resize_mode_change(desk, result, outputs, windows, state_of, capture, mode):
+    secondary = mode == 'rotation' or (mode == 'scale' and not desk.remote)
+    initial = outputs[int(secondary)]
+
+    def set_mode(change):
+        scale = initial['scale']
+        rotation = 90 if change and mode == 'rotation' else 0
+        if change and mode != 'rotation':
+            scale = 2 if secondary else 1.25
+        if mode == 'rotation' and desk.remote:
+            reply = desk.remote.set_secondary_rotation(rotation)
+        elif desk.remote:
+            reply = desk.remote.configure_output(round(1920 / scale), round(800 / scale), scale)
+        elif mode == 'standalone-scale':
+            reply = desk.control.request('set_scale', scale=scale)
+        else:
+            command = 'configure_virtual_output' if mode == 'rotation' else 'configure_virtual_output_scale'
+            arguments = dict(output=initial['name'], scale=scale)
+            if mode == 'rotation':
+                arguments['rotation'] = rotation
+            reply = desk.control.request(command, **arguments)
+        assert reply['status'] == 'accepted', reply
+        serial = reply.get('configuration_id')
+        def updated():
+            output = desk.state()['outputs'][int(secondary)]
+            if (output['scale'], output['rotation']) == (scale, rotation) and (
+                    serial is None or output['presented_configuration_id'] == serial):
+                return output
+        return wait(updated, 'the changed output mode is presented')
+
+    def rect(window):
+        return [window[key] for key in RECT]
+
+    def metrics():
+        return desk.control.request('metrics')
+
+    def drag(px, py, dx, scale):
+        for step in (1, 2, 3):
+            desk.send('sleep', .08, 'mousemove', px + round(dx * scale * step / 3), py)
+
+    samples = result['resize_mode_changes'] = {}
+    for label, original in windows:
+        activate_window_menu(desk.control, desk.run, original['id'], desk.send,
+                             operation='move_to_other_display' if secondary else 'activate')
+        before = wait(lambda: w if (w := state_of(original)) and w['x'] >= initial['x']
+                      and not w['layout_pending'] else None, 'the original window is at its initial extent')
+        if secondary:
+            activate_window_menu(desk.control, desk.run, original['id'], desk.send)
+        size = before['width'], before['height']
+        x, y = left_resize_handle(desk, before, initial)
+        sample = samples[label] = dict(before=rect(before))
+        desk.send('mousemove', x, y, 'mousedown', 1)
+        try:
+            drag(x, y, 48, initial['scale'])
+            preview = [before['x'] + 48, before['y'], size[0] - 48, size[1]]
+            wait(lambda: rect(state_of(original)) == preview, 'the held resize commits its first extent')
+            sample['preview'] = preview
+            changed = set_mode(True)
+            area = changed['work_area']
+            target = (min(size[0], area['width']), min(size[1], area['height']))
+            expected = [
+                min(before['x'] + changed['x'] - initial['x'], area['x'] + area['width'] - target[0]),
+                min(before['y'], area['y'] + area['height'] - target[1]),
+                *target,
+            ]
+            def restored():
+                w = state_of(original)
+                sample['after_mode_change'] = rect(w)
+                return rect(w) == expected and not w['layout_pending']
+            wait(restored, 'the incompatible mode cancels the resize to its original extent')
+            capture(label + '_restored_after_the_mode_change', original, changed, target)
+            desk.send('mousemove', x + 110, y + 100)
+            assert metrics()['pointer_buttons_pressed'] == 1 and rect(state_of(original)) == expected
+        finally:
+            desk.send('mouseup', 1)
+        wait(lambda: (m := metrics())['pointer_buttons_pressed'] == 0 and not m['pointer_grabbed'],
+             'the old physical press drains')
+        returned = set_mode(False)
+        restored = capture(label + '_restored_after_returning_to_the_old_mode', original, returned, size)
+        assert rect(restored) == rect(before) and restored['window_generation'] == original['window_generation']
+        sample['returned'] = rect(restored)
+        x, y = left_resize_handle(desk, restored, returned)
+        desk.send('mousemove', x, y, 'mousedown', 1)
+        try:
+            drag(x, y, 16, returned['scale'])
+            fresh = [restored['x'] + 16, restored['y'], size[0] - 16, size[1]]
+            wait(lambda: rect(state_of(original)) == fresh, 'a fresh gesture can resize the same window')
+        finally:
+            desk.send('mouseup', 1)
+        capture(label + '_fresh_resize_commits', original, returned, (size[0] - 16, size[1]))
+        result['checks'].append(label + '_incompatible_mode_cancels_resize_and_accepts_a_fresh_gesture')
+
+
 def exercise_hotplug_during_resize(desk, result, left, windows, state_of, hotplug):
     def rect(window):
         return [window[key] for key in RECT]
@@ -1165,6 +1269,8 @@ def main():
                        help='cancel a held edge resize after narrowing the dual-output canvas')
     modes.add_argument('--resize-fitted-window', choices=('notes', 'gtk'),
                        help='resize a temporarily fitted window and verify its preferred geometry')
+    modes.add_argument('--resize-mode-change', choices=('rotation', 'scale', 'single-scale', 'standalone-scale'),
+                       help='cancel a held resize when the active output changes its coordinate system')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     report = Path(tempfile.mkdtemp(prefix='floating-cross-output-', dir=ROOT/'.local/verification'))
@@ -1187,15 +1293,18 @@ def main():
                   canvas_during_resize=args.canvas_during_resize,
                   cancel_canvas_resize=args.cancel_canvas_resize,
                   resize_fitted_window=args.resize_fitted_window,
+                  resize_mode_change=args.resize_mode_change,
                   transfer_position=args.transfer_position, checks=[], sources={
         path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths})
-    flags = ('--profile', 'release', '--with-x11', '--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
+    flags = ('--profile', 'release', '--with-x11')
+    if args.resize_mode_change != 'standalone-scale':
+        flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
     if not args.remote_input:
         flags += ('--max-output-size', '3200x2400')
     environment = None
     if not (args.oversized_rotation or args.transfer_position or args.dock_hotplug
             or args.hotplug_during_move or args.hotplug_during_resize or args.canvas_during_resize
-            or args.cancel_canvas_resize or args.resize_fitted_window):
+            or args.cancel_canvas_resize or args.resize_fitted_window or args.resize_mode_change):
         environment = {'LUMA_GTK_MIN_SIZE': 'x'.join(map(str, GTK_TRANSFER_MINIMUM))}
     try:
         product, launcher, bundle = ROOT, None, None
@@ -1224,7 +1333,7 @@ def main():
                                  hotplug_during_resize=args.hotplug_during_resize,
                                  canvas_during_resize=args.canvas_during_resize,
                                  cancel_canvas_resize=args.cancel_canvas_resize,
-                                 resize_fitted_window=args.resize_fitted_window)
+                                 resize_fitted_window=args.resize_fitted_window, resize_mode_change=args.resize_mode_change)
                     finally:
                         if remote:
                             remote.close(control)

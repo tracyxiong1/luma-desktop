@@ -125,8 +125,12 @@ impl Luma {
             return false;
         };
         self.output_preview = None;
+        let scale_changed = output.current_scale().fractional_scale() != scale;
         output.change_current_state(None, None, Some(Scale::Fractional(scale)), None);
         self.refresh_output_surfaces();
+        if scale_changed {
+            self.cancel_resize_for_output_change();
+        }
         true
     }
 
