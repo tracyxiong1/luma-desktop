@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Paste local files both ways between Files and a real XWayland file manager."""
+"""Paste local files both ways between Files and a real Thunar or Dolphin window."""
 import argparse
 from contextlib import contextmanager
 import hashlib
@@ -36,7 +36,7 @@ def item_content(path):
 
 
 @contextmanager
-def launch_peer(peer, runtime, session, home, folder, report):
+def launch_peer(peer, backend, runtime, session, home, folder, report):
     prefix = runtime/'usr'
     binary = prefix/'bin'/peer
     libraries = prefix/'lib'/sysconfig.get_config_var('MULTIARCH')
@@ -47,10 +47,13 @@ def launch_peer(peer, runtime, session, home, folder, report):
     env = {key: str(path) for key, path in private.items()}
     env.update(
         HOME=str(home), LANG='C.UTF-8',
-        DISPLAY=session['xwayland_display'], XAUTHORITY=session['xwayland_authority'],
         XDG_RUNTIME_DIR=session['runtime'], DBUS_SESSION_BUS_ADDRESS=session['dbus_address'],
         DBUS_SYSTEM_BUS_ADDRESS=f"unix:path={session['runtime']}/unused-system-bus",
     )
+    if backend == 'wayland':
+        env['WAYLAND_DISPLAY'] = session['wayland_display']
+    else:
+        env.update(DISPLAY=session['xwayland_display'], XAUTHORITY=session['xwayland_authority'])
     if peer == 'dolphin':
         (private['XDG_CONFIG_HOME']/'baloofilerc').write_text('[Basic Settings]\nIndexing-Enabled=false\n')
         env.update(QT_QPA_PLATFORM='xcb', XDG_CONFIG_DIRS=str(runtime/'etc/xdg'),
@@ -58,7 +61,7 @@ def launch_peer(peer, runtime, session, home, folder, report):
                    QT_PLUGIN_PATH=str(libraries/'qt5/plugins'), PATH=f'{prefix}/bin:{libraries}/libexec/kf5:/usr/bin:/bin')
         arguments = ('--new-window', folder)
     else:
-        env.update(GDK_BACKEND='x11', GSETTINGS_BACKEND='memory', PATH='/usr/bin:/bin')
+        env.update(GDK_BACKEND=backend, GSETTINGS_BACKEND='memory', PATH='/usr/bin:/bin')
         arguments = (folder,)
     version = subprocess.run([binary, '--version'], env=env, capture_output=True, text=True, check=True, timeout=8)
     with (report/f'{peer}.log').open('wb') as log:
@@ -76,8 +79,9 @@ def launch_peer(peer, runtime, session, home, folder, report):
                 process.wait(timeout=5)
 
 
-def exercise(desk, home, report, peer, runtime, record):
+def exercise(desk, home, report, peer, backend, runtime, record, *, reconnect_after_copy=False):
     peer_name = peer.title()
+    platform = 'Wayland' if backend == 'wayland' else 'XWayland'
     scenarios = (
         (f'{peer}-cut', 'files-target', 'move'), (f'{peer}-copy', 'files-target', 'copy'),
         ('files-cut', f'{peer}-target', 'move'), ('files-copy', f'{peer}-target', 'copy'),
@@ -113,17 +117,27 @@ def exercise(desk, home, report, peer, runtime, record):
     def clipboard_generation():
         return desk.control.request('metrics')['clipboard_generation']
 
-    with launch_peer(peer, runtime, desk.session, home, home/f'{peer}-cut', report) as (process, version):
+    def reconnect(generation):
+        previous = desk.remote
+        retired = previous.close(desk.control)
+        assert retired['phase'] == 'fenced'
+        assert clipboard_generation() == generation
+        desk.remote = RemoteInput(desk.session, desk.run, desk.control, cookie=previous.cookie)
+        assert desk.remote.lease != previous.lease
+        assert clipboard_generation() == generation
+        return dict(generation=generation, terminal=retired['terminal_count'], old_lease_retired=True)
+
+    with launch_peer(peer, backend, runtime, desk.session, home, home/f'{peer}-cut', report) as (process, version):
         def mapped():
             assert process.poll() is None, process.returncode
             return next((w for w in desk.state()['windows'] if w['pid'] == process.pid and w['mapped']
-                         and w['backend'] == 'x11' and w['buffer'] and w['role'] == 'application'), None)
+                         and w['backend'] == backend and w['buffer'] and w['role'] == 'application'), None)
 
-        window = wait(mapped, f'the actual {peer_name} process maps a rendered XWayland window', 18)
+        window = wait(mapped, f'the actual {peer_name} process maps a rendered {platform} window', 18)
         peer_id = window['id']
         executable = (runtime/'usr/bin'/peer).resolve()
         assert Path('/proc', str(process.pid), 'exe').resolve() == executable
-        record(f'{peer_name} presents a real XWayland window', version=version.splitlines()[0], backend=window['backend'],
+        record(f'{peer_name} presents a real {platform} window', version=version.splitlines()[0], backend=window['backend'],
                window=peer_id, executable_sha256=digest(executable))
 
         def peer_folder(folder):
@@ -150,11 +164,16 @@ def exercise(desk, home, report, peer, runtime, record):
             source_folder(incoming)
             before = clipboard_generation()
             desk.send('key', 'ctrl+a', 'ctrl+x' if operation == 'move' else 'ctrl+c')
-            wait(lambda: clipboard_generation() > before, 'the real Cut or Copy shortcut publishes a selection')
+            generation = wait(lambda: current if (current := clipboard_generation()) > before else None,
+                              'the real Cut or Copy shortcut publishes a selection')
+            connection = reconnect(generation) if reconnect_after_copy else None
             target_folder(output)
+            assert clipboard_generation() == generation, 'navigation changed the clipboard selection'
             previous = {item['id'] for item in files_state()['batches']} if from_peer else set()
             desk.send('key', 'ctrl+v')
             details = {'operation': operation}
+            if connection:
+                details['reconnect'] = connection
             if from_peer:
                 batch = wait(lambda: next((b for b in files_state()['batches'] if b['id'] not in previous
                                           and b['state'] in ('completed', 'failed')), None),
@@ -184,9 +203,17 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--dolphin-root', type=Path, default=Path('/'), help='system or unpacked package root for Dolphin')
     parser.add_argument('--peer', choices=('dolphin', 'thunar'), default='dolphin')
+    parser.add_argument('--thunar-wayland', action='store_true', help='run the installed Thunar directly on Wayland')
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--reconnect-after-copy', action='store_true',
+                        help='retire and replace the authenticated input connection between copy or cut and paste')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if args.thunar_wayland and args.peer != 'thunar':
+        parser.error('--thunar-wayland requires --peer thunar')
+    if args.reconnect_after_copy and not args.remote_input:
+        parser.error('--reconnect-after-copy requires --remote-input')
+    backend = 'wayland' if args.thunar_wayland else 'x11'
     product, bundle, launch = ROOT, None, HELPERS.launch
     if args.installed_bundle:
         product, bundle, launch = HELPERS.installed_launch(*args.installed_bundle)
@@ -197,7 +224,9 @@ def main():
     home, run = report/'home', report/'session'
     home.mkdir(mode=0o700)
     print(report, flush=True)
-    result = dict(passed=False, checks=[], remote_input=args.remote_input, verifier_sha256=digest(Path(__file__)))
+    result = dict(passed=False, checks=[], remote_input=args.remote_input, backend=backend,
+                  reconnect_after_copy=args.reconnect_after_copy,
+                  verifier_sha256=digest(Path(__file__)))
     if bundle:
         result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
     profile = bundle['profile'] if bundle else 'release'
@@ -209,24 +238,28 @@ def main():
         print(name, details, flush=True)
 
     try:
+        flags = ('--profile', profile) if args.thunar_wayland else ('--with-x11', '--profile', profile)
         with launch(run, home, report/'profile', demo=False, remote=args.remote_input,
-                    extra_args=('--with-x11', '--profile', profile)) as (_, session):
+                    extra_args=flags) as (_, session):
             pid = session['compositor_pid']
             assert Path('/proc', str(pid), 'exe').resolve() == product/'target'/profile/'luma-compositor'
             result['core'] = session['compositor_build']['sha256']
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
+                desk = HELPERS.Desktop(run, session, control, remote)
                 try:
-                    exercise(HELPERS.Desktop(run, session, control, remote), home, report, args.peer, runtime, record)
+                    exercise(desk, home, report, args.peer, backend, runtime, record,
+                             reconnect_after_copy=args.reconnect_after_copy)
                 finally:
-                    if remote:
-                        remote.close(control)
+                    if desk.remote:
+                        desk.remote.close(control)
         assert list(map(path_identity, references)) == identities
         result['passed'] = True
     except Exception as error:
         result['error'] = repr(error)
         raise
     finally:
+        result['reference_display_unchanged'] = list(map(path_identity, references)) == identities
         (report/'result.json').write_text(json.dumps(result, indent=2)+'\n')
 
 
