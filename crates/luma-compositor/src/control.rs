@@ -1174,7 +1174,7 @@ impl Control {
             if peer.closed && peer.shell {
                 let shell_return = state
                     .dock_context_return()
-                    .or_else(|| state.shell_popup_return(|_| true).map(Some));
+                    .or_else(|| state.shell_popup_return(|_| true));
                 if state.shell_identity.closed(peer.id).is_some() {
                     state.retire_screencast();
                     state.launch_intents.revoke_foreground();

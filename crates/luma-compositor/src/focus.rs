@@ -21,12 +21,12 @@ pub enum KeyboardFocus {
     X11(WlSurface, Box<X11Surface>),
 }
 
-/// A Shell popup borrows focus from an application. Keep the actual resources,
+/// A Shell popup borrows the seat, possibly from an application. Keep the actual resources,
 /// including destroyed popup surfaces, instead of an asynchronously read ID.
 pub struct ShellPopupFocus {
     origin: InputOrigin,
     shell: Window,
-    target: Window,
+    target: Option<Window>,
     surfaces: Vec<WlSurface>,
 }
 
@@ -163,7 +163,7 @@ impl Luma {
     pub(crate) fn remote_focus_target(&self) -> Option<Window> {
         self.shell_popup_focus
             .as_ref()
-            .map(|saved| saved.target.clone())
+            .and_then(|saved| saved.target.clone())
             .or_else(|| self.retiring_dock_target())
             .or_else(|| {
                 self.seat
@@ -255,38 +255,43 @@ impl Luma {
             .as_ref()
             .and_then(|focus| self.window_for_keyboard_focus(focus))
             .filter(|window| self.popup_return_target_valid(window));
-        if let Some(target) = target {
-            self.shell_popup_focus = Some(ShellPopupFocus {
-                origin,
-                shell: shell.clone(),
-                target,
-                surfaces: vec![popup.clone()],
-            });
-        }
+        // An empty desktop can lend the seat without an application to
+        // restore. The popup still owns any keys received during that borrow.
+        self.shell_popup_focus = Some(ShellPopupFocus {
+            origin,
+            shell: shell.clone(),
+            target,
+            surfaces: vec![popup.clone()],
+        });
     }
 
     pub(crate) fn shell_popup_return(
         &self,
         matches_shell: impl FnOnce(&Window) -> bool,
-    ) -> Option<Window> {
+    ) -> Option<Option<Window>> {
         let saved = self.shell_popup_focus.as_ref()?;
         let focused = self.seat.get_keyboard()?.current_focus()?;
         (self.capture_shell_input_origin() == Some(saved.origin)
             && saved.contains(&focused)
             && self.pending_activation.is_none()
-            && matches_shell(&saved.shell)
-            && self.popup_return_target_valid(&saved.target))
-        .then(|| saved.target.clone())
+            && matches_shell(&saved.shell))
+        .then(|| {
+            saved
+                .target
+                .as_ref()
+                .filter(|target| self.popup_return_target_valid(target))
+                .cloned()
+        })
     }
 
     pub fn invalidate_popup_return(&mut self, window: &Window) {
         self.invalidate_dock_return(window);
-        if self
-            .shell_popup_focus
-            .as_ref()
-            .is_some_and(|saved| saved.shell == *window || saved.target == *window)
-        {
-            self.shell_popup_focus = None;
+        if let Some(saved) = self.shell_popup_focus.as_mut() {
+            if saved.shell == *window {
+                self.shell_popup_focus = None;
+            } else if saved.target.as_ref() == Some(window) {
+                saved.target = None;
+            }
         }
     }
 
@@ -348,22 +353,24 @@ impl Luma {
                 .and_then(|surface| surface.client())
                 .is_none()
         }) {
-            self.restore_after_borrow_loss(Some(target));
+            self.restore_after_borrow_loss(target);
             return;
         }
         // Pointer ungrab may itself move keyboard focus back to the Shell root.
         // Decide ownership first and restore independently of has_grab(serial).
         let focused = self.seat.get_keyboard().and_then(|k| k.current_focus());
-        let restore = self.shell_popup_focus.take().filter(|saved| {
-            focused.as_ref().is_some_and(|f| saved.contains(f))
+        let restore = self.shell_popup_focus.take().and_then(|saved| {
+            let can_restore = focused.as_ref().is_some_and(|f| saved.contains(f))
                 && self.is_shell(&saved.shell)
                 && self.mapped_windows.contains(&saved.shell)
-                && self.pending_activation.is_none()
-                && self.popup_return_target_valid(&saved.target)
+                && self.pending_activation.is_none();
+            saved
+                .target
+                .filter(|target| can_restore && self.popup_return_target_valid(target))
         });
         self.release_popup_grab();
-        if let Some(saved) = restore {
-            let target = self.modal_target(&saved.target);
+        if let Some(original) = restore {
+            let target = self.modal_target(&original);
             if self.popup_return_target_valid(&target) {
                 self.activate(&target);
             }
@@ -596,7 +603,7 @@ impl Luma {
         self.floating_position_offsets.remove(window);
         let shell_return = self
             .dock_return_on_withdrawal(window)
-            .or_else(|| self.shell_popup_return(|shell| shell == window).map(Some));
+            .or_else(|| self.shell_popup_return(|shell| shell == window));
         self.retire_selected_screenshot_window(window);
         self.withdraw_screencast_window(window);
         if self.grouped_work.anchor.as_ref() == Some(window) {

@@ -66,9 +66,13 @@ def main():
                           help='replace the Shell while a key is held in the keyboard-focused Dock')
     scenario.add_argument('--pointer-menu-held-key', action='store_true',
                           help='replace the Shell while a key is held in a right-click Dock menu')
+    parser.add_argument('--unfocused', action='store_true',
+                        help='open the right-click menu from a desktop without a focused window')
     args = parser.parse_args()
     if args.cycles < 1:
         parser.error('cycles must be positive')
+    if args.unfocused and not args.pointer_menu_held_key:
+        parser.error('--unfocused requires --pointer-menu-held-key')
     run = ROOT/'.local/verification'/f'recovery-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
     source_files = [Path(__file__), *sorted((ROOT/'shell').glob('*.py')),
                     *sorted((ROOT/'shell').glob('*.qml')), ROOT/'ui/tokens.json',
@@ -85,7 +89,7 @@ def main():
     hashes = {str(path.relative_to(ROOT)): digest(path) for path in source_files}
     result = dict(scope='SIGKILL to supervised Shell startup and actual rendered panels',
                   input='RFB' if args.remote_input else 'Native XTEST', toolkits=args.toolkits, dock_held_key=args.dock_held_key,
-                  pointer_menu_held_key=args.pointer_menu_held_key,
+                  pointer_menu_held_key=args.pointer_menu_held_key, unfocused=args.unfocused,
                   gpu_validation=False, dock_startup=args.dock_startup, large_snapshot=args.large_snapshot,
                   checks=[], cycles=[], source_sha256=hashes)
     flags = ['--with-gtk', '--with-chromium', '--with-x11'] if args.toolkits else []
@@ -264,6 +268,11 @@ def main():
                          and dock['return_window'] == note['id'], 'the Dock has borrowed the original Notes focus')
                 if args.pointer_menu_held_key:
                     borrowed_surface = 'pointer_window_menu'
+                    if args.unfocused:
+                        output = state()['outputs'][0]
+                        send('mousemove', output['physical_width'] - 20, round(100 * output['scale']), 'click', 1)
+                        wait(lambda: not any(w['active'] for w in state()['windows']),
+                             'clicking the empty desktop leaves no active window')
                     open_pointer_window_menu()
                 if args.dock_held_key or args.pointer_menu_held_key:
                     send('keydown', 'Shift_L')
@@ -368,17 +377,24 @@ def main():
                 if held_dock_key:
                     metrics = control.request('metrics')
                     active = next((w['id'] for w in state()['windows'] if w['active']), None)
+                    expected_focus = None if args.unfocused else note['id']
                     observation = dict(pressed=metrics['keyboard_pressed_count'], system_keys=metrics['system_keys'],
-                                       active_window=active, original_window=note['id'], surface=borrowed_surface)
+                                       active_window=active, original_window=note['id'], expected_focus=expected_focus,
+                                       surface=borrowed_surface)
                     result['cycles'][-1]['dock_held_key'] = observation
-                    assert not state()['dock_keyboard']['active'] and active == note['id'], observation
+                    assert not state()['dock_keyboard']['active'] and active == expected_focus, observation
                     assert observation['pressed'] == 0, observation
                     assert metrics['system_keys']['physical_keys'] == metrics['system_keys']['consumed_keys'] == 1, observation
                     send('keyup', 'Shift_L')
                     held_dock_key = False
                     wait(released_system_keys, 'the old physical Shift release is consumed')
                     assert text_path.read_text() == text
-                    record('Shell replacement returns to the original editor without the old Dock modifier')
+                    if args.unfocused:
+                        assert not any(w['active'] for w in state()['windows'])
+                        activate_window_menu(control, run, note['id'], send)
+                        record('Shell replacement leaves the desktop unfocused and fresh activation resumes the editor')
+                    else:
+                        record('Shell replacement returns to the original editor without the old Dock modifier')
                 assert text_path.read_text() == text
                 suffix = str(cycle % 10)
                 send('type', '--clearmodifiers', suffix)
