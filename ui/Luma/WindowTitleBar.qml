@@ -202,6 +202,7 @@ Rectangle {
         id: action
         hoverEnabled: menu ? menu.pointerNavigation : true
         Keys.onPressed: event => {
+            if (menu && menu.handleBoundaryKey(event)) return
             if (!menu?.waitingForOpeningAltRelease) return
             // AT-SPI can deliver the opening Alt press after the shortcut moves focus here.
             if (event.key === Qt.Key_Alt) event.accepted = true
@@ -231,15 +232,31 @@ Rectangle {
             property bool waitingForOpeningAltRelease: false
             property bool pointerNavigation: true
             property point openingPointer
-            onOpened: {
-                if (!keyboardOpening) return
-                for (let index = 0; index < count; ++index) {
+            function handleBoundaryKey(event) {
+                if ((event.key !== Qt.Key_Home && event.key !== Qt.Key_End)
+                        || (event.modifiers & ~Qt.KeypadModifier)) return false
+                waitingForOpeningAltRelease = false
+                focusBoundary(event.key === Qt.Key_End)
+                event.accepted = true
+                return true
+            }
+            function focusBoundary(last) {
+                const step = last ? -1 : 1
+                for (let index = last ? count - 1 : 0; index >= 0 && index < count; index += step) {
                     const item = itemAt(index)
                     if (!item || !item.enabled || !item.visible) continue
                     currentIndex = index
                     item.forceActiveFocus(Qt.TabFocusReason)
-                    break
+                    return
                 }
+            }
+            Connections {
+                target: popup.contentItem?.Keys ?? null
+                function onPressed(event) { popup.handleBoundaryKey(event) }
+            }
+            onOpened: {
+                if (keyboardOpening) focusBoundary(false)
+                else contentItem.forceActiveFocus(Qt.PopupFocusReason)
             }
             onClosed: {
                 chrome.windowMenu = null

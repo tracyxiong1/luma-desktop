@@ -158,6 +158,8 @@ def exercise_speech(desk, runtime, result):
         move('Down', 'Enter fullscreen')
         move('Down', 'Minimize')
         move('Down', 'Close')
+        move('Home', 'Fill work area')
+        move('End', 'Close')
         move('Up', 'Minimize')
         move('Up', 'Enter fullscreen')
         entering = dismiss('Return')

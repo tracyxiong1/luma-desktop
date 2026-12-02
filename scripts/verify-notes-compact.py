@@ -63,6 +63,20 @@ def exercise(desk, result, record, directory):
         desk.click(window,box)
         return box
 
+    def resize_window_height(window, height):
+        frame = wait(lambda: geometry(window, 'resizeFrame'), 'Notes publishes its resize handles')
+        bottom = next(handle for handle in frame['handles'] if handle['name'] == 'bottom')
+        x = window['x'] + bottom['x'] + bottom['w'] // 2
+        y = window['y'] + bottom['y'] + bottom['h'] // 2
+        desk.send('mousemove', x, y, 'mousedown', 1)
+        try:
+            for step in (1, 2, 3):
+                desk.send('sleep', .05, 'mousemove', x, y + round((height-window['height'])*step/3))
+        finally:
+            desk.send('mouseup', 1)
+        return wait(lambda: fits(window['id'], narrow, f'height_{height}', (184, height)),
+                    f'the original Notes reaches {height} logical pixels')
+
     def fits(window_id, area, label, expected):
         window = present(window_id)
         if not window:
@@ -185,6 +199,38 @@ def exercise(desk, result, record, directory):
     assert fits(reopened['id'],narrow,'reopened',(184,212)), result.get('reopened')
     assert saved.read_text() == original_text
     record('a new Notes process opens directly at the native compact dimensions')
+
+    first = reopened
+    resized = resize_window_height(reopened, 152)
+    wait(lambda: NOTES['diagnostic'](desk.run, first)[1].get('focused'), 'the new Notes editor receives focus')
+    short_draft = 'Edge draft'
+    desk.send('key', 'ctrl+a')
+    edit(short_draft)
+    NOTES['note_state'](desk.run, first, short_draft, dirty=True)
+    desk.send('key', 'alt+space')
+    for label in ('Fill work area', 'Enter fullscreen', 'Minimize', 'Close'):
+        row = wait(lambda: focused_window_action(label), 'the short window focuses '+label)
+        result.setdefault('short_window_menu', {})[label] = row['menuSelectionRect']
+        assert contained(row['menuSelectionRect'], 184, 152), row
+        if label != 'Close':
+            desk.send('key', 'Down')
+    desk.send('key', 'Home')
+    wait(lambda: focused_window_action('Fill work area'), 'Home focuses the first enabled action')
+    desk.send('key', 'End')
+    last = wait(lambda: focused_window_action('Close'), 'End focuses the last enabled action')
+    assert contained(last['menuSelectionRect'], 184, 152), last
+    shot('notes-short-window-menu-end.png')
+    desk.send('key', 'Escape')
+    wait(lambda: NOTES['diagnostic'](desk.run, first)[1].get('focused'), 'the short window restores its editor focus')
+    NOTES['note_state'](desk.run, first, short_draft, dirty=True)
+    desk.send('key', 'Home')
+    wait(lambda: NOTES['diagnostic'](desk.run, first)[1].get('selection') == [0, 0],
+         'Home again moves the caret when the menu is closed')
+    desk.send('key', 'End')
+    end = len(short_draft)
+    wait(lambda: NOTES['diagnostic'](desk.run, first)[1].get('selection') == [end, end],
+         'End again moves the caret when the menu is closed')
+    record('all window actions fit at the minimum height and Home and End reach the first and last enabled actions')
 
 
 def main():

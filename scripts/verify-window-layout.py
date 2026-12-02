@@ -177,9 +177,15 @@ def main():
                 ev('key', 'F11')
                 mode(False, True)
                 open_keyboard_menu('Exit fullscreen')
+                ev('key', 'End')
+                wait(lambda: title_state()['menuSelectionFocused'] and title_state()['menuSelection'] == 'Close',
+                     'End reaches Close in fullscreen')
+                ev('key', 'Home')
+                wait(lambda: title_state()['menuSelectionFocused'] and title_state()['menuSelection'] == 'Exit fullscreen',
+                     'Home skips the disabled fill action in fullscreen')
                 choose_menu('Exit fullscreen')
                 mode(False, False, original_rect)
-                record('the keyboard menu skips the disabled first row in fullscreen')
+                record('opening and Home skip the disabled first row, and End reaches Close in fullscreen')
             active_colors = {'close': light['chromeClose'], 'minimize': light['chromeMinimize'],
                              'fullscreen': light['chromeFullscreen']}
             def rendered_buttons():
@@ -344,6 +350,13 @@ def main():
 
             click_title(button=3)
             wait(lambda: chrome()['chrome']['menuOpened'], 'shared title context menu opens')
+            if args.title_keyboard_menu:
+                ev('key', 'KP_End')
+                wait(lambda: title_state()['menuSelectionFocused'] and title_state()['menuSelection'] == 'Close',
+                     'keypad End reaches Close in the pointer-opened menu')
+                ev('key', 'KP_Home')
+                wait(lambda: title_state()['menuSelectionFocused'] and title_state()['menuSelection'] == 'Fill work area',
+                     'keypad Home reaches Fill in the pointer-opened menu')
             ev('key', 'Escape')
             wait(lambda: not chrome()['chrome']['menuOpened'], 'Escape closes the shared title menu')
             mode(False, False, original_rect)
