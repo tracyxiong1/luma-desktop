@@ -70,10 +70,13 @@ ApplicationWindow {
         if (browser.reopenClosedTab() && restoreFocus) tabs.focusTab(browser.activeTab)
     }
     function focusAfterFavoriteRemoval() {
-        if (favoriteToggle.enabled)
-            favoriteToggle.forceActiveFocus(Qt.OtherFocusReason);
-        else
-            focusFiles();
+        if (favoriteToggle.enabled) {
+            favoriteToggle.forceActiveFocus(Qt.OtherFocusReason)
+        } else if (placesDrawer.opened) {
+            if (!sidebar.focusFirst()) places.forceActiveFocus(Qt.OtherFocusReason)
+        } else {
+            focusFiles()
+        }
     }
     component ContextAction: MenuItem {
         required property bool included
@@ -2054,6 +2057,24 @@ ApplicationWindow {
                 anchors.fill: parent
                 Accessible.name: "Favorite folders and locations"
                 color: theme.tokens.colors.sidebar
+
+                function focusFirst() {
+                    if (favoriteToggle.enabled) {
+                        favoriteToggle.forceActiveFocus(Qt.TabFocusReason)
+                        return true
+                    }
+                    return favoriteList.focusRow(0, false, Qt.TabFocusReason) || places.focusLocation(0, 1)
+                }
+
+                function focusLast() {
+                    if (places.focusLocation(places.count - 1, -1, Qt.BacktabFocusReason)
+                            || favoriteList.focusRow(favoriteList.count - 1, true, Qt.BacktabFocusReason))
+                        return true
+                    if (!favoriteToggle.enabled) return false
+                    favoriteToggle.forceActiveFocus(Qt.BacktabFocusReason)
+                    return true
+                }
+
                 ColumnLayout {
                     anchors.fill: parent
                     anchors.margins: 8
@@ -2079,7 +2100,10 @@ ApplicationWindow {
                                 if (favoriteList.count)
                                     event.accepted = favoriteList.focusRow(0, false, Qt.TabFocusReason)
                                 else
-                                    event.accepted = places.focusLocation(0, 1)
+                                    event.accepted = places.focusLocation(0, 1) || (placesDrawer.opened && sidebar.focusFirst())
+                            }
+                            Keys.onBacktabPressed: event => {
+                                event.accepted = placesDrawer.opened && sidebar.focusLast()
                             }
                             Connections {
                                 target: browser
@@ -2172,7 +2196,7 @@ ApplicationWindow {
                                     } else if (favoriteToggle.enabled) {
                                         favoriteToggle.forceActiveFocus(Qt.BacktabFocusReason)
                                     } else {
-                                        event.accepted = false
+                                        event.accepted = placesDrawer.opened && sidebar.focusLast()
                                     }
                                 }
                                 onClicked: {
@@ -2213,7 +2237,8 @@ ApplicationWindow {
                                 Keys.onTabPressed: event => {
                                     const next = favoriteRow.index + 1
                                     event.accepted = next < favoriteList.count
-                                        ? favoriteList.focusRow(next, false, Qt.TabFocusReason) : places.focusLocation(0, 1)
+                                        ? favoriteList.focusRow(next, false, Qt.TabFocusReason)
+                                        : places.focusLocation(0, 1) || (placesDrawer.opened && sidebar.focusFirst())
                                 }
                                 onClicked: {
                                     Qt.callLater(root.focusAfterFavoriteRemoval)
@@ -2242,7 +2267,7 @@ ApplicationWindow {
                         model: browser.places
                         keyNavigationEnabled: false
                         Accessible.name: "Locations"
-                        function focusLocation(start, step) {
+                        function focusLocation(start, step, reason = Qt.TabFocusReason) {
                             const locations = model
                             for (let index = start; index >= 0 && index < locations.length; index += step) {
                                 if (!locations[index].available) continue
@@ -2250,7 +2275,7 @@ ApplicationWindow {
                                 positionViewAtIndex(index, ListView.Contain)
                                 forceLayout()
                                 if (!currentItem) return false
-                                currentItem.forceActiveFocus(Qt.TabFocusReason)
+                                currentItem.forceActiveFocus(reason)
                                 return true
                             }
                             return false
@@ -2281,14 +2306,26 @@ ApplicationWindow {
                                 places.currentIndex = index
                                 places.positionViewAtIndex(index, ListView.Contain)
                             }
+                            Keys.onTabPressed: event => {
+                                event.accepted = placesDrawer.opened && (places.focusLocation(index + 1, 1) || sidebar.focusFirst())
+                            }
                             Keys.onBacktabPressed: event => {
                                 event.accepted = false
-                                if (index !== places.model.findIndex(location => location.available)) return
+                                if (placesDrawer.opened) {
+                                    if (places.focusLocation(index - 1, -1, Qt.BacktabFocusReason)) {
+                                        event.accepted = true
+                                        return
+                                    }
+                                } else if (index !== places.model.findIndex(location => location.available)) {
+                                    return
+                                }
                                 if (favoriteList.count) {
                                     event.accepted = favoriteList.focusRow(favoriteList.count - 1, true, Qt.BacktabFocusReason)
                                 } else if (favoriteToggle.enabled) {
                                     favoriteToggle.forceActiveFocus(Qt.BacktabFocusReason)
                                     event.accepted = true
+                                } else if (placesDrawer.opened) {
+                                    event.accepted = sidebar.focusLast()
                                 }
                             }
                             Keys.onReturnPressed: clicked()

@@ -314,6 +314,29 @@ def exercise_compact_primary(desk, folder, tokens, result, orca):
     assert not disabled['available'], disabled
     options = [(index, item) for index, item in enumerate(locations) if item['available']]
     downloads_index = next(index for index, item in options if item['path'] == str(folder.parent/'Downloads'))
+    def tab_drawer(key, focused, label):
+        desk.send('key', key)
+
+        def reached():
+            view = ui()
+            result['places_last_tab'] = dict(key=key, target=label, drawer_open=view['compactPlacesOpen'],
+                                             focus=view['focusItem'], listing=view['listingFocused'])
+            return view['compactPlacesOpen'] and focused()
+
+        wait(reached, f'{key} reaches {label} inside Places', 5)
+        result.setdefault('places_tab_navigation', []).append(result['places_last_tab'])
+
+    tab_drawer('shift+Tab', lambda: focused_place(options[-1][0]), 'the last available location from the star')
+    if not desk.remote:
+        screenshot = desk.run/'places-backtab.png'
+        capture(desk.session['display'], desk.session['xauthority'], screenshot, desk.session['host_window'])
+        result['places_backtab_screenshot'] = str(screenshot.relative_to(ROOT))
+    tab_drawer('Tab', lambda: ui()['favoriteToggle']['focused'], 'the star from the last available location')
+    tab_drawer('Tab', lambda: focused_place(options[0][0]), 'the first location')
+    tab_drawer('Tab', lambda: focused_place(options[1][0]), 'the next location beyond the unavailable Desktop')
+    tab_drawer('shift+Tab', lambda: focused_place(options[0][0]), 'the first location before the unavailable Desktop')
+    tab_drawer('shift+Tab', lambda: ui()['favoriteToggle']['focused'], 'the star from the first location')
+    result['checks'].append('Places without Favorites cycles in both directions and skips the unavailable location')
     desk.send('key', 'Tab')
     wait(lambda: focused_place(options[0][0]), 'Tab reaches the first available Locations row')
     desk.send('key', 'End')
@@ -372,6 +395,10 @@ def exercise_compact_primary(desk, folder, tokens, result, orca):
     wait(lambda: focused_favorite(favorites[-1], 'remove'), 'Shift+Tab returns to the last favorite')
     desk.send('key', 'Tab')
     wait(lambda: focused_place(options[0][0]), 'Tab returns to the first location')
+    desk.send('key', 'End')
+    wait(lambda: focused_place(options[-1][0]), 'the final location has focus with Favorites present')
+    tab_drawer('Tab', lambda: ui()['favoriteToggle']['focused'], 'the enabled star when Favorites exist')
+    tab_drawer('shift+Tab', lambda: focused_place(options[-1][0]), 'the last location when Favorites exist')
     desk.send('key', 'Escape')
     wait(lambda: not ui()['compactPlacesOpen'] and ui()['listingFocused'] and at(folder.parent/'Downloads'),
          'leaving the drawer preserves the saved folder and file list focus')
@@ -385,6 +412,21 @@ def exercise_compact_primary(desk, folder, tokens, result, orca):
     desk.click(window, ui()['compactPlacesButton'])
     wait(lambda: ui()['compactPlacesOpen'] and focused_place(options[0][0]),
          'Places focuses the first available row when the star is disabled')
+    tab_drawer('shift+Tab', lambda: focused_favorite(favorites[-1], 'remove'),
+               'the last favorite from the first location with the star disabled')
+    desk.send('key', 'Tab', 'key', 'End')
+    wait(lambda: focused_place(options[-1][0]), 'the last location is reachable with the star disabled')
+    tab_drawer('Tab', lambda: focused_favorite(favorites[0], 'open'), 'the first favorite with the star disabled')
+    tab_drawer('shift+Tab', lambda: focused_place(options[-1][0]), 'the last location from the first favorite')
+    desk.send('key', 'Home')
+    wait(lambda: focused_place(options[0][0]), 'Home returns to the first location without closing the drawer')
+    tab_drawer('shift+Tab', lambda: focused_favorite(favorites[-1], 'remove'),
+               'the last Remove favorite control before editing Favorites')
+    desk.send('key', 'Return')
+    wait(lambda: [row['path'] for row in files()['favorites']] == favorites[:1]
+         and ui()['compactPlacesOpen'] and focused_favorite(favorites[0], 'open') and at(missing),
+         'removing a favorite preserves the drawer, remaining favorite focus and original folder error')
+    result['checks'].append('removing a favorite with the star disabled moves focus to the remaining favorite in Places')
     desk.send('key', 'Escape')
     wait(lambda: not ui()['compactPlacesOpen'] and ui()['listingFocused'] and at(missing),
          'Escape closes Places and returns to the original listing without changing folders')
