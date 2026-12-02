@@ -12,6 +12,7 @@ import subprocess
 import tempfile
 import traceback
 
+from capture import capture as capture_frame
 from control_client import ControlClient
 from releasectl import Releases
 from validation import wait
@@ -28,7 +29,7 @@ def exercise(desk, remote, result, *, oversized_rotation=False, transfer_positio
              hotplug_during_move=False, hotplug_during_resize=False, move_across_hotplug_seam=None,
              resize_across_hotplug_seam=None, canvas_during_resize=None,
              cancel_canvas_resize=None, resize_fitted_window=None, resize_mode_change=None,
-             resize_preview_hotplug=None):
+             resize_preview_hotplug=None, switcher_window_gesture=False):
     def output(height, width=1920, *, dual=True):
         if remote:
             log = desk.run/'remote-exporter-1.log'
@@ -70,6 +71,16 @@ def exercise(desk, remote, result, *, oversized_rotation=False, transfer_positio
     if dock_hotplug:
         notes = wait(lambda: window('org.luma.Probe'), 'the real Notes window')
         exercise_dock_hotplug(desk, result, notes, state_of, hotplug)
+        return
+
+    if switcher_window_gesture:
+        primary, = wait(lambda: captured if len(captured := desk.state()['outputs']) == 1
+                         and captured[0]['presented_configuration_id'] == captured[0]['configuration_id']
+                         else None, 'the single output presents its current geometry')
+        assert primary['scale'] == 1, primary
+        notes = wait(lambda: window('org.luma.Probe'), 'the real Notes window')
+        gtk = wait(lambda: window('Gtk_probe.py'), 'the real GTK XWayland window')
+        exercise_switcher_window_gesture(desk, result, primary, (notes, gtk), state_of)
         return
 
     def capture(label, original, target, size):
@@ -609,6 +620,186 @@ def resize_handle(desk, window, output, edge='left'):
         x, y = window['x'] + window['width'] // 2, window['y'] + 3
     return (output['x'] + round((x - output['x']) * output['scale']),
             round(y * output['scale']))
+
+
+def exercise_switcher_window_gesture(desk, result, output, windows, state_of):
+    def metrics():
+        return desk.control.request('metrics')
+
+    def keys(count):
+        wait(lambda: metrics()['system_keys']['physical_keys'] == count, 'Core observes the physical key state')
+
+    def tap_tab():
+        desk.send('keydown', 'Tab')
+        try:
+            keys(2)
+        finally:
+            desk.send('keyup', 'Tab')
+        keys(1)
+
+    def choose(other):
+        for _ in range(8):
+            previous = desk.state()['switcher']['selected']
+            tap_tab()
+            view = wait(lambda: state if (state := desk.state()['switcher'])['active']
+                        and state['selected'] != previous else None, 'the switcher advances to a real candidate')
+            selected = next(entry for entry in view['entries'] if entry['id'] == view['selected'])
+            if selected['window'] == other['id']:
+                return view
+        raise AssertionError('the original other application is absent from the preview')
+
+    def geometry(window):
+        return [window[key] for key in RECT]
+
+    def begin(window, gesture):
+        if gesture == 'resize':
+            point = resize_handle(desk, window, output)
+        elif window['backend'] == 'wayland':
+            title = wait(lambda: SESSION['read'](desk.run/'qt-ime.json').get('chrome', {}).get('chrome', {}).get('drag'),
+                         'Notes exposes the actual title drag region')
+            point = (window['x'] + title['x'] + title['width'] // 2,
+                     window['y'] + title['y'] + title['height'] // 2)
+        else:
+            point = (window['x'] + 150, window['y'] + 24)
+        desk.send('mousemove', point[0] - 12, point[1], 'mousemove', *point, 'mousedown', 1)
+        return point
+
+    def warm_grab(window, point, gesture):
+        if gesture == 'move':
+            # Qt's title DragHandler requests the move after crossing its
+            # threshold. Wait for the actual grab before measuring movement.
+            desk.send('sleep', .08, 'mousemove', point[0] + 13, point[1])
+            wait(lambda: metrics()['pointer_move_window'] == window['id'], 'the original title grab starts')
+        else:
+            desk.send('sleep', .08)
+
+    def move_at(original, before, gesture, point, distance):
+        x, y, width, height = geometry(before)
+        expected = [x + distance, y, width - distance if gesture == 'resize' else width, height]
+        desk.send('mousemove', point[0] + distance, point[1])
+        window = wait(lambda: row if (row := state_of(original)) and geometry(row) == expected else None,
+                      f'the same window follows the held {gesture} by {distance} pixels')
+        state = metrics()
+        assert window['active'] and state['pointer_grabbed'] and state['pointer_buttons_pressed'] == 1
+        if gesture == 'move':
+            assert state['pointer_move_window'] == original['id']
+        return expected
+
+    def settle(original, expected):
+        wait(lambda: (state := metrics())['pointer_buttons_pressed'] == state['pointer_internal_pressed_count'] == 0
+             and not state['pointer_grabbed'], 'the original pointer sequence drains')
+        row = wait(lambda: current if (current := state_of(original)) and geometry(current) == expected
+                   and not current['layout_pending'] and current['id'] in metrics()['presented_windows']
+                   else None, 'the original geometry is committed and presented')
+        assert all(row[field] == original[field] for field in ('id', 'pid', 'window_generation', 'x11_id'))
+
+    def preview_inactive():
+        return not desk.state()['switcher']['active']
+
+    def screenshot(name, generation, active):
+        def synchronized_preview():
+            ui = SESSION['read'](desk.run/'shell-state.json').get('switcher_ui', {})
+            return ui.get('active') is active and ui.get('generation') == generation
+
+        wait(synchronized_preview, 'the rendered Shell follows the current preview')
+        path = desk.run/f'{name}.png'
+        capture_frame(desk.session['display'], desk.session['xauthority'], path, desk.session['host_window'])
+        return dict(file=path.name, sha256=hashlib.sha256(path.read_bytes()).hexdigest())
+
+    def tap_chord_after_grab(original, other, gesture, samples):
+        activate_window_menu(desk.control, desk.run, original['id'], desk.send)
+        before = state_of(original)
+        samples['before'] = geometry(before)
+        point = begin(before, gesture)
+        button_held = True
+        try:
+            warm_grab(original, point, gesture)
+            samples['held_initial'] = move_at(original, before, gesture, point, 16)
+            desk.send('keydown', 'Super_L')
+            try:
+                tap_tab()
+                samples['switcher_while_held'] = desk.state()['switcher']
+                assert preview_inactive() and not state_of(other)['active']
+                samples['held_after_tab'] = expected = move_at(original, before, gesture, point, 32)
+                desk.send('mouseup', 1)
+                button_held = False
+                settle(original, expected)
+                tap_tab()
+                assert preview_inactive() and state_of(original)['active']
+            finally:
+                desk.send('keyup', 'Super_L')
+            keys(0)
+        finally:
+            if button_held:
+                desk.send('mouseup', 1)
+
+    def take_grab_after_preview(original, other, gesture, samples):
+        before = state_of(original)
+        desk.send('keydown', 'Super_L')
+        key_held = True
+        button_held = False
+        try:
+            preview = samples['preview'] = choose(other)
+            assert state_of(original)['active']
+            take_screenshot = original['backend'] == 'wayland' and gesture == 'move'
+            if take_screenshot:
+                samples['preview_screenshot'] = screenshot('preview-before-title-drag', preview['generation'], True)
+            point = begin(before, gesture)
+            button_held = True
+            wait(preview_inactive, 'the pointer press retires the original preview')
+            warm_grab(original, point, gesture)
+            move_at(original, before, gesture, point, 16)
+            desk.send('keyup', 'Super_L')
+            key_held = False
+            keys(0)
+            assert state_of(original)['active'] and not state_of(other)['active']
+            samples['held_after_old_release'] = expected = move_at(original, before, gesture, point, 32)
+            if take_screenshot:
+                samples['held_screenshot'] = screenshot('title-drag-after-old-super-release', preview['generation'], False)
+        finally:
+            if key_held:
+                desk.send('keyup', 'Super_L')
+            if button_held:
+                desk.send('mouseup', 1)
+        settle(original, expected)
+        samples['committed'] = expected
+
+    observations = result['switcher_pointer_gestures'] = {}
+    for original, other in (windows, windows[::-1]):
+        backend = original['backend']
+        observations[backend] = {}
+        activate_window_menu(desk.control, desk.run, other['id'], desk.send)
+        if other['backend'] == 'wayland':
+            entry_x, entry_y, state_path = 105, 180, desk.run/'qt-ime.json'
+        else:
+            x, y, width, height = wait(lambda: SESSION['read'](desk.run/'x11-geometry.json').get('entry'),
+                                       'GTK presents the original editor geometry')
+            entry_x, entry_y, state_path = x + width // 2, y + height // 2, desk.run/'x11-state.json'
+        desk.click(state_of(other), dict(x=entry_x, y=entry_y, width=0, height=0))
+        draft = f'{backend} prior draft'
+        desk.send('key', 'ctrl+a', 'type', '--clearmodifiers', '--', draft)
+        wait(lambda: SESSION['read'](state_path).get('text') == draft, 'the other original editor accepts a draft')
+        for gesture in ('move', 'resize'):
+            observations[backend][gesture] = {}
+            samples = observations[backend][gesture]
+            tap_chord_after_grab(original, other, gesture, samples)
+            result['checks'].append(f'{backend}_{gesture}_keeps_the_grab_while_switch_shortcut_is_held')
+            take_grab_after_preview(original, other, gesture, samples)
+            result['checks'].append(f'{backend}_{gesture}_retires_the_preview_without_confirming_on_old_release')
+
+        desk.send('keydown', 'Super_L')
+        try:
+            fresh = choose(other)
+        finally:
+            desk.send('keyup', 'Super_L')
+        wait(lambda: preview_inactive() and state_of(other)['active'], 'a fresh shortcut really focuses the other window')
+        keys(0)
+        assert SESSION['read'](state_path).get('text') == draft
+        desk.send('key', 'End', 'type', '--clearmodifiers', '--', ' resumed')
+        wait(lambda: SESSION['read'](state_path).get('text') == draft + ' resumed',
+             'the fresh shortcut sends real input to the other original window')
+        observations[backend]['fresh_confirmation'] = fresh
+        result['checks'].append(f'{backend}_a_fresh_shortcut_switches_after_pointer_and_super_release')
 
 
 def exercise_canvas_during_resize(desk, result, windows, state_of, output, capture, initial_outputs,
@@ -1499,6 +1690,8 @@ def main():
                        help='cancel a held resize when the active output changes its coordinate system')
     modes.add_argument('--resize-preview-hotplug', choices=('attach', 'detach'),
                        help='roll back a held primary resize when connector changes revert a display trial')
+    modes.add_argument('--switcher-window-gesture', action='store_true',
+                       help='combine the application switcher with real title drags and edge resizes')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     if args.resize_preview_hotplug and args.remote_input:
@@ -1506,6 +1699,7 @@ def main():
     report = Path(tempfile.mkdtemp(prefix='floating-cross-output-', dir=ROOT/'.local/verification'))
     print(report, flush=True)
     paths = ('scripts/verify-floating-cross-output.py', 'tests/clients/gtk_probe.py',
+             'scripts/capture.py',
              'scripts/validation_dock.py', 'scripts/validation_remote.py',
              'shell/Shell.qml', 'shell/WindowMenuContent.qml', 'shell/window_actions.py',
              'crates/luma-compositor/src/control.rs', 'crates/luma-compositor/src/shell_actions.rs',
@@ -1515,6 +1709,8 @@ def main():
              'crates/luma-compositor/src/grabs/move_grab.rs', 'crates/luma-compositor/src/grabs/resize_grab.rs',
              'crates/luma-compositor/src/window_layout.rs',
              'crates/luma-compositor/src/handlers/scaling.rs', 'crates/luma-compositor/src/handlers/xdg_shell.rs',
+             'crates/luma-compositor/src/input.rs', 'crates/luma-compositor/src/switcher.rs',
+             'crates/luma-compositor/src/switcher_input.rs',
              'crates/luma-compositor/src/xwayland.rs',
              'crates/luma-compositor/src/winit/virtual_secondary.rs')
     result = dict(passed=False, remote=args.remote_input, oversized_rotation=args.oversized_rotation,
@@ -1527,10 +1723,11 @@ def main():
                   resize_fitted_window=args.resize_fitted_window,
                   resize_mode_change=args.resize_mode_change,
                   resize_preview_hotplug=args.resize_preview_hotplug,
+                  switcher_window_gesture=args.switcher_window_gesture,
                   transfer_position=args.transfer_position, checks=[], sources={
         path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths})
     flags = ('--profile', 'release', '--with-x11')
-    if args.resize_mode_change != 'standalone-scale':
+    if not args.switcher_window_gesture and args.resize_mode_change != 'standalone-scale':
         flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
     if not args.remote_input:
         flags += ('--max-output-size', '3200x2400')
@@ -1539,7 +1736,7 @@ def main():
             or args.hotplug_during_move or args.hotplug_during_resize or args.move_across_hotplug_seam
             or args.resize_across_hotplug_seam or args.canvas_during_resize
             or args.cancel_canvas_resize or args.resize_fitted_window or args.resize_mode_change
-            or args.resize_preview_hotplug):
+            or args.resize_preview_hotplug or args.switcher_window_gesture):
         environment = {'LUMA_GTK_MIN_SIZE': 'x'.join(map(str, GTK_TRANSFER_MINIMUM))}
     try:
         product, launcher, bundle = ROOT, None, None
@@ -1571,7 +1768,8 @@ def main():
                                  canvas_during_resize=args.canvas_during_resize,
                                  cancel_canvas_resize=args.cancel_canvas_resize,
                                  resize_fitted_window=args.resize_fitted_window, resize_mode_change=args.resize_mode_change,
-                                 resize_preview_hotplug=args.resize_preview_hotplug)
+                                 resize_preview_hotplug=args.resize_preview_hotplug,
+                                 switcher_window_gesture=args.switcher_window_gesture)
                     finally:
                         if remote:
                             remote.close(control)
