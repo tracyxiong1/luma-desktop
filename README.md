@@ -785,6 +785,8 @@ Shell 意外退出会自动恢复并重新订阅窗口；10 秒内 5 次重启�
 
 `sessionctl.py <会话目录> status` 会区分 Shell 正在启动、正在恢复和已就绪。`running` 表示本代 Shell 已注册、应用目录已同步，Dock 和菜单栏已提交缓冲。最近一次 Shell 退出和就绪时间记录在会话状态中。[Shell 恢复验证](docs/verification/2026-11-19-m0-shell-readiness.md)
 
+桌面已解锁且拥有键盘焦点时，可按住 **Ctrl + 左 Alt + Shift** 再按 **End**，紧急结束当前 Luma 会话。Shell 无响应时仍可触发。宿主截获组合、会话已锁定或合成器无响应时，可在宿主终端运行上面的 `sessionctl.py … stop`。[紧急退出验证](docs/verification/2026-12-02-m1-emergency-session-exit.md)
+
 按住 Dock 的 **Close Window** 时若 Shell 意外退出，替换后的菜单会丢弃原动作。对另一工作区的窗口执行此操作时，原生和认证远程会话均实测保留当前工作区及两份 Notes 草稿。[按住关闭时的恢复验证](docs/verification/2026-11-16-m1-workspace-shell-recovery.md#按住跨工作区关闭时替换-shell)
 
 Shell 启动超过 10 秒仍未就绪时，会话监管器会替换它。连续五次自动替换均未就绪后，状态停在 `restart_limited`，可用 `sessionctl.py <会话目录> restart-shell` 显式恢复。[Shell 启动超时验证](docs/verification/2026-11-19-m0-shell-startup-timeout.md)

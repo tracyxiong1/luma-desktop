@@ -38,6 +38,8 @@
 
 在 Keyboard 下可更改显示桌面、锁屏和停止共享的组合。选择不同的键后点 **Apply Shortcuts**。**Restore Defaults** 将默认组合放入草稿，再点应用即可生效。使用持久会话配置时，布局与快捷键分别保存。[快捷键验证](../docs/verification/2026-12-02-m1-shortcut-settings.md)
 
+快捷键页也列出固定的紧急退出组合。桌面解锁时按住 **Ctrl + 左 Alt + Shift** 再按 **End**，会结束当前 Luma 会话。[紧急退出验证](../docs/verification/2026-12-02-m1-emergency-session-exit.md)
+
 ## Recovery
 
 查看当前会话尝试重开的应用和文档。页面在打开时持续更新，显示恢复中、已恢复、已关闭或跳过，并区分文件缺失、文件已修改和应用命令变化。没有启用自动恢复或读不到保存记录时，页面也会说明状态。[恢复结果页面](../docs/verification/2026-11-19-m3-recovery-results.md)
