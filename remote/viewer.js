@@ -726,15 +726,18 @@ async function connect() {
       lastConnection ? { previous_connection_digest: lastConnection } : null;
     const sessionPath = previousConnection ? `/session?${new URLSearchParams(previousConnection)}` : '/session';
     let session;
+    let busyElsewhere;
     for (let attempt = 0; attempt < 50; attempt++) {
       session = await request(sessionPath).then(r => r.json());
       if (!current()) return;
       document.body.dataset.inputState = session.input_state || 'unavailable';
       document.body.dataset.inputReady = String(session.input_ready === true);
-      const busyElsewhere = session.busy && session.previous_connection !== true;
+      busyElsewhere = session.busy && session.previous_connection !== true;
       if (!session.authenticated || ['blocked', 'unavailable'].includes(session.input_state) ||
           (!session.busy && session.input_ready) || busyElsewhere) break;
-      state('draining', '正在结束上一次连接，确认完成后才能继续操作…', true);
+      if (document.body.dataset.state !== 'draining') {
+        state('draining', '正在结束上一次连接，确认完成后才能继续操作…', true);
+      }
       await new Promise(resolve => setTimeout(resolve, 100));
       if (!current()) return;
     }
@@ -750,12 +753,12 @@ async function connect() {
       offerReconnect();
       return;
     }
-    if (session.busy) {
+    if (busyElsewhere) {
       state('busy', '此桌面已在另一个窗口连接，请先断开。');
       offerReconnect();
       return;
     }
-    if (!session.input_ready) {
+    if (session.busy || !session.input_ready) {
       state('draining', '旧连接尚未结束，操作仍已暂停。请稍后重新连接。');
       offerReconnect();
       return;

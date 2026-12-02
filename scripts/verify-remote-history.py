@@ -76,13 +76,54 @@ def stale_clipboard(desk, old_lease):
     assert reply.headers['cache-control'] == 'no-store'
 
 
-def reload_previous_connection(desk):
+def observe_retirement_timeout(desk, previous, started, record):
+    page = desk.page
+    retry = page.locator('#reconnect:enabled')
+    retry.wait_for(timeout=10000)
+    status = page.request.get(desk.base+'/session', params={'previous_lease': previous['browser_lease']}).json()
+    assert status['busy'] and status['previous_connection'] and not status['input_ready'], status['input_state']
+    stale_clipboard(desk, previous['browser_lease'])
+    owner = desk.owner()
+    assert owner['phase'] == 'draining' and owner['lease_generation'] == previous['lease_generation']
+    assert owner['terminal_count'] == previous['terminal_count'] and not owner['allows_input']
+    assert desk.leases[-1] == previous['browser_lease']
+    record.update(elapsed_ms=round((time.monotonic() - started) * 1000),
+                  same_connection=status['previous_connection'], phase=owner['phase'],
+                  state=page.locator('body').get_attribute('data-state'),
+                  status=page.locator('#status').inner_text(),
+                  status_writes=page.evaluate('window.reloadStatusWrites'),
+                  input_paused=page.locator('#desktop').evaluate('element => element.inert'),
+                  retry_focused=retry.evaluate('element => element === document.activeElement'),
+                  cancel_disabled=page.locator('#disconnect').is_disabled())
+    assert record['input_paused'] and record['retry_focused'] and record['cancel_disabled']
+    assert (record['state'], record['status']) == ('draining', '旧连接尚未结束，操作仍已暂停。请稍后重新连接。'), record
+    assert record['status_writes'].count('正在结束上一次连接，确认完成后才能继续操作…') == 1, record
+
+
+def reload_previous_connection(desk, *, timeout_record=None):
     page = desk.page
     exporter = desk.session['remote_exporter']['pid']
     previous = desk.owner()
     assert previous['phase'] == 'active'
+    if timeout_record is not None:
+        page.add_init_script("""addEventListener('DOMContentLoaded', () => {
+            const status = document.querySelector('#status');
+            if (!status) return;
+            window.reloadStatusWrites = [status.textContent];
+            new MutationObserver(() => reloadStatusWrites.push(status.textContent)).observe(status, {childList: true});
+        });""")
+        page.locator('#disconnect').click()
+        fenced(desk)
     os.kill(exporter, signal.SIGSTOP)
     try:
+        if timeout_record is not None:
+            # Hold the next handshake before the exporter sends its RFB banner.
+            # That gateway handler retains the original connection until the banner arrives.
+            page.locator('#reconnect').click()
+            previous = wait(lambda: value if (value := desk.owner())['phase'] == 'active' else None,
+                            'the pending handshake receives a real input lease')
+            page.locator('body[data-state=connecting]').wait_for()
+        started = time.monotonic()
         page.reload(wait_until='commit')
         page.locator('body[data-state=draining]').wait_for(timeout=8000)
         owner = wait(lambda: value if (value := desk.owner())['phase'] == 'draining' else None,
@@ -90,13 +131,20 @@ def reload_previous_connection(desk):
         assert owner['lease_generation'] == previous['lease_generation'] and not owner['allows_input']
         assert desk.leases[-1] == previous['browser_lease']
         assert page.locator('#desktop').evaluate('element => element.inert')
+        if timeout_record is not None:
+            observe_retirement_timeout(desk, previous, started, timeout_record)
     finally:
         os.kill(exporter, signal.SIGCONT)
+    if timeout_record is not None:
+        fenced(desk)
+        page.keyboard.press('Enter')
     desk.ready()
     updated = desk.owner()
     assert updated['lease_generation'] > previous['lease_generation']
     assert desk.leases[-1] != previous['browser_lease']
     stale_clipboard(desk, previous['browser_lease'])
+    if timeout_record is not None:
+        timeout_record['new_generation'] = updated['lease_generation']
     return dict(previous_generation=previous['lease_generation'], waited_phase=owner['phase'],
                 new_generation=updated['lease_generation'])
 
@@ -413,6 +461,10 @@ def exercise(base, args, result):
             result['cases']['reload-previous-connection'] = reload_previous_connection(desk)
             type_at_end(' reload-owner')
             expected += ' reload-owner'
+            result['cases']['reload-retirement-timeout'] = {}
+            reload_previous_connection(desk, timeout_record=result['cases']['reload-retirement-timeout'])
+            type_at_end(' reload-timeout')
+            expected += ' reload-timeout'
             result['cases']['active-peer-retry'] = {}
             retry_with_active_peer(desk, result['cases']['active-peer-retry'])
             expected += ' active-peer after-reload'
