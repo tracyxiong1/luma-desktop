@@ -781,11 +781,14 @@ impl Luma {
             }
             pointer.frame(self);
         }
-        if window.toplevel().is_some()
-            && !(preserve_released_resize
-                && crate::grabs::resize_grab::waiting_for_final_frame(&surface))
-        {
-            crate::grabs::resize_grab::cancel(&surface);
+        let awaiting_resize = preserve_released_resize
+            && window.toplevel().is_some()
+            && crate::grabs::resize_grab::waiting_for_final_frame(&surface);
+        if !awaiting_resize {
+            self.resize_outputs.remove(window);
+            if window.toplevel().is_some() {
+                crate::grabs::resize_grab::cancel(&surface);
+            }
         }
         self.refresh_modal_pointer();
     }

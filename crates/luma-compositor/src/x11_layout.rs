@@ -4,6 +4,7 @@ use std::cmp::{Ordering, Reverse};
 use smithay::{
     backend::renderer::utils::with_renderer_surface_state,
     desktop::Window,
+    output::Output,
     reexports::wayland_server::Resource,
     utils::{Logical, Point, Rectangle, Size},
     wayland::seat::WaylandFocus,
@@ -374,6 +375,7 @@ impl Luma {
         &mut self,
         window: &Window,
         preferred: Rectangle<i32, Logical>,
+        output: Option<Output>,
         restore: bool,
         refit: bool,
     ) {
@@ -396,6 +398,7 @@ impl Luma {
         // The fit and the placement checkpoint both wait for confirmed X11
         // geometry and a matching buffer. The floating rectangle stays preferred.
         let mut layout = WindowLayout::restored(preferred, (false, false), false, None);
+        layout.output = output;
         layout.save_on_commit = save;
         self.window_layouts.insert(window.clone(), layout);
         if refit || !restore {

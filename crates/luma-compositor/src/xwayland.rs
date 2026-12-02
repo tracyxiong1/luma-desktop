@@ -346,15 +346,15 @@ impl Luma {
         self.window_placements.cancel_secondary_restore(&window);
         self.floating_position_offsets.remove(&window);
         self.cancel_output_fit(&window);
-        let work_area = self.window_work_area(&window);
-        let grab = ResizeSurfaceGrab::start(start_data, window, edges, rect, scale, work_area);
-        self.seat.get_pointer().unwrap().set_grab(
+        ResizeSurfaceGrab::start(
             self,
-            grab,
+            start_data,
             SERIAL_COUNTER.next_serial(),
-            Focus::Clear,
+            window,
+            edges,
+            rect,
+            scale,
         );
-        self.set_operation_cursor(Some(edges.cursor()));
     }
 
     fn x11_move_geometry(

@@ -161,6 +161,8 @@ impl Luma {
                 ResizeSurfaceState::active_frame(top.wl_surface(), initial_rect.size),
             )
         });
+        let output = self.resize_outputs.get(&window).cloned();
+        let refit = self.window_work_area(&window) != initial_x11_work_area;
         // The cancelled grab drains the old press with no client focus.
         self.cancel_window_interactions(&window);
         if let Some((top, frame)) = wayland {
@@ -186,13 +188,13 @@ impl Luma {
                         save_placement: false,
                     };
                 });
+                if let Some(output) = output {
+                    self.resize_outputs.insert(window, output);
+                }
                 self.needs_redraw = true;
             }
-        } else {
-            let refit = self.window_work_area(&window) != initial_x11_work_area;
-            if resized || refit {
-                self.finish_x11_resize(&window, initial_rect, true, refit);
-            }
+        } else if resized || refit {
+            self.finish_x11_resize(&window, initial_rect, output, true, refit);
         }
         true
     }
@@ -222,14 +224,40 @@ impl ResizeSurfaceGrab {
     }
 
     pub fn start(
+        data: &mut Luma,
         start_data: PointerGrabStartData<Luma>,
+        serial: Serial,
         window: Window,
         edges: ResizeEdge,
         initial_window_rect: Rectangle<i32, Logical>,
         presentation_scale: f64,
-        initial_x11_work_area: Option<Rectangle<i32, Logical>>,
-    ) -> Self {
+    ) {
+        use smithay::input::pointer::Focus;
+
         let initial_rect = initial_window_rect;
+        let initial_x11_work_area = window
+            .x11_surface()
+            .and_then(|_| data.window_work_area(&window));
+        let output = data.window_output(&window).cloned();
+        let motion = Cell::new(ResizeMotion {
+            position: start_data.location,
+            delta: Point::default(),
+        });
+        let grab = Self {
+            start_data,
+            window: window.clone(),
+            edges,
+            initial_rect,
+            output_displacement: Cell::new(Point::default()),
+            motion,
+            presentation_scale,
+            last_window_size: initial_rect.size,
+            initial_x11_work_area,
+        };
+        data.seat
+            .get_pointer()
+            .unwrap()
+            .set_grab(data, grab, serial, Focus::Clear);
 
         if let Some(top) = window.toplevel() {
             ResizeSurfaceState::with(top.wl_surface(), |state| {
@@ -241,21 +269,10 @@ impl ResizeSurfaceGrab {
             });
         }
 
-        let motion = Cell::new(ResizeMotion {
-            position: start_data.location,
-            delta: Point::default(),
-        });
-        Self {
-            start_data,
-            window,
-            edges,
-            initial_rect,
-            output_displacement: Cell::new(Point::default()),
-            motion,
-            presentation_scale,
-            last_window_size: initial_rect.size,
-            initial_x11_work_area,
+        if let Some(output) = output {
+            data.resize_outputs.insert(window, output);
         }
+        data.set_operation_cursor(Some(edges.cursor()));
     }
 }
 
@@ -375,6 +392,8 @@ impl PointerGrab<Luma> for ResizeSurfaceGrab {
         const BTN_LEFT: u32 = 0x110;
 
         if !handle.current_pressed().contains(&BTN_LEFT) {
+            let output = data.resize_outputs.get(&self.window).cloned();
+            let refit = data.window_work_area(&self.window) != self.initial_x11_work_area;
             let frame = self.window.toplevel().map_or_else(
                 || ResizeFrame::new(PaintedSize::initial(self.initial_rect.size)),
                 |top| ResizeSurfaceState::active_frame(top.wl_surface(), self.initial_rect.size),
@@ -383,12 +402,12 @@ impl PointerGrab<Luma> for ResizeSurfaceGrab {
             handle.unset_grab(self, data, event.serial, event.time, true);
 
             let Some(xdg) = self.window.toplevel() else {
-                let refit = data.window_work_area(&self.window) != self.initial_x11_work_area;
                 let resized = self.last_window_size != self.initial_rect.size;
                 if resized || refit {
                     data.finish_x11_resize(
                         &self.window,
                         self.x11_rect(self.last_window_size),
+                        output,
                         !resized,
                         refit,
                     );
@@ -412,6 +431,9 @@ impl PointerGrab<Luma> for ResizeSurfaceGrab {
                     save_placement: true,
                 };
             });
+            if let Some(output) = output {
+                data.resize_outputs.insert(self.window.clone(), output);
+            }
         }
     }
 
@@ -505,6 +527,7 @@ impl PointerGrab<Luma> for ResizeSurfaceGrab {
     }
 
     fn unset(&mut self, data: &mut Luma) {
+        data.resize_outputs.remove(&self.window);
         data.set_operation_cursor(None);
         if let Some(top) = self.window.toplevel() {
             cancel(top.wl_surface());
@@ -732,29 +755,26 @@ pub fn handle_commit(data: &mut Luma, surface: &WlSurface, painted: bool) -> Opt
         (attributes.current_serial, attributes.current.size)
     });
     let size = window.geometry().size;
-    let (edges, initial_rect, save, reflow) = ResizeSurfaceState::with(surface, |state| {
-        let deferred = match *state {
-            ResizeSurfaceState::Resizing { frame, .. }
-            | ResizeSurfaceState::WaitingForLastCommit { frame, .. } => {
-                frame.deferred_output_reflow
-            }
-            ResizeSurfaceState::Idle => false,
-        };
-        let (edges, initial_rect, save) = state.commit(
-            committed,
-            PaintedSize {
-                actual: size,
-                requested,
-            },
-            painted,
-        )?;
-        Some((
-            edges,
-            initial_rect,
-            save,
-            deferred && *state == ResizeSurfaceState::Idle,
-        ))
-    })?;
+    let (edges, initial_rect, save, reflow, finished) =
+        ResizeSurfaceState::with(surface, |state| {
+            let deferred = match *state {
+                ResizeSurfaceState::Resizing { frame, .. }
+                | ResizeSurfaceState::WaitingForLastCommit { frame, .. } => {
+                    frame.deferred_output_reflow
+                }
+                ResizeSurfaceState::Idle => false,
+            };
+            let (edges, initial_rect, save) = state.commit(
+                committed,
+                PaintedSize {
+                    actual: size,
+                    requested,
+                },
+                painted,
+            )?;
+            let finished = *state == ResizeSurfaceState::Idle;
+            Some((edges, initial_rect, save, deferred && finished, finished))
+        })?;
     let mut anchored = if reflow { initial_rect.loc } else { location };
     if edges.contains(ResizeEdge::LEFT) {
         anchored.x = initial_rect.loc.x + initial_rect.size.w - size.w;
@@ -783,6 +803,9 @@ pub fn handle_commit(data: &mut Luma, surface: &WlSurface, painted: bool) -> Opt
         data.reflow_floating_window(&window);
         data.refresh_modal_pointer();
         data.needs_redraw = true;
+    }
+    if finished && data.resize_outputs.remove(&window).is_some() {
+        data.update_window_scale(&window);
     }
 
     Some(())

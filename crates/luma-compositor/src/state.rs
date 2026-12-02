@@ -8,6 +8,7 @@ use std::{
 use smithay::{
     desktop::{PopupManager, Space, Window, WindowSurfaceType},
     input::{Seat, SeatState},
+    output::Output,
     reexports::{
         calloop::{generic::Generic, EventLoop, Interest, LoopSignal, Mode, PostAction},
         wayland_server::{
@@ -82,6 +83,7 @@ pub struct Luma {
     pub unmapped_windows: HashMap<Window, Point<i32, Logical>>,
     pub(crate) startup_fits: HashMap<Window, crate::startup_fit::StartupFit>,
     pub window_layouts: HashMap<Window, crate::window_layout::WindowLayout>,
+    pub(crate) resize_outputs: HashMap<Window, Output>,
     // Preserve the requested work-area offset while output geometry clamps it.
     pub(crate) floating_position_offsets: HashMap<Window, Point<i32, Logical>>,
     pub tile_preview: Option<crate::tiling::TilePreview>,
@@ -255,6 +257,7 @@ impl Luma {
             startup_fits: HashMap::new(),
             minimized_windows: HashMap::new(),
             window_layouts: HashMap::new(),
+            resize_outputs: HashMap::new(),
             floating_position_offsets: HashMap::new(),
             tile_preview: None,
             restoring_windows: HashMap::new(),

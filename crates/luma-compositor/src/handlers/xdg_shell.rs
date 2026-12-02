@@ -190,6 +190,7 @@ impl XdgShellHandler for Luma {
 
             // A late commit from the previous resize must not undo this move.
             resize_grab::cancel(wl_surface);
+            self.resize_outputs.remove(&window);
             self.window_placements.cancel_secondary_restore(&window);
 
             let presentation_anchor = self
@@ -226,8 +227,6 @@ impl XdgShellHandler for Luma {
         let wl_surface = surface.wl_surface();
 
         if let Some(start_data) = check_grab(&seat, wl_surface, serial) {
-            let pointer = seat.get_pointer().unwrap();
-
             let window = self
                 .space
                 .elements()
@@ -249,28 +248,25 @@ impl XdgShellHandler for Luma {
             self.floating_position_offsets.remove(&window);
             let canceled_fit = self.cancel_output_fit(&window);
 
+            let edges = resize_grab::ResizeEdge::from(edges);
+            let scale = self.presentation_fit(&window).map_or(1.0, |fit| fit.scale);
+            ResizeSurfaceGrab::start(
+                self,
+                start_data,
+                serial,
+                window,
+                edges,
+                Rectangle::new(initial_window_location, initial_window_size),
+                scale,
+            );
+
             surface.with_pending_state(|state| {
                 state.states.set(xdg_toplevel::State::Resizing);
                 if canceled_fit {
                     state.size = Some(initial_window_size);
                 }
             });
-
             crate::gtk_shell::send_pending_configure(&surface);
-
-            let edges = resize_grab::ResizeEdge::from(edges);
-            let scale = self.presentation_fit(&window).map_or(1.0, |fit| fit.scale);
-            let grab = ResizeSurfaceGrab::start(
-                start_data,
-                window,
-                edges,
-                Rectangle::new(initial_window_location, initial_window_size),
-                scale,
-                None,
-            );
-
-            pointer.set_grab(self, grab, serial, Focus::Clear);
-            self.set_operation_cursor(Some(edges.cursor()));
         }
     }
 
