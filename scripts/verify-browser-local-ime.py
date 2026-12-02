@@ -282,12 +282,31 @@ def exercise(view, browser, record, use_system_ime):
     record('a temporarily disabled Insert button regains keyboard focus after resizing')
     short_panel = dialog_action_layout(submit)
     assert short_panel['actionHit'] and short_panel['closeHit'], short_panel
+    pending = {}
+
+    def try_to_dismiss_while_submitting(route):
+        assert route.request.post_data_json['operation'] == 'commit'
+        reply = route.fetch()
+        assert reply.ok
+        read(qt_log, '你好')
+        page.keyboard.press('Escape')
+        pending.update(page.evaluate('''() => ({
+            open: document.querySelector('#local-text-panel').open,
+            value: document.querySelector('#local-text').value,
+            closeDisabled: document.querySelector('#local-text-close').disabled,
+            status: document.querySelector('#local-text-status').textContent
+        })'''))
+        route.fulfill(response=reply)
+
+    page.route('**/text-input', try_to_dismiss_while_submitting, times=1)
     page.keyboard.press('Enter')
     read(qt_log, '你好')
     expect(field).not_to_be_visible()
+    assert pending == {'open': True, 'value': '你好', 'closeDisabled': True, 'status': '正在插入…'}, pending
+    expect(page.locator('#local-text-result')).to_have_text('已插入远端输入框。')
     assert view.leases[-1] == original_lease and view.window(QT_NOTE)['id'] == original_window
-    record('the short local input dialog retains Close while submitting into the same Notes',
-           layout=short_panel)
+    record('Escape keeps the dialog and draft while the original Notes commit awaits its reply',
+           layout=short_panel, pending=pending)
     resize_output(lambda: page.set_viewport_size(viewport))
     assert view.generation() == clipboard_generation
     record('trusted browser composition commits only after Insert, with no clipboard mutation',

@@ -16,6 +16,7 @@ export class TextInputPanel {
     this.healthy = healthy;
     this.button = document.querySelector('#local-text-open');
     this.dialog = document.querySelector('#local-text-panel');
+    this.closeButton = document.querySelector('#local-text-close');
     this.field = document.querySelector('#local-text');
     this.count = document.querySelector('#local-text-count');
     this.status = document.querySelector('#local-text-status');
@@ -28,10 +29,10 @@ export class TextInputPanel {
     this.edit = null;
     this.composing = false;
     this.button.addEventListener('click', () => this.open());
-    document.querySelector('#local-text-close').addEventListener('click', () => this.close({ refocus: true }));
+    this.closeButton.addEventListener('click', () => this.dismiss());
     this.dialog.addEventListener('cancel', event => {
       event.preventDefault();
-      this.close({ refocus: true });
+      this.dismiss();
     });
     this.field.addEventListener('input', () => this.render());
     this.field.addEventListener('compositionstart', () => {
@@ -69,13 +70,19 @@ export class TextInputPanel {
 
   render() {
     const bytes = new TextEncoder().encode(this.field.value).byteLength;
+    const submitting = this.edit?.submitting === true;
     this.count.textContent = `${bytes} / ${this.limit} 字节`;
     this.field.disabled = !this.edit?.ticket && !this.field.value;
-    this.field.readOnly = this.edit?.submitting === true;
-    this.submit.disabled = !this.ready || !this.edit?.ticket || this.edit.submitting || this.composing ||
+    this.field.readOnly = submitting;
+    this.closeButton.disabled = submitting;
+    this.submit.disabled = !this.ready || !this.edit?.ticket || submitting || this.composing ||
       bytes === 0 || bytes > this.limit;
     this.reselect.hidden = !this.edit?.canReselect || bytes === 0;
     this.reselect.disabled = !this.ready || this.composing;
+  }
+
+  dismiss() {
+    if (!this.edit?.submitting) this.close({ refocus: true });
   }
 
   async request(edit, operation, text) {
