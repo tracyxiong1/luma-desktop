@@ -45,6 +45,7 @@ pub struct Entry {
 pub struct Switcher {
     pub active: bool,
     pub generation: u64,
+    pub selection_revision: u64,
     pub mode: &'static str,
     pub keyboard: bool,
     pub selected: Option<u64>,
@@ -55,6 +56,34 @@ pub struct Switcher {
 }
 
 impl Switcher {
+    pub fn selected_entry(&self) -> Option<&Entry> {
+        self.entries
+            .iter()
+            .find(|entry| Some(entry.id) == self.selected)
+    }
+
+    fn advance_selection_revision(&mut self) {
+        self.selection_revision = self.selection_revision.saturating_add(1);
+    }
+
+    fn select(&mut self, id: u64) {
+        if self.selected != Some(id) {
+            self.selected = Some(id);
+            self.advance_selection_revision();
+        }
+    }
+
+    pub fn withdraw_window(&mut self, id: u64) {
+        // The same role can remap before another preview snapshot is built.
+        if self.active
+            && self
+                .selected_entry()
+                .is_some_and(|entry| entry.window == id)
+        {
+            self.advance_selection_revision();
+        }
+    }
+
     fn cycle(&mut self, reverse: bool) {
         if self.entries.is_empty() {
             return;
@@ -65,7 +94,7 @@ impl Switcher {
             .position(|entry| Some(entry.id) == self.selected)
             .unwrap_or(0);
         let offset = if reverse { self.entries.len() - 1 } else { 1 };
-        self.selected = Some(self.entries[(index + offset) % self.entries.len()].id);
+        self.select(self.entries[(index + offset) % self.entries.len()].id);
     }
 }
 
@@ -188,6 +217,7 @@ impl Luma {
         self.switcher = Switcher {
             active: true,
             generation: self.switcher.generation + 1,
+            selection_revision: 1,
             mode: if mode == "applications" {
                 "applications"
             } else {
@@ -215,6 +245,7 @@ impl Luma {
         if !self.switcher.active {
             return;
         }
+        let selected_id = self.switcher.selected;
         let selection = self
             .switcher
             .entries
@@ -315,6 +346,13 @@ impl Luma {
                     Some(self.switcher.entries[index.min(self.switcher.entries.len() - 1)].id);
             }
         }
+        if self.switcher.active
+            && (self.switcher.selected != selected_id
+                || self.switcher.selected_entry().map(|entry| entry.window)
+                    != selection.map(|(_, window)| window))
+        {
+            self.switcher.advance_selection_revision();
+        }
     }
 
     pub fn switcher_command(&mut self, command: &str, request: &Value) -> bool {
@@ -342,7 +380,7 @@ impl Luma {
                 else {
                     return false;
                 };
-                self.switcher.selected = Some(id);
+                self.switcher.select(id);
             }
             "switcher_confirm" => return self.confirm_switcher(),
             "switcher_cancel" => self.cancel_switcher(),
@@ -359,9 +397,7 @@ impl Luma {
         self.control_model();
         let target = self
             .switcher
-            .entries
-            .iter()
-            .find(|entry| Some(entry.id) == self.switcher.selected)
+            .selected_entry()
             .and_then(|entry| self.window_ids.iter().find(|(_, id)| **id == entry.window))
             .map(|(window, _)| window.clone());
         self.cancel_switcher_input();

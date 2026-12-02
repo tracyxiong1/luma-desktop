@@ -78,6 +78,7 @@ enum Action {
     },
     ConfirmSwitcher {
         generation: u64,
+        selection_revision: u64,
         entry: u64,
         window: u64,
     },
@@ -407,9 +408,19 @@ impl Request {
                 })
             }
             Some("confirm_switcher") => {
-                fields(&value["action"], &["type", "generation", "entry", "window"])?;
+                fields(
+                    &value["action"],
+                    &[
+                        "type",
+                        "generation",
+                        "selection_revision",
+                        "entry",
+                        "window",
+                    ],
+                )?;
                 Action::ConfirmSwitcher {
                     generation: decimal(&value["action"]["generation"])?,
+                    selection_revision: decimal(&value["action"]["selection_revision"])?,
                     entry: decimal(&value["action"]["entry"])?,
                     window: decimal(&value["action"]["window"])?,
                 }
@@ -821,6 +832,7 @@ impl Luma {
         }
         if let Action::ConfirmSwitcher {
             generation,
+            selection_revision,
             entry,
             window,
         } = &request.action
@@ -828,12 +840,12 @@ impl Luma {
             self.control_model();
             if !self.switcher.active
                 || self.switcher.generation != *generation
-                || self.switcher.selected != Some(*entry)
-                || !self
+                || self.switcher.selection_revision != *selection_revision
+                || *selection_revision == u64::MAX
+                || self
                     .switcher
-                    .entries
-                    .iter()
-                    .any(|e| e.id == *entry && e.window == *window)
+                    .selected_entry()
+                    .is_none_or(|e| e.id != *entry || e.window != *window)
             {
                 return Err("switcher_selection_changed");
             }

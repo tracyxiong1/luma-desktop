@@ -20,15 +20,25 @@ def selection(state):
     return generation, entry, window
 
 
+def confirmation_selection(state):
+    target = selection(state)
+    revision = identity_string(state.get('selection_revision'))
+    if not revision or revision == str(U64_MAX):
+        raise ActionError('switcher_selection_unavailable')
+    return (*target, revision)
+
+
 @dataclass(frozen=True)
 class SwitcherConfirmation(DockAction):
     switcher_generation: str = ''
     entry: str = ''
+    selection_revision: str = ''
 
     def message(self):
         value = super().message()
         value['action'] = dict(type='confirm_switcher', generation=self.switcher_generation,
-                               entry=self.entry, window=self.application)
+                               entry=self.entry, window=self.application,
+                               selection_revision=self.selection_revision)
         return value
 
 
@@ -40,7 +50,7 @@ class SwitcherConfirmations:
     def begin(self, state, receipt):
         self.pending = {key: value for key, value in self.pending.items()
                         if key in self.registration.presses}
-        captured = selection(state)
+        captured = confirmation_selection(state)
         handle = self.registration.begin(captured[2], receipt)
         self.pending[handle] = captured
         return handle
@@ -54,18 +64,21 @@ class SwitcherConfirmations:
         if captured is None:
             raise ActionError('press_unavailable')
         try:
-            if captured != selection(state):
+            if captured != confirmation_selection(state):
                 raise ActionError('switcher_selection_changed')
             base = self.registration.finish(handle, receipt)
         except ActionError:
             self.registration.cancel(handle)
             raise
-        return SwitcherConfirmation(**asdict(base), switcher_generation=captured[0], entry=captured[1])
+        generation, entry, _, revision = captured
+        return SwitcherConfirmation(**asdict(base), switcher_generation=generation, entry=entry,
+                                    selection_revision=revision)
 
     def accessible(self, state):
-        generation, entry, window = selection(state)
+        generation, entry, window, revision = confirmation_selection(state)
         base = self.registration.accessible(window)
-        return SwitcherConfirmation(**asdict(base), switcher_generation=generation, entry=entry)
+        return SwitcherConfirmation(**asdict(base), switcher_generation=generation, entry=entry,
+                                    selection_revision=revision)
 
 
 @dataclass(frozen=True)

@@ -612,6 +612,9 @@ impl Luma {
             self.grouped_work.cancel_press();
         }
         if self.mapped_windows.contains(window) {
+            if let Some(id) = self.window_ids.get(window) {
+                self.switcher.withdraw_window(*id);
+            }
             if self.is_wallpaper(window)
                 || self.is_notification(window)
                 || self.is_screencast_indicator(window)

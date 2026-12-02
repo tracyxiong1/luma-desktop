@@ -15,6 +15,7 @@ class ConfirmationTests(unittest.TestCase):
         self.registration.register('core', '7', True)
         self.actions = SwitcherConfirmations(self.registration)
         self.state = dict(active=True, generation=9007199254740993,
+                          selection_revision=9007199254740999,
                           selected=9007199254740995,
                           entries=[dict(id=9007199254740995, window=9007199254740997)])
 
@@ -23,7 +24,7 @@ class ConfirmationTests(unittest.TestCase):
         action = self.actions.finish(handle, self.state, '18')
         self.assertEqual(action.message()['action'], dict(type='confirm_switcher',
                          generation='9007199254740993', entry='9007199254740995',
-                         window='9007199254740997'))
+                         window='9007199254740997', selection_revision='9007199254740999'))
         self.registration.submitted(42, action)
         self.registration.reply(42, dict(epoch='core', action_id=action.action_id,
                                 status='accepted', consumed=True, action_state='applied'))
@@ -42,6 +43,16 @@ class ConfirmationTests(unittest.TestCase):
         with self.assertRaisesRegex(ActionError, 'switcher_selection_changed'):
             self.actions.finish(handle, self.state, '18')
 
+    def test_return_to_original_selection_cannot_reuse_old_confirmation(self):
+        handle = self.actions.begin(self.state, '17')
+        self.state['selection_revision'] += 2
+        with self.assertRaisesRegex(ActionError, 'switcher_selection_changed'):
+            self.actions.finish(handle, self.state, '18')
+        self.assertNotIn(handle, self.registration.presses)
+        fresh = self.actions.begin(self.state, '19')
+        self.assertEqual(self.actions.finish(fresh, self.state, '20').selection_revision,
+                         '9007199254741001')
+
     def test_new_shell_registration_does_not_relabel_press(self):
         handle = self.actions.begin(self.state, '17')
         self.registration.register('new-core', '8', True)
@@ -55,6 +66,7 @@ class ConfirmationTests(unittest.TestCase):
         action = self.actions.accessible(self.state)
         self.assertEqual(action.message()['actor'], 'native_accessibility')
         self.assertEqual(action.message()['invocation'], '1')
+        self.assertEqual(action.message()['action']['selection_revision'], '9007199254740999')
 
 
 class PreviewTests(unittest.TestCase):
