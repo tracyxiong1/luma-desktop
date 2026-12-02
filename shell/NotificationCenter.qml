@@ -20,12 +20,26 @@ Popup {
     popupType: Popup.Window
     focus: true
     width: Math.min(420, bridge.outputWidth - 24)
-    height: Math.max(1, Math.min(500, bridge.outputHeight - 48, bottomLimit - parentPosition.y - theme.tokens.space.sm))
-    readonly property bool scrollHeader: height < 180
+    readonly property real heightLimit: Math.max(1, Math.min(500, bridge.outputHeight - 48,
+        bottomLimit - parentPosition.y - theme.tokens.space.sm))
+    height: heightLimit
+    readonly property bool scrollHeader: heightLimit < 180
     padding: theme.tokens.space.lg
     closePolicy: Popup.CloseOnEscape | Popup.CloseOnPressOutside
     Component.onCompleted: bridge.registerPopup(center)
+    onParentPositionChanged: if (opened) Qt.callLater(reposition)
+    onHeightLimitChanged: Qt.callLater(fitHeight)
+    onHeightChanged: Qt.callLater(fitHeight)
 
+    function fitHeight() {
+        // An intermediate native configure can restore the previous item height.
+        if (height !== heightLimit) height = heightLimit
+    }
+    function reposition() {
+        if (!opened) return
+        fitHeight()
+        bridge.repositionPopup(center)
+    }
     function openPair(press, release) {
         if (bridge.beginPopupInput(center, 0, press, release)) open()
     }
@@ -63,6 +77,7 @@ Popup {
         }
     }
     onOpened: {
+        Qt.callLater(reposition)
         previousQuiet = controller.doNotDisturb
         if (quietButton.enabled) quietButton.forceActiveFocus(Qt.TabFocusReason)
         else centerContent.forceActiveFocus()
@@ -88,6 +103,16 @@ Popup {
         flick.cancelFlick()
         flick.contentY = Math.max(flick.originY, Math.min(top,
             flick.originY + Math.max(0, flick.contentHeight - flick.height)))
+    }
+
+    function revealFocusedHistory() {
+        if (!opened || !bridge.windowMenuFocused(center)) return
+        const item = nativeMenuWindow?.activeFocusItem
+        const content = scroll.contentItem?.contentItem
+        if (!content || !item) return
+        let ancestor = item
+        while (ancestor && ancestor !== content) ancestor = ancestor.parent
+        if (ancestor) reveal(item)
     }
 
     function restoreFocus() {
@@ -265,6 +290,8 @@ Popup {
             focusPolicy: Qt.NoFocus
             contentWidth: availableWidth
             ScrollBar.horizontal.policy: ScrollBar.AlwaysOff
+            onHeightChanged: Qt.callLater(center.revealFocusedHistory)
+            onContentHeightChanged: Qt.callLater(center.revealFocusedHistory)
             Column {
                 width: scroll.availableWidth
                 spacing: theme.tokens.space.xs
