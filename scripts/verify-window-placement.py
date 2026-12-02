@@ -140,8 +140,11 @@ def main():
                 assert moved['width'] == original['width']
                 record('actual titlebar drag saves committed position', placement=position)
 
-                def corner():
-                    item = next((h for h in diagnostic(desk).get('resizeFrame', {}).get('handles', [])
+                def corner(expected_size=None):
+                    frame = diagnostic(desk).get('resizeFrame', {})
+                    if expected_size is not None and (frame.get('width'), frame.get('height')) != expected_size:
+                        return None
+                    item = next((h for h in frame.get('handles', [])
                                  if h['name'] == 'bottomRight'), None)
                     return dict(x=item['x'], y=item['y'], width=item['w'], height=item['h']) if item else None
                 drag(desk, wait(corner, 'real Files resize handle'), -112, -58)
@@ -152,10 +155,11 @@ def main():
                 record('final resize configure commit saves size', placement=placement)
 
                 if args.resize_reflow:
-                    frame = wait(corner, 'Files resize handle for the output change')
                     x, y, width, height = rect(resized)
-                    px = x + frame['x'] + frame['width']//2
-                    py = y + frame['y'] + frame['height']//2
+                    frame = wait(lambda: corner((width, height)), 'Files publishes the committed resize handle')
+                    result['resize_reflow_input'] = {'handle': frame, 'committed_window': rect(resized)}
+                    px = x - resized['geometry_offset']['x'] + frame['x'] + frame['width']//2
+                    py = y - resized['geometry_offset']['y'] + frame['y'] + frame['height']//2
                     pid = resized['pid']
                     preferred = [x,y,width-44,height-32]
                     stopped = False
