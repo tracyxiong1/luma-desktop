@@ -24,7 +24,8 @@ HELPERS, NOTES = RECOVERY['helpers'], RECOVERY['notes']
 ROOTS, FOCUS_NOTES = RECOVERY['roots'], RECOVERY['focused']
 
 
-def exercise(desk, record, desktop_contexts, shell_recovery, minimized, resize_menu, hotplug_menu):
+def exercise(desk, record, desktop_contexts, shell_recovery, minimized, resize_menu, hotplug_menu,
+             dual_resize_menu=False):
     def shell():
         return HELPERS.read(desk.run/'shell-state.json')
 
@@ -285,21 +286,43 @@ def exercise(desk, record, desktop_contexts, shell_recovery, minimized, resize_m
     elif resize_menu:
         output = desk.state()['outputs'][0]
         narrow = (640, 480) if desk.remote else (320, 320)
+        wide = (output['width'], output['height'])
+        if dual_resize_menu:
+            assert len(desk.state()['outputs']) == 2
+            wide = (1600, 800)
+            narrow = (1280, 480) if desk.remote else (640, 320)
+        scale = output['scale']
+        layout = [(entry['name'], entry['scale'], entry['rotation']) for entry in desk.state()['outputs']]
 
         def resize(width, height):
             if desk.remote:
-                desk.remote.configure_output(width, height, output['scale'])
+                desk.remote.configure_output(width, height, scale)
             else:
                 desk.send('windowsize', '--sync', desk.session['host_window'], width, height)
             def settled():
-                current = desk.state()['outputs'][0]
-                shell_output = shell()['state']['outputs'][0]
+                state = desk.state()
+                current = state['outputs'][0]
+                published = shell()['state']
+                shell_output = published['outputs'][0]
+                if dual_resize_menu:
+                    physical = (round(width * scale), round(height * scale))
+                    canvas = state.get('output_canvas', {})
+                    current_layout = [(entry['name'], entry['scale'], entry['rotation'])
+                                      for entry in state['outputs']]
+                    return (len(state['outputs']) == len(published['outputs']) == 2
+                            and current_layout == layout
+                            and (canvas.get('physical_width'), canvas.get('physical_height')) == physical
+                            and current['configuration_id'] == current['presented_configuration_id']
+                            and all((a['width'], a['height']) == (b['width'], b['height'])
+                                    for a, b in zip(state['outputs'], published['outputs'])))
                 return (current['width'], current['height']) == (width, height) \
                     and current['configuration_id'] == current['presented_configuration_id'] \
                     and (shell_output['width'], shell_output['height']) == (width, height)
 
             wait(settled, 'Core presents the requested size and Shell observes it')
 
+        if dual_resize_menu:
+            resize(*wide)
         menu, opened = focus_dock_close(first['id'])
         popup_before = desk.control.request('metrics')['shell_popup_geometry']
         resize(*narrow)
@@ -325,7 +348,7 @@ def exercise(desk, record, desktop_contexts, shell_recovery, minimized, resize_m
             popup_after = wait(lambda: rect if (rect := desk.control.request('metrics')['shell_popup_geometry'])
                                and rect['height'] < popup_before['height'] else None,
                                'Core presents the resized geometry for the original popup')
-            resize(output['width'], output['height'])
+            resize(*wide)
             wait(lambda: focused_close()
                  and desk.control.request('metrics')['shell_popup_geometry'] == popup_before,
                  'the same popup restores its original geometry and focus when widened')
@@ -336,6 +359,9 @@ def exercise(desk, record, desktop_contexts, shell_recovery, minimized, resize_m
             state = desk.state()
             dock = next(w for w in state['windows'] if w['shell_panel'] == 'dock' and w['visible'])
             bar = next(w for w in state['windows'] if w['shell_panel'] == 'menu_bar' and w['visible'])
+            primary = state['outputs'][0]
+            assert primary['x'] <= popup_after['x']
+            assert popup_after['x'] + popup_after['width'] <= primary['x'] + primary['width']
             assert bar['y'] + bar['height'] <= popup_after['y']
             assert popup_after['y'] + popup_after['height'] <= dock['y']
             if desk.remote:
@@ -365,7 +391,7 @@ def exercise(desk, record, desktop_contexts, shell_recovery, minimized, resize_m
                      core_input=core['shell_input']), indent=2)+'\n')
             raise
         record('the focused Close Window follows the narrowed viewport and still targets the original window',
-               before=[output['width'], output['height']], after=list(narrow), button=close_button,
+               before=list(wide), after=list(narrow), button=close_button, outputs=len(state['outputs']),
                popup_before=popup_before, popup_after=popup_after, reply=reply)
     else:
         reply = activate_window_menu(desk.control, desk.run, first['id'], desk.send, operation='close',
@@ -405,7 +431,7 @@ def exercise(desk, record, desktop_contexts, shell_recovery, minimized, resize_m
         NOTES.note_state(desk.run, second, 'Second unsaved note', dirty=True, slot=2)
         record('hotplug cancels a held confirmation and original Notes accepts new typing', retired=opened['opening'])
     if resize_menu:
-        resize(output['width'], output['height'])
+        resize(*wide)
         menu, opened = focus_dock_close(first['id'])
         previous = shell()['window_actions']['last']
         desk.send('keydown', 'Return')
@@ -419,7 +445,7 @@ def exercise(desk, record, desktop_contexts, shell_recovery, minimized, resize_m
         assert shell()['window_actions']['last'] == previous and not discard_visible()
         NOTES.note_state(desk.run, first, 'First unsaved note', dirty=True)
         NOTES.note_state(desk.run, second, 'Second unsaved note', dirty=True, slot=2)
-        resize(output['width'], output['height'])
+        resize(*wide)
         record('resizing with Return held retires the original opening and preserves both Notes drafts',
                retired_opening=opened['opening'])
 
@@ -582,6 +608,8 @@ def main():
     parser.add_argument('--shell-recovery', action='store_true', help='replace the Shell while holding Close Window across workspaces')
     modes = parser.add_mutually_exclusive_group()
     modes.add_argument('--resize-menu', action='store_true', help='shrink the output while the Dock Close Window button has focus')
+    modes.add_argument('--dual-resize-menu', action='store_true',
+                       help='resize a mixed-scale canvas without disconnecting its secondary')
     modes.add_argument('--hotplug-menu', action='store_true', help='unplug and replug the secondary with the Dock window menu open')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
@@ -590,7 +618,7 @@ def main():
     desktop_contexts = args.desktop_contexts or args.shell_recovery
     result = dict(passed=False, remote=args.remote_input, desktop_contexts=desktop_contexts,
                   shell_recovery=args.shell_recovery, minimized=args.minimized, resize_menu=args.resize_menu,
-                  hotplug_menu=args.hotplug_menu, checks=[])
+                  hotplug_menu=args.hotplug_menu, dual_resize_menu=args.dual_resize_menu, checks=[])
 
     def record(name, **details):
         result['checks'].append(dict(name=name, **details))
@@ -603,7 +631,7 @@ def main():
             result['installed_bundle'] = {name: bundle[name] for name in ('name', 'commit', 'profile')}
         profile_name = bundle['profile'] if bundle else 'release'
         flags = ('--profile', profile_name, '--with-x11')
-        if args.hotplug_menu:
+        if args.hotplug_menu or args.dual_resize_menu:
             flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
             result['source_sha256'] = {name: hashlib.sha256((store/name).read_bytes()).hexdigest()
                 for store, name in ((ROOT, 'scripts/verify-window-menu-close.py'), (product, 'shell/Shell.qml'),
@@ -626,7 +654,8 @@ def main():
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
                     exercise(HELPERS.Desktop(run, session, control, remote), record, desktop_contexts,
-                             args.shell_recovery, args.minimized, args.resize_menu, args.hotplug_menu)
+                             args.shell_recovery, args.minimized, args.resize_menu or args.dual_resize_menu,
+                             args.hotplug_menu, args.dual_resize_menu)
                 finally:
                     if remote:
                         remote.close(control)

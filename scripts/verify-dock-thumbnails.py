@@ -279,22 +279,26 @@ def exercise(base, run, desk, record, backend, dual_output=False):
             assert menu()['opening'] == opening and windows()[first['title']]['x'] >= right['x']
             record('the primary Dock still paints an upright live thumbnail from a rotated secondary', **frame)
 
-        if desk.remote:
-            resize_dual(1400, 760, 1)
-        else:
-            resize_dual(1280, 760, 1)
-        wait(lambda: menu() is None and not state().get('dock_thumbnail')
-             and not desk.control.request('metrics')['pointer_grabbed'],
-             'primary output change dismisses the old Dock popup and clears its preview')
-        assert windows()[second['title']]['minimized']
-        record('changing the primary output closes the old menu and its input context')
-        opening = open_menu()['opening']
-        select(first)
-        frame = pixels('reopened-after-primary-change', first, 0 if desk.remote else 2)
+        resize_dual(1400 if desk.remote else 1280, 760, left['scale'])
+        wait(lambda: (row := menu()) and row['opening'] == opening
+             and any(item['window'] == str(first['id']) and item['focused'] and item['in_view']
+                     for item in row['items']), 'the original menu preserves its selection at the new canvas size')
+        frame = pixels('after-dual-resize', windows()[first['title']], 0 if desk.remote else 2)
         assert all(x < state()['outputs'][0]['physical_width'] for x, _ in frame['points'])
-        record('reopening targets the same secondary window at the new primary pixel coordinates', **frame)
+        assert windows()[second['title']]['minimized']
+        record('resizing both outputs at the same scale keeps the original menu and secondary window preview', **frame)
 
         if desk.remote:
+            resize_dual(1400, 760, 1)
+            wait(lambda: menu() is None and not state().get('dock_thumbnail')
+                 and not desk.control.request('metrics')['pointer_grabbed'],
+                 'primary scale change dismisses the old Dock popup and its preview')
+            opening = open_menu()['opening']
+            select(first)
+            frame = pixels('reopened-after-primary-scale', first, 0)
+            assert all(x < state()['outputs'][0]['physical_width'] for x, _ in frame['points'])
+            assert windows()[second['title']]['minimized']
+            record('changing primary scale retires the old menu, and reopening targets the same window', **frame)
             for connected, name in ((False, 'unplug'), (True, 'replug')):
                 wait(lambda: desk.control.request('metrics')['keyboard_pressed_count'] == 0,
                      'no confirmation is held when changing the connector')

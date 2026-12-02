@@ -1490,10 +1490,10 @@ impl Luma {
             .cloned()
             .collect();
         if let Some(old) = previous_layout.filter(|previous| *previous != layout) {
-            // A secondary hotplug can resize the surviving primary in place.
+            // A canvas resize or secondary hotplug can move the same Dock
+            // without changing its coordinate scale or output ownership.
             // A live press still belongs to the previous Dock layout.
-            let preserve = (old.single || layout.single)
-                && old.primary == layout.primary
+            let preserve = old.primary == layout.primary
                 && old.geometry.loc == geometry.loc
                 && old.scale == layout.scale
                 && old.transform == layout.transform
