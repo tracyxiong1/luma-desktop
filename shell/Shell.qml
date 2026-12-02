@@ -3630,6 +3630,20 @@ ApplicationWindow {
                         textFormat: Text.PlainText
                         Accessible.name: text
                         Accessible.description: switcherScope.detail
+                        PopupFeedbackAnnouncement {
+                            anchors.fill: parent
+                            popupOpen: switcherLayout.visible
+                            announcement: {
+                                if (shellWindow.selectedIndex < 0) return ""
+                                const scope = switcherScope.windowMode ? qsTr("Windows") : qsTr("Applications")
+                                const name = shellWindow.selectedEntry.name || qsTr("Untitled window")
+                                const position = qsTr("%1 of %2").arg(switcherScope.currentPosition)
+                                    .arg(switcherScope.entryCount)
+                                const state = shellWindow.selectedEntry.minimized ? qsTr("Minimized") : ""
+                                const subset = shellWindow.switcherState.truncated ? qsTr("Recent subset") : ""
+                                return [scope, name, position, state, subset].filter(part => part.length).join(". ")
+                            }
+                        }
                     }
                     Label {
                         Layout.fillWidth: true

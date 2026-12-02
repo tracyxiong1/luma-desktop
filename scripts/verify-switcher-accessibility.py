@@ -1,0 +1,198 @@
+#!/usr/bin/env python3
+"""Hear the real Orca announce application and same-application window selections."""
+import argparse
+from contextlib import ExitStack
+import hashlib
+import json
+from pathlib import Path
+import runpy
+import tempfile
+
+from control_client import ControlClient
+from validation import path_identity, wait
+from validation_dock import activate_window_menu
+from validation_orca import OrcaSpeech
+from validation_remote import RemoteInput
+
+ROOT = Path(__file__).resolve().parents[1]
+SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
+Accessibility = runpy.run_path(str(ROOT/'scripts/verify-shell-accessibility.py'))['Accessibility']
+
+
+def exercise(desk, accessibility, orca, result, standard):
+    def active():
+        return next((row['id'] for row in desk.state()['windows'] if row['active']), None)
+
+    def focus(window):
+        activate_window_menu(desk.control, desk.run, window['id'], desk.send)
+        wait(lambda: active() == window['id'], 'the requested real window has focus')
+
+    first = desk.open_app('Files', 'org.luma.Files')
+    focus(first)
+    desk.send('key', 'ctrl+n')
+    second = wait(lambda: next((w for w in desk.state()['windows']
+                               if w['pid'] == first['pid'] and w['id'] != first['id']
+                               and w['active'] and w['buffer']), None), 'second Files window maps')
+    roots = {first['id'], second['id']}
+    files = wait(lambda: next((a for a in desk.state()['applications']
+                              if set(a['root_window_ids']) == roots), None), 'both Files roots are registered')
+    notes = wait(lambda: desk.window('org.luma.Probe'), 'original Notes is mapped')
+    activate_window_menu(desk.control, desk.run, second['id'], desk.send, operation='minimize')
+    wait(lambda: any(w['id'] == second['id'] and w['minimized'] for w in desk.state()['windows']),
+         'the second Files window is minimized')
+    focus(first)
+    focus(notes)
+    desk.send('key', 'q')
+    def note_text():
+        return SESSION['read'](desk.run/'qt-ime.json').get('text')
+
+    wait(lambda: note_text() == 'q', 'the original Notes receives text')
+
+    result['startup_voice'] = orca.start(key_echo=False)
+
+    def subscribed():
+        return {value.casefold().replace('-', '').rstrip(':')
+                for value in accessibility.request('registered_event_types')}
+
+    wait(lambda: {'object:statechanged:focused', 'window:activate'} <= subscribed(),
+         'Orca registers focus and activation events')
+    if standard:
+        wait(lambda: 'object:announcement' in subscribed(), 'Orca registers standard announcements')
+    else:
+        assert 'object:announcement' not in subscribed()
+
+    def mark():
+        events = accessibility.request('events')
+        return orca.checkpoint(), events[-1]['sequence'] if events else 0
+
+    def announce(checkpoint, mode, target, origin):
+        def selection():
+            preview = desk.state()['switcher']
+            if preview['active'] and preview['mode'] == mode:
+                return next(((entry, position, len(preview['entries']))
+                             for position, entry in enumerate(preview['entries'], 1)
+                             if entry['id'] == preview['selected'] and entry['window'] == target), None)
+
+        entry, position, count = wait(selection, 'requested switcher selection')
+        assert active() == origin
+        assert entry['application'] == files['id'] or target == notes['id']
+        scope = 'Applications' if mode == 'applications' else 'Windows'
+        phrase = f"{scope}. {entry['name']}. {position} of {count}"
+        if entry['minimized']:
+            phrase += '. Minimized'
+        speech_mark, event_mark = checkpoint
+        observed = dict(phrase=phrase, entry=entry, focus_before=origin)
+        result.setdefault('observations', []).append(observed)
+        try:
+            speech = orca.hear(speech_mark, phrase, timeout=6)
+        finally:
+            observed['utterances'] = list(orca.utterances_since(speech_mark))
+            observed['static_name'] = bool(accessibility.find(entry['name'], 'label'))
+        node = accessibility.node(phrase, 'label' if standard else 'notification')
+        assert 'focused' not in node['states'] and 'focusable' not in node['states']
+        events = [event for event in accessibility.request('events', after=event_mark)
+                  if (event['sender'], event['path']) == (node['service'], node['path'])]
+        announcements = [event for event in events if event['member'] == 'Announcement']
+        if standard:
+            assert len(announcements) == 1 and announcements[0]['args'][1:4] == [1, 0, phrase], events
+            assert not accessibility.find(phrase, 'notification')
+        else:
+            assert not announcements and any(event['member'] == 'StateChanged'
+                                             and event['args'][:2] == ['showing', 1] for event in events), events
+        assert sum(phrase in text and ended for text, ended in observed['utterances']) == 1
+        assert active() == origin
+        observed.update(speech=speech, node=node, announcements=announcements)
+        result['checks'].append(phrase)
+
+    checkpoint = mark()
+    desk.send('keydown', 'Super_L', 'key', 'Tab')
+    announce(checkpoint, 'applications', first['id'], notes['id'])
+    checkpoint = mark()
+    desk.send('key', 'Tab')
+    announce(checkpoint, 'applications', notes['id'], notes['id'])
+    desk.send('key', 'Escape', 'keyup', 'Super_L', 'key', 'x')
+    wait(lambda: not desk.state()['switcher']['active'] and note_text() == 'qx',
+         'Escape restores original Notes typing')
+    assert active() == notes['id']
+    result['checks'].append('Escape leaves Notes active and the next key edits its original text')
+
+    checkpoint = mark()
+    desk.send('keydown', 'Super_L', 'key', 'Tab')
+    announce(checkpoint, 'applications', first['id'], notes['id'])
+    desk.send('keyup', 'Super_L')
+    wait(lambda: not desk.state()['switcher']['active'] and active() == first['id'],
+         'release of Super activates the announced application window')
+    result['checks'].append('release of Super activates the announced Files window')
+
+    checkpoint = mark()
+    desk.send('keydown', 'Super_L', 'key', 'grave')
+    announce(checkpoint, 'windows', second['id'], first['id'])
+    assert result['observations'][-1]['entry']['minimized']
+    desk.send('keyup', 'Super_L')
+    wait(lambda: not desk.state()['switcher']['active'] and active() == second['id'],
+         'release of Super activates the announced second window')
+    assert any(w['id'] == second['id'] and w['visible'] and not w['minimized'] for w in desk.state()['windows'])
+    result['checks'].append('release of Super restores the announced minimized Files window')
+
+    if desk.remote is None:
+        checkpoint = mark()
+        accessibility.press('Switch applications', 'push button')
+        announce(checkpoint, 'applications', notes['id'], second['id'])
+        accessibility.press('Activate selected switcher item', 'push button')
+        wait(lambda: not desk.state()['switcher']['active'] and active() == notes['id'],
+             'the real AT-SPI action activates the announced Notes window')
+        desk.send('key', 'y')
+        wait(lambda: note_text() == 'qxy', 'typing continues in the original Notes window')
+        result['checks'].append('AT-SPI Switch activates the announced application and restores typing')
+
+
+def main():
+    parser = argparse.ArgumentParser(description=__doc__)
+    parser.add_argument('--orca-runtime', required=True, type=Path)
+    parser.add_argument('--standard-announcements', action='store_true')
+    parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--installed-bundle', required=True, nargs=2, metavar=('STORE', 'NAME'))
+    args = parser.parse_args()
+    product, manifest, launch = SESSION['installed_launch'](*args.installed_bundle)
+    base = Path(tempfile.mkdtemp(prefix='switcher-accessibility-', dir=ROOT/'.local/verification'))
+    print(base, flush=True)
+    home, run = base/'home', base/'session'
+    home.mkdir(mode=0o700)
+    result = dict(passed=False, checks=[], remote_input=args.remote_input,
+                  standard_announcements=args.standard_announcements, orca_runtime=str(args.orca_runtime),
+                  bundle={key: manifest[key] for key in ('name', 'commit', 'profile', 'payload')},
+                  verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
+    references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
+    reference_before = [path_identity(path) for path in references]
+    try:
+        with launch(run, home, base/'profile', remote=args.remote_input,
+                    extra_args=('--profile', manifest['profile']),
+                    extra_env={'QT_LINUX_ACCESSIBILITY_ALWAYS_ON': '1'}) as (process, session):
+            result['compositor_sha256'] = session['compositor_build']['sha256']
+            executable = Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True)
+            assert executable == product/'target'/manifest['profile']/'luma-compositor'
+            with ControlClient(session['runtime']) as control, ExitStack() as cleanup:
+                remote = RemoteInput(session, run, control) if args.remote_input else None
+                if remote:
+                    cleanup.callback(remote.close, control)
+                accessibility = Accessibility(session, run)
+                cleanup.callback(accessibility.close)
+                desk = SESSION['Desktop'](run, session, control, remote)
+                orca = OrcaSpeech(args.orca_runtime, session, run)
+                cleanup.callback(lambda: result.update(orca_cleanup=orca.close(wake=lambda: desk.send('key', 'Shift_L'))))
+                wait(lambda: accessibility.request('locate'), 'real Qt AT-SPI registration')
+                exercise(desk, accessibility, orca, result, args.standard_announcements)
+        assert process.returncode == 0 and result['orca_cleanup']
+        result['passed'] = True
+    except Exception as error:
+        result['error'] = str(error)
+        raise
+    finally:
+        result['reference_display_unchanged'] = [path_identity(path) for path in references] == reference_before
+        result['passed'] &= result['reference_display_unchanged']
+        (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+    assert result['passed'], result
+
+
+if __name__ == '__main__':
+    main()
