@@ -107,7 +107,8 @@ def main():
                 return owner['browser_lease'] if owner['phase'] == 'active' else None
 
             def reconnect_preedit(cycle, expected):
-                method = 'reload' if cycle % 2 else 'disconnect'
+                # Exercise both reconnect paths at both scales in four cycles.
+                method = 'reload' if cycle % 4 in (1, 2) else 'disconnect'
                 original = app()
                 stale = active_lease()
                 assert stale and original['active']
