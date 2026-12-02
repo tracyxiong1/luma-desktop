@@ -275,27 +275,26 @@ ApplicationWindow {
         }
         const key = event.key
         const shifted = event.modifiers & Qt.ShiftModifier
+        const wasPressed = control.pressed
         if (!shifted && (key === Qt.Key_Home || key === Qt.Key_End)) {
             // With no current row, the direction selects the first or last row.
             event.accepted = moveDockFocus(null, key === Qt.Key_Home ? 1 : -1, true)
-            return
-        }
-        if (!shifted && (key === Qt.Key_PageUp || key === Qt.Key_PageDown)) {
+        } else if (!shifted && (key === Qt.Key_PageUp || key === Qt.Key_PageDown)) {
             event.accepted = pageDockFocus(control, key === Qt.Key_PageUp ? -1 : 1)
-            return
-        }
-        if (openMenu && (key === Qt.Key_Menu || (shifted && key === Qt.Key_F10)
+        } else if (openMenu && (key === Qt.Key_Menu || (shifted && key === Qt.Key_F10)
                 || (!verticalDock && key === Qt.Key_Down))) {
             event.accepted = true
             if (!event.isAutoRepeat) openMenu()
             return
+        } else {
+            const betweenRows = verticalDock && (key === Qt.Key_Up || key === Qt.Key_Down)
+            let direction = 0
+            if (key === Qt.Key_Tab) direction = shifted ? -1 : 1
+            else if (key === Qt.Key_Backtab || key === Qt.Key_Left || (betweenRows && key === Qt.Key_Up)) direction = -1
+            else if (key === Qt.Key_Right || betweenRows) direction = 1
+            event.accepted = direction !== 0 && moveDockFocus(control, direction, betweenRows)
         }
-        const betweenRows = verticalDock && (key === Qt.Key_Up || key === Qt.Key_Down)
-        let direction = 0
-        if (key === Qt.Key_Tab) direction = shifted ? -1 : 1
-        else if (key === Qt.Key_Backtab || key === Qt.Key_Left || (betweenRows && key === Qt.Key_Up)) direction = -1
-        else if (key === Qt.Key_Right || betweenRows) direction = 1
-        event.accepted = direction !== 0 && moveDockFocus(control, direction, betweenRows)
+        if (event.accepted && wasPressed) control.cancelDockPress?.()
     }
     function recordDockKeyboardFocus() {
         const control = desktop.rootFocused && dockControls().find(item => item.activeFocus)
@@ -509,6 +508,7 @@ ApplicationWindow {
         property string dockKey: ""
         property bool dockEntry: false
         property var keyboardMenu: null
+        property var cancelDockPress: null
         focusPolicy: Qt.StrongFocus
         Keys.priority: Keys.BeforeItem
         Keys.onPressed: event => shellWindow.handleDockKey(dockButton, event, dockButton.keyboardMenu)
@@ -521,6 +521,7 @@ ApplicationWindow {
         id: dockToolButton
         property string dockKey: ""
         property bool dockEntry: false
+        property var cancelDockPress: null
         focusPolicy: Qt.StrongFocus
         Keys.priority: Keys.BeforeItem
         Keys.onPressed: event => shellWindow.handleDockKey(dockToolButton, event)
@@ -729,6 +730,7 @@ ApplicationWindow {
             DockButton {
                 id: launcherButton
                 dockKey: "launcher"
+                cancelDockPress: function() { cancelPopupPress() }
                 visible: !shellWindow.compactSwitcher
                 Layout.preferredWidth: shellWindow.dockMetric(54)
                 Layout.preferredHeight: shellWindow.dockUtilityHeight
@@ -1729,6 +1731,7 @@ ApplicationWindow {
                 DockButton {
                     id: switchApps
                     dockKey: "apps"
+                    cancelDockPress: function() { appsGesture.cancel() }
                     Layout.fillWidth: true
                     Layout.preferredHeight: shellWindow.dockUtilityRowHeight
                     text: "Apps"
@@ -1748,6 +1751,7 @@ ApplicationWindow {
                 DockButton {
                     id: switchWindows
                     dockKey: "windows"
+                    cancelDockPress: function() { windowsGesture.cancel() }
                     Layout.fillWidth: true
                     Layout.preferredHeight: shellWindow.dockUtilityRowHeight
                     text: "Windows"
@@ -1776,6 +1780,7 @@ ApplicationWindow {
                 DockButton {
                     id: workspaceButton
                     dockKey: "desktops"
+                    cancelDockPress: function() { cancelPopupPress() }
                     keyboardMenu: function() {
                         cancelPopupPress()
                         workspaceMenu.openKey()
@@ -1810,6 +1815,7 @@ ApplicationWindow {
                 DockButton {
                     id: topMenusButton
                     dockKey: "top-menus"
+                    cancelDockPress: function() { cancelPopupPress() }
                     keyboardMenu: function() {
                         cancelPopupPress()
                         keyboardTopMenu.openKey()
@@ -2123,6 +2129,7 @@ ApplicationWindow {
                                     if (hovered) dockNameHint.anchorItem = applicationButton
                                     else if (dockNameHint.anchorItem === applicationButton) dockNameHint.anchorItem = null
                                 }
+                                cancelDockPress: function() { cancelActivation() }
                                 HoverHandler {
                                     id: dockIconHover
                                     enabled: theme.dockMagnification
@@ -2407,6 +2414,7 @@ ApplicationWindow {
                             DockToolButton {
                                 id: windowChooser
                                 dockKey: "chooser:" + applicationInfo.id
+                                cancelDockPress: function() { cancelPopupPress() }
                                 dockEntry: true
                                 anchors.right: parent.right
                                 height: parent.height

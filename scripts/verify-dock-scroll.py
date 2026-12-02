@@ -255,6 +255,16 @@ def exercise_keyboard_pages(desk, record, result, position):
         page_size = max(1, int((initial['dock_area'][extent] + spacing) // (boxes[0][extent] + spacing)))
         return [row['key'] for row in rows], page_size
 
+    def release_after_paging(key, selected):
+        desk.send('keydown', 'space')
+        try:
+            wait(lambda: SESSION['read'](desk.run/'shell-state.json')['dock_actions']['pending'] == 1,
+                 'held Space prepares an activation for the focused application')
+            desk.send('key', key)
+            focus(selected)
+        finally:
+            desk.send('keyup', 'space')
+
     def check_pages(width, height, scale):
         initial = geometry_ready(width, height, scale)
         last = initial['dock_buttons'][-1]['key']
@@ -276,23 +286,35 @@ def exercise_keyboard_pages(desk, record, result, position):
             desk.send('key', 'Page_Down')
             focus(keys[index])
             path.append(index)
-        desk.send('key', 'Page_Down')
-        focus(keys[-1])
+        release_after_paging('Page_Down', keys[-1])
         index = len(keys)-1
         while index > 0:
             index = max(0, index - page_size)
             desk.send('key', 'Page_Up')
             focus(keys[index])
             path.append(index)
-        desk.send('key', 'Page_Up')
-        focus(keys[0])
+        release_after_paging('Page_Up', keys[0])
         desk.send('key', 'Page_Down')
         focus(keys[min(len(keys)-1, page_size)])
         assert desk.state()['dock_keyboard']['generation'] == generation
         record('Page keys move by the visible Dock rows and stop at each end', scale=scale,
                page_size=page_size, visited=path)
+
+        desk.send('key', 'Home')
+        focus('launcher')
+        desk.send('keydown', 'space')
+        try:
+            wait(lambda: desk.control.request('metrics')['system_keys']['physical_keys'] == 1,
+                 'Space is held on the Launcher button')
+            desk.send('key', 'Home')
+            focus('launcher')
+        finally:
+            desk.send('keyup', 'space')
         desk.send('key', 'End')
         focus(keys[-1])
+        assert desk.state()['dock_keyboard']['generation'] == generation
+        assert not view()['catalog_popup_native_focused']
+        record('staying at a Dock boundary revokes held Space on applications and the Launcher', scale=scale)
         current = view()
         last = next(row for row in current['dock_buttons'] if row['key'] == keys[-1])
         original = next(w['id'] for w in desk.state()['windows']
