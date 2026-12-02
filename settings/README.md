@@ -30,7 +30,7 @@
 
 从侧栏打开 **Keyboard**，或搜索 `keyboard layout`、「键盘布局」。页面显示本次会话使用的布局。本机会话选好后点 **Apply Now**，原应用继续运行。请先松开按键并完成当前输入法组合。
 
-用 `--session-profile <目录>` 启动时，可通过 **Save for Next Session** 保存布局。用同一路径重开后，合成器和启动器创建的私有显示一起采用已保存的布局。认证 RFB 会话使用这一入口。
+认证 RFB 会话可点 **Apply and Reconnect**，再在原浏览器页面点 **Reconnect**。会话保留原窗口和地址。用 `--session-profile <目录>` 启动时，也可通过 **Save for Next Session** 单独保存布局。用同一路径重开后，合成器和启动器创建的私有显示一起采用保存值。[远程即时切换验证](../docs/verification/2026-12-02-m1-rfb-keyboard-layout.md)
 
 选择 **Session default** 可恢复会话默认键位。显式传入 `--keyboard-layout` 时，启动阶段优先使用参数。保存失败时页面保留选项，可以重试。[即时切换验证](../docs/verification/2026-12-02-m1-live-keyboard-layout.md)
 
