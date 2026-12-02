@@ -26,7 +26,7 @@ LONG = ('org.luma.LongDockLabel.desktop', 'Studio Notebook for Field Recordings'
 NOTES = 'org.luma.Probe'
 
 
-def exercise(desk, position, size, scale, report, record):
+def exercise(desk, position, size, scale, report, record, *, cycle_output):
     width, height = size
 
     def ui():
@@ -92,12 +92,16 @@ def exercise(desk, position, size, scale, report, record):
             assert x+box['width'] < panel['x']
         return tuple(round(edge*scale) for edge in (x, y, x+box['width'], y+box['height']))
 
+    def configure_output(logical_width, logical_height, selected_scale):
+        options = dict(width=logical_width, height=logical_height, scale=selected_scale)
+        change = (desk.remote.configure_output(**options) if desk.remote
+                  else desk.control.request('configure_output', **options))
+        assert change['status'] == 'accepted', change
+        return wait(lambda: output if (output := desk.state()['outputs'][0])['presented_configuration_id']
+                    == change['configuration_id'] else None, 'the compositor presents the new output configuration')
+
     initial_width, initial_height = max(640, width), max(480, height)
-    response = (desk.remote.configure_output(initial_width, initial_height, scale) if desk.remote else
-                desk.control.request('configure_output', width=initial_width, height=initial_height, scale=scale))
-    assert response['status'] == 'accepted', response
-    wait(lambda: desk.state()['outputs'][0]['presented_configuration_id'] == response['configuration_id'],
-         'the compositor presents the selected scale')
+    configure_output(initial_width, initial_height, scale)
     if (width, height) != (initial_width, initial_height):
         desk.send('windowsize', '--sync', desk.session['host_window'], round(width*scale), round(height*scale))
 
@@ -240,7 +244,47 @@ def exercise(desk, position, size, scale, report, record):
     keyboard_hint(LONG[1])
     record('dismissing the hint with Home preserves Applications focus and Tab can return')
 
-    move(window['x']+100, window['y']+106)
+    if cycle_output:
+        generation = ui()['dock_keyboard']['generation']
+        configurations = ((800, 544, scale), (800, 544, 1.25), (640, 480, 2), (800, 544, 1), (*size, scale))
+        for width, height, scale in configurations:
+            output = configure_output(width, height, scale)
+            assert (output['width'], output['height'], output['scale']) == (width, height, scale), output
+            wait(lambda: focus_control(key) and ui()['dock_keyboard']['generation'] == generation,
+                 'the same Dock control keeps keyboard focus across output reconfiguration')
+            # The Core publishes output presentation before Qt processes its new surface scale.
+            time.sleep(.25)
+            layout = keyboard_hint(LONG[1])
+            assert focus_control(key) and ui()['dock_keyboard']['generation'] == generation
+            pixels = sample_logical(layout)
+            with_hint = frame()
+            physical = (round(width*scale), round(height*scale))
+            assert with_hint.size == physical, (with_hint.size, physical)
+            with_hint.save(report/f'dock-keyboard-output-{width}x{height}-{scale}.png')
+            desk.send('key', 'Home')
+            wait(lambda: focus_control('launcher') and not hint(), 'Home dismisses the hint on the resized output')
+
+            def repainted():
+                cleared = frame()
+                delta = ImageChops.difference(with_hint.crop(pixels), cleared.crop(pixels)).getbbox()
+                if delta and delta[2]-delta[0] > (pixels[2]-pixels[0])/2 and delta[3]-delta[1] >= 12:
+                    return delta
+
+            try:
+                delta = wait(repainted, 'real pixels disappear at the keyboard hint bounds')
+            except AssertionError:
+                frame(report/'dock-output-without-hint.png')
+                write_private_json(report/'failed-output-hint.json', dict(geometry=layout, pixels=pixels))
+                raise
+            record('the same focused name paints at the new output size',
+                   configuration=output['presented_configuration_id'], generation=generation, scale=scale,
+                   size=(width, height), geometry=layout, pixels=pixels, changed_pixels_box=delta)
+            focus_entry(LONG[0])
+            keyboard_hint(LONG[1])
+
+    notes = desk.window(NOTES)
+    assert notes['id'] == window['id']
+    move(notes['x']+100, notes['y']+106)
     desk.send('key', 'Escape')
     wait(lambda: not ui()['root_focused'] and not hint() and desk.window(NOTES)['active'],
          'Escape clears the keyboard hint and returns to the original Notes')
@@ -254,16 +298,20 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--narrow', action='store_true', help='use a 320×360 native output')
     parser.add_argument('--scheme', default='light', choices=('light', 'dark'))
-    parser.add_argument('--scale', default=1.5, type=float, choices=(1, 1.5, 2))
+    parser.add_argument('--scale', default=1.5, type=float, choices=(1, 1.25, 1.5, 2))
+    parser.add_argument('--cycle-output', action='store_true',
+                        help='change both size and scale of a standard output while a Dock name is visible')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     if args.narrow and args.remote_input:
         parser.error('--narrow uses a native output below the remote size minimum')
+    if args.narrow and args.cycle_output:
+        parser.error('--cycle-output requires the standard-size starting output')
     size = (320, 360) if args.narrow else (640, 480)
     base = Path(tempfile.mkdtemp(prefix='dock-name-hint-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     result = dict(passed=False, position=args.dock_position, size=size, scale=args.scale, scheme=args.scheme,
-                  remote=args.remote_input, checks=[])
+                  remote=args.remote_input, cycle_output=args.cycle_output, checks=[])
 
     def record(name, **details):
         result['checks'].append(dict(name=name, **details))
@@ -287,8 +335,11 @@ def main():
             for identity, name in (SHORT, LONG):
                 install_fixture_entry(profile/'data', identity, name, ['/usr/bin/true'], visible=True)
             run = base/'session'
-            with launch(run, home, profile, remote=args.remote_input,
-                        extra_args=('--profile', profile_name)) as (process, session), \
+            flags = ('--profile', profile_name)
+            if (args.scale == 2 or args.cycle_output) and not args.remote_input:
+                # Initial scale selection uses 640×480 logical pixels (1280×960 physical).
+                flags += ('--max-output-size', '3200x2400')
+            with launch(run, home, profile, remote=args.remote_input, extra_args=flags) as (process, session), \
                     ControlClient(session['runtime']) as control:
                 result['compositor'] = session['compositor_build']
                 result['shell_sha256'] = hashlib.sha256((product/'shell/Shell.qml').read_bytes()).hexdigest()
@@ -299,7 +350,7 @@ def main():
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
                     exercise(SESSION['Desktop'](run, session, control, remote), args.dock_position,
-                             size, args.scale, base, record)
+                             size, args.scale, base, record, cycle_output=args.cycle_output)
                 finally:
                     if remote:
                         remote.close(control)

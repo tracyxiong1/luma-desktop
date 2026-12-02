@@ -115,11 +115,23 @@ ApplicationWindow {
                 && end <= dockApplications.scrollPosition + dockApplications.viewportExtent ? button : null
         }
         property bool pointerReady: false
+        property bool resettingForOutput: false
+        readonly property string outputLayout: desktop.panelDisplays
+            .map(output => [output.name, output.width, output.height, output.scale].join(":")).join(";")
+        function finishOutputReset() { resettingForOutput = false }
+        onOutputLayoutChanged: {
+            if (!keyboardAnchor) return
+            // The compositor retires the old popup role when it relays out the Dock.
+            // Present the passive hint again based on the current local focus.
+            resettingForOutput = true
+            Qt.callLater(finishOutputReset)
+        }
         readonly property Item hintAnchor: dragAnchor || keyboardAnchor || pointerAnchor
         readonly property string source: dragAnchor ? "drag" : keyboardAnchor ? "keyboard" : "pointer"
         readonly property point anchorPosition: hintAnchor
             ? shellWindow.dockNameHintPosition(hintAnchor, width, height) : Qt.point(0, 0)
-        visible: dragAnchor !== null || keyboardAnchor !== null || (pointerAnchor !== null && pointerReady)
+        visible: !resettingForOutput
+            && (dragAnchor !== null || keyboardAnchor !== null || (pointerAnchor !== null && pointerReady))
         readonly property string text: dragAnchor ? (dockApplications.pinRemove ? qsTr("Remove from Dock") : qsTr("Pin to Dock"))
             : hintAnchor ? hintAnchor.text : ""
         readonly property int horizontalPadding: theme.tokens.space.md
