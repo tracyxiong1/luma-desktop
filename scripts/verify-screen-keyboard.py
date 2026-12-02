@@ -7,11 +7,12 @@ from pathlib import Path
 import runpy
 import shlex
 import tempfile
+import traceback
 
 from capture import capture
 from control_client import ControlClient
-from validation import wait
-from validation_remote import RemoteInput
+from validation import path_identity, wait
+from validation_remote import RemoteInput, _transport
 
 ROOT = Path(__file__).resolve().parents[1]
 PROFILE = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
@@ -146,9 +147,144 @@ def exercise(desk, lock_commands, record):
     record('lock removes the keyboard and cancels held presses before the original editor can resume')
 
 
+def exercise_layout(desk, layout, record, result):
+    run, session = desk.run, desk.session
+
+    def notes():
+        return PROFILE['read'](run/'qt-ime.json')
+
+    def text(expected):
+        wait(lambda: notes().get('text') == expected and not notes().get('preedit'),
+             f'Qt Notes contains {expected!r}')
+
+    def symbols(label):
+        return [key for key in desk.state()['screen_keyboard']['keys'] if key['label'] == label]
+
+    def click(label):
+        window, _ = wait(lambda: panel(desk, True), 'visible keyboard')
+        x, y = key_position(desk, label)
+        desk.click(window, dict(x=x, y=y, width=0, height=0))
+
+    def physical(name, keysym):
+        if desk.remote:
+            desk.remote.send(_transport.key(keysym, True) + _transport.key(keysym, False),
+                             'layout-specific physical key')
+        else:
+            desk.send('key', name)
+
+    profiles = {
+        'de': (('de', None), ('zyä', ((1, 6), (2, 11), (3, 2), (3, 3)), ('z', 'ä', '<', 'y')),
+               (('z', 'y', 'ä', '<', '^', 'e'), 'zyä<ê'), ('q', 'a')),
+        'dvorak': (('us', 'dvorak'), ('zyl', ((1, 1), (2, 3), (2, 4), (3, 4)), ("'", 'e', 'u', 'q')),
+                   (("'", 'e', 'u', 'q'), "'euq"), ('q', 'a')),
+        'ru': (('ru', None), ('фй', ((1, 1), (2, 1), (3, 3)), ('й', 'ф', 'я')),
+               (('й', 'ф', 'я'), 'йфя'), ('й', 'ф')),
+    }
+    active, (expected, locations, labels), (keys, inserted), (shift_key, caps_key) = profiles[layout]
+    assert (session['keyboard_layout'], session['keyboard_variant']) == active
+    note = wait(lambda: desk.window('org.luma.Probe'), 'real Notes window')
+    desk.click(note, dict(x=100, y=180, width=0, height=0))
+    wait(lambda: notes().get('focused') and desk.state()['input_method_keyboard_grabbed'],
+         'Qt editor and Fcitx are ready')
+    if layout == 'ru':
+        physical('Cyrillic_ef', 0x06c6)
+        physical('Cyrillic_shorti', 0x06ca)
+    else:
+        desk.send('key', 'z', 'y')
+        if layout == 'de':
+            physical('adiaeresis', 0x00e4)
+        else:
+            desk.send('key', 'l')
+    text(expected)
+    record('physical input reaches the editor using the selected layout with Fcitx enabled')
+
+    keyboard, _ = wait(lambda: panel(desk, False), 'collapsed keyboard')
+    desk.click(keyboard, dict(x=0, y=0, width=keyboard['width'], height=keyboard['height']))
+    _, model = wait(lambda: panel(desk, True), 'expanded keyboard')
+    positions = {(key['row'], key['x']): key['label'] for key in model['keys']}
+    observed = tuple(positions[position] for position in locations)
+    assert observed == labels, observed
+    result['keycaps'] = [dict(row=row, x=x, label=positions[row, x]) for row, x in locations]
+    record('visible keycaps match physical positions in the seat layout')
+
+    capture(session['display'], session['xauthority'], run/'screen-keyboard-layout.png', session['host_window'])
+    for label in keys:
+        click(label)
+    expected += inserted
+    text(expected)
+    record('the labeled keys type matching letters, punctuation and layout-specific characters')
+
+    click('Shift')
+    wait(lambda: symbols(shift_key.upper()) and symbols('Shift')[0]['latched'], 'one-shot Shift changes the keycaps')
+    click(shift_key.upper())
+    expected += shift_key.upper()
+    text(expected)
+    assert not symbols('Shift')[0]['latched'] and symbols(shift_key)
+    keyboard, _ = wait(lambda: panel(desk, True), 'panel before hardware modifier change')
+    scale = desk.state()['outputs'][0]['scale']
+    offset = keyboard['geometry_offset']
+    x, y = key_position(desk, caps_key)
+    desk.send('mousemove', round((keyboard['x']-offset['x']+x)*scale),
+              round((keyboard['y']-offset['y']+y)*scale), 'mousedown', 1)
+    physical('Caps_Lock', 0xffe5)
+    wait(lambda: symbols(caps_key.upper()), 'Caps Lock updates keycaps')
+    desk.send('mouseup', 1)
+    click(caps_key.upper())
+    expected += caps_key.upper()
+    text(expected)
+    physical('Caps_Lock', 0xffe5)
+    wait(lambda: symbols(caps_key), 'Caps Lock turns off')
+    record('Shift and Caps Lock update keycaps and text, and a changed keycap cancels the old press')
+
+    alt_gr = symbols('AltGr')[0]
+    if layout == 'de':
+        assert alt_gr['enabled']
+        click('AltGr')
+        wait(lambda: symbols('@') and symbols('AltGr')[0]['latched'], 'AltGr shows level three')
+        click('@')
+        expected += '@'
+        text(expected)
+        assert not symbols('AltGr')[0]['latched'] and not symbols('@')
+        click('Shift')
+        click('AltGr')
+        wait(lambda: symbols('€') and symbols('AltGr')[0]['latched'] and symbols('Shift')[0]['latched'],
+             'Shift and AltGr can be combined')
+        click('€')
+        expected += '€'
+        text(expected)
+        assert not symbols('AltGr')[0]['latched'] and not symbols('Shift')[0]['latched']
+        record('AltGr and Shift+AltGr expose German symbols and release both modifiers after typing')
+    else:
+        assert not alt_gr['enabled']
+        window, model = wait(lambda: panel(desk, True), 'Dvorak panel')
+        desk.click(window, dict(x=(alt_gr['x']+.5)*window['width']/model['columns'],
+                                y=(alt_gr['row']+.5)*window['height']/model['rows'], width=0, height=0))
+        assert not symbols('AltGr')[0]['latched']
+        click(caps_key)
+        expected += caps_key
+        text(expected)
+        record('an unavailable AltGr does not alter the next letter')
+
+    if layout != 'ru':
+        click('中 / 英')
+        for label in 'nihao':
+            click(label)
+        wait(lambda: notes().get('preedit', '').replace(' ', '') == 'nihao', 'screen keys feed Fcitx Pinyin')
+        assert desk.window('org.luma.Probe')['input_popups']
+        click('Space')
+        expected += '你好'
+        text(expected)
+        record('switching to Pinyin from the panel shows candidates and commits Chinese')
+    assert notes()['focused'] and desk.control.request('metrics')['keyboard_pressed_count'] == 0
+    record('the editor keeps focus and the seat has no stuck keys')
+    result['notes_text'] = expected
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--layout', choices=('de', 'dvorak', 'ru'))
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='screen-keyboard-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
@@ -162,27 +298,49 @@ def main():
     sources = ('crates/luma-compositor/src/screen_keyboard.rs', 'shell/ScreenKeyboard.qml',
                'shell/Shell.qml', 'shell/main.py', 'scripts/run-session.py',
                'scripts/verify-screen-keyboard.py')
-    result = dict(passed=False, remote_input=args.remote_input, checks=[], source_sha256={
+    result = dict(passed=False, remote_input=args.remote_input, layout=args.layout, checks=[], source_sha256={
         path: hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in sources})
 
     def record(name):
         result['checks'].append(name)
         print(name, flush=True)
+    reference = (Path('/tmp/.X1-lock'), Path('/tmp/.X11-unix/X1'))
+    identity = tuple(map(path_identity, reference))
     try:
-        flags = ('--with-screen-keyboard', '--with-ime', '--session-locker', str(launcher))
-        with PROFILE['launch'](run, home, None, remote=args.remote_input, extra_args=flags) as (_, session):
+        product, bundle, launch = ROOT, None, PROFILE['launch']
+        if args.installed_bundle:
+            product, bundle, launch = PROFILE['installed_launch'](*args.installed_bundle)
+            result['installed_bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
+        flags = ('--profile', 'release', '--with-screen-keyboard', '--with-ime', '--session-locker', str(launcher))
+        if args.layout == 'dvorak':
+            flags += ('--keyboard-layout', 'us', '--keyboard-variant', 'dvorak')
+        elif args.layout:
+            flags += ('--keyboard-layout', args.layout)
+        with launch(run, home, None, remote=args.remote_input, extra_args=flags) as (process, session):
             result['running_core_sha256'] = session['compositor_build']['sha256']
+            if bundle:
+                runpy.run_path(str(ROOT/'scripts/verify-release-bundle.py'))['verify_compositor'](session, product, bundle)
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
-                    exercise(PROFILE['Desktop'](run, session, control, remote), commands, record)
+                    desk = PROFILE['Desktop'](run, session, control, remote)
+                    if args.layout:
+                        exercise_layout(desk, args.layout, record, result)
+                    else:
+                        exercise(desk, commands, record)
                 finally:
                     if remote:
                         remote.close(control)
+        assert process.returncode == 0 and tuple(map(path_identity, reference)) == identity
+        record('the private session stops and the reference display retains its identity')
         result['passed'] = True
+    except Exception:
+        result['error'] = traceback.format_exc()
+        print(result['error'], flush=True)
     finally:
         (base/'result.json').write_text(json.dumps(result, indent=2)+'\n')
+    return 0 if result['passed'] else 1
 
 
 if __name__ == '__main__':
-    main()
+    raise SystemExit(main())

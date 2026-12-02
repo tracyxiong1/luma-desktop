@@ -2,6 +2,7 @@ use serde_json::{json, Value};
 use smithay::{
     backend::input::{ButtonState, KeyState, TouchSlot},
     desktop::Window,
+    input::keyboard::{keysyms, xkb, Keycode},
     utils::{Logical, Point, Rectangle, Size},
 };
 
@@ -16,18 +17,71 @@ const OPEN: u16 = 512;
 const HIDE: u16 = 513;
 const SHIFT: u16 = 514;
 const IME: u16 = 515;
+const ALT_GR: u16 = 516;
+const LEFT_SHIFT: u16 = 42;
+const RIGHT_ALT: u16 = 100;
 const COLUMNS: i32 = 14;
 const ROW_COUNT: i32 = 5;
-type Key = (&'static str, &'static str, u16, i32);
+type Key = (u16, i32);
 
 #[rustfmt::skip]
 const ROWS: [&[Key]; ROW_COUNT as usize] = [
-    &[("1","!",2,1),("2","@",3,1),("3","#",4,1),("4","$",5,1),("5","%",6,1),("6","^",7,1),("7","&",8,1),("8","*",9,1),("9","(",10,1),("0",")",11,1),("-","_",12,1),("=","+",13,1),("Backspace","",14,2)],
-    &[("Tab","",15,1),("q","Q",16,1),("w","W",17,1),("e","E",18,1),("r","R",19,1),("t","T",20,1),("y","Y",21,1),("u","U",22,1),("i","I",23,1),("o","O",24,1),("p","P",25,1),("[","{",26,1),("]","}",27,1),("\\","|",43,1)],
-    &[("`","~",41,1),("a","A",30,1),("s","S",31,1),("d","D",32,1),("f","F",33,1),("g","G",34,1),("h","H",35,1),("j","J",36,1),("k","K",37,1),("l","L",38,1),(";",":",39,1),("'","\"",40,1),("Enter","",28,2)],
-    &[("Shift","",SHIFT,2),("z","Z",44,1),("x","X",45,1),("c","C",46,1),("v","V",47,1),("b","B",48,1),("n","N",49,1),("m","M",50,1),(",","<",51,1),(".",">",52,1),("/","?",53,1),("Hide","",HIDE,2)],
-    &[("Esc","",1,1),("中 / 英","",IME,2),("Space","",57,7),("←","",105,1),("↓","",108,1),("↑","",103,1),("→","",106,1)],
+    &[(2,1),(3,1),(4,1),(5,1),(6,1),(7,1),(8,1),(9,1),(10,1),(11,1),(12,1),(13,1),(14,2)],
+    &[(15,1),(16,1),(17,1),(18,1),(19,1),(20,1),(21,1),(22,1),(23,1),(24,1),(25,1),(26,1),(27,1),(43,1)],
+    &[(41,1),(30,1),(31,1),(32,1),(33,1),(34,1),(35,1),(36,1),(37,1),(38,1),(39,1),(40,1),(28,2)],
+    &[(SHIFT,2),(86,1),(44,1),(45,1),(46,1),(47,1),(48,1),(49,1),(50,1),(51,1),(52,1),(53,1),(HIDE,1)],
+    &[(1,1),(IME,2),(ALT_GR,1),(57,6),(105,1),(108,1),(103,1),(106,1)],
 ];
+
+fn keycode(evdev: u16) -> Keycode {
+    (u32::from(evdev) + 8).into()
+}
+
+fn key_label(state: &xkb::State, code: u16) -> String {
+    let label = match code {
+        1 => "Esc",
+        14 => "Backspace",
+        15 => "Tab",
+        28 => "Enter",
+        57 => "Space",
+        105 => "←",
+        108 => "↓",
+        103 => "↑",
+        106 => "→",
+        SHIFT => "Shift",
+        ALT_GR => "AltGr",
+        HIDE => "Hide",
+        IME => "中 / 英",
+        _ => {
+            let sym = state.key_get_one_sym(keycode(code));
+            match sym.raw() {
+                keysyms::KEY_NoSymbol => "",
+                keysyms::KEY_dead_grave => "`",
+                keysyms::KEY_dead_acute => "´",
+                keysyms::KEY_dead_circumflex => "^",
+                keysyms::KEY_dead_tilde => "~",
+                keysyms::KEY_dead_diaeresis => "¨",
+                keysyms::KEY_dead_cedilla => "¸",
+                _ => {
+                    let text = xkb::keysym_to_utf8(sym);
+                    return if !text.is_empty() && !text.chars().any(char::is_control) {
+                        text
+                    } else {
+                        xkb::keysym_get_name(sym)
+                    };
+                }
+            }
+        }
+    };
+    label.to_owned()
+}
+
+#[derive(Clone, Copy, Default)]
+struct Modifiers {
+    epoch: Option<u64>,
+    shift: bool,
+    alt_gr: bool,
+}
 
 #[derive(PartialEq, Eq)]
 struct KeyboardHit {
@@ -40,6 +94,7 @@ struct Press {
     hit: KeyboardHit,
     target: Option<KeyboardFocus>,
     epoch: u64,
+    label: Option<String>,
 }
 
 #[derive(Default)]
@@ -59,7 +114,7 @@ struct TouchPress {
 pub(crate) struct ScreenKeyboard {
     enabled: bool,
     expanded: bool,
-    shift_epoch: Option<u64>,
+    modifiers: Modifiers,
     pointer: PointerPress,
     touch: Option<TouchPress>,
 }
@@ -69,7 +124,7 @@ impl ScreenKeyboard {
         Self {
             enabled: std::env::var("LUMA_SCREEN_KEYBOARD").as_deref() == Ok("1"),
             expanded: false,
-            shift_epoch: None,
+            modifiers: Modifiers::default(),
             pointer: PointerPress::Idle,
             touch: None,
         }
@@ -92,7 +147,7 @@ impl ScreenKeyboard {
 
     pub(crate) fn quarantine(&mut self) {
         self.expanded = false;
-        self.shift_epoch = None;
+        self.modifiers = Modifiers::default();
         self.cancel_pointer();
         self.cancel_touch();
     }
@@ -133,10 +188,18 @@ impl ScreenKeyboard {
         let mut end = 0;
         ROWS.get((point.y * f64::from(ROW_COUNT) / f64::from(size.h)) as usize)?
             .iter()
-            .find_map(|&(_, _, key, span)| {
+            .find_map(|&(key, span)| {
                 end += span;
                 (column < f64::from(end)).then_some(key)
             })
+    }
+
+    fn modifiers(&self, epoch: u64) -> Modifiers {
+        if self.modifiers.epoch == Some(epoch) {
+            self.modifiers
+        } else {
+            Modifiers::default()
+        }
     }
 }
 
@@ -166,33 +229,81 @@ impl Luma {
         (KeyboardFocus::for_window(app).as_ref() == Some(&focus)).then_some(focus)
     }
 
-    pub(crate) fn screen_keyboard_model(&self) -> Value {
-        let keyboard = &self.screen_keyboard;
+    fn with_screen_key_state<T>(
+        &mut self,
+        modifiers: Modifiers,
+        mut f: impl FnMut(&xkb::State, bool) -> T,
+    ) -> T {
+        let keyboard = self.seat.get_keyboard().unwrap();
+        keyboard.with_xkb_state(self, |context| {
+            let xkb = context.xkb().lock().unwrap();
+            // Keep the preview inside this borrow. Only simulate the
+            // modifiers the panel itself can inject on an idle keyboard.
+            let (seat_state, keymap) = unsafe { (xkb.state(), xkb.keymap()) };
+            let mut state = xkb::State::new(keymap);
+            state.update_mask(
+                0,
+                seat_state.serialize_mods(xkb::STATE_MODS_LATCHED),
+                seat_state.serialize_mods(xkb::STATE_MODS_LOCKED),
+                0,
+                0,
+                seat_state.serialize_layout(xkb::STATE_LAYOUT_EFFECTIVE),
+            );
+            let alt_gr =
+                state.key_get_one_sym(keycode(RIGHT_ALT)).raw() == keysyms::KEY_ISO_Level3_Shift;
+            if modifiers.shift {
+                state.update_key(keycode(LEFT_SHIFT), xkb::KeyDirection::Down);
+            }
+            if modifiers.alt_gr && alt_gr {
+                state.update_key(keycode(RIGHT_ALT), xkb::KeyDirection::Down);
+            }
+            f(&state, alt_gr)
+        })
+    }
+
+    pub(crate) fn screen_keyboard_model(&mut self) -> Value {
+        let expanded = self.screen_keyboard.expanded;
         let size = self
             .space
             .outputs()
             .next()
             .and_then(|out| self.space.output_geometry(out))
             .map(|rect| {
-                keyboard.panel_size(
+                self.screen_keyboard.panel_size(
                     self.inset_dock_sides(rect).size,
                     self.bottom_dock_clearance(),
                 )
             });
-        let target = self.screen_keyboard_target().is_some();
-        let shift = keyboard.shift_epoch == Some(self.ime_gate.focus_epoch());
-        let keys: Vec<_> = ROWS.iter().enumerate().filter(|_| keyboard.expanded).flat_map(|(row, keys)| {
-            let mut x = 0;
-            keys.iter().map(move |&(normal, shifted, code, span)| {
-                let key = json!({"x": x, "row": row, "span": span,
-                    "label": if shift && !shifted.is_empty() { shifted } else { normal },
-                    "latched": code == SHIFT && shift,
-                    "enabled": code == HIDE || (target && (code != IME || self.input_method_connected))});
-                x += span;
-                key
-            })
-        }).collect();
-        json!({"visible": self.screen_keyboard_visible(), "expanded": keyboard.expanded,
+        let mut keys = Vec::new();
+        if expanded {
+            let target = self.screen_keyboard_target().is_some();
+            let ime = self.input_method_connected;
+            let modifiers = self.screen_keyboard.modifiers(self.ime_gate.focus_epoch());
+            keys = self.with_screen_key_state(modifiers, |state, alt_gr| {
+                ROWS.iter()
+                    .enumerate()
+                    .flat_map(|(row, row_keys)| {
+                        let mut x = 0;
+                        row_keys.iter().map(move |&(code, span)| {
+                            let label = key_label(state, code);
+                            let enabled = match code {
+                                HIDE => true,
+                                ALT_GR => target && alt_gr,
+                                IME => target && ime,
+                                _ => target && !label.is_empty(),
+                            };
+                            let latched = (code == SHIFT && modifiers.shift)
+                                || (code == ALT_GR && modifiers.alt_gr && alt_gr);
+                            let key = json!({"x": x, "row": row, "span": span, "label": label,
+                            "latched": latched, "enabled": enabled});
+                            x += span;
+                            key
+                        })
+                    })
+                    .collect()
+            });
+        }
+        json!({"visible": self.screen_keyboard_visible(), "expanded": expanded,
             "size": size, "columns": COLUMNS, "rows": ROW_COUNT, "keys": keys})
     }
 
@@ -225,11 +336,21 @@ impl Luma {
         })
     }
 
-    fn screen_keyboard_press(&self, position: Point<f64, Logical>) -> Option<Press> {
+    fn screen_keyboard_press(&mut self, position: Point<f64, Logical>) -> Option<Press> {
+        let hit = self.screen_keyboard_hit(position)?;
+        let target = self.screen_keyboard_target();
+        let epoch = self.ime_gate.focus_epoch();
+        let label = if target.is_some() && !matches!(hit.key, OPEN | HIDE) {
+            let modifiers = self.screen_keyboard.modifiers(epoch);
+            Some(self.with_screen_key_state(modifiers, |state, _| key_label(state, hit.key)))
+        } else {
+            None
+        };
         Some(Press {
-            hit: self.screen_keyboard_hit(position)?,
-            target: self.screen_keyboard_target(),
-            epoch: self.ime_gate.focus_epoch(),
+            hit,
+            target,
+            epoch,
+            label,
         })
     }
 
@@ -240,7 +361,7 @@ impl Luma {
         let key = press.hit.key;
         if matches!(key, OPEN | HIDE) {
             self.screen_keyboard.expanded = key == OPEN;
-            self.screen_keyboard.shift_epoch = None;
+            self.screen_keyboard.modifiers = Modifiers::default();
             self.layout_shell();
             return;
         }
@@ -252,36 +373,54 @@ impl Luma {
         {
             return;
         }
-        let shifted = self.screen_keyboard.shift_epoch == Some(press.epoch);
-        if key == SHIFT {
-            self.screen_keyboard.shift_epoch = (!shifted).then_some(press.epoch);
+        let mut modifiers = self.screen_keyboard.modifiers(press.epoch);
+        let (label, alt_gr) =
+            self.with_screen_key_state(modifiers, |state, alt_gr| (key_label(state, key), alt_gr));
+        if label.is_empty()
+            || press.label.as_deref() != Some(label.as_str())
+            || (key == ALT_GR && !alt_gr)
+            || (key == IME && !self.input_method_connected)
+        {
+            return;
+        }
+        if matches!(key, SHIFT | ALT_GR) {
+            modifiers.epoch = Some(press.epoch);
+            if key == SHIFT {
+                modifiers.shift = !modifiers.shift;
+            } else {
+                modifiers.alt_gr = !modifiers.alt_gr;
+            }
+            self.screen_keyboard.modifiers = modifiers;
             self.needs_redraw = true;
             return;
         }
-        let (mod_key, key) = if key == IME {
-            if !self.input_method_connected {
-                return;
-            }
-            (Some(29_u16), 57)
+        let (mod_keys, key) = if key == IME {
+            ([Some(29), None], 57)
         } else {
-            (shifted.then_some(42), key)
+            (
+                [
+                    modifiers.shift.then_some(LEFT_SHIFT),
+                    (modifiers.alt_gr && alt_gr).then_some(RIGHT_ALT),
+                ],
+                key,
+            )
         };
-        self.screen_keyboard.shift_epoch = None;
+        self.screen_keyboard.modifiers = Modifiers::default();
         let mut send = |key: u16, state| {
             self.receive_ime_key(KeyEvent {
-                code: (u32::from(key) + 8).into(),
+                code: keycode(key),
                 state,
                 time,
                 origin: None,
                 gesture: None,
             });
         };
-        if let Some(modifier) = mod_key {
+        for modifier in mod_keys.into_iter().flatten() {
             send(modifier, KeyState::Pressed);
         }
         send(key, KeyState::Pressed);
         send(key, KeyState::Released);
-        if let Some(modifier) = mod_key {
+        for modifier in mod_keys.into_iter().rev().flatten() {
             send(modifier, KeyState::Released);
         }
     }

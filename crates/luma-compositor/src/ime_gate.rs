@@ -25,7 +25,7 @@ use crate::{focus::KeyboardFocus, shell_input::F10_EVDEV, Luma};
 
 const MAX_KEYS: usize = 128;
 const WAIT_LIMIT: Duration = Duration::from_secs(1);
-// Winit/evdev key codes include the XKB offset of eight; the seat uses US layout.
+// Winit/evdev key codes include the XKB offset of eight.
 const SPACE_KEY: u32 = 57 + 8;
 
 #[derive(Clone, Copy)]
