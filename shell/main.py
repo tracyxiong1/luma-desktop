@@ -922,6 +922,26 @@ class Desktop(QObject):
         return dict(active=False, generation=0, mode='applications', keyboard=False,
                     selected=None, entries=[], truncated=False)
 
+    @Property(str, notify=changed)
+    def switcherWorkspace(self):
+        preview = self.switcher
+        if not preview['active']:
+            return ''
+        state = self.last_snapshot['state']
+        workspaces = state.get('workspaces', {})
+        names = {row['id']: row['name'] for row in workspaces.get('entries', [])}
+        if len(names) < 2:
+            return ''
+        entries = preview['entries']
+        selected = next((entry['window'] for entry in entries if entry['id'] == preview['selected']), None)
+        targets = {entry['window'] for entry in entries}
+        destinations = {window['id']: window.get('workspace') for window in state['windows']
+                        if window['id'] in targets}
+        current = workspaces.get('active')
+        if any(destination in names and destination != current for destination in destinations.values()):
+            return names.get(destinations.get(selected), '')
+        return ''
+
     @Property('QVariantMap', notify=changed)
     def overview(self):
         return self.last_snapshot['state'].get('overview', {}) if self.last_snapshot else {}

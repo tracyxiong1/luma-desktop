@@ -417,6 +417,7 @@ ApplicationWindow {
                 start: switcherProgress.startValue,
                 track: buttonGeometry(switcherTrack, switcherState.active)},
             scopeText: switcherScope.text, scopeTruncated: switcherScope.truncated,
+            workspaceLabel: switcherScope.workspaceName,
             confirmLabelFits: switchConfirm.implicitContentWidth > 0
                 && switchConfirm.implicitContentWidth <= switchConfirm.availableWidth,
             dock_buttons: dockButtons, window_menus: windowMenus,
@@ -3605,18 +3606,23 @@ ApplicationWindow {
                         readonly property bool windowMode: shellWindow.switcherState.mode === "windows"
                         readonly property int currentPosition: shellWindow.selectedIndex + 1
                         readonly property int entryCount: shellWindow.switcherState.entries.length
+                        readonly property string workspaceName: desktop.switcherWorkspace
                         readonly property string detail: (windowMode ? "Windows" : "Applications")
                             + " · " + currentPosition + " / " + entryCount
                             + (shellWindow.switcherState.truncated ? " · Recent subset" : "")
                             + (shellWindow.compactSwitcher ? " · " + shellWindow.switcherHint : "")
+                        readonly property string destinationDetail: workspaceName.length
+                            ? workspaceName + " · " + detail : detail
                         Layout.fillWidth: true
                         elide: Text.ElideRight
                         font.pixelSize: shellWindow.dockMetric(shellWindow.verticalDock
                             ? theme.tokens.font.micro : theme.tokens.font.caption)
                         color: theme.tokens.colors.muted
                         text: shellWindow.verticalDock
-                            ? (windowMode ? "Windows" : "Apps") + " · " + currentPosition + "/" + entryCount : detail
-                        Accessible.name: detail
+                            ? (workspaceName || (windowMode ? "Windows" : "Apps"))
+                                + " · " + currentPosition + "/" + entryCount
+                            : destinationDetail
+                        Accessible.name: destinationDetail
                     }
                     Label {
                         Layout.fillWidth: true
@@ -3629,7 +3635,7 @@ ApplicationWindow {
                         text: shellWindow.selectedEntry.name || "No window available"
                         textFormat: Text.PlainText
                         Accessible.name: text
-                        Accessible.description: switcherScope.detail
+                        Accessible.description: switcherScope.destinationDetail
                         PopupFeedbackAnnouncement {
                             anchors.fill: parent
                             popupOpen: switcherLayout.visible
@@ -3641,7 +3647,8 @@ ApplicationWindow {
                                     .arg(switcherScope.entryCount)
                                 const state = shellWindow.selectedEntry.minimized ? qsTr("Minimized") : ""
                                 const subset = shellWindow.switcherState.truncated ? qsTr("Recent subset") : ""
-                                return [scope, name, position, state, subset].filter(part => part.length).join(". ")
+                                return [scope, name, position, switcherScope.workspaceName, state, subset]
+                                    .filter(part => part.length).join(". ")
                             }
                         }
                     }
@@ -3707,7 +3714,9 @@ ApplicationWindow {
                     enabled: shellWindow.selectedIndex >= 0
                     highlighted: true
                     Accessible.name: "Activate selected switcher item"
-                    Accessible.description: shellWindow.selectedEntry.name || ""
+                    Accessible.description: switcherScope.workspaceName.length
+                        ? qsTr("%1, %2").arg(shellWindow.selectedEntry.name).arg(switcherScope.workspaceName)
+                        : shellWindow.selectedEntry.name || ""
                     property string confirmationHandle: ""
                     function cancelConfirmation() {
                         if (confirmationHandle.length)
