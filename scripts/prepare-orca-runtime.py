@@ -15,19 +15,29 @@ PATCHES = (
     ROOT / 'dependencies/orca/43.1-guard-inactive-event-logs.patch',
     ROOT / 'dependencies/orca/43.1-guard-inactive-key-logs.patch',
     ROOT / 'dependencies/orca/43.1-guard-inactive-dispatch-logs.patch',
+    ROOT / 'dependencies/orca/43.1-serialize-focus-speech-and-shutdown.patch',
 )
 PACKAGES = Path('usr/lib/python3/dist-packages')
 ORCA = PACKAGES / 'orca'
 EVENT_MANAGER = ORCA / 'event_manager.py'
 INPUT_EVENT = ORCA / 'input_event.py'
+DEFAULT_SCRIPT = ORCA / 'scripts/default.py'
+QT_SCRIPT = ORCA / 'scripts/toolkits/Qt/script.py'
+ORCA_MAIN = ORCA / 'orca.py'
 STOCK_HASHES = {
     Path('usr/bin/orca'): 'd49f3d51a53688359d41b7d143ba3730d2e0ac8c032a3b72532c11f982011561',
     EVENT_MANAGER: '7285f888219df2236c1607975928099c7a94ac8b7a834fab5f46384570e6ff06',
     INPUT_EVENT: 'eb02d1feac8ec108a654e3a686b42b5c563b9d2559984eb6d4bf76bf62cb7f01',
+    DEFAULT_SCRIPT: '69eb01e1813f0c1b3a92baca11829ca402a8bdd232a458ab3551c887254cdac7',
+    QT_SCRIPT: '3788ebb85b7f37cac127b944cd5d583e1c224fdd960e664104a9161b5e6f8f08',
+    ORCA_MAIN: 'b1f318ceeaeb044afec19552e8caa72a5682dfa37797e68a547f5b36488f27f9',
 }
 PATCHED_HASHES = {
     EVENT_MANAGER: 'b0ace5f13dd7bf6b965e21b80aa0fa772ff1b099e7eda2ae362eb15e25f167ba',
     INPUT_EVENT: 'd13223a867f8ca03802162f89430efb6b35acee71e19bfb1308b3f6d380c1852',
+    DEFAULT_SCRIPT: 'abd56f86b3c89c4589cd62ec6896b9a55a8a8886a9e910dbf46f788599cd3138',
+    QT_SCRIPT: '92c4e49b580cb844d015c01ca669c210678288cbb7c3f3e85f74baca25ec23d4',
+    ORCA_MAIN: '3fcd0ef047ad5ba1961bd833ac31cc2632cb72be4c55ce58b31464d2b7111dde',
 }
 LINKED_DIRECTORIES = (
     'etc', 'usr/bin', 'usr/share', 'usr/lib/x86_64-linux-gnu', 'usr/lib/speech-dispatcher-modules',
@@ -68,10 +78,14 @@ def prepare(base, output):
                  'usr/lib/speech-dispatcher-modules/sd_espeak-ng'):
         if not (base / path).is_file():
             raise ValueError(f'Missing Orca runtime file: {base / path}')
-    links.extend(path.relative_to(base) for path in (base / PACKAGES).iterdir()
-                 if path.name not in ('orca', '__pycache__'))
-    modules = (ORCA / entry.name for entry in (base / ORCA).iterdir())
-    links.extend(path for path in modules if path.name != '__pycache__' and path not in PATCHED_HASHES)
+    # Expand the ancestors of patched modules and link untouched subtrees.
+    module_dirs = {parent for path in PATCHED_HASHES for parent in path.parents
+                   if parent.is_relative_to(PACKAGES)}
+    for parent in sorted(module_dirs):
+        for source in (base / parent).iterdir():
+            path = parent / source.name
+            if path.name != '__pycache__' and path not in module_dirs and path not in PATCHED_HASHES:
+                links.append(path)
 
     directories = defaultdict(set)
     for path in (*links, *PATCHED_HASHES):
@@ -126,7 +140,9 @@ def main():
         parser.exit(1, f'{error}\n')
     print(json.dumps(dict(base=str(base), runtime=str(output), version='43.1-1',
                           event_manager_sha256=PATCHED_HASHES[EVENT_MANAGER],
-                          input_event_sha256=PATCHED_HASHES[INPUT_EVENT], reused=reused)))
+                          input_event_sha256=PATCHED_HASHES[INPUT_EVENT],
+                          patched_modules={str(path.relative_to(ORCA)): sha for path, sha in PATCHED_HASHES.items()},
+                          reused=reused)))
 
 
 if __name__ == '__main__':

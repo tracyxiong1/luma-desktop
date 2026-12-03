@@ -1,0 +1,70 @@
+--- a/orca/scripts/default.py
++++ b/orca/scripts/default.py
+@@ -69,6 +69,8 @@
+ ########################################################################
+
+ class Script(script.Script):
++
++    interruptSpeechOnFocusChange = False
+
+     EMBEDDED_OBJECT_CHARACTER = '\ufffc'
+     NO_BREAK_SPACE_CHARACTER  = '\u00a0'
+@@ -895,6 +897,11 @@
+             newLocusOfFocus,
+             priorObj=oldLocusOfFocus)
+
++        # Cancel once before the whole focus description. Speech Dispatcher
++        # can receive several utterances for one description.
++        if (self.interruptSpeechOnFocusChange and utterances and not shouldNotInterrupt
++                and not settings.silenceSpeech and event and event.type == 'object:state-changed:focused'):
++            speech.stop()
+         speech.speak(utterances, interrupt=not shouldNotInterrupt)
+         orca.emitRegionChanged(newLocusOfFocus)
+         self._saveFocusedObjectInfo(newLocusOfFocus)
+--- a/orca/scripts/toolkits/Qt/script.py
++++ b/orca/scripts/toolkits/Qt/script.py
+@@ -33,6 +33,8 @@
+
+ class Script(default.Script):
+
++    interruptSpeechOnFocusChange = True
++
+     def __init__(self, app):
+         super().__init__(app)
+
+--- a/orca/orca.py
++++ b/orca/orca.py
+@@ -38,6 +38,8 @@
+ import signal
+ import subprocess
+ import sys
++
++from gi.repository import GLib
+
+ try:
+     from gi.repository.Gio import Settings
+@@ -776,6 +778,10 @@
+     if not cleanExit:
+         die(EXIT_CODE_HANG)
+
++def shutdownOnTerm():
++    shutdownOnSignal(signal.SIGTERM, None)
++    return GLib.SOURCE_REMOVE
++
+ def crashOnSignal(signum, frame):
+     signal.signal(signum, signal.SIG_DFL)
+     _restoreXmodmap(_orcaModifiers)
+@@ -806,10 +812,12 @@
+     #
+     signal.signal(signal.SIGHUP, shutdownOnSignal)
+     signal.signal(signal.SIGINT, shutdownOnSignal)
+-    signal.signal(signal.SIGTERM, shutdownOnSignal)
++    # A Python signal handler can run inside a pending speech command.
++    # Let the main loop finish that callback before shutting down speech.
++    GLib.unix_signal_add(GLib.PRIORITY_HIGH, signal.SIGTERM, shutdownOnTerm)
+     signal.signal(signal.SIGQUIT, shutdownOnSignal)
+     signal.signal(signal.SIGSEGV, crashOnSignal)
+
+     debug.println(debug.LEVEL_INFO, "ORCA: Enabling accessibility (if needed).", True)
+     if not _settingsManager.isAccessibilityEnabled():
+         _settingsManager.setAccessibility(True)
