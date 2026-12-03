@@ -32,6 +32,7 @@ from gtk3_runtime import (apply as apply_gtk3, destination as gtk3_destination,
                           input_hashes as gtk3_inputs, load as load_gtk3)
 import keyboard_profile
 from logind_supervision import LogindMonitor
+from orca_runtime import OrcaRuntime
 from qt_runtime import prepare as prepare_qt
 from font_profile import CURRENT as FONT_PROFILE, VERIFIED_FONTS_FD_ENV, prepare_verified_profile
 from remote_audio import MICROPHONE_SOURCE, AudioRuntime, AudioUnavailable
@@ -324,6 +325,8 @@ def session_options():
     parser.add_argument("--with-x11", action="store_true")
     parser.add_argument("--with-qt-appmenu", action="store_true", help="enable Qt global menu export on this session bus")
     parser.add_argument("--with-ime", action="store_true")
+    parser.add_argument("--with-orca-runtime", type=Path, metavar="DIR",
+                        help="start Orca and its speech service from a prepared runtime")
     parser.add_argument("--with-x11-ime", action="store_true",
                         help="also enable Fcitx input for applications on the private XWayland display")
     parser.add_argument("--with-screen-keyboard", action="store_true")
@@ -420,6 +423,14 @@ def main():
 def launch_generation(parser, args, core_recovery=None):
     if args.with_x11_ime and (not args.with_ime or not (args.with_x11 or args.with_gtk4_x11)):
         parser.error('--with-x11-ime requires --with-ime and XWayland (--with-x11 or --with-gtk4-x11)')
+    reader_runtime = None
+    if args.with_orca_runtime is not None:
+        if args.host_wayland is not None:
+            parser.error('--with-orca-runtime requires the private X11 display backend')
+        try:
+            reader_runtime = OrcaRuntime(args.with_orca_runtime)
+        except (OSError, ValueError) as error:
+            parser.error(f'--with-orca-runtime: {error}')
     widget_rows = DEFAULT_WIDGETS if args.with_widgets else None
     widget_sandbox = None
     if args.allow_widget_extensions and args.widget_manifest is None:
@@ -604,6 +615,8 @@ def launch_generation(parser, args, core_recovery=None):
                QT_QUICK_BACKEND="software", QT_QPA_PLATFORM="wayland",
                QT_WAYLAND_DISABLE_WINDOWDECORATION="1", RUST_LOG="info")
     env.update(XDG_SESSION_TYPE="wayland", XDG_CURRENT_DESKTOP="Luma")
+    if reader_runtime:
+        env['QT_LINUX_ACCESSIBILITY_ALWAYS_ON'] = '1'
     for name in ("GTK_IM_MODULE", "QT_IM_MODULE", "XMODIFIERS", "IBUS_ADDRESS"):
         env.pop(name, None)
     env.pop("WAYLAND_DISPLAY", None)
@@ -1571,6 +1584,28 @@ def launch_generation(parser, args, core_recovery=None):
         usage_process = (launch(['/usr/bin/python3', 'scripts/usage_time.py'], 'usage-time',
                                 {key: value for key, value in env.items() if key != 'LUMA_CONTROL_TOKEN'})
                          if args.with_usage_time else None)
+        reader = speech = reader_retirement = None
+        reader_state = dict(status='disabled')
+        if reader_runtime:
+            directory = runtime / 'orca'
+            directory.mkdir(mode=0o700)
+            speech_socket = runtime / 'speech.sock'
+            speech_env = reader_runtime.speech_environment(env, directory, speech_socket)
+            if not speech_env.get('PULSE_SERVER'):
+                host_runtime = Path(os.environ.get('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}')
+                pulse_socket = host_runtime / 'pulse/native'
+                if pulse_socket.is_socket():
+                    speech_env['PULSE_SERVER'] = f'unix:{pulse_socket}'
+            audio_output = 'pulse' if speech_env.get('PULSE_SERVER') else 'alsa'
+            prefs = Path(env['XDG_CONFIG_HOME']) / 'luma/orca'
+            prefs.mkdir(parents=True, exist_ok=True, mode=0o700)
+            speech_argv = reader_runtime.speech_command(directory, speech_socket, audio=audio_output, log_level=1)
+            speech = launch(['setpriv', '--pdeathsig', 'TERM', *speech_argv], 'speech-dispatcher-process', speech_env)
+            wait_until(speech_socket.is_socket, [speech], timeout=8)
+            reader = launch(['setpriv', '--pdeathsig', 'TERM', str(reader_runtime.bin / 'orca'),
+                             '--user-prefs', str(prefs)], 'orca', reader_runtime.reader_environment(speech_env))
+            reader_state = dict(status='running', orca_pid=reader.pid, speech_dispatcher_pid=speech.pid,
+                                runtime=str(reader_runtime.root), audio_output=audio_output)
         manifest = {"session_pid": os.getpid(), "display": env.get("DISPLAY"),
                     "host_backend": "wayland" if args.host_wayland is not None else "x11",
                     "session_status": "running", "session_failure": None,
@@ -1608,6 +1643,7 @@ def launch_generation(parser, args, core_recovery=None):
                     "xwayland_authority": env.get("LUMA_XWAYLAND_AUTH"),
                     **xwayland_state,
                     "ime_pid": ime.pid if ime else None, "ime_versions": ime_versions, "x11_ime": args.with_x11_ime,
+                    "screen_reader": reader_state,
                     **portal_state(),
                     "remote": remote_metadata, "remote_restarts": 0,
                     "remote_restart_requests": 0, "remote_restart_request_outcome": None,
@@ -1658,6 +1694,26 @@ def launch_generation(parser, args, core_recovery=None):
                 (runtime/'usage-time.ready').unlink(missing_ok=True)
                 manifest['usage_time_pid'] = None
                 save_manifest()
+            if reader_state['status'] == 'running':
+                for name, process, peer in (('orca', reader, speech), ('speech-dispatcher', speech, reader)):
+                    exit_code = process.poll()
+                    if exit_code is not None:
+                        if peer.poll() is None:
+                            with suppress(ProcessLookupError):
+                                os.killpg(peer.pid, signal.SIGTERM)
+                            reader_retirement = (peer, time.monotonic() + 2)
+                        reader_state.update(status='failed', orca_pid=None, speech_dispatcher_pid=None,
+                                            failed_component=name, exit_code=exit_code)
+                        save_manifest()
+                        break
+            if reader_retirement is not None:
+                peer, deadline = reader_retirement
+                if peer.poll() is not None:
+                    reader_retirement = None
+                elif deadline is not None and time.monotonic() >= deadline:
+                    with suppress(ProcessLookupError):
+                        os.killpg(peer.pid, signal.SIGKILL)
+                    reader_retirement = (peer, None)
             if portal_frontend:
                 portal_permission.tick()
                 permission_ready = portal_permission.status == 'running'
@@ -2180,6 +2236,8 @@ def launch_generation(parser, args, core_recovery=None):
                 manifest['remote_status'] = 'source_blocked'
             manifest['shell_status'] = 'stopped'
             manifest['shell_ready_ns'] = None
+            if reader_state['status'] == 'running':
+                reader_state.update(status='stopped', orca_pid=None, speech_dispatcher_pid=None)
             for key in ('ime_status', 'portal_status', 'portal_documents'):
                 if manifest[key] == 'running':
                     manifest[key] = 'stopped'

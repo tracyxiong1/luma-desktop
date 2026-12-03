@@ -5,17 +5,17 @@ from pathlib import Path
 import re
 from secrets import token_hex
 import shlex
-import shutil
 import signal
 import subprocess
 from xml.etree import ElementTree
 
 from validation import wait
+from orca_runtime import OrcaRuntime
 
 
 class OrcaSpeech:
     def __init__(self, bundle, session, run, *, pulse=None):
-        self.bundle = bundle.resolve()
+        self.runtime = OrcaRuntime(bundle)
         self.session = session
         self.directory = run / 'orca'
         self.speech_log = self.directory / 'speech-dispatcher.log'
@@ -24,65 +24,42 @@ class OrcaSpeech:
         self.children = []
         self.pulse = pulse
 
-    def launch(self, name, arguments, env):
-        executable = self.bundle / 'usr/bin' / name
+    def launch(self, name, argv, env):
         with (self.directory / f'{name}.out').open('wb') as log:
-            child = subprocess.Popen([str(executable), *arguments], env=env,
+            child = subprocess.Popen(argv, env=env,
                                      stdout=log, stderr=subprocess.STDOUT, start_new_session=True)
         self.children.append(child)
         return child
 
     def start(self, *, key_echo=True, debug=True):
         directory = self.directory
-        config = directory / 'config'
-        (config / 'modules').mkdir(parents=True)
+        argv = self.runtime.speech_command(directory, self.socket, audio='pulse' if self.pulse else 'alsa',
+                                           log_level=5)
         (directory / 'prefs').mkdir()
-        lib = self.bundle / 'usr/lib/x86_64-linux-gnu'
-        shutil.copyfile(self.bundle / 'etc/speech-dispatcher/modules/espeak-ng.conf',
-                        config / 'modules/espeak-ng.conf')
-        audio = 'AudioOutputMethod "pulse"' if self.pulse else 'AudioOutputMethod "alsa"\nAudioALSADevice "default"'
-        (config / 'speechd.conf').write_text(f'''LogLevel 5
-LogDir {json.dumps(str(directory))}
-{audio}
-AddModule "espeak-ng" "sd_espeak-ng" "espeak-ng.conf"
-DefaultModule espeak-ng
-''')
         if not self.pulse:
             sink = json.dumps('|/bin/cat >> ' + shlex.quote(str(self.pcm)))
             (directory / 'alsa.conf').write_text(f'''pcm.sink {{ type null }}
 pcm.!default {{ type file slave.pcm "sink" file {sink} format "raw" }}
 ''')
-        environment = os.environ.copy()
-        for name in ('AT_SPI_BUS_ADDRESS', 'DBUS_SESSION_BUS_ADDRESS', 'DBUS_STARTER_ADDRESS', 'DBUS_STARTER_BUS_TYPE',
-                     'SESSION_MANAGER', 'NO_AT_BRIDGE', 'WAYLAND_DISPLAY'):
+        environment = self.runtime.speech_environment(os.environ, directory, self.socket)
+        for name in ('DBUS_SESSION_BUS_ADDRESS', 'DISPLAY', 'XAUTHORITY'):
             environment.pop(name, None)
-        environment.update(
-            LD_LIBRARY_PATH=str(lib), ESPEAK_DATA_PATH=str(lib),
-            SPEECHD_PLUGIN_DIR=str(lib / 'speech-dispatcher'),
-            SPEECHD_ADDRESS=f'unix_socket:{self.socket}', XDG_RUNTIME_DIR=self.session['runtime'],
-            XDG_CONFIG_HOME=str(directory / 'xdg-config'), XDG_DATA_HOME=str(directory / 'xdg-data'),
-            XDG_CACHE_HOME=str(directory / 'xdg-cache'), GSETTINGS_BACKEND='memory', LC_ALL='C.UTF-8',
-            PATH=f'{self.bundle / "usr/bin"}:/usr/bin:/bin')
+        environment.update(XDG_RUNTIME_DIR=self.session['runtime'], LC_ALL='C.UTF-8')
         if self.pulse:
             environment.update(self.pulse)
         else:
             environment['ALSA_CONFIG_PATH'] = str(directory / 'alsa.conf')
-        speech = self.launch('speech-dispatcher', ['-s', '-t', '0', '-P', str(directory / 'speech.pid'),
-                            '-C', str(config), '-m', str(self.bundle / 'usr/lib/speech-dispatcher-modules'),
-                            '-S', str(self.socket)], environment)
+        speech = self.launch('speech-dispatcher', argv, environment)
         wait(lambda: speech.poll() is not None or (self.socket.is_socket() and self.speech_log.is_file()),
              'private Speech Dispatcher socket and log', 8)
         if speech.poll() is not None:
             raise RuntimeError('Speech Dispatcher exited, see speech-dispatcher.out')
-        environment.update(
+        environment = self.runtime.reader_environment(dict(environment,
             DISPLAY=self.session['display'], XAUTHORITY=self.session['xauthority'],
-            DBUS_SESSION_BUS_ADDRESS=self.session['dbus_address'], GDK_BACKEND='x11', XDG_SESSION_TYPE='x11',
-            PYTHONPATH=str(self.bundle / 'usr/lib/python3/dist-packages'),
-            GI_TYPELIB_PATH=str(lib / 'girepository-1.0'), GST_PLUGIN_PATH_1_0=str(lib / 'gstreamer-1.0'),
-            PYTHONDONTWRITEBYTECODE='1', PYTHONUNBUFFERED='1', PYTHONFAULTHANDLER='1')
+            DBUS_SESSION_BUS_ADDRESS=self.session['dbus_address']))
         checkpoint = self.checkpoint()
         # The standard launch reports any pre-existing Orca without replacing it.
-        arguments = ['--user-prefs', str(directory / 'prefs')]
+        arguments = [str(self.runtime.bin / 'orca'), '--user-prefs', str(directory / 'prefs')]
         if debug:
             arguments.extend(['--debug-file', str(directory / 'orca.debug')])
         if not key_echo:

@@ -491,9 +491,9 @@ scripts/run-session.sh --with-demo --with-remote --remote-port 18442 --remote-ht
 
 页面下载测速低于 3 Mbit/s 时，浏览器会预选“语音省流”，以 24 kHz 单声道播放读屏和语音。测速较快或缺少测速结果时默认使用 48 kHz 立体声。自动模式下，播放时连续测得立体声吞吐不足会切到语音省流，同一页面记住这次选择。手动勾选或取消优先，切换前先停止声音。每次重连后仍需点击“播放声音”。[语音省流验证](docs/verification/2026-11-20-m4-remote-audio.md#语音省流模式)
 
-接入会话音频设备的 Orca 也可借此在浏览器播放。Chromium 和 Firefox 已实测语音输出。[远程读屏声音验证](docs/verification/2026-11-21-m4-remote-orca.md)
+启动独立桌面时，可加 `--with-orca-runtime /path/to/runtime` 启用 Orca。该参数接受已准备的运行时目录，默认关闭。使用 `--session-profile` 时，Orca 偏好随会话配置保存。本地可通过 `--audio-socket` 指定 PulseAudio 兼容服务。没有配置或检测到 PulseAudio 服务时，使用默认 ALSA 设备。远程会话可合用 `--with-remote --with-remote-audio`，连接后通过「播放声音」听取播报。[远程读屏声音验证](docs/verification/2026-11-21-m4-remote-orca.md)
 
-隔离验证可显式准备并选择 Orca 43.1 兼容运行时，对照同一桌面和输入速度下的原版读屏结果。[准备与验证](dependencies/orca/README.md)
+该入口支持私有 X11 显示后端。原版 Orca 的同用户实例限制仍适用。需要复现 Orca 43.1 的历史兼容问题时，可另行准备兼容运行时。[准备与验证](dependencies/orca/README.md)
 
 麦克风回传默认关闭。启动时合用 `--with-remote --with-remote-microphone`，连接后点击「开启麦克风」并允许浏览器访问。远端应用默认从 `Luma_Remote_Microphone` 录音。关闭麦克风、切到其他标签页、锁屏或断开都会结束共享，恢复后须再次点击。可以同时启用桌面声音播放，两个方向各自开关。[麦克风回传验证](docs/verification/2026-11-20-m4-remote-audio.md#浏览器麦克风回传)
 
