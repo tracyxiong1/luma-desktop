@@ -36,6 +36,8 @@ parser.add_argument('--gtk-paste-reconnect', action='store_true',
                     help='reconnect RFB with Control held after Chromium takes focus and before each paste')
 parser.add_argument('--gtk-paste-source-delay-ms', type=int, default=0,
                     help='hold GTK stopped for this long after Chromium requests clipboard data')
+parser.add_argument('--gtk-paste-source-exit', action='store_true',
+                    help='after the compatibility checks, exit GTK during a pending Chromium paste')
 args = parser.parse_args()
 if args.gtk_paste_rounds < 1:
     parser.error('--gtk-paste-rounds must be positive')
@@ -47,6 +49,8 @@ if not 0 <= args.gtk_paste_source_delay_ms <= 5000:
     parser.error('--gtk-paste-source-delay-ms must be in 0..5000')
 if args.gtk_paste_source_delay_ms and not args.gtk_paste_trace:
     parser.error('--gtk-paste-source-delay-ms requires --gtk-paste-trace')
+if args.gtk_paste_source_exit and not args.gtk_paste_trace:
+    parser.error('--gtk-paste-source-exit requires --gtk-paste-trace')
 kind = 'compat-rfb' if args.remote_input else 'compat'
 run = ROOT / '.local/verification' / f"{kind}-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
 result = {'scope': 'One isolated software output; GTK 3, Qt Quick and sandboxed Chromium',
@@ -97,6 +101,17 @@ def trace_lines(client, offset):
 
 SET_SELECTION = re.compile(r'\.set_selection\(wl_data_source([@#]\d+),')
 RECEIVE_SELECTION = re.compile(r'wl_data_offer([@#]\d+)\.receive\("([^"]+)"')
+DECODER = json.JSONDecoder()
+
+
+def dom_event(line):
+    _, marker, data = line.partition('LUMA_PROBE_INPUT ')
+    if marker:
+        try:
+            event, _ = DECODER.raw_decode(data)
+        except ValueError:
+            return None  # The browser may still be appending the final log line.
+        return event
 
 
 def paste_trace(offsets, text):
@@ -109,7 +124,6 @@ def paste_trace(offsets, text):
     selected = None
     receive = None
     key = None
-    decoder = json.JSONDecoder()
     for line in chrome:
         if 'wl_data_device' in line and '.selection(' in line:
             match = re.search(r'\.selection\(wl_data_offer([@#]\d+)\)', line)
@@ -117,13 +131,8 @@ def paste_trace(offsets, text):
         request = RECEIVE_SELECTION.search(line)
         if request and request[1] == selected and request[2] in mimes:
             receive = request.groups()
-        if 'LUMA_PROBE_INPUT ' not in line:
-            continue
-        try:
-            event, _ = decoder.raw_decode(line.split('LUMA_PROBE_INPUT ',1)[1])
-        except ValueError:
-            continue  # The browser may still be appending the final log line.
-        if event.get('target') != 'entry' or not event['entryFocused'] or not event['documentFocused']:
+        event = dom_event(line)
+        if not event or event.get('target') != 'entry' or not event['entryFocused'] or not event['documentFocused']:
             continue
         if event['type']=='keydown' and event['code']=='KeyV':
             key = event
@@ -237,7 +246,7 @@ try:
             return wait(lambda: current if (current := control.request('metrics')['clipboard_generation']) > generation
                         else None, 'client owns clipboard')
 
-        def paste_with_stopped_source(chrome_window, source, generation, gesture, text):
+        def paste_with_stopped_source(chrome_window, source, generation, gesture, text, *, exit_source=False):
             assert source['pid'] == session['gtk_pid']
             pid = source['pid']
             source_stat = Path(f'/proc/{pid}/stat')
@@ -268,6 +277,9 @@ try:
                 assert not window('Luma Chromium | ' + text), 'the suspended source has not provided pasted bytes'
                 assert any(w['id'] == chrome_window and w['active'] for w in windows())
                 assert control.request('metrics')['clipboard_generation'] == generation
+                if exit_source:
+                    snapshot['before_exit_chromium_offset'] = (run/'chromium.log').stat().st_size
+                    signal.pidfd_send_signal(descriptor, signal.SIGKILL)
             finally:
                 try:
                     signal.pidfd_send_signal(descriptor, signal.SIGCONT)
@@ -494,6 +506,60 @@ try:
             denied = subprocess.run(['xdpyinfo'], env=bad_env, capture_output=True, timeout=5)
             assert denied.returncode != 0, 'X11 accepted a connection without the private cookie'
             record('X11 rejects connections without the session cookie')
+        if args.gtk_paste_source_exit:
+            paste_progress = dict(step='copy selection from the GTK source before it exits',
+                                  offsets={name: (run/f'{name}.log').stat().st_size for name in ('gtk', 'chromium')})
+            activate(gtk)
+            click_widget('gtk', 'Luma GTK Probe', 'entry')
+            ev('key', 'ctrl+a')
+            lost_text = 'GTK-source-exit'
+            type_text(lost_text, paced=True)
+            wait(lambda: client_state('gtk').get('text') == lost_text, 'the exiting source has the exact text')
+            generation = copy_selection()
+            activate(chrome)
+            original_text = 'Chromium-to-Qt'
+            title_prefix = 'Luma Chromium | '
+            target_title = title_prefix + original_text
+            wait(lambda: window(target_title), 'the original Chromium editor keeps its previous text')
+            paste_progress['step'] = 'retire GTK after Chromium has requested its data'
+            delayed = paste_with_stopped_source(chromium_identity[0], gtk, generation,
+                                                lambda: ev('key', 'ctrl+a', 'ctrl+v'), lost_text,
+                                                exit_source=True)
+            wait(lambda: all(w['id'] != source_id for w in windows()), 'the original GTK window is retired')
+            cleared = wait(lambda: current if (current := control.request('metrics')['clipboard_generation']) > generation
+                           else None, 'the dead GTK selection is retired')
+            wait(lambda: any('wl_data_device' in line and '.selection(nil)' in line
+                             for line in trace_lines('chromium', delayed['before_exit_chromium_offset'])),
+                 'the original Chromium client receives selection removal')
+            ev('key', 'End')
+            marker = 'Echo'
+            type_text(marker, paced=True)
+            recovered = wait(lambda: window(title_prefix + marker) or window(target_title + marker),
+                             'the pending paste does not block later input or insert stale data')
+            assert (recovered['id'], recovered['pid'], recovered['window_generation']) == chromium_identity
+            preserved = recovered['title'] == target_title + marker
+            if not preserved:
+                assert any(event['type'] == 'input' and event['target'] == 'entry' and event.get('value') == ''
+                           for line in trace_lines('chromium', delayed['before_exit_chromium_offset'])
+                           if (event := dom_event(line))), 'verify Chromium cleared the selected text on empty paste'
+
+            paste_progress['step'] = 'paste a new native selection into the original Chromium window'
+            activate(qt)
+            current_qt = next(w for w in windows() if w['id'] == qt['id'])
+            ev('mousemove', current_qt['x'] + 100, current_qt['y'] + 180, 'click', 1, 'key', 'ctrl+a')
+            replacement = 'Qt-after-source-exit'
+            type_text(replacement, paced=True)
+            wait(lambda: (run/'input.txt').read_text() == replacement, 'Notes holds the exact replacement text')
+            published = copy_selection()
+            activate(recovered)
+            ev('key', 'ctrl+a', 'ctrl+v')
+            actual = wait(lambda: window('Luma Chromium | ' + replacement), 'the original editor pastes a fresh offer')
+            assert (actual['id'], actual['pid'], actual['window_generation']) == chromium_identity
+            record('GTK exits during an actual pending Chromium paste and a fresh selection succeeds',
+                   requested_formats=delayed['requests'], selection_generations=[generation, cleared, published],
+                   chromium_window=actual['id'], selected_text_preserved=preserved,
+                   replacement=replacement)
+            paste_progress = None
         result['windows'] = windows()
         result['versions'] = {'gtk': '3.24.38', 'qt': '6.11.3',
                               'chromium': subprocess.check_output(['chromium', '--version'], text=True).strip(),
