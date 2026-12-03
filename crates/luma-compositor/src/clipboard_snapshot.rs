@@ -1,11 +1,8 @@
 use std::{os::fd::OwnedFd, sync::Arc, time::Instant};
 
-use smithay::{
-    reexports::wayland_server::backend::ObjectId,
-    wayland::selection::{
-        current_selection_mime_types, data_device, finish_deferred_clipboard_selection,
-        replace_destroyed_clipboard_selection, SelectionHandler, SelectionSource, SelectionTarget,
-    },
+use smithay::wayland::selection::{
+    current_selection_mime_types, data_device, finish_deferred_clipboard_selection,
+    replace_destroyed_clipboard_selection, SelectionHandler, SelectionSource, SelectionTarget,
 };
 
 use crate::{
@@ -18,12 +15,31 @@ use crate::{
 
 pub(crate) struct ClipboardSnapshot {
     generation: u64,
-    source: ObjectId,
+    source: SelectionSource,
     input_source: Option<InputSource>,
     queued: bool,
     deferred: bool,
+    empty_mimes: Vec<String>,
     reading: Vec<(String, ClipboardCapture)>,
     text: Vec<(String, Arc<str>)>,
+}
+
+impl ClipboardSnapshot {
+    fn poll(&mut self) {
+        self.reading
+            .retain_mut(|(mime, capture)| match capture.poll_text() {
+                Ok(Some(text)) => {
+                    if !text.is_empty() {
+                        self.text.push((mime.clone(), text.into()));
+                    } else {
+                        self.empty_mimes.push(mime.clone());
+                    }
+                    false
+                }
+                Ok(None) => true,
+                Err(()) => false,
+            });
+    }
 }
 
 impl Luma {
@@ -32,13 +48,17 @@ impl Luma {
             return false;
         }
         let Some(snapshot) = self.clipboard_snapshot.as_mut().filter(|snapshot| {
-            snapshot.generation == self.clipboard_generation
-                && snapshot.source == source.id()
-                && !snapshot.text.is_empty()
+            snapshot.generation == self.clipboard_generation && snapshot.source.id() == source.id()
         }) else {
             return false;
         };
         if !clipboard_formats_allowed(&source.mime_types()) {
+            return false;
+        }
+        // A one-shot source can send and exit before the next compositor tick.
+        // Keep text only when its pipe has already reached EOF and decoded successfully.
+        snapshot.poll();
+        if snapshot.text.is_empty() {
             return false;
         }
         let mimes: Vec<_> = snapshot.text.iter().map(|(mime, _)| mime.clone()).collect();
@@ -70,7 +90,7 @@ impl Luma {
         self.clipboard_snapshot.as_ref().is_some_and(|snapshot| {
             snapshot.queued
                 && snapshot.generation == self.clipboard_generation
-                && snapshot.source == source.id()
+                && snapshot.source.id() == source.id()
         })
     }
 
@@ -81,7 +101,7 @@ impl Luma {
         {
             return;
         }
-        let mimes: Vec<_> = TEXT_TYPES
+        let captured: Vec<_> = TEXT_TYPES
             .into_iter()
             .filter_map(|kind| {
                 mimes
@@ -90,16 +110,17 @@ impl Luma {
                     .cloned()
             })
             .collect();
-        if mimes.is_empty() {
+        if captured.is_empty() {
             return;
         }
         let generation = self.clipboard_generation;
         self.clipboard_snapshot = Some(ClipboardSnapshot {
             generation,
-            source: source.id(),
+            source: source.clone(),
             input_source: self.remote_input.input_source(),
             queued: true,
             deferred: true,
+            empty_mimes: Vec::new(),
             reading: Vec::new(),
             text: Vec::new(),
         });
@@ -107,8 +128,10 @@ impl Luma {
             if state.clipboard_generation != generation || state.session_locked() {
                 return;
             }
-            let reading: Vec<_> = mimes
+            let allowed = clipboard_formats_allowed(&source.mime_types());
+            let reading: Vec<_> = captured
                 .into_iter()
+                .filter(|_| allowed)
                 .filter_map(|mime| {
                     let capture = state.request_clipboard_capture(&mime, MAX_BYTES).ok()?;
                     Some((mime, capture))
@@ -137,29 +160,34 @@ impl Luma {
             }
             // The sole current generation owns these size-bounded reads. Keep waiting
             // for a slow source until it writes, is replaced, retires, or the seat locks.
-            snapshot
-                .reading
-                .retain_mut(|(mime, capture)| match capture.poll_text() {
-                    Ok(Some(text)) => {
-                        snapshot.text.push((mime.clone(), text.into()));
-                        false
-                    }
-                    Ok(None) => true,
-                    Err(()) => false,
-                });
+            snapshot.poll();
             if snapshot.reading.is_empty() {
                 if snapshot.deferred {
                     snapshot.deferred = false;
-                    ready = Some((snapshot.source.clone(), snapshot.input_source));
+                    let mimes = snapshot.source.mime_types();
+                    if !clipboard_formats_allowed(&mimes) {
+                        snapshot.text.clear();
+                    }
+                    let advertise = !mimes.iter().all(|mime| snapshot.empty_mimes.contains(mime));
+                    ready = Some((snapshot.source.id(), snapshot.input_source, advertise));
                 }
                 if snapshot.text.is_empty() {
                     self.clipboard_snapshot = None;
                 }
             }
         }
-        if let Some((source, input_source)) = ready {
-            if finish_deferred_clipboard_selection(&self.display_handle, &self.seat, &source, true)
-            {
+        if let Some((source, input_source, advertise)) = ready {
+            if finish_deferred_clipboard_selection(
+                &self.display_handle,
+                &self.seat,
+                &source,
+                advertise,
+            ) {
+                if !advertise {
+                    self.new_selection(SelectionTarget::Clipboard, None, self.seat.clone());
+                    self.clipboard_retired_generation = Some(self.clipboard_generation);
+                    return;
+                }
                 let mimes = current_selection_mime_types(&self.seat, SelectionTarget::Clipboard);
                 if input_source == self.remote_input.input_source() {
                     self.observe_remote_clipboard_selection(mimes.as_deref());
@@ -189,7 +217,7 @@ impl Luma {
                     && finish_deferred_clipboard_selection(
                         &self.display_handle,
                         &self.seat,
-                        &snapshot.source,
+                        &snapshot.source.id(),
                         false,
                     ))
             {
@@ -209,7 +237,7 @@ impl Luma {
         if self
             .clipboard_snapshot
             .as_ref()
-            .is_some_and(|snapshot| snapshot.source == source.id())
+            .is_some_and(|snapshot| snapshot.source.id() == source.id())
         {
             self.deliver_clipboard_snapshot(self.clipboard_generation, mime, fd)
         } else {
@@ -230,6 +258,7 @@ impl Luma {
                 generation == snapshot.generation
                     && generation == self.clipboard_generation
                     && !self.session_locked()
+                    && clipboard_formats_allowed(&snapshot.source.mime_types())
             })
             .and_then(|snapshot| snapshot.text.iter().find(|(kind, _)| kind == mime));
         if let Some((_, text)) = text {

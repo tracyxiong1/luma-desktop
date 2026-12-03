@@ -287,7 +287,15 @@ impl ClipboardCapture {
     }
 
     pub(crate) fn poll_text(&mut self) -> Result<Option<String>, ()> {
-        self.poll_bytes()?.map(clipboard_text).transpose()
+        self.poll_bytes()?
+            .map(|bytes| {
+                if bytes.is_empty() {
+                    Ok(String::new())
+                } else {
+                    clipboard_text(bytes)
+                }
+            })
+            .transpose()
     }
 
     fn ready_bytes(&mut self, now: Instant) -> Result<Option<Vec<u8>>, ()> {
@@ -562,13 +570,15 @@ impl Luma {
         mime: &str,
         write: OwnedFd,
     ) -> Result<(), &'static str> {
+        let Some(write) = self.deliver_clipboard_snapshot(self.clipboard_generation, mime, write)
+        else {
+            return Ok(());
+        };
         let owner = data_device::current_data_device_selection_userdata(&self.seat)
             .as_deref()
             .cloned();
-        if let Some(SelectionOwner::Snapshot(generation)) = owner {
-            return self
-                .deliver_clipboard_snapshot(generation, mime, write)
-                .map_or(Ok(()), |_| Err("clipboard_unavailable"));
+        if matches!(owner, Some(SelectionOwner::Snapshot(_))) {
+            return Err("clipboard_unavailable");
         }
         if let Some(SelectionOwner::Xwayland { xwm, .. }) = owner {
             let xwm = self

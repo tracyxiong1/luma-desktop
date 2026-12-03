@@ -575,15 +575,16 @@ impl XwmHandler for Luma {
                     self.deliver_history_entry(id, &mime_type, fd);
                     return;
                 }
-                Some(SelectionOwner::Snapshot(generation)) => {
-                    let _ = self.deliver_clipboard_snapshot(generation, &mime_type, fd);
-                    return;
-                }
                 _ => {}
             }
         }
         let result = match target {
             SelectionTarget::Clipboard => {
+                let Some(fd) =
+                    self.deliver_clipboard_snapshot(self.clipboard_generation, &mime_type, fd)
+                else {
+                    return;
+                };
                 data_device::request_data_device_client_selection(&self.seat, mime_type, fd)
                     .map_err(|error| error.to_string())
             }

@@ -94,18 +94,12 @@ impl SelectionHandler for Luma {
         let mut mimes = source.as_ref().map(SelectionSource::mime_types);
         match target {
             SelectionTarget::Clipboard => {
-                let copy = self.clipboard_copy.take();
-                // GTK can advertise more formats by publishing the same source again in this dispatch.
-                let snapshot = source.filter(|source| {
-                    copy.as_ref()
-                        .is_some_and(|copy| copy.matches_publication(source, self))
-                        || self.clipboard_snapshot_queued_for(source)
-                });
+                self.clipboard_copy = None;
                 self.clipboard_snapshot = None;
                 self.clipboard_retired_generation = None;
                 self.clipboard_generation += 1;
                 self.observe_history_selection(mimes.as_deref());
-                if let (Some(source), Some(mimes)) = (snapshot, mimes.as_deref()) {
+                if let (Some(source), Some(mimes)) = (source, mimes.as_deref()) {
                     self.capture_clipboard_snapshot(source, mimes);
                 }
                 if self.clipboard_snapshot.is_some() {

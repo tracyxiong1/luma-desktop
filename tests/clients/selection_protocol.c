@@ -470,11 +470,20 @@ static void command(char *line) {
             snprintf(command_error, sizeof command_error, "clear requires a real focused key/button press");
         else
             wl_data_device_set_selection(device, NULL, input_serial);
-    } else if (!strcmp(words[0], "retire-source") && count == 1) {
+    } else if ((!strcmp(words[0], "retire-source") || !strcmp(words[0], "send-and-retire")) && count == 1) {
         struct source *source = current_source;
         if (!source || !source->object)
             snprintf(command_error, sizeof command_error, "no current clipboard source");
         else {
+            if (!strcmp(words[0], "send-and-retire")) {
+                held_send_mime[0] = 0;
+                for (int i = 0; i < MAX_SENDS; i++) {
+                    if (!sends[i].active || sends[i].source != source) continue;
+                    send_pump(&sends[i]);
+                    if (!sends[i].done)
+                        snprintf(command_error, sizeof command_error, "the send could not finish in one dispatch");
+                }
+            }
             /* An already received send descriptor outlives its Wayland source. */
             wl_data_source_destroy(source->object);
             source->object = NULL;

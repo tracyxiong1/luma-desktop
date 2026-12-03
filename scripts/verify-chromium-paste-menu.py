@@ -26,7 +26,7 @@ POPUP = re.compile(r'(xdg_popup[@#]\d+)\.configure\((-?\d+), (-?\d+), (\d+), (\d
 REQUEST = re.compile(r'wl_data_offer[@#]\d+\.receive\(')
 
 
-def exercise(desk, source, result, exposed_control, late_copy, retirement_control):
+def exercise(desk, source, result, exposed_control, late_copy, retirement_control, ordinary_publication):
     run, session, control = desk.run, desk.session, desk.control
     trace = run / 'chromium.log'
     payload = run / 'copy.txt'
@@ -53,7 +53,8 @@ def exercise(desk, source, result, exposed_control, late_copy, retirement_contro
     def clipboard_generation():
         return control.request('metrics')['clipboard_generation']
 
-    def publish(shortcut, contents=payload):
+    def publish(contents=payload):
+        shortcut = 'Tab' if ordinary_publication else 'ctrl+c'
         activate(probe)
         focused = source.wait(lambda s: s if s['keyboard_focus'] else None, 'source has keyboard focus', 3)
         desk.send('key', shortcut)
@@ -63,14 +64,14 @@ def exercise(desk, source, result, exposed_control, late_copy, retirement_contro
         publication = source.command('offer', MIME, contents)['source']['generation']
         generation = wait(lambda: current if (current := clipboard_generation()) > before else None,
                           'current source is accepted')
-        if shortcut == 'ctrl+c':
+        if not (ordinary_publication and exposed_control):
             source.wait(lambda s: any(job['source_generation'] == publication and job['active']
                                       for job in s['send']['transfers']),
                         'compositor starts reading the new clipboard', 3)
         return generation
 
     def publish_ready():
-        generation = publish('ctrl+c')
+        generation = publish()
         source.command('resume-send')
         offset = trace.stat().st_size
         activate(chrome)
@@ -120,7 +121,7 @@ def exercise(desk, source, result, exposed_control, late_copy, retirement_contro
     desk.send('type', '--clearmodifiers', original)
     chrome = wait(lambda: window('Luma Chromium | ' + original), 'original editor contains its selection text')
 
-    generation = publish('ctrl+c')
+    generation = publish()
     offset = trace.stat().st_size
     activate(chrome)
     before = wait(lambda: offered(offset), 'browser sees the selection state before opening its menu')
@@ -160,7 +161,7 @@ def exercise(desk, source, result, exposed_control, late_copy, retirement_contro
     close_menu(menu)
     record('the reopened menu pastes the completed copy into the original editor', window=chrome['id'])
 
-    generation = publish('ctrl+c')
+    generation = publish()
     offset = trace.stat().st_size
     activate(chrome)
     wait(lambda: offered(offset) == 'nil', 'the replacement remains private while it is incomplete')
@@ -221,14 +222,44 @@ def exercise(desk, source, result, exposed_control, late_copy, retirement_contro
     assert editor_state(run, 'chromium', window('Luma Chromium |'))['text'] == original
     record('explicitly clearing the clipboard removes the completed copy')
 
+    if ordinary_publication:
+        generation = publish()
+        offset = trace.stat().st_size
+        activate(chrome)
+        wait(lambda: offered(offset) == 'nil', 'the incomplete source stays private')
+        source.command('abort-send')
+        wait(lambda: clipboard_generation() > generation, 'a confirmed empty selection is cleared')
+        assert offered(offset) == 'nil' and source.state()['send']['active'] == 0
+        menu = open_menu('empty-source-menu.png')
+        click_paste(menu)
+        close_menu(menu)
+        assert not REQUEST.search(events(menu[0]))
+        assert editor_state(run, 'chromium', window('Luma Chromium |'))['text'] == original
+        record('a live source that finishes with no bytes never advertises a Paste action')
+
+        generation = publish()
+        offset = trace.stat().st_size
+        activate(chrome)
+        wait(lambda: offered(offset) == 'nil', 'the one-shot offer is initially private')
+        source.command('send-and-retire')
+        source.command('sync')
+        wait(lambda: clipboard_generation() > generation and offered(offset) not in (None, 'nil'),
+             'bytes delivered in the same dispatch as retirement become available')
+        menu = open_menu('one-shot-menu.png')
+        click_paste(menu)
+        close_menu(menu)
+        wait(lambda: window('Luma Chromium | ' + text), 'the editor pastes the exact one-shot copy')
+        record('the one-shot source can finish its send and retire in the same dispatch')
+        seed_editor()
+
     if late_copy:
-        stale = publish('ctrl+c')
+        stale = publish()
         stale_source = source.state()['source']['generation']
         time.sleep(1.25)
         replacement = run / 'replacement.txt'
         newer_text = 'New copy replaces the paused source'
         replacement.write_text(newer_text)
-        current_generation = publish('ctrl+c', replacement)
+        current_generation = publish(replacement)
         assert current_generation > stale
         source.command('resume-send')
         source.wait(lambda s: any(job['source_generation'] == stale_source and not job['active']
@@ -271,13 +302,16 @@ def main():
                         help='keep the source paused past the former one-second snapshot deadline')
     parser.add_argument('--retirement-control', action='store_true',
                         help='reproduce empty Paste after source retirement on an older build')
+    parser.add_argument('--ordinary-publication', action='store_true',
+                        help='publish text without using a clipboard shortcut in the source')
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='chromium-paste-menu-', dir=ROOT / '.local/verification'))
     print(base, flush=True)
     run, home = base / 'session', base / 'home'
     home.mkdir()
     launch = SESSION['launch']
-    result = {'passed': False, 'checks': [], 'remote_input': args.remote_input}
+    result = {'passed': False, 'checks': [], 'remote_input': args.remote_input,
+              'ordinary_publication': args.ordinary_publication}
     if args.installed_bundle:
         _, bundle, launch = SESSION['installed_launch'](*args.installed_bundle)
         result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'payload')}
@@ -292,7 +326,7 @@ def main():
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
                     exercise(SESSION['Desktop'](run, session, control, remote), source, result,
-                             args.exposed_control, args.late_copy, args.retirement_control)
+                             args.exposed_control, args.late_copy, args.retirement_control, args.ordinary_publication)
                 finally:
                     if remote:
                         remote.close(control)

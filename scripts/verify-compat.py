@@ -40,12 +40,16 @@ parser.add_argument('--gtk-paste-source-delay-ms', type=int, default=0,
                     help='hold GTK stopped for this long after Chromium requests clipboard data')
 parser.add_argument('--gtk-paste-source-exit', action='store_true',
                     help='after the compatibility checks, exit GTK during a pending Chromium paste')
+parser.add_argument('--gtk-copy-by-menu', action='store_true',
+                    help='use the native GTK entry Copy menu item in the GTK source-exit check')
 parser.add_argument('--require-gtk-paste-snapshot', action='store_true',
                     help='require a completed clipboard snapshot in the GTK source-exit check')
 parser.add_argument('--require-retained-gtk-copy', action='store_true',
                     help='require a second successful paste after the prepared GTK source exits')
 parser.add_argument('--clipboard-retire-before-eof', action='store_true',
                     help='retire the Wayland offer while its pending Chromium paste pipe remains open')
+parser.add_argument('--uncached-source-marker', action='store_true',
+                    help='mark the direct-transfer control as sensitive to keep it outside clipboard preflight')
 parser.add_argument('--require-clipboard-paste-guard', action='store_true',
                     help='verify Chromium keyboard protection during acquisition and after selection loss')
 parser.add_argument('--require-uncached-paste-preservation', action='store_true',
@@ -67,12 +71,16 @@ if args.gtk_paste_source_delay_ms and not args.gtk_paste_trace:
     parser.error('--gtk-paste-source-delay-ms requires --gtk-paste-trace')
 if args.gtk_paste_source_exit and not args.gtk_paste_trace:
     parser.error('--gtk-paste-source-exit requires --gtk-paste-trace')
+if args.gtk_copy_by_menu and not args.gtk_paste_source_exit:
+    parser.error('--gtk-copy-by-menu requires --gtk-paste-source-exit')
 if args.require_gtk_paste_snapshot and not args.gtk_paste_source_exit:
     parser.error('--require-gtk-paste-snapshot requires --gtk-paste-source-exit')
 if args.require_retained_gtk_copy and not args.require_gtk_paste_snapshot:
     parser.error('--require-retained-gtk-copy requires --require-gtk-paste-snapshot')
 if args.clipboard_retire_before_eof and (not args.gtk_paste_trace or args.gtk_paste_source_exit):
     parser.error('--clipboard-retire-before-eof requires --gtk-paste-trace and its own clipboard session')
+if args.uncached_source_marker and not args.clipboard_retire_before_eof:
+    parser.error('--uncached-source-marker requires --clipboard-retire-before-eof')
 if args.require_clipboard_paste_guard and not args.clipboard_retire_before_eof:
     parser.error('--require-clipboard-paste-guard requires --clipboard-retire-before-eof')
 if args.require_uncached_paste_preservation and not args.clipboard_retire_before_eof:
@@ -652,7 +660,7 @@ try:
             payload = run / 'pending-clipboard.txt'
             payload.write_text('Clipboard from the controlled source')
 
-            def publish_held_offer(source, probe, path, shortcut='Tab'):
+            def publish_held_offer(source, probe, path, shortcut='Tab', markers=()):
                 activate(probe)
                 focused = source.wait(lambda value: value if value['keyboard_focus'] else None,
                                       'the selection fixture receives keyboard focus')
@@ -661,7 +669,7 @@ try:
                             'the selection fixture receives a new input serial')
                 previous = control.request('metrics')['clipboard_generation']
                 source.command('hold-send', mime)
-                source.command('offer', mime, path)
+                source.command('offer', mime, path, *markers)
                 wait(lambda: control.request('metrics')['clipboard_generation'] > previous, 'the clipboard changes')
 
             def blocked_pastes():
@@ -671,7 +679,8 @@ try:
                 return {job['id'] for job in state['send']['transfers'] if job['active']}
 
             def begin_held_paste(source, probe, text):
-                publish_held_offer(source, probe, payload)
+                markers = ('application/x-luma-sensitive',) if args.uncached_source_marker else ()
+                publish_held_offer(source, probe, payload, markers=markers)
                 activate(window(prefix + text))
                 offset = (run/'chromium.log').stat().st_size
                 ev('key', 'ctrl+a', 'ctrl+v')
@@ -791,7 +800,7 @@ try:
                    chromium_offer_destroyed_before_eof=destroyed_before_eof,
                    initial_pending_requests=len(pending), open_requests_before_eof=len(open_sends),
                    bytes_before_eof=sum(job['bytes'] for job in send['transfers'] if job['active']),
-                   selected_text_preserved=preserved)
+                   selected_text_preserved=preserved, sensitive_source=args.uncached_source_marker)
             existing = recovered['title'].removeprefix(prefix)
             offset = (run/'chromium.log').stat().st_size
             blocked = blocked_pastes()
@@ -831,7 +840,22 @@ try:
             lost_text = 'GTK-source-exit'
             type_text(lost_text, paced=True)
             wait(lambda: client_state('gtk').get('text') == lost_text, 'the exiting source has the exact text')
-            generation = copy_selection()
+            if args.gtk_copy_by_menu:
+                previous = control.request('metrics')['clipboard_generation']
+                offset = (run/'gtk.log').stat().st_size
+                ev('key', 'ctrl+a', 'shift+F10')
+                wait(lambda: any(re.search(r'xdg_popup[@#]\d+\.configure\(', line)
+                                 for line in trace_lines('gtk', offset)), 'GTK entry context menu is open')
+                capture(session['display'], session['xauthority'], run/'gtk-copy-menu.png')
+                # GTK's entry menu starts with Cut and Copy. Select Copy using the menu itself.
+                ev('key', 'Home', 'Down', 'Return')
+                wait(lambda: any(SET_SELECTION.search(line) for line in trace_lines('gtk', offset)),
+                     'the GTK menu item publishes the clipboard')
+                assert client_state('gtk')['text'] == lost_text, 'Copy leaves the entry unchanged'
+                generation = control.request('metrics')['clipboard_generation']
+                assert generation > previous
+            else:
+                generation = copy_selection()
             snapshot_formats = control.request('metrics').get('clipboard_snapshot_formats', 0)
             if args.require_gtk_paste_snapshot:
                 snapshot_formats = wait(
@@ -899,7 +923,7 @@ try:
                    selection_generations=[generation, retired['clipboard_generation'], published],
                    chromium_window=actual['id'], selected_text_preserved=preserved,
                    delivered_while_stopped=from_snapshot, snapshot_formats_before_stop=snapshot_formats,
-                   retained_after_exit=retained,
+                   retained_after_exit=retained, copy_method='menu' if args.gtk_copy_by_menu else 'shortcut',
                    replacement=replacement)
             paste_progress = None
         result['windows'] = windows()
