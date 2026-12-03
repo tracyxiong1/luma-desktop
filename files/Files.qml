@@ -2096,7 +2096,8 @@ ApplicationWindow {
             }
             Rectangle {
                 id: sidebar
-                parent: root.compactWidth ? placesDrawer.contentItem : sidebarSlot
+                // Keep the focused drawer content in its focus scope until the exit finishes.
+                parent: root.compactWidth || placesDrawer.visible ? placesDrawer.contentItem : sidebarSlot
                 anchors.fill: parent
                 Accessible.name: "Favorite folders and locations"
                 color: theme.tokens.colors.sidebar
