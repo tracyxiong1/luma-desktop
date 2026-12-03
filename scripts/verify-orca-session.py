@@ -27,6 +27,19 @@ def environment(pid):
     return dict(os.fsdecode(pair).split('=', 1) for pair in raw.split(b'\0') if b'=' in pair)
 
 
+def verify_compatibility(session, state, recipe):
+    runtime = Path(session['runtime'])/'orca-compat'
+    assert state['runtime'] == str(runtime), state
+    patched = {str(path): digest(runtime/path) for path in recipe.patched}
+    assert patched == {str(path): sha for path, sha in recipe.patched.items()}
+    if state['orca_pid'] is not None:
+        reader_env = environment(state['orca_pid'])
+        assert reader_env['PYTHONPATH'] == str(runtime/'usr/lib/python3/dist-packages')
+        assert reader_env['DBUS_SESSION_BUS_ADDRESS'] == session['dbus_address']
+        assert reader_env['SPEECHD_ADDRESS'] == f'unix_socket:{runtime.parent / "speech.sock"}'
+    return dict(runtime=str(runtime), version=recipe.version, patched=patched)
+
+
 def amplitude(fd):
     samples = array('h')
     try:
@@ -162,9 +175,7 @@ def exercise(base, product, launch, flags, runtime, *, remote, audio, via_settin
             assert reader_env['SPEECHD_ADDRESS'] == f'unix_socket:{speech_socket}'
             assert reader_env['PYTHONPATH'] == str(expected_runtime/'usr/lib/python3/dist-packages')
             if compatibility:
-                patched = {str(path): digest(expected_runtime/path) for path in compatibility.patched}
-                assert patched == {str(path): sha for path, sha in compatibility.patched.items()}
-                result['session_compatibility'] = dict(version=compatibility.version, patched=patched)
+                result['session_compatibility'] = verify_compatibility(session, state, compatibility)
             assert environment(dispatcher)['PULSE_SERVER'] == audio.client_environment()['PULSE_SERVER']
             result['private_session'] = True
             files = desktop.open_app('Files', 'org.luma.Files')
@@ -214,7 +225,7 @@ def exercise(base, product, launch, flags, runtime, *, remote, audio, via_settin
     result['retired'] = True
 
 
-def exercise_core_recovery(base, launch, flags, *, remote, audio, result):
+def exercise_core_recovery(base, launch, flags, runtime, *, remote, audio, compatibility, result):
     run, home = base/'session', base/'home'
     home.mkdir(mode=0o700, parents=True)
     initial_enabled = not remote
@@ -288,10 +299,15 @@ def exercise_core_recovery(base, launch, flags, *, remote, audio, result):
         result['initial_enabled'] = initial_enabled
         result['recoveries'] = []
         enabled = initial_enabled
+        if compatibility:
+            initial = wait(lambda: read_enabled(enabled), 'the original generation reports its reader choice')
+            result['initial_compatibility'] = verify_compatibility(current, initial, compatibility)
         for generation in (2, 3):
             before = wait(lambda: read_enabled(enabled), 'the original generation reports its reader choice')
             with desktop_for(current) as desktop:
                 reader = update_choice(desktop, enabled, not enabled)
+            if compatibility:
+                previous = Path(verify_compatibility(current, reader, compatibility)['runtime'])
             enabled = not enabled
             current = replace_core(process, current, generation)
             published = current['screen_reader']
@@ -305,7 +321,12 @@ def exercise_core_recovery(base, launch, flags, *, remote, audio, result):
                         assert fresh[field] != prior and not Path(f'/proc/{prior}').exists()
             socket = Path(current['runtime']) / 'speech.sock'
             assert socket.is_socket() is enabled
-            result['recoveries'].append(dict(generation=generation, enabled=enabled))
+            recovery = dict(generation=generation, enabled=enabled)
+            result['recoveries'].append(recovery)
+            if compatibility:
+                assert not previous.exists()
+                recovery['compatibility'] = verify_compatibility(current, fresh, compatibility)
+                recovery['previous_runtime_removed'] = True
             if enabled:
                 with desktop_for(current) as desktop:
                     result['files_focus_peak'] = verify_audio(desktop, current)
@@ -313,6 +334,10 @@ def exercise_core_recovery(base, launch, flags, *, remote, audio, result):
     for field in ('orca_pid', 'speech_dispatcher_pid'):
         if fresh[field] is not None:
             assert not Path(f'/proc/{fresh[field]}').exists()
+    if compatibility:
+        assert not Path(recovery['compatibility']['runtime']).exists()
+        assert mismatched_source(runtime, compatibility) is None
+        result['compatibility_retired'] = True
     result['retired'] = True
 
 
@@ -455,18 +480,20 @@ def main():
     runtime, report = args.runtime.resolve(), args.report.resolve()
     compatibility = None
     if args.expect_session_compat:
-        if args.core_recovery or args.shutdown_order:
-            parser.error('--expect-session-compat applies to the standard and --settings checks')
+        if args.shutdown_order:
+            parser.error('--expect-session-compat is unavailable with --shutdown-order')
         compatibility = find_recipe(runtime)
         if compatibility is None or mismatched_source(runtime, compatibility):
             parser.error('--expect-session-compat requires a matching stock runtime')
     report.mkdir(mode=0o700, parents=True)
     product, launch, profile = ROOT, SESSION['launch'], 'release'
-    result = {'runtime': str(runtime), 'native': {}, 'authenticated_rfb': {}}
+    result = {'runtime': str(runtime), 'native': {}, 'authenticated_rfb': {},
+              'verifier_sha256': digest(Path(__file__))}
     if args.installed_bundle:
         product, bundle, launch = SESSION['installed_launch'](*args.installed_bundle)
         profile = bundle['profile']
         result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
+        result['bundle']['payload_sha256'] = bundle['payload']['sha256']
     try:
         flags = ('--profile', profile)
         home = report/'disabled-home'
@@ -487,10 +514,11 @@ def main():
             return
         if args.core_recovery:
             with native_audio(report/'native-audio.log') as audio:
-                exercise_core_recovery(report/'native', launch, flags, remote=False, audio=audio, result=result['native'])
+                exercise_core_recovery(report/'native', launch, flags, runtime, remote=False, audio=audio,
+                                       compatibility=compatibility, result=result['native'])
             remote_flags = ('--profile', profile, '--orca-runtime', str(runtime))
-            exercise_core_recovery(report/'remote', launch, remote_flags, remote=True, audio=None,
-                                   result=result['authenticated_rfb'])
+            exercise_core_recovery(report/'remote', launch, remote_flags, runtime, remote=True, audio=None,
+                                   compatibility=compatibility, result=result['authenticated_rfb'])
             result['passed'] = True
             return
         with native_audio(report/'native-audio.log') as audio:
