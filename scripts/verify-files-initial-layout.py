@@ -718,18 +718,25 @@ def exercise_compact_primary(desk, folder, tokens, result, orca):
     assert wide['places']['x'] + wide['places']['width'] <= wide['listing']['x'], wide
     result['checks'].append('Places fits the compact drawer and returns to the left of the wide file list')
     wait(lambda: ui()['listingFocused'], 'expansion with Places open returns keyboard focus to the original file list')
+    # Let Orca handle the focus event before a second client traverses the tree.
+    speech_error = None
+    if orca:
+        try:
+            result['expanded_list_speech'] = orca.hear(speech_mark, 'Files in this folder', timeout=12)
+        except (AssertionError, RuntimeError) as error:
+            speech_error = error
+            result['expanded_list_speech_error'] = str(error)
+        else:
+            result['checks'].append('Orca announces the file list after the drawer closes on expansion')
+        finally:
+            result['expanded_list_utterances'] = list(orca.utterances_since(speech_mark))
+
     probe_dir = desk.run/'places-atspi'
     probe_dir.mkdir()
     actor = Accessibility(desk.session, probe_dir)
     try:
         wait(lambda: actor.request('retarget', pid=window['pid']), 'the original Files AT-SPI application is available')
         result['expanded_list_focus'] = actor.node('Files in this folder', 'list', focused=True)
-        if orca:
-            try:
-                result['expanded_list_speech'] = orca.hear(speech_mark, 'Files in this folder', timeout=12)
-            finally:
-                result['expanded_list_utterances'] = list(orca.utterances_since(speech_mark))
-            result['checks'].append('Orca announces the file list after the drawer closes on expansion')
         check_place_status(actor, 'wide')
     finally:
         actor.close()
@@ -740,6 +747,8 @@ def exercise_compact_primary(desk, folder, tokens, result, orca):
     desk.send('key', 'Return')
     wait(lambda: at(created) and ui()['listingFocused'], 'the first Enter after expansion opens the originally selected folder')
     result['checks'].append('expanding with Places open restores keyboard focus and opens the original selection with Enter')
+    if speech_error is not None:
+        raise speech_error
 
 
 def main():
