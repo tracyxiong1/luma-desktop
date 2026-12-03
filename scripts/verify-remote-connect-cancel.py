@@ -18,8 +18,9 @@ from playwright.sync_api import expect, sync_playwright
 from browser_fixture import BrowserFixture
 from control_client import ControlClient
 from network_fault import FaultProxy
-from validation import wait
+from validation import path_identity, wait
 from validation_dock import activate_window_menu, open_window_menu
+from validation_ime import editor_state
 from validation_launch import build_fixture
 from validation_shell_supervision import replace_shell
 
@@ -339,6 +340,128 @@ def lose_active_connection(desk, browser, proxy, link, result):
     wait(lambda: note.read_text() == 'before fresh', 'the new lease types lowercase into the original editor')
     wait(neutral, 'the new lease releases its input normally')
     result['checks'].append(dict(case='keyboard_reconnect_restores_the_original_editor_with_lowercase_input'))
+
+
+def lose_preedit(desk, browser, proxy, link, result):
+    page, run, session, control = desk.page, desk.run, desk.session, desk.control
+    page.goto(link)
+    desk.ready()
+    browser.focus()
+    page.locator('#resize').check()
+
+    def fractional_output():
+        state = control.state()['state']
+        output = state['output_canvas'] or state['outputs'][0]
+        pixels = page.locator('canvas').evaluate('c => [c.width, c.height]')
+        result['output'] = dict(scale=output['scale'], pixels=pixels, configuration=output['configuration_id'])
+        return (output['scale'] == 1.5 and pixels == [output['physical_width'], output['physical_height']]
+                and output['configuration_id'] == output['presented_configuration_id'])
+
+    wait(fractional_output, 'the browser presents the fractional scale', 15)
+    assert page.evaluate('devicePixelRatio') == result['output']['scale']
+
+    ime_env = dict(os.environ, DBUS_SESSION_BUS_ADDRESS=session['dbus_address'],
+                   XDG_RUNTIME_DIR=session['runtime'], WAYLAND_DISPLAY=session['wayland_display'])
+
+    def mode():
+        return subprocess.check_output(['/usr/bin/fcitx5-remote'], env=ime_env, timeout=3, text=True).strip()
+
+    def select_mode(wanted):
+        previous = wait(lambda: value if (value := mode()) in ('1', '2') else None, 'Fcitx reports an input mode')
+        if previous != wanted:
+            page.locator('#ime').click()
+            wait(lambda: mode() == wanted, 'the browser IME control selects the requested mode')
+
+    def identity(window):
+        return (window['id'], window['pid'], window['window_generation'])
+
+    def keyboard_released():
+        metrics = control.request('metrics')
+        gate = metrics['ime_gate']
+        return (not metrics['keyboard_pressed_count'] and not metrics['keyboard_ctrl']
+                and not gate['pending_keys'] and not gate['suppressed_keys'])
+
+    for toolkit, key, point in (('qt', 'demo_pid', (100, 180)), ('gtk', 'gtk_pid', None),
+                                ('chromium', 'chromium_pid', (120, 150))):
+        result['toolkit_in_progress'] = toolkit
+        pid = session[key]
+
+        def window():
+            return next((row for row in control.state()['state']['windows']
+                         if row['pid'] == pid and row['mapped'] and row['buffer']), None)
+
+        def editor():
+            return editor_state(run, toolkit, window())
+
+        def snapshot():
+            target = window()
+            observed = {'editor': editor(), 'active': target['active'], 'popups': target['input_popups']}
+            result['last_editor'] = observed
+            return observed
+
+        def clean(text):
+            observed = snapshot()
+            return (observed['editor'].get('text') == text and not observed['editor'].get('preedit')
+                    and not observed['popups'])
+
+        original = wait(window, f'the original {toolkit} window maps')
+        assert original['backend'] == 'wayland'
+        name = original['app_id'] or original['title']
+        desk.focus_window(name)
+        if toolkit == 'gtk':
+            x, y, width, height = wait(lambda: CLIPBOARD['READ'](run/'gtk-geometry.json').get('entry'),
+                                       'the main GTK editor publishes its geometry')
+            point = (x + width / 2, y + height / 2)
+        desk.click_window(name, *point)
+        wait(lambda: window()['active'] and control.state()['state']['input_method_keyboard_grabbed'],
+             f'{toolkit} focuses the editor and Fcitx grabs the keyboard')
+        select_mode('1')
+        page.keyboard.press('Control+a')
+        page.keyboard.type('before')
+        wait(lambda: clean('before'), f'{toolkit} receives the initial committed text')
+        select_mode('2')
+        page.keyboard.type('ceshi', delay=40)
+        candidate = wait(lambda: observed if (observed := snapshot())['editor'].get('preedit', '').replace(' ', '')
+                         == 'ceshi' and observed['popups'] else None, f'{toolkit} displays real Chinese candidates')
+        wait(keyboard_released, 'the old connection has delivered the composition key releases')
+
+        active = desk.owner()
+        relay = proxy.latest()
+        relay['blocked'] = {'up', 'down'}
+        try:
+            expect(page.locator('body')).to_have_attribute('data-state', 'lost', timeout=12000)
+            fenced = wait(lambda: state if (state := desk.owner())['phase'] == 'fenced' else None,
+                          'transport loss retires the old browser lease')
+            assert fenced['terminal_count'] == active['expected_terminal']
+            wait(lambda: clean('before') and keyboard_released(),
+                 f'{toolkit} drops the abandoned composition while still disconnected')
+            assert identity(window()) == identity(original)
+        finally:
+            relay['blocked'] = set()
+
+        expect(page.locator('#reconnect')).to_be_focused()
+        page.keyboard.press('Enter')
+        desk.ready()
+        owner = desk.owner()
+        assert owner['lease_generation'] > active['lease_generation'] and owner['terminal_count'] == fenced['terminal_count']
+        wait(lambda: window()['active'] and clean('before'), f'{toolkit} restores clean focus to the original editor')
+        expect(page.locator('canvas')).to_be_focused()
+        page.keyboard.press('Space')
+        wait(lambda: clean('before '), f'{toolkit} inserts one space without accepting the abandoned candidate')
+        select_mode('2')
+        page.keyboard.type('nihao', delay=40)
+        wait(lambda: editor().get('preedit', '').replace(' ', '') == 'nihao' and window()['input_popups'],
+             f'{toolkit} produces a new composition in the original editor')
+        page.keyboard.press('Space')
+        wait(lambda: clean('before 你好') and keyboard_released(), f'{toolkit} commits the new candidate exactly once')
+        assert identity(window()) == identity(original)
+        assert CLIPBOARD['READ'](run/'session.json')['ime_pid'] == session['ime_pid']
+        result['checks'].append(dict(case='transport_loss_discards_preedit_in_the_original_editor', toolkit=toolkit,
+                                     original=identity(original), abandoned=candidate['editor']['preedit'],
+                                     old_lease=active['lease_generation'], new_lease=owner['lease_generation'],
+                                     terminal_count=fenced['terminal_count'], text=editor()['text']))
+    result.pop('toolkit_in_progress')
+    assert not desk.errors
 
 
 def lose_window_menu(desk, browser, proxy, link, result):
@@ -974,6 +1097,8 @@ def main():
                        help='kill the owned Chromium before the exporter can send its banner')
     cases.add_argument('--active-loss', action='store_true',
                        help='interrupt an active browser with Caps Lock, Control and a pointer button held')
+    cases.add_argument('--preedit-loss', action='store_true',
+                       help='interrupt an active browser while Qt, GTK or Chromium has an Fcitx candidate')
     cases.add_argument('--window-menu-loss', action='store_true',
                        help='interrupt the browser with Close Window held for a draft on another desktop')
     cases.add_argument('--withdrawn-target', action='store_true',
@@ -1003,12 +1128,16 @@ def main():
     if args.offline_lock:
         sources += ('scripts/verify-logind-lock.py', 'scripts/verify-session-lock.py',
                     'tests/clients/session-lock.c', 'crates/luma-compositor/src/session_lock.rs')
+    if args.preedit_loss:
+        sources += ('scripts/validation_ime.py',)
     result = dict(passed=False, checks=[], sources={name: hashlib.sha256(
                       ((product if name.startswith(('remote/', 'crates/')) else ROOT)/name).read_bytes()).hexdigest()
                                                   for name in sources})
     if manifest:
         result['bundle'] = {key: manifest[key] for key in ('name', 'commit', 'profile')}
     resources = ExitStack()
+    references = [Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock')]
+    reference = [path_identity(path) for path in references]
     try:
         profile = base/'profile' if args.window_menu_loss else None
         env = {'LUMA_VERIFY_NOTE_DIGEST': '1'} if args.window_menu_loss else None
@@ -1017,6 +1146,9 @@ def main():
             flags += ('--with-x11',)
         if args.shell_loss:
             flags += ('--with-gtk',)
+        if args.preedit_loss:
+            flags += ('--with-ime', '--with-gtk', '--with-chromium')
+            env = {'LUMA_CHROMIUM_INPUT_TRACE': '1'}
         offline_lock = None
         if args.offline_lock:
             lock_flags, offline_lock = prepare_offline_locker(base, resources)
@@ -1031,9 +1163,10 @@ def main():
             proxy = FaultProxy(session['remote']['port'], path='/websocket')
             browser = None
             try:
-                size = (960, 740) if args.offline_resize else (520, 520)
+                fractional = args.offline_resize or args.preedit_loss
+                size = (960, 740) if fractional else (520, 520)
                 browser = BrowserFixture(run, playwright, size=size, firefox=args.firefox,
-                                         device_scale_factor=1.5 if args.offline_resize else 1)
+                                         device_scale_factor=1.5 if fractional else 1)
                 result['browser'] = browser.browser.version
                 desk = CLIPBOARD['Viewer'](browser.page, run, session, control)
                 link = proxy.url((run/'remote-url').read_text().strip())
@@ -1041,6 +1174,8 @@ def main():
                     crash_during_handshake(desk, browser, playwright, proxy, link, result)
                 elif args.active_loss:
                     lose_active_connection(desk, browser, proxy, link, result)
+                elif args.preedit_loss:
+                    lose_preedit(desk, browser, proxy, link, result)
                 elif args.window_menu_loss:
                     lose_window_menu(desk, browser, proxy, link, result)
                 elif args.withdrawn_target or args.offline_lock:
@@ -1061,6 +1196,11 @@ def main():
             terminal = CLIPBOARD['READ'](run/'session.json')
             assert terminal['session_status'] == terminal['xwayland_status'] == 'stopped' and terminal['xwayland_pid'] is None
             result['cleanup'] = dict(session=terminal['session_status'], xwayland=terminal['xwayland_status'])
+        if args.preedit_loss:
+            terminal = CLIPBOARD['READ'](run/'session.json')
+            result['cleanup'] = dict(session=terminal['session_status'], runtime_removed=not Path(session['runtime']).exists(),
+                                     reference_unchanged=[path_identity(path) for path in references] == reference)
+            assert result['cleanup'] == dict(session='stopped', runtime_removed=True, reference_unchanged=True)
         if manifest:
             from releasectl import Releases
 

@@ -14,6 +14,7 @@ import time
 from control_client import ControlClient
 from validation import path_identity, wait
 from validation_dock import activate_window
+from validation_ime import editor_state
 from validation_remote import RemoteInput
 from validation_shell_supervision import replace_shell
 
@@ -32,27 +33,8 @@ def exercise(desk, product, result, client, *, shell_recovery=False):
     def manifest():
         return SESSION['read'](run/'session.json')
 
-    def chromium_text():
-        decoder = json.JSONDecoder()
-        for line in reversed((run/'chromium.log').read_text(errors='replace').splitlines()):
-            _, marker, data = line.partition('LUMA_PROBE_INPUT ')
-            if marker:
-                try:
-                    event, _ = decoder.raw_decode(data)
-                except json.JSONDecodeError:
-                    continue
-                if event['type'] == 'input' and event['target'] == 'entry':
-                    return event['value']
-
     def editor():
-        if client == 'chromium':
-            window = application_window()
-            title = window['title'] if window else ''
-            composing = 'Luma Chromium composing | '
-            committed = 'Luma Chromium | '
-            return dict(preedit=title.removeprefix(composing) if title.startswith(composing) else '',
-                        text=chromium_text() if title.startswith(committed) else None)
-        return SESSION['read'](run/('qt-ime.json' if client == 'qt' else 'gtk-state.json'))
+        return editor_state(run, client, application_window())
 
     def application_window():
         return next((row for row in desk.state()['windows']
@@ -240,6 +222,7 @@ def main():
                   shell_recovery=args.shell_recovery)
     result['supervisor_sha256'] = hashlib.sha256((product/'scripts/run-session.py').read_bytes()).hexdigest()
     result['verifier_sha256'] = hashlib.sha256(Path(__file__).read_bytes()).hexdigest()
+    result['editor_validation_sha256'] = hashlib.sha256((ROOT/'scripts/validation_ime.py').read_bytes()).hexdigest()
     if args.shell_recovery:
         result['shell_validation_sha256'] = hashlib.sha256(
             (ROOT/'scripts/validation_shell_supervision.py').read_bytes()).hexdigest()
