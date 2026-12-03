@@ -911,6 +911,8 @@ def launch_generation(parser, args, core_recovery=None):
                             ".", secrets.token_hex(16)], check=True, capture_output=True)
             Path(env["LUMA_XWAYLAND_AUTH"]).chmod(0o600)
         compositor_env = env.copy()
+        if 'LUMA_COMPOSITOR_LOG' in os.environ:
+            compositor_env['RUST_LOG'] = os.environ['LUMA_COMPOSITOR_LOG']
         if args.with_remote:
             compositor_env['LUMA_REMOTE_LAYOUT_CHANGES'] = '1'
         # The seat knows its startup selection separately. Keep the original

@@ -271,6 +271,7 @@ def activate_window_menu(control, run, window_id, send_input, *, expected_window
     menu, opened, visited = open_window_menu(control, run, window_id, send_input)
     application, opening = opened['application'], opened['opening']
     selected = []
+    pointer_attempt = None
     for _ in range(len(opened['items'])+1):
         current = wait(menu, 'original menu remains open')
         assert current['opening']==opening, 'Original menu opening changed'
@@ -310,10 +311,13 @@ def activate_window_menu(control, run, window_id, send_input, *, expected_window
                         if pointer:
                             rect = chosen['geometry']
                             now = control.state()['state']
-                            shell = next(w for w in now['windows'] if w['role']=='shell' and w['mapped'])
+                            shell = next(w for w in now['windows'] if w['shell_panel']=='dock' and w['mapped'])
                             scale = now['outputs'][0]['scale']
-                            send_input('mousemove', round((shell['x']+rect['x']+rect['width']/2)*scale),
-                                       round((shell['y']+rect['y']+rect['height']/2)*scale),'click',1)
+                            offset = shell['geometry_offset']
+                            x = round((shell['x']-offset['x']+rect['x']+rect['width']/2)*scale)
+                            y = round((shell['y']-offset['y']+rect['y']+rect['height']/2)*scale)
+                            pointer_attempt = dict(x=x, y=y, scale=scale, dock=shell['id'], control=chosen)
+                            send_input('mousemove', x, y, 'click', 1)
                         else:
                             send_input('key','Return')
                         break
@@ -336,7 +340,22 @@ def activate_window_menu(control, run, window_id, send_input, *, expected_window
                 focus = not wait_for_focus or operation!='activate' or any(w['id']==expected and w['active']
                             for w in control.state()['state']['windows'])
                 return diagnostic if menu() is None and accepted and focus else None
-            diagnostic = wait(completed, 'original menu action accepted and popup closed')
+            try:
+                diagnostic = wait(completed, 'original menu action accepted and popup closed')
+            except AssertionError as error:
+                if pointer_attempt is not None:
+                    try:
+                        metrics = control.request('metrics')
+                        shell_state = json.loads((run/'shell-state.json').read_text())
+                        details = dict(opening=opening, window=window_id, operation=operation,
+                            pointer=pointer_attempt, menu=menu(), actions=shell_state.get('window_actions'),
+                            popup=metrics.get('shell_popup_geometry'), pointer_window=metrics.get('pointer_window'),
+                            pointer_grabbed=metrics.get('pointer_grabbed'),
+                            last_receipt=metrics.get('shell_input', {}).get('last'))
+                        (run/'dock-window-action-failure.json').write_text(json.dumps(details, indent=2)+'\n')
+                    except Exception as diagnostic_error:
+                        error.add_note(f'Could not capture live window action diagnostics: {diagnostic_error}')
+                raise
             return dict(window=window_id, expected_focus=expected, application=application,
                         opening=opening, dock_visited=visited, menu_visited=selected,
                         operation=operation, pointer=pointer,

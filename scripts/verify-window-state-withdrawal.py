@@ -26,8 +26,12 @@ ROOT = Path(__file__).resolve().parents[1]
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true', help='drive the same modal matrix through an actual authenticated RFB lease')
+    parser.add_argument('--repeat-mixed-2x', type=int, default=0,
+                        help='repeat the 2x held-pointer and keyboard selection case')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if not 0 <= args.repeat_mixed_2x <= 30:
+        parser.error('--repeat-mixed-2x must be in 0..30')
     run = ROOT / '.local/verification' / f"window-state-withdrawal-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
     result = {'scope': 'Real held Shell state buttons, target withdrawal/replacement and mixed input; software output',
               'gpu_validation': False, 'input_mode': 'RFB' if args.remote_input else 'native XTEST', 'checks': []}
@@ -206,12 +210,15 @@ def main():
             if not remote:
                 ev('windowfocus','--sync',session['host_window'])
                 wait(lambda: control.request('metrics')['native_host_keys']['focused'], 'actual host focus')
-            for scale in (1,2):
+            scales = (2,) if args.repeat_mixed_2x else (1, 2)
+            cases = ('mixed',)*args.repeat_mixed_2x if args.repeat_mixed_2x else (
+                'hide', 'destroy', 'replace', 'mixed', 'unrelated')
+            for scale in scales:
                 reply = (remote.configure_output(1280,800,scale) if remote else
                     control.request('configure_output',width=1280,height=800,scale=scale))
                 assert reply['status']=='accepted'
                 wait(lambda: control.state()['state']['outputs'][0]['configuration_id']==reply['configuration_id'], 'output applied')
-                for kind in ('hide','destroy','replace','mixed','unrelated'):
+                for kind in cases:
                     parent = wait(lambda: window('parent') and window('parent')['mapped'] and window('parent'), 'original parent mapped')
                     activate('parent')
                     menu, opening = opened_menu(parent['id'])

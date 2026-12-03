@@ -313,9 +313,20 @@ impl Luma {
             return;
         }
 
-        let shell_target = self
-            .window_under(pointer.current_location())
-            .is_some_and(|(window, _)| self.is_shell(window));
+        let location = pointer.current_location();
+        let hit = self.window_under(location);
+        if pressed && tracing::enabled!(tracing::Level::TRACE) && self.has_shell_popup_grab() {
+            let active_popup = self.active_shell_popup();
+            tracing::trace!(
+                ?location,
+                ?active_popup,
+                popup_geometry = ?self.shell_popup_geometry(),
+                hit = ?hit.and_then(|(window, _)| self.window_ids.get(window)),
+                surface = ?self.surface_under(location).map(|(focus, _)| focus),
+                "shell popup pointer press"
+            );
+        }
+        let shell_target = hit.is_some_and(|(window, _)| self.is_shell(window));
         if button_state == ButtonState::Pressed && !shell_target {
             if let Some((window, _)) = self
                 .window_under(pointer.current_location())
