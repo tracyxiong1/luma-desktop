@@ -1,0 +1,24 @@
+<!doctype html>
+<meta charset="utf-8">
+<meta name="viewport" content="width=device-width, initial-scale=1">
+<title>Luma browser pinch</title>
+<style>
+  body { margin: 0; min-height: 100vh; font: 18px sans-serif; background: #f8f9fb; }
+  p { padding: 24px; }
+</style>
+<p>Use the trackpad to zoom this page.</p>
+<script>
+  let keys = 0;
+  function report() {
+    document.title = `Luma pinch ${visualViewport.scale.toFixed(3)} ${devicePixelRatio.toFixed(3)} ${keys}`;
+  }
+  visualViewport.addEventListener('resize', report);
+  window.addEventListener('resize', report);
+  window.addEventListener('keydown', (event) => {
+    if (event.key === 'k') {
+      keys++;
+      report();
+    }
+  });
+  report();
+</script>

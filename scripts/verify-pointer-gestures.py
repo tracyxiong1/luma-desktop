@@ -16,7 +16,7 @@ import tempfile
 import time
 from xml.etree import ElementTree
 
-from application_model import process_start
+from application_model import install_fixture_entry, process_start
 from control_client import ControlClient
 from display_lease import DisplayLease, cleanup_xserver_paths, snapshot_xserver_paths, wait_xserver
 from profile_record import write_private_json
@@ -27,6 +27,8 @@ from x11_test_client import X11Windows
 
 ROOT = Path(__file__).resolve().parents[1]
 SYSROOT = ROOT/'.local/sysroot/usr'
+BROWSER_PINCH_PAGE = ROOT/'tests/clients/chromium-pinch.html'
+BROWSER_PINCH_DESKTOP = 'org.luma.BrowserPinchProbe.desktop'
 
 
 def digest(path):
@@ -693,6 +695,110 @@ class WindowAdmission:
         return wait(lambda: matched(visible=True), 'admitted '+title)
 
 
+def exercise_browser_pinch(binary, control, run, move, click, keys, send, result, record):
+    def read_state(file):
+        try:
+            return json.loads((run/file).read_text())
+        except (FileNotFoundError, json.JSONDecodeError):
+            return {}
+
+    button = wait(lambda: read_state('shell-state.json').get('switcher_ui', {}).get('buttons', {}).get('launcher'),
+                  'the Dock publishes the Applications button geometry')
+    dock = wait(lambda: next((w for w in control.state()['state']['windows']
+                             if w.get('shell_panel') == 'dock' and w['visible'] and w['buffer']), None),
+                'the Dock is mapped')
+    offset = dock['geometry_offset']
+    click(dock['x']-offset['x']+button['x']+button['width']/2,
+          dock['y']-offset['y']+button['y']+button['height']/2)
+    wait(lambda: read_state('shell-state.json').get('switcher_ui', {}).get('catalog_popup_native_focused'),
+         'the Applications catalog receives keyboard focus')
+    keys('type', '--clearmodifiers', '--', BROWSER_PINCH_DESKTOP)
+    wait(lambda: [item['desktop_id'] for item in read_state('shell-state.json').get('filtered_catalog', [])]
+         == [BROWSER_PINCH_DESKTOP], 'the Launcher catalog finds the isolated browser entry')
+    keys('key', 'Return')
+
+    def owned():
+        for window in control.state()['state']['windows']:
+            if not (window['title'].startswith('Luma pinch ') and window['visible'] and window['buffer']
+                    and window['backend'] == 'wayland'):
+                continue
+            for launch in read_state('application-service-state.json').get('launches', []):
+                if (window['pid'] == launch['pid'] and launch['desktop_id'] == BROWSER_PINCH_DESKTOP
+                        and window['launch_instance_generation'] == launch['instance_generation']):
+                    return window, launch
+
+    original, launch = wait(owned, 'the launched browser presents an owned Wayland window', 15)
+    identity = (original['id'], original['pid'])
+    assert Path('/proc', str(original['pid']), 'exe').resolve(strict=True) == binary
+    wait(lambda: any(original['id'] in row['window_ids'] for row in
+                     read_state('shell-state.json').get('dock_applications', [])), 'browser window is listed in the Dock')
+    trace = run/'applications'/launch['instance']/'output.log'
+    wait(trace.is_file, 'Wayland trace of the launched browser')
+    proof = result['browser_pinch'] = dict(
+        version=subprocess.check_output([binary, '--version'], text=True, timeout=5).strip(),
+        window=original['id'], pid=original['pid'], trace=str(trace.relative_to(run.parent)), samples=[])
+    record('the normal Launcher maps the selected Wayland browser with its Dock identity')
+
+    def viewport(expected_scale, *, presses=0):
+        def current():
+            owner = owned()
+            if owner:
+                window = owner[0]
+                assert (window['id'], window['pid']) == identity
+                scale, dpr, count = window['title'].split()[2:5]
+                if abs(float(scale)-expected_scale) < .02 and int(count) == presses:
+                    return dict(scale=float(scale), dpr=float(dpr), presses=int(count))
+        sample = wait(current, f'the original browser shows viewport scale {expected_scale} and {presses} keypresses')
+        proof['samples'].append(sample)
+
+    def events(offset):
+        return re.findall(r'zwp_pointer_gesture_pinch_v1[#@]\d+\.(update|end)\(([^\n]*)\)',
+                          trace.read_text(errors='replace')[offset:])
+
+    def pinch(scale):
+        send('pinch', x=0, y=0, scale=scale, rotation=0)
+
+    x, y = original['x'] + original['width']/2, original['y'] + original['height']*.68
+    click(x, y)
+    wait(lambda: control.request('metrics')['pointer_window'] == original['id'], 'pointer hits the browser page')
+    viewport(1)
+    send('begin', kind='pinch', fingers=2)
+    pinch(1.25)
+    viewport(1.25)
+    pinch(1.5)
+    viewport(1.5)
+    send('end', kind='pinch', cancelled=False)
+    record('the actual browser zooms by absolute pinch scale without multiplying successive updates')
+
+    offset = len(trace.read_text(errors='replace'))
+    send('begin', kind='pinch', fingers=2)
+    pinch(1.25)
+    viewport(1.875)
+    move(8, 150)
+    wait(lambda: any(kind == 'end' and fields.endswith(', 1') for kind, fields in events(offset)),
+         'leaving the browser delivers a protocol cancellation')
+    pinch(2.5)
+    send('end', kind='pinch', cancelled=False)
+    move(x, y)
+    wait(lambda: control.request('metrics')['pointer_window'] == original['id'], 'pointer re-enters the browser')
+    keys('key', 'k')
+    after_cancel = wait(lambda: owner[0]['title'] if (owner := owned())
+                        and owner[0]['title'].split()[4] == '1' else None,
+                        'the browser can receive a real key after cancellation')
+    proof['cancelled_events'] = events(offset)
+    assert [kind for kind, _ in proof['cancelled_events']] == ['update', 'end'], proof['cancelled_events']
+    scale_after_cancel = float(after_cancel.split()[2])
+    proof['scale_after_cancel'] = scale_after_cancel
+    assert any(abs(scale_after_cancel-scale) < .02 for scale in (1.5, 1.875)), after_cancel
+    record('leaving the browser cancels the pinch and suppresses the stale update and end')
+
+    send('begin', kind='pinch', fingers=2)
+    pinch(.75)
+    send('end', kind='pinch', cancelled=False)
+    viewport(scale_after_cancel*.75, presses=1)
+    record('the original browser page accepts a key and a new pinch after cancellation')
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--host', type=Path, required=True, help='compositor built with gesture-test-host')
@@ -710,12 +816,18 @@ def main():
                         help='exercise raw workspace touch with a mixed-scale secondary output')
     parser.add_argument('--workspace-swipe-dual', action='store_true',
                         help='exercise a desktop trackpad swipe across a mixed-scale output boundary')
+    parser.add_argument('--browser-pinch', type=Path, metavar='BROWSER',
+                        help='also verify pinch zoom in a real Wayland Chromium or Chrome executable')
     args = parser.parse_args()
     args.workspace_touch |= args.workspace_touch_dual
     args.caption_touch |= args.caption_touch_dual
     args.touch |= args.screen_keyboard or args.shell_touch or args.workspace_touch or args.modal_touch or args.caption_touch
     if args.scroll and args.touch:
         parser.error('run scroll and direct touch probes separately')
+    if args.browser_pinch and args.touch:
+        parser.error('run browser pinch and the session-lock touch probe separately')
+    if args.browser_pinch:
+        args.browser_pinch = args.browser_pinch.resolve(strict=True)
     if args.installed_bundle:
         store, name = args.installed_bundle
         releases = Releases(Path(store))
@@ -733,6 +845,8 @@ def verify(args, product, launcher, build_profile, bundle=None):
     print(run, flush=True)
     probe = build_probe(run)
     fixtures = [Path(__file__).resolve(), ROOT/'tests/clients/pointer_gestures.c']
+    if args.browser_pinch:
+        fixtures.append(BROWSER_PINCH_PAGE)
     sources = [ROOT/'scripts/run-session.py', ROOT/'scripts/bootstrap-smithay.py', ROOT/'Cargo.lock',
                ROOT/'Cargo.toml', ROOT/'crates/luma-compositor/Cargo.toml']
     sources.extend(sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs')))
@@ -1065,6 +1179,16 @@ def verify(args, product, launcher, build_profile, bundle=None):
             session_log = run/'session.log'
             options = []
             session_env = environment(inner_dir)
+            if args.browser_pinch:
+                home = run/'browser-home'
+                home.mkdir(mode=0o700)
+                session_env['HOME'] = str(home)
+                install_fixture_entry(profile/'data', BROWSER_PINCH_DESKTOP, 'Browser Pinch Probe', [
+                    '/usr/bin/env', 'WAYLAND_DEBUG=client', args.browser_pinch, '--ozone-platform=wayland',
+                    '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--password-store=basic',
+                    '--disable-background-networking', '--disable-component-update', '--window-size=640,480',
+                    f'--user-data-dir={home/"profile"}', '--app='+BROWSER_PINCH_PAGE.as_uri(),
+                ], visible=True)
             if args.touch:
                 lock_helpers = runpy.run_path(str(ROOT/'scripts/verify-session-lock.py'))
                 lock_fixture, _ = lock_helpers['build_fixture'](run)
@@ -1174,6 +1298,20 @@ def verify(args, product, launcher, build_profile, bundle=None):
                                                 swipe_revision)
                 wait(visible_notes, 'Notes is visible again after the output checks')
 
+            def native_keyboard(*keys):
+                subprocess.run(['xdotool', 'windowfocus', '--sync', host_window, *keys],
+                               env=dict(os.environ, DISPLAY=display, XAUTHORITY=authority), check=True, timeout=5)
+
+            if args.browser_pinch:
+                def browser_click(x, y):
+                    offset = host_target['geometry_offset']
+                    native_keyboard('mousemove', '--window', host_window,
+                                    str(round(host_target['x']-offset['x']+x)),
+                                    str(round(host_target['y']-offset['y']+y)), 'click', '1')
+
+                exercise_browser_pinch(args.browser_pinch, guest_control, session_path, move, browser_click,
+                                       native_keyboard, send, result, record)
+
             if args.touch:
                 def touch_wire(log, suffix):
                     if not log.exists():
@@ -1185,10 +1323,6 @@ def verify(args, product, launcher, build_profile, bundle=None):
                     offset = note['geometry_offset']
                     send('touch_down', id=ident, x=host_target['x']-origin['x']+note['x']-offset['x']+120,
                          y=host_target['y']-origin['y']+note['y']-offset['y']+180)
-
-                def native_keyboard(*keys):
-                    subprocess.run(['xdotool', 'windowfocus', '--sync', host_window, *keys],
-                                   env=dict(os.environ, DISPLAY=display, XAUTHORITY=authority), check=True)
 
                 if args.caption_touch:
                     exercise_caption_touch(send, move, native_keyboard, host_target, guest_control, model, result, record,
