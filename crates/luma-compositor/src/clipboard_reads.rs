@@ -10,9 +10,12 @@ use rustix::{
     pipe::{pipe_with, splice, PipeFlags, SpliceFlags},
 };
 use smithay::{
-    reexports::wayland_server::{
-        backend::{ClientId, ObjectId},
-        Resource,
+    reexports::{
+        calloop::Interest,
+        wayland_server::{
+            backend::{ClientId, ObjectId},
+            Resource,
+        },
     },
     wayland::selection::{
         current_core_clipboard_source, data_device::request_data_device_client_selection,
@@ -21,7 +24,7 @@ use smithay::{
 };
 
 use crate::{
-    clipboard_history::{ClipboardCapture, TEXT_TYPES},
+    clipboard_history::{ClipboardCapture, ClipboardWake, TEXT_TYPES},
     focus::KeyboardFocus,
     ime_gate::chromium_window,
     protected_paste::sensitive_plain_clipboard,
@@ -34,6 +37,8 @@ const WITHDRAWAL_WAIT: Duration = Duration::from_secs(1);
 
 struct ClipboardRead {
     destination: OwnedFd,
+    _destination_wake: Option<ClipboardWake>,
+    input_wake: Option<ClipboardWake>,
     offer: ObjectId,
     recipient: ClientId,
     generation: u64,
@@ -129,6 +134,12 @@ impl Luma {
             return Some(destination);
         };
         self.clipboard_reads.active.push(ClipboardRead {
+            _destination_wake: ClipboardWake::watch(
+                &self.loop_handle,
+                &destination,
+                Interest::WRITE,
+            ),
+            input_wake: ClipboardWake::watch(&self.loop_handle, &pipe, Interest::READ),
             destination,
             offer: offer.clone(),
             recipient: recipient.clone(),
@@ -162,6 +173,12 @@ impl Luma {
         }
         let (pipe, prefix) = capture.into_stream();
         self.clipboard_reads.active.push(ClipboardRead {
+            _destination_wake: ClipboardWake::watch(
+                &self.loop_handle,
+                &destination,
+                Interest::WRITE,
+            ),
+            input_wake: ClipboardWake::watch(&self.loop_handle, &pipe, Interest::READ),
             destination,
             offer: offer.clone(),
             recipient: recipient.clone(),
@@ -239,6 +256,8 @@ impl Luma {
                             Some(reader)
                         });
                         if let Some(alternate) = alternate {
+                            read.input_wake =
+                                ClipboardWake::watch(&self.loop_handle, &alternate, Interest::READ);
                             *pipe = alternate;
                             return true;
                         }
@@ -264,6 +283,7 @@ impl Luma {
                     {
                         reads.withdrawn = Some((read.recipient.clone(), read.generation));
                     }
+                    read.input_wake = None;
                     read.phase = ReadPhase::WaitingForWithdrawal(now + WITHDRAWAL_WAIT);
                     true
                 }

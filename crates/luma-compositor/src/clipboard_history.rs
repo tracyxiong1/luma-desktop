@@ -9,6 +9,9 @@ use std::{
 
 use rustix::{fs, io as fd_io, pipe};
 use serde_json::{json, Value};
+use smithay::reexports::calloop::{
+    generic::Generic, Interest, LoopHandle, Mode, PostAction, RegistrationToken,
+};
 use smithay::wayland::selection::{data_device, SelectionTarget};
 use smithay::xwayland::xwm::XwmId;
 
@@ -140,9 +143,40 @@ impl CaptureKind {
 
 pub(crate) struct ClipboardCapture {
     fd: OwnedFd,
+    wake: Option<ClipboardWake>,
     deadline: Instant,
     data: Vec<u8>,
     limit: usize,
+}
+
+pub(crate) struct ClipboardWake {
+    handle: LoopHandle<'static, Luma>,
+    token: RegistrationToken,
+}
+
+impl ClipboardWake {
+    pub(crate) fn watch(
+        handle: &LoopHandle<'static, Luma>,
+        fd: &OwnedFd,
+        interest: Interest,
+    ) -> Option<Self> {
+        // The existing dispatch pass moves the bytes. Watch readiness edges
+        // so an idle or backed-up pipe cannot drive an always-ready loop.
+        let wake = Generic::new(fd.try_clone().ok()?, interest, Mode::Edge);
+        let token = handle
+            .insert_source(wake, |_, _, _| Ok(PostAction::Continue))
+            .ok()?;
+        Some(Self {
+            handle: handle.clone(),
+            token,
+        })
+    }
+}
+
+impl Drop for ClipboardWake {
+    fn drop(&mut self) {
+        self.handle.remove(self.token);
+    }
 }
 
 pub(crate) enum ClipboardReadError {
@@ -159,6 +193,7 @@ struct HistoryCapture {
 
 struct Delivery {
     fd: OwnedFd,
+    _wake: Option<ClipboardWake>,
     deadline: Instant,
     payload: Payload,
     formatted: bool,
@@ -281,6 +316,7 @@ impl ClipboardCapture {
         try_nonblocking(&fd)?;
         let read = Self {
             fd,
+            wake: None,
             data: Vec::new(),
             deadline: Instant::now() + TRANSFER_TIMEOUT,
             limit,
@@ -290,6 +326,10 @@ impl ClipboardCapture {
 
     pub(crate) fn expired(&self, now: Instant) -> bool {
         now >= self.deadline
+    }
+
+    pub(crate) fn wake_on_readable(&mut self, handle: &LoopHandle<'static, Luma>) {
+        self.wake = ClipboardWake::watch(handle, &self.fd, Interest::READ);
     }
 
     pub(crate) fn ready(&mut self, now: Instant) -> Result<Option<String>, ()> {
@@ -721,6 +761,7 @@ impl Luma {
             return Some(fd);
         }
         let mut delivery = Delivery {
+            _wake: ClipboardWake::watch(&self.loop_handle, &fd, Interest::WRITE),
             fd,
             payload,
             formatted,

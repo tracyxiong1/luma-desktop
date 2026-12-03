@@ -115,9 +115,11 @@ impl Luma {
         let mut formats = Vec::new();
         for kind in TEXT_TYPES {
             if let Some(mime) = mimes.iter().find(|mime| mime.eq_ignore_ascii_case(kind)) {
-                let Ok(capture) = self.request_clipboard_capture(mime, MAX_PASTE_CAPTURE) else {
+                let Ok(mut capture) = self.request_clipboard_capture(mime, MAX_PASTE_CAPTURE)
+                else {
                     return true;
                 };
+                capture.wake_on_readable(&self.loop_handle);
                 formats.push((mime.clone(), PasteFormat::Reading(capture)));
             }
         }
