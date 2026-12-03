@@ -212,10 +212,13 @@ fn run(command: Command, state: &mut Luma) {
             cancelled,
         } => (kind(&name), Phase::End { cancelled }),
     };
-    state.host_pointer_gesture(WaylandPointerGesture {
-        pointer: 1,
-        time,
-        kind,
-        phase,
-    });
+    state.host_pointer_gesture(
+        WaylandPointerGesture {
+            pointer: 1,
+            time,
+            kind,
+            phase,
+        },
+        1.0,
+    );
 }

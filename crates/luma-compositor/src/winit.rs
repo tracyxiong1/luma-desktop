@@ -551,6 +551,11 @@ impl Luma {
             }
         }
         let right = self.space.outputs().nth(1).cloned();
+        if self.host_canvas_size().map(|canvas| canvas.to_physical(1)) != Some(size)
+            || output.current_scale().fractional_scale() != scale
+        {
+            self.cancel_workspace_swipe();
+        }
         let resizing = self.held_resize_window().is_some();
         // A cancelled resize drains its old press. For a drag that continues,
         // keep the host cursor without injecting motion into the gesture.
@@ -701,6 +706,7 @@ impl Luma {
         let serial = self.output_request_serial.checked_add(1)?;
         if mode.primary_scale != previous.primary_scale || mode.secondary != previous.secondary {
             let size = self.host_canvas_size()?.to_physical(1);
+            self.cancel_workspace_swipe();
             self.cancel_touch_sequence();
             let position = self.pointer_host_position();
             let cancel_resize = if let Some((scale, transform)) = mode.secondary {
@@ -1258,6 +1264,7 @@ pub fn init_winit(
 
     let redraw_event = redraw.clone();
     let mut applied_cursor = Some(CursorIcon::Default);
+    let mut host_gesture_scale = backend.borrow().scale_factor();
     event_loop
         .handle()
         .insert_source(winit, move |event, _, data| {
@@ -1265,12 +1272,18 @@ pub fn init_winit(
             let state = data;
 
             match event {
-                WinitEvent::Resized { size, .. } => {
+                WinitEvent::Resized { size, scale_factor } => {
+                    if scale_factor != host_gesture_scale {
+                        state.cancel_workspace_swipe();
+                        host_gesture_scale = scale_factor;
+                    }
                     state.needs_redraw = true;
                     state.apply_output_size(size);
                 }
                 WinitEvent::Input(event) => state.process_input_event(event),
-                WinitEvent::PointerGesture(event) => state.host_pointer_gesture(event),
+                WinitEvent::PointerGesture(event) => {
+                    state.host_pointer_gesture(event, host_gesture_scale)
+                }
                 WinitEvent::CursorLeft => {
                     state.retire_dock_pointer();
                     state.cancel_host_pointer_gesture();

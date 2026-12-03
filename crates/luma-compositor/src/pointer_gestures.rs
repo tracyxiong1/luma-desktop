@@ -38,8 +38,18 @@ pub(crate) fn workspace_swipe_direction(delta: Point<f64, Logical>) -> Option<bo
     (x >= WORKSPACE_DISTANCE && x >= HORIZONTAL_DOMINANCE * delta.y.abs()).then_some(delta.x > 0.0)
 }
 
+fn workspace_swipe_delta(
+    delta: (f64, f64),
+    host_scale: f64,
+    output_scale: f64,
+) -> Point<f64, Logical> {
+    Point::<f64, Logical>::from(delta)
+        .to_physical(host_scale)
+        .to_logical(output_scale)
+}
+
 impl Luma {
-    pub(crate) fn host_pointer_gesture(&mut self, event: WaylandPointerGesture) {
+    pub(crate) fn host_pointer_gesture(&mut self, event: WaylandPointerGesture, host_scale: f64) {
         if self.remote_input.enabled() || self.session_locked() || !self.cursor.inside {
             return;
         }
@@ -108,7 +118,11 @@ impl Luma {
         match event.phase {
             Phase::Swipe { delta } if event.kind == Kind::Swipe => {
                 if let Some(workspace) = active.workspace.as_mut() {
-                    workspace.delta += Point::from(delta);
+                    workspace.delta += workspace_swipe_delta(
+                        delta,
+                        host_scale,
+                        workspace.output.current_scale().fractional_scale(),
+                    );
                 } else if let Some(pointer) = self.seat.get_pointer() {
                     pointer.gesture_swipe_update(
                         self,
@@ -192,6 +206,16 @@ impl Luma {
         self.finish_host_pointer_gesture(true);
     }
 
+    pub(crate) fn cancel_workspace_swipe(&mut self) {
+        if self
+            .host_pointer_gesture
+            .as_ref()
+            .is_some_and(|gesture| gesture.workspace.is_some())
+        {
+            self.cancel_host_pointer_gesture();
+        }
+    }
+
     fn finish_host_pointer_gesture(&mut self, cancelled: bool) {
         let Some(active) = self.host_pointer_gesture.take() else {
             return;
@@ -255,5 +279,26 @@ mod tests {
         assert_eq!(workspace_swipe_direction(delta), Some(true));
         delta += (0.0, 110.0).into();
         assert_eq!(workspace_swipe_direction(delta), None);
+    }
+
+    #[test]
+    fn workspace_swipe_distance_uses_both_host_and_output_scales() {
+        let delta = (-100.0, 3.0);
+        assert_eq!(
+            workspace_swipe_direction(workspace_swipe_delta(delta, 1.0, 1.0)),
+            Some(false)
+        );
+        assert_eq!(
+            workspace_swipe_direction(workspace_swipe_delta(delta, 1.0, 1.5)),
+            None
+        );
+        assert_eq!(
+            workspace_swipe_direction(workspace_swipe_delta(delta, 2.0, 1.5)),
+            Some(false)
+        );
+        assert_eq!(
+            workspace_swipe_direction(workspace_swipe_delta((-120.0, 3.0), 1.0, 1.5)),
+            Some(false),
+        );
     }
 }

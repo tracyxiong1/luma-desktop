@@ -764,16 +764,17 @@ def verify(args, product, launcher, build_profile, bundle=None):
     before = [path_identity(path) for path in reference]
     result['reference_before'] = before
     swipe_checks = result['workspace_swipe_cancellation'] = []
+    scale_checks = result['workspace_swipe_scaling'] = []
 
     def record(name):
         result['checks'].append(name)
         print(name, flush=True)
 
-    def check_cancelled_swipe(name, before, after):
+    def check_swipe_revision(checks, name, before, after):
         # A fresh valid swipe switches once. Any extra revision records that
         # the invalid swipe and its opposite recovery also switched workspaces.
         passed = after == before + 1
-        swipe_checks.append(dict(name=name, before=before, after=after, passed=passed))
+        checks.append(dict(name=name, before=before, after=after, passed=passed))
         if passed:
             record(name)
 
@@ -895,6 +896,15 @@ def verify(args, product, launcher, build_profile, bundle=None):
                     send('swipe', x=x, y=y)
                 end('swipe', cancelled=cancelled)
 
+            def check_swipe_after_output_change(name, revision):
+                end('swipe')
+                desktop_swipe([(145, 3)])
+                desktop_swipe([(-145, 3)])
+                wait(lambda: state()['active'] == '2', 'a fresh swipe works after the output change')
+                check_swipe_revision(scale_checks, name, revision, int(state()['revision']))
+                desktop_swipe([(145, 3)])
+                wait(lambda: state()['active'] == '1', 'restore the original workspace after checking output changes')
+
             revision = int(state()['revision'])
             desktop_swipe([(-120, 10)], cancelled=True)
             desktop_swipe([(-155, 10), (100, 0)])
@@ -929,11 +939,22 @@ def verify(args, product, launcher, build_profile, bundle=None):
             desktop_swipe([(120, 3)])
             desktop_swipe([(-120, 3)])
             wait(lambda: state()['active'] == '2', 'fresh desktop swipe succeeds after crossing an application')
-            check_cancelled_swipe('crossing an application and returning cancels the original desktop swipe',
-                                  swipe_revision, int(state()['revision']))
+            check_swipe_revision(swipe_checks, 'crossing an application and returning cancels the original desktop swipe',
+                                 swipe_revision, int(state()['revision']))
             desktop_swipe([(120, 3)])
             wait(lambda: state()['active'] == '1', 'the new swipe returns to the first workspace')
             assert second_log.read_text() == app_events
+
+            swipe_revision = int(state()['revision'])
+            begin('swipe', 3)
+            send('swipe', x=-145, y=4)
+            for scale in (1.25, 1.0):
+                response = guest_control.request('set_scale', scale=scale)
+                assert response['status'] == 'accepted', response
+                wait(lambda: guest_control.state()['state']['outputs'][0]['scale'] == scale,
+                     'the single output has the requested scale')
+            check_swipe_after_output_change('changing and restoring a single output scale cancels the original swipe',
+                                            swipe_revision)
 
             destination(second)
             begin('pinch', 2)
@@ -1062,13 +1083,55 @@ def verify(args, product, launcher, build_profile, bundle=None):
             wait(lambda: state()['active'] == '2' and not visible_notes(),
                  'native swipe changes desktop and hides the real Notes window')
             if args.workspace_swipe_dual:
-                check_cancelled_swipe('crossing the mixed-scale seam and returning cancels the original swipe',
-                                      swipe_revision, int(state()['revision']))
+                check_swipe_revision(swipe_checks, 'crossing the mixed-scale seam and returning cancels the original swipe',
+                                     swipe_revision, int(state()['revision']))
             desktop_swipe([(120, 3)])
             wait(lambda: state()['active'] == '1' and visible_notes(),
                  'opposite native swipe restores the real Notes window')
             assert not (session_path/'backend-display.json').exists()
             record('the standard launcher nests directly on Wayland and gestures switch the real desktop with Notes')
+
+            if args.workspace_swipe_dual:
+                move(8, 150)
+                desktop_swipe([(-150, 4), (50, -1)])
+                wait(lambda: state()['active'] == '2', 'net displacement of 100 switches on the 1x output')
+                desktop_swipe([(140, 3)])
+                wait(lambda: state()['active'] == '1', 'return from the primary output test')
+                move(*secondary_blank)
+                swipe_revision = int(state()['revision'])
+                desktop_swipe([(-150, 4), (50, -1)])
+                desktop_swipe([(140, 3)])
+                desktop_swipe([(-140, 3)])
+                wait(lambda: state()['active'] == '2', 'larger displacement switches on the 1.5x output')
+                check_swipe_revision(scale_checks, 'workspace swipe threshold uses net displacement in output logical units',
+                                     swipe_revision, int(state()['revision']))
+                desktop_swipe([(140, 3)])
+                wait(lambda: state()['active'] == '1', 'return from the secondary output test')
+
+                swipe_revision = int(state()['revision'])
+                begin('swipe', 3)
+                send('swipe', x=-145, y=4)
+                for scale in (2.0, 1.5):
+                    response = guest_control.request('configure_virtual_output_scale',
+                                                     output=secondary['name'], scale=scale)
+                    assert response['status'] == 'accepted', response
+                    wait(lambda: guest_control.state()['state']['outputs'][1]['scale'] == scale,
+                         'the normal output configuration reaches the secondary')
+                check_swipe_after_output_change('changing and restoring the secondary scale cancels the original swipe',
+                                                swipe_revision)
+
+                move(8, 150)
+                swipe_revision = int(state()['revision'])
+                begin('swipe', 3)
+                send('swipe', x=-145, y=4)
+                for connected in (False, True):
+                    response = guest_control.request('set_virtual_secondary_connected', connected=connected)
+                    assert response['status'] == 'accepted', response
+                    wait(lambda: len(guest_control.state()['state']['outputs']) == (2 if connected else 1),
+                         'the output layout reflects the new secondary connection state')
+                check_swipe_after_output_change('disconnecting and reconnecting the secondary cancels the original swipe',
+                                                swipe_revision)
+                wait(visible_notes, 'Notes is visible again after the output checks')
 
             if args.touch:
                 def touch_wire(log, suffix):
@@ -1286,6 +1349,7 @@ def verify(args, product, launcher, build_profile, bundle=None):
         assert before == result['reference_after'], 'reference display paths changed during the isolated run'
         assert all(digest(path) == result['source_sha256'][name] for name, path in source_files.items())
         assert all(row['passed'] for row in swipe_checks), swipe_checks
+        assert all(row['passed'] for row in scale_checks), scale_checks
         result['passed'] = True
     except Exception as error:
         result['error'] = str(error)
