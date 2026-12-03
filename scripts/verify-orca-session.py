@@ -517,11 +517,28 @@ def exercise_parallel(report, launch, flags, *, compatibility, result):
             for key in ('orca_pid', 'speech_dispatcher_pid'):
                 assert not Path(f'/proc/{state[key]}').exists()
 
-        def open_and_hear_files(desktop, fd):
+        def open_and_hear_files(desktop, fd, sample):
             quiet(fd)
-            desktop.open_app('Files', 'org.luma.Files')
-            return wait(lambda: (peak if (peak := amplitude(fd)) > 100 else None),
-                        'the remaining reader still speaks', 12)
+            original = desktop.open_app('Files', 'org.luma.Files')
+            try:
+                return wait(lambda: (peak if (peak := amplitude(fd)) > 100 else None),
+                            'the remaining reader announces Files', 12)
+            except AssertionError:
+                failure = sample['files_announcement_failure'] = {'original_window_id': original['id']}
+                try:
+                    active = [window['id'] for window in desktop.state()['windows'] if window['active']]
+                    ui = SESSION['read'](desktop.run/'files-state.json').get('ui', {})
+                    focus = {key: ui.get(key) for key in ('nativeFocused', 'focusItem', 'listingFocused')}
+                    failure.update(active_windows=active, files_focus=focus, reader=reader(desktop))
+                    # Preserve the missing announcement and probe an independent, real focus change.
+                    if original['id'] in active:
+                        desktop.send('key', 'Tab')
+                        failure['after_tab_peak'] = None
+                        failure['after_tab_peak'] = wait(
+                            lambda: (peak if (peak := amplitude(fd)) > 100 else None), 'Files Tab speech', 3)
+                except Exception as diagnostic_error:
+                    failure['diagnostic_error'] = str(diagnostic_error)
+                raise
 
         native_desktop, native_settings, native_focus, native_fd = start_desktop('native', remote=False)
         first = start_reader(native_desktop, native_focus, native_fd, result['native'])
@@ -548,7 +565,8 @@ def exercise_parallel(report, launch, flags, *, compatibility, result):
         assert native_desktop.window('org.luma.Settings')['id'] == native_settings
         assert reader(remote_desktop) == second and remote_focus('running', True)
         assert remote_desktop.window('org.luma.Settings')['id'] == remote_settings
-        result['authenticated_rfb']['after_native_stop_peak'] = open_and_hear_files(remote_desktop, remote_fd)
+        result['authenticated_rfb']['after_native_stop_peak'] = open_and_hear_files(
+            remote_desktop, remote_fd, result['authenticated_rfb'])
         assert reader(remote_desktop) == second
         quiet(native_fd)
         restarted = start_reader(native_desktop, native_focus, native_fd, result['native'].setdefault('restarted', {}))
@@ -560,7 +578,7 @@ def exercise_parallel(report, launch, flags, *, compatibility, result):
         wait(lambda: remote_focus('running', True), 'the original remote control still reports running')
         stop_reader(remote_desktop, remote_focus, second)
         assert reader(native_desktop) == restarted
-        result['native']['after_remote_stop_peak'] = open_and_hear_files(native_desktop, native_fd)
+        result['native']['after_remote_stop_peak'] = open_and_hear_files(native_desktop, native_fd, result['native'])
         assert reader(native_desktop) == restarted
     assert all(not Path(f'/proc/{pid}').exists() for pid in pids)
     result['retired'] = True
