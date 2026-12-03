@@ -1,0 +1,163 @@
+--- a/src/wayland/selection/mod.rs
++++ b/src/wayland/selection/mod.rs
+@@ -89,16 +89,23 @@
+     }?;
+     match selection {
+         offer::OfferReplySource::Client(source) if !source.alive() => None,
+-        _ => Some(selection.mime_types()),
+-    }
+-}
+-
+-/// Advertise or discard a deferred clipboard source that is still current.
++        _ => {
++            let mut mime_types = selection.mime_types();
++            if target == SelectionTarget::Clipboard {
++                mime_types.retain(|mime| !data.clipboard_excluded_mime_types.contains(mime));
++            }
++            Some(mime_types)
++        }
++    }
++}
++
++/// Advertise a still-current deferred source without the excluded types.
++/// Pass `None` to discard the deferred selection.
+ pub fn finish_deferred_clipboard_selection<D>(
+     dh: &wayland_server::DisplayHandle,
+     seat: &Seat<D>,
+     source: &ObjectId,
+-    advertise: bool,
++    excluded_mime_types: Option<Vec<String>>,
+ ) -> bool
+ where
+     D: SelectionHandler + 'static,
+@@ -116,8 +123,9 @@
+     {
+         return false;
+     }
+-    if advertise {
++    if let Some(excluded_mime_types) = excluded_mime_types {
+         state.clipboard_offer_deferred = false;
++        state.clipboard_excluded_mime_types = excluded_mime_types.into();
+         state.send_selection::<D>(dh, SelectionTarget::Clipboard, None, true);
+     } else {
+         state.set_clipboard_selection::<D>(dh, None);
+--- a/src/wayland/selection/seat_data.rs
++++ b/src/wayland/selection/seat_data.rs
+@@ -1,3 +1,5 @@
++use std::sync::Arc;
++
+ use wayland_protocols_wlr::data_control::v1::server::zwlr_data_control_device_v1::EVT_PRIMARY_SELECTION_SINCE;
+ use wayland_server::backend::ClientId;
+ use wayland_server::protocol::wl_data_device::WlDataDevice;
+@@ -16,6 +18,7 @@
+     known_devices: Vec<SelectionDevice>,
+     clipboard_selection: Option<OfferReplySource<U>>,
+     pub(crate) clipboard_offer_deferred: bool,
++    pub(crate) clipboard_excluded_mime_types: Arc<[String]>,
+     clipboard_selection_focus: Option<Client>,
+     primary_selection: Option<OfferReplySource<U>>,
+     primary_selection_focus: Option<Client>,
+@@ -103,6 +106,7 @@
+         D: SelectionHandler<SelectionUserData = U> + 'static,
+     {
+         self.clipboard_offer_deferred = deferred;
++        self.clipboard_excluded_mime_types = Arc::default();
+         if let Some(OfferReplySource::Client(source)) = self.clipboard_selection.as_ref() {
+             match new_selection.as_ref() {
+                 Some(OfferReplySource::Client(new_source)) if new_source == source => (),
+@@ -197,6 +201,11 @@
+             restrict_to = None;
+         }
+ 
++        let excluded_mime_types = if ty == SelectionTarget::Clipboard {
++            self.clipboard_excluded_mime_types.clone()
++        } else {
++            Arc::default()
++        };
+         let advertised = selection
+             .as_ref()
+             .filter(|_| ty != SelectionTarget::Clipboard || !self.clipboard_offer_deferred);
+@@ -258,12 +267,20 @@
+                         None => continue,
+                     };
+ 
+-                    let offer = SelectionOffer::new::<D>(dh, device, client_id, selection.clone());
++                    let offer = SelectionOffer::new::<D>(
++                        dh,
++                        device,
++                        client_id,
++                        selection.clone(),
++                        excluded_mime_types.clone(),
++                    );
+ 
+                     device.offer(&offer);
+ 
+                     for mime_type in selection.mime_types() {
+-                        offer.offer(mime_type);
++                        if !excluded_mime_types.contains(&mime_type) {
++                            offer.offer(mime_type);
++                        }
+                     }
+ 
+                     match ty {
+@@ -282,6 +299,7 @@
+             known_devices: Vec::new(),
+             clipboard_selection: None,
+             clipboard_offer_deferred: false,
++            clipboard_excluded_mime_types: Arc::default(),
+             clipboard_selection_focus: None,
+             primary_selection: None,
+             primary_selection_focus: None,
+--- a/src/wayland/selection/offer.rs
++++ b/src/wayland/selection/offer.rs
+@@ -70,6 +70,7 @@
+         device: &SelectionDevice,
+         client_id: ClientId,
+         data: OfferReplySource<D::SelectionUserData>,
++        excluded_mime_types: Arc<[String]>,
+     ) -> Self
+     where
+         D: SelectionHandler + 'static,
+@@ -82,6 +83,7 @@
+             device_kind,
+             seat: device.seat(),
+             source: data,
++            excluded_mime_types,
+         });
+         let backend = dh.backend_handle();
+ 
+@@ -116,6 +118,7 @@
+ struct OfferReplyData<U: Clone + Send + Sync + 'static> {
+     device_kind: DataDeviceKind,
+     source: OfferReplySource<U>,
++    excluded_mime_types: Arc<[String]>,
+     seat: WlSeat,
+ }
+ 
+@@ -175,7 +178,7 @@
+             }
+         };
+ 
+-        if !self.source.contains_mime_type(&mime_type) {
++        if self.excluded_mime_types.contains(&mime_type) || !self.source.contains_mime_type(&mime_type) {
+             debug!("Denying a {object_name}.receive with invalid mime type");
+         } else {
+             match &self.source {
+--- a/src/wayland/selection/data_device/mod.rs
++++ b/src/wayland/selection/data_device/mod.rs
+@@ -350,10 +350,13 @@
+         .user_data()
+         .get::<RefCell<SeatData<D::SelectionUserData>>>()
+         .unwrap();
+-    match seat_data.borrow().get_clipboard_selection() {
++    let data = seat_data.borrow();
++    match data.get_clipboard_selection() {
+         None => Err(SelectionRequestError::NoSelection),
+         Some(OfferReplySource::Client(source)) => {
+-            if !source.contains_mime_type(&mime_type) {
++            if data.clipboard_excluded_mime_types.contains(&mime_type)
++                || !source.contains_mime_type(&mime_type)
++            {
+                 Err(SelectionRequestError::InvalidMimetype)
+             } else {
+                 source.send(mime_type, fd);

@@ -173,21 +173,30 @@ impl Luma {
                     let mimes = snapshot.source.mime_types();
                     if !clipboard_formats_allowed(&mimes) {
                         snapshot.text.clear();
+                        snapshot.empty_mimes.clear();
                     }
-                    let advertise = !mimes.iter().all(|mime| snapshot.empty_mimes.contains(mime));
-                    ready = Some((snapshot.source.id(), snapshot.input_source, advertise));
+                    let excluded = std::mem::take(&mut snapshot.empty_mimes);
+                    // A consumer may prefer an empty representation over another one
+                    // with usable bytes. Advertise only the representations still available.
+                    let advertised = mimes.iter().any(|mime| !excluded.contains(mime));
+                    ready = Some((
+                        snapshot.source.id(),
+                        snapshot.input_source,
+                        advertised.then_some(excluded),
+                    ));
                 }
                 if snapshot.text.is_empty() {
                     self.clipboard_snapshot = None;
                 }
             }
         }
-        if let Some((source, input_source, advertise)) = ready {
+        if let Some((source, input_source, excluded)) = ready {
+            let advertise = excluded.is_some();
             if finish_deferred_clipboard_selection(
                 &self.display_handle,
                 &self.seat,
                 &source,
-                advertise,
+                excluded,
             ) {
                 if !advertise {
                     self.new_selection(SelectionTarget::Clipboard, None, self.seat.clone());
@@ -226,7 +235,7 @@ impl Luma {
                         &self.display_handle,
                         &self.seat,
                         &snapshot.source.id(),
-                        false,
+                        None,
                     ))
             {
                 self.new_selection(SelectionTarget::Clipboard, None, self.seat.clone());

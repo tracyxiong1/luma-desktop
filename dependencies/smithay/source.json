@@ -259,6 +259,10 @@
     {
       "path": "dependencies/smithay/0064-reset-input-popup-caret-across-fields.patch",
       "sha256": "e12d57cdbd027422a8b06d09213b733ea0cb52440fce80182631922c8b488367"
+    },
+    {
+      "path": "dependencies/smithay/0065-exclude-empty-deferred-clipboard-formats.patch",
+      "sha256": "04fad376cbf1cb2381f344ac15cbdda36434159c5d90ba33935d378a0b192e3c"
     }
   ]
 }

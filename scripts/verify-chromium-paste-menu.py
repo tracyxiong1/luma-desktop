@@ -22,6 +22,7 @@ from validation_remote import RemoteInput
 ROOT = Path(__file__).resolve().parents[1]
 SESSION = runpy.run_path(str(ROOT / 'scripts/verify-session-profile.py'))
 MIME = 'text/plain;charset=utf-8'
+PLAIN = 'text/plain'
 OFFER = re.compile(r'wl_data_device[@#]\d+\.selection\((nil|wl_data_offer[@#]\d+)\)')
 POPUP = re.compile(r'(xdg_popup[@#]\d+)\.configure\((-?\d+), (-?\d+), (\d+), (\d+)\)')
 REQUEST = re.compile(r'wl_data_offer[@#]\d+\.receive\(')
@@ -99,7 +100,7 @@ def exercise(desk, source, result, exposed_control, late_copy, retirement_contro
     def clipboard_generation():
         return control.request('metrics')['clipboard_generation']
 
-    def publish(contents=payload):
+    def publish(contents=payload, *, plain_fallback=None):
         shortcut = 'Tab' if ordinary_publication else 'ctrl+c'
         activate(probe)
         focused = source.wait(lambda s: s if s['keyboard_focus'] else None, 'source has keyboard focus', 3)
@@ -108,7 +109,8 @@ def exercise(desk, source, result, exposed_control, late_copy, retirement_contro
         before = clipboard_generation()
         source.command('hold-send', MIME)
         marker = ('application/x-luma-sensitive', contents) if sensitive_menu_control else ()
-        publication = source.command('offer', MIME, contents, *marker)['source']['generation']
+        fallback = (PLAIN, plain_fallback) if plain_fallback else ()
+        publication = source.command('offer', MIME, contents, *marker, *fallback)['source']['generation']
         generation = wait(lambda: current if (current := clipboard_generation()) > before else None,
                           'current source is accepted')
         if not (ordinary_publication and exposed_control):
@@ -376,6 +378,29 @@ def exercise(desk, source, result, exposed_control, late_copy, retirement_contro
         assert not REQUEST.search(events(menu[0]))
         assert editor_state(run, 'chromium', window('Luma Chromium |'))['text'] == original
         record('a live source that finishes with no bytes never advertises a Paste action')
+
+        empty = run / 'empty-utf8.txt'
+        empty.touch()
+        generation = publish(empty, plain_fallback=payload)
+        offset = trace.stat().st_size
+        activate(chrome)
+        wait(lambda: offered(offset) == 'nil', 'the mixed text copy stays private during capture')
+        source.command('resume-send')
+        offer = wait(lambda: (value := offered(offset)) not in (None, 'nil') and value,
+                     'the nonempty text fallback becomes available')
+        mimes = re.findall(rf'{re.escape(offer)}\.offer\("([^"]+)"\)', events(offset))
+        menu = open_menu('plain-fallback-menu.png')
+        click_paste(menu)
+        close_menu(menu)
+        current = wait(lambda: (editor := window('Luma Chromium |'))
+                       and editor['title'] in ('Luma Chromium |', 'Luma Chromium | ' + text) and editor,
+                       'the original editor processes the native Paste command')
+        observed = editor_state(run, 'chromium', current)['text']
+        result['mixed_text_formats'] = {'advertised': mimes, 'pasted_fallback': observed == text}
+        assert current['id'] == chrome['id'] and clipboard_generation() == generation
+        assert PLAIN in mimes and MIME not in mimes and observed == text, result['mixed_text_formats']
+        record('the menu pastes nonempty plain text when the preferred UTF-8 representation is empty')
+        seed_editor()
 
         generation = publish()
         offset = trace.stat().st_size
