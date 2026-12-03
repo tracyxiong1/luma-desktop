@@ -701,13 +701,12 @@ def exercise_compact_primary(desk, folder, tokens, result, orca, cleanup):
         cleanup.callback(actor.close)
         application = wait(lambda: actor.request('retarget', pid=window['pid']), 'the Files AT-SPI application')
 
-        def focus_events(after=0):
+        def state_events(after=0):
             return [event for event in actor.request('events', after=after)
-                    if event['sender'] == application['service'] and event['member'] == 'StateChanged'
-                    and event['args'][0] == 'focused']
+                    if event['sender'] == application['service'] and event['member'] == 'StateChanged']
 
         def focused_first_favorite():
-            events = focus_events()
+            events = [event for event in state_events() if event['args'][0] == 'focused']
             if events and events[-1]['args'][1]:
                 item = actor.request('node', path=events[-1]['path'])
                 if item.get('name') == f'Open favorite {Path(favorites[0]).name}':
@@ -775,10 +774,10 @@ def exercise_compact_primary(desk, folder, tokens, result, orca, cleanup):
     result['expanded_list_focus'] = actor.node('Files in this folder', 'list', focused=True)
     check_place_status(actor, 'wide')
     if result['places_focus_events']:
-        events = focus_events(after=favorite_focus['sequence'])
+        events = state_events(after=favorite_focus['sequence'])
         changes = result['places_expansion_focus_events'] = [
             dict(path=event['path'], name=actor.request('node', path=event['path']).get('name'),
-                 focused=bool(event['args'][1])) for event in events
+                 focused=bool(event['args'][1])) for event in events if event['args'][0] == 'focused'
         ]
         listing = result['expanded_list_focus']
         destinations = {listing['path']}
@@ -786,6 +785,14 @@ def exercise_compact_primary(desk, folder, tokens, result, orca, cleanup):
         assert len(changes) == 2 and changes[0]['path'] == favorite_focus['path'] and not changes[0]['focused'], changes
         assert changes[1]['focused'] and changes[1]['path'] in destinations, changes
         result['checks'].append('AT-SPI focus moves directly from the saved folder to the file list')
+        showing = [event for event in events if event['args'][0] == 'showing']
+        result['places_expansion_showing_events'] = len(showing)
+        favorite_changes = result['places_expansion_favorite_visibility'] = [
+            bool(event['args'][1]) for event in showing if event['path'] == favorite_focus['path']
+        ]
+        favorite = actor.request('node', path=favorite_focus['path'])
+        assert not favorite_changes and {'showing', 'visible'} <= set(favorite.get('states', [])), (favorite_changes, favorite)
+        result['checks'].append('the same saved folder stays visible to AT-SPI as Places docks')
     if not desk.remote:
         screenshot = desk.run/'places-expanded.png'
         capture(desk.session['display'], desk.session['xauthority'], screenshot, desk.session['host_window'])

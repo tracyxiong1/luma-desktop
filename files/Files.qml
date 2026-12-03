@@ -2097,14 +2097,15 @@ ApplicationWindow {
             spacing: 0
             Item {
                 id: sidebarSlot
-                visible: !root.compactWidth
-                Layout.preferredWidth: root.width < 700 ? 130 : 170
+                // Keep a visible parent ready for the sidebar while the layout widens.
+                Layout.preferredWidth: root.compactWidth ? 0 : (root.width < 700 ? 130 : 170)
                 Layout.fillHeight: true
             }
             Rectangle {
                 id: sidebar
-                // Keep the focused drawer content in its focus scope until the exit finishes.
-                parent: root.compactWidth || placesDrawer.visible ? placesDrawer.contentItem : sidebarSlot
+                // Dock the sidebar once keyboard focus has left the drawer.
+                parent: root.compactWidth || (placesDrawer.visible && placesDrawer.activeFocus)
+                    ? placesDrawer.contentItem : sidebarSlot
                 anchors.fill: parent
                 Accessible.name: "Favorite folders and locations"
                 color: theme.tokens.colors.sidebar
