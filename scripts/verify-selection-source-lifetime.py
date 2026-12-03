@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Verify that a dead Wayland selection source stops being advertised to XWayland."""
+"""Verify XWayland clipboard and primary ownership when a Wayland source exits."""
 import argparse
 import json
 import os
@@ -31,7 +31,7 @@ def kill(pid):
         os.close(descriptor)
 
 
-def exercise(desk, raw, client, binary, record, evidence):
+def exercise(desk, raw, client, binary, record, evidence, *, retain_copied_text):
     session, control, run = desk.session, desk.control, desk.run
 
     def window(pid):
@@ -78,6 +78,8 @@ def exercise(desk, raw, client, binary, record, evidence):
             return value
 
     active = wait(both_published, 'GTK publishes both clipboard and primary')
+    if retain_copied_text:
+        wait(lambda: control.request('metrics')['clipboard_snapshot_formats'], 'GTK copy is fully captured')
     assert all(x11_read(target, 'TARGETS') is None for target in TARGETS)
     activate(session['x11_pid'])
     evidence['before_x11_focus'] = active
@@ -95,13 +97,25 @@ def exercise(desk, raw, client, binary, record, evidence):
 
     kill(gtk)
     wait(lambda: all(w['pid'] != gtk for w in desk.state()['windows']), 'GTK source window is gone')
+
+    def retired_owners():
+        current = snapshot()
+        if current['PRIMARY']['owner']:
+            return False
+        owner = current['CLIPBOARD']['owner']
+        return owner != active['CLIPBOARD']['owner'] and bool(owner) == retain_copied_text
+
     try:
-        wait(lambda: all(not item['owner'] for item in snapshot().values()), 'XWayland retires both dead selections', 3)
+        wait(retired_owners, 'XWayland updates both owners after the source exits', 3)
     finally:
         evidence.update(before_exit=active, after_exit=snapshot())
     assert all(evidence['after_exit'][target]['generation'] > active[target]['generation'] for target in TARGETS)
-    assert all(x11_read(target) is None for target in TARGETS)
-    record('source exit clears both X11 owners and invalidates both compositor selection generations')
+    assert x11_read('PRIMARY') is None
+    assert x11_read('CLIPBOARD') == (text.encode() if retain_copied_text else None)
+    if retain_copied_text:
+        record('source exit retains the completed clipboard and clears PRIMARY in XWayland')
+    else:
+        record('source exit clears both X11 owners and invalidates both compositor selection generations')
 
     # A later native publisher must be usable through the same seat and XWayland.
     activate(client.process.pid)
@@ -155,6 +169,8 @@ def exercise(desk, raw, client, binary, record, evidence):
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--retain-copied-text', action=argparse.BooleanOptionalAction, default=True,
+                        help='expect the completed Ctrl+C clipboard to survive the source exit')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='selection-source-lifetime-', dir=ROOT/'.local/verification'))
@@ -186,7 +202,8 @@ def main():
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
                     desk = SESSION['Desktop'](run, session, control, remote)
-                    exercise(desk, raw, client, binary, record, result)
+                    exercise(desk, raw, client, binary, record, result,
+                             retain_copied_text=args.retain_copied_text)
                 finally:
                     raw.close()
                     if remote:
