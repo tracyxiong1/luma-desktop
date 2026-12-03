@@ -30,7 +30,7 @@ GSETTINGS_SCHEMA_DIR="$compat/usr/share/glib-2.0/schemas" \
 ```bash
 source scripts/env.sh
 base="$PWD/.local/verification-tools/orca-48.1/runtime"
-compat="$PWD/.local/verification-tools/orca-48.1-compat/runtime"
+compat="$PWD/.local/verification-tools/orca-48.1-compat-v2/runtime"
 python -B scripts/prepare-orca-runtime.py --base "$base" --output "$compat"
 python -B scripts/verify-orca-session.py "$compat" .local/verification/orca-48.1-stop \
   --settings --require-clean-stop --installed-bundle .local/releases candidate-8462c5a
