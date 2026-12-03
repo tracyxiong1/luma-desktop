@@ -1,5 +1,6 @@
 use std::{
     os::fd::OwnedFd,
+    rc::Rc,
     sync::Arc,
     time::{Duration, Instant},
 };
@@ -65,7 +66,10 @@ pub(crate) struct ProtectedPaste {
 enum PasteFormat {
     Reading(ClipboardCapture),
     Text(Arc<str>),
-    Stream(Option<ClipboardCapture>),
+    Stream {
+        capture: Option<ClipboardCapture>,
+        identity: Rc<()>,
+    },
     Unusable,
 }
 
@@ -77,13 +81,16 @@ impl PasteFormat {
         match capture.ready_paste_text(now) {
             Ok(None) => Self::Reading(capture),
             Ok(Some(text)) if !text.is_empty() => Self::Text(text.into()),
-            Err(ClipboardReadError::TooLarge) => Self::Stream(Some(capture)),
+            Err(ClipboardReadError::TooLarge) => Self::Stream {
+                capture: Some(capture),
+                identity: Rc::new(()),
+            },
             Ok(Some(_)) | Err(ClipboardReadError::Unavailable) => Self::Unusable,
         }
     }
 
     fn usable(&self) -> bool {
-        matches!(self, Self::Text(_) | Self::Stream(_))
+        matches!(self, Self::Text(_) | Self::Stream { .. })
     }
 }
 
@@ -176,7 +183,7 @@ impl Luma {
         for (_, format) in &mut paste.formats {
             *format = std::mem::replace(format, PasteFormat::Unusable).poll(now);
         }
-        if matches!(paste.formats.first(), Some((_, PasteFormat::Stream(_)))) {
+        if matches!(paste.formats.first(), Some((_, PasteFormat::Stream { .. }))) {
             // A producer can send formats in sequence. Let the preferred
             // pipe drain even if an alternate is still waiting for its turn.
             for (_, alternate) in paste.formats.iter_mut().skip(1) {
@@ -260,12 +267,16 @@ impl Luma {
                 let text = text.clone();
                 self.try_queue_clipboard_text(fd, text, Instant::now())?
             }
-            PasteFormat::Stream(capture) => match capture.take() {
-                Some(capture) => {
-                    self.resume_captured_clipboard_read(capture, recipient, offer, fd)?
+            PasteFormat::Stream { capture, identity } => {
+                let capture = capture.take();
+                let identity = identity.clone();
+                match capture {
+                    Some(capture) => {
+                        self.resume_captured_clipboard_read(capture, identity, recipient, fd)?
+                    }
+                    None => self.join_captured_clipboard_read(&identity, fd)?,
                 }
-                None => fd,
-            },
+            }
             PasteFormat::Reading(_) | PasteFormat::Unusable => return None,
         };
         if selected == mime && all_usable {

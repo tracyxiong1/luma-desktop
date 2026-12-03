@@ -793,6 +793,35 @@ def exercise_protected_shortcut(desk, source, result, exposed_control):
     assert first_send['done'] and first_send['bytes'] == len(stream_text), first_send
     record('the first source pipe continues streaming above the capture limit', bytes=len(stream_text))
 
+    streamed_once = result['shortcut_one_shot_stream'] = []
+    for preferred, fallback, mime, shortcut in (
+        (oversized, None, MIME, 'ctrl+v'),
+        (empty, oversized, PLAIN, 'ctrl+shift+v'),
+    ):
+        generation = publish(preferred, alternate=fallback)
+        source.command('send-once')
+        offset = paste(generation, shortcut)
+        source.command('resume-send')
+        try:
+            wait(lambda: stream_marker in events(offset), 'the browser receives the complete one-shot stream', 4)
+        except AssertionError:
+            delivered = False
+        else:
+            delivered = True
+            source.wait(lambda _: all(not item['active'] for item in transfers(generation)),
+                        'the one-shot stream source finishes')
+        sends = [item for item in transfers(generation) if item['mime'] == mime]
+        receives = REQUEST.findall(events(offset))
+        passed = (delivered and len(sends) == 1 and sends[0]['done']
+                  and sends[0]['bytes'] == len(stream_text) and len(receives) >= 2)
+        streamed_once.append(dict(shortcut=shortcut, mime=mime, expected_bytes=len(stream_text),
+                                  editor_digest_matches=delivered, receiver_reads=len(receives),
+                                  sends=sends, passed=passed))
+        if passed:
+            assert desk.control.request('metrics')['clipboard_snapshot_formats'] == 0
+            record('repeated browser reads share one complete source stream',
+                   shortcut=shortcut, bytes=len(stream_text), reads=len(receives))
+
     generation = publish(empty, alternate=empty)
     offset = paste(generation, 'ctrl+v')
     source.command('resume-send')
@@ -806,6 +835,7 @@ def exercise_protected_shortcut(desk, source, result, exposed_control):
     assert all(check['passed'] for check in checks), checks
     assert all(check['passed'] for check in invalid_checks), invalid_checks
     assert all(check['passed'] for check in one_shot_cases), one_shot_cases
+    assert all(check['passed'] for check in streamed_once), streamed_once
 
 
 def main():

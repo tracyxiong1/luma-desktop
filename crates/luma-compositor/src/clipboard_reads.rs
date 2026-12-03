@@ -1,17 +1,18 @@
 use std::{
     os::fd::OwnedFd,
+    rc::Rc,
     time::{Duration, Instant},
 };
 
 use rustix::{
     event::{poll, PollFd, PollFlags},
     fs::{fcntl_getfl, fcntl_setfl, fstat, FileType, OFlags},
-    io::{write, Errno},
+    io::{read, write, Errno},
     pipe::{pipe_with, splice, PipeFlags, SpliceFlags},
 };
 use smithay::{
     reexports::{
-        calloop::Interest,
+        calloop::{Interest, LoopHandle},
         wayland_server::{
             backend::{ClientId, ObjectId},
             Resource,
@@ -34,6 +35,10 @@ use crate::{
 const MAX_READS: usize = 8;
 const SPLICE_BATCH: usize = 64 * 1024;
 const WITHDRAWAL_WAIT: Duration = Duration::from_secs(1);
+const SHARED_READER_STALL: Duration = Duration::from_secs(1);
+// Streaming starts at the small-paste limit. Keep a separate, bounded replay
+// window for later receives of the same gesture, without delaying the stream.
+const STREAM_REPLAY_LIMIT: usize = 4 * 1024 * 1024;
 
 struct ClipboardRead {
     destination: OwnedFd,
@@ -48,32 +53,132 @@ struct ClipboardRead {
     phase: ReadPhase,
 }
 
-impl ClipboardRead {
-    fn receiver_closed(&self) -> bool {
-        let mut fds = [PollFd::new(&self.destination, PollFlags::empty())];
-        // A pipe reports that its reader is gone even while the source is
-        // idle and a splice from the empty upstream pipe would give EAGAIN.
-        poll(&mut fds, Some(&Default::default())).is_ok_and(|_| {
-            fds[0]
-                .revents()
-                .intersects(PollFlags::ERR | PollFlags::HUP | PollFlags::NVAL)
+enum ReadPhase {
+    Copying { pipe: OwnedFd, wrote_data: bool },
+    WaitingForWithdrawal(Instant),
+}
+
+struct StreamRecipient {
+    fd: OwnedFd,
+    _wake: Option<ClipboardWake>,
+    offset: usize,
+    last_progress: Instant,
+}
+
+impl StreamRecipient {
+    fn new(handle: &LoopHandle<'static, Luma>, fd: OwnedFd) -> Result<Self, OwnedFd> {
+        if !clipboard_pipe(&fd)
+            || fcntl_getfl(&fd)
+                .and_then(|flags| fcntl_setfl(&fd, flags | OFlags::NONBLOCK))
+                .is_err()
+        {
+            return Err(fd);
+        }
+        Ok(Self {
+            _wake: ClipboardWake::watch(handle, &fd, Interest::WRITE),
+            fd,
+            offset: 0,
+            last_progress: Instant::now(),
         })
     }
 }
 
-enum ReadPhase {
-    Copying {
-        pipe: OwnedFd,
-        prefix: Option<(Vec<u8>, usize)>,
-        wrote_data: bool,
-    },
-    WaitingForWithdrawal(Instant),
+struct CapturedStream {
+    identity: Rc<()>,
+    recipient: ClientId,
+    pipe: OwnedFd,
+    source_wake: Option<ClipboardWake>,
+    chunk: Vec<u8>,
+    retains_prefix: bool,
+    eof: bool,
+    destinations: Vec<StreamRecipient>,
+}
+
+impl CapturedStream {
+    fn advance(&mut self, now: Instant) -> bool {
+        if Rc::strong_count(&self.identity) == 1 {
+            self.retains_prefix = false;
+        }
+        self.destinations
+            .retain(|target| !receiver_closed(&target.fd));
+        if self.destinations.is_empty() {
+            return self.eof && self.retains_prefix;
+        }
+        if !self.eof
+            && self
+                .destinations
+                .iter()
+                .all(|target| target.offset == self.chunk.len())
+        {
+            let mut block = [0; SPLICE_BATCH];
+            match read(&self.pipe, &mut block) {
+                Ok(0) => {
+                    self.eof = true;
+                    self.source_wake = None;
+                }
+                Ok(size) => self.buffer_next(&block[..size], now),
+                Err(Errno::AGAIN | Errno::INTR) => return true,
+                Err(_) => return false,
+            }
+        }
+        let shared = self.destinations.len() > 1;
+        self.destinations.retain_mut(|target| {
+            if target.offset == self.chunk.len() {
+                return !self.eof;
+            }
+            let end = (target.offset + SPLICE_BATCH).min(self.chunk.len());
+            match write(&target.fd, &self.chunk[target.offset..end]) {
+                Ok(0) => false,
+                Ok(bytes) => {
+                    target.offset += bytes;
+                    target.last_progress = now;
+                    !self.eof || target.offset < self.chunk.len()
+                }
+                Err(Errno::AGAIN) => {
+                    !shared || now.duration_since(target.last_progress) < SHARED_READER_STALL
+                }
+                Err(Errno::INTR) => true,
+                Err(_) => false,
+            }
+        });
+        !self.destinations.is_empty() || self.eof && self.retains_prefix
+    }
+
+    fn buffer_next(&mut self, bytes: &[u8], now: Instant) {
+        if !self.retains_prefix || self.chunk.len() + bytes.len() > STREAM_REPLAY_LIMIT {
+            if self.chunk.capacity() > SPLICE_BATCH {
+                self.chunk = Vec::with_capacity(SPLICE_BATCH);
+            } else {
+                self.chunk.clear();
+            }
+            self.retains_prefix = false;
+            for target in &mut self.destinations {
+                target.offset = 0;
+            }
+        }
+        self.chunk.extend_from_slice(bytes);
+        for target in &mut self.destinations {
+            target.last_progress = now;
+        }
+    }
 }
 
 #[derive(Default)]
 pub(crate) struct ClipboardReads {
     active: Vec<ClipboardRead>,
+    streams: Vec<CapturedStream>,
     withdrawn: Option<(ClientId, u64)>,
+}
+
+impl ClipboardReads {
+    fn is_full(&self) -> bool {
+        let streamed: usize = self
+            .streams
+            .iter()
+            .map(|stream| stream.destinations.len().max(1))
+            .sum();
+        self.active.len() + streamed >= MAX_READS
+    }
 }
 
 impl Luma {
@@ -89,7 +194,7 @@ impl Luma {
         allow_alternate: bool,
     ) -> Option<OwnedFd> {
         if self.session_locked()
-            || self.clipboard_reads.active.len() >= MAX_READS
+            || self.clipboard_reads.is_full()
             || !TEXT_TYPES
                 .iter()
                 .any(|kind| mime.eq_ignore_ascii_case(kind))
@@ -149,7 +254,6 @@ impl Luma {
             withdraw_empty_offer,
             phase: ReadPhase::Copying {
                 pipe,
-                prefix: None,
                 wrote_data: false,
             },
         });
@@ -159,73 +263,73 @@ impl Luma {
     pub(crate) fn resume_captured_clipboard_read(
         &mut self,
         capture: ClipboardCapture,
+        identity: Rc<()>,
         recipient: &ClientId,
-        offer: &ObjectId,
         destination: OwnedFd,
     ) -> Option<OwnedFd> {
-        if self.clipboard_reads.active.len() >= MAX_READS
-            || !clipboard_pipe(&destination)
-            || fcntl_getfl(&destination)
-                .and_then(|flags| fcntl_setfl(&destination, flags | OFlags::NONBLOCK))
-                .is_err()
-        {
+        if self.clipboard_reads.is_full() {
             return Some(destination);
         }
+        let destination = match StreamRecipient::new(&self.loop_handle, destination) {
+            Ok(destination) => destination,
+            Err(fd) => return Some(fd),
+        };
         let (pipe, prefix) = capture.into_stream();
-        self.clipboard_reads.active.push(ClipboardRead {
-            _destination_wake: ClipboardWake::watch(
-                &self.loop_handle,
-                &destination,
-                Interest::WRITE,
-            ),
-            input_wake: ClipboardWake::watch(&self.loop_handle, &pipe, Interest::READ),
-            destination,
-            offer: offer.clone(),
+        self.clipboard_reads.streams.push(CapturedStream {
+            identity,
             recipient: recipient.clone(),
-            generation: self.clipboard_generation,
-            focus_epoch: self.ime_gate.focus_epoch(),
-            alternate_mime: None,
-            withdraw_empty_offer: false,
-            phase: ReadPhase::Copying {
-                pipe,
-                prefix: Some((prefix, 0)),
-                wrote_data: false,
-            },
+            source_wake: ClipboardWake::watch(&self.loop_handle, &pipe, Interest::READ),
+            pipe,
+            chunk: prefix,
+            retains_prefix: true,
+            eof: false,
+            destinations: vec![destination],
         });
         None
+    }
+
+    pub(crate) fn join_captured_clipboard_read(
+        &mut self,
+        identity: &Rc<()>,
+        destination: OwnedFd,
+    ) -> Option<OwnedFd> {
+        if self.clipboard_reads.is_full() {
+            return Some(destination);
+        }
+        let Some(stream) = self
+            .clipboard_reads
+            .streams
+            .iter_mut()
+            .find(|stream| stream.retains_prefix && Rc::ptr_eq(&stream.identity, identity))
+        else {
+            return Some(destination);
+        };
+        match StreamRecipient::new(&self.loop_handle, destination) {
+            Ok(destination) => {
+                stream.destinations.push(destination);
+                None
+            }
+            Err(fd) => Some(fd),
+        }
     }
 
     pub(crate) fn refresh_clipboard_reads(&mut self) {
         let handle = self.display_handle.backend_handle();
         let now = Instant::now();
         let reads = &mut self.clipboard_reads;
+        reads.streams.retain_mut(|stream| {
+            handle.get_client_data(stream.recipient.clone()).is_ok() && stream.advance(now)
+        });
         reads.active.retain_mut(|read| {
-            if read.receiver_closed() || handle.get_client_data(read.recipient.clone()).is_err() {
+            if receiver_closed(&read.destination)
+                || handle.get_client_data(read.recipient.clone()).is_err()
+            {
                 return false;
             }
             let offer_alive = || handle.object_info(read.offer.clone()).is_ok();
             match &mut read.phase {
                 ReadPhase::WaitingForWithdrawal(deadline) => now < *deadline && offer_alive(),
-                ReadPhase::Copying {
-                    pipe,
-                    prefix,
-                    wrote_data,
-                } => {
-                    if let Some((bytes, offset)) = prefix {
-                        return match write(&read.destination, &bytes[*offset..]) {
-                            Ok(0) => false,
-                            Ok(written) => {
-                                *wrote_data = true;
-                                *offset += written;
-                                if *offset == bytes.len() {
-                                    *prefix = None;
-                                }
-                                true
-                            }
-                            Err(Errno::AGAIN | Errno::INTR) => true,
-                            Err(_) => false,
-                        };
-                    }
+                ReadPhase::Copying { pipe, wrote_data } => {
                     match splice(
                         &*pipe,
                         None,
@@ -312,4 +416,115 @@ impl Luma {
 
 fn clipboard_pipe(fd: &OwnedFd) -> bool {
     fstat(fd).is_ok_and(|stat| FileType::from_raw_mode(stat.st_mode) == FileType::Fifo)
+}
+
+fn receiver_closed(fd: &OwnedFd) -> bool {
+    let mut fds = [PollFd::new(fd, PollFlags::empty())];
+    // A pipe reports that its reader is gone even if the source is idle.
+    poll(&mut fds, Some(&Default::default())).is_ok_and(|_| {
+        fds[0]
+            .revents()
+            .intersects(PollFlags::ERR | PollFlags::HUP | PollFlags::NVAL)
+    })
+}
+
+#[cfg(test)]
+mod tests {
+    use super::*;
+    use smithay::reexports::wayland_server::Display;
+    use std::{os::unix::net::UnixStream, sync::Arc};
+
+    fn stream(prefix: Vec<u8>) -> (CapturedStream, OwnedFd, Rc<()>) {
+        let display = Display::<Luma>::new().unwrap();
+        let (server, _peer) = UnixStream::pair().unwrap();
+        let recipient = display
+            .handle()
+            .insert_client(server, Arc::new(crate::state::ClientState::default()))
+            .unwrap()
+            .id();
+        let (pipe, writer) = pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK).unwrap();
+        let identity = Rc::new(());
+        let stream = CapturedStream {
+            identity: identity.clone(),
+            recipient,
+            pipe,
+            source_wake: None,
+            chunk: prefix,
+            retains_prefix: true,
+            eof: false,
+            destinations: Vec::new(),
+        };
+        (stream, writer, identity)
+    }
+
+    fn target(now: Instant) -> (StreamRecipient, OwnedFd) {
+        let (reader, fd) = pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK).unwrap();
+        (
+            StreamRecipient {
+                fd,
+                _wake: None,
+                offset: 0,
+                last_progress: now,
+            },
+            reader,
+        )
+    }
+
+    #[test]
+    fn a_stalled_reader_does_not_block_the_other_destination() {
+        let now = Instant::now();
+        let (mut stream, writer, _gesture) = stream(b"prefix".to_vec());
+        assert_eq!(write(&writer, b"tail").unwrap(), 4);
+        drop(writer);
+        let (healthy, receiver) = target(now);
+        let (stalled, _stalled_receiver) = target(now - SHARED_READER_STALL);
+        while write(&stalled.fd, &[0; 4096]).is_ok() {}
+        stream.destinations.extend([healthy, stalled]);
+        assert!(stream.advance(now));
+        assert_eq!(stream.destinations.len(), 1);
+        assert!(stream.advance(now));
+        let mut output = [0; 10];
+        assert_eq!(read(&receiver, &mut output).unwrap(), 10);
+        assert_eq!(&output, b"prefixtail");
+    }
+
+    #[test]
+    fn a_later_reader_can_receive_the_finished_stream_during_the_same_paste() {
+        let now = Instant::now();
+        let (mut stream, writer, gesture) = stream(b"prefix".to_vec());
+        assert_eq!(write(&writer, b"tail").unwrap(), 4);
+        drop(writer);
+        let (first, _receiver) = target(now);
+        stream.destinations.push(first);
+        for _ in 0..3 {
+            assert!(stream.advance(now));
+        }
+        assert!(stream.eof && stream.retains_prefix && stream.destinations.is_empty());
+        let (later, receiver) = target(now);
+        stream.destinations.push(later);
+        assert!(stream.advance(now));
+        let mut output = [0; 10];
+        assert_eq!(read(&receiver, &mut output).unwrap(), 10);
+        assert_eq!(&output, b"prefixtail");
+        drop(gesture);
+        assert!(!stream.advance(now));
+    }
+
+    #[test]
+    fn a_long_stream_releases_its_replay_buffer_and_keeps_forwarding() {
+        let now = Instant::now();
+        let (mut stream, writer, _gesture) = stream(vec![0; STREAM_REPLAY_LIMIT]);
+        assert_eq!(write(&writer, b"tail").unwrap(), 4);
+        drop(writer);
+        let (mut destination, receiver) = target(now);
+        destination.offset = STREAM_REPLAY_LIMIT;
+        stream.destinations.push(destination);
+        assert!(stream.advance(now));
+        assert!(!stream.retains_prefix);
+        assert_eq!(stream.chunk, b"tail");
+        assert!(!stream.advance(now));
+        let mut output = [0; 4];
+        assert_eq!(read(&receiver, &mut output).unwrap(), 4);
+        assert_eq!(&output, b"tail");
+    }
 }
