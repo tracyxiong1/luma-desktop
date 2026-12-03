@@ -57,7 +57,11 @@ struct ClipboardRead {
 }
 
 enum ReadPhase {
-    Copying { pipe: OwnedFd, wrote_data: bool },
+    Copying {
+        pipe: OwnedFd,
+        wrote_data: bool,
+        is_alternate: bool,
+    },
     WaitingForWithdrawal(Instant),
 }
 
@@ -287,6 +291,7 @@ impl Luma {
             phase: ReadPhase::Copying {
                 pipe,
                 wrote_data: false,
+                is_alternate: false,
             },
         });
         Some(writer)
@@ -365,7 +370,18 @@ impl Luma {
             let offer_alive = || handle.object_info(read.offer.clone()).is_ok();
             match &mut read.phase {
                 ReadPhase::WaitingForWithdrawal(deadline) => now < *deadline && offer_alive(),
-                ReadPhase::Copying { pipe, wrote_data } => {
+                ReadPhase::Copying {
+                    pipe,
+                    wrote_data,
+                    is_alternate,
+                } => {
+                    let current = read.generation == self.clipboard_generation
+                        && read.focus_epoch == self.ime_gate.focus_epoch();
+                    // The compositor chose the alternate for the original
+                    // selection and focus. Once delivery starts, finish it.
+                    if *is_alternate && !*wrote_data && !current {
+                        return false;
+                    }
                     let eof = match splice(
                         &*pipe,
                         None,
@@ -393,8 +409,6 @@ impl Luma {
                     if *wrote_data || !offer_alive() {
                         return !eof;
                     }
-                    let current = read.generation == self.clipboard_generation
-                        && read.focus_epoch == self.ime_gate.focus_epoch();
                     if current {
                         // Try the same source's alternate representation after
                         // an empty EOF or an initial wait with no bytes ready.
@@ -407,6 +421,7 @@ impl Luma {
                             read.input_wake =
                                 ClipboardWake::watch(&self.loop_handle, &alternate, Interest::READ);
                             *pipe = alternate;
+                            *is_alternate = true;
                             return true;
                         }
                     }

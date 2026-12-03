@@ -1,12 +1,15 @@
 #!/usr/bin/env python3
 """Check sensitive clipboard pipe lifetime across cancellation and shared reads."""
 import argparse
+from array import array
+import fcntl
 import hashlib
 import json
 import os
 from pathlib import Path
 import runpy
 import tempfile
+import termios
 import time
 
 from control_client import ControlClient
@@ -18,6 +21,7 @@ from validation_remote import RemoteInput
 ROOT = Path(__file__).resolve().parents[1]
 SESSION = runpy.run_path(str(ROOT / 'scripts/verify-session-profile.py'))
 MIME = 'text/plain;charset=utf-8'
+ALTERNATE = 'text/plain'
 CANCELLED_READS = 12
 
 
@@ -33,7 +37,7 @@ def pipe_ids(pid):
     return pipes
 
 
-def exercise(desk, source, receiver, result, *, protected_retry, protected_shared):
+def exercise(desk, source, receiver, result, *, protected_retry, protected_shared, alternate_lifetime):
     def activate(client):
         window = wait(lambda: next((item for item in desk.state()['windows']
                                     if item['pid'] == client.process.pid and item['mapped']
@@ -44,6 +48,10 @@ def exercise(desk, source, receiver, result, *, protected_retry, protected_share
 
     def generation():
         return desk.control.request('metrics')['clipboard_generation']
+
+    if alternate_lifetime:
+        exercise_alternate_lifetime(desk, source, receiver, result, activate, generation)
+        return
 
     payload = desk.run / 'payload.txt'
     protected = protected_retry or protected_shared
@@ -205,6 +213,104 @@ def exercise_protected_shared(desk, source, receiver, text, result):
     print(f'Both readers received the same {len(text)} bytes from one captured source', flush=True)
 
 
+def pending_pipe_bytes(pid, pipe):
+    for path in Path('/proc', str(pid), 'fd').iterdir():
+        try:
+            if os.readlink(path) != pipe:
+                continue
+            fd = os.open(path, os.O_RDONLY | os.O_NONBLOCK | os.O_CLOEXEC)
+        except FileNotFoundError:
+            continue
+        try:
+            count = array('i', [0])
+            fcntl.ioctl(fd, termios.FIONREAD, count, True)
+            return count[0]
+        finally:
+            os.close(fd)
+    return 0
+
+
+def exercise_alternate_lifetime(desk, source, receiver, result, activate, generation):
+    core_pid = desk.session['compositor_pid']
+    source_pid, receiver_pid = source.process.pid, receiver.process.pid
+    payload, empty = desk.run / 'fallback.txt', desk.run / 'empty.txt'
+    text = b'Alternate text from the original source. ' * 3600
+    payload.write_bytes(text)
+    empty.touch()
+    cases = result['alternate_lifetime'] = []
+
+    for boundary, committed in (('focus', False), ('generation', False), ('focus', True), ('generation', True)):
+        activate(source)
+        before = source.state()['input_serial']
+        desk.send('key', 'Tab')
+        source.wait(lambda s: s['input_serial'] != before, 'source receives its selection serial')
+        old_generation = generation()
+        source.command('hold-send', ALTERNATE)
+        publication = source.command('offer', MIME, empty, ALTERNATE, payload,
+                                     'application/x-luma-sensitive', payload)['source']['generation']
+        selected = wait(lambda: current if (current := generation()) > old_generation else None,
+                        'both sensitive representations become current')
+        activate(receiver)
+        receiver.wait(lambda s: MIME in s['mimes'] and ALTERNATE in s['mimes'],
+                      'receiver sees the original formats')
+
+        def sends(state):
+            return [row for row in state['send']['transfers'] if row['source_generation'] == publication]
+
+        before_source, before_receiver = pipe_ids(source_pid), pipe_ids(receiver_pid)
+        receipt = desk.run / f'alternate-{boundary}-{committed}.txt'
+        receiver.command('receive', MIME, receipt, '1' if committed else '0', 'page')
+        source.wait(lambda s: any(row['mime'] == ALTERNATE and row['active'] for row in sends(s)),
+                    'the empty primary has advanced to the held alternate')
+        (upstream,) = pipe_ids(source_pid) - before_source
+        assert upstream in pipe_ids(core_pid)
+
+        if committed:
+            (downstream,) = pipe_ids(receiver_pid) - before_receiver
+            source.command('resume-send')
+            wait(lambda: pending_pipe_bytes(receiver_pid, downstream) > 0,
+                 'the paused receiver has already been sent bytes')
+            assert source.state()['send']['active']
+
+        if boundary == 'focus':
+            activate(source)
+            receiver.wait(lambda s: not s['keyboard_focus'], 'receiver lost keyboard focus')
+            assert generation() == selected
+        else:
+            before = receiver.state()['input_serial']
+            desk.send('key', 'Tab')
+            receiver.wait(lambda s: s['input_serial'] != before, 'focused receiver gets a new copy serial')
+            receiver.command('offer', MIME, payload, 'application/x-luma-sensitive', payload)
+            wait(lambda: generation() > selected, 'a replacement selection supersedes the old source')
+            assert receiver.state()['keyboard_focus']
+
+        if not committed:
+            try:
+                wait(lambda: upstream not in pipe_ids(core_pid), 'obsolete alternate closes before it can write', 1)
+            except AssertionError:
+                pass
+        closed_at_boundary = upstream not in pipe_ids(core_pid)
+        if committed:
+            receiver.command('read')
+        else:
+            source.command('resume-send')
+        receiver.wait(lambda s: s['receive']['eof'], 'the alternate destination reaches EOF')
+        producer = source.wait(lambda s: rows if (rows := sends(s)) and all(not row['active'] for row in rows)
+                               else None, 'both upstream jobs finish')
+        observed = receipt.read_bytes()
+        expected = text if committed else b''
+        source_bytes = sorted((row['mime'], row['bytes']) for row in producer)
+        passed = (closed_at_boundary != committed and observed == expected
+                  and source_bytes == sorted([(MIME, 0), (ALTERNATE, len(expected))]))
+        cases.append(dict(boundary=boundary, committed=committed, closed_at_boundary=closed_at_boundary,
+                          expected_bytes=len(expected), received_bytes=len(observed),
+                          sha256=hashlib.sha256(observed).hexdigest(), passed=passed))
+        if passed:
+            print(f'Alternate lifetime verified at {boundary}, already delivering={committed}', flush=True)
+
+    assert all(case['passed'] for case in cases), cases
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
@@ -212,6 +318,7 @@ def main():
     scenarios = parser.add_mutually_exclusive_group()
     scenarios.add_argument('--protected-retry', action='store_true')
     scenarios.add_argument('--protected-shared', action='store_true')
+    scenarios.add_argument('--alternate-lifetime', action='store_true')
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='clipboard-read-cancellation-', dir=ROOT / '.local/verification'))
     print(base, flush=True)
@@ -233,7 +340,8 @@ def main():
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
                     exercise(SESSION['Desktop'](run, session, control, remote), source, receiver, result,
-                             protected_retry=args.protected_retry, protected_shared=args.protected_shared)
+                             protected_retry=args.protected_retry, protected_shared=args.protected_shared,
+                             alternate_lifetime=args.alternate_lifetime)
                 finally:
                     if remote:
                         remote.close(control)
