@@ -11,6 +11,7 @@ import traceback
 
 from capture import capture
 from control_client import ControlClient
+from selection_fixture import SelectionFixture, build_client
 from validation import wait
 from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
@@ -18,17 +19,17 @@ from validation_remote import RemoteInput
 ROOT = Path(__file__).resolve().parents[1]
 SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 NOTES = 'org.luma.Probe'
+PROBE_SIZE = (480, 240)
 
 
-def exercise(desk, result):
+def exercise(desk, result, client):
     def output():
         return desk.state()['outputs'][1]
 
-    def note():
-        return desk.window(NOTES)
-
-    def editor():
-        return SESSION['read'](desk.run/'qt-ime.json')
+    def window():
+        return next((window for window in desk.state()['windows']
+                     if window['pid'] == client.process.pid and window['mapped']
+                     and window['visible'] and window['buffer']), None)
 
     if desk.remote:
         desk.remote.configure_output(1280, 600, 1)
@@ -40,47 +41,55 @@ def exercise(desk, result):
     assert reply['status'] == 'accepted', reply
     right = wait(lambda: mode if (mode := output())['presented_configuration_id'] >= reply['configuration_id']
                  and mode['rotation'] == 90 else None, 'rotated 2x secondary is presented')
-    app = wait(note, 'original Notes window')
+    app = wait(window, 'fixed-size text input client maps')
     activate_window_menu(desk.control, desk.run, app['id'], desk.send, operation='move_to_other_display')
 
     def moved():
-        window = note()
-        if window:
-            result['last_window'] = {key: window[key] for key in ('x', 'y', 'width', 'height', 'layout_pending')}
-            if window['x'] >= right['x'] and not window['layout_pending']:
-                return window
+        current = window()
+        if current:
+            result['last_window'] = {key: current[key] for key in ('x', 'y', 'width', 'height', 'layout_pending')}
+            if current['x'] >= right['x'] and not current['layout_pending']:
+                return current
 
-    window = wait(moved, 'original Notes moves to the rotated secondary')
-    assert window['id'] == app['id'] and window['pid'] == app['pid']
+    target = wait(moved, 'the original fixed-size window moves to the rotated secondary')
+    assert target['id'] == app['id'] and target['pid'] == app['pid']
     area = right['work_area']
-    scale = min(area[axis]/window[axis] for axis in ('width', 'height'))
-    assert 0 < scale < 1, (area, window)
-    visual = {axis: max(area[axis], min(window[axis], area[axis] + area[extent] - window[extent]*scale))
+    scale = min(area[axis]/target[axis] for axis in ('width', 'height'))
+    assert 0 < scale < 1, (area, target)
+    visual = {axis: max(area[axis], min(target[axis], area[axis] + area[extent] - target[extent]*scale))
               for axis, extent in (('x', 'width'), ('y', 'height'))}
+    left_width = desk.state()['outputs'][0]['physical_width']
 
     def physical(x, y):
-        px = (visual['x'] + (x-window['x'])*scale - right['x']) * right['scale']
-        py = (visual['y'] + (y-window['y'])*scale - right['y']) * right['scale']
-        return round(640 + right['physical_width'] - py), round(px)
+        px = (visual['x'] + (x-target['x'])*scale - right['x']) * right['scale']
+        py = (visual['y'] + (y-target['y'])*scale - right['y']) * right['scale']
+        return round(left_width + right['physical_width'] - py), round(px)
 
-    origin_x = window['x'] - window['geometry_offset']['x']
-    origin_y = window['y'] - window['geometry_offset']['y']
-    desk.send('mousemove', *physical(origin_x+100, origin_y+140), 'click', 1)
-    wait(lambda: editor().get('focused'), 'click gives the original Notes editor focus')
-    prefix = '12345678901234567890123456'
-    desk.send('key', 'ctrl+a', 'BackSpace')
-    desk.send('type', '--clearmodifiers', '--', prefix)
-    wait(lambda: editor().get('text') == prefix, 'original editor positions the caret near the right edge')
+    origin_x = target['x'] - target['geometry_offset']['x']
+    origin_y = target['y'] - target['geometry_offset']['y']
+    caret_x, caret_y, caret_width, caret_height = PROBE_SIZE[0] - 50, 120, 1, 22
+    desk.send('mousemove', *physical(origin_x+100, origin_y+85), 'click', 1)
+    client.wait(lambda state: state['keyboard_focus'] and state['text_input']['focused'],
+                'the clicked projected editor receives both keyboard and text focus')
+    client.command('text-enable')
+    client.command('text-cursor', caret_x, caret_y, caret_width, caret_height)
+    client.command('text-commit')
+    client.command('sync')
+    wait(lambda: desk.state()['input_method_keyboard_grabbed'], 'Fcitx receives the enabled input')
     desk.send('key', 'ctrl+space')
     desk.send('type', '--clearmodifiers', '--', 'nihao')
-    wait(lambda: editor().get('preedit', '').replace(' ', '') == 'nihao', 'real Fcitx Pinyin preedit')
-    popup = wait(lambda: next(iter(note()['input_popups']), None), 'actual candidate popup buffer')
+    client.wait(lambda state: state['text_input']['preedit'].replace(' ', '') == 'nihao',
+                'Fcitx sends the complete Pinyin composition')
+    popup = wait(lambda: next((popup for popup in window()['input_popups'] if popup['width'] > 120), None),
+                 'the Fcitx candidate list presents the final composition')
     cursor = popup['cursor']
-    source_left = math.ceil(window['x'] + (area['x']-visual['x'])/scale)
-    source_right = math.floor(window['x'] + (area['x']+area['width']-visual['x'])/scale)
+    assert (cursor['x'], cursor['y'], cursor['width'], cursor['height']) == (
+        origin_x+caret_x, origin_y+caret_y, caret_width, caret_height)
+    source_left = math.ceil(target['x'] + (area['x']-visual['x'])/scale)
+    source_right = math.floor(target['x'] + (area['x']+area['width']-visual['x'])/scale)
     expected_x = max(source_left, min(cursor['x'], source_right - popup['width']))
     old_x = max(right['x'], min(cursor['x'], right['x']+right['width']-popup['width']))
-    result.update(output=right, window={key:window[key] for key in ('x','y','width','height','id','pid')},
+    result.update(output=right, window={key:target[key] for key in ('x','y','width','height','id','pid')},
                   projection=scale, popup=popup, expected_x=expected_x, unprojected_output_x=old_x)
     assert abs(expected_x - old_x) > 8, result
     assert abs(popup['x'] - expected_x) <= 1, result
@@ -88,10 +97,10 @@ def exercise(desk, result):
     capture(desk.session['display'], desk.session['xauthority'], desk.run/'projected-candidate.png',
             desk.session['host_window'])
     desk.send('mousemove', *physical(popup['x']+18, popup['y']+15), 'click', 1)
-    wait(lambda: editor().get('text') == prefix+'你好' and not editor().get('preedit'),
-         'real click on the rotated projected candidate commits Chinese')
-    assert note()['id'] == app['id'] and note()['pid'] == app['pid']
-    result['checks'].append('clicking the projected candidate commits into the original Notes window')
+    client.wait(lambda state: state['text_input']['committed'] == '你好',
+                'real click on the rotated projected candidate commits Chinese')
+    assert window()['id'] == app['id'] and window()['pid'] == app['pid']
+    result['checks'].append('clicking the projected candidate commits into the original editor')
 
 
 def exercise_seam(desk, result):
@@ -172,27 +181,39 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--across-seam', action='store_true')
+    parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='ime-projection-', dir=ROOT/'.local/verification'))
     print(base, flush=True)
     run, home = base/'live', base/'home'
     home.mkdir()
     paths = ('crates/luma-compositor/src/handlers/text_input.rs', 'crates/luma-compositor/src/handlers/xdg_shell.rs',
-             'crates/luma-compositor/src/window_layout.rs', 'shell/Probe.qml', 'scripts/verify-ime-projection.py')
+             'crates/luma-compositor/src/window_layout.rs', 'shell/Probe.qml',
+             'tests/clients/selection_protocol.c', 'scripts/verify-ime-projection.py')
     result = dict(passed=False, remote=args.remote_input, across_seam=args.across_seam, checks=[],
                   sources={path:hashlib.sha256((ROOT/path).read_bytes()).hexdigest() for path in paths})
+    launch = SESSION['launch']
+    if args.installed_bundle:
+        _, manifest, launch = SESSION['installed_launch'](*args.installed_bundle)
+        result['bundle'] = {key: manifest[key] for key in ('name', 'commit', 'payload')}
     try:
         scale = '1.25' if args.across_seam else '2'
         flags = ('--profile','release','--with-ime','--with-virtual-dual-output','--virtual-secondary-scale',scale)
         if args.across_seam and not args.remote_input:
             flags += ('--max-output-size', '3200x2400')
-        with SESSION['launch'](run, home, None, remote=args.remote_input, extra_args=flags) as (process, session):
+        with launch(run, home, None, remote=args.remote_input, demo=args.across_seam,
+                    extra_args=flags) as (process, session):
             result['core'] = session['compositor_build']
             with ControlClient(session['runtime']) as control:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
-                    verify = exercise_seam if args.across_seam else exercise
-                    verify(SESSION['Desktop'](run, session, control, remote), result)
+                    desk = SESSION['Desktop'](run, session, control, remote)
+                    if args.across_seam:
+                        exercise_seam(desk, result)
+                    else:
+                        binary = build_client(base/'build')
+                        with SelectionFixture(binary, session, run, text_input=True, fixed_size=PROBE_SIZE) as client:
+                            exercise(desk, result, client)
                 finally:
                     if remote:
                         remote.close(control)

@@ -65,10 +65,12 @@ static struct zwp_text_input_manager_v3 *text_input_manager;
 static struct zwp_text_input_v3 *text_input;
 static bool text_input_focus;
 static char committed_text[256];
+static char preedit_text[256];
 static struct wl_surface *surface;
 static struct xdg_surface *xdg;
 static struct xdg_toplevel *top;
 static struct wl_buffer *buffer;
+static int window_width = 360, window_height = 240;
 static struct offer *offers, *selection, *held_selection;
 static struct offer *primary_selection, *held_primary_selection;
 static struct source *sources, *current_source;
@@ -139,6 +141,7 @@ static void save(void) {
     fprintf(out, "]},\"text_input\":{\"focused\":%s,\"committed\":",
             text_input_focus ? "true" : "false");
     json_string(out, committed_text);
+    fputs(",\"preedit\":", out); json_string(out, preedit_text);
     fputs("},\"command_error\":", out); json_string(out, command_error); fputs("}\n", out);
     if (fclose(out) != 0 || rename(temporary, log_path) != 0) abort();
 }
@@ -399,7 +402,8 @@ static void text_leave(void *data, struct zwp_text_input_v3 *input, struct wl_su
     save();
 }
 static void text_preedit(void *data, struct zwp_text_input_v3 *input, const char *text, int32_t begin, int32_t end) {
-    (void)data; (void)input; (void)text; (void)begin; (void)end;
+    (void)data; (void)input; (void)begin; (void)end;
+    snprintf(preedit_text, sizeof preedit_text, "%s", text ? text : "");
 }
 static void text_commit_string(void *data, struct zwp_text_input_v3 *input, const char *text) {
     (void)data; (void)input;
@@ -439,7 +443,8 @@ static void removed(void *d, struct wl_registry *r, uint32_t id) { (void)d; (voi
 static const struct wl_registry_listener registry_listener = {.global=global, .global_remove=removed};
 static void configured(void *d, struct xdg_surface *value, uint32_t serial) {
     (void)d; xdg_surface_ack_configure(value, serial);
-    wl_surface_attach(surface, buffer, 0, 0); wl_surface_damage(surface, 0, 0, 360, 240);
+    wl_surface_attach(surface, buffer, 0, 0);
+    wl_surface_damage(surface, 0, 0, window_width, window_height);
     wl_surface_commit(surface); ready = true; save();
 }
 static const struct xdg_surface_listener surface_listener = {.configure=configured};
@@ -658,17 +663,25 @@ int main(void) {
         text_input = zwp_text_input_manager_v3_get_text_input(text_input_manager, seat);
         zwp_text_input_v3_add_listener(text_input, &text_listener, NULL);
     }
-    int fd = memfd_create("luma-selection-protocol", MFD_CLOEXEC); size_t size = 360 * 240 * 4;
+    const char *fixed_size = getenv("LUMA_SELECTION_FIXED_SIZE");
+    char trailing;
+    if (fixed_size && (sscanf(fixed_size, "%4dx%4d%c", &window_width, &window_height, &trailing) != 2
+        || window_width <= 0 || window_width > 4096 || window_height <= 0 || window_height > 4096))
+        return 4;
+    int fd = memfd_create("luma-selection-protocol", MFD_CLOEXEC);
+    size_t size = (size_t)window_width * window_height * 4;
     if (fd < 0 || ftruncate(fd, (off_t)size) < 0) return 4;
     uint32_t *pixels = mmap(NULL, size, PROT_READ | PROT_WRITE, MAP_SHARED, fd, 0);
     if (pixels == MAP_FAILED) return 4;
     for (size_t i = 0; i < size / 4; i++) pixels[i] = 0xff286b59;
     struct wl_shm_pool *pool = wl_shm_create_pool(shm, fd, (int32_t)size);
-    buffer = wl_shm_pool_create_buffer(pool, 0, 360, 240, 360 * 4, WL_SHM_FORMAT_ARGB8888);
+    buffer = wl_shm_pool_create_buffer(pool, 0, window_width, window_height, window_width * 4,
+                                      WL_SHM_FORMAT_ARGB8888);
     wl_shm_pool_destroy(pool); munmap(pixels, size); close(fd);
     surface = wl_compositor_create_surface(compositor);
     xdg = xdg_wm_base_get_xdg_surface(wm, surface); xdg_surface_add_listener(xdg, &surface_listener, NULL);
     top = xdg_surface_get_toplevel(xdg); xdg_toplevel_add_listener(top, &top_listener, NULL);
+    if (fixed_size) xdg_toplevel_set_min_size(top, window_width, window_height);
     xdg_toplevel_set_title(top, "Luma Selection Probe");
     const char *app_id = getenv("LUMA_SELECTION_APP_ID");
     xdg_toplevel_set_app_id(top, app_id ? app_id : "org.luma.SelectionProtocol");
