@@ -1040,6 +1040,7 @@ def verify(args, product, launcher, build_profile, bundle=None):
     scroll_layout_checks = result['scroll_layout_boundary'] = []
     scroll_focus_checks = result['scroll_focus_boundary'] = []
     scroll_workspace_checks = result['scroll_workspace_boundary'] = []
+    scroll_host_focus_checks = result['scroll_host_focus_boundary'] = []
 
     def record(name):
         result['checks'].append(name)
@@ -1117,6 +1118,16 @@ def verify(args, product, launcher, build_profile, bundle=None):
             def move(x, y):
                 offset = host_target['geometry_offset']
                 send('move', x=host_target['x']-offset['x']+x, y=host_target['y']-offset['y']+y)
+
+            def native_keyboard(*keys):
+                subprocess.run(['xdotool', 'windowfocus', '--sync', host_window, *keys],
+                               env=dict(os.environ, DISPLAY=display, XAUTHORITY=authority), check=True, timeout=5)
+
+            def native_click(x, y):
+                offset = host_target['geometry_offset']
+                native_keyboard('mousemove', '--window', host_window,
+                                str(round(host_target['x']-offset['x']+x)),
+                                str(round(host_target['y']-offset['y']+y)), 'click', '1')
 
             def mouse_button(pressed):
                 send('button', pressed=pressed)
@@ -1576,6 +1587,48 @@ def verify(args, product, launcher, build_profile, bundle=None):
                 scroll_workspace_checks.append(dict(old_stops=old_stops, observed=lines, expected=expected, passed=passed))
                 if passed:
                     record('a workspace switch retires old scroll motion while independent wheel and fresh finger input work')
+
+                native_click(next_window['x']+next_window['width']/2, next_window['y']+next_window['height']/2)
+                wait(lambda: re.search(r'wl_keyboard[#@]\d+\.enter\(', guest_log.read_text()),
+                     'a native click gives keyboard focus to the nested host window')
+                assert guest_control.request('metrics')['pointer_window'] == next_window['id']
+                start = new_log.stat().st_size
+                send('scroll', source='finger', horizontal=dict(value=3), vertical=dict(value=-9))
+
+                def scroll_events():
+                    return re.findall(r'^axis .+$', new_log.read_text()[start:], re.MULTILINE)
+
+                wait(lambda: 'axis value 0 -9.000' in scroll_events(),
+                     'the app receives two-axis finger motion before the host loses keyboard focus')
+                wire_start = guest_log.stat().st_size
+                send('focus_clear')
+                wait(lambda: re.search(r'wl_keyboard[#@]\d+\.leave\(', guest_log.read_text()[wire_start:]),
+                     'the nested compositor receives the host keyboard leave')
+                assert guest_control.request('metrics')['pointer_window'] == next_window['id']
+
+                send('scroll', source='finger', horizontal=dict(value=90), vertical=dict(value=-80))
+                send('scroll', source='wheel', horizontal=dict(value=15, ticks=120), vertical={})
+                send('scroll', source='finger', horizontal=dict(stop=True), vertical={})
+                send('scroll', source='finger', horizontal={}, vertical=dict(value=-70))
+                send('scroll', source='finger', horizontal={}, vertical=dict(stop=True))
+                send('scroll', source='finger', horizontal=dict(value=5), vertical=dict(value=-14))
+                send('scroll', source='finger', horizontal=dict(stop=True), vertical=dict(stop=True))
+                stops = ['axis source 1', 'axis stop 1', 'axis stop 0', 'axis frame']
+                fresh = ['axis source 1', 'axis direction 1 0', 'axis value 1 5.000', 'axis direction 0 0',
+                         'axis value 0 -14.000', 'axis frame', *stops]
+                wait(lambda: scroll_events()[-len(fresh):] == fresh,
+                     'a fresh scroll completes while the pointer remains over the app')
+                observed = scroll_events()
+                expected = ['axis source 1', 'axis direction 1 0', 'axis value 1 3.000',
+                            'axis direction 0 0', 'axis value 0 -9.000', 'axis frame', *stops,
+                            'axis source 0', 'axis ticks 1 120', 'axis direction 1 0',
+                            'axis value 1 15.000', 'axis frame', *fresh]
+                pointer_stayed = not re.search(r'wl_pointer[#@]\d+\.leave\(', guest_log.read_text()[wire_start:])
+                passed = observed == expected and pointer_stayed
+                scroll_host_focus_checks.append(dict(expected=expected, observed=observed,
+                                                     pointer_stayed=pointer_stayed, passed=passed))
+                if passed:
+                    record('host keyboard focus loss ends only the in-progress finger scroll')
                 stop(child)
 
             stop(inner)
@@ -1706,16 +1759,6 @@ def verify(args, product, launcher, build_profile, bundle=None):
                 check_swipe_after_output_change('disconnecting and reconnecting the secondary cancels the original swipe',
                                                 swipe_revision)
                 wait(visible_notes, 'Notes is visible again after the output checks')
-
-            def native_keyboard(*keys):
-                subprocess.run(['xdotool', 'windowfocus', '--sync', host_window, *keys],
-                               env=dict(os.environ, DISPLAY=display, XAUTHORITY=authority), check=True, timeout=5)
-
-            def native_click(x, y):
-                offset = host_target['geometry_offset']
-                native_keyboard('mousemove', '--window', host_window,
-                                str(round(host_target['x']-offset['x']+x)),
-                                str(round(host_target['y']-offset['y']+y)), 'click', '1')
 
             if args.workspace_swipe_overlays:
                 def overview_active():
@@ -2034,6 +2077,7 @@ def verify(args, product, launcher, build_profile, bundle=None):
         assert all(row['passed'] for row in scroll_layout_checks), scroll_layout_checks
         assert all(row['passed'] for row in scroll_focus_checks), scroll_focus_checks
         assert all(row['passed'] for row in scroll_workspace_checks), scroll_workspace_checks
+        assert all(row['passed'] for row in scroll_host_focus_checks), scroll_host_focus_checks
         if args.scroll_lock:
             locked_scroll = result['finger_scroll_lock']
             assert all(row['passed'] for row in locked_scroll), locked_scroll

@@ -1321,6 +1321,7 @@ pub fn init_winit(
                     state.cancel_work_rail_keyboard();
                     state.grouped_work.cancel_rail_input();
                     state.cancel_host_pointer_gesture();
+                    state.interrupt_finger_scroll();
                     state.cancel_touch_sequence();
                     state.cancel_interactive_resize();
                     state.needs_redraw |= state.dock_thumbnail.take().is_some();
