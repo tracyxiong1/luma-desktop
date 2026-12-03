@@ -507,6 +507,13 @@ def build(candidate, profile, work):
     for cache in candidate.rglob('__pycache__'):
         if cache.is_dir() and not cache.is_symlink():
             shutil.rmtree(cache)
+    # Compile archived sources with the same interpreter the Shell uses.
+    # Checked hashes allow source validation after the bundle is relocated.
+    work.run([str(local/'venv/bin/python'), '-IB', '-m', 'compileall', '-q',
+              '--invalidation-mode', 'checked-hash', '-s', str(candidate),
+              '-x', r'/(?:verify|test)[-_][^/]+\.py$',
+              str(candidate/'shell'), str(candidate/'scripts')],
+             cwd=candidate, env=bundle_environment(), check=True, stdout=sys.stderr)
 
 
 def fingerprint(directory, *, seal=False):
