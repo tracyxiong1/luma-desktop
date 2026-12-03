@@ -540,13 +540,14 @@ def exercise_protected_shortcut(desk, source, result, exposed_control):
         return [transfer for transfer in source.state()['send']['transfers']
                 if transfer['source_generation'] == generation]
 
-    def publish():
+    def publish(preferred=payload, *, alternate=None):
         activate(probe)
         last = source.wait(lambda s: s if s['keyboard_focus'] else None, 'Wayland source has focus', 3)
         desk.send('key', 'Tab')
         source.wait(lambda s: s['input_serial'] != last['input_serial'], 'source receives a real key', 3)
         source.command('hold-send', MIME)
-        generation = source.command('offer', MIME, payload, marker, payload)['source']['generation']
+        formats = (PLAIN, alternate) if alternate is not None else ()
+        generation = source.command('offer', MIME, preferred, marker, payload, *formats)['source']['generation']
         source.command('sync')
         offset = trace.stat().st_size
         activate(chrome)
@@ -647,6 +648,69 @@ def exercise_protected_shortcut(desk, source, result, exposed_control):
     assert len(transfers(generation)) == 1
     expect_text(original)
     record('switching windows cancels the reading shortcut before returning to the same editor')
+
+    empty = desk.run / 'empty-shortcut.txt'
+    empty.touch()
+    alternate = desk.run / 'alternate-shortcut.txt'
+    alternate_text = '快捷键备用文本'
+    alternate.write_text(alternate_text, encoding='utf-8')
+    checks = result['shortcut_alternate'] = []
+    for shortcut, expected_key in shortcuts:
+        generation = publish(empty, alternate=alternate)
+        offset = paste(generation, shortcut)
+        source.wait(lambda _: any(item['mime'] == PLAIN and item['done'] for item in transfers(generation)),
+                    'the full alternate representation is ready before the preferred pipe closes')
+        assert not REQUEST.search(events(offset)) and editor()['title'] == 'Luma Chromium | ' + original
+        source.command('resume-send')
+        try:
+            delivered = editor_state(desk.run, 'chromium', expect_text(alternate_text))['text']
+        except AssertionError:
+            delivered = editor_state(desk.run, 'chromium', editor())['text']
+        passed = delivered == alternate_text
+        checks.append(dict(shortcut=shortcut, passed=passed, editor_preserved=delivered == original))
+        if passed:
+            assert f'"key":"{expected_key}","code":"KeyV"' in events(offset)
+            assert sorted((item['mime'], item['bytes']) for item in transfers(generation)) == [
+                (PLAIN, len(alternate_text.encode())), (MIME, 0),
+            ]
+            assert desk.control.request('metrics')['clipboard_snapshot_formats'] == 0
+            record('the shortcut inserts the captured alternate text after the preferred format ends empty',
+                   shortcut=shortcut)
+
+    generation = publish(alternate=empty)
+    offset = paste(generation, 'ctrl+v')
+    source.command('resume-send')
+    assert editor_state(desk.run, 'chromium', expect_text(copied))['text'] == copied
+    assert REQUEST.search(events(offset))
+    assert sorted((item['mime'], item['bytes']) for item in transfers(generation)) == [
+        (PLAIN, 0), (MIME, len(copied.encode())),
+    ]
+    record('an empty alternate representation leaves the captured preferred text usable')
+
+    large = desk.run / 'large-alternate-shortcut.txt'
+    data = alternate_text.encode('utf-8') * 10000
+    large.write_bytes(data)
+    generation = publish(empty, alternate=large)
+    offset = paste(generation, 'ctrl+shift+v')
+    source.command('resume-send')
+    marker_text = f'LUMA_PROBE_LARGE_TEXT {len(data)} {hashlib.sha256(data).hexdigest()}'
+    wait(lambda: marker_text in events(offset), 'the original editor receives the full streamed alternate text')
+    source.wait(lambda _: any(item['mime'] == PLAIN and item['done'] and item['bytes'] == len(data)
+                              for item in transfers(generation)),
+                'the producer accounts for the complete alternate transfer')
+    record('a large alternate representation streams without truncation after the shortcut', bytes=len(data))
+
+    generation = publish(empty, alternate=empty)
+    offset = paste(generation, 'ctrl+v')
+    source.command('resume-send')
+    source.wait(lambda _: len(items := transfers(generation)) == 2
+                and all(item['done'] and item['bytes'] == 0 for item in items),
+                'both offered representations are confirmed empty')
+    desk.send('key', 'v')
+    expect_text('v')
+    assert not REQUEST.search(events(offset))
+    record('a shortcut with two empty formats preserves the original selection')
+    assert all(check['passed'] for check in checks), checks
 
 
 def main():

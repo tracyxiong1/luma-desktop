@@ -37,7 +37,7 @@ impl ClipboardSnapshot {
                     false
                 }
                 Ok(None) => true,
-                Err(()) => false,
+                Err(_) => false,
             });
     }
 }

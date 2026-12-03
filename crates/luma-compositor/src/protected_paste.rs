@@ -82,7 +82,10 @@ impl ProtectedPaste {
             self.reading.clear();
             self.text.clear();
         }
-        !unavailable
+        let all_empty = self.reading.is_empty()
+            && !self.text.is_empty()
+            && self.text.iter().all(|(_, text)| text.is_empty());
+        !unavailable && !all_empty
     }
 }
 
@@ -221,8 +224,19 @@ impl Luma {
                         .is_some_and(|time| time.elapsed() < PASTE_TIMEOUT)
                     && self.protected_paste_is_current(paste)
             })
-            .and_then(|paste| paste.text.iter().find(|(kind, _)| kind == mime));
-        if let Some((_, text)) = text {
+            .and_then(|paste| {
+                let (_, requested) = paste.text.iter().find(|(kind, _)| kind == mime)?;
+                if !requested.is_empty() {
+                    return Some(requested);
+                }
+                // The request named a representation that we confirmed was empty.
+                // Use the other captured plain text only for this exact paste.
+                paste
+                    .text
+                    .iter()
+                    .find_map(|(_, alternate)| (!alternate.is_empty()).then_some(alternate))
+            });
+        if let Some(text) = text {
             self.try_queue_clipboard_text(fd, text.clone(), Instant::now())
         } else {
             Some(fd)

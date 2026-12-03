@@ -296,14 +296,13 @@ impl ClipboardCapture {
         self.ready_bytes(now)?.map(clipboard_text).transpose()
     }
 
-    pub(crate) fn poll_text(&mut self) -> Result<Option<String>, ()> {
-        self.poll_bytes()
-            .map_err(|_| ())?
+    pub(crate) fn poll_text(&mut self) -> Result<Option<String>, ClipboardReadError> {
+        self.poll_bytes()?
             .map(|bytes| {
                 if bytes.is_empty() {
                     Ok(String::new())
                 } else {
-                    clipboard_text(bytes)
+                    clipboard_text(bytes).map_err(|_| ClipboardReadError::Unavailable)
                 }
             })
             .transpose()
@@ -323,9 +322,7 @@ impl ClipboardCapture {
         if self.expired(now) {
             return Err(ClipboardReadError::Unavailable);
         }
-        self.poll_bytes()?
-            .map(|bytes| clipboard_text(bytes).map_err(|_| ClipboardReadError::Unavailable))
-            .transpose()
+        self.poll_text()
     }
 
     fn poll_bytes(&mut self) -> Result<Option<Vec<u8>>, ClipboardReadError> {
