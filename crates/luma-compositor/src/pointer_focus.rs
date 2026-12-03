@@ -91,6 +91,12 @@ impl PointerFocus {
             ..event.clone()
         }
     }
+
+    fn local_delta(&self, delta: Point<f64, Logical>) -> Point<f64, Logical> {
+        self.projection
+            .as_ref()
+            .map_or(delta, |fit| delta.downscale(fit.scale))
+    }
 }
 
 impl IsAlive for PointerFocus {
@@ -141,10 +147,7 @@ impl PointerTarget<Luma> for PointerFocus {
             seat,
             data,
             &RelativeMotionEvent {
-                delta: self
-                    .projection
-                    .as_ref()
-                    .map_or(event.delta, |fit| event.delta.downscale(fit.scale)),
+                delta: self.local_delta(event.delta),
                 ..event.clone()
             },
         );
@@ -180,7 +183,15 @@ impl PointerTarget<Luma> for PointerFocus {
         data: &mut Luma,
         event: &GestureSwipeUpdateEvent,
     ) {
-        PointerTarget::<Luma>::gesture_swipe_update(&self.surface, seat, data, event);
+        PointerTarget::<Luma>::gesture_swipe_update(
+            &self.surface,
+            seat,
+            data,
+            &GestureSwipeUpdateEvent {
+                delta: self.local_delta(event.delta),
+                ..event.clone()
+            },
+        );
     }
 
     fn gesture_swipe_end(&self, seat: &Seat<Luma>, data: &mut Luma, event: &GestureSwipeEndEvent) {
@@ -202,7 +213,15 @@ impl PointerTarget<Luma> for PointerFocus {
         data: &mut Luma,
         event: &GesturePinchUpdateEvent,
     ) {
-        PointerTarget::<Luma>::gesture_pinch_update(&self.surface, seat, data, event);
+        PointerTarget::<Luma>::gesture_pinch_update(
+            &self.surface,
+            seat,
+            data,
+            &GesturePinchUpdateEvent {
+                delta: self.local_delta(event.delta),
+                ..event.clone()
+            },
+        );
     }
 
     fn gesture_pinch_end(&self, seat: &Seat<Luma>, data: &mut Luma, event: &GesturePinchEndEvent) {

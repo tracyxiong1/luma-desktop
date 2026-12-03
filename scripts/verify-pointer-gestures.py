@@ -765,6 +765,7 @@ def verify(args, product, launcher, build_profile, bundle=None):
     result['reference_before'] = before
     swipe_checks = result['workspace_swipe_cancellation'] = []
     scale_checks = result['workspace_swipe_scaling'] = []
+    app_gesture_checks = result['application_gesture_coordinates'] = []
 
     def record(name):
         result['checks'].append(name)
@@ -856,6 +857,30 @@ def verify(args, product, launcher, build_profile, bundle=None):
             def expect(log, *lines):
                 expected = '\n'.join(lines)+'\n'
                 wait(lambda: expected in log.read_text(), 'receiving '+expected.rstrip())
+
+            def check_app_gesture(log, name, display_scale):
+                offset = log.stat().st_size
+                begin('swipe', 3)
+                send('swipe', x=-60*display_scale, y=24*display_scale)
+                end('swipe')
+                begin('pinch', 2)
+                send('pinch', x=18*display_scale, y=-12*display_scale, scale=1.25, rotation=-7.5)
+                end('pinch')
+                gesture = re.compile(r'^(swipe|pinch) (begin|update|end) (.*)$', re.MULTILINE)
+                lines = wait(lambda: found if (found := gesture.findall(log.read_text()[offset:]))
+                             and found[-1] == ('pinch', 'end', '0') else None, name)
+                expected = [('swipe', 'begin', [3]), ('swipe', 'update', [-60, 24]),
+                            ('swipe', 'end', [0]), ('pinch', 'begin', [2]),
+                            ('pinch', 'update', [18, -12, 1.25, -7.5]), ('pinch', 'end', [0])]
+                observed = [(kind, phase, [float(item) for item in fields.split()])
+                            for kind, phase, fields in lines]
+                passed = len(observed) == len(expected) and all(
+                    a_kind == b_kind and a_phase == b_phase and len(a_values) == len(b_values)
+                    and all(abs(actual-wanted) < .02 for actual, wanted in zip(a_values, b_values))
+                    for (a_kind, a_phase, a_values), (b_kind, b_phase, b_values) in zip(observed, expected))
+                app_gesture_checks.append(dict(name=name, expected=expected, observed=observed, passed=passed))
+                if passed:
+                    record(name)
 
             _, first_log = clients[0]
             second, second_log = clients[1]
@@ -965,6 +990,18 @@ def verify(args, product, launcher, build_profile, bundle=None):
             end('pinch')
             record('leaving the nested host surface cancels a pinch in the original guest application')
 
+            response = guest_control.request('set_scale', scale=1.5)
+            assert response['status'] == 'accepted', response
+            scaled = wait(lambda: next((w for w in guest_control.state()['state']['windows']
+                                       if w['id'] == second['id'] and w['visible'] and w['buffer']), None),
+                          'the same client is visible at 1.5x')
+            move((scaled['x']+scaled['width']/2)*1.5, (scaled['y']+scaled['height']/2)*1.5)
+            wait(lambda: guest_control.request('metrics')['pointer_window'] == second['id'],
+                 'pointer selects the original client on the scaled output')
+            check_app_gesture(second_log, 'swipe and pinch use client translation on a 1.5x output', 1.5)
+            response = guest_control.request('set_scale', scale=1.0)
+            assert response['status'] == 'accepted', response
+
             if args.touch:
                 def switch_desktop(target):
                     move(8, 100)
@@ -1008,6 +1045,10 @@ def verify(args, product, launcher, build_profile, bundle=None):
                 send('touch_up', id=76)
                 send('touch_up', id=75)
                 wait(lambda: 'touch up 75' in fullscreen_log.read_text(), 'fitted contacts release normally')
+                move(left+120*ratio, top+120*ratio)
+                wait(lambda: guest_control.request('metrics')['pointer_window'] == window['id'],
+                     'pointer focuses the fitted fullscreen surface')
+                check_app_gesture(fullscreen_log, 'swipe and pinch use the fitted surface translation', ratio)
                 stop(child)
                 record('both fullscreen edges and held multi-touch motion map to the original client coordinate space')
 
@@ -1350,6 +1391,7 @@ def verify(args, product, launcher, build_profile, bundle=None):
         assert all(digest(path) == result['source_sha256'][name] for name, path in source_files.items())
         assert all(row['passed'] for row in swipe_checks), swipe_checks
         assert all(row['passed'] for row in scale_checks), scale_checks
+        assert all(row['passed'] for row in app_gesture_checks), app_gesture_checks
         result['passed'] = True
     except Exception as error:
         result['error'] = str(error)

@@ -9,7 +9,7 @@ use smithay::{
         GestureSwipeUpdateEvent,
     },
     output::Output,
-    utils::{Logical, Point, SERIAL_COUNTER},
+    utils::{Logical, Point, Transform, SERIAL_COUNTER},
 };
 
 use crate::Luma;
@@ -38,13 +38,16 @@ pub(crate) fn workspace_swipe_direction(delta: Point<f64, Logical>) -> Option<bo
     (x >= WORKSPACE_DISTANCE && x >= HORIZONTAL_DOMINANCE * delta.y.abs()).then_some(delta.x > 0.0)
 }
 
-fn workspace_swipe_delta(
+fn output_gesture_delta(
     delta: (f64, f64),
     host_scale: f64,
     output_scale: f64,
+    transform: Transform,
 ) -> Point<f64, Logical> {
-    Point::<f64, Logical>::from(delta)
-        .to_physical(host_scale)
+    let physical = Point::<f64, Logical>::from(delta).to_physical(host_scale);
+    // A displacement uses only the linear part of the output transform.
+    transform
+        .transform_point_in(physical, &(0.0, 0.0).into())
         .to_logical(output_scale)
 }
 
@@ -118,17 +121,20 @@ impl Luma {
         match event.phase {
             Phase::Swipe { delta } if event.kind == Kind::Swipe => {
                 if let Some(workspace) = active.workspace.as_mut() {
-                    workspace.delta += workspace_swipe_delta(
+                    workspace.delta += output_gesture_delta(
                         delta,
                         host_scale,
                         workspace.output.current_scale().fractional_scale(),
+                        Transform::Normal,
                     );
                 } else if let Some(pointer) = self.seat.get_pointer() {
+                    let delta =
+                        self.client_gesture_delta(pointer.current_location(), delta, host_scale);
                     pointer.gesture_swipe_update(
                         self,
                         &GestureSwipeUpdateEvent {
                             time: event.time,
-                            delta: delta.into(),
+                            delta,
                         },
                     );
                 }
@@ -139,11 +145,13 @@ impl Luma {
                 rotation,
             } if event.kind == Kind::Pinch => {
                 if let Some(pointer) = self.seat.get_pointer() {
+                    let delta =
+                        self.client_gesture_delta(pointer.current_location(), delta, host_scale);
                     pointer.gesture_pinch_update(
                         self,
                         &GesturePinchUpdateEvent {
                             time: event.time,
-                            delta: delta.into(),
+                            delta,
                             scale,
                             rotation,
                         },
@@ -153,6 +161,22 @@ impl Luma {
             Phase::End { cancelled } => self.finish_host_pointer_gesture(cancelled),
             _ => {}
         }
+    }
+
+    fn client_gesture_delta(
+        &self,
+        position: Point<f64, Logical>,
+        delta: (f64, f64),
+        host_scale: f64,
+    ) -> Point<f64, Logical> {
+        self.output_at(position).map_or(delta.into(), |output| {
+            output_gesture_delta(
+                delta,
+                host_scale,
+                output.current_scale().fractional_scale(),
+                output.current_transform(),
+            )
+        })
     }
 
     fn desktop_gesture_output(&self) -> Option<&Output> {
@@ -283,22 +307,29 @@ mod tests {
 
     #[test]
     fn workspace_swipe_distance_uses_both_host_and_output_scales() {
-        let delta = (-100.0, 3.0);
+        let displacement = |x, host, output| {
+            workspace_swipe_direction(output_gesture_delta(
+                (x, 3.0),
+                host,
+                output,
+                Transform::Normal,
+            ))
+        };
+        assert_eq!(displacement(-100.0, 1.0, 1.0), Some(false));
+        assert_eq!(displacement(-100.0, 1.0, 1.5), None);
+        assert_eq!(displacement(-100.0, 2.0, 1.5), Some(false));
+        assert_eq!(displacement(-120.0, 1.0, 1.5), Some(false));
+    }
+
+    #[test]
+    fn gesture_translation_rotates_in_output_space_without_a_position_offset() {
         assert_eq!(
-            workspace_swipe_direction(workspace_swipe_delta(delta, 1.0, 1.0)),
-            Some(false)
+            output_gesture_delta((18.0, -6.0), 2.0, 1.5, Transform::_270),
+            (-8.0, -24.0).into()
         );
         assert_eq!(
-            workspace_swipe_direction(workspace_swipe_delta(delta, 1.0, 1.5)),
-            None
-        );
-        assert_eq!(
-            workspace_swipe_direction(workspace_swipe_delta(delta, 2.0, 1.5)),
-            Some(false)
-        );
-        assert_eq!(
-            workspace_swipe_direction(workspace_swipe_delta((-120.0, 3.0), 1.0, 1.5)),
-            Some(false),
+            output_gesture_delta((18.0, -6.0), 2.0, 1.5, Transform::_90),
+            (8.0, 24.0).into()
         );
     }
 }
