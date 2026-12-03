@@ -12,6 +12,7 @@ import subprocess
 import time
 
 from control_client import ControlClient
+from orca_compat import digest, find_recipe, mismatched_source
 from remote_audio import AudioRuntime
 from validation import wait
 from validation_orca import private_audio as native_audio
@@ -118,7 +119,8 @@ def set_from_settings(desktop, snapshot, speech_socket, result):
     result['settings_on_off_on'] = True
 
 
-def exercise(base, product, launch, flags, runtime, *, remote, audio, via_settings, require_clean_stop, result):
+def exercise(base, product, launch, flags, runtime, *, remote, audio, via_settings, require_clean_stop,
+             compatibility, result):
     run, home = base/'session', base/'home'
     home.mkdir(mode=0o700, parents=True)
     env = {'LC_ALL': 'C.UTF-8'}
@@ -148,14 +150,21 @@ def exercise(base, product, launch, flags, runtime, *, remote, audio, via_settin
                     resize_primary(desktop, 640, 800)
             state = wait(lambda: (state if (state := snapshot()['screen_reader'])['status'] == 'running' else None),
                          'session screen reader running')
-            assert state['runtime'] == str(runtime) and state['audio_output'] == 'pulse'
+            expected_runtime = Path(session['runtime'])/'orca-compat' if compatibility else runtime
+            assert state['runtime'] == str(expected_runtime) and state['audio_output'] == 'pulse'
             reader, dispatcher = state['orca_pid'], state['speech_dispatcher_pid']
             children = Path(f'/proc/{dispatcher}/task/{dispatcher}/children')
             module_pids = wait(lambda: children.read_text().split(), 'speech output module started')
             assert speech_socket.is_socket()
-            assert environment(reader)['DISPLAY'] == session['display']
-            assert environment(reader)['DBUS_SESSION_BUS_ADDRESS'] == session['dbus_address']
-            assert environment(reader)['SPEECHD_ADDRESS'] == f'unix_socket:{speech_socket}'
+            reader_env = environment(reader)
+            assert reader_env['DISPLAY'] == session['display']
+            assert reader_env['DBUS_SESSION_BUS_ADDRESS'] == session['dbus_address']
+            assert reader_env['SPEECHD_ADDRESS'] == f'unix_socket:{speech_socket}'
+            assert reader_env['PYTHONPATH'] == str(expected_runtime/'usr/lib/python3/dist-packages')
+            if compatibility:
+                patched = {str(path): digest(expected_runtime/path) for path in compatibility.patched}
+                assert patched == {str(path): sha for path, sha in compatibility.patched.items()}
+                result['session_compatibility'] = dict(version=compatibility.version, patched=patched)
             assert environment(dispatcher)['PULSE_SERVER'] == audio.client_environment()['PULSE_SERVER']
             result['private_session'] = True
             files = desktop.open_app('Files', 'org.luma.Files')
@@ -195,6 +204,9 @@ def exercise(base, product, launch, flags, runtime, *, remote, audio, via_settin
     for pid in (reader, dispatcher, *module_pids):
         assert not Path(f'/proc/{pid}').exists()
     assert not speech_socket.exists()
+    if compatibility:
+        assert not expected_runtime.exists() and mismatched_source(runtime, compatibility) is None
+        result['session_compatibility']['cleaned'] = True
     state = snapshot()['screen_reader']
     assert state['status'] == ('failed' if service_fault else 'stopped')
     if 'last_shutdown' in state:
@@ -434,11 +446,20 @@ def main():
     mode.add_argument('--shutdown-order', action='store_true', help='verify which process exits first on stop')
     parser.add_argument('--require-clean-stop', action='store_true',
                         help='verify ordinary session shutdown over both inputs with live speech services')
+    parser.add_argument('--expect-session-compat', action='store_true',
+                        help='verify that the session applies its compatibility patches to the supplied stock runtime')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     if args.require_clean_stop and (args.core_recovery or args.shutdown_order):
         parser.error('--require-clean-stop applies to the standard and --settings checks')
     runtime, report = args.runtime.resolve(), args.report.resolve()
+    compatibility = None
+    if args.expect_session_compat:
+        if args.core_recovery or args.shutdown_order:
+            parser.error('--expect-session-compat applies to the standard and --settings checks')
+        compatibility = find_recipe(runtime)
+        if compatibility is None or mismatched_source(runtime, compatibility):
+            parser.error('--expect-session-compat requires a matching stock runtime')
     report.mkdir(mode=0o700, parents=True)
     product, launch, profile = ROOT, SESSION['launch'], 'release'
     result = {'runtime': str(runtime), 'native': {}, 'authenticated_rfb': {}}
@@ -474,9 +495,9 @@ def main():
             return
         with native_audio(report/'native-audio.log') as audio:
             exercise(report/'native', product, launch, flags, runtime, remote=False, audio=audio, via_settings=args.settings,
-                     require_clean_stop=args.require_clean_stop, result=result['native'])
+                     require_clean_stop=args.require_clean_stop, compatibility=compatibility, result=result['native'])
         exercise(report/'remote', product, launch, flags, runtime, remote=True, audio=None, via_settings=args.settings,
-                 require_clean_stop=args.require_clean_stop, result=result['authenticated_rfb'])
+                 require_clean_stop=args.require_clean_stop, compatibility=compatibility, result=result['authenticated_rfb'])
         if args.require_clean_stop:
             expected = dict(orca_exit_code=0, speech_dispatcher_exit_code=0, forced=[])
             for path in ('native', 'authenticated_rfb'):

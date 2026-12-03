@@ -789,6 +789,14 @@ def launch_generation(parser, args, core_recovery=None):
     try:
         if core_recovery and core_recovery.stopping:
             raise KeyboardInterrupt
+        if reader_runtime:
+            from orca_compat import prepare_if_stock
+            try:
+                compatible = prepare_if_stock(reader_runtime.root, runtime / 'orca-compat')
+                if compatible != reader_runtime.root:
+                    reader_runtime = OrcaRuntime(compatible)
+            except (OSError, ValueError) as error:
+                print(f'Orca compatibility preparation failed; using the supplied runtime: {error}', file=sys.stderr)
         if args.with_remote_files:
             remote_files = FileTransfer(run / 'remote-files')
             remote_files.prepare()
