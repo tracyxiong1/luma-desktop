@@ -610,6 +610,11 @@ class Desktop(QObject):
         appearance.changed.connect(self.sync_preferences)
         self._health = ShellHealth(health_channel, self) if health_channel is not None else None
         self._startup_pending = self._health is not None
+        state_log = os.environ.get('LUMA_SHELL_STATE_LOG')
+        self._state_log = Path(state_log) if state_log else None
+        self._state_log_timer = QTimer(self)
+        self._state_log_timer.setSingleShot(True)
+        self._state_log_timer.timeout.connect(self.write_state_log)
         self._applications = ApplicationModel(self)
         self._dock_pins = DockPins(os.environ['XDG_CONFIG_HOME'])
         self._dock_pin_drag = None
@@ -697,6 +702,7 @@ class Desktop(QObject):
         self.socket.readyRead.connect(self.receive)
         self.socket.disconnected.connect(self.disconnected)
         self.socket.connectToServer(str(Path(os.environ["XDG_RUNTIME_DIR"]) / "control.sock"))
+        QGuiApplication.instance().aboutToQuit.connect(self.write_state_log)
 
     @Property(QObject, constant=True)
     def contentOpen(self):return self._content_open
@@ -1264,8 +1270,14 @@ class Desktop(QObject):
                 self._startup_pending = False
                 trace_startup('ready')
                 self._health.send(b'R')
-        if self.last_snapshot and os.environ.get('LUMA_SHELL_STATE_LOG'):
-            destination = Path(os.environ['LUMA_SHELL_STATE_LOG'])
+        # One Core update can synchronously trigger several QML observers.
+        # Publish their latest snapshot once the event loop can process it.
+        if self.last_snapshot and self._state_log and not self._state_log_timer.isActive():
+            self._state_log_timer.start(0)
+
+    def write_state_log(self):
+        if self.last_snapshot and self._state_log:
+            destination = self._state_log
             temporary = destination.with_suffix('.tmp')
             diagnostic = dict(self.last_snapshot, dock_applications=[
                 {key: value for key, value in row.items() if key != 'windowsModel'}
