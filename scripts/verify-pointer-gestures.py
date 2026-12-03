@@ -714,7 +714,8 @@ def browser_pinch_command(binary, home, engine):
             '--disable-component-update', '--window-size=640,480', f'--user-data-dir={profile}', '--app='+page]
 
 
-def exercise_browser_pinch(binary, engine, control, run, launch_click_probe, leave_host, move, click, keys, send,
+def exercise_browser_pinch(binary, engine, control, run, launch_click_probe, leave_host, blur_host,
+                           move, click, keys, send,
                            result, record, *,
                            matrix=False, split_cancel=False, cancel_boundaries=False, check_clock=False,
                            clamp_probe=False):
@@ -863,6 +864,9 @@ def exercise_browser_pinch(binary, engine, control, run, launch_click_probe, lea
             leave_host()
         elif trigger == 'host_surface_reentry':
             leave_host(reenter=(x, y))
+        elif trigger == 'host_focus_loss':
+            blur_host()
+            assert over_browser(), 'the pointer stays over the browser when the host loses keyboard focus'
         else:
             if probe == 'queued_reset':
                 neutral_frames = tuple(dict(operation='pinch', x=0, y=0, scale=scale, rotation=0)
@@ -885,6 +889,8 @@ def exercise_browser_pinch(binary, engine, control, run, launch_click_probe, lea
         send('end', kind='pinch', cancelled=False)
         if trigger in ('pointer_leave', 'host_surface_leave'):
             move(x, y)
+        elif trigger == 'host_focus_loss':
+            click(x, y)
         wait(over_browser, 'pointer is over the original browser')
         keys('key', 'k')
         after = viewport(presses=presses+1, document=document)
@@ -915,7 +921,7 @@ def exercise_browser_pinch(binary, engine, control, run, launch_click_probe, lea
             assert kinds == cancelled_kinds, cancelled_events
             interval = restore_interval(cancelled_events)
             assert interval >= staged_delay, (interval, cancelled_events)
-            if trigger == 'host_surface_reentry':
+            if trigger in ('host_surface_reentry', 'host_focus_loss'):
                 assert not re.search(r'wl_pointer[#@]\d+\.leave\(', trace.read_text(errors='replace')[offset:])
             else:
                 cancel_before_leave(offset)
@@ -975,7 +981,7 @@ def exercise_browser_pinch(binary, engine, control, run, launch_click_probe, lea
         document = 0
         for start in (1.5, 1.125):
             reference = None
-            for trigger in ('pointer_leave', 'host_surface_leave', 'host_cancel'):
+            for trigger in ('pointer_leave', 'host_surface_leave', 'host_focus_loss', 'host_cancel'):
                 document += 1
                 before = prepare_viewport(document, start)
                 coordinates = tuple(before[name] for name in ('scale', 'page_left', 'page_top'))
@@ -2128,9 +2134,18 @@ def verify(args, product, launcher, build_profile, bundle=None):
                                   'the Wayland click probe maps in the browser session')
                     return window, log
 
+                def blur_host_surface():
+                    def host_is_active():
+                        return any(w['id'] == host_target['id'] and w['active']
+                                   for w in outer_control.state()['state']['windows'])
+
+                    wait(host_is_active, 'the nested window has keyboard focus in the outer compositor')
+                    send('focus_clear')
+                    wait(lambda: not host_is_active(), 'the nested window loses keyboard focus in the outer compositor')
+
                 exercise_browser_pinch(args.browser_pinch, args.browser_pinch_engine, guest_control,
-                                       session_path, launch_click_probe, leave_host_surface, move, native_click,
-                                       native_keyboard, send, result, record,
+                                       session_path, launch_click_probe, leave_host_surface, blur_host_surface, move,
+                                       native_click, native_keyboard, send, result, record,
                                        matrix=args.browser_pinch_matrix, split_cancel=args.browser_pinch_split_cancel,
                                        cancel_boundaries=args.browser_pinch_cancel_boundaries,
                                        check_clock=args.browser_pinch_clock,
@@ -2377,7 +2392,7 @@ def verify(args, product, launcher, build_profile, bundle=None):
             assert all(row['passed'] for row in locked_scroll), locked_scroll
         if args.browser_pinch_matrix:
             rollback = result['browser_pinch']['rollback_cases']
-            assert len(rollback) == 6 + int(args.browser_pinch_cancel_boundaries), rollback
+            assert len(rollback) == 8 + int(args.browser_pinch_cancel_boundaries), rollback
             next_failures = [case['next_pinch_error'] for case in rollback if 'next_pinch_error' in case]
             assert not next_failures, f'new pinch failed after cancellation: {", ".join(next_failures)}'
         if args.browser_pinch_clock:

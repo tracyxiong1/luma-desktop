@@ -312,20 +312,22 @@ impl Luma {
         self.finish_host_pointer_gesture(true, false);
     }
 
-    pub(crate) fn cancel_host_pointer_gesture_on_leave(&mut self) {
-        if let Some(pending) = self.deferred_pinch_end.as_mut() {
-            // The host can report a cancelled end before its pointer leave.
-            // Keep that recovery interval and clear guest focus when it ends.
-            pending.pointer_motion = true;
-            return;
-        }
-        if let Some(pointer) = self.seat.get_pointer() {
-            let time = Clock::<Monotonic>::new().now().as_millis();
-            if self.defer_browser_pinch_motion(&pointer, None, pointer.current_location(), time) {
-                return;
+    pub(crate) fn cancel_host_pointer_gesture_with_recovery(&mut self) {
+        if self.deferred_pinch_end.is_none() {
+            if let Some(pointer) = self.seat.get_pointer() {
+                self.defer_active_browser_pinch(
+                    &pointer,
+                    Clock::<Monotonic>::new().now().as_millis(),
+                );
             }
         }
-        self.cancel_host_pointer_gesture();
+        if let Some(pending) = self.deferred_pinch_end.as_mut() {
+            // A host leave can follow an already-cancelled gesture. Preserve
+            // its timer and clear guest pointer focus only if still outside.
+            pending.pointer_motion |= !self.cursor.inside;
+        } else {
+            self.cancel_host_pointer_gesture();
+        }
     }
 
     pub(crate) fn cancel_pointer_gestures_for_output_change(&mut self) {
@@ -346,21 +348,13 @@ impl Luma {
             return true;
         }
         if !self
-            .host_pointer_gesture
+            .browser_pinch
             .as_ref()
-            .is_some_and(|gesture| gesture.kind == Kind::Pinch)
-            || !self.browser_pinch.as_ref().is_some_and(|pinch| {
-                pinch.delays_cancellation()
-                    && focus.is_none_or(|focus| !pinch.matches(&focus.surface))
-            })
-            || pointer.is_grabbed()
+            .is_some_and(|pinch| focus.is_none_or(|focus| !pinch.matches(&focus.surface)))
+            || !self.defer_active_browser_pinch(pointer, time)
         {
             return false;
         }
-        if !self.defer_browser_pinch_end(pointer, time) {
-            return false;
-        }
-        self.host_pointer_gesture = None;
         let Some(pending) = self.deferred_pinch_end.as_mut() else {
             return false;
         };
@@ -369,6 +363,20 @@ impl Luma {
         pending.pointer_motion = true;
         pointer.set_location(location);
         self.needs_redraw = true;
+        true
+    }
+
+    fn defer_active_browser_pinch(&mut self, pointer: &PointerHandle<Self>, time: u32) -> bool {
+        if !self
+            .host_pointer_gesture
+            .as_ref()
+            .is_some_and(|gesture| gesture.kind == Kind::Pinch)
+            || pointer.is_grabbed()
+            || !self.defer_browser_pinch_end(pointer, time)
+        {
+            return false;
+        }
+        self.host_pointer_gesture = None;
         true
     }
 

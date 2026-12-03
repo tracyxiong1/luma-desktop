@@ -1309,7 +1309,7 @@ pub fn init_winit(
                     state.retire_dock_pointer();
                     state.needs_redraw |= state.cursor.surface().is_some();
                     state.cursor.inside = false;
-                    state.cancel_host_pointer_gesture_on_leave();
+                    state.cancel_host_pointer_gesture_with_recovery();
                     state.end_finger_scroll_delivery();
                     state.scrolling.cancel_sequence();
                     state.grouped_work.cancel_rail_input();
@@ -1320,7 +1320,7 @@ pub fn init_winit(
                     state.screen_keyboard.cancel_pointer();
                     state.cancel_work_rail_keyboard();
                     state.grouped_work.cancel_rail_input();
-                    state.cancel_host_pointer_gesture();
+                    state.cancel_host_pointer_gesture_with_recovery();
                     state.interrupt_finger_scroll();
                     state.cancel_touch_sequence();
                     state.cancel_interactive_resize();
