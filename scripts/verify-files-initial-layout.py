@@ -157,11 +157,19 @@ def exercise_address_submission(desk, window, initial, destination, result):
             decoration_names = [(event['path'], event['args'][3]) for event in events
                                 if event['sender'] == listing['service'] and event['member'] == 'PropertyChange'
                                 and event['args'][0] == 'accessible-name' and event['args'][3] in ('↗', '0 B')]
+            state_sources = {event['path'] for event in events
+                             if event['sender'] == listing['service'] and event['member'] == 'StateChanged'
+                             and event['args'][0] in ('enabled', 'sensitive')}
+            closed_actions = [node['name'] for path in sorted(state_sources)
+                              if (node := actor.request('node', path=path)).get('role') == 'menu item'
+                              and node.get('name') in ('Copy Files', 'Cut Files')]
             row = dict(address=address, target=str(target), typed_caret_events=len(typing),
                        submitted_carets=[event['args'][1] for event in carets(before)],
-                       chrome_name_changes=name_changes, row_decoration_names=decoration_names)
+                       chrome_name_changes=name_changes, row_decoration_names=decoration_names,
+                       closed_action_state_sources=closed_actions)
             result.setdefault('address_submissions', []).append(row)
             assert not decoration_names, decoration_names
+            assert not closed_actions, closed_actions
             return row['submitted_carets']
 
         canonical = submit(str(destination), destination)
@@ -186,6 +194,7 @@ def exercise_address_submission(desk, window, initial, destination, result):
         assert not item['children'], item
         result['file_row_accessibility'] = item
         result['checks'].append('the file row exposes its metadata once without separate names from decorations')
+        result['checks'].append('closed Actions entries do not emit availability changes during folder loading')
     finally:
         actor.close()
 

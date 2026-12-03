@@ -1533,6 +1533,16 @@ ApplicationWindow {
     }
     Action { id: newWindowAction; text: "New Window"; onTriggered: fileWindows.newWindow(browser) }
     component CompactActionItem: MenuItem {
+        id: actionItem
+        required property Action command
+        text: command.text
+        // Read availability while the menu is visible and preserve it through closing.
+        Binding on enabled {
+            when: actionsMenu.visible
+            value: command.enabled
+            restoreMode: Binding.RestoreNone
+        }
+        onTriggered: command.trigger(actionItem)
         readonly property color labelColor: enabled ? theme.tokens.colors.text : theme.tokens.colors.disabled
         palette.windowText: labelColor
         palette.text: labelColor
@@ -2056,20 +2066,20 @@ ApplicationWindow {
                         autoRepeat: false
                         onActivated: root.locate()
                     }
-                    CompactActionItem { objectName: "newFolderTask"; action: newFolderAction }
-                    CompactActionItem { action: openWithAction }
+                    CompactActionItem { objectName: "newFolderTask"; command: newFolderAction }
+                    CompactActionItem { command: openWithAction }
                     MenuSeparator {}
-                    CompactActionItem { objectName: "copyFiles"; action: copyFilesAction }
-                    CompactActionItem { objectName: "cutFiles"; action: cutFilesAction }
-                    CompactActionItem { objectName: "pasteFiles"; action: pasteFilesAction }
-                    CompactActionItem { objectName: "copyTask"; action: copyAction }
-                    CompactActionItem { objectName: "moveTask"; action: moveAction }
-                    CompactActionItem { objectName: "renameTask"; action: renameAction }
-                    CompactActionItem { objectName: "trashTask"; action: trashAction }
+                    CompactActionItem { objectName: "copyFiles"; command: copyFilesAction }
+                    CompactActionItem { objectName: "cutFiles"; command: cutFilesAction }
+                    CompactActionItem { objectName: "pasteFiles"; command: pasteFilesAction }
+                    CompactActionItem { objectName: "copyTask"; command: copyAction }
+                    CompactActionItem { objectName: "moveTask"; command: moveAction }
+                    CompactActionItem { objectName: "renameTask"; command: renameAction }
+                    CompactActionItem { objectName: "trashTask"; command: trashAction }
                     MenuSeparator {}
-                    CompactActionItem { objectName: "undoTask"; action: undoAction }
-                    CompactActionItem { objectName: "taskHistory"; action: historyAction }
-                    CompactActionItem { objectName: "newWindowTask"; action: newWindowAction }
+                    CompactActionItem { objectName: "undoTask"; command: undoAction }
+                    CompactActionItem { objectName: "taskHistory"; command: historyAction }
+                    CompactActionItem { objectName: "newWindowTask"; command: newWindowAction }
                 }
             }
             Button { id: copyTask; visible: !root.compactWidth; action: copyAction }
