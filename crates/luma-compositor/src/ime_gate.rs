@@ -207,6 +207,9 @@ impl Luma {
     }
 
     fn forward_key(&mut self, event: KeyEvent) {
+        if event.state == KeyState::Pressed {
+            self.clipboard_reads.end_menu_replay();
+        }
         // A retiring IME grab cannot receive fallback or non-text input. Its
         // client has already been told to deactivate and may destroy the proxy
         // before dispatching those keys. Keep popup grabs unchanged.

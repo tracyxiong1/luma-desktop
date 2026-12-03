@@ -13,7 +13,10 @@ use rustix::{
 };
 use smithay::{
     reexports::{
-        calloop::{Interest, LoopHandle},
+        calloop::{
+            timer::{TimeoutAction, Timer},
+            Interest, LoopHandle,
+        },
         wayland_server::{
             backend::{ClientId, ObjectId},
             Resource,
@@ -38,14 +41,13 @@ const SPLICE_BATCH: usize = 64 * 1024;
 const ALTERNATE_START_WAIT: Duration = Duration::from_secs(1);
 const WITHDRAWAL_WAIT: Duration = Duration::from_secs(1);
 const SHARED_READER_STALL: Duration = Duration::from_secs(1);
+const MENU_REPLAY_WAIT: Duration = Duration::from_secs(1);
 // Streaming starts at the small-paste limit. Keep a separate, bounded replay
 // window for later receives of the same gesture, without delaying the stream.
 const STREAM_REPLAY_LIMIT: usize = 4 * 1024 * 1024;
 
 struct ClipboardRead {
-    destination: OwnedFd,
-    _destination_wake: Option<ClipboardWake>,
-    input_wake: Option<ClipboardWake>,
+    transfer: ReadTransfer,
     offer: ObjectId,
     recipient: ClientId,
     generation: u64,
@@ -57,12 +59,137 @@ struct ClipboardRead {
 }
 
 enum ReadPhase {
-    Copying {
-        pipe: OwnedFd,
-        wrote_data: bool,
-        is_alternate: bool,
-    },
+    Copying { is_alternate: bool },
     WaitingForWithdrawal(Instant),
+}
+
+enum ReadTransfer {
+    Direct {
+        pipe: OwnedFd,
+        input_wake: Option<ClipboardWake>,
+        destination: OwnedFd,
+        _destination_wake: Option<ClipboardWake>,
+        wrote_data: bool,
+    },
+    Menu {
+        stream: CapturedStream,
+        mime: String,
+        replay_until: Option<Instant>,
+    },
+}
+
+enum ReadProgress {
+    Active,
+    Pending,
+    Empty,
+    Finished,
+}
+
+impl ReadTransfer {
+    fn pipe(&self) -> &OwnedFd {
+        match self {
+            Self::Direct { pipe, .. } => pipe,
+            Self::Menu { stream, .. } => &stream.pipe,
+        }
+    }
+
+    fn wrote_data(&self) -> bool {
+        match self {
+            Self::Direct { wrote_data, .. } => *wrote_data,
+            Self::Menu { stream, .. } => stream.wrote_data,
+        }
+    }
+
+    fn replace_pipe(&mut self, pipe: OwnedFd, source_wake: Option<ClipboardWake>) {
+        match self {
+            Self::Direct {
+                pipe: old,
+                input_wake,
+                ..
+            } => {
+                *input_wake = source_wake;
+                *old = pipe;
+            }
+            Self::Menu { stream, .. } => {
+                stream.source_wake = source_wake;
+                stream.pipe = pipe;
+                stream.eof = false;
+            }
+        }
+    }
+
+    fn stop_watching_source(&mut self) {
+        match self {
+            Self::Direct { input_wake, .. } => *input_wake = None,
+            Self::Menu { stream, .. } => stream.source_wake = None,
+        }
+    }
+
+    fn drop_closed_receivers(&mut self) -> bool {
+        match self {
+            Self::Direct { destination, .. } => !receiver_closed(destination),
+            Self::Menu { stream, .. } => {
+                stream.drop_closed_receivers();
+                !stream.destinations.is_empty() || (stream.wrote_data && stream.retains_prefix)
+            }
+        }
+    }
+
+    fn advance(
+        &mut self,
+        handle: &LoopHandle<'static, Luma>,
+        now: Instant,
+        current: bool,
+    ) -> ReadProgress {
+        match self {
+            Self::Direct {
+                pipe,
+                destination,
+                wrote_data,
+                ..
+            } => match splice(
+                &*pipe,
+                None,
+                &*destination,
+                None,
+                SPLICE_BATCH,
+                SpliceFlags::NONBLOCK,
+            ) {
+                Ok(0) if *wrote_data => ReadProgress::Finished,
+                Ok(0) => ReadProgress::Empty,
+                Ok(_) => {
+                    *wrote_data = true;
+                    ReadProgress::Active
+                }
+                Err(Errno::AGAIN) => ReadProgress::Pending,
+                Err(Errno::INTR) => ReadProgress::Active,
+                Err(_) => ReadProgress::Finished,
+            },
+            Self::Menu {
+                stream,
+                replay_until,
+                ..
+            } => {
+                let keep_replay = current && replay_until.is_none_or(|until| now < until);
+                if !stream.advance(now, keep_replay, true) {
+                    ReadProgress::Finished
+                } else if stream.eof && stream.chunk.is_empty() {
+                    ReadProgress::Empty
+                } else if stream.chunk.is_empty() {
+                    ReadProgress::Pending
+                } else {
+                    if stream.eof && stream.retains_prefix && replay_until.is_none() {
+                        let deadline = now + MENU_REPLAY_WAIT;
+                        *replay_until = Some(deadline);
+                        let _ = handle.insert_source(Timer::from_deadline(deadline), |_, _, _| {
+                            TimeoutAction::Drop
+                        });
+                    }
+                    ReadProgress::Active
+                }
+            }
+        }
+    }
 }
 
 struct StreamRecipient {
@@ -91,23 +218,58 @@ impl StreamRecipient {
 }
 
 struct CapturedStream {
-    identity: Rc<()>,
-    recipient: ClientId,
     pipe: OwnedFd,
     source_wake: Option<ClipboardWake>,
     chunk: VecDeque<u8>,
     retains_prefix: bool,
     eof: bool,
+    wrote_data: bool,
     destinations: Vec<StreamRecipient>,
 }
 
 impl CapturedStream {
-    fn advance(&mut self, now: Instant) -> bool {
-        if Rc::strong_count(&self.identity) == 1 {
-            self.retains_prefix = false;
+    fn new(
+        handle: &LoopHandle<'static, Luma>,
+        pipe: OwnedFd,
+        prefix: Vec<u8>,
+        destination: StreamRecipient,
+    ) -> Self {
+        Self {
+            source_wake: ClipboardWake::watch(handle, &pipe, Interest::READ),
+            pipe,
+            chunk: prefix.into(),
+            retains_prefix: true,
+            eof: false,
+            wrote_data: false,
+            destinations: vec![destination],
         }
+    }
+
+    fn add_recipient(
+        &mut self,
+        handle: &LoopHandle<'static, Luma>,
+        fd: OwnedFd,
+    ) -> Option<OwnedFd> {
+        match StreamRecipient::new(handle, fd) {
+            Ok(destination) => {
+                if !self.eof && self.source_wake.is_none() {
+                    self.source_wake = ClipboardWake::watch(handle, &self.pipe, Interest::READ);
+                }
+                self.destinations.push(destination);
+                None
+            }
+            Err(fd) => Some(fd),
+        }
+    }
+
+    fn drop_closed_receivers(&mut self) {
         self.destinations
             .retain(|target| !receiver_closed(&target.fd));
+    }
+
+    fn advance(&mut self, now: Instant, keep_replay: bool, hold_empty: bool) -> bool {
+        self.retains_prefix &= keep_replay;
+        self.drop_closed_receivers();
         if self.destinations.is_empty() {
             // A later receive can still use this one-shot pipe while the
             // gesture owns its identity. Wait without draining it.
@@ -151,6 +313,9 @@ impl CapturedStream {
                 }
             }
         }
+        if hold_empty && self.eof && self.chunk.is_empty() {
+            return true;
+        }
         let (head, tail) = self.chunk.as_slices();
         self.destinations.retain_mut(|target| {
             if target.offset == self.chunk.len() {
@@ -166,6 +331,7 @@ impl CapturedStream {
                 Ok(bytes) => {
                     target.offset += bytes;
                     target.last_progress = now;
+                    self.wrote_data = true;
                     !self.eof || target.offset < self.chunk.len()
                 }
                 Err(Errno::AGAIN) => {
@@ -213,10 +379,16 @@ impl CapturedStream {
     }
 }
 
+struct ProtectedStream {
+    identity: Rc<()>,
+    recipient: ClientId,
+    stream: CapturedStream,
+}
+
 #[derive(Default)]
 pub(crate) struct ClipboardReads {
     active: Vec<ClipboardRead>,
-    streams: Vec<CapturedStream>,
+    streams: Vec<ProtectedStream>,
     withdrawn: Option<(ClientId, u64)>,
 }
 
@@ -225,15 +397,33 @@ impl ClipboardReads {
         let streamed: usize = self
             .streams
             .iter()
-            .map(|stream| stream.destinations.len().max(1))
+            .map(|entry| entry.stream.destinations.len().max(1))
             .sum();
-        self.active.len() + streamed >= MAX_READS
+        let active: usize = self
+            .active
+            .iter()
+            .map(|read| match &read.transfer {
+                ReadTransfer::Menu { stream, .. } => stream.destinations.len().max(1),
+                ReadTransfer::Direct { .. } => 1,
+            })
+            .sum();
+        active + streamed >= MAX_READS
+    }
+
+    pub(crate) fn end_menu_replay(&mut self) {
+        self.active.retain_mut(|read| {
+            if let ReadTransfer::Menu { stream, .. } = &mut read.transfer {
+                stream.retains_prefix = false;
+                return !stream.destinations.is_empty();
+            }
+            true
+        });
     }
 }
 
 impl Luma {
-    /// Observe the result of an actual clipboard receive without reading ahead
-    /// or retaining the source data in compositor memory.
+    /// Relay an actual clipboard receive. Chromium menu requests from the
+    /// same interaction can reuse the bounded in-flight text stream.
     pub(crate) fn relay_clipboard_read(
         &mut self,
         source: &SelectionSource,
@@ -285,27 +475,72 @@ impl Luma {
         if (!withdraw_empty_offer && alternate_mime.is_none()) || !clipboard_pipe(&destination) {
             return Some(destination);
         }
-        let Ok((pipe, writer)) = pipe_with(PipeFlags::CLOEXEC) else {
+        let now = Instant::now();
+        let focus_epoch = self.ime_gate.focus_epoch();
+        let share = allow_alternate && withdraw_empty_offer;
+        if share {
+            let matching_stream = self.clipboard_reads.active.iter_mut().find_map(|read| {
+                if &read.offer != offer
+                    || &read.recipient != recipient
+                    || read.generation != self.clipboard_generation
+                    || read.focus_epoch != focus_epoch
+                    || !matches!(read.phase, ReadPhase::Copying { .. })
+                {
+                    return None;
+                }
+                match &mut read.transfer {
+                    ReadTransfer::Menu {
+                        stream,
+                        mime: requested,
+                        replay_until,
+                    } if stream.retains_prefix
+                        && requested == mime
+                        && replay_until.is_none_or(|until| now < until) =>
+                    {
+                        Some(stream)
+                    }
+                    _ => None,
+                }
+            });
+            if let Some(stream) = matching_stream {
+                return stream.add_recipient(&self.loop_handle, destination);
+            }
+        }
+        let Ok((pipe, writer)) = relay_pipe(share) else {
             return Some(destination);
         };
+        let transfer = if share {
+            match StreamRecipient::new(&self.loop_handle, destination) {
+                Ok(destination) => ReadTransfer::Menu {
+                    stream: CapturedStream::new(&self.loop_handle, pipe, Vec::new(), destination),
+                    mime: mime.to_owned(),
+                    replay_until: None,
+                },
+                Err(fd) => return Some(fd),
+            }
+        } else {
+            ReadTransfer::Direct {
+                input_wake: ClipboardWake::watch(&self.loop_handle, &pipe, Interest::READ),
+                _destination_wake: ClipboardWake::watch(
+                    &self.loop_handle,
+                    &destination,
+                    Interest::WRITE,
+                ),
+                destination,
+                pipe,
+                wrote_data: false,
+            }
+        };
         self.clipboard_reads.active.push(ClipboardRead {
-            _destination_wake: ClipboardWake::watch(
-                &self.loop_handle,
-                &destination,
-                Interest::WRITE,
-            ),
-            input_wake: ClipboardWake::watch(&self.loop_handle, &pipe, Interest::READ),
-            destination,
+            transfer,
             offer: offer.clone(),
             recipient: recipient.clone(),
             generation: self.clipboard_generation,
-            focus_epoch: self.ime_gate.focus_epoch(),
+            focus_epoch,
             alternate_mime,
-            alternate_after: Instant::now() + ALTERNATE_START_WAIT,
+            alternate_after: now + ALTERNATE_START_WAIT,
             withdraw_empty_offer,
             phase: ReadPhase::Copying {
-                pipe,
-                wrote_data: false,
                 is_alternate: false,
             },
         });
@@ -327,15 +562,10 @@ impl Luma {
             Err(fd) => return Some(fd),
         };
         let (pipe, prefix) = capture.into_stream();
-        self.clipboard_reads.streams.push(CapturedStream {
+        self.clipboard_reads.streams.push(ProtectedStream {
             identity,
             recipient: recipient.clone(),
-            source_wake: ClipboardWake::watch(&self.loop_handle, &pipe, Interest::READ),
-            pipe,
-            chunk: prefix.into(),
-            retains_prefix: true,
-            eof: false,
-            destinations: vec![destination],
+            stream: CapturedStream::new(&self.loop_handle, pipe, prefix, destination),
         });
         None
     }
@@ -352,32 +582,25 @@ impl Luma {
             .clipboard_reads
             .streams
             .iter_mut()
-            .find(|stream| stream.retains_prefix && Rc::ptr_eq(&stream.identity, identity))
+            .find(|entry| entry.stream.retains_prefix && Rc::ptr_eq(&entry.identity, identity))
         else {
             return Some(destination);
         };
-        match StreamRecipient::new(&self.loop_handle, destination) {
-            Ok(destination) => {
-                if !stream.eof && stream.source_wake.is_none() {
-                    stream.source_wake =
-                        ClipboardWake::watch(&self.loop_handle, &stream.pipe, Interest::READ);
-                }
-                stream.destinations.push(destination);
-                None
-            }
-            Err(fd) => Some(fd),
-        }
+        stream.stream.add_recipient(&self.loop_handle, destination)
     }
 
     pub(crate) fn refresh_clipboard_reads(&mut self) {
         let handle = self.display_handle.backend_handle();
         let now = Instant::now();
         let reads = &mut self.clipboard_reads;
-        reads.streams.retain_mut(|stream| {
-            handle.get_client_data(stream.recipient.clone()).is_ok() && stream.advance(now)
+        reads.streams.retain_mut(|entry| {
+            handle.get_client_data(entry.recipient.clone()).is_ok()
+                && entry
+                    .stream
+                    .advance(now, Rc::strong_count(&entry.identity) > 1, false)
         });
         reads.active.retain_mut(|read| {
-            if receiver_closed(&read.destination)
+            if !read.transfer.drop_closed_receivers()
                 || handle.get_client_data(read.recipient.clone()).is_err()
             {
                 return false;
@@ -385,57 +608,49 @@ impl Luma {
             let offer_alive = || handle.object_info(read.offer.clone()).is_ok();
             match &mut read.phase {
                 ReadPhase::WaitingForWithdrawal(deadline) => now < *deadline && offer_alive(),
-                ReadPhase::Copying {
-                    pipe,
-                    wrote_data,
-                    is_alternate,
-                } => {
+                ReadPhase::Copying { is_alternate } => {
                     let current = read.generation == self.clipboard_generation
                         && read.focus_epoch == self.ime_gate.focus_epoch();
                     // The compositor chose the alternate for the original
                     // selection and focus. Once delivery starts, finish it.
-                    if *is_alternate && !*wrote_data && !current {
+                    if *is_alternate && !read.transfer.wrote_data() && !current {
                         return false;
                     }
-                    let eof = match splice(
-                        &*pipe,
-                        None,
-                        &read.destination,
-                        None,
-                        SPLICE_BATCH,
-                        SpliceFlags::NONBLOCK,
-                    ) {
-                        Ok(0) => true,
-                        Ok(_) => {
-                            *wrote_data = true;
-                            return true;
-                        }
-                        Err(Errno::AGAIN)
-                            if !*wrote_data
-                                && read.alternate_mime.is_some()
-                                && now >= read.alternate_after
-                                && source_waiting(pipe) =>
+                    let offer_alive = offer_alive();
+                    let eof =
+                        match read
+                            .transfer
+                            .advance(&self.loop_handle, now, current && offer_alive)
                         {
-                            false
-                        }
-                        Err(Errno::AGAIN | Errno::INTR) => return true,
-                        Err(_) => return false,
-                    };
-                    if *wrote_data || !offer_alive() {
+                            ReadProgress::Empty => true,
+                            ReadProgress::Pending
+                                if !read.transfer.wrote_data()
+                                    && read.alternate_mime.is_some()
+                                    && now >= read.alternate_after
+                                    && source_waiting(read.transfer.pipe()) =>
+                            {
+                                false
+                            }
+                            ReadProgress::Pending | ReadProgress::Active => return true,
+                            ReadProgress::Finished => return false,
+                        };
+                    if !offer_alive {
                         return !eof;
                     }
                     if current {
                         // Try the same source's alternate representation after
                         // an empty EOF or an initial wait with no bytes ready.
                         let alternate = read.alternate_mime.take().and_then(|mime| {
-                            let (reader, writer) = pipe_with(PipeFlags::CLOEXEC).ok()?;
+                            let (reader, writer) =
+                                relay_pipe(matches!(read.transfer, ReadTransfer::Menu { .. }))
+                                    .ok()?;
                             request_data_device_client_selection(&self.seat, mime, writer).ok()?;
                             Some(reader)
                         });
                         if let Some(alternate) = alternate {
-                            read.input_wake =
+                            let wake =
                                 ClipboardWake::watch(&self.loop_handle, &alternate, Interest::READ);
-                            *pipe = alternate;
+                            read.transfer.replace_pipe(alternate, wake);
                             *is_alternate = true;
                             return true;
                         }
@@ -461,7 +676,7 @@ impl Luma {
                     {
                         reads.withdrawn = Some((read.recipient.clone(), read.generation));
                     }
-                    read.input_wake = None;
+                    read.transfer.stop_watching_source();
                     read.phase = ReadPhase::WaitingForWithdrawal(now + WITHDRAWAL_WAIT);
                     true
                 }
@@ -486,6 +701,14 @@ impl Luma {
             }
         }
     }
+}
+
+fn relay_pipe(nonblocking_read: bool) -> rustix::io::Result<(OwnedFd, OwnedFd)> {
+    let (reader, writer) = pipe_with(PipeFlags::CLOEXEC)?;
+    if nonblocking_read {
+        fcntl_setfl(&reader, OFlags::NONBLOCK)?;
+    }
+    Ok((reader, writer))
 }
 
 fn clipboard_pipe(fd: &OwnedFd) -> bool {
@@ -513,8 +736,6 @@ fn pipe_events(fd: &OwnedFd, interest: PollFlags) -> Option<PollFlags> {
 #[cfg(test)]
 mod tests {
     use super::*;
-    use smithay::reexports::wayland_server::Display;
-    use std::{os::unix::net::UnixStream, sync::Arc};
 
     #[test]
     fn blocked_destination_does_not_make_buffered_source_idle() {
@@ -532,27 +753,18 @@ mod tests {
         assert!(!source_waiting(&source));
     }
 
-    fn stream(prefix: Vec<u8>) -> (CapturedStream, OwnedFd, Rc<()>) {
-        let display = Display::<Luma>::new().unwrap();
-        let (server, _peer) = UnixStream::pair().unwrap();
-        let recipient = display
-            .handle()
-            .insert_client(server, Arc::new(crate::state::ClientState::default()))
-            .unwrap()
-            .id();
+    fn stream(prefix: Vec<u8>) -> (CapturedStream, OwnedFd) {
         let (pipe, writer) = pipe_with(PipeFlags::CLOEXEC | PipeFlags::NONBLOCK).unwrap();
-        let identity = Rc::new(());
         let stream = CapturedStream {
-            identity: identity.clone(),
-            recipient,
             pipe,
             source_wake: None,
             chunk: prefix.into(),
             retains_prefix: true,
             eof: false,
+            wrote_data: false,
             destinations: Vec::new(),
         };
-        (stream, writer, identity)
+        (stream, writer)
     }
 
     fn target(now: Instant) -> (StreamRecipient, OwnedFd) {
@@ -571,7 +783,7 @@ mod tests {
     #[test]
     fn a_stalled_reader_does_not_block_the_other_destination() {
         let now = Instant::now();
-        let (mut stream, writer, _gesture) = stream(vec![0; STREAM_REPLAY_LIMIT]);
+        let (mut stream, writer) = stream(vec![0; STREAM_REPLAY_LIMIT]);
         assert_eq!(write(&writer, b"tail").unwrap(), 4);
         drop(writer);
         let (mut healthy, receiver) = target(now);
@@ -579,9 +791,9 @@ mod tests {
         let (stalled, _stalled_receiver) = target(now - SHARED_READER_STALL);
         while write(&stalled.fd, &[0; 4096]).is_ok() {}
         stream.destinations.extend([healthy, stalled]);
-        assert!(stream.advance(now));
+        assert!(stream.advance(now, true, false));
         assert_eq!(stream.destinations.len(), 1);
-        assert!(stream.advance(now));
+        assert!(stream.advance(now, true, false));
         let mut output = [0; 4];
         assert_eq!(read(&receiver, &mut output).unwrap(), 4);
         assert_eq!(&output, b"tail");
@@ -590,7 +802,7 @@ mod tests {
     #[test]
     fn a_reader_reaches_eof_while_another_pipe_is_still_full() {
         let now = Instant::now();
-        let (mut stream, writer, _gesture) = stream(b"prefix".to_vec());
+        let (mut stream, writer) = stream(b"prefix".to_vec());
         write(&writer, b"tail").unwrap();
         drop(writer);
         let (fast, fast_reader) = target(now);
@@ -599,7 +811,7 @@ mod tests {
         stream.destinations.extend([fast, paused]);
 
         for _ in 0..3 {
-            assert!(stream.advance(now));
+            assert!(stream.advance(now, true, false));
         }
         assert!(stream.eof);
         assert_eq!(stream.destinations.len(), 1);
@@ -610,7 +822,7 @@ mod tests {
         assert_eq!(read(&fast_reader, &mut output).unwrap(), 0);
 
         while read(&paused_reader, &mut [0; 4096]).is_ok() {}
-        assert!(stream.advance(now));
+        assert!(stream.advance(now, true, false));
         assert_eq!(read(&paused_reader, &mut output).unwrap(), output.len());
         assert_eq!(&output, b"prefixtail");
     }
@@ -618,54 +830,72 @@ mod tests {
     #[test]
     fn a_later_reader_can_receive_the_finished_stream_during_the_same_paste() {
         let now = Instant::now();
-        let (mut stream, writer, gesture) = stream(b"prefix".to_vec());
+        let (mut stream, writer) = stream(b"prefix".to_vec());
         assert_eq!(write(&writer, b"tail").unwrap(), 4);
         drop(writer);
         let (first, _receiver) = target(now);
         stream.destinations.push(first);
         for _ in 0..3 {
-            assert!(stream.advance(now));
+            assert!(stream.advance(now, true, false));
         }
         assert!(stream.eof && stream.retains_prefix && stream.destinations.is_empty());
         let (later, receiver) = target(now);
         stream.destinations.push(later);
-        assert!(stream.advance(now));
+        assert!(stream.advance(now, true, false));
         let mut output = [0; 10];
         assert_eq!(read(&receiver, &mut output).unwrap(), 10);
         assert_eq!(&output, b"prefixtail");
-        drop(gesture);
-        assert!(!stream.advance(now));
+        assert!(!stream.advance(now, false, false));
+    }
+
+    #[test]
+    fn an_empty_menu_stream_keeps_both_pipes_open_for_withdrawal() {
+        let now = Instant::now();
+        let (mut stream, writer) = stream(Vec::new());
+        let (first, first_reader) = target(now);
+        let (second, second_reader) = target(now);
+        stream.destinations.extend([first, second]);
+        drop(writer);
+
+        assert!(stream.advance(now, true, true));
+        assert!(stream.eof && stream.chunk.is_empty());
+        for reader in [&first_reader, &second_reader] {
+            assert_eq!(read(reader, &mut [0]), Err(Errno::AGAIN));
+        }
+        drop(stream);
+        for reader in [&first_reader, &second_reader] {
+            assert_eq!(read(reader, &mut [0]).unwrap(), 0);
+        }
     }
 
     #[test]
     fn an_unfinished_stream_waits_for_a_reader_only_while_the_gesture_is_live() {
         let now = Instant::now();
-        let (mut stream, writer, gesture) = stream(b"prefix".to_vec());
+        let (mut stream, writer) = stream(b"prefix".to_vec());
         let (first, reader) = target(now);
         stream.destinations.push(first);
-        assert!(stream.advance(now));
+        assert!(stream.advance(now, true, false));
         drop(reader);
         assert_eq!(write(&writer, b"tail").unwrap(), 4);
-        assert!(stream.advance(now));
+        assert!(stream.advance(now, true, false));
         assert!(stream.destinations.is_empty());
         assert_eq!(stream.chunk.make_contiguous(), b"prefix");
-        drop(gesture);
-        assert!(!stream.advance(now));
+        assert!(!stream.advance(now, false, false));
     }
 
     #[test]
     fn a_long_stream_releases_its_replay_buffer_and_keeps_forwarding() {
         let now = Instant::now();
-        let (mut stream, writer, _gesture) = stream(vec![0; STREAM_REPLAY_LIMIT]);
+        let (mut stream, writer) = stream(vec![0; STREAM_REPLAY_LIMIT]);
         assert_eq!(write(&writer, b"tail").unwrap(), 4);
         drop(writer);
         let (mut destination, receiver) = target(now);
         destination.offset = STREAM_REPLAY_LIMIT;
         stream.destinations.push(destination);
-        assert!(stream.advance(now));
+        assert!(stream.advance(now, true, false));
         assert!(!stream.retains_prefix);
         assert_eq!(stream.chunk.make_contiguous(), b"tail");
-        assert!(!stream.advance(now));
+        assert!(!stream.advance(now, true, false));
         let mut output = [0; 4];
         assert_eq!(read(&receiver, &mut output).unwrap(), 4);
         assert_eq!(&output, b"tail");
@@ -676,7 +906,7 @@ mod tests {
         let now = Instant::now();
         let mut prefix = vec![0; STREAM_REPLAY_LIMIT];
         prefix[STREAM_REPLAY_LIMIT - 4..].copy_from_slice(b"head");
-        let (mut stream, writer, _gesture) = stream(prefix);
+        let (mut stream, writer) = stream(prefix);
         write(&writer, b"tail").unwrap();
         drop(writer);
         let (mut fast, fast_reader) = target(now);
@@ -685,10 +915,10 @@ mod tests {
         slow.offset = STREAM_REPLAY_LIMIT - 4;
         stream.destinations.extend([fast, slow]);
 
-        assert!(stream.advance(now));
+        assert!(stream.advance(now, true, false));
         assert!(!stream.retains_prefix);
         assert!(stream.chunk.iter().copied().eq(b"headtail".iter().copied()));
-        assert!(!stream.advance(now));
+        assert!(!stream.advance(now, true, false));
         let mut fast_output = [0; 4];
         let mut slow_output = [0; 8];
         assert_eq!(

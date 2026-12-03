@@ -53,6 +53,7 @@ impl SeatHandler for Luma {
     }
 
     fn focus_changed(&mut self, seat: &Seat<Self>, focused: Option<&KeyboardFocus>) {
+        self.clipboard_reads.end_menu_replay();
         self.remote_text_input.reset();
         let dh = &self.display_handle;
         let client = focused

@@ -289,6 +289,7 @@ impl Luma {
                 pointer.frame(self);
             }
             InputEvent::TouchDown { event, .. } => {
+                self.clipboard_reads.end_menu_replay();
                 self.cancel_pending_protected_paste();
                 self.x11_title_clicks = Default::default();
                 if let Some(size) = self.host_canvas_size() {
@@ -319,6 +320,7 @@ impl Luma {
     ) {
         let pressed = button_state == ButtonState::Pressed;
         if pressed {
+            self.clipboard_reads.end_menu_replay();
             self.cancel_host_pointer_gesture();
         }
         let pointer = self.seat.get_pointer().unwrap();

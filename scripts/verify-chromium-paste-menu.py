@@ -145,7 +145,8 @@ def exercise(desk, source, result, exposed_control, late_copy, retirement_contro
             return matches[-1] if matches else None
         popup, x, y, width, height = wait(geometry, 'the native Chromium menu has a configured popup', 3)
         assert int(width) > 120 and int(height) > 125
-        capture(session['display'], session['xauthority'], run / screenshot, session['host_window'])
+        if screenshot is not None:
+            capture(session['display'], session['xauthority'], run / screenshot, session['host_window'])
         return offset, popup, int(x), int(y)
 
     def click_paste(menu):
@@ -374,6 +375,18 @@ def exercise(desk, source, result, exposed_control, late_copy, retirement_contro
             assert window('Luma Chromium |')['id'] == chrome['id']
             record('a sensitive menu paste streams beyond the clipboard snapshot size without losing bytes',
                    bytes=len(content))
+            if sensitive_menu_one_shot:
+                started = time.monotonic()
+                seed_editor()
+                click_paste(open_menu(None))
+                fresh = source.wait(lambda state: next((row for row in state['send']['transfers']
+                                                       if row['id'] > sends[0]['id'] and row['done']
+                                                       and row['source_generation'] == publication), None),
+                                    'the next menu action requests the same source again', 3)
+                result['menu_one_shot']['next_action'] = fresh
+                result['menu_one_shot']['next_action_elapsed_ms'] = round((time.monotonic() - started) * 1000)
+                assert fresh['bytes'] == 0 and clipboard_generation() == large_generation
+                record('another native Paste reads independently from the same source')
         if sensitive_menu_alternate:
             exercise_sensitive_alternate()
         source_exit_preserved = exercise_sensitive_source_exit() if sensitive_menu_source_exit else True
