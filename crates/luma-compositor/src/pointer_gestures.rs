@@ -40,7 +40,12 @@ pub(crate) fn workspace_swipe_direction(delta: Point<f64, Logical>) -> Option<bo
 
 impl Luma {
     pub(crate) fn host_pointer_gesture(&mut self, event: WaylandPointerGesture, host_scale: f64) {
-        if self.remote_input.enabled() || self.session_locked() || !self.cursor.inside {
+        if self.remote_input.enabled()
+            || self.session_locked()
+            || !self.cursor.inside
+            || self.overview.scene.is_some()
+            || self.switcher.active
+        {
             return;
         }
         if let Phase::Begin { fingers } = event.phase {
@@ -218,16 +223,6 @@ impl Luma {
 
     pub(crate) fn cancel_host_pointer_gesture(&mut self) {
         self.finish_host_pointer_gesture(true);
-    }
-
-    pub(crate) fn cancel_desktop_swipe(&mut self) {
-        if self
-            .host_pointer_gesture
-            .as_ref()
-            .is_some_and(|gesture| gesture.workspace.is_some())
-        {
-            self.cancel_host_pointer_gesture();
-        }
     }
 
     pub(crate) fn cancel_pointer_gestures_for_output_change(&mut self) {

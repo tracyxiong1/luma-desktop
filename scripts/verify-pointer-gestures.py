@@ -23,6 +23,7 @@ from profile_record import write_private_json
 from releasectl import Releases
 from session_profile import SessionProfile
 from validation import path_identity, wait
+from validation_dock import activate_window_menu
 from x11_test_client import X11Windows
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -956,7 +957,7 @@ def main():
     parser.add_argument('--workspace-swipe-dual', action='store_true',
                         help='exercise a desktop trackpad swipe across a mixed-scale output boundary')
     parser.add_argument('--workspace-swipe-overlays', action='store_true',
-                        help='exercise a held desktop swipe while opening and dismissing previews')
+                        help='exercise held desktop and application gestures while opening and dismissing previews')
     parser.add_argument('--browser-pinch', type=Path, metavar='BROWSER',
                         help='also verify pinch zoom in a real Wayland browser executable')
     parser.add_argument('--browser-pinch-engine', choices=('chromium', 'firefox'), default='chromium',
@@ -995,6 +996,8 @@ def verify(args, product, launcher, build_profile, bundle=None):
     print(run, flush=True)
     probe = build_probe(run)
     fixtures = [Path(__file__).resolve(), ROOT/'tests/clients/pointer_gestures.c']
+    if args.workspace_swipe_overlays:
+        fixtures.append(ROOT/'scripts/validation_dock.py')
     if args.browser_pinch:
         fixtures.append(BROWSER_PINCH_PAGE)
     sources = [ROOT/'scripts/run-session.py', ROOT/'scripts/bootstrap-smithay.py', ROOT/'Cargo.lock',
@@ -1032,6 +1035,7 @@ def verify(args, product, launcher, build_profile, bundle=None):
     app_gesture_checks = result['application_gesture_coordinates'] = []
     app_layout_checks = result['application_gesture_layout'] = []
     app_button_checks = result['application_gesture_button'] = []
+    app_overlay_checks = result['application_gesture_overlays'] = []
     scroll_projection_checks = result['precise_scroll_coordinates'] = []
     scroll_layout_checks = result['scroll_layout_boundary'] = []
     scroll_focus_checks = result['scroll_focus_boundary'] = []
@@ -1722,11 +1726,12 @@ def verify(args, product, launcher, build_profile, bundle=None):
 
                 native_click(note['x']+note['width']/2, note['y']+note['height']/2)
                 wait(lambda: guest_control.state()['state']['shell_connected'], 'the real Shell is ready for shortcuts')
-                for name, shortcut, dismiss, is_active in (
+                previews = (
                     ('workspace overview', ('key', 'Super_L+F9'), ('key', 'Escape'), overview_active),
                     ('application switcher', ('keydown', 'Super_L', 'key', 'Tab'),
                      ('key', 'Escape', 'keyup', 'Super_L'), switcher_active),
-                ):
+                )
+                for name, shortcut, dismiss, is_active in previews:
                     move(8, 150)
                     wait(lambda: guest_control.request('metrics')['pointer_window'] is None,
                          'pointer is on the blank desktop')
@@ -1747,6 +1752,48 @@ def verify(args, product, launcher, build_profile, bundle=None):
                     desktop_swipe([(120, 3)])
                     wait(lambda: state()['active'] == '1' and visible_notes(),
                          'a new swipe returns the original Notes window')
+
+                preview_log = run/'preview-pinch-probe.log'
+                preview_probe = launch(stack, preview_log, [probe],
+                                       dict(session_env, WAYLAND_DISPLAY=model['wayland_display'], WAYLAND_DEBUG='0',
+                                            XDG_RUNTIME_DIR=model['runtime']))
+                window = wait(lambda: next((w for w in guest_control.state()['state']['windows']
+                                            if w['pid'] == preview_probe.pid and w['title'] == 'Gesture Probe'
+                                            and w['visible'] and w['buffer']), None),
+                              'the Wayland pinch probe is visible in the normal session')
+                activate_window_menu(guest_control, session_path, window['id'], native_keyboard)
+                destination(window)
+                for name, shortcut, dismiss, is_active in previews:
+                    start = preview_log.stat().st_size
+                    begin('pinch', 2)
+                    send('pinch', x=0, y=0, scale=1.125, rotation=0)
+                    initial = ['pinch begin 2', 'pinch update 0.000 0.000 1.125 0.000']
+                    wait(lambda: all(line in preview_log.read_text()[start:] for line in initial),
+                         'the original app receives a pinch before the preview opens')
+                    native_keyboard(*shortcut)
+                    wait(is_active, f'the {name} opens during the application pinch')
+                    send('pinch', x=0, y=0, scale=1.5, rotation=0)
+                    end('pinch')
+                    begin('pinch', 2)
+                    send('pinch', x=0, y=0, scale=1.25, rotation=0)
+                    native_keyboard(*dismiss)
+                    wait(lambda: not is_active(), f'the {name} closes while a new pinch is held')
+                    send('pinch', x=0, y=0, scale=1.75, rotation=0)
+                    end('pinch')
+                    begin('pinch', 2)
+                    send('pinch', x=0, y=0, scale=.75, rotation=0)
+                    end('pinch')
+                    fresh = ['pinch begin 2', 'pinch update 0.000 0.000 0.750 0.000', 'pinch end 0']
+                    wait(lambda: preview_log.read_text()[start:].endswith('\n'.join(fresh)+'\n'),
+                         'a fresh application pinch completes after the preview closes')
+                    observed = re.findall(r'^pinch .+$', preview_log.read_text()[start:], re.MULTILINE)
+                    expected = [*initial, 'pinch end 1', *fresh]
+                    passed = observed == expected
+                    description = f'the {name} cancels the original application pinch and blocks a new one while open'
+                    app_overlay_checks.append(dict(name=description, expected=expected, observed=observed, passed=passed))
+                    if passed:
+                        record(description)
+                stop(preview_probe)
 
             if args.browser_pinch:
                 exercise_browser_pinch(args.browser_pinch, args.browser_pinch_engine, guest_control,
@@ -1982,6 +2029,7 @@ def verify(args, product, launcher, build_profile, bundle=None):
         assert all(row['passed'] for row in app_gesture_checks), app_gesture_checks
         assert all(row['passed'] for row in app_layout_checks), app_layout_checks
         assert all(row['passed'] for row in app_button_checks), app_button_checks
+        assert all(row['passed'] for row in app_overlay_checks), app_overlay_checks
         assert all(row['passed'] for row in scroll_projection_checks), scroll_projection_checks
         assert all(row['passed'] for row in scroll_layout_checks), scroll_layout_checks
         assert all(row['passed'] for row in scroll_focus_checks), scroll_focus_checks
