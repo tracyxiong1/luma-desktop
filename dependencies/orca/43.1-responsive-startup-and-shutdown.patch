@@ -1,0 +1,88 @@
+--- a/orca/orca.py
++++ b/orca/orca.py
+@@ -706,7 +706,7 @@
+     orca_state.activeScript.presentMessage(messages.STOP_ORCA, resetStyles=False)
+
+     _scriptManager.deactivate()
+-    _eventManager.deactivate()
++    _eventManager.deactivate(exiting=True)
+
+     # Shutdown all the other support.
+     #
+@@ -782,6 +782,36 @@
+     shutdownOnSignal(signal.SIGTERM, None)
+     return GLib.SOURCE_REMOVE
+
++def initialFocusNodes(root):
++    yield root
++    try:
++        for child in root:
++            if child:
++                yield from initialFocusNodes(child)
++    except GLib.Error:
++        # An application can remove an accessible while the scan is pending.
++        pass
++
++def findInitialFocus(window, nodes):
++    if not _initialized or orca_state.locusOfFocus != window:
++        return GLib.SOURCE_REMOVE
++
++    node = next(nodes, None)
++    if node is None:
++        return GLib.SOURCE_REMOVE
++    try:
++        if not node.getState().contains(pyatspi.STATE_FOCUSED):
++            return GLib.SOURCE_CONTINUE
++        app = node.getApplication()
++    except GLib.Error:
++        return GLib.SOURCE_CONTINUE
++
++    if _initialized and orca_state.locusOfFocus == window:
++        setLocusOfFocus(None, node)
++        script = _scriptManager.getScript(app, node)
++        _scriptManager.setActiveScript(script, "Found focused object.")
++    return GLib.SOURCE_REMOVE
++
+ def crashOnSignal(signum, frame):
+     signal.signal(signum, signal.SIG_DFL)
+     _restoreXmodmap(_orcaModifiers)
+@@ -847,11 +877,9 @@
+                 _scriptManager.setActiveScript(script, "Launching.")
+
+             setLocusOfFocus(None, window)
+-            focusedObject = script.utilities.focusedObject(window)
+-            if focusedObject:
+-                setLocusOfFocus(None, focusedObject)
+-                script = _scriptManager.getScript(focusedObject.getApplication(), focusedObject)
+-                _scriptManager.setActiveScript(script, "Found focused object.")
++            # Visit one accessible per idle dispatch so that normal focus
++            # events and the stop signal can run while searching a large tree.
++            GLib.idle_add(findInitialFocus, window, initialFocusNodes(window))
+
+     try:
+         debug.println(debug.LEVEL_INFO, "ORCA: Starting ATSPI registry.", True)
+--- a/orca/event_manager.py
++++ b/orca/event_manager.py
+@@ -107,7 +107,7 @@
+             self.deactivateNewKeyHandling()
+             self.activateLegacyKeyHandling()
+
+-    def deactivate(self):
++    def deactivate(self, *, exiting=False):
+         """Called when this event manager is deactivated."""
+
+         debug.println(debug.LEVEL_INFO, 'EVENT MANAGER: Dectivating', True)
+@@ -115,7 +115,12 @@
+         for eventType in self._scriptListenerCounts.keys():
+             self.registry.deregisterEventListener(self._enqueue, eventType)
+         self._scriptListenerCounts = {}
+-        self.deactivateLegacyKeyHandling()
++        if exiting:
++            # The registry drops this process's listeners when its bus
++            # name disappears. Avoid a synchronous call for every mask.
++            self.legacyKeyHandlingActive = False
++        else:
++            self.deactivateLegacyKeyHandling()
+         debug.println(debug.LEVEL_INFO, 'EVENT MANAGER: Deactivated', True)
+
+     def deactivateNewKeyHandling(self):

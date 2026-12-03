@@ -14,6 +14,7 @@ PATCHES = (
     ROOT / 'dependencies/orca/43.1-guard-inactive-key-logs.patch',
     ROOT / 'dependencies/orca/43.1-guard-inactive-dispatch-logs.patch',
     ROOT / 'dependencies/orca/43.1-serialize-focus-speech-and-shutdown.patch',
+    ROOT / 'dependencies/orca/43.1-responsive-startup-and-shutdown.patch',
 )
 PACKAGES = Path('usr/lib/python3/dist-packages')
 ORCA = PACKAGES / 'orca'
@@ -32,11 +33,11 @@ STOCK_HASHES = {
     ORCA_MAIN: 'b1f318ceeaeb044afec19552e8caa72a5682dfa37797e68a547f5b36488f27f9',
 }
 PATCHED_HASHES = {
-    EVENT_MANAGER: 'b0ace5f13dd7bf6b965e21b80aa0fa772ff1b099e7eda2ae362eb15e25f167ba',
+    EVENT_MANAGER: '839fcb2772db133be75088955fe5e1bb482a0108c53dcbd3af220bd0fef6806f',
     INPUT_EVENT: 'd13223a867f8ca03802162f89430efb6b35acee71e19bfb1308b3f6d380c1852',
     DEFAULT_SCRIPT: 'abd56f86b3c89c4589cd62ec6896b9a55a8a8886a9e910dbf46f788599cd3138',
     QT_SCRIPT: '92c4e49b580cb844d015c01ca669c210678288cbb7c3f3e85f74baca25ec23d4',
-    ORCA_MAIN: '3fcd0ef047ad5ba1961bd833ac31cc2632cb72be4c55ce58b31464d2b7111dde',
+    ORCA_MAIN: 'dc3139b4428ad1df4315fdb678b76fe63f9d5fa7251ad84dc8ac908c02814e09',
 }
 LINKED_DIRECTORIES = (
     'etc', 'usr/bin', 'usr/share', 'usr/lib/x86_64-linux-gnu', 'usr/lib/speech-dispatcher-modules',

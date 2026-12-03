@@ -6,13 +6,13 @@
 
 | Debian 版本 | 兼容改动 |
 | --- | --- |
-| [`43.1-1`](https://packages.debian.org/bookworm/orca) | 跳过关闭的日志格式化，Qt 焦点变化需要打断时先清理旧语音，在 GLib 主循环处理 SIGTERM |
+| [`43.1-1`](https://packages.debian.org/bookworm/orca) | 跳过关闭的日志格式化，Qt 焦点变化需要打断时先清理旧语音，在 GLib 主循环处理 SIGTERM 与启动焦点扫描，退出时由 AT-SPI 注册表回收此进程的旧式按键监听 |
 | `48.1-1+deb13u2~bpo12+1` | 在 GLib 主循环处理 SIGTERM |
 
 ```bash
 source scripts/env.sh
 base="$PWD/.local/verification-tools/orca-43.1/runtime"
-compat="$PWD/.local/verification-tools/orca-43.1-compat-v4/runtime"
+compat="$PWD/.local/verification-tools/orca-43.1-compat-v5/runtime"
 python -B scripts/prepare-orca-runtime.py --base "$base" --output "$compat"
 
 GSETTINGS_SCHEMA_DIR="$compat/usr/share/glib-2.0/schemas" \
