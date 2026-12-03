@@ -708,6 +708,8 @@ def main():
     parser.add_argument('--workspace-touch', action='store_true', help='also switch workspaces with raw touchscreen contacts')
     parser.add_argument('--workspace-touch-dual', action='store_true',
                         help='exercise raw workspace touch with a mixed-scale secondary output')
+    parser.add_argument('--workspace-swipe-dual', action='store_true',
+                        help='exercise a desktop trackpad swipe across a mixed-scale output boundary')
     args = parser.parse_args()
     args.workspace_touch |= args.workspace_touch_dual
     args.caption_touch |= args.caption_touch_dual
@@ -750,7 +752,7 @@ def verify(args, product, launcher, build_profile, bundle=None):
                        if ROOT/path not in sources)
     source_files = {str(path.relative_to(ROOT)): product/path.relative_to(ROOT) for path in sources}
     source_files.update((str(path.relative_to(ROOT)), path) for path in fixtures)
-    mixed_output = args.workspace_touch_dual or args.caption_touch_dual
+    mixed_output = args.workspace_touch_dual or args.caption_touch_dual or args.workspace_swipe_dual
     result = dict(passed=False, gpu_validation=False, scroll=args.scroll, direct_touch=args.touch, shell_touch=args.shell_touch,
                   workspace_touch=args.workspace_touch, mixed_output=mixed_output, checks=[],
                   source_sha256={name: digest(path) for name, path in source_files.items()},
@@ -761,10 +763,19 @@ def verify(args, product, launcher, build_profile, bundle=None):
     reference = (Path('/tmp/.X11-unix/X1'), Path('/tmp/.X1-lock'))
     before = [path_identity(path) for path in reference]
     result['reference_before'] = before
+    swipe_checks = result['workspace_swipe_cancellation'] = []
 
     def record(name):
         result['checks'].append(name)
         print(name, flush=True)
+
+    def check_cancelled_swipe(name, before, after):
+        # A fresh valid swipe switches once. Any extra revision records that
+        # the invalid swipe and its opposite recovery also switched workspaces.
+        passed = after == before + 1
+        swipe_checks.append(dict(name=name, before=before, after=after, passed=passed))
+        if passed:
+            record(name)
 
     try:
         with tempfile.TemporaryDirectory(prefix='luma-gesture-') as runtime, ExitStack() as stack:
@@ -907,6 +918,23 @@ def verify(args, product, launcher, build_profile, bundle=None):
             assert second_log.read_text().count('swipe begin') == 2
             record('desktop gesture actions use existing workspace rendering and persistence without app delivery')
 
+            swipe_revision = int(state()['revision'])
+            app_events = second_log.read_text()
+            begin('swipe', 3)
+            send('swipe', x=-130, y=3)
+            destination(second)
+            move(8, 100)
+            wait(lambda: guest_control.request('metrics')['pointer_window'] is None, 'pointer returns to blank desktop')
+            end('swipe')
+            desktop_swipe([(120, 3)])
+            desktop_swipe([(-120, 3)])
+            wait(lambda: state()['active'] == '2', 'fresh desktop swipe succeeds after crossing an application')
+            check_cancelled_swipe('crossing an application and returning cancels the original desktop swipe',
+                                  swipe_revision, int(state()['revision']))
+            desktop_swipe([(120, 3)])
+            wait(lambda: state()['active'] == '1', 'the new swipe returns to the first workspace')
+            assert second_log.read_text() == app_events
+
             destination(second)
             begin('pinch', 2)
             send('pinch', x=1, y=0, scale=1.125, rotation=0)
@@ -1017,9 +1045,25 @@ def verify(args, product, launcher, build_profile, bundle=None):
                 return next(w['visible'] for w in guest_control.state()['state']['windows'] if w['id'] == note['id'])
 
             move(8, 150)
+            swipe_revision = int(state()['revision'])
+            if args.workspace_swipe_dual:
+                primary, secondary = guest_control.state()['state']['outputs']
+                assert primary['scale'] == 1 and secondary['scale'] == 1.5
+                secondary_blank = (primary['physical_width'] + secondary['physical_width']*.83,
+                                   secondary['physical_height']*.43)
+                move(*secondary_blank)
+                begin('swipe', 3)
+                send('swipe', x=-130, y=3)
+                move(8, 150)
+                move(*secondary_blank)
+                end('swipe')
+                desktop_swipe([(120, 3)])
             desktop_swipe([(-120, 3)])
             wait(lambda: state()['active'] == '2' and not visible_notes(),
                  'native swipe changes desktop and hides the real Notes window')
+            if args.workspace_swipe_dual:
+                check_cancelled_swipe('crossing the mixed-scale seam and returning cancels the original swipe',
+                                      swipe_revision, int(state()['revision']))
             desktop_swipe([(120, 3)])
             wait(lambda: state()['active'] == '1' and visible_notes(),
                  'opposite native swipe restores the real Notes window')
@@ -1241,6 +1285,7 @@ def verify(args, product, launcher, build_profile, bundle=None):
         result['reference_after'] = [path_identity(path) for path in reference]
         assert before == result['reference_after'], 'reference display paths changed during the isolated run'
         assert all(digest(path) == result['source_sha256'][name] for name, path in source_files.items())
+        assert all(row['passed'] for row in swipe_checks), swipe_checks
         result['passed'] = True
     except Exception as error:
         result['error'] = str(error)

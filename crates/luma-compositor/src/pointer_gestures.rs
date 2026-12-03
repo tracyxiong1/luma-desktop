@@ -28,14 +28,9 @@ pub(crate) struct ActiveHostGesture {
 }
 
 struct WorkspaceSwipe {
+    output: Output,
     revision: u64,
     delta: Point<f64, Logical>,
-}
-
-impl WorkspaceSwipe {
-    fn direction(&self) -> Option<bool> {
-        workspace_swipe_direction(self.delta)
-    }
 }
 
 pub(crate) fn workspace_swipe_direction(delta: Point<f64, Logical>) -> Option<bool> {
@@ -54,14 +49,16 @@ impl Luma {
             let Some(pointer) = self.seat.get_pointer() else {
                 return;
             };
-            let workspace = (event.kind == Kind::Swipe
-                && fingers == 3
-                && self.workspaces.ids().len() > 1
-                && self.desktop_gesture_target())
-            .then_some(WorkspaceSwipe {
-                revision: self.workspaces.revision,
-                delta: (0.0, 0.0).into(),
-            });
+            let workspace =
+                if event.kind == Kind::Swipe && fingers == 3 && self.workspaces.ids().len() > 1 {
+                    self.desktop_gesture_output().map(|output| WorkspaceSwipe {
+                        output: output.clone(),
+                        revision: self.workspaces.revision,
+                        delta: (0.0, 0.0).into(),
+                    })
+                } else {
+                    None
+                };
             if workspace.is_none() {
                 let serial = SERIAL_COUNTER.next_serial();
                 let time = event.time;
@@ -144,13 +141,27 @@ impl Luma {
         }
     }
 
-    fn desktop_gesture_target(&self) -> bool {
-        self.seat.get_pointer().is_some_and(|pointer| {
-            !pointer.is_grabbed()
-                && self
-                    .desktop_swipe_output_at(pointer.current_location())
-                    .is_some()
-        })
+    fn desktop_gesture_output(&self) -> Option<&Output> {
+        let pointer = self
+            .seat
+            .get_pointer()
+            .filter(|pointer| !pointer.is_grabbed())?;
+        self.desktop_swipe_output_at(pointer.current_location())
+    }
+
+    pub(crate) fn cancel_workspace_swipe_on_motion(&mut self, point: Option<Point<f64, Logical>>) {
+        let Some(swipe) = self
+            .host_pointer_gesture
+            .as_ref()
+            .and_then(|gesture| gesture.workspace.as_ref())
+        else {
+            return;
+        };
+        // An interrupted desktop swipe must not resume if the pointer later
+        // returns to the empty desktop where the gesture started.
+        if point.and_then(|point| self.desktop_swipe_output_at(point)) != Some(&swipe.output) {
+            self.cancel_host_pointer_gesture();
+        }
     }
 
     pub(crate) fn desktop_swipe_output_at(&self, point: Point<f64, Logical>) -> Option<&Output> {
@@ -188,9 +199,9 @@ impl Luma {
         if let Some(swipe) = active.workspace {
             if !cancelled
                 && swipe.revision == self.workspaces.revision
-                && self.desktop_gesture_target()
+                && self.desktop_gesture_output() == Some(&swipe.output)
             {
-                if let Some(previous) = swipe.direction() {
+                if let Some(previous) = workspace_swipe_direction(swipe.delta) {
                     self.select_adjacent_workspace(previous);
                 }
             }
@@ -236,16 +247,13 @@ mod tests {
 
     #[test]
     fn workspace_swipe_uses_net_horizontal_displacement() {
-        let mut swipe = WorkspaceSwipe {
-            revision: 1,
-            delta: (-90.0, 6.0).into(),
-        };
-        assert_eq!(swipe.direction(), Some(false));
-        swipe.delta += (40.0, 2.0).into();
-        assert_eq!(swipe.direction(), None);
-        swipe.delta += (140.0, 3.0).into();
-        assert_eq!(swipe.direction(), Some(true));
-        swipe.delta += (0.0, 110.0).into();
-        assert_eq!(swipe.direction(), None);
+        let mut delta = (-90.0, 6.0).into();
+        assert_eq!(workspace_swipe_direction(delta), Some(false));
+        delta += (40.0, 2.0).into();
+        assert_eq!(workspace_swipe_direction(delta), None);
+        delta += (140.0, 3.0).into();
+        assert_eq!(workspace_swipe_direction(delta), Some(true));
+        delta += (0.0, 110.0).into();
+        assert_eq!(workspace_swipe_direction(delta), None);
     }
 }

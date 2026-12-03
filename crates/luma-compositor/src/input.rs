@@ -125,6 +125,7 @@ impl Luma {
                 };
                 let position =
                     self.host_to_logical(event.position_transformed(size).to_physical(1.0));
+                self.cancel_workspace_swipe_on_motion(position);
                 self.x11_title_clicks.moved(position);
                 self.overview_motion(position);
                 self.update_dock_reveal(position);
