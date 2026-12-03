@@ -702,14 +702,6 @@ def main():
     if args.require_clean_stop and (args.core_recovery or args.shutdown_order or args.parallel_sessions):
         parser.error('--require-clean-stop applies to the standard and --settings checks')
     runtime, report = args.runtime.resolve(), args.report.resolve()
-    compatibility = None
-    if args.expect_session_compat:
-        if args.shutdown_order:
-            parser.error('--expect-session-compat is unavailable with --shutdown-order')
-        compatibility = find_recipe(runtime)
-        if compatibility is None or mismatched_source(runtime, compatibility):
-            parser.error('--expect-session-compat requires a matching stock runtime')
-    report.mkdir(mode=0o700, parents=True)
     product, launch, profile = ROOT, SESSION['launch'], 'release'
     result = {'runtime': str(runtime), 'native': {}, 'authenticated_rfb': {},
               'verifier_sha256': digest(Path(__file__))}
@@ -718,6 +710,17 @@ def main():
         profile = bundle['profile']
         result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
         result['bundle']['payload_sha256'] = bundle['payload']['sha256']
+    compatibility = None
+    if args.expect_session_compat:
+        if args.shutdown_order:
+            parser.error('--expect-session-compat is unavailable with --shutdown-order')
+        recipe_for = find_recipe
+        if args.installed_bundle:
+            recipe_for = runpy.run_path(str(product/'scripts/orca_compat.py'))['find_recipe']
+        compatibility = recipe_for(runtime)
+        if compatibility is None or mismatched_source(runtime, compatibility):
+            parser.error('--expect-session-compat requires a matching stock runtime')
+    report.mkdir(mode=0o700, parents=True)
     try:
         flags = ('--profile', profile)
         home = report/'disabled-home'
