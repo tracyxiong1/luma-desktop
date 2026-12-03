@@ -30,6 +30,8 @@ parser.add_argument('--gtk-paste-rounds', type=int, default=1,
                     help='repeat GTK to Chromium clipboard transfer with a new value each round')
 parser.add_argument('--gtk-paste-trace', action='store_true',
                     help='verify protocol and DOM evidence for each GTK paste, ending with Chinese when IME is on')
+parser.add_argument('--gtk-paste-during-preedit', action='store_true',
+                    help='paste the last selection into an active Chromium Pinyin composition')
 parser.add_argument('--gtk-paste-output-cycle', action='store_true',
                     help='change the live output scale between each GTK copy and Chromium paste')
 parser.add_argument('--gtk-paste-reconnect', action='store_true',
@@ -43,6 +45,8 @@ parser.add_argument('--gtk-copy-on-switch', action='store_true',
 args = parser.parse_args()
 if args.gtk_paste_rounds < 1:
     parser.error('--gtk-paste-rounds must be positive')
+if args.gtk_paste_during_preedit and not (args.with_ime and args.gtk_paste_trace):
+    parser.error('--gtk-paste-during-preedit requires --with-ime and --gtk-paste-trace')
 if args.gtk_paste_output_cycle and not args.gtk_paste_trace:
     parser.error('--gtk-paste-output-cycle requires --gtk-paste-trace')
 if args.gtk_paste_reconnect and not (args.remote_input and args.gtk_paste_trace):
@@ -60,6 +64,7 @@ run = ROOT / '.local/verification' / f"{kind}-{time.strftime('%Y%m%d-%H%M%S')}-{
 result = {'scope': 'One isolated software output; GTK 3, Qt Quick and sandboxed Chromium',
           'input': 'authenticated RFB' if args.remote_input else 'native XTEST', 'checks': [],
           'gtk_paste_rounds': args.gtk_paste_rounds,
+          'gtk_paste_during_preedit': args.gtk_paste_during_preedit,
           'gtk_paste_output_cycle': args.gtk_paste_output_cycle,
           'gtk_paste_reconnect': args.gtk_paste_reconnect,
           'gtk_paste_source_delay_ms': args.gtk_paste_source_delay_ms,
@@ -214,7 +219,10 @@ try:
             try:
                 paste_progress['trace'] = trace_on_failure(paste_progress['offsets'])
                 paste_progress['active_windows'] = [w['id'] for w in control.state()['state']['windows'] if w['active']]
-                paste_progress['clipboard_generation'] = control.request('metrics')['clipboard_generation']
+                metrics = control.request('metrics')
+                paste_progress.update({key: metrics.get(key) for key in (
+                    'clipboard_generation', 'ime_gate', 'keyboard_modifiers', 'keyboard_pressed_count',
+                    'keyboard_forwarded_pressed_count')})
             except Exception as trace_error:
                 paste_progress['snapshot_error'] = str(trace_error)
 
@@ -432,20 +440,45 @@ try:
             paste_progress['step'] = 'paste in Chromium'
             current_window = next(w for w in windows() if w['id'] == chromium_identity[0])
             scale = paste_details.get('paste_scale', 1)
+            entry = (round((current_window['x'] + 120) * scale), round((current_window['y'] + 150) * scale))
+            expected = text
+            during_preedit = args.gtk_paste_during_preedit and index+1 == args.gtk_paste_rounds
+
+            if during_preedit:
+                paste_progress['step'] = 'compose Pinyin in the original Chromium editor'
+                ev('mousemove', *entry, 'click', 1, 'key', 'ctrl+a', 'BackSpace', 'ctrl+space')
+                type_text('nihao', paced=True)
+                prefix = 'Luma Chromium composing | '
+
+                def composing():
+                    w = next(w for w in windows() if w['id'] == chromium_identity[0])
+                    title = w['title']
+                    if w['active'] and title.startswith(prefix):
+                        preedit = title.removeprefix(prefix)
+                        if preedit.replace(' ', '') == 'nihao':
+                            return preedit
+
+                preedit = wait(composing, 'Chromium displays live Fcitx Pinyin before paste')
+                paste_progress['target_preedit'] = paste_details['target_preedit'] = preedit
+                expected = preedit + text
+                paste_progress['step'] = 'paste in Chromium with live Pinyin'
+
             def paste():
-                ev('mousemove', round((current_window['x'] + 120) * scale),
-                   round((current_window['y'] + 150) * scale), 'click', 1, 'key', *replace_text, 'ctrl+v')
+                if during_preedit:
+                    ev('key', 'ctrl+v')
+                else:
+                    ev('mousemove', *entry, 'click', 1, 'key', *replace_text, 'ctrl+v')
 
             if args.gtk_paste_source_delay_ms:
                 paste_details['delayed_source'] = paste_with_stopped_source(chromium_identity[0], gtk, generation,
-                                                                         paste, text)
+                                                                         paste, expected)
             else:
                 paste()
-            chrome = wait(lambda: window('Luma Chromium | ' + text), 'GTK to Chromium clipboard')
+            chrome = wait(lambda: window('Luma Chromium | ' + expected), 'GTK to Chromium clipboard')
             assert (chrome['id'], chrome['pid'], chrome['window_generation']) == chromium_identity
             if args.gtk_paste_trace:
                 paste_progress['step'] = 'correlate clipboard messages and DOM input'
-                trace = wait(lambda: paste_trace(paste_progress['offsets'], text),
+                trace = wait(lambda: paste_trace(paste_progress['offsets'], expected),
                              'GTK sends the requested MIME and Chromium records the pasted text', 4)
                 if args.gtk_paste_source_delay_ms:
                     assert (trace['offer'], trace['mime']) in paste_details['delayed_source']['requests']
@@ -455,6 +488,10 @@ try:
                          **paste_details, **trace))
             if args.gtk_paste_output_cycle or args.gtk_paste_reconnect:
                 assert control.request('metrics')['clipboard_generation'] == generation
+            if during_preedit:
+                ev('key', 'ctrl+space')
+                record('GTK paste in Chromium commits the live Pinyin before inserting the selection',
+                       preedit=preedit, pasted=text, text=expected)
             result.setdefault('gtk_paste_values', []).append(text)
             paste_progress = None
         if args.gtk_paste_output_cycle and output()['scale'] != initial_output['scale']:
