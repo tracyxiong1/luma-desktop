@@ -2,6 +2,18 @@
 import json
 
 
+def chromium_input_events(lines):
+    decoder = json.JSONDecoder()
+    for line in lines:
+        _, marker, data = line.partition('LUMA_PROBE_INPUT ')
+        if marker:
+            try:
+                event, _ = decoder.raw_decode(data)
+            except json.JSONDecodeError:
+                continue
+            yield event
+
+
 def editor_state(run, toolkit, window):
     if toolkit != 'chromium':
         path = run/('qt-ime.json' if toolkit == 'qt' else 'gtk-state.json')
@@ -14,14 +26,8 @@ def editor_state(run, toolkit, window):
     if title != 'Luma Chromium |' and not title.startswith('Luma Chromium | '):
         return {'preedit': '', 'text': None}
 
-    decoder = json.JSONDecoder()
-    for line in reversed((run/'chromium.log').read_text(errors='replace').splitlines()):
-        _, marker, data = line.partition('LUMA_PROBE_INPUT ')
-        if marker:
-            try:
-                event, _ = decoder.raw_decode(data)
-            except json.JSONDecodeError:
-                continue
-            if event['type'] == 'input' and event['target'] == 'entry':
-                return {'preedit': '', 'text': event['value']}
+    lines = (run/'chromium.log').read_text(errors='replace').splitlines()
+    for event in chromium_input_events(reversed(lines)):
+        if event['type'] == 'input' and event['target'] == 'entry':
+            return {'preedit': '', 'text': event['value']}
     return {'preedit': '', 'text': None}

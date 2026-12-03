@@ -18,7 +18,7 @@ from control_client import ControlClient
 from selection_fixture import SelectionFixture, build_client
 from validation import wait
 from validation_dock import activate_window
-from validation_ime import editor_state
+from validation_ime import chromium_input_events, editor_state
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -28,6 +28,7 @@ PLAIN = 'text/plain'
 OFFER = re.compile(r'wl_data_device[@#]\d+\.selection\((nil|wl_data_offer[@#]\d+)\)')
 POPUP = re.compile(r'(xdg_popup[@#]\d+)\.configure\((-?\d+), (-?\d+), (\d+), (\d+)\)')
 REQUEST = re.compile(r'wl_data_offer[@#]\d+\.receive\(')
+KEYBOARD_LEAVE = re.compile(r'wl_keyboard[@#]\d+\.leave\(')
 
 
 def launch_desktop_browser(desk, desktop_id, binary, page, result):
@@ -77,7 +78,7 @@ def exercise(desk, source, result, exposed_control, late_copy, retirement_contro
              sensitive_menu_control=False, require_sensitive_menu_preservation=False,
              sensitive_menu_live_empty=False, sensitive_menu_streaming=False,
              sensitive_menu_alternate=False, sensitive_menu_source_exit=False,
-             sensitive_menu_one_shot=False):
+             sensitive_menu_one_shot=False, sensitive_menu_boundaries=False):
     run, session, control = desk.run, desk.session, desk.control
     trace = run / 'chromium.log'
     payload = run / 'copy.txt'
@@ -169,21 +170,91 @@ def exercise(desk, source, result, exposed_control, late_copy, retirement_contro
         result['checks'].append(dict(name=name, **values))
         print(name, flush=True)
 
-    def exercise_sensitive_source_exit():
-        generation = publish()
+    def prepare_sensitive_menu(contents=payload, screenshot=None):
+        generation = publish(contents)
         publication = source.state()['source']['generation']
         offset = trace.stat().st_size
         activate(chrome)
         offer = wait(lambda: (selection := offered(offset)) not in (None, 'nil') and selection,
-                     'the browser gets the source that will exit')
+                     'the browser gets the sensitive source')
         seed_editor()
-        menu = open_menu('source-exit-menu.png')
-        click_paste(menu)
+        return generation, publication, offer, open_menu(screenshot)
+
+    def wait_empty_read(publication, menu):
         sends = source.wait(lambda state: [row for row in state['send']['transfers']
                                            if row['source_generation'] == publication and row['active']],
-                            'the browser requests clipboard data before the source exits', 3)
+                            'the browser requests clipboard data before the source finishes', 3)
         assert all(row['bytes'] == 0 and row['mime'] == MIME for row in sends), sends
         assert REQUEST.search(events(menu[0]))
+        return sends
+
+    def document_paste_events(offset):
+        return [{key: item.get(key) for key in ('type', 'entryFocused', 'documentFocused', 'inputType')}
+                for item in chromium_input_events(events(offset).splitlines())
+                if item['type'] == 'paste' or item.get('inputType') == 'insertFromPaste']
+
+    def observe_preserved_selection():
+        current = window('Luma Chromium |')
+        assert current['id'] == chrome['id']
+        observed = editor_state(run, 'chromium', current)['text']
+        assert observed is not None, 'the browser input trace contains an editor value'
+        if observed == original:
+            desk.send('key', 'v')
+            wait(lambda: (current := window('Luma Chromium | v')) and current['id'] == chrome['id'],
+                 'a real key replaces the still-selected original text', 3)
+        return observed == original, len(observed)
+
+    def exercise_sensitive_boundaries():
+        boundaries = result['menu_boundaries'] = {}
+        generation, publication, offer, menu = prepare_sensitive_menu()
+        source.command('retire-source')
+        source.command('sync')
+        wait(lambda: clipboard_generation() > generation and offered(menu[0]) == 'nil'
+             and f'{offer}.destroy()' in events(menu[0]), 'the source is withdrawn before Paste is chosen', 3)
+        dismissed = f'{menu[1]}.destroy()' in events(menu[0])
+        command_offset = trace.stat().st_size
+        if not dismissed:
+            click_paste(menu)
+            # Disabled commands can leave a native menu open.
+            time.sleep(.35)
+            close_menu(menu)
+        restored, length = observe_preserved_selection()
+        boundaries['withdrawn_before_action'] = dict(
+            passed=restored, editor_text_length=length, menu_dismissed_by_withdrawal=dismissed,
+            requests=len(REQUEST.findall(events(command_offset))), paste_events=document_paste_events(command_offset))
+        if restored:
+            record('the open native menu preserves the editor after the source is withdrawn before Paste')
+
+        empty = run / 'empty-after-focus-change.txt'
+        empty.touch()
+        generation, publication, _, menu = prepare_sensitive_menu(empty)
+        command_offset = trace.stat().st_size
+        click_paste(menu)
+        wait_empty_read(publication, menu)
+        focus_offset = trace.stat().st_size
+        activate(probe)
+        wait(lambda: KEYBOARD_LEAVE.search(events(focus_offset)), 'Chromium loses Wayland keyboard focus', 3)
+        source.command('resume-send')
+        source.wait(lambda s: (rows := [row for row in s['send']['transfers']
+                                       if row['source_generation'] == publication])
+                    and all(not row['active'] and row['bytes'] == 0 for row in rows),
+                    'the original source finishes empty after focus changes', 3)
+        time.sleep(.35)
+        assert clipboard_generation() == generation
+        before_refocus = document_paste_events(command_offset)
+        activate(chrome)
+        time.sleep(.35)
+        restored, length = observe_preserved_selection()
+        boundaries['focus_changed_before_eof'] = dict(
+            passed=restored, editor_text_length=length, paste_events_before_refocus=before_refocus,
+            paste_events=document_paste_events(command_offset))
+        if restored:
+            record('the native Paste command preserves the editor when focus changes before an empty read ends')
+
+    def exercise_sensitive_source_exit():
+        generation, publication, offer, menu = prepare_sensitive_menu(screenshot='source-exit-menu.png')
+        click_paste(menu)
+        sends = wait_empty_read(publication, menu)
 
         source.process.terminate()
         assert source.process.wait(timeout=3) == -signal.SIGTERM
@@ -331,6 +402,7 @@ def exercise(desk, source, result, exposed_control, late_copy, retirement_contro
             wait(lambda: (current := window('Luma Chromium |')) and current['id'] == chrome['id']
                  and current['title'] == 'Luma Chromium |', 'the empty read clears the selected text', 4)
             record('the native Paste command clears selected text after an empty read')
+        result['transfer']['paste_events'] = document_paste_events(menu[0])
 
         publish()
         offset = trace.stat().st_size
@@ -391,10 +463,15 @@ def exercise(desk, source, result, exposed_control, late_copy, retirement_contro
                 record('another native Paste reads independently from the same source')
         if sensitive_menu_alternate:
             exercise_sensitive_alternate()
+        if sensitive_menu_boundaries:
+            exercise_sensitive_boundaries()
         source_exit_preserved = exercise_sensitive_source_exit() if sensitive_menu_source_exit else True
         if require_sensitive_menu_preservation:
             assert selection_preserved, 'the native Paste command changed selected text after a zero-byte read'
             assert source_exit_preserved, 'the native Paste command changed selected text after the source exited'
+            if sensitive_menu_boundaries:
+                failures = [name for name, case in result['menu_boundaries'].items() if not case['passed']]
+                assert not failures, f'the native Paste command changed selected text at {", ".join(failures)}'
 
     chrome = wait(lambda: window('Luma Chromium'), 'original Chromium editor maps')
     probe = wait(lambda: window('Luma Selection Probe'), 'Wayland source maps')
@@ -1001,11 +1078,14 @@ def main():
                         help='also exit the source process after Paste requests data and before any bytes arrive')
     parser.add_argument('--sensitive-menu-one-shot', action='store_true',
                         help='only let the source send the large menu paste once per format')
+    parser.add_argument('--sensitive-menu-boundaries', action='store_true',
+                        help='also observe source withdrawal before Paste and keyboard focus loss during a read')
     args = parser.parse_args()
     if args.sensitive_menu_control and args.protected_shortcut:
         parser.error('--sensitive-menu-control and --protected-shortcut require separate sessions')
     if (args.require_sensitive_menu_preservation or args.sensitive_menu_live_empty
-            or args.sensitive_menu_streaming or args.sensitive_menu_alternate) and not args.sensitive_menu_control:
+            or args.sensitive_menu_streaming or args.sensitive_menu_alternate
+            or args.sensitive_menu_boundaries) and not args.sensitive_menu_control:
         parser.error('sensitive menu outcome and source options require --sensitive-menu-control')
     if args.sensitive_menu_source_exit and not args.require_sensitive_menu_preservation:
         parser.error('--sensitive-menu-source-exit requires --require-sensitive-menu-preservation')
@@ -1025,14 +1105,13 @@ def main():
     run, home = base / 'session', base / 'home'
     home.mkdir()
     launch = SESSION['launch']
-    product = ROOT
     result = {'passed': False, 'checks': [], 'remote_input': args.remote_input,
               'ordinary_publication': args.ordinary_publication or args.sensitive_menu_control,
               'protected_shortcut': args.protected_shortcut, 'sensitive_menu_control': args.sensitive_menu_control,
               'require_sensitive_menu_preservation': args.require_sensitive_menu_preservation,
               'sensitive_menu_live_empty': args.sensitive_menu_live_empty}
     if args.installed_bundle:
-        product, bundle, launch = SESSION['installed_launch'](*args.installed_bundle)
+        _, bundle, launch = SESSION['installed_launch'](*args.installed_bundle)
         result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'payload')}
     try:
         result['browser'] = subprocess.check_output([browser, '--version'], text=True).strip()
@@ -1050,7 +1129,7 @@ def main():
                     desktop = SESSION['Desktop'](run, session, control, remote)
                     if desktop_id:
                         launch_desktop_browser(desktop, desktop_id, browser,
-                                               product / 'tests/clients/chromium.html', result)
+                                               ROOT / 'tests/clients/chromium.html', result)
                     if args.protected_shortcut:
                         exercise_protected_shortcut(desktop, source, result, args.exposed_control)
                     else:
@@ -1062,12 +1141,16 @@ def main():
                                  sensitive_menu_streaming=args.sensitive_menu_streaming,
                                  sensitive_menu_alternate=args.sensitive_menu_alternate,
                                  sensitive_menu_source_exit=args.sensitive_menu_source_exit,
-                                 sensitive_menu_one_shot=args.sensitive_menu_one_shot)
+                                 sensitive_menu_one_shot=args.sensitive_menu_one_shot,
+                                 sensitive_menu_boundaries=args.sensitive_menu_boundaries)
                 finally:
                     if remote:
                         remote.close(control)
         assert process.returncode == 0
         result['passed'] = True
+    except Exception as error:
+        result['error'] = str(error)
+        raise
     finally:
         (base / 'result.json').write_text(json.dumps(result, indent=2) + '\n')
 

@@ -27,6 +27,7 @@
         target: event.target === entry ? 'entry' : event.target === window ? 'window' : 'document',
         entryFocused: document.activeElement === entry,
         documentFocused: document.hasFocus(),
+        inputType: event.inputType ?? null,
         key: event.key ?? null,
         code: event.code ?? null,
         repeat: event.repeat ?? null,
@@ -35,7 +36,8 @@
         value: event.type === 'input' ? entry.value : undefined,
       }));
     };
-    for (const name of ['focus', 'blur', 'pointerdown', 'pointerup', 'keydown', 'keyup', 'input']) {
+    for (const name of ['focus', 'blur', 'pointerdown', 'pointerup', 'keydown', 'keyup',
+      'paste', 'beforeinput', 'input']) {
       window.addEventListener(name, trace, true);
     }
   }
