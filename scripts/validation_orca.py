@@ -1,4 +1,5 @@
 """Listen to the real Orca, Speech Dispatcher and eSpeak NG in a private session."""
+from contextlib import ExitStack, contextmanager
 import json
 import os
 from pathlib import Path
@@ -7,10 +8,38 @@ from secrets import token_hex
 import shlex
 import signal
 import subprocess
+from tempfile import TemporaryDirectory
 from xml.etree import ElementTree
 
-from validation import wait
+from remote_audio import AudioRuntime, FRAME_BYTES, SINK
+from validation import owned_process, wait
 from orca_runtime import OrcaRuntime
+
+
+@contextmanager
+def private_audio(log_path):
+    with TemporaryDirectory(prefix='luma-orca-audio-') as directory, log_path.open('wb') as log, ExitStack() as stack:
+        def spawn(argv, _, env):
+            return stack.enter_context(owned_process(argv, env=env, stdout=log, stderr=subprocess.STDOUT,
+                                                     stop_timeout=5))
+
+        audio = AudioRuntime(directory)
+        process = audio.start(spawn)
+        wait(lambda: audio.socket.is_socket() and process.poll() is None, 'private test audio socket')
+        yield audio
+
+
+@contextmanager
+def capture_speech(audio, path):
+    with path.open('wb') as output, owned_process(
+        [str(audio.recorder), '--raw', '--channels=2', '--format=s16le', '--rate=48000',
+         '--latency-msec=40', '--process-time-msec=20', '--client-name=Speech Verification',
+         f'--device={SINK}.monitor'],
+        env=audio.child_environment(**audio.client_environment()),
+        stdout=output, stderr=subprocess.DEVNULL,
+    ) as capture:
+        wait(lambda: path.stat().st_size >= FRAME_BYTES and capture.poll() is None, 'speech monitor capturing PCM')
+        yield
 
 
 class OrcaSpeech:
@@ -22,6 +51,7 @@ class OrcaSpeech:
         self.pcm = self.directory / 'speech.pcm'
         self.socket = Path(session['runtime']) / f'speech-{token_hex(8)}.sock'
         self.children = []
+        self.reader = self.dispatcher = None
         self.pulse = pulse
 
     def launch(self, name, argv, env):
@@ -49,7 +79,7 @@ pcm.!default {{ type file slave.pcm "sink" file {sink} format "raw" }}
             environment.update(self.pulse)
         else:
             environment['ALSA_CONFIG_PATH'] = str(directory / 'alsa.conf')
-        speech = self.launch('speech-dispatcher', argv, environment)
+        speech = self.dispatcher = self.launch('speech-dispatcher', argv, environment)
         wait(lambda: speech.poll() is not None or (self.socket.is_socket() and self.speech_log.is_file()),
              'private Speech Dispatcher socket and log', 8)
         if speech.poll() is not None:
@@ -64,7 +94,7 @@ pcm.!default {{ type file slave.pcm "sink" file {sink} format "raw" }}
             arguments.extend(['--debug-file', str(directory / 'orca.debug')])
         if not key_echo:
             arguments.append('--disable=key-echo')
-        self.launch('orca', arguments, environment)
+        self.reader = self.launch('orca', arguments, environment)
         return self.hear(checkpoint, 'Screen reader on.', timeout=15)
 
     def checkpoint(self):

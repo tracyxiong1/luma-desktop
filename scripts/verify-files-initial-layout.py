@@ -18,7 +18,7 @@ from control_client import ControlClient
 from desktop_catalog import read_entry
 from profile_record import write_private_json
 from validation import wait
-from validation_orca import OrcaSpeech
+from validation_orca import OrcaSpeech, capture_speech, private_audio
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -839,6 +839,7 @@ def main():
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--compact-primary', action='store_true')
     parser.add_argument('--places-orca-runtime', type=Path, help='verify spoken file-list focus after Places expansion')
+    parser.add_argument('--orca-pulse', action='store_true', help='capture speech through an isolated PulseAudio server')
     parser.add_argument('--orca-from-start', action='store_true', help='run the entire keyboard flow with Orca already active')
     parser.add_argument('--home-relative-addresses', action='store_true', help='type addresses with ~/ in the compact flow')
     parser.add_argument('--address-pause-ms', type=int, default=0,
@@ -853,6 +854,8 @@ def main():
         parser.error('--places-orca-runtime requires --compact-primary')
     if args.orca_from_start and not args.places_orca_runtime:
         parser.error('--orca-from-start requires --places-orca-runtime')
+    if args.orca_pulse and not args.places_orca_runtime:
+        parser.error('--orca-pulse requires --places-orca-runtime')
     if args.home_relative_addresses and not args.compact_primary:
         parser.error('--home-relative-addresses requires --compact-primary')
     if args.address_pause_ms < 0 or (args.address_pause_ms and not args.compact_primary):
@@ -871,6 +874,7 @@ def main():
         (home/'Desktop').mkdir(mode=0o000)
     paths = ('files/main.py', 'files/Files.qml', 'files/FolderAddress.qml', 'scripts/output_observer.py', 'ui/tokens.json')
     result = dict(passed=False, remote=args.remote_input, compact_primary=args.compact_primary,
+                  orca_audio='pulse' if args.orca_pulse else 'alsa' if args.places_orca_runtime else None,
                   orca_from_start=args.orca_from_start, home_relative_addresses=args.home_relative_addresses,
                   address_pause_ms=args.address_pause_ms, address_submit_events=args.address_submit_events,
                   places_focus_events=args.places_focus_events, checks=[])
@@ -881,7 +885,7 @@ def main():
             result['installed_bundle'] = {key: bundle[key] for key in ('name', 'commit', 'profile')}
         result['sources'] = {path: hashlib.sha256((product/path).read_bytes()).hexdigest() for path in paths}
         verifier = Path(__file__).resolve()
-        for path in (verifier, ROOT/'scripts/capture.py'):
+        for path in (verifier, ROOT/'scripts/capture.py', ROOT/'scripts/validation_orca.py'):
             result['sources'][str(path.relative_to(ROOT))] = hashlib.sha256(path.read_bytes()).hexdigest()
         profile = bundle['profile'] if bundle else 'release'
         flags = ('--profile', profile)
@@ -902,9 +906,21 @@ def main():
                 desk = SESSION.Desktop(run, session, control, remote)
                 orca = None
                 if args.places_orca_runtime:
-                    orca = OrcaSpeech(args.places_orca_runtime, session, run)
+                    audio = cleanup.enter_context(private_audio(run/'private-speech-audio.log')) if args.orca_pulse else None
+                    orca = OrcaSpeech(args.places_orca_runtime, session, run,
+                                      pulse=audio.client_environment() if audio else None)
+                    if audio:
+                        orca.directory.mkdir()
+                        cleanup.enter_context(capture_speech(audio, orca.pcm))
                     result['orca_runtime'] = str(args.places_orca_runtime)
-                    cleanup.callback(lambda: result.update(orca_cleanup=orca.close(wake=lambda: desk.send('key', 'Shift_L'))))
+
+                    def close_orca():
+                        wake = None if args.orca_pulse else lambda: desk.send('key', 'Shift_L')
+                        result['orca_cleanup'] = orca.close(wake=wake)
+                        result['orca_exit_code'] = orca.reader.returncode if orca.reader else None
+                        result['speech_dispatcher_exit_code'] = orca.dispatcher.returncode if orca.dispatcher else None
+
+                    cleanup.callback(close_orca)
                     if args.orca_from_start:
                         result['orca_startup'] = orca.start(key_echo=False, debug=False)
                 if args.compact_primary:
@@ -915,6 +931,8 @@ def main():
         assert process.returncode == 0
         if args.places_orca_runtime:
             assert result['orca_cleanup']
+        if args.orca_pulse:
+            assert result['orca_exit_code'] == result['speech_dispatcher_exit_code'] == 0
         result['passed'] = True
     except Exception:
         result['error'] = traceback.format_exc()

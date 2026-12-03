@@ -9,12 +9,12 @@ from pathlib import Path
 import runpy
 import signal
 import subprocess
-from tempfile import TemporaryDirectory
 import time
 
 from control_client import ControlClient
 from remote_audio import AudioRuntime
 from validation import wait
+from validation_orca import private_audio as native_audio
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -54,27 +54,6 @@ def resize_primary(desktop, width, height):
     wait(lambda: len(outputs := desktop.state()['outputs']) == 2
          and (outputs[0]['width'], outputs[0]['height']) == (width, height),
          'the private dual-output session presents the requested primary size')
-
-
-@contextmanager
-def native_audio(log_path):
-    def spawn(argv, _, env):
-        return subprocess.Popen(argv, env=env, stdout=log, stderr=subprocess.STDOUT)
-
-    with TemporaryDirectory(prefix='luma-orca-audio-') as directory, log_path.open('wb') as log:
-        audio = AudioRuntime(directory)
-        process = audio.start(spawn)
-        try:
-            wait(lambda: audio.socket.is_socket() and process.poll() is None, 'private test audio socket')
-            yield audio
-        finally:
-            if process.poll() is None:
-                process.terminate()
-                try:
-                    process.wait(timeout=5)
-                except subprocess.TimeoutExpired:
-                    process.kill()
-                    process.wait()
 
 
 def open_reader_control(desktop, *, compact=False):

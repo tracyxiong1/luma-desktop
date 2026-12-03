@@ -27,8 +27,8 @@ from control_client import ControlClient
 from network_fault import FaultProxy
 from releasectl import Releases, version_name
 from remote_audio import AUDIO_FORMAT, VOICE_AUDIO_FORMAT, AudioRuntime, FRAME_BYTES, SINK
-from validation import path_identity, wait
-from validation_orca import OrcaSpeech
+from validation import owned_process, path_identity, wait
+from validation_orca import OrcaSpeech, capture_speech
 
 ROOT = Path(__file__).resolve().parents[1]
 LOCK = runpy.run_path(str(ROOT/'scripts/verify-session-lock.py'))
@@ -51,21 +51,6 @@ def command(audio, *args):
 def remote_capture(audio):
     return next((entry for entry in audio_call(audio, 'list', 'source-outputs')
                  if entry['properties'].get('application.name') == 'Luma Remote Audio'), None)
-
-
-@contextmanager
-def owned_process(*args, **kwargs):
-    process = subprocess.Popen(*args, **kwargs)
-    try:
-        yield process
-    finally:
-        if process.poll() is None:
-            process.terminate()
-            try:
-                process.wait(timeout=3)
-            except subprocess.TimeoutExpired:
-                process.kill()
-                process.wait()
 
 
 def generate_tone(path):
@@ -458,19 +443,6 @@ def bundle_session(root, playwright, store, name, record):
 
     assert support['cli'](store, 'status') == selection
     return dict(bundle=manifest, running_core_sha256=session['compositor_build']['sha256'])
-
-
-@contextmanager
-def capture_speech(audio, path):
-    with path.open('wb') as output, owned_process(
-        [str(audio.recorder), '--raw', '--channels=2', '--format=s16le', '--rate=48000',
-         '--latency-msec=40', '--process-time-msec=20', '--client-name=Speech Verification',
-         f'--device={SINK}.monitor'],
-        env=audio.child_environment(**audio.client_environment()),
-        stdout=output, stderr=subprocess.DEVNULL,
-    ) as capture:
-        wait(lambda: path.stat().st_size >= FRAME_BYTES and capture.poll() is None, 'speech monitor capturing PCM')
-        yield
 
 
 def pcm_since(path, offset):

@@ -1,6 +1,7 @@
 from contextlib import contextmanager, ExitStack
 import os
 from pathlib import Path
+import subprocess
 import time
 
 
@@ -40,3 +41,18 @@ def wait(check, description, timeout=15):
             return result
         time.sleep(0.05)
     raise AssertionError(f"Timed out: {description}")
+
+
+@contextmanager
+def owned_process(*args, stop_timeout=3, **kwargs):
+    process = subprocess.Popen(*args, **kwargs)
+    try:
+        yield process
+    finally:
+        if process.poll() is None:
+            process.terminate()
+            try:
+                process.wait(timeout=stop_timeout)
+            except subprocess.TimeoutExpired:
+                process.kill()
+                process.wait()
