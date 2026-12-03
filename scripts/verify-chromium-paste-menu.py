@@ -26,7 +26,8 @@ POPUP = re.compile(r'(xdg_popup[@#]\d+)\.configure\((-?\d+), (-?\d+), (\d+), (\d
 REQUEST = re.compile(r'wl_data_offer[@#]\d+\.receive\(')
 
 
-def exercise(desk, source, result, exposed_control, late_copy, retirement_control, ordinary_publication):
+def exercise(desk, source, result, exposed_control, late_copy, retirement_control, ordinary_publication,
+             sensitive_menu_control=False):
     run, session, control = desk.run, desk.session, desk.control
     trace = run / 'chromium.log'
     payload = run / 'copy.txt'
@@ -61,7 +62,8 @@ def exercise(desk, source, result, exposed_control, late_copy, retirement_contro
         source.wait(lambda s: s['input_serial'] != focused['input_serial'], 'copy receives a real keyboard serial', 3)
         before = clipboard_generation()
         source.command('hold-send', MIME)
-        publication = source.command('offer', MIME, contents)['source']['generation']
+        marker = ('application/x-luma-sensitive', contents) if sensitive_menu_control else ()
+        publication = source.command('offer', MIME, contents, *marker)['source']['generation']
         generation = wait(lambda: current if (current := clipboard_generation()) > before else None,
                           'current source is accepted')
         if not (ordinary_publication and exposed_control):
@@ -135,6 +137,8 @@ def exercise(desk, source, result, exposed_control, late_copy, retirement_contro
     if exposed_control:
         assert before != 'nil', before
         wait(lambda: REQUEST.search(events(menu[0])), 'the menu starts reading the unprepared source')
+        if sensitive_menu_control:
+            assert desk.control.request('metrics')['clipboard_snapshot_formats'] == 0
         source.command('retire-source')
         source.command('sync')
         source.command('abort-send')
@@ -376,8 +380,14 @@ def exercise_protected_shortcut(desk, source, result, exposed_control):
     expect_text('v')
     record('withdrawal preserves the original selection and the next ordinary v replaces it')
 
-    plain_paste = 'ctrl+shift+V' if desk.remote else 'ctrl+shift+v'
-    for shortcut in ('ctrl+v', plain_paste):
+    shortcuts = [('ctrl+v', 'v')]
+    if desk.remote:
+        # RFB encodes a keysym. A lowercase V with Shift held exercises the
+        # X server's temporary Shift release and restoration around that key.
+        shortcuts.extend([('ctrl+shift+V', 'V'), ('ctrl+shift+v', 'v')])
+    else:
+        shortcuts.append(('ctrl+shift+v', 'V'))
+    for shortcut, expected_key in shortcuts:
         generation = publish()
         offset = paste(generation, shortcut)
         time.sleep(.18)
@@ -387,7 +397,6 @@ def exercise_protected_shortcut(desk, source, result, exposed_control):
         assert editor_state(desk.run, 'chromium', expect_text(copied))['text'] == copied
         pasted = events(offset)
         assert REQUEST.search(pasted)
-        expected_key = 'v' if shortcut == 'ctrl+v' else 'V'
         assert f'"key":"{expected_key}","code":"KeyV"' in pasted
         sends = transfers(generation)
         assert len(sends) == 1 and sends[0]['bytes'] == len(copied.encode()), sends
@@ -398,6 +407,8 @@ def exercise_protected_shortcut(desk, source, result, exposed_control):
     generation = publish()
     offset = paste(generation, 'ctrl+v')
     desk.send('key', 'Left')
+    wait(lambda: re.search(r'"type":"keydown"[^\n]*"code":"ArrowLeft"', events(offset)),
+         'Chromium receives the intervening caret movement before the held source resumes', 3)
     source.command('resume-send')
     time.sleep(1.1)
     assert not REQUEST.search(events(offset))
@@ -442,14 +453,19 @@ def main():
                         help='publish text without using a clipboard shortcut in the source')
     parser.add_argument('--protected-shortcut', action='store_true',
                         help='verify Ctrl+V and Ctrl+Shift+V with a sensitive Wayland source')
+    parser.add_argument('--sensitive-menu-control', action='store_true',
+                        help='exercise the direct menu path with a sensitive source that ends without bytes')
     args = parser.parse_args()
+    if args.sensitive_menu_control and args.protected_shortcut:
+        parser.error('--sensitive-menu-control and --protected-shortcut require separate sessions')
     base = Path(tempfile.mkdtemp(prefix='chromium-paste-menu-', dir=ROOT / '.local/verification'))
     print(base, flush=True)
     run, home = base / 'session', base / 'home'
     home.mkdir()
     launch = SESSION['launch']
     result = {'passed': False, 'checks': [], 'remote_input': args.remote_input,
-              'ordinary_publication': args.ordinary_publication, 'protected_shortcut': args.protected_shortcut}
+              'ordinary_publication': args.ordinary_publication or args.sensitive_menu_control,
+              'protected_shortcut': args.protected_shortcut, 'sensitive_menu_control': args.sensitive_menu_control}
     if args.installed_bundle:
         _, bundle, launch = SESSION['installed_launch'](*args.installed_bundle)
         result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'payload')}
@@ -467,8 +483,9 @@ def main():
                     if args.protected_shortcut:
                         exercise_protected_shortcut(desktop, source, result, args.exposed_control)
                     else:
-                        exercise(desktop, source, result, args.exposed_control, args.late_copy,
-                                 args.retirement_control, args.ordinary_publication)
+                        exercise(desktop, source, result, args.exposed_control or args.sensitive_menu_control,
+                                 args.late_copy, args.retirement_control, result['ordinary_publication'],
+                                 sensitive_menu_control=args.sensitive_menu_control)
                 finally:
                     if remote:
                         remote.close(control)
