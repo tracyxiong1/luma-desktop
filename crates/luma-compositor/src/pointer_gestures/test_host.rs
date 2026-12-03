@@ -9,7 +9,7 @@ use smithay::{
     },
     input::pointer::{AxisFrame, ButtonEvent, MotionEvent},
     reexports::calloop::{channel, LoopHandle},
-    utils::SERIAL_COUNTER,
+    utils::{Clock, Monotonic, SERIAL_COUNTER},
 };
 
 use crate::Luma;
@@ -130,7 +130,8 @@ pub(crate) fn install(handle: &LoopHandle<Luma>) -> Result<(), Box<dyn std::erro
 }
 
 fn run(command: Command, state: &mut Luma) {
-    let time = state.start_time.elapsed().as_millis() as u32;
+    // Match the Winit pointer motion clock on the outer and nested seats.
+    let time = Clock::<Monotonic>::new().now().as_millis();
     let (kind, phase) = match command {
         Command::Button { pressed } => {
             // Emit through the host seat so the nested compositor decides arbitration.

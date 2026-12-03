@@ -715,7 +715,7 @@ def browser_pinch_command(binary, home, engine):
 
 
 def exercise_browser_pinch(binary, engine, control, run, move, click, keys, send, result, record, *,
-                           matrix=False, split_cancel=False, cancel_boundaries=False):
+                           matrix=False, split_cancel=False, cancel_boundaries=False, check_clock=False):
     def read_state(file):
         try:
             return json.loads((run/file).read_text())
@@ -826,6 +826,7 @@ def exercise_browser_pinch(binary, engine, control, run, move, click, keys, send
         document = before['document']
         presses = before['presses']
         offset = len(trace.read_text(errors='replace'))
+        started_ms = time.monotonic_ns() // 1_000_000
         send('begin', kind='pinch', fingers=2)
         pinch(1.25)
         during = viewport(before['scale']*1.25, presses=presses, document=document)
@@ -851,6 +852,7 @@ def exercise_browser_pinch(binary, engine, control, run, move, click, keys, send
         keys('key', 'k')
         after = viewport(presses=presses+1, document=document)
         cancelled_events = events(offset)
+        finished_ms = time.monotonic_ns() // 1_000_000
         kinds = [kind for kind, _ in cancelled_events]
         assert kinds in (['begin', 'update', 'end'], ['begin', 'update', 'update', 'end']), cancelled_events
         if len(kinds) == 4:
@@ -865,6 +867,15 @@ def exercise_browser_pinch(binary, engine, control, run, move, click, keys, send
             abs(after[axis]-before[axis]) <= 2 for axis in ('page_left', 'page_top'))
         case = dict(trigger=trigger, before=before, during=during, after=after, events=cancelled_events,
                     reset_update=len(kinds) == 4, passed=restored)
+        if check_clock:
+            # Wayland times wrap at 32 bits. Compare the timestamp of each
+            # event with the monotonic interval observed by this verifier.
+            times = [int(fields.split(', ')[0 if kind == 'update' else 1])
+                     for kind, fields in cancelled_events]
+            offsets = [(timestamp - started_ms) % 2**32 for timestamp in times]
+            window_ms = finished_ms - started_ms
+            case['clock_window'] = dict(duration_ms=window_ms, offsets_ms=offsets,
+                                        passed=offsets == sorted(offsets) and offsets[-1] <= window_ms)
         if before_end is not None:
             case['after_reset_before_end'] = before_end
         proof['rollback_cases'].append(case)
@@ -1073,6 +1084,8 @@ def main():
                         help='sample the viewport between a neutral pinch update and host cancellation')
     parser.add_argument('--firefox-pinch-cancel-boundaries', action='store_true',
                         help='exercise pointer leave and a new pinch while Firefox cancellation is pending')
+    parser.add_argument('--browser-pinch-clock', action='store_true',
+                        help='require pinch protocol timestamps to match the local monotonic clock')
     parser.add_argument('--require-browser-pinch-rollback', action='store_true',
                         help='fail if the browser does not restore the viewport after a cancelled pinch')
     args = parser.parse_args()
@@ -1085,6 +1098,7 @@ def main():
     if args.browser_pinch and args.touch:
         parser.error('run browser pinch and the session-lock touch probe separately')
     if (args.require_browser_pinch_rollback or args.browser_pinch_matrix or args.browser_pinch_split_cancel
+            or args.browser_pinch_clock
             ) and not args.browser_pinch:
         parser.error('browser pinch diagnostics require --browser-pinch')
     if args.browser_pinch_engine == 'firefox' and not args.browser_pinch:
@@ -1959,7 +1973,8 @@ def verify(args, product, launcher, build_profile, bundle=None):
                 exercise_browser_pinch(args.browser_pinch, args.browser_pinch_engine, guest_control,
                                        session_path, move, native_click, native_keyboard, send, result, record,
                                        matrix=args.browser_pinch_matrix, split_cancel=args.browser_pinch_split_cancel,
-                                       cancel_boundaries=args.firefox_pinch_cancel_boundaries)
+                                       cancel_boundaries=args.firefox_pinch_cancel_boundaries,
+                                       check_clock=args.browser_pinch_clock)
 
             if args.scroll_lock:
                 assert guest_control.state()['state']['outputs'][0]['scale'] == 1
@@ -2205,6 +2220,9 @@ def verify(args, product, launcher, build_profile, bundle=None):
             assert len(rollback) == 4, rollback
             next_failures = [case['next_pinch_error'] for case in rollback if 'next_pinch_error' in case]
             assert not next_failures, f'new pinch failed after cancellation: {", ".join(next_failures)}'
+        if args.browser_pinch_clock:
+            rollback = result['browser_pinch']['rollback_cases']
+            assert all(case['clock_window']['passed'] for case in rollback), 'browser pinch clock mismatch'
         if args.require_browser_pinch_rollback:
             rollback = result['browser_pinch']['rollback_cases']
             failed = [f"{case['trigger']} from {case['before']['scale']}x" for case in rollback if not case['passed']]
