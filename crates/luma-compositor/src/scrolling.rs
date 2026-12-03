@@ -195,15 +195,22 @@ impl Scrolling {
 impl Luma {
     pub(crate) fn interrupt_finger_scroll(&mut self) {
         self.scrolling.interrupt_finger_sequence();
-        self.end_finger_scroll_delivery(None);
+        self.end_finger_scroll_delivery();
     }
 
-    pub(crate) fn end_finger_scroll_delivery(&mut self, surface: Option<&WlSurface>) {
-        if let Some(delivery) = self
+    pub(crate) fn interrupt_finger_scroll_for_surface(&mut self, surface: &WlSurface) {
+        if self
             .scrolling
             .delivered_finger
-            .take_if(|delivery| surface.is_none_or(|surface| surface == &delivery.surface))
+            .as_ref()
+            .is_some_and(|delivery| &delivery.surface == surface)
         {
+            self.interrupt_finger_scroll();
+        }
+    }
+
+    pub(crate) fn end_finger_scroll_delivery(&mut self) {
+        if let Some(delivery) = self.scrolling.delivered_finger.take() {
             let seat = self.seat.clone();
             let frame = AxisFrame {
                 stop: delivery.axes,

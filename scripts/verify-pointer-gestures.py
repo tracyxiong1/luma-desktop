@@ -991,6 +991,7 @@ def verify(args, product, launcher, build_profile, bundle=None):
     app_button_checks = result['application_gesture_button'] = []
     scroll_projection_checks = result['precise_scroll_coordinates'] = []
     scroll_layout_checks = result['scroll_layout_boundary'] = []
+    scroll_focus_checks = result['scroll_focus_boundary'] = []
     scroll_workspace_checks = result['scroll_workspace_boundary'] = []
 
     def record(name):
@@ -1048,7 +1049,7 @@ def verify(args, product, launcher, build_profile, bundle=None):
             clients = []
             for index in range(2):
                 app_log = run/f'probe-{index}.log'
-                flags = ['--touch'] if args.touch else ['--scroll'] if args.scroll and index == 1 else []
+                flags = ['--touch'] if args.touch else ['--scroll'] if args.scroll else []
                 child = launch(stack, app_log, [probe, *flags],
                                dict(env, WAYLAND_DISPLAY=guest_socket, WAYLAND_DEBUG='0'))
                 clients.append((inner_windows.window(child.pid, 'Gesture Probe'), app_log))
@@ -1150,7 +1151,7 @@ def verify(args, product, launcher, build_profile, bundle=None):
                 if passed:
                     record(name)
 
-            _, first_log = clients[0]
+            first, first_log = clients[0]
             second, second_log = clients[1]
             destination(second)
             if args.scroll:
@@ -1446,6 +1447,50 @@ def verify(args, product, launcher, build_profile, bundle=None):
                 record('both fullscreen edges and held multi-touch motion map to the original client coordinate space')
 
             if args.scroll:
+                for route in ('direct', 'through_desktop'):
+                    windows = {w['id']: w for w in guest_control.state()['state']['windows']}
+                    first_window, second_window = windows[first['id']], windows[second['id']]
+                    destination(second_window)
+                    source_start = second_log.stat().st_size
+                    target_start = first_log.stat().st_size
+                    send('scroll', source='finger', horizontal=dict(value=4), vertical=dict(value=-12))
+                    wait(lambda: 'axis value 0 -12.000' in second_log.read_text()[source_start:],
+                         'the original app receives the two-axis scroll')
+                    move(second_window['x']+second_window['width']/2+20,
+                         second_window['y']+second_window['height']/2)
+                    wait(lambda: guest_control.request('metrics')['pointer_window'] == second['id'],
+                         'pointer motion stays inside the same app')
+                    send('scroll', source='finger', horizontal={}, vertical=dict(value=-13))
+                    wait(lambda: 'axis value 0 -13.000' in second_log.read_text()[source_start:],
+                         'motion within the same surface preserves the scroll')
+                    if route == 'through_desktop':
+                        move(8, 150)
+                        wait(lambda: guest_control.request('metrics')['pointer_window'] is None,
+                             'the pointer crosses the empty desktop')
+                    move(first_window['x']+10, first_window['y']+12)
+                    wait(lambda: guest_control.request('metrics')['pointer_window'] == first['id'],
+                         'the older app receives pointer focus at its exposed edge')
+                    send('scroll', source='finger', horizontal=dict(value=90), vertical=dict(value=-80))
+                    send('scroll', source='wheel', horizontal=dict(value=30, ticks=240), vertical={})
+                    send('scroll', source='finger', horizontal=dict(stop=True), vertical={})
+                    send('scroll', source='finger', horizontal={}, vertical=dict(value=-70))
+                    send('scroll', source='finger', horizontal={}, vertical=dict(stop=True))
+                    send('scroll', source='finger', horizontal=dict(value=5), vertical=dict(value=-16))
+                    send('scroll', source='finger', horizontal=dict(stop=True), vertical=dict(stop=True))
+                    fresh = 'axis value 0 -16.000\naxis frame\naxis source 1\naxis stop 1\naxis stop 0\naxis frame\n'
+                    wait(lambda: fresh in first_log.read_text()[target_start:], 'a fresh scroll reaches the new app')
+
+                    source_stops = re.findall(r'^axis stop [01]$', second_log.read_text()[source_start:], re.MULTILINE)
+                    observed = first_log.read_text()[target_start:].splitlines()
+                    expected = ['axis source 0', 'axis ticks 1 240', 'axis direction 1 0',
+                                'axis value 1 30.000', 'axis frame', 'axis source 1', 'axis direction 1 0',
+                                'axis value 1 5.000', 'axis direction 0 0', *fresh.splitlines()]
+                    passed = source_stops == ['axis stop 1', 'axis stop 0'] and observed == expected
+                    scroll_focus_checks.append(dict(route=route, source_stops=source_stops, observed=observed,
+                                                     expected=expected, passed=passed))
+                    if passed:
+                        record(f'pointer focus change insulates the new app from the old scroll ({route})')
+
                 destination(second)
                 old_start = len(second_log.read_text())
                 send('scroll', source='finger', horizontal=dict(value=3), vertical=dict(value=-9))
@@ -1864,6 +1909,7 @@ def verify(args, product, launcher, build_profile, bundle=None):
         assert all(row['passed'] for row in app_button_checks), app_button_checks
         assert all(row['passed'] for row in scroll_projection_checks), scroll_projection_checks
         assert all(row['passed'] for row in scroll_layout_checks), scroll_layout_checks
+        assert all(row['passed'] for row in scroll_focus_checks), scroll_focus_checks
         assert all(row['passed'] for row in scroll_workspace_checks), scroll_workspace_checks
         if args.scroll_lock:
             locked_scroll = result['finger_scroll_lock']

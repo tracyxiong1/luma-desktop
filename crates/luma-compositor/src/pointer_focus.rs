@@ -246,7 +246,7 @@ impl PointerTarget<Luma> for PointerFocus {
     }
 
     fn leave(&self, seat: &Seat<Luma>, data: &mut Luma, serial: Serial, time: u32) {
-        data.end_finger_scroll_delivery(Some(&self.surface));
+        data.interrupt_finger_scroll_for_surface(&self.surface);
         PointerTarget::<Luma>::leave(&self.surface, seat, data, serial, time);
     }
 
@@ -258,7 +258,7 @@ impl PointerTarget<Luma> for PointerFocus {
         event: &MotionEvent,
     ) {
         if replaced.surface != self.surface {
-            data.end_finger_scroll_delivery(Some(&replaced.surface));
+            data.interrupt_finger_scroll_for_surface(&replaced.surface);
         }
         PointerTarget::<Luma>::replace(
             &self.surface,
