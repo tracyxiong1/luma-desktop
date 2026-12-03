@@ -504,7 +504,20 @@ static void text_command(char **words, size_t count) {
             ZWP_TEXT_INPUT_V3_CONTENT_PURPOSE_PASSWORD);
     else if (!strcmp(words[0], "text-surrounding") && count == 2 && strlen(words[1]) < 4000)
         zwp_text_input_v3_set_surrounding_text(text_input, words[1], strlen(words[1]), strlen(words[1]));
-    else if (!strcmp(words[0], "text-commit") && count == 1)
+    else if (!strcmp(words[0], "text-cursor") && count == 5) {
+        int32_t rectangle[4];
+        for (size_t i = 0; i < 4; i++) {
+            char *end;
+            errno = 0;
+            long value = strtol(words[i + 1], &end, 10);
+            if (errno || *end || value < INT32_MIN || value > INT32_MAX) {
+                snprintf(command_error, sizeof command_error, "invalid text cursor coordinate");
+                return;
+            }
+            rectangle[i] = value;
+        }
+        zwp_text_input_v3_set_cursor_rectangle(text_input, rectangle[0], rectangle[1], rectangle[2], rectangle[3]);
+    } else if (!strcmp(words[0], "text-commit") && count == 1)
         zwp_text_input_v3_commit(text_input);
     else
         snprintf(command_error, sizeof command_error, "invalid text input command");

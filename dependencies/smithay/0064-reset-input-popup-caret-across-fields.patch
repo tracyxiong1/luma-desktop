@@ -1,0 +1,90 @@
+--- a/src/wayland/input_method/input_method_handle.rs
++++ b/src/wayland/input_method/input_method_handle.rs
+@@ -122,8 +122,15 @@
+     }
+ 
+     /// Activate input method on the given surface.
+-    pub(crate) fn activate_input_method<D: SeatHandler + 'static>(&self, state: &mut D, surface: &WlSurface) {
++    pub(crate) fn activate_input_method<D: SeatHandler + 'static>(
++        &self,
++        state: &mut D,
++        surface: &WlSurface,
++        rectangle: Option<Rectangle<i32, Logical>>,
++    ) {
++        let rect = rectangle.unwrap_or_default();
+         self.with_input_method(|im| {
++            im.popup_handle.rectangle = rect;
+             if let Some(instance) = im.instance.as_ref() {
+                 instance.object.activate();
+                 if let Some(popup) = im.popup_handle.surface.as_mut() {
+@@ -138,6 +145,7 @@
+                         location,
+                     };
+                     popup.set_parent(Some(parent));
++                    popup.set_text_input_rectangle(rect.loc.x, rect.loc.y, rect.size.w, rect.size.h);
+                     (data.new_popup)(state, popup.clone());
+                 }
+             }
+@@ -149,6 +157,7 @@
+     /// The `done` is always send when deactivating IME.
+     pub(crate) fn deactivate_input_method<D: SeatHandler + 'static>(&self, state: &mut D) {
+         self.with_input_method(|im| {
++            im.popup_handle.rectangle = Rectangle::default();
+             if let Some(instance) = im.instance.as_mut() {
+                 instance.object.deactivate();
+                 instance.done();
+@@ -249,16 +258,14 @@
+                     return;
+                 }
+ 
+-                let parent = match data.text_input_handle.focus().clone() {
+-                    Some(parent) => {
+-                        let location = state.parent_geometry(&parent);
+-                        Some(PopupParent {
+-                            surface: parent,
+-                            location,
+-                        })
+-                    }
+-                    None => None,
+-                };
++                let mut active_surface = None;
++                data.text_input_handle.with_active_text_input(|_, surface| {
++                    active_surface = Some(surface.clone());
++                });
++                let parent = active_surface.map(|surface| PopupParent {
++                    location: state.parent_geometry(&surface),
++                    surface,
++                });
+                 let mut input_method = data.handle.inner.lock().unwrap();
+ 
+                 let instance = data_init.init(
+@@ -267,8 +274,12 @@
+                         alive_tracker: AliveTracker::default(),
+                     },
+                 );
+-                let popup_rect = Arc::new(Mutex::new(input_method.popup_handle.rectangle));
+-                let popup = PopupSurface::new(instance, surface, popup_rect, parent);
++                let rect = input_method.popup_handle.rectangle;
++                let popup_rect = Arc::new(Mutex::new(rect));
++                let mut popup = PopupSurface::new(instance, surface, popup_rect, parent);
++                if popup.get_parent().is_some() {
++                    popup.set_text_input_rectangle(rect.loc.x, rect.loc.y, rect.size.w, rect.size.h);
++                }
+                 input_method.popup_handle.surface = Some(popup.clone());
+                 if popup.get_parent().is_some() {
+                     state.new_popup(popup);
+--- a/src/wayland/text_input/text_input_handle.rs
++++ b/src/wayland/text_input/text_input_handle.rs
+@@ -285,7 +285,11 @@
+                         *active_text_input_id = Some(resource.id());
+                         // Drop the guard before calling to other subsystem.
+                         drop(guard);
+-                        data.input_method_handle.activate_input_method(state, &focus);
++                        data.input_method_handle.activate_input_method(
++                            state,
++                            &focus,
++                            new_state.cursor_rectangle.take(),
++                        );
+                     }
+                     Some(false) => {
+                         *active_text_input_id = None;
