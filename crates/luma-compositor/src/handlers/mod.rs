@@ -91,7 +91,7 @@ impl SelectionHandler for Luma {
         if seat != self.seat {
             return;
         }
-        let mimes = source.as_ref().map(SelectionSource::mime_types);
+        let mut mimes = source.as_ref().map(SelectionSource::mime_types);
         match target {
             SelectionTarget::Clipboard => {
                 let copy = self.clipboard_copy.take();
@@ -105,14 +105,21 @@ impl SelectionHandler for Luma {
                 self.clipboard_retired_generation = None;
                 self.clipboard_generation += 1;
                 self.observe_history_selection(mimes.as_deref());
-                self.observe_remote_clipboard_selection(mimes.as_deref());
                 if let (Some(source), Some(mimes)) = (snapshot, mimes.as_deref()) {
                     self.capture_clipboard_snapshot(source, mimes);
                 }
+                if self.clipboard_snapshot.is_some() {
+                    mimes = None;
+                }
+                self.observe_remote_clipboard_selection(mimes.as_deref());
             }
             SelectionTarget::Primary => self.primary_generation += 1,
         }
         self.publish_xwayland_selection(target, mimes);
+    }
+
+    fn defer_client_clipboard_offer(&self, seat: &Seat<Self>, source: &SelectionSource) -> bool {
+        seat == &self.seat && self.clipboard_snapshot_queued_for(source)
     }
 
     fn selection_source_destroyed(&mut self, target: SelectionTarget, source: SelectionSource) {

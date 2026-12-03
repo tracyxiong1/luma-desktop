@@ -1,0 +1,172 @@
+--- a/src/wayland/selection/seat_data.rs
++++ b/src/wayland/selection/seat_data.rs
+@@ -14,6 +14,7 @@
+ pub(crate) struct SeatData<U: Clone + Sync + Send + 'static> {
+     known_devices: Vec<SelectionDevice>,
+     clipboard_selection: Option<OfferReplySource<U>>,
++    pub(crate) clipboard_offer_deferred: bool,
+     clipboard_selection_focus: Option<Client>,
+     primary_selection: Option<OfferReplySource<U>>,
+     primary_selection_focus: Option<Client>,
+@@ -65,6 +66,18 @@
+     ) where
+         D: SelectionHandler<SelectionUserData = U> + 'static,
+     {
++        self.set_clipboard_selection_with_deferral::<D>(dh, new_selection, false);
++    }
++
++    pub(crate) fn set_clipboard_selection_with_deferral<D>(
++        &mut self,
++        dh: &DisplayHandle,
++        new_selection: Option<OfferReplySource<U>>,
++        deferred: bool,
++    ) where
++        D: SelectionHandler<SelectionUserData = U> + 'static,
++    {
++        self.clipboard_offer_deferred = deferred;
+         if let Some(OfferReplySource::Client(source)) = self.clipboard_selection.as_ref() {
+             match new_selection.as_ref() {
+                 Some(OfferReplySource::Client(new_source)) if new_source == source => (),
+@@ -159,6 +172,9 @@
+             restrict_to = None;
+         }
+ 
++        let advertised = selection
++            .as_ref()
++            .filter(|_| ty != SelectionTarget::Clipboard || !self.clipboard_offer_deferred);
+         for device in self
+             .known_devices
+             .iter()
+@@ -190,7 +206,7 @@
+                 continue;
+             }
+ 
+-            match (&*selection, ty) {
++            match (advertised, ty) {
+                 (None, SelectionTarget::Primary) => {
+                     device.unset_primary_selection();
+                     continue;
+@@ -199,7 +215,7 @@
+                     device.unset_selection();
+                     continue;
+                 }
+-                (Some(ref selection), _) => {
++                (Some(selection), _) => {
+                     // DataControl devices is the client itself, however other devices use
+                     // the currently focused one as a client.
+                     let client_id = match device {
+@@ -240,6 +256,7 @@
+         Self {
+             known_devices: Vec::new(),
+             clipboard_selection: None,
++            clipboard_offer_deferred: false,
+             clipboard_selection_focus: None,
+             primary_selection: None,
+             primary_selection_focus: None,
+--- a/src/wayland/selection/source.rs
++++ b/src/wayland/selection/source.rs
+@@ -26,6 +26,11 @@
+     pub fn id(&self) -> ObjectId {
+         let provider = &self.provider;
+         selection_dispatch!(provider; SelectionSourceProvider(source) => source.id())
++    }
++
++    /// Whether the source is an ordinary Wayland clipboard provider.
++    pub fn is_clipboard_data_device(&self) -> bool {
++        matches!(self.provider, SelectionSourceProvider::DataDevice(_))
+     }
+ 
+     /// Mime types associated with the source.
+--- a/src/wayland/selection/mod.rs
++++ b/src/wayland/selection/mod.rs
+@@ -42,6 +42,9 @@
+ 
+     let state = seat.user_data().get::<RefCell<seat_data::SeatData<D::SelectionUserData>>>()?;
+     let data = state.borrow();
++    if target == SelectionTarget::Clipboard && data.clipboard_offer_deferred {
++        return None;
++    }
+     let selection = match target {
+         SelectionTarget::Clipboard => data.get_clipboard_selection(),
+         SelectionTarget::Primary => data.get_primary_selection(),
+@@ -50,6 +53,38 @@
+         offer::OfferReplySource::Client(source) if !source.alive() => None,
+         _ => Some(selection.mime_types()),
+     }
++}
++
++/// Advertise or discard a deferred clipboard source that is still current.
++pub fn finish_deferred_clipboard_selection<D>(
++    dh: &wayland_server::DisplayHandle,
++    seat: &Seat<D>,
++    source: &ObjectId,
++    advertise: bool,
++) -> bool
++where
++    D: SelectionHandler + 'static,
++{
++    use crate::utils::IsAlive;
++    use std::cell::RefCell;
++    let Some(data) = seat.user_data().get::<RefCell<seat_data::SeatData<D::SelectionUserData>>>() else {
++        return false;
++    };
++    let mut state = data.borrow_mut();
++    if !state.clipboard_offer_deferred
++        || !matches!(state.get_clipboard_selection(),
++             Some(offer::OfferReplySource::Client(provider))
++                 if &(SelectionSource { provider: provider.clone() }).id() == source && provider.alive())
++    {
++        return false;
++    }
++    if advertise {
++        state.clipboard_offer_deferred = false;
++        state.send_selection::<D>(dh, SelectionTarget::Clipboard, None, true);
++    } else {
++        state.set_clipboard_selection::<D>(dh, None);
++    }
++    true
+ }
+ 
+ /// Clear this exact client selection after its source has been destroyed.
+@@ -98,6 +133,12 @@
+     /// A client has set the selection
+     #[allow(unused_variables)]
+     fn new_selection(&mut self, ty: SelectionTarget, source: Option<SelectionSource>, seat: Seat<Self>) {}
++
++    /// Keep a newly accepted clipboard source private until the compositor advertises it.
++    #[allow(unused_variables)]
++    fn defer_client_clipboard_offer(&self, seat: &Seat<Self>, source: &SelectionSource) -> bool {
++        false
++    }
+ 
+     /// A clipboard or primary protocol source was destroyed.
+     #[allow(unused_variables)]
+--- a/src/wayland/selection/data_device/device.rs
++++ b/src/wayland/selection/data_device/device.rs
+@@ -149,17 +149,16 @@
+                     }
+                     return;
+                 }
+-                let source = source.map(SelectionSourceProvider::DataDevice);
+-
+-                handler.new_selection(
+-                    SelectionTarget::Clipboard,
+-                    source.clone().map(|provider| SelectionSource { provider }),
+-                    seat.clone(),
++                let source = source.map(|source| SelectionSource {
++                    provider: SelectionSourceProvider::DataDevice(source),
++                });
++                handler.new_selection(SelectionTarget::Clipboard, source.clone(), seat.clone());
++                let deferred = source.as_ref().is_some_and(|source| handler.defer_client_clipboard_offer(&seat, source));
++                seat_data.borrow_mut().set_clipboard_selection_with_deferral::<D>(
++                    dh,
++                    source.map(|source| OfferReplySource::Client(source.provider)),
++                    deferred,
+                 );
+-
+-                seat_data
+-                    .borrow_mut()
+-                    .set_clipboard_selection::<D>(dh, source.map(OfferReplySource::Client));
+             }
+             wl_data_device::Request::Release => seat
+                 .user_data()

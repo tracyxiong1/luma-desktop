@@ -2,7 +2,10 @@ use std::{os::fd::OwnedFd, sync::Arc, time::Instant};
 
 use smithay::{
     reexports::wayland_server::backend::ObjectId,
-    wayland::selection::{current_selection_mime_types, SelectionSource, SelectionTarget},
+    wayland::selection::{
+        current_selection_mime_types, finish_deferred_clipboard_selection, SelectionHandler,
+        SelectionSource, SelectionTarget,
+    },
 };
 
 use crate::{
@@ -14,6 +17,7 @@ pub(crate) struct ClipboardSnapshot {
     generation: u64,
     source: ObjectId,
     queued: bool,
+    deferred: bool,
     reading: Vec<(String, ClipboardCapture)>,
     text: Vec<(String, Arc<str>)>,
 }
@@ -28,7 +32,10 @@ impl Luma {
     }
 
     pub(crate) fn capture_clipboard_snapshot(&mut self, source: SelectionSource, mimes: &[String]) {
-        if self.session_locked() || !clipboard_formats_allowed(mimes) {
+        if self.session_locked()
+            || !source.is_clipboard_data_device()
+            || !clipboard_formats_allowed(mimes)
+        {
             return;
         }
         let mimes: Vec<_> = TEXT_TYPES
@@ -48,6 +55,7 @@ impl Luma {
             generation,
             source: source.id(),
             queued: true,
+            deferred: true,
             reading: Vec::new(),
             text: Vec::new(),
         });
@@ -71,8 +79,10 @@ impl Luma {
 
     pub(crate) fn refresh_clipboard_snapshot(&mut self) {
         if self.session_locked() {
-            self.clipboard_snapshot = None;
+            self.discard_clipboard_snapshot();
+            return;
         }
+        let mut ready = None;
         if let Some(snapshot) = &mut self.clipboard_snapshot {
             if snapshot.generation != self.clipboard_generation {
                 self.clipboard_snapshot = None;
@@ -92,8 +102,44 @@ impl Luma {
                     Ok(None) => true,
                     Err(()) => false,
                 });
-            if snapshot.reading.is_empty() && snapshot.text.is_empty() {
+            if snapshot.reading.is_empty() {
+                if snapshot.deferred {
+                    snapshot.deferred = false;
+                    ready = Some(snapshot.source.clone());
+                }
+                if snapshot.text.is_empty() {
+                    self.clipboard_snapshot = None;
+                }
+            }
+        }
+        if let Some(source) = ready {
+            if finish_deferred_clipboard_selection(&self.display_handle, &self.seat, &source, true)
+            {
+                let mimes = current_selection_mime_types(&self.seat, SelectionTarget::Clipboard);
+                self.observe_remote_clipboard_selection(mimes.as_deref());
+                self.publish_xwayland_selection(SelectionTarget::Clipboard, mimes);
+            } else {
                 self.clipboard_snapshot = None;
+                if current_selection_mime_types(&self.seat, SelectionTarget::Clipboard).is_none() {
+                    self.clipboard_retired_generation = Some(self.clipboard_generation);
+                }
+            }
+        }
+    }
+
+    pub(crate) fn discard_clipboard_snapshot(&mut self) {
+        if let Some(snapshot) = self.clipboard_snapshot.take() {
+            if snapshot.generation == self.clipboard_generation
+                && snapshot.deferred
+                && finish_deferred_clipboard_selection(
+                    &self.display_handle,
+                    &self.seat,
+                    &snapshot.source,
+                    false,
+                )
+            {
+                self.new_selection(SelectionTarget::Clipboard, None, self.seat.clone());
+                self.clipboard_retired_generation = Some(self.clipboard_generation);
             }
         }
     }
@@ -134,8 +180,9 @@ impl Luma {
         (self.clipboard_retired_generation == Some(self.clipboard_generation)
             && current_selection_mime_types(&self.seat, SelectionTarget::Clipboard)
                 .is_none_or(|mimes| mimes.is_empty()))
-            || self.clipboard_snapshot.as_ref().is_some_and(|snapshot| {
-                snapshot.text.is_empty() && (snapshot.queued || !snapshot.reading.is_empty())
-            })
+            || self
+                .clipboard_snapshot
+                .as_ref()
+                .is_some_and(|snapshot| snapshot.deferred)
     }
 }
