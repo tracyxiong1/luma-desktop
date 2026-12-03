@@ -695,7 +695,25 @@ class WindowAdmission:
         return wait(lambda: matched(visible=True), 'admitted '+title)
 
 
-def exercise_browser_pinch(binary, control, run, move, click, keys, send, result, record):
+def browser_pinch_command(binary, home, engine):
+    env = ['/usr/bin/env', 'WAYLAND_DEBUG=client']
+    profile = home/'profile'
+    page = BROWSER_PINCH_PAGE.as_uri()
+    if engine == 'firefox':
+        profile.mkdir(mode=0o700)
+        (profile/'user.js').write_text(
+            'user_pref("browser.shell.checkDefaultBrowser", false);\n'
+            'user_pref("browser.aboutwelcome.enabled", false);\n'
+            'user_pref("browser.startup.homepage_override.mstone", "ignore");\n'
+            'user_pref("datareporting.policy.dataSubmissionEnabled", false);\n')
+        return [*env, 'GDK_BACKEND=wayland', 'MOZ_ENABLE_WAYLAND=1', binary,
+                '--no-remote', '--new-instance', '--profile', profile, '--new-window', page]
+    return [*env, binary, '--ozone-platform=wayland', '--disable-gpu', '--no-first-run',
+            '--no-default-browser-check', '--password-store=basic', '--disable-background-networking',
+            '--disable-component-update', '--window-size=640,480', f'--user-data-dir={profile}', '--app='+page]
+
+
+def exercise_browser_pinch(binary, engine, control, run, move, click, keys, send, result, record):
     def read_state(file):
         try:
             return json.loads((run/file).read_text())
@@ -735,6 +753,7 @@ def exercise_browser_pinch(binary, control, run, move, click, keys, send, result
     trace = run/'applications'/launch['instance']/'output.log'
     wait(trace.is_file, 'Wayland trace of the launched browser')
     proof = result['browser_pinch'] = dict(
+        engine=engine, browser_sha256=digest(binary),
         version=subprocess.check_output([binary, '--version'], text=True, timeout=5).strip(),
         window=original['id'], pid=original['pid'], trace=str(trace.relative_to(run.parent)),
         samples=[], rollback_cases=[])
@@ -746,7 +765,7 @@ def exercise_browser_pinch(binary, control, run, move, click, keys, send, result
             if owner:
                 window = owner[0]
                 assert (window['id'], window['pid']) == identity
-                scale, dpr, count, page_left, page_top = window['title'].split()[2:]
+                scale, dpr, count, page_left, page_top = window['title'].split()[2:7]
                 scale = float(scale)
                 if int(count) == presses and (expected_scale is None or abs(scale-expected_scale) < .02):
                     return dict(scale=scale, dpr=float(dpr), presses=presses,
@@ -762,9 +781,26 @@ def exercise_browser_pinch(binary, control, run, move, click, keys, send, result
     def pinch(scale):
         send('pinch', x=0, y=0, scale=scale, rotation=0)
 
+    def over_browser():
+        return control.request('metrics')['pointer_window'] == original['id']
+
     x, y = original['x'] + original['width']/2, original['y'] + original['height']*.68
     click(x, y)
-    wait(lambda: control.request('metrics')['pointer_window'] == original['id'], 'pointer hits the browser page')
+    wait(over_browser, 'pointer hits the browser page')
+    model = control.state()['state']
+    canvas = model['output_canvas'] or model['outputs'][0]
+    for leave_point in ((8, 150), (canvas['physical_width']-8, 150), (8, 8)):
+        move(*leave_point)
+        try:
+            wait(lambda: not over_browser(), 'pointer moves outside the browser', .75)
+            break
+        except AssertionError:
+            continue
+    else:
+        raise AssertionError(f'No pointer-leave coordinate outside the original browser window: {original}')
+    proof['pointer_leave_point'] = leave_point
+    move(x, y)
+    wait(over_browser, 'pointer returns to the browser before the pinch')
     viewport(1)
     send('begin', kind='pinch', fingers=2)
     pinch(1.25)
@@ -785,7 +821,8 @@ def exercise_browser_pinch(binary, control, run, move, click, keys, send, result
         during = viewport(before['scale']*1.25, presses=before['presses'])
         assert abs(before['page_top']-during['page_top']) > 2, (before, during)
         if trigger == 'pointer_leave':
-            move(8, 150)
+            move(*leave_point)
+            wait(lambda: not over_browser(), 'pointer leaves the original browser during the pinch')
         else:
             send('end', kind='pinch', cancelled=True)
         wait(lambda: any(kind == 'end' and fields.endswith(', 1') for kind, fields in events(offset)),
@@ -794,7 +831,7 @@ def exercise_browser_pinch(binary, control, run, move, click, keys, send, result
         send('end', kind='pinch', cancelled=False)
         if trigger == 'pointer_leave':
             move(x, y)
-        wait(lambda: control.request('metrics')['pointer_window'] == original['id'], 'pointer is over the original browser')
+        wait(over_browser, 'pointer is over the original browser')
         keys('key', 'k')
         after = viewport(presses=before['presses']+1)
         cancelled_events = events(offset)
@@ -921,7 +958,9 @@ def main():
     parser.add_argument('--workspace-swipe-overlays', action='store_true',
                         help='exercise a held desktop swipe while opening and dismissing previews')
     parser.add_argument('--browser-pinch', type=Path, metavar='BROWSER',
-                        help='also verify pinch zoom in a real Wayland Chromium or Chrome executable')
+                        help='also verify pinch zoom in a real Wayland browser executable')
+    parser.add_argument('--browser-pinch-engine', choices=('chromium', 'firefox'), default='chromium',
+                        help='choose the browser launch arguments for --browser-pinch')
     parser.add_argument('--require-browser-pinch-rollback', action='store_true',
                         help='fail if the browser does not restore the viewport after a cancelled pinch')
     args = parser.parse_args()
@@ -935,6 +974,8 @@ def main():
         parser.error('run browser pinch and the session-lock touch probe separately')
     if args.require_browser_pinch_rollback and not args.browser_pinch:
         parser.error('--require-browser-pinch-rollback requires --browser-pinch')
+    if args.browser_pinch_engine == 'firefox' and not args.browser_pinch:
+        parser.error('--browser-pinch-engine firefox requires --browser-pinch')
     if args.browser_pinch:
         args.browser_pinch = args.browser_pinch.resolve(strict=True)
     if args.installed_bundle:
@@ -1550,12 +1591,9 @@ def verify(args, product, launcher, build_profile, bundle=None):
                 home = run/'browser-home'
                 home.mkdir(mode=0o700)
                 session_env['HOME'] = str(home)
-                install_fixture_entry(profile/'data', BROWSER_PINCH_DESKTOP, 'Browser Pinch Probe', [
-                    '/usr/bin/env', 'WAYLAND_DEBUG=client', args.browser_pinch, '--ozone-platform=wayland',
-                    '--disable-gpu', '--no-first-run', '--no-default-browser-check', '--password-store=basic',
-                    '--disable-background-networking', '--disable-component-update', '--window-size=640,480',
-                    f'--user-data-dir={home/"profile"}', '--app='+BROWSER_PINCH_PAGE.as_uri(),
-                ], visible=True)
+                command = browser_pinch_command(args.browser_pinch, home, args.browser_pinch_engine)
+                install_fixture_entry(profile/'data', BROWSER_PINCH_DESKTOP, 'Browser Pinch Probe', command,
+                                      visible=True)
             if args.touch or args.scroll_lock:
                 lock_helpers = runpy.run_path(str(ROOT/'scripts/verify-session-lock.py'))
                 lock_fixture, _ = lock_helpers['build_fixture'](run)
@@ -1711,8 +1749,8 @@ def verify(args, product, launcher, build_profile, bundle=None):
                          'a new swipe returns the original Notes window')
 
             if args.browser_pinch:
-                exercise_browser_pinch(args.browser_pinch, guest_control, session_path, move, native_click,
-                                       native_keyboard, send, result, record)
+                exercise_browser_pinch(args.browser_pinch, args.browser_pinch_engine, guest_control,
+                                       session_path, move, native_click, native_keyboard, send, result, record)
 
             if args.scroll_lock:
                 assert guest_control.state()['state']['outputs'][0]['scale'] == 1
