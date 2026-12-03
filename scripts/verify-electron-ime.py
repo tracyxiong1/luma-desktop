@@ -76,6 +76,17 @@ def focus_editor(desk, title, state):
         raise
 
 
+def clear_editor(desk, state):
+    previous = state()['text']
+    if previous:
+        length = len(previous.encode('utf-16-le')) // 2
+        desk.send('key', 'ctrl+a')
+        wait(lambda: (editor := state()).get('selectionStart') == 0
+             and editor.get('selectionEnd') == length, 'the previous editor text is selected')
+        desk.send('key', 'BackSpace')
+        wait(lambda: state().get('text') == '', 'the previous editor text has been cleared')
+
+
 def exercise(desk, electron, backend, record, product, *, ime=True):
     title = 'org.luma.ElectronProbe.' + backend
     desktop_id = title + '.desktop'
@@ -170,13 +181,7 @@ def exercise_clipboard(desk, electron, client, result, record):
                     if row['source_generation'] == generation]
 
         focus_editor(desk, title, state)
-        previous = state()['text']
-        if previous:
-            desk.send('key', 'ctrl+a')
-            wait(lambda: (editor := state()).get('selectionStart') == 0
-                 and editor.get('selectionEnd') == len(previous), 'the previous paste is selected')
-            desk.send('key', 'BackSpace')
-            wait(lambda: state().get('text') == '', 'the previous paste has been cleared')
+        clear_editor(desk, state)
         desk.send('key', *original)
         wait(lambda: state().get('text') == original, 'the Electron editor receives the original text')
         desk.send('key', 'ctrl+a')

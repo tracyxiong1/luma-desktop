@@ -1,16 +1,19 @@
 #!/usr/bin/env python3
-"""Exercise exact Shell state actions on four real application stacks."""
+"""Exercise exact Shell state actions on real application stacks."""
 import argparse
+from contextlib import ExitStack
 import hashlib
 import json
 import os
 from pathlib import Path
 import re
+import runpy
 import signal
 import subprocess
 import tempfile
 import time
 import traceback
+from types import SimpleNamespace
 
 from capture import capture
 from control_client import ControlClient
@@ -20,6 +23,48 @@ from validation_dock import activate_window_menu
 from validation_remote import RemoteInput
 
 ROOT = Path(__file__).resolve().parents[1]
+
+
+def extended_toolkits(stack, run, session, control, remote, product, executable, result):
+    helpers = runpy.run_path(str(ROOT/'scripts/verify-electron-ime.py'))
+    gtk4 = runpy.run_path(str(ROOT/'scripts/verify-modal-gtk4.py'))
+    qt = runpy.run_path(str(ROOT/'scripts/verify-qt-application-menu.py'))
+    desk = helpers['Desktop'](run, session, control, remote)
+    home = run/'toolkit-home'
+    home.mkdir(mode=0o700)
+
+    qt_window, qt_directory = stack.enter_context(qt['qt_probe'](desk, False, local=True, home=home))
+    maps = Path('/proc', str(qt_window['pid']), 'maps').read_text().splitlines()
+    widgets = Path(next(line.split(maxsplit=5)[-1] for line in maps if '/libQt6Widgets.so.' in line))
+    assert qt_window['backend'] == 'wayland'
+    qt_input = qt_directory/'input'
+
+    gtk_args = SimpleNamespace(backend='wayland', early_parent=False)
+    gtk_state, _, gtk_runtime = stack.enter_context(gtk4['fixture'](desk, product, home, gtk_args))
+    gtk_window = wait(lambda: desk.window('GTK 4 Modal Parent'), 'native GTK 4 parent window maps')
+    assert gtk_window['backend'] == 'wayland'
+
+    title = 'org.luma.ElectronProbe.wayland'
+    electron_window, electron_state = helpers['open_probe'](desk, executable, 'wayland', title)
+    with executable.open('rb') as stream:
+        electron_digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+    with widgets.open('rb') as stream:
+        widgets_digest = hashlib.file_digest(stream, 'sha256').hexdigest()
+    result['additional_toolkits'] = dict(
+        qt_widgets={'library': str(widgets), 'sha256': widgets_digest}, gtk4=gtk_runtime,
+        electron={'sha256': electron_digest, 'versions': electron_state()['versions']})
+
+    def read_qt():
+        return qt_input.read_text() if qt_input.is_file() else None
+
+    def prepare_electron():
+        helpers['focus_editor'](desk, title, electron_state)
+        helpers['clear_editor'](desk, electron_state)
+
+    windows = {'qt_widgets': qt_window, 'gtk4': gtk_window, 'electron': electron_window}
+    editors = {'qt_widgets': (read_qt, None), 'gtk4': (lambda: gtk_state()['text'].get('Parent'), None),
+               'electron': (lambda: electron_state().get('text'), prepare_electron)}
+    return windows, editors
 
 
 def main():
@@ -33,12 +78,17 @@ def main():
                         help='send Escape immediately after the restored layout is observed')
     parser.add_argument('--hold-x11-action-reply', action='store_true',
                         help='stop the private Shell after it receives the XWayland layout reply')
+    parser.add_argument('--extended-toolkits', type=Path, metavar='ELECTRON',
+                        help='add native Qt Widgets, GTK 4 and the selected Electron binary')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     if not 0 <= args.early_x11_return_cycles <= 30 or (args.early_x11_return_cycles and args.tile_drag):
         parser.error('--early-x11-return-cycles must be in 0..30 and applies to window state actions')
     if args.hold_x11_action_reply and not args.early_x11_return_cycles:
         parser.error('--hold-x11-action-reply needs --early-x11-return-cycles')
+    if args.extended_toolkits and (args.tile_drag or args.early_x11_return_cycles):
+        parser.error('--extended-toolkits applies to the full window state matrix')
+    electron = args.extended_toolkits.resolve(strict=True) if args.extended_toolkits else None
     immediate_escape = args.escape_on_layout or args.early_x11_return_cycles > 0
     scenario = 'wayland-toolkit-tiling' if args.tile_drag else 'window-state-toolkits'
     run = ROOT/'.local/verification'/f'{scenario}-{time.strftime("%Y%m%d-%H%M%S")}-{os.getpid()}'
@@ -48,6 +98,10 @@ def main():
                  'verify-remote-input-integration.py', 'control_client.py', 'validation.py', 'capture.py',
                  'run-session.py', 'run-session.sh', 'releasectl.py')],
                *sorted((ROOT/'crates/luma-compositor/src').rglob('*.rs'))]
+    if electron:
+        sources.extend(ROOT/path for path in ('scripts/verify-electron-ime.py', 'scripts/verify-modal-gtk4.py',
+                       'scripts/verify-qt-application-menu.py', 'tests/clients/qt_menu_probe.py',
+                       'tests/clients/gtk4_modal_probe.py', 'tests/clients/electron_probe.cjs'))
     digest = lambda path: hashlib.sha256(path.read_bytes()).hexdigest()
     result = dict(scope=('GTK3 and Chromium Wayland title drag, software rendering' if args.tile_drag
                          else 'Qt/GTK3/Chromium/XWayland real Shell state menu, software rendering'),
@@ -128,7 +182,7 @@ if sys.argv[0].endswith('shell/main.py'):
                 subprocess.run(['xdotool', *map(str, values)], check=True, capture_output=True, timeout=5,
                     env=dict(os.environ, DISPLAY=session['display'], XAUTHORITY=session['xauthority']))
 
-        with ControlClient(session['runtime']) as control:
+        with ControlClient(session['runtime']) as control, ExitStack() as fixtures:
             if args.remote_input:
                 remote = RemoteInput(session, run, control)
                 result['remote_handshake'], result['remote_active'] = remote.handshake, remote.active
@@ -150,11 +204,18 @@ if sys.argv[0].endswith('shell/main.py'):
                 return targets if all(targets.values()) else None
 
             targets = wait(originals, 'original application roots')
-            result['original_windows'] = targets
             wait(lambda: (run/'shell-state.json').is_file(), 'original Shell UI state')
             if not remote:
                 ev('windowfocus', '--sync', session['host_window'])
                 wait(lambda: control.request('metrics')['native_host_keys']['focused'], 'actual host focus')
+
+            editors = {}
+            if electron:
+                extra_windows, editors = extended_toolkits(fixtures, run, session, control, remote,
+                                                          product, electron, result)
+                targets = {**extra_windows, **targets}
+                result['scope'] += ' with native Qt Widgets, GTK 4 and Electron'
+            result['original_windows'] = targets
 
             def action(identity, operation='activate', pointer=False, after_submit=None):
                 reply = activate_window_menu(control, run, identity, ev, operation=operation, pointer=pointer,
@@ -210,8 +271,27 @@ if sys.argv[0].endswith('shell/main.py'):
                     raise
                 attempt['returned_ns'] = time.monotonic_ns()
 
+            def editor_text(kind, identity):
+                if kind in editors:
+                    return editors[kind][0]()
+                if kind == 'qt':
+                    return (run/'input.txt').read_text()
+                if kind == 'chromium':
+                    return window(identity)['title'].removeprefix('Luma Chromium | ')
+                return json.loads((run/f'{kind}-state.json').read_text())['text']
+
             def text(kind, identity, scale, value):
                 w = wait(lambda: (w if (w:=window(identity)) and w['active'] else None), 'original editor focus')
+                if kind in editors:
+                    read, prepare = editors[kind]
+                    if prepare:
+                        prepare()
+                    elif read():
+                        ev('key', 'ctrl+a', 'BackSpace')
+                        wait(lambda: read() == '', f'original {kind} editor clears the previous text')
+                    ev('type', '--clearmodifiers', value)
+                    wait(lambda: read() == value, f'original {kind} editor text')
+                    return
                 if kind in ('qt','chromium'):
                     x, y = w['x']+120, w['y']+(180 if kind=='qt' else 150)
                 else:
@@ -220,12 +300,7 @@ if sys.argv[0].endswith('shell/main.py'):
                     y = w['y']-w['geometry_offset']['y']+entry[1]+entry[3]/2
                 ev('mousemove', round(x*scale), round(y*scale), 'click', 1, 'key', 'ctrl+a')
                 ev('type', '--clearmodifiers', value)
-                if kind=='qt':
-                    wait(lambda: (run/'input.txt').read_text()==value, 'original Qt text')
-                elif kind=='chromium':
-                    wait(lambda: window(identity)['title']=='Luma Chromium | '+value, 'original Chromium text')
-                else:
-                    wait(lambda: json.loads((run/f'{kind}-state.json').read_text())['text']==value, 'original GTK/X11 text')
+                wait(lambda: editor_text(kind, identity) == value, f'original {kind} editor text')
 
             def verify_title_drag(kind, original, scale, work, output_height):
                 identity = original['id']
@@ -411,7 +486,8 @@ if sys.argv[0].endswith('shell/main.py'):
                         continue
                     identity = original['id']
                     action(identity)
-                    text(kind, identity, scale, f'{kind}-{scale}-floating')
+                    floating_text = f'{kind}-{scale}-floating'
+                    text(kind, identity, scale, floating_text)
                     floating = rect(window(identity))
                     action(identity, 'maximize', pointer=True)
                     layout(identity, True, False, fill)
@@ -447,12 +523,15 @@ if sys.argv[0].endswith('shell/main.py'):
                         action(identity, 'unmaximize', pointer=True)
                         layout(identity, False, False, floating)
                         leave_dock(identity, kind, scale)
-                    text(kind, identity, scale, f'{kind}-{scale}-restored')
+                    assert editor_text(kind, identity) == floating_text, f'{kind} text survives fill and fullscreen restore'
+                    restored_text = f'{kind}-{scale}-restored'
+                    text(kind, identity, scale, restored_text)
                     action(identity, 'minimize')
                     wait(lambda: window(identity)['minimized'], 'original target actually minimized')
                     action(identity)
                     restored = layout(identity, False, False, floating)
                     assert restored['pid']==original['pid'] and restored['window_generation']==original['window_generation']
+                    assert editor_text(kind, identity) == restored_text, f'{kind} text survives minimize and restore'
                     text(kind, identity, scale, f'{kind}-{scale}-deiconified')
                     capture(session['display'], session['xauthority'], run/f'{kind}-{scale}x.png', session['host_window'])
                     result['checks'].append(dict(name=f'{kind} fill/fullscreen/restore/minimize and original input',

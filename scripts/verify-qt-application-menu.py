@@ -26,12 +26,12 @@ COMPAT = ROOT/'.local/compat/usr/lib'
 
 
 @contextmanager
-def qt_probe(desk, xwayland, *, local=False, accessible=False):
+def qt_probe(desk, xwayland, *, local=False, accessible=False, home=None):
     run, session = desk.run, desk.session
     directory = run/('qt-local-probe' if local else 'qt-menu-probe')
     directory.mkdir(mode=0o700)
     libraries = ROOT/'.local/sysroot/usr/lib/x86_64-linux-gnu'
-    environment = dict(os.environ, HOME=str(run.parent/'home'), XDG_RUNTIME_DIR=session['runtime'],
+    environment = dict(os.environ, HOME=str(home or run.parent/'home'), XDG_RUNTIME_DIR=session['runtime'],
                        XDG_CONFIG_HOME=str(run/'config'), XDG_DATA_HOME=str(run/'data'),
                        DBUS_SESSION_BUS_ADDRESS=session['dbus_address'], WAYLAND_DISPLAY=session['wayland_display'],
                        QT_QPA_PLATFORM='wayland', XDG_CURRENT_DESKTOP='Luma', XDG_SESSION_TYPE='wayland',
