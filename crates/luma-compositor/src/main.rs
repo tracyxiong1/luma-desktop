@@ -5,6 +5,7 @@ mod applications;
 mod background_effect;
 mod clipboard_copy;
 mod clipboard_history;
+mod clipboard_reads;
 mod clipboard_snapshot;
 mod color_management;
 mod control;
@@ -159,6 +160,7 @@ fn main() -> Result<(), Box<dyn std::error::Error>> {
         data.refresh_clipboard_history();
         data.refresh_clipboard_snapshot();
         data.refresh_protected_paste();
+        data.refresh_clipboard_reads();
         data.remote_clipboard.expire_read(&data.loop_handle);
         data.maintain_window_owner_tracking();
         data.refresh_deferred_x11_captions();

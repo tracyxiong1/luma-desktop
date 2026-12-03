@@ -247,6 +247,10 @@
     {
       "path": "dependencies/smithay/0061-bind-clipboard-reads-to-recipients.patch",
       "sha256": "d8335caa30a6c5c0153987fa47d133421f7b34c3ffc867da57f8b79db371d0a2"
+    },
+    {
+      "path": "dependencies/smithay/0062-withdraw-core-clipboard-from-recipient.patch",
+      "sha256": "0e2505932e3af1e46c276768e3f64bbfe6c5162bcd09b3588b6bf863ee718557"
     }
   ]
 }

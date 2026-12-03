@@ -1,0 +1,101 @@
+--- a/src/wayland/selection/mod.rs
++++ b/src/wayland/selection/mod.rs
+@@ -52,6 +52,24 @@
+     }
+ }
+ 
++/// Hide or re-advertise the clipboard on the focused client's core data devices.
++pub fn update_focused_core_clipboard<D>(
++    dh: &wayland_server::DisplayHandle,
++    seat: &Seat<D>,
++    recipient: &ClientId,
++    visible: bool,
++) -> bool
++where
++    D: SelectionHandler + 'static,
++{
++    use std::cell::RefCell;
++
++    let Some(state) = seat.user_data().get::<RefCell<seat_data::SeatData<D::SelectionUserData>>>() else {
++        return false;
++    };
++    state.borrow_mut().update_focused_core_clipboard::<D>(dh, recipient, visible)
++}
++
+ /// Return the offered types for the current selection without changing ownership.
+ pub fn current_selection_mime_types<D>(seat: &Seat<D>, target: SelectionTarget) -> Option<Vec<String>>
+ where
+@@ -195,7 +213,7 @@
+     #[allow(unused_variables)]
+     fn selection_source_destroyed(&mut self, target: SelectionTarget, source: SelectionSource) {}
+ 
+-    /// Serve a core clipboard request from an already captured client selection.
++    /// Serve or redirect a core clipboard request for a particular selection offer.
+     ///
+     /// Return the descriptor to forward the request to the original source.
+     #[allow(unused_variables)]
+@@ -203,6 +221,7 @@
+         &mut self,
+         source: &SelectionSource,
+         recipient: &ClientId,
++        offer: &ObjectId,
+         mime_type: &str,
+         fd: OwnedFd,
+         seat: Seat<Self>,
+--- a/src/wayland/selection/seat_data.rs
++++ b/src/wayland/selection/seat_data.rs
+@@ -1,4 +1,5 @@
+ use wayland_protocols_wlr::data_control::v1::server::zwlr_data_control_device_v1::EVT_PRIMARY_SELECTION_SINCE;
++use wayland_server::backend::ClientId;
+ use wayland_server::protocol::wl_data_device::WlDataDevice;
+ use wayland_server::{Client, DisplayHandle, Resource};
+ 
+@@ -41,6 +42,30 @@
+             SelectionDevice::DataDevice(device) => Some(device),
+             _ => None,
+         })
++    }
++
++    pub(crate) fn update_focused_core_clipboard<D>(
++        &mut self,
++        dh: &DisplayHandle,
++        recipient: &ClientId,
++        visible: bool,
++    ) -> bool
++    where
++        D: SelectionHandler<SelectionUserData = U> + 'static,
++    {
++        if !self.clipboard_selection_focus.as_ref().is_some_and(|client| &client.id() == recipient) {
++            return false;
++        }
++        if visible {
++            self.send_selection::<D>(dh, SelectionTarget::Clipboard, None, false);
++        } else {
++            for device in self.known_data_devices() {
++                if device.client().is_some_and(|client| &client.id() == recipient) {
++                    device.selection(None);
++                }
++            }
++        }
++        true
+     }
+ 
+     /// Change focus for the clipboard selection to `new_focus` client. Providing `None` will
+--- a/src/wayland/selection/offer.rs
++++ b/src/wayland/selection/offer.rs
+@@ -131,6 +131,7 @@
+         msg: Message<ObjectId, OwnedFd>,
+     ) -> Option<Arc<dyn ObjectData<D>>> {
+         let dh = DisplayHandle::from(dh.clone());
++        let offer = msg.sender_id.clone();
+ 
+         // NOTE: we can't parse message more than once, since it expects the `OwnedFd` which
+         // we can't clone. To achieve that, we use RTTI passed along the selection data, to
+@@ -184,6 +185,7 @@
+                             handle.send_client_clipboard(
+                                 &SelectionSource { provider: source.clone() },
+                                 &client,
++                                &offer,
+                                 &mime_type,
+                                 fd,
+                                 seat,

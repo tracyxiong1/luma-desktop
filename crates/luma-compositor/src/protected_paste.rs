@@ -27,6 +27,20 @@ use crate::{
 
 const PASTE_TIMEOUT: Duration = Duration::from_secs(1);
 
+pub(crate) fn sensitive_plain_clipboard(mimes: &[String]) -> bool {
+    mimes.iter().any(|mime| sensitive_clipboard_marker(mime))
+        && mimes.iter().all(|mime| {
+            sensitive_clipboard_marker(mime)
+                || TEXT_TYPES
+                    .iter()
+                    .any(|kind| mime.eq_ignore_ascii_case(kind))
+                || matches!(
+                    mime.as_str(),
+                    "UTF8_STRING" | "COMPOUND_TEXT" | "STRING" | "TEXT" | "SAVE_TARGETS"
+                )
+        })
+}
+
 pub(crate) struct ProtectedPaste {
     generation: u64,
     source: ObjectId,
@@ -94,21 +108,7 @@ impl Luma {
             return false;
         };
         let mimes = source.mime_types();
-        let is_plain = |mime: &str| {
-            TEXT_TYPES
-                .iter()
-                .any(|kind| mime.eq_ignore_ascii_case(kind))
-        };
-        if !mimes.iter().any(|mime| sensitive_clipboard_marker(mime))
-            || !mimes.iter().all(|mime| {
-                sensitive_clipboard_marker(mime)
-                    || is_plain(mime)
-                    || matches!(
-                        mime.as_str(),
-                        "UTF8_STRING" | "COMPOUND_TEXT" | "STRING" | "TEXT" | "SAVE_TARGETS"
-                    )
-            })
-        {
+        if !sensitive_plain_clipboard(&mimes) {
             return false;
         }
         let mut reading = Vec::new();

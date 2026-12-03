@@ -1,0 +1,176 @@
+use std::{
+    os::fd::OwnedFd,
+    time::{Duration, Instant},
+};
+
+use rustix::{
+    fs::{fstat, FileType},
+    io::Errno,
+    pipe::{pipe_with, splice, PipeFlags, SpliceFlags},
+};
+use smithay::{
+    reexports::wayland_server::{
+        backend::{ClientId, ObjectId},
+        Resource,
+    },
+    wayland::selection::{
+        current_core_clipboard_source, update_focused_core_clipboard, SelectionSource,
+    },
+};
+
+use crate::{
+    clipboard_history::TEXT_TYPES, ime_gate::chromium_window,
+    protected_paste::sensitive_plain_clipboard, Luma,
+};
+
+const MAX_READS: usize = 8;
+const SPLICE_BATCH: usize = 64 * 1024;
+const WITHDRAWAL_WAIT: Duration = Duration::from_secs(1);
+
+struct ClipboardRead {
+    destination: OwnedFd,
+    offer: ObjectId,
+    recipient: ClientId,
+    generation: u64,
+    focus_epoch: u64,
+    phase: ReadPhase,
+}
+
+enum ReadPhase {
+    Copying { pipe: OwnedFd, wrote_data: bool },
+    WaitingForWithdrawal(Instant),
+}
+
+#[derive(Default)]
+pub(crate) struct ClipboardReads {
+    active: Vec<ClipboardRead>,
+    withdrawn: Option<(ClientId, u64)>,
+}
+
+impl Luma {
+    /// Observe the result of an actual clipboard receive without reading ahead
+    /// or retaining the source data in compositor memory.
+    pub(crate) fn relay_clipboard_read(
+        &mut self,
+        source: &SelectionSource,
+        recipient: &ClientId,
+        offer: &ObjectId,
+        mime: &str,
+        destination: OwnedFd,
+    ) -> Option<OwnedFd> {
+        if self.session_locked()
+            || self.clipboard_reads.active.len() >= MAX_READS
+            || !TEXT_TYPES
+                .iter()
+                .any(|kind| mime.eq_ignore_ascii_case(kind))
+            || !sensitive_plain_clipboard(&source.mime_types())
+            || !current_core_clipboard_source(&self.seat)
+                .is_some_and(|current| current.id() == source.id())
+            || !self
+                .seat
+                .get_keyboard()
+                .and_then(|keyboard| keyboard.current_focus())
+                .is_some_and(|focus| {
+                    chromium_window(&focus)
+                        && focus
+                            .surface()
+                            .client()
+                            .is_some_and(|client| &client.id() == recipient)
+                })
+            || !fstat(&destination)
+                .is_ok_and(|stat| FileType::from_raw_mode(stat.st_mode) == FileType::Fifo)
+        {
+            return Some(destination);
+        }
+        let Ok((pipe, writer)) = pipe_with(PipeFlags::CLOEXEC) else {
+            return Some(destination);
+        };
+        self.clipboard_reads.active.push(ClipboardRead {
+            destination,
+            offer: offer.clone(),
+            recipient: recipient.clone(),
+            generation: self.clipboard_generation,
+            focus_epoch: self.ime_gate.focus_epoch(),
+            phase: ReadPhase::Copying {
+                pipe,
+                wrote_data: false,
+            },
+        });
+        Some(writer)
+    }
+
+    pub(crate) fn refresh_clipboard_reads(&mut self) {
+        let handle = self.display_handle.backend_handle();
+        let now = Instant::now();
+        let reads = &mut self.clipboard_reads;
+        reads.active.retain_mut(|read| {
+            if handle.get_client_data(read.recipient.clone()).is_err() {
+                return false;
+            }
+            let offer_alive = || handle.object_info(read.offer.clone()).is_ok();
+            match &mut read.phase {
+                ReadPhase::WaitingForWithdrawal(deadline) => now < *deadline && offer_alive(),
+                ReadPhase::Copying { pipe, wrote_data } => {
+                    match splice(
+                        pipe,
+                        None,
+                        &read.destination,
+                        None,
+                        SPLICE_BATCH,
+                        SpliceFlags::NONBLOCK,
+                    ) {
+                        Ok(0) => (),
+                        Ok(_) => {
+                            *wrote_data = true;
+                            return true;
+                        }
+                        Err(Errno::AGAIN | Errno::INTR) => return true,
+                        Err(_) => return false,
+                    }
+                    if *wrote_data || !offer_alive() {
+                        return false;
+                    }
+                    // Finish the zero-byte read only after the recipient has
+                    // received the withdrawal and destroyed the old offer.
+                    if read.generation == self.clipboard_generation
+                        && read.focus_epoch == self.ime_gate.focus_epoch()
+                        && reads
+                            .withdrawn
+                            .as_ref()
+                            .is_none_or(|(recipient, generation)| {
+                                recipient != &read.recipient || *generation != read.generation
+                            })
+                        && update_focused_core_clipboard(
+                            &self.display_handle,
+                            &self.seat,
+                            &read.recipient,
+                            false,
+                        )
+                    {
+                        reads.withdrawn = Some((read.recipient.clone(), read.generation));
+                    }
+                    read.phase = ReadPhase::WaitingForWithdrawal(now + WITHDRAWAL_WAIT);
+                    true
+                }
+            }
+        });
+        if let Some((recipient, generation)) = reads.withdrawn.take() {
+            if generation == self.clipboard_generation {
+                if reads.active.iter().any(|read| {
+                    read.recipient == recipient
+                        && read.generation == generation
+                        && matches!(read.phase, ReadPhase::WaitingForWithdrawal(_))
+                }) {
+                    reads.withdrawn = Some((recipient, generation));
+                } else {
+                    update_focused_core_clipboard(
+                        &self.display_handle,
+                        &self.seat,
+                        &recipient,
+                        true,
+                    );
+                }
+            }
+        }
+    }
+}

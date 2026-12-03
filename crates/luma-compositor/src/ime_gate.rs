@@ -548,7 +548,7 @@ impl Luma {
     }
 }
 
-fn chromium_window(focus: &KeyboardFocus) -> bool {
+pub(crate) fn chromium_window(focus: &KeyboardFocus) -> bool {
     let KeyboardFocus::Wayland(surface) = focus else {
         return false;
     };
