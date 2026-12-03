@@ -40,6 +40,8 @@ parser.add_argument('--gtk-paste-source-delay-ms', type=int, default=0,
                     help='hold GTK stopped for this long after Chromium requests clipboard data')
 parser.add_argument('--gtk-paste-source-exit', action='store_true',
                     help='after the compatibility checks, exit GTK during a pending Chromium paste')
+parser.add_argument('--require-gtk-paste-snapshot', action='store_true',
+                    help='require a completed clipboard snapshot in the GTK source-exit check')
 parser.add_argument('--clipboard-retire-before-eof', action='store_true',
                     help='retire the Wayland offer while its pending Chromium paste pipe remains open')
 parser.add_argument('--gtk-copy-on-switch', action='store_true',
@@ -59,6 +61,8 @@ if args.gtk_paste_source_delay_ms and not args.gtk_paste_trace:
     parser.error('--gtk-paste-source-delay-ms requires --gtk-paste-trace')
 if args.gtk_paste_source_exit and not args.gtk_paste_trace:
     parser.error('--gtk-paste-source-exit requires --gtk-paste-trace')
+if args.require_gtk_paste_snapshot and not args.gtk_paste_source_exit:
+    parser.error('--require-gtk-paste-snapshot requires --gtk-paste-source-exit')
 if args.clipboard_retire_before_eof and (not args.gtk_paste_trace or args.gtk_paste_source_exit):
     parser.error('--clipboard-retire-before-eof requires --gtk-paste-trace and its own clipboard session')
 if args.gtk_copy_on_switch and not args.gtk_paste_trace:
@@ -327,7 +331,14 @@ try:
                 snapshot.update(waited_ms=round((time.monotonic()-started)*1000), requests=requests)
                 assert Path(f"/proc/{source['pid']}/stat").read_text().rsplit(') ', 1)[1][0] == 'T'
                 assert not any(source_send in line for line in trace_lines('gtk', gtk_offset))
-                assert not window('Luma Chromium | ' + text), 'the suspended source has not provided pasted bytes'
+                if control.request('metrics').get('clipboard_snapshot_formats'):
+                    pasted = wait(lambda: window('Luma Chromium | ' + text),
+                                  'Chromium receives the copied text while GTK is stopped', 3)
+                    assert pasted['id'] == chrome_window
+                    snapshot['delivered_while_stopped'] = True
+                else:
+                    assert not window('Luma Chromium | ' + text), 'the suspended source has not provided pasted bytes'
+                    snapshot['delivered_while_stopped'] = False
                 assert any(w['id'] == chrome_window and w['active'] for w in windows())
                 assert control.request('metrics')['clipboard_generation'] == generation
                 if exit_source:
@@ -716,6 +727,12 @@ try:
             type_text(lost_text, paced=True)
             wait(lambda: client_state('gtk').get('text') == lost_text, 'the exiting source has the exact text')
             generation = copy_selection()
+            snapshot_formats = control.request('metrics').get('clipboard_snapshot_formats', 0)
+            if args.require_gtk_paste_snapshot:
+                snapshot_formats = wait(
+                    lambda: (metrics := control.request('metrics'))['clipboard_generation'] == generation
+                    and metrics.get('clipboard_snapshot_formats'),
+                    'the copied UTF-8 text is available before the source is stopped', 3)
             activate(chrome)
             original_text = 'Chromium-to-Qt'
             title_prefix = 'Luma Chromium | '
@@ -731,14 +748,21 @@ try:
             wait(lambda: any('wl_data_device' in line and '.selection(nil)' in line
                              for line in trace_lines('chromium', delayed['before_exit_chromium_offset'])),
                  'the original Chromium client receives selection removal')
+            from_snapshot = delayed['delivered_while_stopped']
+            assert not args.require_gtk_paste_snapshot or from_snapshot
+            assert not control.request('metrics').get('clipboard_snapshot_formats', 0)
             ev('key', 'End')
             marker = 'Echo'
             type_text(marker, paced=True)
-            recovered = wait(lambda: window(title_prefix + marker) or window(target_title + marker),
-                             'the pending paste does not block later input or insert stale data')
+            if from_snapshot:
+                recovered = wait(lambda: window(title_prefix + lost_text + marker),
+                                 'the pasted text survives the source exit')
+            else:
+                recovered = wait(lambda: window(title_prefix + marker) or window(target_title + marker),
+                                 'the pending paste does not block later input or insert stale data')
             assert (recovered['id'], recovered['pid'], recovered['window_generation']) == chromium_identity
-            preserved = recovered['title'] == target_title + marker
-            if not preserved:
+            preserved = None if from_snapshot else recovered['title'] == target_title + marker
+            if preserved is False:
                 assert any(event['type'] == 'input' and event['target'] == 'entry' and event.get('value') == ''
                            for line in trace_lines('chromium', delayed['before_exit_chromium_offset'])
                            if (event := dom_event(line))), 'verify Chromium cleared the selected text on empty paste'
@@ -755,9 +779,13 @@ try:
             ev('key', 'ctrl+a', 'ctrl+v')
             actual = wait(lambda: window('Luma Chromium | ' + replacement), 'the original editor pastes a fresh offer')
             assert (actual['id'], actual['pid'], actual['window_generation']) == chromium_identity
-            record('GTK exits during an actual pending Chromium paste and a fresh selection succeeds',
+            check = ('Chromium pastes captured GTK text while the origin is stopped and keeps it on exit'
+                     if from_snapshot else
+                     'GTK exits during an actual pending Chromium paste and a fresh selection succeeds')
+            record(check,
                    requested_formats=delayed['requests'], selection_generations=[generation, cleared, published],
                    chromium_window=actual['id'], selected_text_preserved=preserved,
+                   delivered_while_stopped=from_snapshot, snapshot_formats_before_stop=snapshot_formats,
                    replacement=replacement)
             paste_progress = None
         result['windows'] = windows()

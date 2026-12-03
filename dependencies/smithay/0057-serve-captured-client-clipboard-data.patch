@@ -1,0 +1,59 @@
+--- a/src/wayland/selection/mod.rs
++++ b/src/wayland/selection/mod.rs
+@@ -103,6 +103,20 @@
+     #[allow(unused_variables)]
+     fn selection_source_destroyed(&mut self, target: SelectionTarget, source: SelectionSource) {}
+ 
++    /// Serve a core clipboard request from an already captured client selection.
++    ///
++    /// Return the descriptor to forward the request to the original source.
++    #[allow(unused_variables)]
++    fn send_client_clipboard(
++        &mut self,
++        source: &SelectionSource,
++        mime_type: &str,
++        fd: OwnedFd,
++        seat: Seat<Self>,
++    ) -> Option<OwnedFd> {
++        Some(fd)
++    }
++
+     /// A client requested to read the server-set selection.
+     ///
+     /// * `mime_type` - the requested mime type
+--- a/src/wayland/selection/offer.rs
++++ b/src/wayland/selection/offer.rs
+@@ -26,7 +26,7 @@
+ 
+ use super::device::{DataDeviceKind, SelectionDevice};
+ use super::private::selection_dispatch;
+-use super::source::{CompositorSelectionProvider, SelectionSourceProvider};
++use super::source::{CompositorSelectionProvider, SelectionSource, SelectionSourceProvider};
+ use super::SelectionHandler;
+ 
+ #[derive(Debug, Clone)]
+@@ -179,7 +179,23 @@
+         } else {
+             match &self.source {
+                 OfferReplySource::Client(source) => {
+-                    source.send(mime_type, fd);
++                    let fd = if matches!(self.device_kind, DataDeviceKind::Core) {
++                        if let Some(seat) = Seat::<D>::from_resource(&self.seat) {
++                            handle.send_client_clipboard(
++                                &SelectionSource { provider: source.clone() },
++                                &mime_type,
++                                fd,
++                                seat,
++                            )
++                        } else {
++                            Some(fd)
++                        }
++                    } else {
++                        Some(fd)
++                    };
++                    if let Some(fd) = fd {
++                        source.send(mime_type, fd);
++                    }
+                 }
+                 OfferReplySource::Compositor(source) => {
+                     if let Some(seat) = Seat::<D>::from_resource(&self.seat) {

@@ -227,6 +227,10 @@
     {
       "path": "dependencies/smithay/0056-cancel-rejected-clipboard-sources.patch",
       "sha256": "4839e67ed28ce1d744c8196efc0606fb69ec98441e4dd4e0cb4b0aa14763384d"
+    },
+    {
+      "path": "dependencies/smithay/0057-serve-captured-client-clipboard-data.patch",
+      "sha256": "579d5975e7a97cd58dc49e04c7cd4fba7e1af1390875500e1bbf277617663285"
     }
   ]
 }

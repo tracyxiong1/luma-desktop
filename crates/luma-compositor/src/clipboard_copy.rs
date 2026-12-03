@@ -26,6 +26,15 @@ pub(crate) struct ClipboardCopy {
 }
 
 impl ClipboardCopy {
+    pub(crate) fn matches_publication(&self, source: &SelectionSource, state: &Luma) -> bool {
+        self.press.is_some()
+            && self.surface.is_alive()
+            && self.surface.id().same_client_as(&source.id())
+            && self.generation == state.clipboard_generation
+            && self.started.elapsed() < COPY_TIMEOUT
+            && Some(self.source) == state.remote_input.input_source()
+    }
+
     pub(crate) fn retired_own_source(&mut self, source: &SelectionSource, generation: u64) -> bool {
         if self.generation == generation && self.surface.id().same_client_as(&source.id()) {
             // GTK can destroy its previous clipboard source before publishing the replacement.

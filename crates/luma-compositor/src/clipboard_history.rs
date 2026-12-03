@@ -18,7 +18,7 @@ use crate::{
 };
 
 const CAPACITY: usize = 32;
-const MAX_BYTES: usize = 64 * 1024;
+pub(crate) const MAX_BYTES: usize = 64 * 1024;
 const MAX_PNG_BYTES: usize = 1024 * 1024;
 const PNG_CAPACITY: usize = 8;
 const MAX_IMAGE_EDGE: u32 = 4096;
@@ -629,10 +629,10 @@ impl Luma {
             return;
         };
         if entry.payload.mimes().contains(&mime) {
-            self.queue_clipboard_payload(fd, entry.payload.clone(), now, false);
+            let _ = self.queue_clipboard_payload(fd, entry.payload.clone(), now, false);
         } else if let Some((_, value)) = entry.formatting.iter().find(|(format, _)| *format == mime)
         {
-            self.queue_clipboard_payload(fd, Payload::Text(value.clone()), now, true);
+            let _ = self.queue_clipboard_payload(fd, Payload::Text(value.clone()), now, true);
         }
     }
 
@@ -641,7 +641,16 @@ impl Luma {
     }
 
     pub(crate) fn queue_clipboard_text(&mut self, fd: OwnedFd, text: Arc<str>, now: Instant) {
-        self.queue_clipboard_payload(fd, Payload::Text(text), now, false);
+        let _ = self.try_queue_clipboard_text(fd, text, now);
+    }
+
+    pub(crate) fn try_queue_clipboard_text(
+        &mut self,
+        fd: OwnedFd,
+        text: Arc<str>,
+        now: Instant,
+    ) -> Option<OwnedFd> {
+        self.queue_clipboard_payload(fd, Payload::Text(text), now, false)
     }
 
     fn queue_clipboard_payload(
@@ -650,9 +659,9 @@ impl Luma {
         payload: Payload,
         now: Instant,
         formatted: bool,
-    ) {
+    ) -> Option<OwnedFd> {
         if self.clipboard_history.deliveries.len() >= MAX_WRITES || try_nonblocking(&fd).is_err() {
-            return;
+            return Some(fd);
         }
         let mut delivery = Delivery {
             fd,
@@ -664,6 +673,7 @@ impl Luma {
         if delivery.pending(now) {
             self.clipboard_history.deliveries.push(delivery);
         }
+        None
     }
 
     fn publish_history_entry(&mut self, id: u64, mimes: Vec<String>) {

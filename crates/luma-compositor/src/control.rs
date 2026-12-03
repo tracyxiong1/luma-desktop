@@ -1018,6 +1018,7 @@ impl Control {
                                 json!(state.remote_key_redraw.requests);
                             reply["render_backend"] = state.render_backend.clone();
                             reply["clipboard_generation"] = json!(state.clipboard_generation);
+                            reply["clipboard_snapshot_formats"] = json!(state.clipboard_snapshot_formats());
                             reply["primary_generation"] = json!(state.primary_generation);
                             reply["presented_windows"] = json!(state.presented_windows);
                             reply["frame_trace"] = state.frame_trace.snapshot();

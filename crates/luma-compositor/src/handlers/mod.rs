@@ -91,13 +91,23 @@ impl SelectionHandler for Luma {
         if seat != self.seat {
             return;
         }
-        let mimes = source.map(|source| source.mime_types());
+        let mimes = source.as_ref().map(SelectionSource::mime_types);
         match target {
             SelectionTarget::Clipboard => {
-                self.clipboard_copy = None;
+                let copy = self.clipboard_copy.take();
+                // GTK can advertise more formats by publishing the same source again in this dispatch.
+                let snapshot = source.filter(|source| {
+                    copy.as_ref()
+                        .is_some_and(|copy| copy.matches_publication(source, self))
+                        || self.clipboard_snapshot_queued_for(source)
+                });
+                self.clipboard_snapshot = None;
                 self.clipboard_generation += 1;
                 self.observe_history_selection(mimes.as_deref());
                 self.observe_remote_clipboard_selection(mimes.as_deref());
+                if let (Some(source), Some(mimes)) = (snapshot, mimes.as_deref()) {
+                    self.capture_clipboard_snapshot(source, mimes);
+                }
             }
             SelectionTarget::Primary => self.primary_generation += 1,
         }
@@ -155,6 +165,20 @@ impl SelectionHandler for Luma {
                 self.deliver_remote_clipboard(*id, &mime_type, fd);
             }
             SelectionOwner::History(_) | SelectionOwner::Remote(_) => {}
+        }
+    }
+
+    fn send_client_clipboard(
+        &mut self,
+        source: &SelectionSource,
+        mime_type: &str,
+        fd: std::os::fd::OwnedFd,
+        seat: Seat<Self>,
+    ) -> Option<std::os::fd::OwnedFd> {
+        if seat == self.seat {
+            self.send_clipboard_snapshot(source, mime_type, fd)
+        } else {
+            Some(fd)
         }
     }
 }

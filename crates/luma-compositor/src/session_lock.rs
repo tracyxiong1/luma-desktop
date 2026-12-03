@@ -313,6 +313,8 @@ impl Luma {
         let disconnected_focus = self.remote_return_target.take();
         self.session_lock.restore_focus = self.remote_focus_target().or(disconnected_focus);
         self.quarantine_seat(false);
+        self.clipboard_snapshot = None;
+        self.cancel_clipboard_deliveries();
         self.session_lock.active = true;
         self.session_lock.restarts.clear();
         self.session_lock.generation = self.session_lock.generation.saturating_add(1);
