@@ -7,6 +7,7 @@ import json
 from pathlib import Path
 import re
 import runpy
+import signal
 import subprocess
 import tempfile
 import time
@@ -75,7 +76,8 @@ def launch_desktop_browser(desk, desktop_id, binary, page, result):
 def exercise(desk, source, result, exposed_control, late_copy, retirement_control, ordinary_publication,
              sensitive_menu_control=False, require_sensitive_menu_preservation=False,
              sensitive_menu_live_empty=False, sensitive_menu_streaming=False,
-             sensitive_menu_alternate=False):
+             sensitive_menu_alternate=False, sensitive_menu_source_exit=False,
+             sensitive_menu_one_shot=False):
     run, session, control = desk.run, desk.session, desk.control
     trace = run / 'chromium.log'
     payload = run / 'copy.txt'
@@ -165,6 +167,46 @@ def exercise(desk, source, result, exposed_control, late_copy, retirement_contro
     def record(name, **values):
         result['checks'].append(dict(name=name, **values))
         print(name, flush=True)
+
+    def exercise_sensitive_source_exit():
+        generation = publish()
+        publication = source.state()['source']['generation']
+        offset = trace.stat().st_size
+        activate(chrome)
+        offer = wait(lambda: (selection := offered(offset)) not in (None, 'nil') and selection,
+                     'the browser gets the source that will exit')
+        seed_editor()
+        menu = open_menu('source-exit-menu.png')
+        click_paste(menu)
+        sends = source.wait(lambda state: [row for row in state['send']['transfers']
+                                           if row['source_generation'] == publication and row['active']],
+                            'the browser requests clipboard data before the source exits', 3)
+        assert all(row['bytes'] == 0 and row['mime'] == MIME for row in sends), sends
+        assert REQUEST.search(events(menu[0]))
+
+        source.process.terminate()
+        assert source.process.wait(timeout=3) == -signal.SIGTERM
+        wait(lambda: clipboard_generation() > generation, 'the compositor clears the departed source')
+        wait(lambda: offered(menu[0]) == 'nil' and f'{offer}.destroy()' in events(menu[0]),
+             'the browser drops the clipboard offer from the departed source')
+        time.sleep(.35)
+        current = window('Luma Chromium |')
+        assert current['id'] == chrome['id']
+        observed = editor_state(run, 'chromium', current)['text']
+        assert observed is not None, 'the browser input trace contains an editor value'
+        exit_result = result['source_exit'] = {
+            'returncode': source.process.returncode,
+            'pending_sends': sends,
+            'offer_destroyed': True,
+            'editor_text_length': len(observed),
+            'editor_text_preserved': observed == original,
+        }
+        if exit_result['editor_text_preserved']:
+            desk.send('key', 'v')
+            wait(lambda: (current := window('Luma Chromium | v')) and current['id'] == chrome['id'],
+                 'a real key replaces the original selection after the source exits', 3)
+            record('the original selection survives when the source process exits during a menu paste')
+        return exit_result['editor_text_preserved']
 
     def exercise_sensitive_alternate():
         empty = run / 'empty-preferred.txt'
@@ -305,7 +347,10 @@ def exercise(desk, source, result, exposed_control, late_copy, retirement_contro
             large = run / 'large-sensitive-copy.txt'
             content = b'Large sensitive clipboard test payload. ' * 2600
             large.write_bytes(content)
-            publish(large)
+            large_generation = publish(large)
+            publication = source.state()['source']['generation']
+            if sensitive_menu_one_shot:
+                source.command('send-once')
             offset = trace.stat().st_size
             activate(chrome)
             wait(lambda: offered(offset) not in (None, 'nil'), 'the larger sensitive copy is offered')
@@ -313,15 +358,28 @@ def exercise(desk, source, result, exposed_control, late_copy, retirement_contro
             click_paste(menu)
             wait(lambda: REQUEST.search(events(menu[0])), 'the menu starts reading the large sensitive copy')
             source.command('resume-send')
-            marker = f'LUMA_PROBE_LARGE_TEXT {len(content)} {hashlib.sha256(content).hexdigest()}'
-            wait(lambda: marker in events(menu[0]), 'the original browser editor receives the full large copy')
+            digest = hashlib.sha256(content).hexdigest()
+            marker = f'LUMA_PROBE_LARGE_TEXT {len(content)} {digest}'
+            try:
+                wait(lambda: marker in events(menu[0]), 'the original browser editor receives the full large copy')
+            finally:
+                if sensitive_menu_one_shot:
+                    sends = [row for row in source.state()['send']['transfers']
+                             if row['source_generation'] == publication]
+                    result['menu_one_shot'] = dict(bytes=len(content), sha256=digest, sends=sends,
+                                                   editor_digest_matches=marker in events(menu[0]),
+                                                   generation_preserved=clipboard_generation() == large_generation)
+            if sensitive_menu_one_shot:
+                assert len(sends) == 1 and sends[0]['done'] and sends[0]['bytes'] == len(content), sends
             assert window('Luma Chromium |')['id'] == chrome['id']
             record('a sensitive menu paste streams beyond the clipboard snapshot size without losing bytes',
                    bytes=len(content))
         if sensitive_menu_alternate:
             exercise_sensitive_alternate()
+        source_exit_preserved = exercise_sensitive_source_exit() if sensitive_menu_source_exit else True
         if require_sensitive_menu_preservation:
             assert selection_preserved, 'the native Paste command changed selected text after a zero-byte read'
+            assert source_exit_preserved, 'the native Paste command changed selected text after the source exited'
 
     chrome = wait(lambda: window('Luma Chromium'), 'original Chromium editor maps')
     probe = wait(lambda: window('Luma Selection Probe'), 'Wayland source maps')
@@ -924,12 +982,20 @@ def main():
                         help='also paste a sensitive selection larger than a pipe and verify its digest')
     parser.add_argument('--sensitive-menu-alternate', action='store_true',
                         help='also paste mixed sensitive text with an empty preferred representation')
+    parser.add_argument('--sensitive-menu-source-exit', action='store_true',
+                        help='also exit the source process after Paste requests data and before any bytes arrive')
+    parser.add_argument('--sensitive-menu-one-shot', action='store_true',
+                        help='only let the source send the large menu paste once per format')
     args = parser.parse_args()
     if args.sensitive_menu_control and args.protected_shortcut:
         parser.error('--sensitive-menu-control and --protected-shortcut require separate sessions')
     if (args.require_sensitive_menu_preservation or args.sensitive_menu_live_empty
             or args.sensitive_menu_streaming or args.sensitive_menu_alternate) and not args.sensitive_menu_control:
         parser.error('sensitive menu outcome and source options require --sensitive-menu-control')
+    if args.sensitive_menu_source_exit and not args.require_sensitive_menu_preservation:
+        parser.error('--sensitive-menu-source-exit requires --require-sensitive-menu-preservation')
+    if args.sensitive_menu_one_shot and not args.sensitive_menu_streaming:
+        parser.error('--sensitive-menu-one-shot requires --sensitive-menu-streaming')
     desktop_id = None
     browser = 'chromium'
     if args.desktop_browser:
@@ -979,7 +1045,9 @@ def main():
                                  require_sensitive_menu_preservation=args.require_sensitive_menu_preservation,
                                  sensitive_menu_live_empty=args.sensitive_menu_live_empty,
                                  sensitive_menu_streaming=args.sensitive_menu_streaming,
-                                 sensitive_menu_alternate=args.sensitive_menu_alternate)
+                                 sensitive_menu_alternate=args.sensitive_menu_alternate,
+                                 sensitive_menu_source_exit=args.sensitive_menu_source_exit,
+                                 sensitive_menu_one_shot=args.sensitive_menu_one_shot)
                 finally:
                     if remote:
                         remote.close(control)
