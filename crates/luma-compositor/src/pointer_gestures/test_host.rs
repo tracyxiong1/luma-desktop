@@ -3,11 +3,11 @@ use std::io::{self, BufRead};
 
 use serde::Deserialize;
 use smithay::{
-    backend::input::{Axis, AxisRelativeDirection, AxisSource, TouchSlot},
+    backend::input::{Axis, AxisRelativeDirection, AxisSource, ButtonState, TouchSlot},
     backend::winit::{
         WaylandGestureKind as Kind, WaylandGesturePhase as Phase, WaylandPointerGesture,
     },
-    input::pointer::{AxisFrame, MotionEvent},
+    input::pointer::{AxisFrame, ButtonEvent, MotionEvent},
     reexports::calloop::{channel, LoopHandle},
     utils::SERIAL_COUNTER,
 };
@@ -20,6 +20,9 @@ enum Command {
     Move {
         x: f64,
         y: f64,
+    },
+    Button {
+        pressed: bool,
     },
     Scroll {
         source: String,
@@ -129,6 +132,25 @@ pub(crate) fn install(handle: &LoopHandle<Luma>) -> Result<(), Box<dyn std::erro
 fn run(command: Command, state: &mut Luma) {
     let time = state.start_time.elapsed().as_millis() as u32;
     let (kind, phase) = match command {
+        Command::Button { pressed } => {
+            // Emit through the host seat so the nested compositor decides arbitration.
+            let pointer = state.seat.get_pointer().unwrap();
+            pointer.button(
+                state,
+                &ButtonEvent {
+                    button: 0x110,
+                    state: if pressed {
+                        ButtonState::Pressed
+                    } else {
+                        ButtonState::Released
+                    },
+                    serial: SERIAL_COUNTER.next_serial(),
+                    time,
+                },
+            );
+            pointer.frame(state);
+            return;
+        }
         Command::Scroll {
             source,
             horizontal,

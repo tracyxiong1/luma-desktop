@@ -38,7 +38,8 @@ static void pointer_motion(void *data, struct wl_pointer *pointer, uint32_t time
 static void pointer_button(void *data, struct wl_pointer *pointer, uint32_t serial, uint32_t time,
                            uint32_t button, uint32_t state)
 {
-    (void)data; (void)pointer; (void)serial; (void)time; (void)button; (void)state;
+    (void)data; (void)pointer; (void)serial; (void)time;
+    printf("button %u %u\n", button, state);
 }
 
 static void pointer_axis(void *data, struct wl_pointer *pointer, uint32_t time,
@@ -281,11 +282,9 @@ int main(int argc, char **argv)
     }
     xdg_wm_base_add_listener(shell, &shell_listener, NULL);
     struct wl_pointer *pointer = wl_seat_get_pointer(seat);
-    if (record_scroll) {
-        if (wl_pointer_get_version(pointer) < 9)
-            return 4;
-        wl_pointer_add_listener(pointer, &pointer_listener, NULL);
-    }
+    if (record_scroll && wl_pointer_get_version(pointer) < 9)
+        return 4;
+    wl_pointer_add_listener(pointer, &pointer_listener, NULL);
     struct zwp_pointer_gesture_swipe_v1 *swipe = zwp_pointer_gestures_v1_get_swipe_gesture(manager, pointer);
     struct zwp_pointer_gesture_pinch_v1 *pinch = zwp_pointer_gestures_v1_get_pinch_gesture(manager, pointer);
     struct zwp_pointer_gesture_hold_v1 *hold = zwp_pointer_gestures_v1_get_hold_gesture(manager, pointer);

@@ -57,6 +57,9 @@ impl Luma {
             return;
         }
         if let Phase::Begin { fingers } = event.phase {
+            if !self.pressed_pointer_buttons.is_empty() {
+                return;
+            }
             self.cancel_host_pointer_gesture();
             self.cancel_touch_workspace();
             let Some(pointer) = self.seat.get_pointer() else {

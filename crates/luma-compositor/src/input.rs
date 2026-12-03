@@ -283,6 +283,10 @@ impl Luma {
         time: u32,
         origin: Option<crate::shell_input::InputOrigin>,
     ) {
+        let pressed = button_state == ButtonState::Pressed;
+        if pressed {
+            self.cancel_host_pointer_gesture();
+        }
         let pointer = self.seat.get_pointer().unwrap();
 
         let serial = SERIAL_COUNTER.next_serial();
@@ -293,7 +297,6 @@ impl Luma {
             self.x11_title_clicks = Default::default();
             return;
         }
-        let pressed = button_state == ButtonState::Pressed;
         let release_held_dock =
             !pressed && button == 0x110 && self.dock_auto_hide && self.held_dock_press().is_some();
         if !pressed && self.system_keys.remote_input_cleanup {

@@ -881,6 +881,7 @@ def verify(args, product, launcher, build_profile, bundle=None):
     scale_checks = result['workspace_swipe_scaling'] = []
     app_gesture_checks = result['application_gesture_coordinates'] = []
     app_layout_checks = result['application_gesture_layout'] = []
+    app_button_checks = result['application_gesture_button'] = []
 
     def record(name):
         result['checks'].append(name)
@@ -958,6 +959,11 @@ def verify(args, product, launcher, build_profile, bundle=None):
             def move(x, y):
                 offset = host_target['geometry_offset']
                 send('move', x=host_target['x']-offset['x']+x, y=host_target['y']-offset['y']+y)
+
+            def mouse_button(pressed):
+                send('button', pressed=pressed)
+                wait(lambda: guest_control.request('metrics')['pointer_buttons_pressed'] == int(pressed),
+                     'the nested compositor receives the Wayland button edge')
 
             def destination(window):
                 move(window['x']+window['width']/2, window['y']+window['height']/2)
@@ -1147,6 +1153,54 @@ def verify(args, product, launcher, build_profile, bundle=None):
             expected = ['pinch begin 2', first_update, unchanged_update, 'pinch end 1', *fresh]
             name = 'changing and restoring the scale cancels the old pinch and permits a fresh application pinch'
             app_layout_checks.append(dict(name=name, expected=expected, observed=observed, passed=observed == expected))
+            if observed == expected:
+                record(name)
+
+            move(8, 100)
+            wait(lambda: guest_control.request('metrics')['pointer_window'] is None, 'mouse is over empty desktop')
+            swipe_revision = int(state()['revision'])
+            begin('swipe', 3)
+            send('swipe', x=-135, y=0)
+            mouse_button(True)
+            mouse_button(False)
+            end('swipe')
+            desktop_swipe([(130, 0)])
+            desktop_swipe([(-130, 0)])
+            wait(lambda: state()['active'] == '2', 'a fresh swipe works after a click on the desktop')
+            check_swipe_revision(swipe_checks, 'a desktop click cancels a held workspace swipe',
+                                 swipe_revision, int(state()['revision']))
+            desktop_swipe([(130, 0)])
+            wait(lambda: state()['active'] == '1', 'the fresh swipe returns to the original workspace')
+
+            destination(second)
+            button_log_start = len(second_log.read_text())
+            button_wire_start = len(guest_log.read_text())
+            begin('pinch', 2)
+            send('pinch', x=2, y=1, scale=1.25, rotation=0)
+            pinch = 'pinch update 2.000 1.000 1.250 0.000'
+            expect(second_log, 'pinch begin 2', pinch)
+            mouse_button(True)
+            mouse_button(False)
+            send('pinch', x=95, y=0, scale=2, rotation=0)
+            end('pinch')
+            mouse_button(True)
+            begin('pinch', 2)
+            send('pinch', x=96, y=0, scale=1.5, rotation=0)
+            mouse_button(False)
+            end('pinch')
+            begin('pinch', 2)
+            send('pinch', x=-6, y=2, scale=.75, rotation=0)
+            end('pinch')
+            new_pinch = ['pinch begin 2', 'pinch update -6.000 2.000 0.750 0.000', 'pinch end 0']
+            expect(second_log, *new_pinch)
+            incoming = re.findall(r'zwp_pointer_gesture_pinch_v1@\d+\.update\(\d+, (-?\d+\.\d+),',
+                                  guest_log.read_text()[button_wire_start:])
+            assert [float(x) for x in incoming] == [2, 95, 96, -6], incoming
+            observed = second_log.read_text()[button_log_start:].splitlines()
+            buttons = ['button 272 1', 'button 272 0']
+            expected = ['pinch begin 2', pinch, 'pinch end 1', *buttons, *buttons, *new_pinch]
+            name = 'a mouse press cancels the application pinch before dispatch and blocks a pinch while held'
+            app_button_checks.append(dict(name=name, expected=expected, observed=observed, passed=observed == expected))
             if observed == expected:
                 record(name)
 
@@ -1561,6 +1615,7 @@ def verify(args, product, launcher, build_profile, bundle=None):
         assert all(row['passed'] for row in scale_checks), scale_checks
         assert all(row['passed'] for row in app_gesture_checks), app_gesture_checks
         assert all(row['passed'] for row in app_layout_checks), app_layout_checks
+        assert all(row['passed'] for row in app_button_checks), app_button_checks
         result['passed'] = True
     except Exception as error:
         result['error'] = str(error)
