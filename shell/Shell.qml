@@ -2215,8 +2215,9 @@ ApplicationWindow {
                                 readonly property bool nameHintNeeded: !dockLabel.visible || dockLabel.truncated
                                 // Keep the passive popup alive through the pointer gesture.
                                 readonly property bool showNameHint: hovered && showPointerFeedback && nameHintNeeded
-                                readonly property int iconHeadroom: theme.dockMagnification && !applicationEntry.compactRow
+                                readonly property int magnificationHeadroom: theme.dockMagnification
                                     ? shellWindow.dockMetric(10) : 0
+                                readonly property int iconHeadroom: applicationEntry.compactRow ? 0 : magnificationHeadroom
                                 onHoveredChanged: {
                                     if (hovered) dockNameHint.anchorItem = applicationButton
                                     else if (dockNameHint.anchorItem === applicationButton) dockNameHint.anchorItem = null
@@ -2323,15 +2324,25 @@ ApplicationWindow {
                                         ? dockStatus.width + statusGap : 0
                                     Luma.PlatformIcon {
                                         id: dockIcon
+                                        readonly property int preferredSize: shellWindow.dockMetric(26)
+                                        readonly property real availableWidth: Math.max(0, parent.width - dockButtonContent.alongside)
+                                        readonly property real compactScaleLimit: 1 + applicationButton.magnificationHeadroom / preferredSize
+                                        // Leave room for both focus strokes and fractional pixel rounding.
+                                        readonly property int focusInset: theme.tokens.space.hairline + theme.tokens.space.xxs + 2
+                                        readonly property real compactBottom: parent.height - focusInset
                                         anchors.horizontalCenter: parent.horizontalCenter
                                         anchors.horizontalCenterOffset: -dockButtonContent.alongside / 2
-                                        y: applicationEntry.compactRow ? (parent.height - height) / 2 : applicationButton.iconHeadroom
-                                        width: Math.min(height, Math.max(0, parent.width - dockButtonContent.alongside))
+                                        y: applicationEntry.compactRow
+                                            ? Math.min((parent.height + height * maximumScale) / 2, compactBottom) - height
+                                            : applicationButton.iconHeadroom
+                                        width: Math.min(height, availableWidth)
                                         height: applicationEntry.compactRow
-                                            ? Math.min(shellWindow.dockMetric(26), Math.max(0, parent.height - 2))
-                                            : shellWindow.dockMetric(26)
+                                            ? Math.max(0, Math.min(preferredSize, compactBottom - focusInset,
+                                                Math.floor((compactBottom - 1) / compactScaleLimit)))
+                                            : preferredSize
                                         readonly property real maximumScale: width > 0 && height > 0
-                                            ? Math.min(1 + applicationButton.iconHeadroom / height, parent.width / width)
+                                            ? Math.min(applicationEntry.compactRow ? compactScaleLimit
+                                                : 1 + applicationButton.iconHeadroom / height, availableWidth / width)
                                             : 1
                                         transformOrigin: Item.Bottom
                                         scale: dockIconHover.hovered && !applicationButton.down

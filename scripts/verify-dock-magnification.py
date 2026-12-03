@@ -5,6 +5,7 @@ import hashlib
 import json
 from pathlib import Path
 import runpy
+import subprocess
 import tempfile
 
 from PIL import Image, ImageChops, ImageColor
@@ -25,12 +26,13 @@ SETTINGS = 'org.luma.Settings'
 COLOR = (226, 39, 161)
 
 
-def exercise(desk, scale, preference, marker, record, *, settings_round_trip, empty_desktop, focus_color):
+def exercise(desk, scale, preference, marker, record, *, settings_round_trip, empty_desktop, compact, focus_color):
     def ui():
         return SESSION['read'](desk.run/'shell-state.json').get('switcher_ui', {})
 
-    def entry():
-        return next((entry for entry in ui().get('dock_buttons', []) if entry['desktop_id'] == APP), {})
+    def entry(snapshot=None):
+        view = ui() if snapshot is None else snapshot
+        return next((row for row in view.get('dock_buttons', []) if row['desktop_id'] == APP), {})
 
     def dock():
         return next((w for w in desk.state()['windows']
@@ -46,6 +48,13 @@ def exercise(desk, scale, preference, marker, record, *, settings_round_trip, em
     assert response['status'] == 'accepted', response
     wait(lambda: desk.state()['outputs'][0]['presented_configuration_id'] == response['configuration_id'],
          'the compositor presents the requested scale')
+    if compact:
+        width, height = 320, 240
+        subprocess.run(['xdotool', 'windowsize', '--sync', str(desk.session['host_window']),
+                        str(round(width*scale)), str(round(height*scale))],
+                       env=desk.env, check=True, timeout=5)
+        wait(lambda: (out := desk.state()['outputs'][0])['width'] == width and out['height'] == height
+             and out['scale'] == scale, 'the host window presents the compact output at the same scale')
     if empty_desktop:
         assert not any(w['role'] == 'application' and w['visible'] for w in desk.state()['windows'])
         outside = (width/2, height/2)
@@ -56,18 +65,33 @@ def exercise(desk, scale, preference, marker, record, *, settings_round_trip, em
         wait(lambda: desk.window(notes_id)['active'], 'Notes owns the original application focus')
         outside = (notes['x']+100, notes['y']+106)
 
-    panel = wait(lambda: dock() if entry().get('geometry', {}).get('visible') else None, 'mapped Dock and icon')
-    box = entry()['geometry']
+    def ready_dock():
+        view = ui()
+        row = entry(view)
+        box = row.get('geometry', {})
+        if not box.get('visible'):
+            return None
+        if compact and not (box['height'] < 54 and box['height'] == view['dock_scroll']['viewport_height']):
+            return None
+        panel = dock()
+        activation = next((control['geometry'] for control in view['dock_controls']
+                           if control['key'] == row['key']), None)
+        return (panel, box, activation) if panel and activation else None
+
+    panel, box, activation = wait(ready_dock, 'mapped Dock and icon at the requested height')
     work_area = desk.state()['outputs'][0]['work_area']
     offset = panel['geometry_offset']
     x, y = panel['x']-offset['x']+box['x'], panel['y']-offset['y']+box['y']
-    # Keep the rendered pointer below the image while it remains over the button.
-    hover = (x + box['width']/2, y + box['height'] - 5)
+    # Keep a compact-row pointer clear of the icon and the separate menu button.
+    hover_x = panel['x'] - offset['x'] + activation['x'] + activation['width'] - 4 if compact else x + box['width']/2
+    hover = (hover_x, y + box['height'] - 5)
     crop = tuple(round(value*scale) for value in (x, y, x+box['width'], y+box['height']))
 
+    def capture_frame():
+        return capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
+
     def capture_crop():
-        frame = capture(desk.session['display'], desk.session['xauthority'], None, desk.session['host_window'])
-        return frame.crop(crop)
+        return capture_frame().crop(crop)
 
     def color_pixels(rgb, color):
         diff = ImageChops.difference(rgb, Image.new('RGB', rgb.size, color))
@@ -77,10 +101,13 @@ def exercise(desk, scale, preference, marker, record, *, settings_round_trip, em
 
     def magnified_pixels(normal):
         def grown():
-            pixels = color_pixels(capture_crop(), COLOR)
+            frame = capture_frame()
+            pixels = color_pixels(frame.crop(crop), COLOR)
             if (pixels and pixels[2]-pixels[0] >= 1.25*(normal[2]-normal[0])
                     and pixels[3]-pixels[1] >= 1.25*(normal[3]-normal[1])
                     and abs(pixels[3]-normal[3]) <= 1):
+                if compact:
+                    assert color_pixels(frame, COLOR) == tuple(value + crop[i % 2] for i, value in enumerate(pixels))
                 return pixels
             return None
 
@@ -169,7 +196,13 @@ def exercise(desk, scale, preference, marker, record, *, settings_round_trip, em
         def focused_frame():
             frame = capture_crop()
             return color_pixels(frame, focus_color) if color_pixels(frame, COLOR) == normal else None
-        outline = wait(focused_frame, 'the focused icon is normal size with a visible keyboard outline')
+        try:
+            outline = wait(focused_frame, 'the focused icon is normal size with a visible keyboard outline')
+        except AssertionError as error:
+            frame = capture_crop()
+            frame.save(desk.run/'dock-focus-failure.png')
+            raise AssertionError(f'{error}; original={normal}, focused={color_pixels(frame, COLOR)}, '
+                                 f'outline={color_pixels(frame, focus_color)}') from error
         record('the keyboard focus outline remains visible on the pinned app', outline=outline)
     desk.send('key', 'Escape')
     wait(lambda: not desk.state()['dock_keyboard']['active'], 'Escape leaves Dock keyboard navigation')
@@ -199,8 +232,11 @@ def main():
     scenario.add_argument('--settings', action='store_true', help='enable and disable through the Appearance UI')
     scenario.add_argument('--empty-desktop', action='store_true', help='start with no open application window')
     parser.add_argument('--reduced-motion', action='store_true')
+    parser.add_argument('--compact', action='store_true', help='exercise a large side Dock on a 320×240 output')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if args.compact and (args.dock_position == 'bottom' or args.settings):
+        parser.error('--compact requires a side Dock and a preconfigured preference')
     result = dict(args=vars(args), passed=False, checks=[],
                   verifier_sha256=hashlib.sha256(Path(__file__).read_bytes()).hexdigest())
     base = Path(tempfile.mkdtemp(prefix='dock-magnification-', dir=ROOT/'.local/verification'))
@@ -227,6 +263,8 @@ def main():
             config = profile/'config/luma'
             config.mkdir(mode=0o700)
             appearance = dict(version=1, scheme='light', dock_position=args.dock_position, reduce_motion=args.reduced_motion)
+            if args.compact:
+                appearance['dock_size'] = 'large'
             if not args.settings:
                 appearance['dock_magnification'] = True
             preference = config/'appearance.json'
@@ -249,7 +287,7 @@ def main():
                 try:
                     exercise(SESSION['Desktop'](run, session, control, remote), args.scale, preference, marker,
                              record, settings_round_trip=args.settings, empty_desktop=args.empty_desktop,
-                             focus_color=focus_color)
+                             compact=args.compact, focus_color=focus_color)
                 finally:
                     if remote:
                         remote.close(control)
