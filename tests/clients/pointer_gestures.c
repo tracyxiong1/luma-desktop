@@ -262,8 +262,8 @@ static const struct wl_registry_listener registry_listener = { global, global_re
 int main(int argc, char **argv)
 {
     setvbuf(stdout, NULL, _IOLBF, 0);
-    record_scroll = argc == 2 && !strcmp(argv[1], "--scroll");
     int fullscreen = argc == 2 && !strcmp(argv[1], "--fullscreen-touch");
+    record_scroll = fullscreen || (argc == 2 && !strcmp(argv[1], "--scroll"));
     int dimensions[2] = { fullscreen ? 2800 : 400, fullscreen ? 480 : 250 };
     struct wl_display *display = wl_display_connect(NULL);
     if (!display)

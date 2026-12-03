@@ -12,7 +12,7 @@ use smithay::{
     utils::{Logical, Point, Transform, SERIAL_COUNTER},
 };
 
-use crate::Luma;
+use crate::{winit::host_delta_to_logical, Luma};
 
 #[cfg(feature = "gesture-test-host")]
 pub(crate) mod test_host;
@@ -36,19 +36,6 @@ struct WorkspaceSwipe {
 pub(crate) fn workspace_swipe_direction(delta: Point<f64, Logical>) -> Option<bool> {
     let x = delta.x.abs();
     (x >= WORKSPACE_DISTANCE && x >= HORIZONTAL_DOMINANCE * delta.y.abs()).then_some(delta.x > 0.0)
-}
-
-fn output_gesture_delta(
-    delta: (f64, f64),
-    host_scale: f64,
-    output_scale: f64,
-    transform: Transform,
-) -> Point<f64, Logical> {
-    let physical = Point::<f64, Logical>::from(delta).to_physical(host_scale);
-    // A displacement uses only the linear part of the output transform.
-    transform
-        .transform_point_in(physical, &(0.0, 0.0).into())
-        .to_logical(output_scale)
 }
 
 impl Luma {
@@ -124,7 +111,7 @@ impl Luma {
         match event.phase {
             Phase::Swipe { delta } if event.kind == Kind::Swipe => {
                 if let Some(workspace) = active.workspace.as_mut() {
-                    workspace.delta += output_gesture_delta(
+                    workspace.delta += host_delta_to_logical(
                         delta,
                         host_scale,
                         workspace.output.current_scale().fractional_scale(),
@@ -173,7 +160,7 @@ impl Luma {
         host_scale: f64,
     ) -> Point<f64, Logical> {
         self.output_at(position).map_or(delta.into(), |output| {
-            output_gesture_delta(
+            host_delta_to_logical(
                 delta,
                 host_scale,
                 output.current_scale().fractional_scale(),
@@ -301,7 +288,7 @@ mod tests {
     #[test]
     fn workspace_swipe_distance_uses_both_host_and_output_scales() {
         let displacement = |x, host, output| {
-            workspace_swipe_direction(output_gesture_delta(
+            workspace_swipe_direction(host_delta_to_logical(
                 (x, 3.0),
                 host,
                 output,
@@ -317,11 +304,11 @@ mod tests {
     #[test]
     fn gesture_translation_rotates_in_output_space_without_a_position_offset() {
         assert_eq!(
-            output_gesture_delta((18.0, -6.0), 2.0, 1.5, Transform::_270),
+            host_delta_to_logical((18.0, -6.0), 2.0, 1.5, Transform::_270),
             (-8.0, -24.0).into()
         );
         assert_eq!(
-            output_gesture_delta((18.0, -6.0), 2.0, 1.5, Transform::_90),
+            host_delta_to_logical((18.0, -6.0), 2.0, 1.5, Transform::_90),
             (8.0, 24.0).into()
         );
     }

@@ -5,7 +5,7 @@ use smithay::{
         KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, TouchEvent,
     },
     input::pointer::{AxisFrame, ButtonEvent, GrabStartData, MotionEvent},
-    utils::SERIAL_COUNTER,
+    utils::{Transform, SERIAL_COUNTER},
 };
 
 use crate::scrolling::Scrolling;
@@ -13,7 +13,11 @@ use crate::shell_gestures::GestureKind;
 use crate::state::Luma;
 
 impl Luma {
-    pub fn process_input_event<I: InputBackend>(&mut self, event: InputEvent<I>) {
+    pub fn process_input_event<I: InputBackend>(
+        &mut self,
+        event: InputEvent<I>,
+        scroll_host_scale: f64,
+    ) {
         // This gate precedes shortcuts, grabs, pointer accounting and IME.
         // F23 is an ordered source boundary, never an application key.
         match &event {
@@ -204,16 +208,6 @@ impl Luma {
                 let scroll_rows = vertical_sign
                     * vertical_amount_discrete
                         .map_or(vertical_amount / 40.0, |ticks| ticks / 120.0);
-                if !pointer.is_grabbed()
-                    && self.scroll_grouped_work(
-                        pointer.current_location(),
-                        scroll_rows,
-                        vertical_stop,
-                    )
-                {
-                    return;
-                }
-
                 let mut frame = AxisFrame::new(event.time_msec()).source(source);
                 if horizontal_amount != 0.0 {
                     frame = frame
@@ -251,6 +245,24 @@ impl Luma {
                     frame = frame.stop(Axis::Vertical);
                 }
 
+                let position = pointer.current_location();
+                let (scale, transform) = self.output_at(position).map_or(
+                    (scroll_host_scale, Transform::Normal),
+                    |output| {
+                        (
+                            output.current_scale().fractional_scale(),
+                            output.current_transform(),
+                        )
+                    },
+                );
+                frame = self
+                    .scrolling
+                    .project_frame(frame, scroll_host_scale, scale, transform);
+                if !pointer.is_grabbed()
+                    && self.scroll_grouped_work(position, scroll_rows, vertical_stop)
+                {
+                    return;
+                }
                 pointer.axis(self, frame);
                 pointer.frame(self);
             }

@@ -882,6 +882,7 @@ def verify(args, product, launcher, build_profile, bundle=None):
     app_gesture_checks = result['application_gesture_coordinates'] = []
     app_layout_checks = result['application_gesture_layout'] = []
     app_button_checks = result['application_gesture_button'] = []
+    scroll_projection_checks = result['precise_scroll_coordinates'] = []
 
     def record(name):
         result['checks'].append(name)
@@ -1003,6 +1004,43 @@ def verify(args, product, launcher, build_profile, bundle=None):
                 if passed:
                     record(name)
 
+            def check_precise_scroll(log, name, display_scale):
+                reply = guest_control.request('set_reverse_scrolling', reversed=False)
+                assert reply['status'] == 'accepted', reply
+                start = len(log.read_text())
+                horizontal = dict(value=12*display_scale, inverted=True)
+                vertical = dict(value=-24*display_scale)
+                send('scroll', source='finger', horizontal=horizontal, vertical=vertical)
+                send('scroll', source='finger', horizontal=dict(stop=True), vertical=dict(stop=True))
+                send('scroll', source='continuous', horizontal=horizontal, vertical={})
+                send('scroll', source='wheel', horizontal=dict(value=15, ticks=120), vertical={})
+
+                def scroll_frames():
+                    text = log.read_text()[start:]
+                    if text.count('axis frame\n') == 4:
+                        return [re.findall(r'^axis (.*)$', frame, re.MULTILINE)
+                                for frame in text.split('axis frame\n')[:4]]
+
+                frames = wait(scroll_frames, name)
+                expected_metadata = [['source 1', 'direction 1 1', 'direction 0 0'],
+                                     ['source 1', 'stop 0', 'stop 1'],
+                                     ['source 2', 'direction 1 1'],
+                                     ['source 0', 'ticks 1 120', 'direction 1 0']]
+                expected_values = [{'1': 12, '0': -24}, {}, {'1': 12}, {'1': 15}]
+                metadata = [[event for event in frame if not event.startswith('value ')] for frame in frames]
+                values = [{axis: float(value) for _, axis, value in
+                           (event.split() for event in frame if event.startswith('value '))}
+                          for frame in frames]
+                passed = all(sorted(observed) == sorted(expected)
+                             for observed, expected in zip(metadata, expected_metadata)) and all(
+                    observed.keys() == expected.keys() and all(abs(observed[axis]-value) < .04
+                                                               for axis, value in expected.items())
+                    for observed, expected in zip(values, expected_values))
+                scroll_projection_checks.append(dict(name=name, expected=expected_values, observed=values,
+                                                     metadata=metadata, passed=passed))
+                if passed:
+                    record(name)
+
             _, first_log = clients[0]
             second, second_log = clients[1]
             destination(second)
@@ -1120,6 +1158,8 @@ def verify(args, product, launcher, build_profile, bundle=None):
             wait(lambda: guest_control.request('metrics')['pointer_window'] == second['id'],
                  'pointer selects the original client on the scaled output')
             check_app_gesture(second_log, 'swipe and pinch use client translation on a 1.5x output', 1.5)
+            if args.scroll:
+                check_precise_scroll(second_log, 'precise scrolling uses client distances on a 1.5x output', 1.5)
             response = guest_control.request('set_scale', scale=1.0)
             assert response['status'] == 'accepted', response
 
@@ -1251,6 +1291,7 @@ def verify(args, product, launcher, build_profile, bundle=None):
                 wait(lambda: guest_control.request('metrics')['pointer_window'] == window['id'],
                      'pointer focuses the fitted fullscreen surface')
                 check_app_gesture(fullscreen_log, 'swipe and pinch use the fitted surface translation', ratio)
+                check_precise_scroll(fullscreen_log, 'precise scrolling uses the fitted surface distances', ratio)
                 stop(child)
                 record('both fullscreen edges and held multi-touch motion map to the original client coordinate space')
 
@@ -1616,6 +1657,7 @@ def verify(args, product, launcher, build_profile, bundle=None):
         assert all(row['passed'] for row in app_gesture_checks), app_gesture_checks
         assert all(row['passed'] for row in app_layout_checks), app_layout_checks
         assert all(row['passed'] for row in app_button_checks), app_button_checks
+        assert all(row['passed'] for row in scroll_projection_checks), scroll_projection_checks
         result['passed'] = True
     except Exception as error:
         result['error'] = str(error)

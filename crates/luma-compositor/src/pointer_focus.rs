@@ -17,7 +17,7 @@ use smithay::{
     wayland::seat::WaylandFocus,
 };
 
-use crate::{focus::KeyboardFocus, Luma};
+use crate::{focus::KeyboardFocus, scrolling::Scrolling, Luma};
 
 #[derive(Clone, Debug)]
 pub struct PointerFocus {
@@ -160,7 +160,10 @@ impl PointerTarget<Luma> for PointerFocus {
         PointerTarget::<Luma>::button(&self.surface, seat, data, event);
     }
 
-    fn axis(&self, seat: &Seat<Luma>, data: &mut Luma, frame: AxisFrame) {
+    fn axis(&self, seat: &Seat<Luma>, data: &mut Luma, mut frame: AxisFrame) {
+        if Scrolling::uses_surface_units(&frame) {
+            frame.axis = self.local_delta(frame.axis.into()).into();
+        }
         PointerTarget::<Luma>::axis(&self.surface, seat, data, frame);
     }
 

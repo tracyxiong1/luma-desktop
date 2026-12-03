@@ -23,6 +23,7 @@ use smithay::{
             EventLoop, RegistrationToken,
         },
         wayland_server::{backend::GlobalId, protocol::wl_surface::WlSurface, DisplayHandle},
+        winit::raw_window_handle::{HasWindowHandle, RawWindowHandle},
     },
     utils::{Logical, Physical, Point, Rectangle, Size, Transform, SERIAL_COUNTER},
 };
@@ -267,6 +268,19 @@ fn virtual_output_seam(primary_size: Size<i32, Physical>, primary_scale: f64) ->
         .to_logical(primary_scale)
         .to_i32_ceil()
         .w
+}
+
+pub(crate) fn host_delta_to_logical(
+    delta: (f64, f64),
+    host_scale: f64,
+    output_scale: f64,
+    transform: Transform,
+) -> Point<f64, Logical> {
+    let physical = Point::<f64, Logical>::from(delta).to_physical(host_scale);
+    // A displacement uses only the linear part of the output transform.
+    transform
+        .transform_point_in(physical, &(0.0, 0.0).into())
+        .to_logical(output_scale)
 }
 
 impl Luma {
@@ -1265,7 +1279,12 @@ pub fn init_winit(
 
     let redraw_event = redraw.clone();
     let mut applied_cursor = Some(CursorIcon::Default);
-    let mut host_gesture_scale = backend.borrow().scale_factor();
+    let wayland_host = backend
+        .borrow()
+        .window()
+        .window_handle()
+        .is_ok_and(|handle| matches!(handle.as_raw(), RawWindowHandle::Wayland(_)));
+    let mut host_scale = backend.borrow().scale_factor();
     event_loop
         .handle()
         .insert_source(winit, move |event, _, data| {
@@ -1274,17 +1293,18 @@ pub fn init_winit(
 
             match event {
                 WinitEvent::Resized { size, scale_factor } => {
-                    if scale_factor != host_gesture_scale {
+                    if scale_factor != host_scale {
                         state.cancel_host_pointer_gesture();
-                        host_gesture_scale = scale_factor;
+                        host_scale = scale_factor;
                     }
                     state.needs_redraw = true;
                     state.apply_output_size(size);
                 }
-                WinitEvent::Input(event) => state.process_input_event(event),
-                WinitEvent::PointerGesture(event) => {
-                    state.host_pointer_gesture(event, host_gesture_scale)
+                WinitEvent::Input(event) => {
+                    // Wayland axis values are surface-local. X11 pixel deltas are already physical.
+                    state.process_input_event(event, if wayland_host { host_scale } else { 1.0 });
                 }
+                WinitEvent::PointerGesture(event) => state.host_pointer_gesture(event, host_scale),
                 WinitEvent::CursorLeft => {
                     state.retire_dock_pointer();
                     state.cancel_host_pointer_gesture();
