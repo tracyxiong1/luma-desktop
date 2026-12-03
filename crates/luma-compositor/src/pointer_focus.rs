@@ -17,7 +17,7 @@ use smithay::{
     wayland::seat::WaylandFocus,
 };
 
-use crate::{focus::KeyboardFocus, scrolling::Scrolling, Luma};
+use crate::{focus::KeyboardFocus, pointer_gestures::BrowserPinch, scrolling::Scrolling, Luma};
 
 #[derive(Clone, Debug)]
 pub struct PointerFocus {
@@ -96,6 +96,19 @@ impl PointerFocus {
         self.projection
             .as_ref()
             .map_or(delta, |fit| delta.downscale(fit.scale))
+    }
+
+    fn finish_browser_pinch(&self, seat: &Seat<Luma>, data: &mut Luma, time: u32, cancelled: bool) {
+        let pinch = data
+            .browser_pinch
+            .take_if(|pinch| pinch.matches(&self.surface));
+        if cancelled {
+            if let Some(event) = pinch.and_then(|pinch| pinch.reset(time)) {
+                // Apply the neutral transform before delivering the cancellation
+                // to browsers that keep applied viewport changes on pinch end.
+                PointerTarget::<Luma>::gesture_pinch_update(&self.surface, seat, data, &event);
+            }
+        }
     }
 }
 
@@ -208,6 +221,7 @@ impl PointerTarget<Luma> for PointerFocus {
         data: &mut Luma,
         event: &GesturePinchBeginEvent,
     ) {
+        data.browser_pinch = BrowserPinch::for_surface(&self.surface);
         PointerTarget::<Luma>::gesture_pinch_begin(&self.surface, seat, data, event);
     }
 
@@ -217,18 +231,22 @@ impl PointerTarget<Luma> for PointerFocus {
         data: &mut Luma,
         event: &GesturePinchUpdateEvent,
     ) {
-        PointerTarget::<Luma>::gesture_pinch_update(
-            &self.surface,
-            seat,
-            data,
-            &GesturePinchUpdateEvent {
-                delta: self.local_delta(event.delta),
-                ..event.clone()
-            },
-        );
+        let local = GesturePinchUpdateEvent {
+            delta: self.local_delta(event.delta),
+            ..event.clone()
+        };
+        if let Some(pinch) = data
+            .browser_pinch
+            .as_mut()
+            .filter(|pinch| pinch.matches(&self.surface))
+        {
+            pinch.update(&local);
+        }
+        PointerTarget::<Luma>::gesture_pinch_update(&self.surface, seat, data, &local);
     }
 
     fn gesture_pinch_end(&self, seat: &Seat<Luma>, data: &mut Luma, event: &GesturePinchEndEvent) {
+        self.finish_browser_pinch(seat, data, event.time, event.cancelled);
         PointerTarget::<Luma>::gesture_pinch_end(&self.surface, seat, data, event);
     }
 
@@ -246,6 +264,7 @@ impl PointerTarget<Luma> for PointerFocus {
     }
 
     fn leave(&self, seat: &Seat<Luma>, data: &mut Luma, serial: Serial, time: u32) {
+        self.finish_browser_pinch(seat, data, time, true);
         data.interrupt_finger_scroll_for_surface(&self.surface);
         PointerTarget::<Luma>::leave(&self.surface, seat, data, serial, time);
     }

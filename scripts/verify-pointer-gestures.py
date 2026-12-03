@@ -836,7 +836,11 @@ def exercise_browser_pinch(binary, engine, control, run, move, click, keys, send
         keys('key', 'k')
         after = viewport(presses=before['presses']+1)
         cancelled_events = events(offset)
-        assert [kind for kind, _ in cancelled_events] == ['begin', 'update', 'end'], cancelled_events
+        kinds = [kind for kind, _ in cancelled_events]
+        assert kinds in (['begin', 'update', 'end'], ['begin', 'update', 'update', 'end']), cancelled_events
+        if len(kinds) == 4:
+            _, dx, dy, scale, rotation = map(float, cancelled_events[2][1].split(', '))
+            assert (dx, dy, scale, rotation) == (0, 0, 1, 0), cancelled_events
         assert cancelled_events[-1][1].endswith(', 1'), cancelled_events
         assert any(abs(after['scale']-sample['scale']) < .02 for sample in (before, during)), after
         if trigger == 'pointer_leave':
@@ -845,13 +849,17 @@ def exercise_browser_pinch(binary, engine, control, run, move, click, keys, send
         restored = abs(after['scale']-before['scale']) < .02 and all(
             abs(after[axis]-before[axis]) <= 2 for axis in ('page_left', 'page_top'))
         proof['rollback_cases'].append(dict(trigger=trigger, before=before, during=during, after=after,
-                                            events=cancelled_events, passed=restored))
+                                            events=cancelled_events, reset_update=len(kinds) == 4, passed=restored))
         record(f'{trigger} cancels the original browser pinch and suppresses its stale update and end')
 
+        next_scale = .75 if after['scale'] * .75 >= 1 else 1.25
         send('begin', kind='pinch', fingers=2)
-        pinch(.75)
+        pinch(next_scale)
         send('end', kind='pinch', cancelled=False)
-        before = viewport(after['scale']*.75, presses=after['presses'])
+        viewport(after['scale'] * next_scale, presses=after['presses'])
+        # Read the settled viewport after a regular gesture has committed.
+        keys('key', 'k')
+        before = viewport(after['scale'] * next_scale, presses=after['presses']+1)
         record('the original browser page accepts a key and a new pinch after cancellation')
 
     proof['rollback_passed'] = all(case['passed'] for case in proof['rollback_cases'])

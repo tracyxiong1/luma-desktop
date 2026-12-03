@@ -560,17 +560,23 @@ pub(crate) fn chromium_window(focus: &KeyboardFocus) -> bool {
             .data_map
             .get::<XdgToplevelSurfaceData>()
             .is_some_and(|data| {
-                data.lock().unwrap().app_id.as_deref().is_some_and(|id| {
-                    matches!(
-                        id,
-                        "chromium"
-                            | "chromium-browser"
-                            | "org.chromium.Chromium"
-                            | "google-chrome"
-                            | "google-chrome-stable"
-                            | "com.google.Chrome"
-                    ) || id.starts_with("chrome-")
-                })
+                data.lock()
+                    .unwrap()
+                    .app_id
+                    .as_deref()
+                    .is_some_and(chromium_app_id)
             })
     })
+}
+
+pub(crate) fn chromium_app_id(id: &str) -> bool {
+    matches!(
+        id,
+        "chromium"
+            | "chromium-browser"
+            | "org.chromium.Chromium"
+            | "google-chrome"
+            | "google-chrome-stable"
+            | "com.google.Chrome"
+    ) || id.starts_with("chrome-")
 }

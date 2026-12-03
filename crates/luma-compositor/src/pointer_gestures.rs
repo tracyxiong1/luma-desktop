@@ -9,7 +9,12 @@ use smithay::{
         GestureSwipeUpdateEvent,
     },
     output::Output,
+    reexports::wayland_server::{backend::ObjectId, protocol::wl_surface::WlSurface, Resource},
     utils::{Logical, Point, Transform, SERIAL_COUNTER},
+    wayland::{
+        compositor::{get_parent, with_states},
+        shell::xdg::XdgToplevelSurfaceData,
+    },
 };
 
 use crate::{winit::host_delta_to_logical, Luma};
@@ -31,6 +36,62 @@ struct WorkspaceSwipe {
     output: Output,
     revision: u64,
     delta: Point<f64, Logical>,
+}
+
+pub(crate) struct BrowserPinch {
+    surface: ObjectId,
+    delta: Point<f64, Logical>,
+    scale: f64,
+    rotation: f64,
+}
+
+impl BrowserPinch {
+    pub(crate) fn for_surface(surface: &WlSurface) -> Option<Self> {
+        let mut root = surface.clone();
+        while let Some(parent) = get_parent(&root) {
+            root = parent;
+        }
+        let browser = with_states(&root, |states| {
+            states
+                .data_map
+                .get::<XdgToplevelSurfaceData>()
+                .is_some_and(|data| {
+                    data.lock().unwrap().app_id.as_deref().is_some_and(|id| {
+                        crate::ime_gate::chromium_app_id(id)
+                            || matches!(id, "firefox" | "firefox-esr" | "org.mozilla.firefox")
+                            || id.starts_with("firefox-")
+                    })
+                })
+        });
+        browser.then(|| Self {
+            surface: surface.id(),
+            delta: (0.0, 0.0).into(),
+            scale: 1.0,
+            rotation: 0.0,
+        })
+    }
+
+    pub(crate) fn matches(&self, surface: &WlSurface) -> bool {
+        self.surface == surface.id()
+    }
+
+    pub(crate) fn update(&mut self, event: &GesturePinchUpdateEvent) {
+        self.delta += event.delta;
+        self.scale = event.scale;
+        self.rotation += event.rotation;
+    }
+
+    pub(crate) fn reset(self, time: u32) -> Option<GesturePinchUpdateEvent> {
+        // Scale is absolute for the whole gesture. Translation and rotation are
+        // incremental, so undo the deltas delivered to this particular surface.
+        (self.scale != 1.0 || self.delta.x != 0.0 || self.delta.y != 0.0 || self.rotation != 0.0)
+            .then(|| GesturePinchUpdateEvent {
+                time,
+                delta: (-self.delta.x, -self.delta.y).into(),
+                scale: 1.0,
+                rotation: -self.rotation,
+            })
+    }
 }
 
 pub(crate) fn workspace_swipe_direction(delta: Point<f64, Logical>) -> Option<bool> {
@@ -282,6 +343,32 @@ impl Luma {
 #[cfg(test)]
 mod tests {
     use super::*;
+
+    #[test]
+    fn browser_cancellation_resets_absolute_scale_and_reverses_incremental_motion() {
+        let mut pinch = BrowserPinch {
+            surface: ObjectId::null(),
+            delta: (0.0, 0.0).into(),
+            scale: 1.0,
+            rotation: 0.0,
+        };
+        pinch.update(&GesturePinchUpdateEvent {
+            time: 10,
+            delta: (6.0, -4.0).into(),
+            scale: 1.5,
+            rotation: 20.0,
+        });
+        pinch.update(&GesturePinchUpdateEvent {
+            time: 11,
+            delta: (-2.0, 3.0).into(),
+            scale: 1.25,
+            rotation: -5.0,
+        });
+
+        let reset = pinch.reset(12).unwrap();
+        assert_eq!((reset.time, reset.scale, reset.rotation), (12, 1.0, -15.0));
+        assert_eq!(reset.delta, (-4.0, 1.0).into());
+    }
 
     #[test]
     fn workspace_swipe_uses_net_horizontal_displacement() {
