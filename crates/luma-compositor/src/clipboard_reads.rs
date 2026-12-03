@@ -102,7 +102,10 @@ impl CapturedStream {
         self.destinations
             .retain(|target| !receiver_closed(&target.fd));
         if self.destinations.is_empty() {
-            return self.eof && self.retains_prefix;
+            // A later receive can still use this one-shot pipe while the
+            // gesture owns its identity. Wait without draining it.
+            self.source_wake = None;
+            return self.retains_prefix;
         }
         if !self.eof
             && self
@@ -141,7 +144,10 @@ impl CapturedStream {
                 Err(_) => false,
             }
         });
-        !self.destinations.is_empty() || self.eof && self.retains_prefix
+        if self.destinations.is_empty() {
+            self.source_wake = None;
+        }
+        !self.destinations.is_empty() || self.retains_prefix
     }
 
     fn buffer_next(&mut self, bytes: &[u8], now: Instant) {
@@ -306,6 +312,10 @@ impl Luma {
         };
         match StreamRecipient::new(&self.loop_handle, destination) {
             Ok(destination) => {
+                if !stream.eof && stream.source_wake.is_none() {
+                    stream.source_wake =
+                        ClipboardWake::watch(&self.loop_handle, &stream.pipe, Interest::READ);
+                }
                 stream.destinations.push(destination);
                 None
             }
@@ -506,6 +516,22 @@ mod tests {
         let mut output = [0; 10];
         assert_eq!(read(&receiver, &mut output).unwrap(), 10);
         assert_eq!(&output, b"prefixtail");
+        drop(gesture);
+        assert!(!stream.advance(now));
+    }
+
+    #[test]
+    fn an_unfinished_stream_waits_for_a_reader_only_while_the_gesture_is_live() {
+        let now = Instant::now();
+        let (mut stream, writer, gesture) = stream(b"prefix".to_vec());
+        let (first, reader) = target(now);
+        stream.destinations.push(first);
+        assert!(stream.advance(now));
+        drop(reader);
+        assert_eq!(write(&writer, b"tail").unwrap(), 4);
+        assert!(stream.advance(now));
+        assert!(stream.destinations.is_empty());
+        assert_eq!(stream.chunk, b"prefix");
         drop(gesture);
         assert!(!stream.advance(now));
     }

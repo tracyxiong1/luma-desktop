@@ -1,6 +1,7 @@
 #!/usr/bin/env python3
-"""Check that cancelled sensitive reads release their clipboard pipes."""
+"""Check sensitive clipboard pipe lifetime after the recipient cancels a read."""
 import argparse
+import hashlib
 import json
 import os
 from pathlib import Path
@@ -32,7 +33,7 @@ def pipe_ids(pid):
     return pipes
 
 
-def exercise(desk, source, receiver, result):
+def exercise(desk, source, receiver, result, *, protected_retry):
     def activate(client):
         window = wait(lambda: next((item for item in desk.state()['windows']
                                     if item['pid'] == client.process.pid and item['mapped']
@@ -45,7 +46,8 @@ def exercise(desk, source, receiver, result):
         return desk.control.request('metrics')['clipboard_generation']
 
     payload = desk.run / 'payload.txt'
-    text = b'Sensitive transfer still works after cancellation. ' * 2600
+    repeats = 26_000 if protected_retry else 2_600
+    text = b'Sensitive transfer still works after cancellation. ' * repeats
     payload.write_bytes(text)
     activate(source)
     desk.send('key', 'Tab')
@@ -53,11 +55,18 @@ def exercise(desk, source, receiver, result):
     previous = generation()
     source.command('hold-send', MIME)
     source.command('offer', MIME, payload, 'application/x-luma-sensitive', payload)
+    if protected_retry:
+        source.command('send-once')
     selected = wait(lambda: current if (current := generation()) > previous else None,
                     'the sensitive offer becomes current')
     activate(receiver)
     receiver.wait(lambda state: MIME in state['mimes'], 'the Chromium clipboard offer reaches the receiver')
     source.command('sync')
+
+    if protected_retry:
+        exercise_protected_retry(desk, source, receiver, text, result)
+        assert generation() == selected
+        return
 
     core_pid = desk.session['compositor_pid']
     source_pid = source.process.pid
@@ -109,17 +118,63 @@ def exercise(desk, source, receiver, result):
     print(f'{CANCELLED_READS} cancelled reads closed; the next paste delivered {len(text)} bytes', flush=True)
 
 
+def exercise_protected_retry(desk, source, receiver, text, result):
+    core_pid = desk.session['compositor_pid']
+    sender_pipes = pipe_ids(source.process.pid)
+    recipient_pipes = pipe_ids(receiver.process.pid)
+    assert not source.state()['send']['transfers']
+
+    before = receiver.state()['input_serial']
+    desk.send('keydown', 'Control_L')
+    try:
+        control_serial = receiver.wait(lambda state: state['input_serial'] != before and state['input_serial'],
+                                       'the recipient receives the modifier press')
+        desk.send('key', 'v')
+    finally:
+        desk.send('keyup', 'Control_L')
+    source.wait(lambda state: state['send']['active'], 'the protected shortcut requests the held transfer')
+    assert receiver.state()['input_serial'] == control_serial
+    (upstream,) = pipe_ids(source.process.pid) - sender_pipes
+    source.command('resume-send')
+    receiver.wait(lambda state: state['input_serial'] != control_serial, 'the compositor replays the paste key')
+
+    receiver.command('receive', MIME, desk.run / 'cancelled.txt', '1')
+    (downstream,) = pipe_ids(receiver.process.pid) - recipient_pipes
+    wait(lambda: downstream in pipe_ids(core_pid), 'the compositor starts forwarding the capture', 0.5)
+    assert source.state()['send']['transfers'][0]['active'], 'the source must still be streaming'
+    receiver.command('cancel')
+    wait(lambda: downstream not in pipe_ids(core_pid), 'the cancelled destination closes', 0.5)
+    result['upstream_retained_after_cancel'] = upstream in pipe_ids(core_pid)
+
+    destination = desk.run / 'received.txt'
+    receiver.command('receive', MIME, destination, '0')
+    receiver.wait(lambda state: state['receive']['eof'], 'the retried clipboard read reaches EOF')
+    transfers = source.wait(lambda state: not state['send']['active'] and state['send']['transfers'],
+                            'the producer closes its send descriptors')
+    received = destination.read_bytes()
+    result.update(expected_bytes=len(text), expected_sha256=hashlib.sha256(text).hexdigest(),
+                  delivered_bytes=len(received), delivered_sha256=hashlib.sha256(received).hexdigest(),
+                  sends=transfers)
+    assert received == text, f'the retry received {len(received)} of {len(text)} bytes'
+    assert result['upstream_retained_after_cancel']
+    assert len(transfers) == 1 and transfers[0]['done'] and transfers[0]['bytes'] == len(text)
+    assert desk.control.request('metrics')['clipboard_snapshot_formats'] == 0
+    print(f'One source send delivered {len(received)} bytes after the original reader cancelled', flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--remote-input', action='store_true')
+    parser.add_argument('--protected-retry', action='store_true')
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='clipboard-read-cancellation-', dir=ROOT / '.local/verification'))
     print(base, flush=True)
     run, home = base / 'session', base / 'home'
     home.mkdir()
     launch = SESSION['launch']
-    result = {'passed': False, 'remote_input': args.remote_input, 'cancellations': []}
+    result = {'passed': False, 'remote_input': args.remote_input, 'protected_retry': args.protected_retry,
+              'cancellations': []}
     if args.installed_bundle:
         _, bundle, launch = SESSION['installed_launch'](*args.installed_bundle)
         result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'payload')}
@@ -132,7 +187,8 @@ def main():
                   SelectionFixture(binary, session, run, name='recipient', app_id='chromium') as receiver):
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
-                    exercise(SESSION['Desktop'](run, session, control, remote), source, receiver, result)
+                    exercise(SESSION['Desktop'](run, session, control, remote), source, receiver, result,
+                             protected_retry=args.protected_retry)
                 finally:
                     if remote:
                         remote.close(control)
