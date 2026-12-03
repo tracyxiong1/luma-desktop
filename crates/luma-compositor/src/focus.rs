@@ -1,6 +1,6 @@
 use crate::{shell_input::InputOrigin, Luma};
 use smithay::{
-    backend::input::KeyState,
+    backend::input::{KeyState, Keycode},
     desktop::{PopupKind, Window},
     input::{
         keyboard::{KeyboardTarget, KeysymHandle, ModifiersState},
@@ -102,7 +102,12 @@ impl KeyboardTarget<Luma> for KeyboardFocus {
     fn leave(&self, seat: &Seat<Luma>, data: &mut Luma, serial: Serial) {
         data.ime_gate.focus_changed();
         match self {
-            Self::Wayland(surface) => KeyboardTarget::leave(surface, seat, data, serial),
+            Self::Wayland(surface) => {
+                if let Some(copy) = data.clipboard_copy.as_mut() {
+                    copy.left(surface, serial);
+                }
+                KeyboardTarget::leave(surface, seat, data, serial)
+            }
             Self::X11(_, window) => KeyboardTarget::leave(&**window, seat, data, serial),
         }
     }
@@ -120,6 +125,9 @@ impl KeyboardTarget<Luma> for KeyboardFocus {
         }
         match self {
             Self::Wayland(surface) => {
+                if let Some(copy) = data.clipboard_copy.as_mut() {
+                    copy.delivered(surface, key.raw_code(), state, serial);
+                }
                 data.issue_shell_key(
                     seat,
                     surface,
@@ -138,6 +146,13 @@ impl KeyboardTarget<Luma> for KeyboardFocus {
             }
         }
     }
+
+    fn virtual_key_sent(&self, data: &mut Luma, key: Keycode, state: KeyState, serial: Serial) {
+        if let (Self::Wayland(surface), Some(copy)) = (self, data.clipboard_copy.as_mut()) {
+            copy.delivered(surface, key, state, serial);
+        }
+    }
+
     fn modifiers(
         &self,
         seat: &Seat<Luma>,

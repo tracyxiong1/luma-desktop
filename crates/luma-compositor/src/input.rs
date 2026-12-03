@@ -107,6 +107,7 @@ impl Luma {
                     code: event.key_code(),
                     state: event.state(),
                     time: Event::time_msec(&event),
+                    source: self.remote_input.input_source(),
                     origin,
                     gesture,
                 });

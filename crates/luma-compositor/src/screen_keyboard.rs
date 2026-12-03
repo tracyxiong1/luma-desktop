@@ -406,11 +406,13 @@ impl Luma {
             )
         };
         self.screen_keyboard.modifiers = Modifiers::default();
+        let source = self.remote_input.input_source();
         let mut send = |key: u16, state| {
             self.receive_ime_key(KeyEvent {
                 code: keycode(key),
                 state,
                 time,
+                source,
                 origin: None,
                 gesture: None,
             });

@@ -3,6 +3,7 @@
 
 mod applications;
 mod background_effect;
+mod clipboard_copy;
 mod clipboard_history;
 mod color_management;
 mod control;

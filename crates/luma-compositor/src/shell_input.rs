@@ -897,6 +897,7 @@ mod shortcut_tests {
                 KeyState::Released
             },
             time: 0,
+            source: origin.map(|origin| origin.source),
             origin,
             gesture: input.observe(origin, GestureKind::Key, code, pressed),
         }

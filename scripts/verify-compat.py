@@ -1,7 +1,7 @@
 #!/usr/bin/env python3
 """Cross-toolkit input and clipboard through native XTest or authenticated RFB."""
 import argparse
-from contextlib import ExitStack
+from contextlib import contextmanager, ExitStack
 import hashlib
 import json
 import os
@@ -38,6 +38,8 @@ parser.add_argument('--gtk-paste-source-delay-ms', type=int, default=0,
                     help='hold GTK stopped for this long after Chromium requests clipboard data')
 parser.add_argument('--gtk-paste-source-exit', action='store_true',
                     help='after the compatibility checks, exit GTK during a pending Chromium paste')
+parser.add_argument('--gtk-copy-on-switch', action='store_true',
+                    help='finish a GTK copy or cut after focus switches to Chromium')
 args = parser.parse_args()
 if args.gtk_paste_rounds < 1:
     parser.error('--gtk-paste-rounds must be positive')
@@ -51,6 +53,8 @@ if args.gtk_paste_source_delay_ms and not args.gtk_paste_trace:
     parser.error('--gtk-paste-source-delay-ms requires --gtk-paste-trace')
 if args.gtk_paste_source_exit and not args.gtk_paste_trace:
     parser.error('--gtk-paste-source-exit requires --gtk-paste-trace')
+if args.gtk_copy_on_switch and not args.gtk_paste_trace:
+    parser.error('--gtk-copy-on-switch requires --gtk-paste-trace')
 kind = 'compat-rfb' if args.remote_input else 'compat'
 run = ROOT / '.local/verification' / f"{kind}-{time.strftime('%Y%m%d-%H%M%S')}-{os.getpid()}"
 result = {'scope': 'One isolated software output; GTK 3, Qt Quick and sandboxed Chromium',
@@ -59,6 +63,7 @@ result = {'scope': 'One isolated software output; GTK 3, Qt Quick and sandboxed 
           'gtk_paste_output_cycle': args.gtk_paste_output_cycle,
           'gtk_paste_reconnect': args.gtk_paste_reconnect,
           'gtk_paste_source_delay_ms': args.gtk_paste_source_delay_ms,
+          'gtk_copy_on_switch': args.gtk_copy_on_switch,
           'verifier_sha256': hashlib.sha256(Path(__file__).read_bytes()).hexdigest()}
 product, bundle = ROOT, None
 launcher = [str(ROOT/'scripts/run-session.sh'), '--profile', args.profile]
@@ -101,6 +106,7 @@ def trace_lines(client, offset):
 
 SET_SELECTION = re.compile(r'\.set_selection\(wl_data_source([@#]\d+),')
 RECEIVE_SELECTION = re.compile(r'wl_data_offer([@#]\d+)\.receive\("([^"]+)"')
+CHROME_SELECTION = re.compile(r'wl_data_device[@#]\d+\.selection\((wl_data_offer[@#]\d+|nil)\)')
 DECODER = json.JSONDecoder()
 
 
@@ -246,18 +252,50 @@ try:
             return wait(lambda: current if (current := control.request('metrics')['clipboard_generation']) > generation
                         else None, 'client owns clipboard')
 
-        def paste_with_stopped_source(chrome_window, source, generation, gesture, text, *, exit_source=False):
+        @contextmanager
+        def stopped_gtk(source):
             assert source['pid'] == session['gtk_pid']
-            pid = source['pid']
-            source_stat = Path(f'/proc/{pid}/stat')
+            source_stat = Path(f"/proc/{source['pid']}/stat")
+            descriptor = os.pidfd_open(source['pid'])
+            try:
+                signal.pidfd_send_signal(descriptor, signal.SIGSTOP)
+                wait(lambda: source_stat.read_text().rsplit(') ', 1)[1][0] == 'T', 'the owned GTK source is stopped')
+                yield descriptor
+            finally:
+                try:
+                    signal.pidfd_send_signal(descriptor, signal.SIGCONT)
+                except ProcessLookupError:
+                    pass
+                os.close(descriptor)
+
+        def copy_after_switch(gtk, chrome, shortcut, *, while_suspended=None):
+            generation = control.request('metrics')['clipboard_generation']
+            ev('key', 'ctrl+a')
+            gtk_offset = (run/'gtk.log').stat().st_size
+            with stopped_gtk(gtk):
+                ev('key', shortcut)
+                chromium_offset = (run/'chromium.log').stat().st_size
+                activate(chrome)
+                wait(lambda: any(CHROME_SELECTION.search(line) for line in trace_lines('chromium', chromium_offset)),
+                     'Chromium receives the previous clipboard on focus')
+                chromium_offset = (run/'chromium.log').stat().st_size
+                assert control.request('metrics')['clipboard_generation'] == generation, 'GTK has not handled the copy'
+                alternative = while_suspended() if while_suspended else None
+
+            def published_request():
+                trace = '\n'.join(trace_lines('gtk', gtk_offset))
+                match = re.search(r'\.set_selection\(wl_data_source[@#]\d+, (\d+)\)', trace)
+                return int(match[1]) if match else None
+
+            serial = wait(published_request, 'GTK sends its selection request after the focus switch')
+            return generation, serial, chromium_offset, alternative
+
+        def paste_with_stopped_source(chrome_window, source, generation, gesture, text, *, exit_source=False):
             snapshot = paste_progress['delayed_source'] = {'requested_delay_ms': args.gtk_paste_source_delay_ms}
             sources = SET_SELECTION.findall('\n'.join(trace_lines('gtk', paste_progress['offsets']['gtk'])))
             assert sources, 'GTK advertises a clipboard source before suspension'
             source_send = f'wl_data_source{sources[-1]}.send('
-            descriptor = os.pidfd_open(pid)
-            try:
-                signal.pidfd_send_signal(descriptor, signal.SIGSTOP)
-                wait(lambda: source_stat.read_text().rsplit(') ', 1)[1][0] == 'T', 'the owned GTK source is stopped')
+            with stopped_gtk(source) as descriptor:
                 gtk_offset = (run/'gtk.log').stat().st_size
                 chromium_offset = (run/'chromium.log').stat().st_size
                 gesture()
@@ -272,7 +310,7 @@ try:
                 time.sleep(args.gtk_paste_source_delay_ms / 1000)
                 requests = pending_requests()
                 snapshot.update(waited_ms=round((time.monotonic()-started)*1000), requests=requests)
-                assert source_stat.read_text().rsplit(') ', 1)[1][0] == 'T'
+                assert Path(f"/proc/{source['pid']}/stat").read_text().rsplit(') ', 1)[1][0] == 'T'
                 assert not any(source_send in line for line in trace_lines('gtk', gtk_offset))
                 assert not window('Luma Chromium | ' + text), 'the suspended source has not provided pasted bytes'
                 assert any(w['id'] == chrome_window and w['active'] for w in windows())
@@ -280,12 +318,6 @@ try:
                 if exit_source:
                     snapshot['before_exit_chromium_offset'] = (run/'chromium.log').stat().st_size
                     signal.pidfd_send_signal(descriptor, signal.SIGKILL)
-            finally:
-                try:
-                    signal.pidfd_send_signal(descriptor, signal.SIGCONT)
-                except ProcessLookupError:
-                    pass
-                os.close(descriptor)
             return snapshot
 
         def click_widget(kind, title, name):
@@ -337,8 +369,22 @@ try:
             if not index:
                 capture(session['display'], session['xauthority'], run / 'gtk.png')
             paste_progress['step'] = 'publish GTK clipboard'
-            generation = copy_selection()
             paste_details = {}
+            if args.gtk_copy_on_switch:
+                shortcut = 'ctrl+x' if index % 2 else 'ctrl+c'
+                prior, serial, offset, _ = copy_after_switch(gtk, chrome, shortcut)
+                paste_details['copy_after_switch'] = dict(shortcut=shortcut, request_serial=serial)
+                wait(lambda: any(match[1] != 'nil' for line in trace_lines('chromium', offset)
+                                 if (match := CHROME_SELECTION.search(line))),
+                     'Chromium receives the delayed GTK offer')
+                generation = wait(lambda: current if (current := control.request('metrics')['clipboard_generation'])
+                                  > prior else None, 'the delayed copy publishes after switching')
+                limit = 2 if index else 1  # GTK may retire its old source before publishing the new one.
+                assert generation <= prior + limit, 'GTK duplicate requests publish at most one selection'
+                if shortcut == 'ctrl+x':
+                    wait(lambda: not client_state('gtk').get('text'), 'the GTK source completes the cut')
+            else:
+                generation = copy_selection()
             if args.gtk_paste_output_cycle:
                 paste_progress['step'] = 'apply output scale with GTK owning the clipboard'
                 before = output()
@@ -346,10 +392,12 @@ try:
                 paste_details.update(copy_scale=before['scale'], paste_scale=current['scale'],
                                      output_configuration=current['configuration_id'], gtk_window=source_id)
                 paste_progress['output'] = paste_details
-                assert any(w['id'] == source_id and w['active'] for w in windows())
+                active_id = chromium_identity[0] if args.gtk_copy_on_switch else source_id
+                assert any(w['id'] == active_id and w['active'] for w in windows())
                 assert control.request('metrics')['clipboard_generation'] == generation
             paste_progress['step'] = 'activate Chromium'
-            activate(chrome)
+            if not args.gtk_copy_on_switch:
+                activate(chrome)
             if args.gtk_paste_reconnect:
                 paste_progress['step'] = 'retire the RFB lease with Control held in Chromium'
                 remote.input('keydown', 'Control_L')
@@ -414,15 +462,35 @@ try:
         record('GTK input and GTK -> Chromium clipboard' if remote else 'native GTK input and GTK -> Chromium clipboard',
                text=text, browser_sandbox_disabled=False)
 
-        ev('key', 'ctrl+a')
         text = 'Chromium-to-Qt'
-        type_text(text, paced=True)
-        wait(lambda: window('Luma Chromium | ' + text), 'Chromium real input')
-        copy_selection()
+
+        def copy_from_chromium():
+            ev('key', 'ctrl+a')
+            type_text(text, paced=True)
+            wait(lambda: window('Luma Chromium | ' + text), 'Chromium real input')
+            return copy_selection()
+
+        if args.gtk_copy_on_switch:
+            paste_progress = dict(step='a newer foreground copy supersedes the delayed GTK copy',
+                                  offsets={name: (run/f'{name}.log').stat().st_size for name in ('gtk', 'chromium')})
+            activate(gtk)
+            click_widget('gtk', 'Luma GTK Probe', 'entry')
+            ev('key', 'ctrl+a')
+            type_text('Superseded-GTK-copy', paced=True)
+            wait(lambda: client_state('gtk').get('text') == 'Superseded-GTK-copy', 'the GTK editor holds the old text')
+            before, serial, _, latest = copy_after_switch(gtk, chrome, 'ctrl+c', while_suspended=copy_from_chromium)
+            assert latest > before
+        else:
+            copy_from_chromium()
         activate(qt)
         ev('mousemove', qt['x'] + 100, qt['y'] + 180, 'click', 1, 'key', 'ctrl+a', 'ctrl+v')
         wait(lambda: (run / 'input.txt').exists() and (run / 'input.txt').read_text() == text, 'Chromium to Qt clipboard')
         record('Chromium input and Chromium -> Qt clipboard', text=text)
+        if args.gtk_copy_on_switch:
+            assert control.request('metrics')['clipboard_generation'] == latest
+            record('the delayed GTK request cannot replace a newer foreground copy',
+                   rejected_request_serial=serial, before=before, latest=latest, pasted=text)
+            paste_progress = None
 
         activate(gtk)
         click_widget('gtk', 'Luma GTK Probe', 'dialog_button')

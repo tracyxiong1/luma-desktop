@@ -32,6 +32,7 @@ impl Luma {
     }
 
     pub(crate) fn quarantine_seat(&mut self, remember_remote_focus: bool) {
+        self.clipboard_copy = None;
         self.screen_keyboard.quarantine();
         self.grouped_work.reset_press();
         self.cancel_work_rail_keyboard();

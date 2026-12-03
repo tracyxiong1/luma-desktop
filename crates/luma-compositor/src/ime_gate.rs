@@ -21,7 +21,7 @@ use smithay::{
     },
 };
 
-use crate::{focus::KeyboardFocus, shell_input::F10_EVDEV, Luma};
+use crate::{focus::KeyboardFocus, remote_input::InputSource, shell_input::F10_EVDEV, Luma};
 
 const MAX_KEYS: usize = 128;
 const WAIT_LIMIT: Duration = Duration::from_secs(1);
@@ -33,6 +33,7 @@ pub struct KeyEvent {
     pub code: Keycode,
     pub state: KeyState,
     pub time: u32,
+    pub source: Option<InputSource>,
     pub origin: Option<crate::shell_input::InputOrigin>,
     pub gesture: Option<crate::shell_gestures::GestureEdge<crate::shell_input::InputOrigin>>,
 }
@@ -244,7 +245,17 @@ impl Luma {
                     event.state,
                     serial,
                     event.time,
-                    |_, _, _| FilterResult::Forward,
+                    |state, modifiers, keysym| {
+                        if event.state == KeyState::Pressed {
+                            state.remember_clipboard_copy(
+                                &keyboard,
+                                event.source,
+                                modifiers,
+                                keysym,
+                            );
+                        }
+                        FilterResult::Forward
+                    },
                 );
             },
         );
@@ -405,6 +416,7 @@ impl Luma {
     }
 
     pub fn release_host_keys(&mut self) {
+        self.clipboard_copy = None;
         self.overview_host_focus_lost();
         self.launch_intents.revoke_foreground();
         let dock_return = self.dock_context_return();
@@ -439,6 +451,7 @@ impl Luma {
                 code,
                 state: KeyState::Released,
                 time: self.start_time.elapsed().as_millis() as u32,
+                source: None,
                 origin: None,
                 gesture: None,
             });
@@ -484,6 +497,7 @@ impl Luma {
                         // Cancellation cleanup must not authorize a new action
                         // if the receiving focus has changed in the meantime.
                         self.forward_key(KeyEvent {
+                            source: None,
                             origin: None,
                             gesture: None,
                             ..event

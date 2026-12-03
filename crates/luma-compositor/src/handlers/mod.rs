@@ -14,8 +14,8 @@ use smithay::input::{Seat, SeatHandler, SeatState};
 use smithay::reexports::wayland_server::protocol::{
     wl_data_source::WlDataSource, wl_surface::WlSurface,
 };
-use smithay::reexports::wayland_server::Resource;
-use smithay::utils::{Logical, Point};
+use smithay::reexports::wayland_server::{backend::ObjectId, Resource};
+use smithay::utils::{Logical, Point, Serial};
 use smithay::wayland::output::OutputHandler;
 use smithay::wayland::seat::WaylandFocus;
 use smithay::wayland::selection::data_device::{
@@ -73,6 +73,15 @@ smithay::delegate_cursor_shape!(Luma);
 impl SelectionHandler for Luma {
     type SelectionUserData = SelectionOwner;
 
+    fn allow_unfocused_clipboard_selection(
+        &self,
+        seat: &Seat<Self>,
+        device: &ObjectId,
+        serial: Serial,
+    ) -> bool {
+        seat == &self.seat && self.allow_delayed_clipboard_copy(device, serial)
+    }
+
     fn new_selection(
         &mut self,
         target: SelectionTarget,
@@ -85,6 +94,7 @@ impl SelectionHandler for Luma {
         let mimes = source.map(|source| source.mime_types());
         match target {
             SelectionTarget::Clipboard => {
+                self.clipboard_copy = None;
                 self.clipboard_generation += 1;
                 self.observe_history_selection(mimes.as_deref());
                 self.observe_remote_clipboard_selection(mimes.as_deref());
@@ -97,7 +107,16 @@ impl SelectionHandler for Luma {
     fn selection_source_destroyed(&mut self, target: SelectionTarget, source: SelectionSource) {
         let seat = self.seat.clone();
         if clear_destroyed_client_selection(&self.display_handle, &seat, target, &source) {
+            let copy = if target == SelectionTarget::Clipboard {
+                self.clipboard_copy
+                    .take_if(|copy| copy.retired_own_source(&source, self.clipboard_generation))
+            } else {
+                None
+            };
             self.new_selection(target, None, seat);
+            if let Some(copy) = copy {
+                self.clipboard_copy = Some(copy);
+            }
         }
     }
 
