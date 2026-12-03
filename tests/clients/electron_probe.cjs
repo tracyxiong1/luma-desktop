@@ -21,9 +21,17 @@ const document = `<!doctype html>
 <script>
   const editor = document.querySelector('textarea');
   const events = [];
-  for (const type of ['keydown', 'keyup', 'compositionstart', 'compositionupdate', 'compositionend', 'input']) {
+  for (const type of [
+    'keydown', 'keyup', 'compositionstart', 'compositionupdate', 'compositionend', 'beforeinput', 'input',
+    'select', 'selectionchange',
+  ]) {
     editor.addEventListener(type, event => {
-      events.push({type, key: event.key ?? null, data: event.data ?? null, trusted: event.isTrusted});
+      events.push({
+        type, key: event.key ?? null, data: event.data ?? null, trusted: event.isTrusted,
+        inputType: event.inputType ?? null, length: editor.value.length,
+        timeStamp: event.timeStamp,
+        selectionStart: editor.selectionStart, selectionEnd: editor.selectionEnd,
+      });
       if (events.length > 64) events.shift();
     });
   }

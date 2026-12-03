@@ -76,10 +76,10 @@ def focus_editor(desk, title, state):
         raise
 
 
-def exercise(desk, electron, backend, record, product):
+def exercise(desk, electron, backend, record, product, *, ime=True):
     title = 'org.luma.ElectronProbe.' + backend
     desktop_id = title + '.desktop'
-    window, state = open_probe(desk, electron, backend, title, ime=True)
+    window, state = open_probe(desk, electron, backend, title, ime=ime)
     editor = state()
     (desk.run/(title+'-mapped.json')).write_text(json.dumps(window, indent=2)+'\n')
     application = wait(lambda: next((row for row in desk.state()['applications']
@@ -101,6 +101,8 @@ def exercise(desk, electron, backend, record, product):
         wait(lambda: state().get('text') == '', 'Electron clears the initial text')
     record('the real editor can be focused and receives ordered Latin input', backend=backend, trials=trials)
 
+    if not ime:
+        return
     desk.send('key', 'ctrl+space')
     for key in 'nihao':
         if desk.remote:
@@ -142,7 +144,7 @@ def exercise_clipboard(desk, electron, client, result, record):
     result['electron']['app_id'] = target['app_id']
     assert target['app_id'] == title
     producer = wait(lambda: desk.window('Luma Selection Probe'), 'the Wayland source window maps')
-    original = 'x'
+    original = 'ascii'
     preferred = desk.run/'preferred-text'
     alternate = desk.run/'alternate-text'
     checks = result['paste_cases'] = []
@@ -168,10 +170,15 @@ def exercise_clipboard(desk, electron, client, result, record):
                     if row['source_generation'] == generation]
 
         focus_editor(desk, title, state)
-        desk.send('key', 'ctrl+a', 'BackSpace')
-        wait(lambda: state().get('text') == '', 'the Electron editor is ready for new text')
-        desk.send('key', original)
-        wait(lambda: state().get('text') == original, 'the Electron editor receives the original character')
+        previous = state()['text']
+        if previous:
+            desk.send('key', 'ctrl+a')
+            wait(lambda: (editor := state()).get('selectionStart') == 0
+                 and editor.get('selectionEnd') == len(previous), 'the previous paste is selected')
+            desk.send('key', 'BackSpace')
+            wait(lambda: state().get('text') == '', 'the previous paste has been cleared')
+        desk.send('key', *original)
+        wait(lambda: state().get('text') == original, 'the Electron editor receives the original text')
         desk.send('key', 'ctrl+a')
         wait(lambda: (editor := state()).get('selectionStart') == 0
              and editor.get('selectionEnd') == len(original), 'the full original text is selected')
@@ -214,11 +221,15 @@ def main():
     parser.add_argument('--backend', choices=('wayland', 'x11', 'both'), default='both')
     parser.add_argument('--clipboard-alternate', action='store_true',
                         help='exercise sensitive clipboard formats in a real Wayland Electron editor')
+    parser.add_argument('--latin-only', action='store_true',
+                        help='check physical Latin keys in Wayland Electron with the input method disabled')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--profile', choices=('debug', 'release'), default='release')
     args = parser.parse_args()
     if args.clipboard_alternate and args.backend != 'wayland':
         parser.error('--clipboard-alternate requires --backend wayland')
+    if args.latin_only and (args.backend != 'wayland' or args.clipboard_alternate):
+        parser.error('--latin-only requires --backend wayland without --clipboard-alternate')
     electron = args.electron.resolve(strict=True)
     prefix = 'electron-clipboard-' if args.clipboard_alternate else 'electron-ime-'
     base = Path(tempfile.mkdtemp(prefix=prefix, dir=ROOT/'.local/verification'))
@@ -229,7 +240,8 @@ def main():
     identities = [path_identity(path) for path in references]
     with electron.open('rb') as stream:
         binary_sha256 = hashlib.file_digest(stream, 'sha256').hexdigest()
-    result = dict(passed=False, checks=[], remote=args.remote, electron_sha256=binary_sha256,
+    ime = not (args.clipboard_alternate or args.latin_only)
+    result = dict(passed=False, checks=[], remote=args.remote, ime=ime, electron_sha256=binary_sha256,
                   profile=args.profile, source_sha256={
         str(file.relative_to(ROOT)): hashlib.sha256(file.read_bytes()).hexdigest()
         for file in (PROBE, Path(__file__).resolve(), ROOT/'scripts/run-session.py',
@@ -247,7 +259,7 @@ def main():
 
     try:
         args_session = ('--profile', args.profile)
-        if not args.clipboard_alternate:
+        if ime:
             args_session += ('--with-ime', '--with-x11', '--with-x11-ime')
         with launch(run, home, None, remote=args.remote, demo=not args.clipboard_alternate,
                     extra_args=args_session,
@@ -263,7 +275,7 @@ def main():
                             exercise_clipboard(desktop, electron, client, result, record)
                     else:
                         for backend in ('wayland', 'x11') if args.backend == 'both' else (args.backend,):
-                            exercise(desktop, electron, backend, record, product)
+                            exercise(desktop, electron, backend, record, product, ime=ime)
                 finally:
                     if peer is not None:
                         assert peer.close(control)['phase'] == 'fenced'
