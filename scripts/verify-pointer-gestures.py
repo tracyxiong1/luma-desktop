@@ -852,7 +852,8 @@ def exercise_browser_pinch(binary, engine, control, run, move, click, keys, send
                                             events=cancelled_events, reset_update=len(kinds) == 4, passed=restored))
         record(f'{trigger} cancels the original browser pinch and suppresses its stale update and end')
 
-        next_scale = .75 if after['scale'] * .75 >= 1 else 1.25
+        # Firefox can snap a zoom close to 1x back to its default on commit.
+        next_scale = .75 if trigger == 'pointer_leave' else 1.25
         send('begin', kind='pinch', fingers=2)
         pinch(next_scale)
         send('end', kind='pinch', cancelled=False)
