@@ -235,6 +235,8 @@ LUMA_QT_RUNTIME_PREFIX=/absolute/path/to/runtime scripts/run-session.sh --with-d
 
 在已有 Wayland 会话中，可用 `scripts/run-session.sh --host-wayland /path/to/wayland-0 --with-demo` 将 Luma 嵌套在指定宿主套接字上。宿主提供触控板手势时，应用可以接收滑动和捏合。在多工作区的桌面空白区域，三指横滑后抬手可切换到相邻工作区。[输入和验证范围](docs/verification/2026-11-20-m1-pointer-gestures.md)
 
+`scripts/verify-live-touchpad.py` 在独立会话内引导实体触控板操作，记录应用收到的手势与工作区变化。[验收入口与操作说明](docs/verification/2026-12-04-m1-live-touchpad-verifier.md)
+
 宿主提供高分辨率滚轮数据或触控板逐轴停止信号时，嵌套会话会把这些信息传给应用。反向滚动同时处理逻辑增量与物理方向标记。[嵌套滚动验证](docs/verification/2026-11-22-m0-nested-wayland-scroll.md)
 
 Wayland 宿主提供直接触摸时，Luma 会把接触、移动和释放送给应用。切换工作区、宿主失焦或锁屏会取消当前触摸序列。[直接触摸验证](docs/verification/2026-11-20-m5-native-touch.md)
