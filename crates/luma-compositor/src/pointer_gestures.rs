@@ -8,7 +8,7 @@ use smithay::{
     input::pointer::{
         GestureHoldBeginEvent, GestureHoldEndEvent, GesturePinchBeginEvent, GesturePinchEndEvent,
         GesturePinchUpdateEvent, GestureSwipeBeginEvent, GestureSwipeEndEvent,
-        GestureSwipeUpdateEvent, PointerHandle, PointerTarget,
+        GestureSwipeUpdateEvent, MotionEvent, PointerHandle, PointerTarget,
     },
     output::Output,
     reexports::{
@@ -25,7 +25,7 @@ use smithay::{
     },
 };
 
-use crate::{winit::host_delta_to_logical, Luma};
+use crate::{pointer_focus::PointerFocus, winit::host_delta_to_logical, Luma};
 
 #[cfg(feature = "gesture-test-host")]
 pub(crate) mod test_host;
@@ -63,6 +63,7 @@ pub(crate) struct DeferredPinchEnd {
     started: Instant,
     timer: Option<RegistrationToken>,
     final_update: Option<GesturePinchUpdateEvent>,
+    pointer_motion: bool,
 }
 
 impl BrowserPinch {
@@ -312,6 +313,59 @@ impl Luma {
         self.interrupt_finger_scroll();
     }
 
+    pub(crate) fn defer_chromium_pinch_motion(
+        &mut self,
+        pointer: &PointerHandle<Self>,
+        focus: Option<&PointerFocus>,
+        event: &MotionEvent,
+    ) -> bool {
+        if self
+            .deferred_pinch_end
+            .as_ref()
+            .is_some_and(|pending| pending.pointer_motion)
+        {
+            pointer.set_location(event.location);
+            self.needs_redraw = true;
+            return true;
+        }
+        if !self
+            .host_pointer_gesture
+            .as_ref()
+            .is_some_and(|gesture| gesture.kind == Kind::Pinch)
+            || !self.browser_pinch.as_ref().is_some_and(|pinch| {
+                !pinch.firefox
+                    && pinch.scale >= CHROMIUM_STAGED_RESET_MIN_SCALE
+                    && focus.is_none_or(|focus| !pinch.matches(&focus.surface))
+            })
+            || pointer.is_grabbed()
+        {
+            return false;
+        }
+        if !self.defer_browser_host_cancel(pointer, event.time) {
+            return false;
+        }
+        self.host_pointer_gesture = None;
+        let Some(pending) = self.deferred_pinch_end.as_mut() else {
+            return false;
+        };
+        // Keep the cursor at the hardware position. Chromium still needs its
+        // original Wayland target for the second viewport restoration frame.
+        pending.pointer_motion = true;
+        pointer.set_location(event.location);
+        self.needs_redraw = true;
+        true
+    }
+
+    pub(crate) fn finish_deferred_pointer_motion(&mut self) {
+        if self
+            .deferred_pinch_end
+            .as_ref()
+            .is_some_and(|pending| pending.pointer_motion)
+        {
+            self.finish_deferred_pinch_end(None);
+        }
+    }
+
     pub(crate) fn finish_deferred_pinch_end(&mut self, leave: Option<(&WlSurface, Serial)>) {
         let Some(pending) = self
             .deferred_pinch_end
@@ -322,11 +376,11 @@ impl Luma {
         if let Some(timer) = pending.timer {
             self.loop_handle.remove(timer);
         }
+        let time = pending
+            .reset_time
+            .wrapping_add(pending.started.elapsed().as_millis() as u32);
         if pending.surface.is_alive() {
             let seat = self.seat.clone();
-            let time = pending
-                .reset_time
-                .wrapping_add(pending.started.elapsed().as_millis() as u32);
             if let Some(mut update) = pending.final_update {
                 update.time = time;
                 PointerTarget::<Luma>::gesture_pinch_update(&pending.surface, &seat, self, &update);
@@ -342,6 +396,28 @@ impl Luma {
                     cancelled: true,
                 },
             );
+        }
+        // A leave callback already belongs to a motion being delivered by
+        // Smithay. Replay only when outside that callback and its pointer lock.
+        if pending.pointer_motion && leave.is_none() {
+            if let Some(pointer) = self.seat.get_pointer() {
+                let location = pointer.current_location();
+                let focus = if self.cursor.inside {
+                    self.surface_under(location)
+                } else {
+                    None
+                };
+                pointer.motion(
+                    self,
+                    focus,
+                    &MotionEvent {
+                        location,
+                        serial: SERIAL_COUNTER.next_serial(),
+                        time,
+                    },
+                );
+                pointer.frame(self);
+            }
         }
     }
 
@@ -401,6 +477,7 @@ impl Luma {
             started,
             timer,
             final_update,
+            pointer_motion: false,
         });
         if timer.is_none() {
             self.finish_deferred_pinch_end(None);

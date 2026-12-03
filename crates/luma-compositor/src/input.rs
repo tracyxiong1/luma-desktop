@@ -161,16 +161,19 @@ impl Luma {
                 let under = self.surface_under(pos);
                 self.move_xwayland_file_drag(pos, serial, event.time_msec());
 
-                pointer.motion(
-                    self,
-                    under,
-                    &MotionEvent {
-                        location: pos,
-                        serial,
-                        time: event.time_msec(),
-                    },
-                );
-                pointer.frame(self);
+                let motion = MotionEvent {
+                    location: pos,
+                    serial,
+                    time: event.time_msec(),
+                };
+                if !self.defer_chromium_pinch_motion(
+                    &pointer,
+                    under.as_ref().map(|(focus, _)| focus),
+                    &motion,
+                ) {
+                    pointer.motion(self, under, &motion);
+                    pointer.frame(self);
+                }
                 self.needs_redraw |= self.host_cursor_icon() != cursor_before_motion;
             }
             InputEvent::PointerButton { event, .. } => {
@@ -187,6 +190,7 @@ impl Luma {
                 );
             }
             InputEvent::PointerAxis { event, .. } => {
+                self.finish_deferred_pointer_motion();
                 let source = event.source();
 
                 let horizontal_axis = event.amount(Axis::Horizontal);

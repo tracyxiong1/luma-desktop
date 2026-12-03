@@ -1307,12 +1307,12 @@ pub fn init_winit(
                 WinitEvent::PointerGesture(event) => state.host_pointer_gesture(event, host_scale),
                 WinitEvent::CursorLeft => {
                     state.retire_dock_pointer();
+                    state.needs_redraw |= state.cursor.surface().is_some();
+                    state.cursor.inside = false;
                     state.cancel_host_pointer_gesture();
                     state.end_finger_scroll_delivery();
                     state.scrolling.cancel_sequence();
                     state.grouped_work.cancel_rail_input();
-                    state.needs_redraw |= state.cursor.surface().is_some();
-                    state.cursor.inside = false;
                 }
                 WinitEvent::HostKeyboard(event) => state.observe_native_host_keyboard(event),
                 WinitEvent::Focus(false) => {

@@ -23,7 +23,7 @@ from profile_record import write_private_json
 from releasectl import Releases
 from session_profile import SessionProfile
 from validation import path_identity, wait
-from validation_dock import activate_window_menu
+from validation_dock import activate_window, activate_window_menu
 from x11_test_client import X11Windows
 
 ROOT = Path(__file__).resolve().parents[1]
@@ -714,7 +714,7 @@ def browser_pinch_command(binary, home, engine):
             '--disable-component-update', '--window-size=640,480', f'--user-data-dir={profile}', '--app='+page]
 
 
-def exercise_browser_pinch(binary, engine, control, run, move, click, keys, send, result, record, *,
+def exercise_browser_pinch(binary, engine, control, run, launch_click_probe, move, click, keys, send, result, record, *,
                            matrix=False, split_cancel=False, cancel_boundaries=False, check_clock=False,
                            clamp_probe=False):
     def read_state(file):
@@ -791,8 +791,11 @@ def exercise_browser_pinch(binary, engine, control, run, move, click, keys, send
     def pinch(scale):
         send('pinch', x=0, y=0, scale=scale, rotation=0)
 
+    def pointer_window():
+        return control.request('metrics')['pointer_window']
+
     def over_browser():
-        return control.request('metrics')['pointer_window'] == original['id']
+        return pointer_window() == original['id']
 
     x, y = original['x'] + original['width']/2, original['y'] + original['height']*.68
     click(x, y)
@@ -1014,6 +1017,55 @@ def exercise_browser_pinch(binary, engine, control, run, move, click, keys, send
                 wait(over_browser, 'pointer returns after the deferred end was sent')
             boundaries.append(dict(boundary=boundary, interval_ms=elapsed, events=wire))
             record(f'{boundary} sends the pending browser cancellation once before continuing')
+
+        if engine == 'chromium':
+            document += 1
+            keys('key', 'r')
+            viewport(1, document=document)
+            target, target_log = launch_click_probe()
+
+            def dock_input(*actions):
+                if actions[0] == 'mousemove':
+                    assert actions[3:] == ('click', 1), actions
+                    click(*actions[1:3])
+                else:
+                    keys(*actions)
+
+            activate_window(control, run, target['id'], dock_input, overflow='keyboard')
+            point = (target['x']+target['width']/2, target['y']+target['height']/2)
+            move(*point)
+            wait(lambda: pointer_window() == target['id'], 'pointer hits the Wayland click probe')
+            for px, py in ((.25, .5), (.75, .5), (.5, .25), (.5, .8)):
+                move(original['x']+original['width']*px, original['y']+original['height']*py)
+                try:
+                    wait(over_browser, 'pointer hits the browser beside the probe', .3)
+                    break
+                except AssertionError:
+                    continue
+            else:
+                raise AssertionError('the click probe must leave some of the browser exposed')
+            offset = len(trace.read_text(errors='replace'))
+            send('begin', kind='pinch', fingers=2)
+            pinch(1.5)
+            viewport(1.5, document=document)
+            probe_offset = len(target_log.read_text())
+            move(*point, after=tuple(dict(operation='button', pressed=pressed) for pressed in (True, False)))
+            buttons = wait(lambda: lines if len(lines := re.findall(
+                r'^button .+$', target_log.read_text()[probe_offset:], re.MULTILINE)) >= 2 else None,
+                'the Wayland probe receives both edges immediately after moving')
+            assert buttons == ['button 272 1', 'button 272 0'], buttons
+            time.sleep(.12)
+            wire = events(offset)
+            assert [kind for kind, _ in wire] == ['begin', 'update', 'update', 'update', 'end'], wire
+            assert wire[-1][1].endswith(', 1'), wire
+            elapsed = (int(wire[-1][1].split(', ')[1]) - int(wire[2][1].split(', ')[0])) % 2**32
+            assert elapsed < 50, (elapsed, wire)
+            browser_trace = trace.read_text(errors='replace')[offset:]
+            assert re.search(r'\.end\([^\n]+, 1\).*wl_pointer[#@]\d+\.leave\(', browser_trace, re.DOTALL)
+            assert not re.search(r'wl_pointer[#@]\d+\.button\(', browser_trace)
+            boundaries.append(dict(boundary='click_after_pointer_leave', interval_ms=elapsed, events=wire,
+                                   probe=str(target_log.relative_to(run.parent)), buttons=buttons))
+            record('a click before the Chromium reset timer ends goes to the new Wayland client')
 
 
 def exercise_scroll_lock(control, run, commands, app_log, window, move, send, native_keyboard, result, record):
@@ -1284,17 +1336,18 @@ def verify(args, product, launcher, build_profile, bundle=None):
             assert state()['active'] == '1' and len(state()['entries']) == 3
             sequence = 0
 
-            def send(operation, *, before=(), **fields):
+            def send(operation, *, before=(), after=(), **fields):
                 nonlocal sequence
-                commands = [*before, dict(operation=operation, **fields)]
+                commands = [*before, dict(operation=operation, **fields), *after]
                 sequence += len(commands)
                 outer.stdin.write(''.join(json.dumps(command) + '\n' for command in commands).encode())
                 outer.stdin.flush()
                 wait(lambda: host_log.read_text().count('GESTURE_TEST_ACK') >= sequence, operation+' host dispatch')
 
-            def move(x, y, *, before=()):
+            def move(x, y, *, before=(), after=()):
                 offset = host_target['geometry_offset']
-                send('move', x=host_target['x']-offset['x']+x, y=host_target['y']-offset['y']+y, before=before)
+                send('move', x=host_target['x']-offset['x']+x, y=host_target['y']-offset['y']+y,
+                     before=before, after=after)
 
             def native_keyboard(*keys):
                 subprocess.run(['xdotool', 'windowfocus', '--sync', host_window, *keys],
@@ -2016,8 +2069,19 @@ def verify(args, product, launcher, build_profile, bundle=None):
                 stop(preview_probe)
 
             if args.browser_pinch:
+                def launch_click_probe():
+                    log = run/'browser-click-probe.log'
+                    child = launch(stack, log, [probe], dict(
+                        session_env, WAYLAND_DISPLAY=model['wayland_display'], WAYLAND_DEBUG='0',
+                        XDG_RUNTIME_DIR=model['runtime']))
+                    window = wait(lambda: next((w for w in guest_control.state()['state']['windows']
+                                                if w['pid'] == child.pid and w['visible'] and w['buffer']), None),
+                                  'the Wayland click probe maps in the browser session')
+                    return window, log
+
                 exercise_browser_pinch(args.browser_pinch, args.browser_pinch_engine, guest_control,
-                                       session_path, move, native_click, native_keyboard, send, result, record,
+                                       session_path, launch_click_probe, move, native_click, native_keyboard, send,
+                                       result, record,
                                        matrix=args.browser_pinch_matrix, split_cancel=args.browser_pinch_split_cancel,
                                        cancel_boundaries=args.browser_pinch_cancel_boundaries,
                                        check_clock=args.browser_pinch_clock,
