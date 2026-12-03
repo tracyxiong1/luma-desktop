@@ -883,6 +883,7 @@ def verify(args, product, launcher, build_profile, bundle=None):
     app_layout_checks = result['application_gesture_layout'] = []
     app_button_checks = result['application_gesture_button'] = []
     scroll_projection_checks = result['precise_scroll_coordinates'] = []
+    scroll_workspace_checks = result['scroll_workspace_boundary'] = []
 
     def record(name):
         result['checks'].append(name)
@@ -1295,6 +1296,47 @@ def verify(args, product, launcher, build_profile, bundle=None):
                 stop(child)
                 record('both fullscreen edges and held multi-touch motion map to the original client coordinate space')
 
+            if args.scroll:
+                destination(second)
+                old_start = len(second_log.read_text())
+                send('scroll', source='finger', horizontal=dict(value=3), vertical=dict(value=-9))
+                wait(lambda: 'axis value 0 -9.000' in second_log.read_text()[old_start:],
+                     'both axes in the original workspace are scrolling')
+                move(8, 150)
+                wait(lambda: guest_control.request('metrics')['pointer_window'] is None,
+                     'pointer moves to the desktop during the scroll')
+                desktop_swipe([(-130, 0)])
+                wait(lambda: state()['active'] == '2', 'a workspace switch occurs before either finger axis stops')
+
+                new_log = run/'scroll-workspace-probe.log'
+                child = launch(stack, new_log, [probe, '--scroll'],
+                               dict(env, WAYLAND_DISPLAY=guest_socket, WAYLAND_DEBUG='0'))
+                next_window = inner_windows.window(child.pid, 'Gesture Probe')
+                destination(next_window)
+                send('scroll', source='finger', horizontal=dict(value=90), vertical=dict(value=-80))
+                send('scroll', source='wheel', horizontal=dict(value=15, ticks=120), vertical={})
+                send('scroll', source='finger', horizontal=dict(stop=True), vertical={})
+                send('scroll', source='finger', horizontal={}, vertical=dict(value=-70))
+                send('scroll', source='finger', horizontal={}, vertical=dict(stop=True))
+                send('scroll', source='finger', horizontal=dict(value=5), vertical=dict(value=-10))
+                send('scroll', source='finger', horizontal=dict(stop=True), vertical=dict(stop=True))
+                wait(lambda: 'axis value 0 -10.000' in new_log.read_text() and
+                     new_log.read_text().endswith('axis stop 0\naxis frame\n'),
+                     'the new app receives a fresh two-axis scroll and its stops')
+
+                old_stops = re.findall(r'^axis stop [01]$', second_log.read_text()[old_start:], re.MULTILINE)
+                lines = new_log.read_text().splitlines()
+                expected = ['axis source 0', 'axis ticks 1 120', 'axis direction 1 0',
+                            'axis value 1 15.000', 'axis frame', 'axis source 1',
+                            'axis direction 1 0', 'axis value 1 5.000', 'axis direction 0 0',
+                            'axis value 0 -10.000', 'axis frame', 'axis source 1',
+                            'axis stop 1', 'axis stop 0', 'axis frame']
+                passed = sorted(old_stops) == ['axis stop 0', 'axis stop 1'] and lines == expected
+                scroll_workspace_checks.append(dict(old_stops=old_stops, observed=lines, expected=expected, passed=passed))
+                if passed:
+                    record('a workspace switch retires old scroll motion while independent wheel and fresh finger input work')
+                stop(child)
+
             stop(inner)
             profile = run/'profile'
             lease_profile = SessionProfile(profile)
@@ -1658,6 +1700,7 @@ def verify(args, product, launcher, build_profile, bundle=None):
         assert all(row['passed'] for row in app_layout_checks), app_layout_checks
         assert all(row['passed'] for row in app_button_checks), app_button_checks
         assert all(row['passed'] for row in scroll_projection_checks), scroll_projection_checks
+        assert all(row['passed'] for row in scroll_workspace_checks), scroll_workspace_checks
         result['passed'] = True
     except Exception as error:
         result['error'] = str(error)

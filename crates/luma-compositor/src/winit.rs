@@ -1308,6 +1308,7 @@ pub fn init_winit(
                 WinitEvent::CursorLeft => {
                     state.retire_dock_pointer();
                     state.cancel_host_pointer_gesture();
+                    state.end_finger_scroll_delivery(None);
                     state.scrolling.cancel_sequence();
                     state.grouped_work.cancel_rail_input();
                     state.needs_redraw |= state.cursor.surface().is_some();

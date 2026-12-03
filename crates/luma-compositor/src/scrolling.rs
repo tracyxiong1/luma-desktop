@@ -3,13 +3,15 @@ use std::path::PathBuf;
 use serde_json::{json, Value};
 use smithay::{
     backend::input::{Axis, AxisRelativeDirection, AxisSource},
-    input::pointer::AxisFrame,
+    input::pointer::{AxisFrame, PointerTarget},
+    reexports::wayland_server::protocol::wl_surface::WlSurface,
     utils::Transform,
 };
 
 use crate::{
     profile_storage::{self, Writer},
     winit::host_delta_to_logical,
+    Luma,
 };
 
 #[derive(Default)]
@@ -17,10 +19,26 @@ pub(crate) struct Scrolling {
     reversed: bool,
     finger_direction: [Option<bool>; 2],
     finger_transform: Option<Transform>,
+    finger_axes: (bool, bool),
+    discard_finger: bool,
+    delivered_finger: Option<FingerDelivery>,
     revision: u64,
     writer: Option<Writer<bool>>,
     read_failed: bool,
     storage_unavailable: bool,
+}
+
+struct FingerDelivery {
+    surface: WlSurface,
+    axes: (bool, bool),
+    time: u32,
+}
+
+fn active_axes(previous: (bool, bool), amount: (f64, f64), stop: (bool, bool)) -> (bool, bool) {
+    (
+        (previous.0 || amount.0 != 0.0) && !stop.0,
+        (previous.1 || amount.1 != 0.0) && !stop.1,
+    )
 }
 
 impl Scrolling {
@@ -91,6 +109,38 @@ impl Scrolling {
     pub(crate) fn cancel_sequence(&mut self) {
         self.finger_direction = [None; 2];
         self.finger_transform = None;
+        self.finger_axes = (false, false);
+        self.discard_finger = false;
+    }
+
+    pub(crate) fn accept_finger_frame(&mut self, amount: (f64, f64), stop: (bool, bool)) -> bool {
+        let discard = self.discard_finger;
+        self.finger_axes = active_axes(self.finger_axes, amount, stop);
+        self.discard_finger &= self.finger_axes.0 || self.finger_axes.1;
+        !discard
+    }
+
+    pub(crate) fn interrupt_finger_sequence(&mut self) {
+        self.discard_finger = self.finger_axes.0 || self.finger_axes.1;
+        self.finger_direction = [None; 2];
+        self.finger_transform = None;
+    }
+
+    pub(crate) fn record_finger_delivery(&mut self, surface: &WlSurface, frame: &AxisFrame) {
+        if frame.source != Some(AxisSource::Finger) {
+            return;
+        }
+        let previous = self
+            .delivered_finger
+            .as_ref()
+            .filter(|delivery| &delivery.surface == surface)
+            .map_or((false, false), |delivery| delivery.axes);
+        let axes = active_axes(previous, frame.axis, frame.stop);
+        self.delivered_finger = (axes.0 || axes.1).then(|| FingerDelivery {
+            surface: surface.clone(),
+            axes,
+            time: frame.time,
+        });
     }
 
     pub(crate) fn uses_surface_units(frame: &AxisFrame) -> bool {
@@ -138,6 +188,24 @@ impl Scrolling {
             (AxisRelativeDirection::Identical, true) => AxisRelativeDirection::Inverted,
             (AxisRelativeDirection::Inverted, true) => AxisRelativeDirection::Identical,
             (_, false) => direction,
+        }
+    }
+}
+
+impl Luma {
+    pub(crate) fn end_finger_scroll_delivery(&mut self, surface: Option<&WlSurface>) {
+        if let Some(delivery) = self
+            .scrolling
+            .delivered_finger
+            .take_if(|delivery| surface.is_none_or(|surface| surface == &delivery.surface))
+        {
+            let seat = self.seat.clone();
+            let frame = AxisFrame {
+                stop: delivery.axes,
+                ..AxisFrame::new(delivery.time).source(AxisSource::Finger)
+            };
+            PointerTarget::<Luma>::axis(&delivery.surface, &seat, self, frame);
+            PointerTarget::<Luma>::frame(&delivery.surface, &seat, self);
         }
     }
 }
@@ -202,5 +270,17 @@ mod tests {
                 .axis,
             (12.0, 0.0)
         );
+    }
+
+    #[test]
+    fn an_interrupted_finger_sequence_drains_all_axes_before_resuming() {
+        let mut scrolling = Scrolling::default();
+        assert!(scrolling.accept_finger_frame((3.0, 0.0), (false, false)));
+        scrolling.interrupt_finger_sequence();
+        assert!(!scrolling.accept_finger_frame((0.0, 4.0), (false, false)));
+        assert!(!scrolling.accept_finger_frame((0.0, 0.0), (true, false)));
+        assert!(!scrolling.accept_finger_frame((0.0, 2.0), (false, false)));
+        assert!(!scrolling.accept_finger_frame((0.0, 0.0), (false, true)));
+        assert!(scrolling.accept_finger_frame((5.0, 1.0), (false, false)));
     }
 }

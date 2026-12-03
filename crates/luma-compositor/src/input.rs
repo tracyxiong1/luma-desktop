@@ -1,8 +1,8 @@
 // Adapted from Smithay Smallvil v0.7.0; see licenses/Smithay-MIT.txt.
 use smithay::{
     backend::input::{
-        AbsolutePositionEvent, Axis, ButtonState, Event, InputBackend, InputEvent, KeyState,
-        KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, TouchEvent,
+        AbsolutePositionEvent, Axis, AxisSource, ButtonState, Event, InputBackend, InputEvent,
+        KeyState, KeyboardKeyEvent, PointerAxisEvent, PointerButtonEvent, TouchEvent,
     },
     input::pointer::{AxisFrame, ButtonEvent, GrabStartData, MotionEvent},
     utils::{Transform, SERIAL_COUNTER},
@@ -173,11 +173,6 @@ impl Luma {
                 );
             }
             InputEvent::PointerAxis { event, .. } => {
-                if self.overview.scene.is_some() {
-                    return;
-                }
-                self.flush_system_prefix();
-                self.cancel_switcher_input();
                 let source = event.source();
 
                 let horizontal_axis = event.amount(Axis::Horizontal);
@@ -190,6 +185,19 @@ impl Luma {
                     .unwrap_or_else(|| vertical_amount_discrete.unwrap_or(0.0) * 15.0 / 120.);
                 let horizontal_stop = event.axis_stopped(Axis::Horizontal);
                 let vertical_stop = event.axis_stopped(Axis::Vertical);
+                if source == AxisSource::Finger
+                    && !self.scrolling.accept_finger_frame(
+                        (horizontal_amount, vertical_amount),
+                        (horizontal_stop, vertical_stop),
+                    )
+                {
+                    return;
+                }
+                if self.overview.scene.is_some() {
+                    return;
+                }
+                self.flush_system_prefix();
+                self.cancel_switcher_input();
                 let horizontal_reversed = self.scrolling.reverse_axis(
                     Axis::Horizontal,
                     source,

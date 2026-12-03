@@ -164,6 +164,7 @@ impl PointerTarget<Luma> for PointerFocus {
         if Scrolling::uses_surface_units(&frame) {
             frame.axis = self.local_delta(frame.axis.into()).into();
         }
+        data.scrolling.record_finger_delivery(&self.surface, &frame);
         PointerTarget::<Luma>::axis(&self.surface, seat, data, frame);
     }
 
@@ -245,6 +246,7 @@ impl PointerTarget<Luma> for PointerFocus {
     }
 
     fn leave(&self, seat: &Seat<Luma>, data: &mut Luma, serial: Serial, time: u32) {
+        data.end_finger_scroll_delivery(Some(&self.surface));
         PointerTarget::<Luma>::leave(&self.surface, seat, data, serial, time);
     }
 
@@ -255,6 +257,9 @@ impl PointerTarget<Luma> for PointerFocus {
         data: &mut Luma,
         event: &MotionEvent,
     ) {
+        if replaced.surface != self.surface {
+            data.end_finger_scroll_delivery(Some(&replaced.surface));
+        }
         PointerTarget::<Luma>::replace(
             &self.surface,
             replaced,
