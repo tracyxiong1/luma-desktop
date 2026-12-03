@@ -10,14 +10,19 @@
 <script>
   let keys = 0;
   function report() {
-    document.title = `Luma pinch ${visualViewport.scale.toFixed(3)} ${devicePixelRatio.toFixed(3)} ${keys}`;
+    const { scale, pageLeft, pageTop } = visualViewport;
+    document.title = `Luma pinch ${scale.toFixed(3)} ${devicePixelRatio.toFixed(3)} ${keys} ${pageLeft.toFixed(3)} ${pageTop.toFixed(3)}`;
   }
   visualViewport.addEventListener('resize', report);
+  visualViewport.addEventListener('scroll', report);
   window.addEventListener('resize', report);
+  window.addEventListener('scroll', report);
   window.addEventListener('keydown', (event) => {
     if (event.key === 'k') {
-      keys++;
-      report();
+      requestAnimationFrame(() => requestAnimationFrame(() => {
+        keys++;
+        report();
+      }));
     }
   });
   report();
