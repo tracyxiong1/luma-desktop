@@ -828,7 +828,7 @@ def owned_process(argv, environment, log=subprocess.DEVNULL, *, pass_fds=()):
                 process.wait()
 
 
-def standalone_switcher(run, control, directory, environment, xdotool, wid, record):
+def standalone_switcher(run, control, directory, environment, xdotool, wid, record, expect_blur):
     def input_owner():
         current = control.request('remote_input_status')['remote_input']
         assert current['phase'] == 'active', current['phase']
@@ -851,25 +851,49 @@ def standalone_switcher(run, control, directory, environment, xdotool, wid, reco
     def selected_preview():
         current = observe()
         switcher = current['switcher']
-        if switcher['active'] and current['system_keys']['physical_keys']:
+        if switcher['active'] and current['system_keys']['physical_keys'] == 1 and current['pressed'] == 0:
             assert switcher['keyboard']
             selected = next(e['window'] for e in switcher['entries'] if e['id']==switcher['selected'])
             assert selected != notes and current['active'] == [notes], current
             return dict(current, selected_window=selected)
 
     with owned_process(['xmessage', '-title', 'Luma Switcher Focus Target',
-                        '-geometry', '270x80+36+42', 'Separate focus target'], environment):
+                        '-geometry', '168x72+1428+1110', 'Separate focus target'], environment):
         target = wait(lambda: xdotool('search','--onlyvisible','--name','^Luma Switcher Focus Target',
                                      check=False), 'owned switcher focus target')
+
+        def focus_external():
+            xdotool('windowraise', target, 'mousemove', '--window', target, 15, 15, 'click', 1)
+            wait(lambda: xdotool('getwindowfocus') == target, 'physical click focuses the external X11 window')
+            xdotool('keyup', 'Super_L')
+
+        def observe_outside():
+            current = observe()
+            assert xdotool('getwindowfocus') == target
+            assert current['active'] == [notes], current
+            if expect_blur == 'delivered':
+                if not current['switcher']['active'] and not current['system_keys']['physical_keys']:
+                    assert current['pressed'] == 0 and input_owner() == owner, current
+                    return current
+                return None
+            return current
+
         try:
             xdotool('windowactivate','--sync',wid,'keydown','Super_L','key','Tab')
             samples['preview'] = wait(selected_preview, 'standalone Firefox opens a held Super switcher')
             started = time.monotonic()
-            xdotool('windowactivate','--sync',target)
-            assert xdotool('getwindowfocus')==target
-            xdotool('keyup','Super_L')
-            samples['outside'] = observe()
-            assert samples['outside']['active'] == [notes], samples
+            focus_external()
+            if expect_blur == 'delivered':
+                samples['outside'] = wait(observe_outside, 'blur cancels the preview while Firefox is outside focus', 2)
+                record('standalone Firefox clears the held preview before returning to the viewer',
+                       elapsed_seconds=time.monotonic() - started, same_input_owner=True)
+            else:
+                if expect_blur == 'missed':
+                    time.sleep(2)
+                samples['outside'] = observe_outside()
+                if expect_blur == 'missed':
+                    assert samples['outside']['switcher']['active'], samples['outside']
+                    assert samples['outside']['system_keys']['physical_keys'] == 1, samples['outside']
             xdotool('windowactivate','--sync',wid)
             assert xdotool('getwindowfocus')==wid
             xdotool('key','z')
@@ -892,9 +916,13 @@ def standalone_switcher(run, control, directory, environment, xdotool, wid, reco
 
             xdotool('keydown','Super_L','key','Tab')
             samples['before_repress'] = wait(selected_preview, 'a second held Super opens the switcher')
-            xdotool('windowactivate','--sync',target,'keyup','Super_L')
-            assert xdotool('getwindowfocus') == target
-            samples['outside_repress'] = observe()
+            focus_external()
+            if expect_blur == 'delivered':
+                samples['outside_repress'] = wait(observe_outside, 'the second external blur clears the preview', 2)
+            else:
+                samples['outside_repress'] = observe_outside()
+                if expect_blur == 'missed':
+                    assert samples['outside_repress']['switcher']['active'], samples['outside_repress']
             xdotool('windowactivate','--sync',wid,'keydown','Super_L')
             assert xdotool('getwindowfocus') == wid
 
@@ -909,11 +937,16 @@ def standalone_switcher(run, control, directory, environment, xdotool, wid, reco
             xdotool('keyup','Super_L')
             wait(lambda: not observe()['system_keys']['physical_keys'], 'the fresh Super release clears the modifier', 5)
             assert observe()['active'] == [notes] and input_owner() == owner
-            record('standalone Firefox drops the missed Super release before a fresh press of the same key',
+            record('standalone Firefox starts a fresh Super gesture after external focus',
                    preview_active_outside=samples['outside_repress']['switcher']['active'], same_input_owner=True)
 
             xdotool('keydown','Super_L','key','Tab')
             normal = wait(selected_preview, 'a fresh held Super opens the original switcher')
+            if expect_blur:
+                time.sleep(2)
+                samples['foreground_held'] = selected_preview()
+                assert samples['foreground_held'] is not None, observe()
+                assert samples['foreground_held']['selected_window'] == normal['selected_window']
             xdotool('keyup','Super_L')
 
             def confirmed():
@@ -934,7 +967,7 @@ def standalone_switcher(run, control, directory, environment, xdotool, wid, reco
 
 
 def standalone_focus(run, control, environment, directory, binary, record, recover_missed_focus=False,
-                     *, switcher_focus=False):
+                     *, switcher_focus=False, expect_blur=None):
     profile = directory/'profile'
     profile.mkdir(mode=0o700)
     (profile/'user.js').write_text(
@@ -989,7 +1022,7 @@ def standalone_focus(run, control, environment, directory, binary, record, recov
 
                 wait(notes_input,'standalone viewer has enabled actual Notes input')
                 if switcher_focus:
-                    standalone_switcher(run, control, directory, environment, xdotool, wid, record)
+                    standalone_switcher(run, control, directory, environment, xdotool, wid, record, expect_blur)
                     return
                 try:
                     xdotool('mousemove','--window',wid,410,400,'click',1,'keydown','Control_L','mousedown',1)
@@ -1035,7 +1068,7 @@ def standalone_focus(run, control, environment, directory, binary, record, recov
         connection.unlink(missing_ok=True)
 
 
-def native_switcher_focus(run, control, directory, binary, record):
+def native_switcher_focus(run, control, directory, binary, record, expect_blur):
     config = directory/'browser-config'
     shortcuts = config/'xfce4/xfconf/xfce-perchannel-xml/xfce4-keyboard-shortcuts.xml'
     shortcuts.parent.mkdir(parents=True)
@@ -1061,7 +1094,8 @@ def native_switcher_focus(run, control, directory, binary, record):
                 ['Xvfb',environment['DISPLAY'],'-screen','0','1600x1200x24','-nolisten','tcp',
                  '-auth',environment['XAUTHORITY']],environment,log,pass_fds=(lease.fd,)) as xvfb:
             wait_xserver(xvfb, lease.number)
-            standalone_focus(run, control, environment, directory, binary, record, switcher_focus=True)
+            standalone_focus(run, control, environment, directory, binary, record,
+                             switcher_focus=True, expect_blur=expect_blur)
         assert not Path(f'/tmp/.X11-unix/X{lease.number}').exists()
         assert not Path(f'/tmp/.X{lease.number}-lock').exists()
 
@@ -1075,6 +1109,8 @@ def main():
                        help='validate return input after a standalone browser misses native blur')
     modes.add_argument('--native-switcher-focus',action='store_true',
                        help='verify a held window switcher across an external X11 focus change')
+    parser.add_argument('--expect-switcher-blur', choices=('delivered', 'missed'),
+                        help='require either immediate cancellation or recovery after a missed blur')
     parser.add_argument('--profile', choices=('debug', 'release'))
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args=parser.parse_args()
@@ -1082,6 +1118,8 @@ def main():
         parser.error('--recover-missed-focus requires --native-firefox')
     if args.native_switcher_focus and not args.native_firefox:
         parser.error('--native-switcher-focus requires --native-firefox')
+    if args.expect_switcher_blur and not args.native_switcher_focus:
+        parser.error('--expect-switcher-blur requires --native-switcher-focus')
     base=Path(tempfile.mkdtemp(dir=ROOT/'.local',prefix='remote-firefox-'))
     print(base,flush=True)
     home, browser_home, chrome_home, run = (base/name for name in
@@ -1121,7 +1159,8 @@ def main():
                 binary = args.native_firefox.resolve(strict=True)
                 result['firefox_version'] = subprocess.check_output([binary,'--version'],text=True,timeout=5).strip()
                 result['firefox_executable_sha256'] = hashlib.sha256(binary.read_bytes()).hexdigest()
-                native_switcher_focus(run, control, browser_home, binary, record)
+                result['expected_switcher_blur'] = args.expect_switcher_blur
+                native_switcher_focus(run, control, browser_home, binary, record, args.expect_switcher_blur)
             else:
                 with sync_playwright() as p:
                     executable = args.firefox_executable or Path(p.firefox.executable_path)
