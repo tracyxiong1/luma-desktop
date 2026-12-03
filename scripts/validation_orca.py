@@ -94,7 +94,7 @@ pcm.!default {{ type file slave.pcm "sink" file {sink} format "raw" }}
         return (self.speech_log.stat().st_size if self.speech_log.exists() else 0,
                 self.pcm.stat().st_size if self.pcm.exists() else 0)
 
-    def utterances_since(self, checkpoint):
+    def _speech_records_since(self, checkpoint):
         with self.speech_log.open('rb') as log:
             log.seek(checkpoint[0])
             data = log.read().decode('utf-8', errors='replace')
@@ -104,7 +104,22 @@ pcm.!default {{ type file slave.pcm "sink" file {sink} format "raw" }}
                 speech = ''.join(ElementTree.fromstring(match[1]).itertext())
             except ElementTree.ParseError:
                 continue
-            yield speech, 'Event from output module while speaking: |702 END' in match[2]
+            yield speech, match[2]
+
+    def utterances_since(self, checkpoint):
+        for speech, events in self._speech_records_since(checkpoint):
+            yield speech, 'Event from output module while speaking: |702 END' in events
+
+    def synthesis_events_since(self, checkpoint, phrase):
+        """Report the actual synthesizer lifecycle for a requested phrase."""
+        pattern = r'^([^\n]+?) speechd:\s+Event from output module while speaking: \|70[123] (BEGIN|END|STOP)\s*$'
+        return [
+            dict(text=speech, events=[
+                dict(timestamp=timestamp, stage=stage.lower())
+                for timestamp, stage in re.findall(pattern, events, re.MULTILINE)
+            ])
+            for speech, events in self._speech_records_since(checkpoint) if phrase in speech
+        ]
 
     def hear(self, checkpoint, phrase, timeout=8, *, exact=False):
         """Require the spoken text, its synthesis END and PCM in the same observation."""

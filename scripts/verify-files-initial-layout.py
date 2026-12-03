@@ -328,7 +328,24 @@ def exercise_compact_primary(desk, folder, tokens, result, orca, cleanup):
     speech_mark = cold_reader.checkpoint() if cold_reader else None
     toolbar_focus('compactPlacesButton')
     if cold_reader:
-        result['places_button_speech'] = cold_reader.hear(speech_mark, 'Places', timeout=12)
+        try:
+            result['places_button_speech'] = cold_reader.hear(speech_mark, 'Places', timeout=12)
+        except (AssertionError, RuntimeError) as error:
+            failure = result['places_button_speech_failure'] = dict(
+                error=str(error), synthesis=cold_reader.synthesis_events_since(speech_mark, 'Places'))
+            # Inspect focus only after the speech wait, so the extra client cannot affect the outcome.
+            try:
+                probe_dir = desk.run/'places-before-open-atspi'
+                probe_dir.mkdir()
+                actor = Accessibility(desk.session, probe_dir)
+                try:
+                    wait(lambda: actor.request('retarget', pid=window['pid']), 'the original Files AT-SPI application')
+                    failure['focused_button'] = actor.node('Places', 'push button', focused=True)
+                finally:
+                    actor.close()
+            except (AssertionError, OSError, RuntimeError) as focus_error:
+                failure['focus_error'] = str(focus_error)
+            raise
         speech_mark = cold_reader.checkpoint()
 
     def places_entry():
@@ -769,6 +786,7 @@ def exercise_compact_primary(desk, folder, tokens, result, orca, cleanup):
         except (AssertionError, RuntimeError) as error:
             speech_error = error
             result['expanded_list_speech_error'] = str(error)
+            result['expanded_list_synthesis'] = orca.synthesis_events_since(speech_mark, 'Files in this folder')
         else:
             result['checks'].append('Orca announces the file list after the drawer closes on expansion')
         finally:
