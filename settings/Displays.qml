@@ -25,6 +25,7 @@ ApplicationWindow {
         if (keyboardSettings.model.saving || (!allowClose && !preferences.requestClose())) close.accepted = false
     }
     Connections { target: preferences; function onCloseReady() { window.allowClose = true; window.close() } }
+    Connections { target: screenReaderSettings; function onChanged() { window.record() } }
     Shortcut { sequence: "Ctrl+F"; enabled: !sectionsDrawer.visible; onActivated: finder.focusSearch() }
     Component.onCompleted: updateNavigationLayout()
     onCompactWidthChanged: Qt.callLater(updateNavigationLayout)
@@ -92,6 +93,7 @@ ApplicationWindow {
         case "sound": return soundPage
         case "mouse": return mousePage
         case "keyboard": return keyboardPage
+        case "accessibility": return accessibilityPage
         case "battery": return batteryPage
         case "widgets": return widgetsPage
         case "usage": return usagePage
@@ -220,6 +222,7 @@ ApplicationWindow {
                 : section === "sound" ? soundPage.focusControls()
                 : section === "mouse" ? mousePage.focusControls
                 : section === "keyboard" ? keyboardPage.focusControls
+                : section === "accessibility" ? accessibilityPage.focusControls
                 : section === "widgets" ? widgetsPage.focusControls()
                 : section === "usage" ? usagePage.focusControls
                 : [...outputArrangement.screenItems(), desktopWidth, desktopHeight, scaleChoice, virtualPrimaryScale,
@@ -308,6 +311,7 @@ ApplicationWindow {
             sound_navigation: box(soundNavigation), sound: soundPage.diagnostics(),
             mouse_navigation: box(mouseNavigation), mouse: mousePage.diagnostics(),
             keyboard_navigation: box(keyboardNavigation), keyboard: keyboardPage.diagnostics(),
+            accessibility_navigation: box(accessibilityNavigation), accessibility: accessibilityPage.diagnostics(),
             widgets_navigation: box(widgetsNavigation), widgets: widgetsPage.diagnostics(),
             usage_navigation: box(usageNavigation), usage: usagePage.diagnostics(),
             finder: finder.diagnostics(),
@@ -469,6 +473,20 @@ ApplicationWindow {
                     }
                 }
                 ToolButton {
+                    id: accessibilityNavigation
+                    Layout.fillWidth: true
+                    visible: screenReaderSettings.model.available
+                    text: qsTr("Accessibility")
+                    Accessible.name: text
+                    onClicked: window.openSection("accessibility")
+                    background: Rectangle {
+                        radius: theme.tokens.radius.medium
+                        color: window.sidebarSection === "accessibility" ? theme.tokens.colors.selection : theme.tokens.colors.transparent
+                        border.color: theme.tokens.colors.focus
+                        border.width: accessibilityNavigation.visualFocus ? 2 : 0
+                    }
+                }
+                ToolButton {
                     id: batteryNavigation
                     Layout.fillWidth: true
                     text: qsTr("Battery")
@@ -591,6 +609,9 @@ ApplicationWindow {
                 {title: qsTr("Keyboard shortcuts"), section: "keyboard", navigation: keyboardNavigation,
                     destination: keyboardPage.shortcutControl,
                     keywords: "hotkey binding show desktop lock stop sharing 快捷键 组合键 冲突"},
+                {title: qsTr("Screen Reader"), section: "accessibility", navigation: accessibilityNavigation,
+                    destination: accessibilityPage.toggleControl, available: screenReaderSettings.model.available,
+                    keywords: "accessibility orca speech narration 无障碍 屏幕阅读器 读屏"},
                 {title: "Battery", section: "battery", navigation: batteryNavigation,
                     keywords: "power electricity charge charging charger ac ups time remaining 电池 电源 电量 充电 续航"},
                 {title: "Desktop Widgets", section: "widgets", navigation: widgetsNavigation,
@@ -661,6 +682,14 @@ ApplicationWindow {
             id: keyboardPage
             settingsWindow: window
             visible: !finder.searching && window.section === "keyboard"
+            Layout.row: 1; Layout.column: 1
+            Layout.fillWidth: true
+            Layout.fillHeight: true
+        }
+        Accessibility {
+            id: accessibilityPage
+            settingsWindow: window
+            visible: !finder.searching && window.section === "accessibility"
             Layout.row: 1; Layout.column: 1
             Layout.fillWidth: true
             Layout.fillHeight: true

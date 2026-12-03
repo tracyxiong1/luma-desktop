@@ -69,7 +69,60 @@ def native_audio(log_path):
                     process.wait()
 
 
-def exercise(base, product, launch, flags, runtime, *, remote, audio, result):
+def set_from_settings(desktop, snapshot, speech_socket, result):
+    assert snapshot()['screen_reader']['status'] == 'off' and not speech_socket.exists()
+    settings = desktop.open_app('System Settings', 'org.luma.Settings')
+    report = desktop.run / 'display-settings.json'
+
+    def ui():
+        return SESSION['read'](report).get('ui', {})
+
+    wait(lambda: ui().get('native_focused'), 'Settings receives keyboard focus')
+    if desktop.remote:
+        assert ui()['compact_width']
+        result['compact_settings'] = True
+    desktop.send('key', 'ctrl+f')
+    wait(lambda: ui().get('finder', {}).get('field', {}).get('focused'), 'Settings search receives keyboard focus')
+    desktop.send('type', '--clearmodifiers', '--', 'orca')
+    wait(lambda: ui()['finder']['names'] == ['Screen Reader'], 'search returns the Screen Reader control')
+    desktop.send('key', 'Return')
+
+    def control(status, checked):
+        state = ui().get('accessibility', {})
+        return (ui().get('section') == 'accessibility' and state.get('status') == status
+                and state['checked'] is checked and state['toggle']['focused'])
+
+    wait(lambda: control('off', False), 'Screen Reader is unchecked and focused')
+    desktop.send('key', 'space')
+    wait(lambda: control('running', True), 'Space turns on Screen Reader and retains focus')
+    first = wait(lambda: (state if (state := snapshot()['screen_reader'])['status'] == 'running' else None),
+                 'running state reaches the session manifest')
+    assert speech_socket.is_socket()
+    accessible = runpy.run_path(str(ROOT / 'scripts/verify-shell-accessibility.py'))['Accessibility']
+    actor = accessible(desktop.session, desktop.run)
+    try:
+        wait(lambda: actor.request('retarget', pid=settings['pid']), 'AT-SPI finds System Settings')
+        assert 'checked' in actor.node('Screen Reader', 'check box', focused=True)['states']
+        if desktop.remote:
+            actor.press('Screen Reader', 'check box')
+        else:
+            desktop.send('key', 'space')
+        wait(lambda: control('off', False), 'turning off Screen Reader retains focus')
+        assert 'checked' not in actor.node('Screen Reader', 'check box', focused=True)['states']
+    finally:
+        actor.close()
+    result['atspi_checkbox'] = True
+    assert not speech_socket.exists()
+    for pid in (first['orca_pid'], first['speech_dispatcher_pid']):
+        assert not Path(f'/proc/{pid}').exists()
+    desktop.send('key', 'space')
+    wait(lambda: control('running', True), 'the same control can turn the reader back on')
+    wait(lambda: snapshot()['screen_reader']['status'] == 'running'
+         and snapshot()['screen_reader']['orca_pid'] != first['orca_pid'], 'a fresh Orca process runs')
+    result['settings_on_off_on'] = True
+
+
+def exercise(base, product, launch, flags, runtime, *, remote, audio, via_settings, result):
     run, home = base/'session', base/'home'
     home.mkdir(mode=0o700, parents=True)
     env = {'LC_ALL': 'C.UTF-8'}
@@ -81,26 +134,33 @@ def exercise(base, product, launch, flags, runtime, *, remote, audio, result):
     with launch(run, home, base/'profile', remote=remote, demo=False, extra_args=flags,
                 extra_env=env) as (process, session):
         snapshot = lambda: SESSION['read'](run/'session.json')
-        state = session['screen_reader']
-        assert state['status'] == 'running' and state['runtime'] == str(runtime)
-        assert state['audio_output'] == 'pulse'
-        reader, dispatcher = state['orca_pid'], state['speech_dispatcher_pid']
-        children = Path(f'/proc/{dispatcher}/task/{dispatcher}/children')
-        module_pids = wait(lambda: children.read_text().split(), 'speech output module started')
         speech_socket = Path(session['runtime'])/'speech.sock'
-        assert speech_socket.is_socket()
-        assert environment(reader)['DISPLAY'] == session['display']
-        assert environment(reader)['DBUS_SESSION_BUS_ADDRESS'] == session['dbus_address']
-        assert environment(reader)['SPEECHD_ADDRESS'] == f'unix_socket:{speech_socket}'
-        result['private_session'] = True
         if remote:
             audio = AudioRuntime(session['runtime'])
-        assert environment(dispatcher)['PULSE_SERVER'] == audio.client_environment()['PULSE_SERVER']
         with ControlClient(session['runtime']) as control, ExitStack() as stack:
             remote_input = RemoteInput(session, run, control) if remote else None
             if remote_input:
                 stack.callback(remote_input.close, control)
             desktop = SESSION['Desktop'](run, session, control, remote_input)
+            if via_settings:
+                if remote_input:
+                    response = remote_input.configure_output(640, 480, 1.5)
+                    assert response['status'] == 'accepted', response
+                    wait(lambda: desktop.state()['outputs'][0]['presented_configuration_id']
+                         == response['configuration_id'], 'compact remote output presented')
+                set_from_settings(desktop, snapshot, speech_socket, result)
+            state = wait(lambda: (state if (state := snapshot()['screen_reader'])['status'] == 'running' else None),
+                         'session screen reader running')
+            assert state['runtime'] == str(runtime) and state['audio_output'] == 'pulse'
+            reader, dispatcher = state['orca_pid'], state['speech_dispatcher_pid']
+            children = Path(f'/proc/{dispatcher}/task/{dispatcher}/children')
+            module_pids = wait(lambda: children.read_text().split(), 'speech output module started')
+            assert speech_socket.is_socket()
+            assert environment(reader)['DISPLAY'] == session['display']
+            assert environment(reader)['DBUS_SESSION_BUS_ADDRESS'] == session['dbus_address']
+            assert environment(reader)['SPEECHD_ADDRESS'] == f'unix_socket:{speech_socket}'
+            assert environment(dispatcher)['PULSE_SERVER'] == audio.client_environment()['PULSE_SERVER']
+            result['private_session'] = True
             files = desktop.open_app('Files', 'org.luma.Files')
             wait(lambda: desktop.window('org.luma.Files')['active'], 'Files accepts keyboard focus')
             fd = stack.enter_context(audio.capture())
@@ -141,6 +201,7 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('runtime', type=Path)
     parser.add_argument('report', type=Path)
+    parser.add_argument('--settings', action='store_true', help='toggle the prepared reader in System Settings')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     runtime, report = args.runtime.resolve(), args.report.resolve()
@@ -159,11 +220,11 @@ def main():
             assert session['screen_reader'] == {'status': 'disabled'}
             assert not (Path(session['runtime'])/'speech.sock').exists()
             result['off_by_default'] = True
-        flags += ('--with-orca-runtime', str(runtime))
+        flags += ('--orca-runtime' if args.settings else '--with-orca-runtime', str(runtime))
         with native_audio(report/'native-audio.log') as audio:
-            exercise(report/'native', product, launch, flags, runtime, remote=False, audio=audio,
+            exercise(report/'native', product, launch, flags, runtime, remote=False, audio=audio, via_settings=args.settings,
                      result=result['native'])
-        exercise(report/'remote', product, launch, flags, runtime, remote=True, audio=None,
+        exercise(report/'remote', product, launch, flags, runtime, remote=True, audio=None, via_settings=args.settings,
                  result=result['authenticated_rfb'])
         result['passed'] = True
     finally:

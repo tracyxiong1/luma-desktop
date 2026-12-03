@@ -32,7 +32,7 @@ from gtk3_runtime import (apply as apply_gtk3, destination as gtk3_destination,
                           input_hashes as gtk3_inputs, load as load_gtk3)
 import keyboard_profile
 from logind_supervision import LogindMonitor
-from orca_runtime import OrcaRuntime
+from orca_runtime import OrcaRuntime, ScreenReader
 from qt_runtime import prepare as prepare_qt
 from font_profile import CURRENT as FONT_PROFILE, VERIFIED_FONTS_FD_ENV, prepare_verified_profile
 from remote_audio import MICROPHONE_SOURCE, AudioRuntime, AudioUnavailable
@@ -325,8 +325,11 @@ def session_options():
     parser.add_argument("--with-x11", action="store_true")
     parser.add_argument("--with-qt-appmenu", action="store_true", help="enable Qt global menu export on this session bus")
     parser.add_argument("--with-ime", action="store_true")
-    parser.add_argument("--with-orca-runtime", type=Path, metavar="DIR",
-                        help="start Orca and its speech service from a prepared runtime")
+    reader_options = parser.add_mutually_exclusive_group()
+    reader_options.add_argument("--with-orca-runtime", type=Path, metavar="DIR",
+                                help="start Orca and its speech service from a prepared runtime")
+    reader_options.add_argument("--orca-runtime", type=Path, metavar="DIR",
+                                help="offer a prepared Orca runtime in System Settings")
     parser.add_argument("--with-x11-ime", action="store_true",
                         help="also enable Fcitx input for applications on the private XWayland display")
     parser.add_argument("--with-screen-keyboard", action="store_true")
@@ -424,13 +427,14 @@ def launch_generation(parser, args, core_recovery=None):
     if args.with_x11_ime and (not args.with_ime or not (args.with_x11 or args.with_gtk4_x11)):
         parser.error('--with-x11-ime requires --with-ime and XWayland (--with-x11 or --with-gtk4-x11)')
     reader_runtime = None
-    if args.with_orca_runtime is not None:
+    reader_path = args.with_orca_runtime or args.orca_runtime
+    if reader_path is not None:
         if args.host_wayland is not None:
-            parser.error('--with-orca-runtime requires the private X11 display backend')
+            parser.error('Orca requires the private X11 display backend')
         try:
-            reader_runtime = OrcaRuntime(args.with_orca_runtime)
+            reader_runtime = OrcaRuntime(reader_path)
         except (OSError, ValueError) as error:
-            parser.error(f'--with-orca-runtime: {error}')
+            parser.error(f'Orca runtime: {error}')
     widget_rows = DEFAULT_WIDGETS if args.with_widgets else None
     widget_sandbox = None
     if args.allow_widget_extensions and args.widget_manifest is None:
@@ -1157,6 +1161,7 @@ def launch_generation(parser, args, core_recovery=None):
         ], 'LUMA_SETTINGS_STATE_LOG=' + str(run / 'display-settings.json'),
             'LUMA_WIDGET_MANAGER=' + ('1' if args.with_widget_manager else '0'),
             'LUMA_USAGE_TIME=' + ('1' if args.with_usage_time else '0'),
+            'LUMA_SCREEN_READER=' + ('1' if reader_runtime else '0'),
             'LUMA_KEYBOARD_PROFILE=' + (str(keyboard_path) if keyboard_path else ''),
             'LUMA_KEYBOARD_STARTUP=' + json.dumps(dict(origin=keyboard_origin, selection=keyboard_layout)),
             str(ROOT / '.local/venv/bin/python'), str(ROOT / 'settings/main.py')]
@@ -1584,28 +1589,9 @@ def launch_generation(parser, args, core_recovery=None):
         usage_process = (launch(['/usr/bin/python3', 'scripts/usage_time.py'], 'usage-time',
                                 {key: value for key, value in env.items() if key != 'LUMA_CONTROL_TOKEN'})
                          if args.with_usage_time else None)
-        reader = speech = reader_retirement = None
-        reader_state = dict(status='disabled')
-        if reader_runtime:
-            directory = runtime / 'orca'
-            directory.mkdir(mode=0o700)
-            speech_socket = runtime / 'speech.sock'
-            speech_env = reader_runtime.speech_environment(env, directory, speech_socket)
-            if not speech_env.get('PULSE_SERVER'):
-                host_runtime = Path(os.environ.get('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}')
-                pulse_socket = host_runtime / 'pulse/native'
-                if pulse_socket.is_socket():
-                    speech_env['PULSE_SERVER'] = f'unix:{pulse_socket}'
-            audio_output = 'pulse' if speech_env.get('PULSE_SERVER') else 'alsa'
-            prefs = Path(env['XDG_CONFIG_HOME']) / 'luma/orca'
-            prefs.mkdir(parents=True, exist_ok=True, mode=0o700)
-            speech_argv = reader_runtime.speech_command(directory, speech_socket, audio=audio_output, log_level=1)
-            speech = launch(['setpriv', '--pdeathsig', 'TERM', *speech_argv], 'speech-dispatcher-process', speech_env)
-            wait_until(speech_socket.is_socket, [speech], timeout=8)
-            reader = launch(['setpriv', '--pdeathsig', 'TERM', str(reader_runtime.bin / 'orca'),
-                             '--user-prefs', str(prefs)], 'orca', reader_runtime.reader_environment(speech_env))
-            reader_state = dict(status='running', orca_pid=reader.pid, speech_dispatcher_pid=speech.pid,
-                                runtime=str(reader_runtime.root), audio_output=audio_output)
+        reader = (ScreenReader(runtime, reader_runtime, env, launch, children.remove,
+                               enabled=args.with_orca_runtime is not None) if reader_runtime else None)
+        reader_state = reader.state if reader else dict(status='disabled')
         manifest = {"session_pid": os.getpid(), "display": env.get("DISPLAY"),
                     "host_backend": "wayland" if args.host_wayland is not None else "x11",
                     "session_status": "running", "session_failure": None,
@@ -1694,26 +1680,8 @@ def launch_generation(parser, args, core_recovery=None):
                 (runtime/'usage-time.ready').unlink(missing_ok=True)
                 manifest['usage_time_pid'] = None
                 save_manifest()
-            if reader_state['status'] == 'running':
-                for name, process, peer in (('orca', reader, speech), ('speech-dispatcher', speech, reader)):
-                    exit_code = process.poll()
-                    if exit_code is not None:
-                        if peer.poll() is None:
-                            with suppress(ProcessLookupError):
-                                os.killpg(peer.pid, signal.SIGTERM)
-                            reader_retirement = (peer, time.monotonic() + 2)
-                        reader_state.update(status='failed', orca_pid=None, speech_dispatcher_pid=None,
-                                            failed_component=name, exit_code=exit_code)
-                        save_manifest()
-                        break
-            if reader_retirement is not None:
-                peer, deadline = reader_retirement
-                if peer.poll() is not None:
-                    reader_retirement = None
-                elif deadline is not None and time.monotonic() >= deadline:
-                    with suppress(ProcessLookupError):
-                        os.killpg(peer.pid, signal.SIGKILL)
-                    reader_retirement = (peer, None)
+            if reader and reader.tick():
+                save_manifest()
             if portal_frontend:
                 portal_permission.tick()
                 permission_ready = portal_permission.status == 'running'
@@ -2236,7 +2204,7 @@ def launch_generation(parser, args, core_recovery=None):
                 manifest['remote_status'] = 'source_blocked'
             manifest['shell_status'] = 'stopped'
             manifest['shell_ready_ns'] = None
-            if reader_state['status'] == 'running':
+            if reader_state['status'] in ('off', 'starting', 'running', 'stopping'):
                 reader_state.update(status='stopped', orca_pid=None, speech_dispatcher_pid=None)
             for key in ('ime_status', 'portal_status', 'portal_documents'):
                 if manifest[key] == 'running':

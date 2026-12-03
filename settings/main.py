@@ -16,6 +16,7 @@ from appearance import Appearance
 from default_applications import DefaultApplications
 from output_observer import show_window_with_work_area
 from session_recovery import SessionRecovery
+from screen_reader import ScreenReaderSettings
 from wallpaper import Wallpapers
 from power_status import PowerStatus
 from audio_output import AudioOutput
@@ -555,6 +556,7 @@ def main():
     engine.rootContext().setContextProperty('displays', displays)
     engine.rootContext().setContextProperty('preferences', preferences)
     engine.rootContext().setContextProperty('sessionRecovery', recovery)
+    engine.rootContext().setContextProperty('screenReaderSettings', ScreenReaderSettings(displays))
     engine.rootContext().setContextProperty('wallpapers', displays.wallpapers)
     engine.rootContext().setContextProperty('batteryStatus', PowerStatus(displays, details=True))
     engine.rootContext().setContextProperty('soundOutput', AudioOutput(displays, authorize=displays.authorize_audio))

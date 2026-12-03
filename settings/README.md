@@ -18,6 +18,10 @@
 
 查看当前电量、供电状态和 UPower 提供的充电或剩余时间估算。估时可用时才显示，服务中断时页面会提示状态不可用。电源模式继续在控制中心管理。
 
+## Accessibility
+
+通过启动参数 `--orca-runtime` 或 `--with-orca-runtime` 登记 Orca 后，可从侧栏打开 **Accessibility**，也可以搜索 **Screen Reader** 直接聚焦复选框。按空格切换当前会话的读屏。语音服务故障时可在原控件重新开启。关闭读屏会回收 Orca 和语音服务，其他应用继续运行。
+
 ## Sound
 
 选择默认输出设备，拖动滑块调整音量，或使用方向键按 5% 调整。Home 和 End 将音量设为 0% 和 100%。静音可单独开启，解除静音后保留原音量。页面使用会话设置的 PulseAudio 服务，`--audio-socket` 和远程音频模式都能提供该服务。[Sound 验证](../docs/verification/2026-11-22-m2-settings-sound.md)

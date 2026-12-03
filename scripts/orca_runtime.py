@@ -1,8 +1,13 @@
 """Prepare a private Speech Dispatcher and Orca on the session's own bus."""
 
+from contextlib import suppress
 import json
+import os
 from pathlib import Path
 import shutil
+import signal
+import stat
+import time
 
 
 class OrcaRuntime:
@@ -20,7 +25,7 @@ class OrcaRuntime:
 
     def speech_command(self, directory, socket, *, audio, log_level):
         config = directory / 'config'
-        (config / 'modules').mkdir(parents=True, mode=0o700)
+        (config / 'modules').mkdir(parents=True, exist_ok=True, mode=0o700)
         shutil.copyfile(self.module_config, config / 'modules/espeak-ng.conf')
         (config / 'speechd.conf').write_text(
             f'LogLevel {log_level}\nLogDir {json.dumps(str(directory))}\n'
@@ -59,3 +64,131 @@ class OrcaRuntime:
         if (schemas / 'gschemas.compiled').is_file():
             environment.setdefault('GSETTINGS_SCHEMA_DIR', str(schemas))
         return environment
+
+
+class ScreenReader:
+    """Own the current session's reader and speech service across on/off cycles."""
+
+    def __init__(self, runtime, bundle, env, launch, retire, *, enabled=False):
+        self.runtime = runtime
+        self.bundle = bundle
+        self.launch = launch
+        self.retire = retire
+        self.request = runtime / 'orca-request'
+        self.inbox = runtime / 'orca-inbox'
+        self.status_file = runtime / 'orca-state.json'
+        self.socket = runtime / 'speech.sock'
+        self.directory = runtime / 'orca'
+        self.directory.mkdir(mode=0o700)
+        self.prefs = Path(env['XDG_CONFIG_HOME']) / 'luma/orca'
+        self.speech_env = bundle.speech_environment(env, self.directory, self.socket)
+        if not self.speech_env.get('PULSE_SERVER'):
+            host_runtime = Path(os.environ.get('XDG_RUNTIME_DIR') or f'/run/user/{os.getuid()}')
+            pulse_socket = host_runtime / 'pulse/native'
+            if pulse_socket.is_socket():
+                self.speech_env['PULSE_SERVER'] = f'unix:{pulse_socket}'
+        self.state = dict(status='off', orca_pid=None, speech_dispatcher_pid=None,
+                          runtime=str(bundle.root), audio_output='pulse' if self.speech_env.get('PULSE_SERVER') else 'alsa')
+        self.reader = self.speech = None
+        self.deadline = None
+        self.after_stop = 'off'
+        if enabled:
+            self.start()
+        self.publish()
+
+    def publish(self):
+        temporary = self.status_file.with_suffix('.tmp')
+        temporary.write_text(json.dumps({'status': self.state['status']}) + '\n')
+        temporary.replace(self.status_file)
+
+    def start(self):
+        self.state.pop('failed_component', None)
+        self.state.pop('exit_code', None)
+        try:
+            self.prefs.mkdir(parents=True, exist_ok=True, mode=0o700)
+            self.socket.unlink(missing_ok=True)
+            for stale in ('speech.pid', 'speech-dispatcher.log', 'espeak-ng.log'):
+                (self.directory / stale).unlink(missing_ok=True)
+            argv = self.bundle.speech_command(self.directory, self.socket, audio=self.state['audio_output'], log_level=1)
+            self.speech = self.launch(['setpriv', '--pdeathsig', 'TERM', *argv],
+                                      'speech-dispatcher-process', self.speech_env)
+        except OSError:
+            self.stop('failed', 'speech-dispatcher')
+            return
+        self.deadline = time.monotonic() + 8
+        self.state.update(status='starting', speech_dispatcher_pid=self.speech.pid)
+
+    def stop(self, after='off', component=None, exit_code=None):
+        if component:
+            self.state.update(failed_component=component, exit_code=exit_code)
+        for process in (self.reader, self.speech):
+            if process is not None and process.poll() is None:
+                with suppress(ProcessLookupError):
+                    os.killpg(process.pid, signal.SIGTERM)
+        self.after_stop = after
+        self.deadline = time.monotonic() + 2
+        self.state['status'] = 'stopping'
+
+    def consume_request(self):
+        try:
+            self.request.replace(self.inbox)
+        except OSError:
+            return
+        try:
+            try:
+                fd = os.open(self.inbox, os.O_RDONLY | os.O_NOFOLLOW | os.O_NONBLOCK)
+                with os.fdopen(fd, 'rb') as request:
+                    choice = request.read(4) if stat.S_ISREG(os.fstat(fd).st_mode) else b''
+            except OSError:
+                return
+            if choice == b'on' and self.state['status'] in ('off', 'failed'):
+                self.start()
+            elif choice == b'off' and self.state['status'] in ('starting', 'running'):
+                self.stop()
+        finally:
+            with suppress(OSError):
+                self.inbox.unlink()
+
+    def tick(self):
+        previous = self.state.copy()
+        self.consume_request()
+        status = self.state['status']
+        if status in ('starting', 'running'):
+            for name, process in (('speech-dispatcher', self.speech), ('orca', self.reader)):
+                if process is not None and (exit_code := process.poll()) is not None:
+                    self.stop('failed', name, exit_code)
+                    break
+            else:
+                if status == 'starting':
+                    if self.socket.is_socket():
+                        try:
+                            self.reader = self.launch(
+                                ['setpriv', '--pdeathsig', 'TERM', str(self.bundle.bin / 'orca'),
+                                 '--user-prefs', str(self.prefs)], 'orca',
+                                self.bundle.reader_environment(self.speech_env),
+                            )
+                        except OSError:
+                            self.stop('failed', 'orca')
+                        else:
+                            self.state.update(status='running', orca_pid=self.reader.pid)
+                    elif time.monotonic() >= self.deadline:
+                        self.stop('failed', 'speech-dispatcher')
+        if self.state['status'] == 'stopping':
+            active = [process for process in (self.reader, self.speech)
+                      if process is not None and process.poll() is None]
+            if not active:
+                for process in (self.reader, self.speech):
+                    if process is not None:
+                        self.retire(process)
+                self.reader = self.speech = None
+                self.socket.unlink(missing_ok=True)
+                self.state.update(status=self.after_stop, orca_pid=None, speech_dispatcher_pid=None)
+            elif self.deadline is not None and time.monotonic() >= self.deadline:
+                for process in active:
+                    with suppress(ProcessLookupError):
+                        os.killpg(process.pid, signal.SIGKILL)
+                self.deadline = None
+        if self.state != previous:
+            self.publish()
+            return True
+        return False
