@@ -224,14 +224,20 @@ def exercise(view, browser, record, use_system_ime):
     else:
         devtools = page.context.new_cdp_session(page)
         devtools.send('Input.imeSetComposition', dict(text='nihao', selectionStart=5, selectionEnd=5))
-    wait(lambda: page.evaluate("""compositionEvents.some(
-        ([type, text, trusted]) => type === 'compositionupdate' && text && trusted)"""),
-         'trusted browser composition update')
+    ready = wait(lambda: page.evaluate(r"""() => {
+        const events = window.compositionEvents;
+        const [type, text, trusted] = events.at(-1) ?? [];
+        const value = document.querySelector('#local-text').value;
+        if (type === 'compositionupdate' && trusted && text.replace(/\s/g, '') === 'nihao'
+            && value.replace(/\s/g, '') === 'nihao') {
+            return {value, events};
+        }
+        return null;
+    }"""), 'the complete trusted browser composition is visible')
     expect(submit).to_be_disabled()
     read(qt_log, '')
-    preedit = field.input_value()
-    composition = page.evaluate('window.compositionEvents')
-    assert preedit and not any(event[0]=='compositionend' for event in composition)
+    preedit, composition = ready['value'], ready['events']
+    assert not any(event[0] == 'compositionend' for event in composition)
     shrunk = resize_output(lambda: page.set_viewport_size({'width':1120, 'height':850}))
     assert shrunk[0] < original_size[0], (original_size, shrunk)
     expect(field).to_be_focused()
