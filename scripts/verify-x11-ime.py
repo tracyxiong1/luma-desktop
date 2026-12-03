@@ -15,12 +15,13 @@ from control_client import ControlClient
 from validation import path_identity, wait
 from validation_dock import activate_window
 from validation_remote import RemoteInput
+from validation_shell_supervision import replace_shell
 
 ROOT = Path(__file__).resolve().parents[1]
 SESSION = runpy.run_path(str(ROOT/'scripts/verify-session-profile.py'))
 
 
-def exercise(desk, seat, reconnect, record):
+def exercise(desk, seat, reconnect, record, *, shell_recovery, product, result):
     run, session, control = desk.run, desk.session, desk.control
     assert session['x11_ime'] and session['xwayland_display'] != session['display']
 
@@ -67,13 +68,13 @@ def exercise(desk, seat, reconnect, record):
         return next((w for w in desk.state()['windows'] if w['visible'] and w['buffer']
                      and w['title'] == 'Fcitx5 Input Window'), None)
 
+    def owned_popup():
+        candidate = popup()
+        owner = candidate['x11_owner'] if candidate else None
+        return candidate if isinstance(owner, dict) and owner['pid'] == current_input_method() else None
+
     def xim_candidate(pinyin):
         type_text(pinyin)
-        def owned_popup():
-            candidate = popup()
-            owner = candidate['x11_owner'] if candidate else None
-            return candidate if isinstance(owner, dict) and owner['pid'] == current_input_method() else None
-
         candidate = wait(owned_popup, 'mapped Fcitx XIM candidate with confirmed process ownership')
         owner = candidate['x11_owner']
         bounds = desk.state()['outputs'][0]
@@ -93,13 +94,64 @@ def exercise(desk, seat, reconnect, record):
     record('Fcitx advertises XIM on the private XWayland display')
     focus('x11')
     desk.send('key', 'ctrl+space')
-    candidate = xim_candidate('nihao')
+    if shell_recovery:
+        candidate = xim_candidate('ni')
+        active = window('x11')
+        fields = ('id', 'pid', 'window_generation')
+        identity = {key: active[key] for key in fields}
+        candidate_id = candidate['id']
+        owner = candidate['x11_owner']
+        display = int(session['xwayland_display'].removeprefix(':'))
+        record('the original XWayland editor has an uncommitted composition and an owned candidate')
+
+        def require_composition():
+            editor = window('x11')
+            assert editor and editor['active'] and {key: editor[key] for key in fields} == identity, editor
+            assert read('x11').get('text') == ''
+            state = desk.state()
+            assert not state['input_method_keyboard_grabbed']
+            assert state['xwayland_display'] == display
+            current = owned_popup()
+            assert current and current['id'] == candidate_id and current['x11_owner'] == owner, current
+            return current
+
+        def candidate_image():
+            current = require_composition()
+            scale = desk.state()['outputs'][0]['scale']
+            x, y, width, height = (current[key] for key in ('x', 'y', 'width', 'height'))
+            frame = capture(session['display'], session['xauthority'], None, session['host_window'])
+            return frame.crop(tuple(round(value * scale) for value in (x, y, x + width, y + height)))
+
+        def continue_composition():
+            before = candidate_image()
+            before.save(run/'xim-before-shell.png')
+            type_text('hao')
+            after = wait(lambda: image if (image := candidate_image()) != before else None,
+                         'XIM renders the continued composition while the replacement Shell is stopped')
+            after.save(run/'xim-during-shell.png')
+            record('the original XIM candidate updates while the replacement Shell is stopped')
+
+        result['shell_replacement'] = replace_shell(control, run, while_starting=continue_composition, product=product)
+        candidate = require_composition()
+        assert SESSION['read'](run/'session.json')['xwayland_pid'] == session['xwayland_pid']
+        if seat:
+            connection = control.request('remote_input_status')['remote_input']
+            assert connection['phase'] == 'active' and connection['browser_lease'] == seat.lease
+        result['shell_replacement'].update(editor=identity, candidate=candidate['id'],
+                                           xwayland_pid=session['xwayland_pid'], same_lease=bool(seat))
+        record('the replacement Shell presents both panels without changing the XIM composition')
+    else:
+        candidate = xim_candidate('nihao')
     text('x11', '')
     capture(session['display'], session['xauthority'], run/'xim-candidates.png', session['host_window'])
     desk.click(candidate, dict(x=10, y=36, width=30, height=14))
     text('x11', '你好')
     wait(lambda: not popup(), 'candidate closes after pointer selection')
     record('XIM candidate is rendered and pointer selection commits actual Chinese without a Wayland grab')
+    if shell_recovery:
+        editor = window('x11')
+        assert editor['active'] and {key: editor[key] for key in fields} == identity
+        record('the original editor commits the composition spanning the Shell restart exactly once')
 
     xim_candidate('ceshi')
     desk.send('key', 'Escape')
@@ -171,6 +223,8 @@ def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--gtk3', choices=('system', 'luma'), default='system')
+    parser.add_argument('--shell-recovery', action='store_true',
+                        help='replace Shell during an XIM composition in the original XWayland editor')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     product, manifest, launch = ROOT, None, SESSION['launch']
@@ -190,7 +244,11 @@ def main():
         relative = source.relative_to(ROOT)
         live_source = source if source == Path(__file__) else product/relative
         source_sha256[str(relative)] = hashlib.sha256(live_source.read_bytes()).hexdigest()
-    result = dict(passed=False, remote=args.remote_input, gtk3=args.gtk3, checks=[], source_sha256=source_sha256)
+    if args.shell_recovery:
+        helper = 'scripts/validation_shell_supervision.py'
+        source_sha256[helper] = hashlib.sha256((ROOT/helper).read_bytes()).hexdigest()
+    result = dict(passed=False, remote=args.remote_input, gtk3=args.gtk3, checks=[], source_sha256=source_sha256,
+                  shell_recovery=args.shell_recovery)
     if manifest:
         result['bundle'] = {key: manifest[key] for key in ('name', 'commit', 'profile')}
 
@@ -204,6 +262,9 @@ def main():
             flags += ('--profile', manifest['profile'])
         with launch(run, home, None, remote=args.remote_input, extra_args=flags) as (process, session):
             result['core_sha256'] = session['compositor_build']['sha256']
+            if manifest:
+                core = Path('/proc', str(session['compositor_pid']), 'exe').resolve(strict=True)
+                assert core == product/'target'/manifest['profile']/'luma-compositor'
             with ControlClient(session['runtime']) as control:
                 seat = RemoteInput(session, run, control) if args.remote_input else None
                 desk = SESSION['Desktop'](run, session, control, seat)
@@ -216,7 +277,8 @@ def main():
                     return seat
 
                 try:
-                    exercise(desk, seat, reconnect, record)
+                    exercise(desk, seat, reconnect, record, shell_recovery=args.shell_recovery,
+                             product=product if manifest else None, result=result)
                 finally:
                     if seat:
                         seat.close(control)
