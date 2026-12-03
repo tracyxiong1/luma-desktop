@@ -11,7 +11,7 @@ def editor_state(run, toolkit, window):
     composing = 'Luma Chromium composing | '
     if title.startswith(composing):
         return {'preedit': title.removeprefix(composing), 'text': None}
-    if not title.startswith('Luma Chromium | '):
+    if title != 'Luma Chromium |' and not title.startswith('Luma Chromium | '):
         return {'preedit': '', 'text': None}
 
     decoder = json.JSONDecoder()

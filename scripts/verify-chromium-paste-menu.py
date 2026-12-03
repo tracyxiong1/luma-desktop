@@ -184,13 +184,18 @@ def exercise(desk, source, result, exposed_control, late_copy, retirement_contro
                                   withdrawal_before_eof=not sensitive_menu_live_empty,
                                   hold_ms=round((time.monotonic() - started) * 1000),
                                   fixture_still_offering=finished['source']['offered'])
+        selection_preserved = False
         if require_sensitive_menu_preservation:
             # Give the already closed pipe time to reach the renderer, then
             # prove that the original selection is still editable in place.
             time.sleep(.35)
             current = window('Luma Chromium |')
             assert current['id'] == chrome['id']
-            assert editor_state(run, 'chromium', current)['text'] == original, current['title']
+            observed = editor_state(run, 'chromium', current)['text']
+            assert observed is not None, 'the browser input trace contains an editor value'
+            selection_preserved = observed == original
+            result['transfer']['editor_text_preserved'] = selection_preserved
+            result['transfer']['editor_text_length'] = len(observed)
             assert 'nil' in OFFER.findall(events(menu[0]))
             assert f'{offer}.destroy()' in events(menu[0])
             if sensitive_menu_live_empty:
@@ -199,10 +204,11 @@ def exercise(desk, source, result, exposed_control, late_copy, retirement_contro
                 wait(lambda: any(selection != 'nil' for selection in
                                  OFFER.findall(events(menu[0]).partition(f'{offer}.destroy()')[2])),
                      'the selected source remains available after the empty transfer')
-            desk.send('key', 'v')
-            wait(lambda: (current := window('Luma Chromium | v')) and current['id'] == chrome['id'],
-                 'a real key replaces the still-selected original text', 3)
-            record('the native Paste command leaves the original selection intact after an empty read')
+            if selection_preserved:
+                desk.send('key', 'v')
+                wait(lambda: (current := window('Luma Chromium | v')) and current['id'] == chrome['id'],
+                     'a real key replaces the still-selected original text', 3)
+                record('the native Paste command leaves the original selection intact after an empty read')
         else:
             wait(lambda: (current := window('Luma Chromium |')) and current['id'] == chrome['id']
                  and current['title'] == 'Luma Chromium |', 'the empty read clears the selected text', 4)
@@ -237,6 +243,8 @@ def exercise(desk, source, result, exposed_control, late_copy, retirement_contro
             assert window('Luma Chromium |')['id'] == chrome['id']
             record('a sensitive menu paste streams beyond the clipboard snapshot size without losing bytes',
                    bytes=len(content))
+        if require_sensitive_menu_preservation:
+            assert selection_preserved, 'the native Paste command changed selected text after a zero-byte read'
 
     chrome = wait(lambda: window('Luma Chromium'), 'original Chromium editor maps')
     probe = wait(lambda: window('Luma Selection Probe'), 'Wayland source maps')
