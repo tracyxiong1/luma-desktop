@@ -33,6 +33,8 @@ pub(crate) mod test_host;
 const WORKSPACE_DISTANCE: f64 = 80.0;
 const HORIZONTAL_DOMINANCE: f64 = 1.25;
 const FIREFOX_CANCEL_INTERVAL: Duration = Duration::from_millis(100);
+const CHROMIUM_CANCEL_INTERVAL: Duration = Duration::from_millis(50);
+const CHROMIUM_STAGED_RESET_MIN_SCALE: f64 = 1.125;
 
 pub(crate) struct ActiveHostGesture {
     pointer: u32,
@@ -60,6 +62,7 @@ pub(crate) struct DeferredPinchEnd {
     reset_time: u32,
     started: Instant,
     timer: Option<RegistrationToken>,
+    final_update: Option<GesturePinchUpdateEvent>,
 }
 
 impl BrowserPinch {
@@ -324,6 +327,10 @@ impl Luma {
             let time = pending
                 .reset_time
                 .wrapping_add(pending.started.elapsed().as_millis() as u32);
+            if let Some(mut update) = pending.final_update {
+                update.time = time;
+                PointerTarget::<Luma>::gesture_pinch_update(&pending.surface, &seat, self, &update);
+            }
             PointerTarget::<Luma>::gesture_pinch_end(
                 &pending.surface,
                 &seat,
@@ -338,44 +345,62 @@ impl Luma {
         }
     }
 
-    fn defer_firefox_host_cancel(&mut self, pointer: &PointerHandle<Self>, time: u32) -> bool {
+    fn defer_browser_host_cancel(&mut self, pointer: &PointerHandle<Self>, time: u32) -> bool {
         let Some(focus) = pointer.current_focus() else {
             return false;
         };
-        let Some(reset) = self
-            .browser_pinch
-            .take_if(|pinch| pinch.firefox && pinch.matches(&focus.surface))
-            .and_then(|pinch| pinch.reset(time))
-        else {
+        let Some(pinch) = self.browser_pinch.take_if(|pinch| {
+            pinch.matches(&focus.surface)
+                && (pinch.firefox || pinch.scale >= CHROMIUM_STAGED_RESET_MIN_SCALE)
+        }) else {
             return false;
         };
+        let firefox = pinch.firefox;
+        let scale = pinch.scale;
+        let Some(reset) = pinch.reset(time) else {
+            return false;
+        };
+        let (delay, first_update, final_update) = if firefox {
+            // Firefox can ignore the reset if the cancelled end follows immediately.
+            (FIREFOX_CANCEL_INTERVAL, reset, None)
+        } else {
+            // Chromium can clamp the scroll offset when a zoom rollback shrinks
+            // the visual viewport's scroll range. Split the scale into equal
+            // ratios and let the first step reach the compositor before the last.
+            (
+                CHROMIUM_CANCEL_INTERVAL,
+                GesturePinchUpdateEvent {
+                    time,
+                    delta: (0.0, 0.0).into(),
+                    scale: scale.sqrt(),
+                    rotation: 0.0,
+                },
+                Some(reset),
+            )
+        };
         let seat = self.seat.clone();
-        PointerTarget::<Luma>::gesture_pinch_update(&focus.surface, &seat, self, &reset);
+        PointerTarget::<Luma>::gesture_pinch_update(&focus.surface, &seat, self, &first_update);
         let started = Instant::now();
-        // Firefox can ignore the reset when the cancelled end immediately follows it.
-        // The tested interval gives its async zoom controller time to handle the update.
         let timer = self
             .loop_handle
-            .insert_source(
-                Timer::from_deadline(started + FIREFOX_CANCEL_INTERVAL),
-                move |_, _, state| {
-                    if let Some(pending) = state
-                        .deferred_pinch_end
-                        .as_mut()
-                        .filter(|pending| pending.started == started)
-                    {
-                        pending.timer = None;
-                        state.finish_deferred_pinch_end(None);
-                    }
-                    TimeoutAction::Drop
-                },
-            )
+            .insert_source(Timer::from_deadline(started + delay), move |_, _, state| {
+                if let Some(pending) = state
+                    .deferred_pinch_end
+                    .as_mut()
+                    .filter(|pending| pending.started == started)
+                {
+                    pending.timer = None;
+                    state.finish_deferred_pinch_end(None);
+                }
+                TimeoutAction::Drop
+            })
             .ok();
         self.deferred_pinch_end = Some(DeferredPinchEnd {
             surface: focus.surface,
             reset_time: time,
             started,
             timer,
+            final_update,
         });
         if timer.is_none() {
             self.finish_deferred_pinch_end(None);
@@ -405,7 +430,7 @@ impl Luma {
         if active.kind == Kind::Pinch
             && host_end
             && cancelled
-            && self.defer_firefox_host_cancel(&pointer, time)
+            && self.defer_browser_host_cancel(&pointer, time)
         {
             return;
         }

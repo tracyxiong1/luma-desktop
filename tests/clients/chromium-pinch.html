@@ -11,8 +11,10 @@
   const documentNumber = Number(new URL(location.href).searchParams.get('luma-case') ?? 0);
   let keys = 0;
   function report() {
-    const { scale, pageLeft, pageTop, offsetLeft, offsetTop } = visualViewport;
-    document.title = `Luma pinch ${scale.toFixed(3)} ${devicePixelRatio.toFixed(3)} ${keys} ${pageLeft.toFixed(3)} ${pageTop.toFixed(3)} ${documentNumber} ${scrollX.toFixed(3)} ${scrollY.toFixed(3)} ${offsetLeft.toFixed(3)} ${offsetTop.toFixed(3)}`;
+    const { scale, pageLeft, pageTop, offsetLeft, offsetTop, width, height } = visualViewport;
+    const { clientWidth, clientHeight } = document.documentElement;
+    const geometry = [scrollX, scrollY, offsetLeft, offsetTop, width, height, clientWidth, clientHeight];
+    document.title = `Luma pinch ${scale.toFixed(3)} ${devicePixelRatio.toFixed(3)} ${keys} ${pageLeft.toFixed(3)} ${pageTop.toFixed(3)} ${documentNumber} ${geometry.map(value => value.toFixed(3)).join(' ')}`;
   }
   visualViewport.addEventListener('resize', report);
   visualViewport.addEventListener('scroll', report);

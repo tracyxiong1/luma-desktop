@@ -715,7 +715,8 @@ def browser_pinch_command(binary, home, engine):
 
 
 def exercise_browser_pinch(binary, engine, control, run, move, click, keys, send, result, record, *,
-                           matrix=False, split_cancel=False, cancel_boundaries=False, check_clock=False):
+                           matrix=False, split_cancel=False, cancel_boundaries=False, check_clock=False,
+                           clamp_probe=False):
     def read_state(file):
         try:
             return json.loads((run/file).read_text())
@@ -767,17 +768,18 @@ def exercise_browser_pinch(binary, engine, control, run, move, click, keys, send
             if owner:
                 window = owner[0]
                 assert (window['id'], window['pid']) == identity
-                fields = window['title'].split()[2:12]
-                if len(fields) < 10:
+                fields = window['title'].split()[2:16]
+                if len(fields) < 14:
                     return None
-                scale, dpr, count, page_left, page_top, number, scroll_x, scroll_y, offset_x, offset_y = fields
+                scale, dpr, count, page_left, page_top, number, *geometry = fields
+                labels = ('scroll_x', 'scroll_y', 'offset_x', 'offset_y', 'visual_width', 'visual_height',
+                          'layout_width', 'layout_height')
                 scale = float(scale)
                 if (int(count) == presses and int(number) == document
                         and (expected_scale is None or abs(scale-expected_scale) < .02)):
                     return dict(scale=scale, dpr=float(dpr), presses=presses,
                                 page_left=float(page_left), page_top=float(page_top), document=document,
-                                scroll_x=float(scroll_x), scroll_y=float(scroll_y),
-                                offset_x=float(offset_x), offset_y=float(offset_y))
+                                **dict(zip(labels, map(float, geometry))))
         sample = wait(current, f'browser document {document} reports scale {expected_scale} and {presses} keys')
         proof['samples'].append(sample)
         return sample
@@ -822,7 +824,7 @@ def exercise_browser_pinch(binary, engine, control, run, move, click, keys, send
     before = viewport(1.5)
     record('the browser follows absolute pinch scale and reverses direction within the same gesture')
 
-    def verify_cancel(trigger, before, next_scale):
+    def verify_cancel(trigger, before, next_scale, *, probe=None):
         document = before['document']
         presses = before['presses']
         offset = len(trace.read_text(errors='replace'))
@@ -832,16 +834,26 @@ def exercise_browser_pinch(binary, engine, control, run, move, click, keys, send
         during = viewport(before['scale']*1.25, presses=presses, document=document)
         assert abs(before['page_top']-during['page_top']) > 2, (before, during)
         before_end = None
+        intermediate = None
         if trigger == 'pointer_leave':
             move(*leave_point)
             wait(lambda: not over_browser(), 'pointer leaves the original browser during the pinch')
         else:
-            if split_cancel:
+            if probe == 'queued_reset':
+                neutral_frames = tuple(dict(operation='pinch', x=0, y=0, scale=scale, rotation=0)
+                                       for scale in (1.1, 1))
+                send('end', kind='pinch', cancelled=True, before=neutral_frames)
+            elif split_cancel or probe == 'staged_reset':
+                if probe == 'staged_reset':
+                    pinch(1.1)
+                    intermediate = viewport(before['scale'] * 1.1, presses=presses, document=document)
                 pinch(1)
                 keys('key', 'k')
                 presses += 1
                 before_end = viewport(presses=presses, document=document)
-            send('end', kind='pinch', cancelled=True)
+                send('end', kind='pinch', cancelled=True)
+            else:
+                send('end', kind='pinch', cancelled=True)
         wait(lambda: any(kind == 'end' and fields.endswith(', 1') for kind, fields in events(offset)),
              f'{trigger} delivers a protocol cancellation')
         pinch(2.5)
@@ -854,9 +866,16 @@ def exercise_browser_pinch(binary, engine, control, run, move, click, keys, send
         cancelled_events = events(offset)
         finished_ms = time.monotonic_ns() // 1_000_000
         kinds = [kind for kind, _ in cancelled_events]
-        assert kinds in (['begin', 'update', 'end'], ['begin', 'update', 'update', 'end']), cancelled_events
-        if len(kinds) == 4:
+        if probe in ('staged_reset', 'queued_reset'):
+            assert kinds == ['begin', 'update', 'update', 'update', 'end'], cancelled_events
+        else:
+            assert kinds[0] == 'begin' and kinds[-1] == 'end', cancelled_events
+            assert kinds[1:-1] == ['update'] * (len(kinds) - 2) and len(kinds) in (3, 4, 5), cancelled_events
+        if len(kinds) == 5:
             _, dx, dy, scale, rotation = map(float, cancelled_events[2][1].split(', '))
+            assert dx == dy == rotation == 0 and 1 < scale < 1.25, cancelled_events
+        if len(kinds) >= 4:
+            _, dx, dy, scale, rotation = map(float, cancelled_events[-2][1].split(', '))
             assert (dx, dy, scale, rotation) == (0, 0, 1, 0), cancelled_events
         assert cancelled_events[-1][1].endswith(', 1'), cancelled_events
         assert any(abs(after['scale']-sample['scale']) < .02 for sample in (before, during)), after
@@ -866,7 +885,7 @@ def exercise_browser_pinch(binary, engine, control, run, move, click, keys, send
         restored = abs(after['scale']-before['scale']) < .02 and all(
             abs(after[axis]-before[axis]) <= 2 for axis in ('page_left', 'page_top'))
         case = dict(trigger=trigger, before=before, during=during, after=after, events=cancelled_events,
-                    reset_update=len(kinds) == 4, passed=restored)
+                    reset_update=len(kinds) >= 4, passed=restored)
         if check_clock:
             # Wayland times wrap at 32 bits. Compare the timestamp of each
             # event with the monotonic interval observed by this verifier.
@@ -878,7 +897,12 @@ def exercise_browser_pinch(binary, engine, control, run, move, click, keys, send
                                         passed=offsets == sorted(offsets) and offsets[-1] <= window_ms)
         if before_end is not None:
             case['after_reset_before_end'] = before_end
-        proof['rollback_cases'].append(case)
+        if intermediate is not None:
+            case['intermediate'] = intermediate
+        if probe is None:
+            proof['rollback_cases'].append(case)
+        else:
+            proof['clamp_probes'][probe] = case
         record(f'{trigger} cancels the original browser pinch and suppresses its stale update and end')
 
         send('begin', kind='pinch', fingers=2)
@@ -897,32 +921,46 @@ def exercise_browser_pinch(binary, engine, control, run, move, click, keys, send
         record('the original browser page accepts a key and a new pinch after cancellation')
         return settled
 
+    def prepare_viewport(document, start):
+        keys('key', 'r')
+        initial = viewport(1, document=document)
+        assert initial['page_left'] == initial['page_top'] == 0, initial
+        send('begin', kind='pinch', fingers=2)
+        pinch(1.5)
+        send('end', kind='pinch', cancelled=False)
+        viewport(1.5, document=document)
+        if start == 1.125:
+            send('begin', kind='pinch', fingers=2)
+            pinch(.75)
+            send('end', kind='pinch', cancelled=False)
+            viewport(start, document=document)
+        keys('key', 'k')
+        return viewport(start, presses=1, document=document)
+
     if matrix:
         document = 0
         for start in (1.5, 1.125):
             reference = None
             for trigger in ('pointer_leave', 'host_cancel'):
                 document += 1
-                keys('key', 'r')
-                initial = viewport(1, document=document)
-                assert initial['page_left'] == initial['page_top'] == 0, initial
-                send('begin', kind='pinch', fingers=2)
-                pinch(1.5)
-                send('end', kind='pinch', cancelled=False)
-                viewport(1.5, document=document)
-                if start == 1.125:
-                    send('begin', kind='pinch', fingers=2)
-                    pinch(.75)
-                    send('end', kind='pinch', cancelled=False)
-                    viewport(start, document=document)
-                keys('key', 'k')
-                before = viewport(start, presses=1, document=document)
+                before = prepare_viewport(document, start)
                 coordinates = tuple(before[name] for name in ('scale', 'page_left', 'page_top'))
                 if reference is None:
                     reference = coordinates
                 else:
                     assert coordinates == reference, (reference, coordinates)
                 verify_cancel(trigger, before, 1.25)
+        if clamp_probe:
+            proof['clamp_probes'] = {}
+            for probe in ('inside_limits', 'staged_reset', 'queued_reset'):
+                document += 1
+                move(x, y)
+                wait(over_browser, 'the original browser receives the pinch setup')
+                before = prepare_viewport(document, 1.125)
+                if probe == 'inside_limits':
+                    move(original['x'] + original['width'] * .30, original['y'] + original['height'] * .30)
+                    wait(over_browser, 'the comparison anchor stays within the same browser')
+                verify_cancel('host_cancel', before, 1.25, probe=probe)
     else:
         # Firefox can snap a zoom close to 1x back to its default on commit.
         before = verify_cancel('pointer_leave', before, .75)
@@ -941,36 +979,41 @@ def exercise_browser_pinch(binary, engine, control, run, move, click, keys, send
             send('begin', kind='pinch', fingers=2)
             pinch(1.5)
             viewport(1.5, document=document)
+            expected = ['begin', 'update', 'update']
+            if engine == 'chromium':
+                expected.append('update')
+            end_index = len(expected)
+            expected.append('end')
             if boundary == 'pointer_leave':
-                move(*leave_point, before=cancel)
+                move(*leave_point, before=(cancel,))
                 wait(lambda: not over_browser(), 'pointer exits while the cancelled end is pending')
                 pinch(2.5)
                 send('end', kind='pinch', cancelled=False)
-                expected = ['begin', 'update', 'update', 'end']
             else:
-                send('begin', kind='pinch', fingers=2, before=cancel)
+                send('begin', kind='pinch', fingers=2, before=(cancel,))
                 send('end', kind='pinch', cancelled=False)
-                expected = ['begin', 'update', 'update', 'end', 'begin', 'end']
+                expected.extend(('begin', 'end'))
             # Allow time for the original deferred end to fire if it leaked.
             time.sleep(.16)
             wire = events(offset)
             assert [kind for kind, _ in wire] == expected, (boundary, wire)
-            assert wire[3][1].endswith(', 1'), wire
-            reset_time, dx, dy, scale, rotation = map(float, wire[2][1].split(', '))
+            assert wire[end_index][1].endswith(', 1'), wire
+            _, dx, dy, scale, rotation = map(float, wire[end_index-1][1].split(', '))
             assert (dx, dy, scale, rotation) == (0, 0, 1, 0), wire
-            finish_time = int(wire[3][1].split(', ')[1])
-            elapsed = (finish_time - int(reset_time)) % 2**32
+            first_reset_time = int(wire[2][1].split(', ')[0])
+            finish_time = int(wire[end_index][1].split(', ')[1])
+            elapsed = (finish_time - first_reset_time) % 2**32
             assert elapsed < 100, (boundary, elapsed, wire)
             if boundary == 'next_begin':
                 assert wire[-1][1].endswith(', 0'), wire
             else:
-                serial = wire[3][1].split(', ')[0]
+                serial = wire[end_index][1].split(', ')[0]
                 assert re.search(rf'wl_pointer[#@]\d+\.leave\({serial},',
                                  trace.read_text(errors='replace')[offset:]), wire
                 move(x, y)
                 wait(over_browser, 'pointer returns after the deferred end was sent')
             boundaries.append(dict(boundary=boundary, interval_ms=elapsed, events=wire))
-            record(f'{boundary} sends the pending Firefox cancellation once before continuing')
+            record(f'{boundary} sends the pending browser cancellation once before continuing')
 
 
 def exercise_scroll_lock(control, run, commands, app_log, window, move, send, native_keyboard, result, record):
@@ -1082,10 +1125,12 @@ def main():
                         help='compare cancellation triggers from matching initial viewports')
     parser.add_argument('--browser-pinch-split-cancel', action='store_true',
                         help='sample the viewport between a neutral pinch update and host cancellation')
-    parser.add_argument('--firefox-pinch-cancel-boundaries', action='store_true',
-                        help='exercise pointer leave and a new pinch while Firefox cancellation is pending')
+    parser.add_argument('--browser-pinch-cancel-boundaries', '--firefox-pinch-cancel-boundaries', action='store_true',
+                        help='exercise pointer leave and a new pinch while browser cancellation is pending')
     parser.add_argument('--browser-pinch-clock', action='store_true',
                         help='require pinch protocol timestamps to match the local monotonic clock')
+    parser.add_argument('--chromium-pinch-clamp-probe', action='store_true',
+                        help='compare viewport limits and one- or two-step Chromium pinch resets')
     parser.add_argument('--require-browser-pinch-rollback', action='store_true',
                         help='fail if the browser does not restore the viewport after a cancelled pinch')
     args = parser.parse_args()
@@ -1103,8 +1148,11 @@ def main():
         parser.error('browser pinch diagnostics require --browser-pinch')
     if args.browser_pinch_engine == 'firefox' and not args.browser_pinch:
         parser.error('--browser-pinch-engine firefox requires --browser-pinch')
-    if args.firefox_pinch_cancel_boundaries and args.browser_pinch_engine != 'firefox':
-        parser.error('--firefox-pinch-cancel-boundaries requires --browser-pinch-engine firefox')
+    if args.browser_pinch_cancel_boundaries and not args.browser_pinch:
+        parser.error('--browser-pinch-cancel-boundaries requires --browser-pinch')
+    if args.chromium_pinch_clamp_probe and (not args.browser_pinch_matrix
+            or args.browser_pinch_engine != 'chromium' or args.browser_pinch_split_cancel):
+        parser.error('--chromium-pinch-clamp-probe requires Chromium matrix mode without split cancellation')
     if args.browser_pinch:
         args.browser_pinch = args.browser_pinch.resolve(strict=True)
     if args.installed_bundle:
@@ -1236,17 +1284,15 @@ def verify(args, product, launcher, build_profile, bundle=None):
             assert state()['active'] == '1' and len(state()['entries']) == 3
             sequence = 0
 
-            def send(operation, *, before=None, **fields):
+            def send(operation, *, before=(), **fields):
                 nonlocal sequence
-                commands = [dict(operation=operation, **fields)]
-                if before is not None:
-                    commands.insert(0, before)
+                commands = [*before, dict(operation=operation, **fields)]
                 sequence += len(commands)
                 outer.stdin.write(''.join(json.dumps(command) + '\n' for command in commands).encode())
                 outer.stdin.flush()
                 wait(lambda: host_log.read_text().count('GESTURE_TEST_ACK') >= sequence, operation+' host dispatch')
 
-            def move(x, y, *, before=None):
+            def move(x, y, *, before=()):
                 offset = host_target['geometry_offset']
                 send('move', x=host_target['x']-offset['x']+x, y=host_target['y']-offset['y']+y, before=before)
 
@@ -1973,8 +2019,9 @@ def verify(args, product, launcher, build_profile, bundle=None):
                 exercise_browser_pinch(args.browser_pinch, args.browser_pinch_engine, guest_control,
                                        session_path, move, native_click, native_keyboard, send, result, record,
                                        matrix=args.browser_pinch_matrix, split_cancel=args.browser_pinch_split_cancel,
-                                       cancel_boundaries=args.firefox_pinch_cancel_boundaries,
-                                       check_clock=args.browser_pinch_clock)
+                                       cancel_boundaries=args.browser_pinch_cancel_boundaries,
+                                       check_clock=args.browser_pinch_clock,
+                                       clamp_probe=args.chromium_pinch_clamp_probe)
 
             if args.scroll_lock:
                 assert guest_control.state()['state']['outputs'][0]['scale'] == 1
