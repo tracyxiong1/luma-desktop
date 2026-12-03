@@ -141,7 +141,11 @@ class ScreenReader:
             now = time.monotonic()
             if self.stopping_process is not process:
                 with suppress(ProcessLookupError):
-                    os.killpg(process.pid, signal.SIGTERM)
+                    if name == 'speech_dispatcher':
+                        # Let the daemon close its synthesizer modules in order.
+                        process.terminate()
+                    else:
+                        os.killpg(process.pid, signal.SIGTERM)
                 self.stopping_process = process
                 self.deadline = now + READER_STOP_GRACE
             elif self.deadline is not None and now >= self.deadline:
