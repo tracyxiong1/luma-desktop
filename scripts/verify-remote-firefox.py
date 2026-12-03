@@ -891,6 +891,28 @@ def standalone_switcher(run, control, directory, environment, xdotool, wid, reco
                    elapsed_seconds=samples['elapsed_seconds'], same_input_owner=True)
 
             xdotool('keydown','Super_L','key','Tab')
+            samples['before_repress'] = wait(selected_preview, 'a second held Super opens the switcher')
+            xdotool('windowactivate','--sync',target,'keyup','Super_L')
+            assert xdotool('getwindowfocus') == target
+            samples['outside_repress'] = observe()
+            xdotool('windowactivate','--sync',wid,'keydown','Super_L')
+            assert xdotool('getwindowfocus') == wid
+
+            def fresh_super():
+                current = observe()
+                if not current['switcher']['active'] and current['system_keys']['physical_keys'] == 1:
+                    assert current['active'] == [notes] and current['text'] == samples['after']['text'], current
+                    assert current['system_keys']['pending_prefix'] == 1, current
+                    return current
+
+            samples['fresh_super'] = wait(fresh_super, 'a fresh Super press cancels the old preview without activating it', 5)
+            xdotool('keyup','Super_L')
+            wait(lambda: not observe()['system_keys']['physical_keys'], 'the fresh Super release clears the modifier', 5)
+            assert observe()['active'] == [notes] and input_owner() == owner
+            record('standalone Firefox drops the missed Super release before a fresh press of the same key',
+                   preview_active_outside=samples['outside_repress']['switcher']['active'], same_input_owner=True)
+
+            xdotool('keydown','Super_L','key','Tab')
             normal = wait(selected_preview, 'a fresh held Super opens the original switcher')
             xdotool('keyup','Super_L')
 
