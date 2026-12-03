@@ -48,6 +48,14 @@ def quiet(fd):
     wait(settled, 'private audio settles before the next focus gesture')
 
 
+def resize_primary(desktop, width, height):
+    subprocess.run(['xdotool', 'windowsize', '--sync', str(desktop.session['host_window']),
+                    str(width * 2), str(height)], env=desktop.env, check=True, timeout=5)
+    wait(lambda: len(outputs := desktop.state()['outputs']) == 2
+         and (outputs[0]['width'], outputs[0]['height']) == (width, height),
+         'the private dual-output session presents the requested primary size')
+
+
 @contextmanager
 def native_audio(log_path):
     def spawn(argv, _, env):
@@ -79,7 +87,9 @@ def set_from_settings(desktop, snapshot, speech_socket, result):
 
     wait(lambda: ui().get('native_focused'), 'Settings receives keyboard focus')
     if desktop.remote:
-        assert ui()['compact_width']
+        resize_primary(desktop, 320, 480)
+        wait(lambda: ui().get('compact_width'), 'the original Settings window becomes compact')
+        assert desktop.window('org.luma.Settings')['id'] == settings['id']
         result['compact_settings'] = True
     desktop.send('key', 'ctrl+f')
     wait(lambda: ui().get('finder', {}).get('field', {}).get('focused'), 'Settings search receives keyboard focus')
@@ -128,6 +138,8 @@ def exercise(base, product, launch, flags, runtime, *, remote, audio, via_settin
     env = {'LC_ALL': 'C.UTF-8'}
     if remote:
         flags += ('--with-remote-audio',)
+        if via_settings:
+            flags += ('--with-virtual-dual-output', '--virtual-secondary-scale', '1.25')
     else:
         flags += ('--audio-socket', str(audio.socket))
         env.update(audio.client_environment())
@@ -144,11 +156,10 @@ def exercise(base, product, launch, flags, runtime, *, remote, audio, via_settin
             desktop = SESSION['Desktop'](run, session, control, remote_input)
             if via_settings:
                 if remote_input:
-                    response = remote_input.configure_output(640, 480, 1.5)
-                    assert response['status'] == 'accepted', response
-                    wait(lambda: desktop.state()['outputs'][0]['presented_configuration_id']
-                         == response['configuration_id'], 'compact remote output presented')
+                    resize_primary(desktop, 640, 800)
                 set_from_settings(desktop, snapshot, speech_socket, result)
+                if remote_input:
+                    resize_primary(desktop, 640, 800)
             state = wait(lambda: (state if (state := snapshot()['screen_reader'])['status'] == 'running' else None),
                          'session screen reader running')
             assert state['runtime'] == str(runtime) and state['audio_output'] == 'pulse'
