@@ -118,7 +118,7 @@ def set_from_settings(desktop, snapshot, speech_socket, result):
     result['settings_on_off_on'] = True
 
 
-def exercise(base, product, launch, flags, runtime, *, remote, audio, via_settings, result):
+def exercise(base, product, launch, flags, runtime, *, remote, audio, via_settings, require_clean_stop, result):
     run, home = base/'session', base/'home'
     home.mkdir(mode=0o700, parents=True)
     env = {'LC_ALL': 'C.UTF-8'}
@@ -179,6 +179,8 @@ def exercise(base, product, launch, flags, runtime, *, remote, audio, via_settin
                     lambda: (peak if (peak := amplitude(fd)) > 100 else None),
                     'Files returns audible focus after Shell replacement', 12)
                 result['shell_restarts'] = snapshot()['shell_restarts']
+            service_fault = remote and not require_clean_stop
+            if service_fault:
                 os.kill(dispatcher, signal.SIGTERM)
                 wait(lambda: snapshot()['screen_reader']['status'] == 'failed', 'screen reader failure published')
                 assert snapshot()['screen_reader']['failed_component'] == 'speech-dispatcher'
@@ -186,11 +188,17 @@ def exercise(base, product, launch, flags, runtime, *, remote, audio, via_settin
                 assert snapshot()['shell_status'] == 'running'
                 wait(lambda: not Path(f'/proc/{reader}').exists(), 'reader exits after speech service stops')
                 result['reader_failure_preserves_desktop'] = True
+            if require_clean_stop:
+                quiet(fd)
+                assert snapshot()['screen_reader'] == state and speech_socket.is_socket()
     assert process.returncode == 0
     for pid in (reader, dispatcher, *module_pids):
         assert not Path(f'/proc/{pid}').exists()
     assert not speech_socket.exists()
-    assert snapshot()['screen_reader']['status'] == ('failed' if remote else 'stopped')
+    state = snapshot()['screen_reader']
+    assert state['status'] == ('failed' if service_fault else 'stopped')
+    if 'last_shutdown' in state:
+        result['last_shutdown'] = state['last_shutdown']
     result['retired'] = True
 
 
@@ -424,8 +432,12 @@ def main():
     mode.add_argument('--settings', action='store_true', help='toggle the prepared reader in System Settings')
     mode.add_argument('--core-recovery', action='store_true', help='recover Core after changing the Settings switch')
     mode.add_argument('--shutdown-order', action='store_true', help='verify which process exits first on stop')
+    parser.add_argument('--require-clean-stop', action='store_true',
+                        help='verify ordinary session shutdown over both inputs with live speech services')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
+    if args.require_clean_stop and (args.core_recovery or args.shutdown_order):
+        parser.error('--require-clean-stop applies to the standard and --settings checks')
     runtime, report = args.runtime.resolve(), args.report.resolve()
     report.mkdir(mode=0o700, parents=True)
     product, launch, profile = ROOT, SESSION['launch'], 'release'
@@ -462,9 +474,14 @@ def main():
             return
         with native_audio(report/'native-audio.log') as audio:
             exercise(report/'native', product, launch, flags, runtime, remote=False, audio=audio, via_settings=args.settings,
-                     result=result['native'])
+                     require_clean_stop=args.require_clean_stop, result=result['native'])
         exercise(report/'remote', product, launch, flags, runtime, remote=True, audio=None, via_settings=args.settings,
-                 result=result['authenticated_rfb'])
+                 require_clean_stop=args.require_clean_stop, result=result['authenticated_rfb'])
+        if args.require_clean_stop:
+            expected = dict(orca_exit_code=0, speech_dispatcher_exit_code=0, forced=[])
+            for path in ('native', 'authenticated_rfb'):
+                shutdown = result[path].get('last_shutdown')
+                assert shutdown == expected, f'{path} clean shutdown: {shutdown}'
         result['passed'] = True
     except Exception as error:
         result['error'] = f'{type(error).__name__}: {error}'

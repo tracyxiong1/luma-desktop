@@ -1,7 +1,8 @@
 #!/usr/bin/env python3
-"""Prepare an opt-in Orca 43.1 compatibility runtime from a private Debian runtime."""
+"""Prepare an opt-in Orca compatibility runtime from a private Debian runtime."""
 import argparse
 from collections import defaultdict
+from dataclasses import dataclass
 import hashlib
 import json
 from pathlib import Path
@@ -24,8 +25,9 @@ INPUT_EVENT = ORCA / 'input_event.py'
 DEFAULT_SCRIPT = ORCA / 'scripts/default.py'
 QT_SCRIPT = ORCA / 'scripts/toolkits/Qt/script.py'
 ORCA_MAIN = ORCA / 'orca.py'
+ORCA_ENTRY = Path('usr/bin/orca')
 STOCK_HASHES = {
-    Path('usr/bin/orca'): 'd49f3d51a53688359d41b7d143ba3730d2e0ac8c032a3b72532c11f982011561',
+    ORCA_ENTRY: 'd49f3d51a53688359d41b7d143ba3730d2e0ac8c032a3b72532c11f982011561',
     EVENT_MANAGER: '7285f888219df2236c1607975928099c7a94ac8b7a834fab5f46384570e6ff06',
     INPUT_EVENT: 'eb02d1feac8ec108a654e3a686b42b5c563b9d2559984eb6d4bf76bf62cb7f01',
     DEFAULT_SCRIPT: '69eb01e1813f0c1b3a92baca11829ca402a8bdd232a458ab3551c887254cdac7',
@@ -44,12 +46,34 @@ LINKED_DIRECTORIES = (
 )
 
 
+@dataclass(frozen=True)
+class RuntimeRecipe:
+    version: str
+    patches: tuple[Path, ...]
+    stock: dict[Path, str]
+    patched: dict[Path, str]
+
+
+RECIPES = (
+    RuntimeRecipe('43.1-1', PATCHES, STOCK_HASHES, PATCHED_HASHES),
+    RuntimeRecipe(
+        '48.1-1+deb13u2~bpo12+1',
+        (ROOT / 'dependencies/orca/48.1-main-loop-sigterm.patch',),
+        {
+            ORCA_ENTRY: '2f1397daab24946da66cd8321b81dd26b1757d6b8118a2802f889db85a2d1021',
+            ORCA_MAIN: 'c48b87206d8bbe08abf4c1e0603680bc88ea65218203d3602a2ae89bc95f48dc',
+        },
+        {ORCA_MAIN: 'ecbbb69b4b05e8fd9a034a1fbfbb8d5584ccd12730194f2ea704d34fc7adb168'},
+    ),
+)
+
+
 def digest(path):
     with path.open('rb') as source:
         return hashlib.file_digest(source, 'sha256').hexdigest()
 
 
-def verify_output(output, base, links, directories):
+def verify_output(output, base, links, directories, patched_modules):
     for path, children in directories.items():
         directory = output / path
         if (not directory.is_dir() or directory.is_symlink()
@@ -59,16 +83,16 @@ def verify_output(output, base, links, directories):
         target = output / path
         if not target.is_symlink() or target.readlink() != base / path:
             raise ValueError(f'Conflicting runtime link: {target}')
-    for path, expected in PATCHED_HASHES.items():
+    for path, expected in patched_modules.items():
         patched = output / path
         if patched.is_symlink() or not patched.is_file() or digest(patched) != expected:
             raise ValueError(f'Conflicting Orca module: {patched}')
 
 
-def prepare(base, output):
-    for path, expected in STOCK_HASHES.items():
+def prepare(base, output, recipe):
+    for path, expected in recipe.stock.items():
         if not (base / path).is_file() or digest(base / path) != expected:
-            raise ValueError(f'Expected Debian Orca 43.1-1 source at {base / path}')
+            raise ValueError(f'Expected Debian Orca {recipe.version} source at {base / path}')
 
     links = [Path(path) for path in LINKED_DIRECTORIES]
     for path in links:
@@ -79,22 +103,22 @@ def prepare(base, output):
         if not (base / path).is_file():
             raise ValueError(f'Missing Orca runtime file: {base / path}')
     # Expand the ancestors of patched modules and link untouched subtrees.
-    module_dirs = {parent for path in PATCHED_HASHES for parent in path.parents
+    module_dirs = {parent for path in recipe.patched for parent in path.parents
                    if parent.is_relative_to(PACKAGES)}
     for parent in sorted(module_dirs):
         for source in (base / parent).iterdir():
             path = parent / source.name
-            if path.name != '__pycache__' and path not in module_dirs and path not in PATCHED_HASHES:
+            if path.name != '__pycache__' and path not in module_dirs and path not in recipe.patched:
                 links.append(path)
 
     directories = defaultdict(set)
-    for path in (*links, *PATCHED_HASHES):
+    for path in (*links, *recipe.patched):
         while path != Path('.'):
             directories[path.parent].add(path.name)
             path = path.parent
 
     if output.exists() or output.is_symlink():
-        verify_output(output, base, links, directories)
+        verify_output(output, base, links, directories, recipe.patched)
         return True
 
     output.parent.mkdir(parents=True, exist_ok=True)
@@ -104,15 +128,15 @@ def prepare(base, output):
             (staged / directory).mkdir(parents=True, exist_ok=True)
         for path in links:
             (staged / path).symlink_to(base / path)
-        for path in PATCHED_HASHES:
+        for path in recipe.patched:
             shutil.copyfile(base / path, staged / path)
-        for path in PATCHES:
+        for path in recipe.patches:
             patch = subprocess.run(
                 ['patch', '--batch', '--forward', '--fuzz=0', '-p1', '-i', str(path)],
                 cwd=staged / PACKAGES, capture_output=True, text=True, check=False)
             if patch.returncode:
                 raise ValueError(f'Could not apply {path.name}: {patch.stdout.strip()} {patch.stderr.strip()}')
-        verify_output(staged, base, links, directories)
+        verify_output(staged, base, links, directories, recipe.patched)
         if not output.exists() and not output.is_symlink():
             try:
                 staged.rename(output)
@@ -120,13 +144,13 @@ def prepare(base, output):
             except OSError:
                 if not output.exists() and not output.is_symlink():
                     raise
-        verify_output(output, base, links, directories)
+        verify_output(output, base, links, directories, recipe.patched)
         return True
 
 
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
-    parser.add_argument('--base', required=True, type=Path, help='private, extracted Debian Orca 43.1-1 runtime')
+    parser.add_argument('--base', required=True, type=Path, help='private, extracted Debian Orca runtime')
     parser.add_argument('--output', required=True, type=Path, help='destination for the compatibility runtime')
     args = parser.parse_args()
     try:
@@ -135,14 +159,20 @@ def main():
         output = requested.parent.resolve() / requested.name
         if output.is_relative_to(base):
             raise ValueError('Choose an output outside the base runtime')
-        reused = prepare(base, output)
+        entry = digest(base / ORCA_ENTRY)
+        recipe = next((item for item in RECIPES if item.stock[ORCA_ENTRY] == entry), None)
+        if recipe is None:
+            raise ValueError(f'Unsupported Debian Orca entry point: {base / ORCA_ENTRY}')
+        reused = prepare(base, output, recipe)
     except (OSError, ValueError) as error:
         parser.exit(1, f'{error}\n')
-    print(json.dumps(dict(base=str(base), runtime=str(output), version='43.1-1',
-                          event_manager_sha256=PATCHED_HASHES[EVENT_MANAGER],
-                          input_event_sha256=PATCHED_HASHES[INPUT_EVENT],
-                          patched_modules={str(path.relative_to(ORCA)): sha for path, sha in PATCHED_HASHES.items()},
-                          reused=reused)))
+    result = dict(base=str(base), runtime=str(output), version=recipe.version,
+                  patched_modules={str(path.relative_to(ORCA)): sha for path, sha in recipe.patched.items()},
+                  reused=reused)
+    if EVENT_MANAGER in recipe.patched:
+        result.update(event_manager_sha256=recipe.patched[EVENT_MANAGER],
+                      input_event_sha256=recipe.patched[INPUT_EVENT])
+    print(json.dumps(result))
 
 
 if __name__ == '__main__':
