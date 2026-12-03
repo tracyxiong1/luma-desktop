@@ -1,4 +1,5 @@
 use std::{
+    collections::VecDeque,
     os::fd::OwnedFd,
     rc::Rc,
     time::{Duration, Instant},
@@ -88,7 +89,7 @@ struct CapturedStream {
     recipient: ClientId,
     pipe: OwnedFd,
     source_wake: Option<ClipboardWake>,
-    chunk: Vec<u8>,
+    chunk: VecDeque<u8>,
     retains_prefix: bool,
     eof: bool,
     destinations: Vec<StreamRecipient>,
@@ -111,26 +112,37 @@ impl CapturedStream {
             && self
                 .destinations
                 .iter()
-                .all(|target| target.offset == self.chunk.len())
+                .any(|target| target.offset == self.chunk.len())
         {
-            let mut block = [0; SPLICE_BATCH];
-            match read(&self.pipe, &mut block) {
-                Ok(0) => {
-                    self.eof = true;
-                    self.source_wake = None;
+            // Readers at the end can proceed while others consume buffered
+            // data. Keep every unread byte within the existing replay budget.
+            let capacity =
+                (STREAM_REPLAY_LIMIT - self.chunk.len() + self.consumed_prefix()).min(SPLICE_BATCH);
+            if capacity != 0 {
+                let mut block = [0; SPLICE_BATCH];
+                match read(&self.pipe, &mut block[..capacity]) {
+                    Ok(0) => {
+                        self.eof = true;
+                        self.source_wake = None;
+                    }
+                    Ok(size) => self.buffer_next(&block[..size], now),
+                    Err(Errno::AGAIN | Errno::INTR) => (),
+                    Err(_) => return false,
                 }
-                Ok(size) => self.buffer_next(&block[..size], now),
-                Err(Errno::AGAIN | Errno::INTR) => return true,
-                Err(_) => return false,
             }
         }
         let shared = self.destinations.len() > 1;
+        let (head, tail) = self.chunk.as_slices();
         self.destinations.retain_mut(|target| {
             if target.offset == self.chunk.len() {
                 return !self.eof;
             }
-            let end = (target.offset + SPLICE_BATCH).min(self.chunk.len());
-            match write(&target.fd, &self.chunk[target.offset..end]) {
+            let pending = if target.offset < head.len() {
+                &head[target.offset..]
+            } else {
+                &tail[target.offset - head.len()..]
+            };
+            match write(&target.fd, &pending[..pending.len().min(SPLICE_BATCH)]) {
                 Ok(0) => false,
                 Ok(bytes) => {
                     target.offset += bytes;
@@ -150,22 +162,33 @@ impl CapturedStream {
         !self.destinations.is_empty() || self.retains_prefix
     }
 
+    fn consumed_prefix(&self) -> usize {
+        self.destinations
+            .iter()
+            .map(|target| target.offset)
+            .min()
+            .unwrap_or_default()
+    }
+
     fn buffer_next(&mut self, bytes: &[u8], now: Instant) {
-        if !self.retains_prefix || self.chunk.len() + bytes.len() > STREAM_REPLAY_LIMIT {
-            if self.chunk.capacity() > SPLICE_BATCH {
-                self.chunk = Vec::with_capacity(SPLICE_BATCH);
-            } else {
-                self.chunk.clear();
-            }
-            self.retains_prefix = false;
-            for target in &mut self.destinations {
-                target.offset = 0;
-            }
-        }
-        self.chunk.extend_from_slice(bytes);
         for target in &mut self.destinations {
-            target.last_progress = now;
+            if target.offset == self.chunk.len() {
+                // Time spent waiting for the producer does not count against a reader.
+                target.last_progress = now;
+            }
         }
+        self.retains_prefix &= self.chunk.len() + bytes.len() <= STREAM_REPLAY_LIMIT;
+        if !self.retains_prefix {
+            let consumed = self.consumed_prefix();
+            self.chunk.drain(..consumed);
+            for target in &mut self.destinations {
+                target.offset -= consumed;
+            }
+            if self.chunk.is_empty() && self.chunk.capacity() > SPLICE_BATCH {
+                self.chunk = VecDeque::with_capacity(SPLICE_BATCH);
+            }
+        }
+        self.chunk.extend(bytes);
     }
 }
 
@@ -286,7 +309,7 @@ impl Luma {
             recipient: recipient.clone(),
             source_wake: ClipboardWake::watch(&self.loop_handle, &pipe, Interest::READ),
             pipe,
-            chunk: prefix,
+            chunk: prefix.into(),
             retains_prefix: true,
             eof: false,
             destinations: vec![destination],
@@ -459,7 +482,7 @@ mod tests {
             recipient,
             pipe,
             source_wake: None,
-            chunk: prefix,
+            chunk: prefix.into(),
             retains_prefix: true,
             eof: false,
             destinations: Vec::new(),
@@ -499,6 +522,34 @@ mod tests {
     }
 
     #[test]
+    fn a_reader_reaches_eof_while_another_pipe_is_still_full() {
+        let now = Instant::now();
+        let (mut stream, writer, _gesture) = stream(b"prefix".to_vec());
+        write(&writer, b"tail").unwrap();
+        drop(writer);
+        let (fast, fast_reader) = target(now);
+        let (paused, paused_reader) = target(now);
+        while write(&paused.fd, &[0; 4096]).is_ok() {}
+        stream.destinations.extend([fast, paused]);
+
+        for _ in 0..3 {
+            assert!(stream.advance(now));
+        }
+        assert!(stream.eof);
+        assert_eq!(stream.destinations.len(), 1);
+        assert_eq!(stream.destinations[0].offset, 0);
+        let mut output = [0; 10];
+        assert_eq!(read(&fast_reader, &mut output).unwrap(), output.len());
+        assert_eq!(&output, b"prefixtail");
+        assert_eq!(read(&fast_reader, &mut output).unwrap(), 0);
+
+        while read(&paused_reader, &mut [0; 4096]).is_ok() {}
+        assert!(stream.advance(now));
+        assert_eq!(read(&paused_reader, &mut output).unwrap(), output.len());
+        assert_eq!(&output, b"prefixtail");
+    }
+
+    #[test]
     fn a_later_reader_can_receive_the_finished_stream_during_the_same_paste() {
         let now = Instant::now();
         let (mut stream, writer, gesture) = stream(b"prefix".to_vec());
@@ -531,7 +582,7 @@ mod tests {
         assert_eq!(write(&writer, b"tail").unwrap(), 4);
         assert!(stream.advance(now));
         assert!(stream.destinations.is_empty());
-        assert_eq!(stream.chunk, b"prefix");
+        assert_eq!(stream.chunk.make_contiguous(), b"prefix");
         drop(gesture);
         assert!(!stream.advance(now));
     }
@@ -547,10 +598,42 @@ mod tests {
         stream.destinations.push(destination);
         assert!(stream.advance(now));
         assert!(!stream.retains_prefix);
-        assert_eq!(stream.chunk, b"tail");
+        assert_eq!(stream.chunk.make_contiguous(), b"tail");
         assert!(!stream.advance(now));
         let mut output = [0; 4];
         assert_eq!(read(&receiver, &mut output).unwrap(), 4);
         assert_eq!(&output, b"tail");
+    }
+
+    #[test]
+    fn crossing_the_replay_limit_preserves_the_slower_readers_unread_bytes() {
+        let now = Instant::now();
+        let mut prefix = vec![0; STREAM_REPLAY_LIMIT];
+        prefix[STREAM_REPLAY_LIMIT - 4..].copy_from_slice(b"head");
+        let (mut stream, writer, _gesture) = stream(prefix);
+        write(&writer, b"tail").unwrap();
+        drop(writer);
+        let (mut fast, fast_reader) = target(now);
+        let (mut slow, slow_reader) = target(now);
+        fast.offset = STREAM_REPLAY_LIMIT;
+        slow.offset = STREAM_REPLAY_LIMIT - 4;
+        stream.destinations.extend([fast, slow]);
+
+        assert!(stream.advance(now));
+        assert!(!stream.retains_prefix);
+        assert!(stream.chunk.iter().copied().eq(b"headtail".iter().copied()));
+        assert!(!stream.advance(now));
+        let mut fast_output = [0; 4];
+        let mut slow_output = [0; 8];
+        assert_eq!(
+            read(&fast_reader, &mut fast_output).unwrap(),
+            fast_output.len()
+        );
+        assert_eq!(
+            read(&slow_reader, &mut slow_output).unwrap(),
+            slow_output.len()
+        );
+        assert_eq!(&fast_output, b"tail");
+        assert_eq!(&slow_output, b"headtail");
     }
 }

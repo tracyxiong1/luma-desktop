@@ -78,6 +78,7 @@ static struct source *sources, *current_source;
 static struct send_job sends[MAX_SENDS];
 static char held_send_mime[256];
 static int receive_fd = -1, output_fd = -1, receive_capacity;
+static int parked_receive_fd = -1, parked_output_fd = -1;
 static bool running = true, ready, keyboard_focus, pointer_focus, active;
 static bool receiving, reading, receive_eof;
 static uint32_t input_serial;
@@ -625,6 +626,28 @@ static void command(char *line) {
         if (receiving) reading = true; else snprintf(command_error, sizeof command_error, "no active receive");
     } else if (!strcmp(words[0], "pause") && count == 1) {
         if (receiving) reading = false; else snprintf(command_error, sizeof command_error, "no active receive");
+    } else if (!strcmp(words[0], "park-receive") && count == 1) {
+        if (!receiving || reading || receive_bytes || parked_receive_fd >= 0)
+            snprintf(command_error, sizeof command_error, "parking requires a paused unread receive and an empty slot");
+        else {
+            parked_receive_fd = receive_fd;
+            parked_output_fd = output_fd;
+            receive_fd = output_fd = -1;
+            receiving = false;
+        }
+    } else if (!strcmp(words[0], "resume-parked-receive") && count == 1) {
+        if (receiving || parked_receive_fd < 0)
+            snprintf(command_error, sizeof command_error, "resuming requires an idle receiver and a parked receive");
+        else {
+            receive_fd = parked_receive_fd;
+            output_fd = parked_output_fd;
+            parked_receive_fd = parked_output_fd = -1;
+            receive_capacity = fcntl(receive_fd, F_GETPIPE_SZ);
+            receiving = reading = true;
+            receive_bytes = 0;
+            receive_eof = false;
+            receive_error[0] = 0;
+        }
     } else if (!strcmp(words[0], "cancel") && count == 1) receive_close();
     else if ((!strcmp(words[0], "offer") && count >= 3 && count <= 8)
              || (!strcmp(words[0], "transient-offer") && (count == 3 || count == 4))
@@ -741,6 +764,8 @@ int main(void) {
     }
 finish:
     receive_close();
+    if (parked_receive_fd >= 0) close(parked_receive_fd);
+    if (parked_output_fd >= 0) close(parked_output_fd);
     for (int i = 0; i < MAX_SENDS; i++) if (sends[i].active) send_close(&sends[i], false);
     while (offers) destroy_offer(offers);
     selection = primary_selection = NULL;

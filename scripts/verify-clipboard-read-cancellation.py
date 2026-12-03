@@ -1,5 +1,5 @@
 #!/usr/bin/env python3
-"""Check sensitive clipboard pipe lifetime after the recipient cancels a read."""
+"""Check sensitive clipboard pipe lifetime across cancellation and shared reads."""
 import argparse
 import hashlib
 import json
@@ -33,7 +33,7 @@ def pipe_ids(pid):
     return pipes
 
 
-def exercise(desk, source, receiver, result, *, protected_retry):
+def exercise(desk, source, receiver, result, *, protected_retry, protected_shared):
     def activate(client):
         window = wait(lambda: next((item for item in desk.state()['windows']
                                     if item['pid'] == client.process.pid and item['mapped']
@@ -46,7 +46,8 @@ def exercise(desk, source, receiver, result, *, protected_retry):
         return desk.control.request('metrics')['clipboard_generation']
 
     payload = desk.run / 'payload.txt'
-    repeats = 26_000 if protected_retry else 2_600
+    protected = protected_retry or protected_shared
+    repeats = 26_000 if protected else 2_600
     text = b'Sensitive transfer still works after cancellation. ' * repeats
     payload.write_bytes(text)
     activate(source)
@@ -55,7 +56,7 @@ def exercise(desk, source, receiver, result, *, protected_retry):
     previous = generation()
     source.command('hold-send', MIME)
     source.command('offer', MIME, payload, 'application/x-luma-sensitive', payload)
-    if protected_retry:
+    if protected:
         source.command('send-once')
     selected = wait(lambda: current if (current := generation()) > previous else None,
                     'the sensitive offer becomes current')
@@ -65,6 +66,10 @@ def exercise(desk, source, receiver, result, *, protected_retry):
 
     if protected_retry:
         exercise_protected_retry(desk, source, receiver, text, result)
+        assert generation() == selected
+        return
+    if protected_shared:
+        exercise_protected_shared(desk, source, receiver, text, result)
         assert generation() == selected
         return
 
@@ -118,10 +123,8 @@ def exercise(desk, source, receiver, result, *, protected_retry):
     print(f'{CANCELLED_READS} cancelled reads closed; the next paste delivered {len(text)} bytes', flush=True)
 
 
-def exercise_protected_retry(desk, source, receiver, text, result):
-    core_pid = desk.session['compositor_pid']
+def begin_protected_capture(desk, source, receiver):
     sender_pipes = pipe_ids(source.process.pid)
-    recipient_pipes = pipe_ids(receiver.process.pid)
     assert not source.state()['send']['transfers']
 
     before = receiver.state()['input_serial']
@@ -137,6 +140,13 @@ def exercise_protected_retry(desk, source, receiver, text, result):
     (upstream,) = pipe_ids(source.process.pid) - sender_pipes
     source.command('resume-send')
     receiver.wait(lambda state: state['input_serial'] != control_serial, 'the compositor replays the paste key')
+    return upstream
+
+
+def exercise_protected_retry(desk, source, receiver, text, result):
+    core_pid = desk.session['compositor_pid']
+    recipient_pipes = pipe_ids(receiver.process.pid)
+    upstream = begin_protected_capture(desk, source, receiver)
 
     receiver.command('receive', MIME, desk.run / 'cancelled.txt', '1')
     (downstream,) = pipe_ids(receiver.process.pid) - recipient_pipes
@@ -162,11 +172,46 @@ def exercise_protected_retry(desk, source, receiver, text, result):
     print(f'One source send delivered {len(received)} bytes after the original reader cancelled', flush=True)
 
 
+def exercise_protected_shared(desk, source, receiver, text, result):
+    core_pid = desk.session['compositor_pid']
+    before = pipe_ids(receiver.process.pid)
+    begin_protected_capture(desk, source, receiver)
+    slow = desk.run / 'parked.txt'
+    receiver.command('receive', MIME, slow, '1', 'page')
+    (paused_pipe,) = pipe_ids(receiver.process.pid) - before
+    wait(lambda: paused_pipe in pipe_ids(core_pid), 'the compositor opens the paused one-page destination', 0.5)
+    receiver.command('park-receive')
+
+    fast = desk.run / 'active.txt'
+    started = time.monotonic()
+    receiver.command('receive', MIME, fast, '0')
+    receiver.wait(lambda state: state['receive']['eof'], 'the active reader reaches EOF')
+    result['active_elapsed_ms'] = round(1000 * (time.monotonic() - started))
+    result['parked_pipe_still_open'] = paused_pipe in pipe_ids(core_pid)
+    assert paused_pipe in pipe_ids(receiver.process.pid) and slow.stat().st_size == 0
+
+    receiver.command('resume-parked-receive')
+    receiver.wait(lambda state: state['receive']['eof'], 'the resumed reader reaches EOF')
+    transfers = source.wait(lambda state: not state['send']['active'] and state['send']['transfers'],
+                            'the producer finishes its single send')
+    received = {label: path.read_bytes() for label, path in (('active', fast), ('parked', slow))}
+    result.update(expected_bytes=len(text), expected_sha256=hashlib.sha256(text).hexdigest(),
+                  readers={label: dict(bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
+                           for label, data in received.items()}, sends=transfers)
+    assert received['active'] == text
+    assert result['parked_pipe_still_open'] and received['parked'] == text, result
+    assert len(transfers) == 1 and transfers[0]['done'] and transfers[0]['bytes'] == len(text)
+    assert desk.control.request('metrics')['clipboard_snapshot_formats'] == 0
+    print(f'Both readers received the same {len(text)} bytes from one captured source', flush=True)
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     parser.add_argument('--remote-input', action='store_true')
-    parser.add_argument('--protected-retry', action='store_true')
+    scenarios = parser.add_mutually_exclusive_group()
+    scenarios.add_argument('--protected-retry', action='store_true')
+    scenarios.add_argument('--protected-shared', action='store_true')
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='clipboard-read-cancellation-', dir=ROOT / '.local/verification'))
     print(base, flush=True)
@@ -174,7 +219,7 @@ def main():
     home.mkdir()
     launch = SESSION['launch']
     result = {'passed': False, 'remote_input': args.remote_input, 'protected_retry': args.protected_retry,
-              'cancellations': []}
+              'protected_shared': args.protected_shared, 'cancellations': []}
     if args.installed_bundle:
         _, bundle, launch = SESSION['installed_launch'](*args.installed_bundle)
         result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'payload')}
@@ -188,7 +233,7 @@ def main():
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
                     exercise(SESSION['Desktop'](run, session, control, remote), source, receiver, result,
-                             protected_retry=args.protected_retry)
+                             protected_retry=args.protected_retry, protected_shared=args.protected_shared)
                 finally:
                     if remote:
                         remote.close(control)
