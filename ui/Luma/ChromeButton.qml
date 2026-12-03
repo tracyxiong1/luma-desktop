@@ -56,7 +56,8 @@ Button {
         id: hint
         visible: button.hovered
         delay: 600
-        text: button.text
+        // Hidden tooltip objects must not publish another copy of the button name.
+        text: button.hovered || visible ? button.text : ""
         contentItem: Label { text: hint.text; textFormat: Text.PlainText; wrapMode: Text.WordWrap; color: hint.palette.toolTipText }
     }
 }

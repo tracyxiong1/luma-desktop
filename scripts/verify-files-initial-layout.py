@@ -147,8 +147,16 @@ def exercise_address_submission(desk, window, initial, destination, result):
             assert any(event['sender'] == listing['service'] and event['path'] == listing['path']
                        and event['member'] == 'StateChanged' and event['args'][:2] == ['focused', 1]
                        for event in events), events
+            caption = f'{target.name} — Files'
+            chrome_names = [f'Close {caption}', f'Minimize {caption}', f'Enter fullscreen — {caption}']
+            chrome = {name: actor.node(name, 'push button')['path'] for name in chrome_names}
+            name_changes = [(event['path'], event['args'][3]) for event in events
+                            if event['sender'] == listing['service'] and event['member'] == 'PropertyChange'
+                            and event['args'][0] == 'accessible-name' and event['args'][3] in chrome]
+            assert sorted(name_changes) == sorted((path, name) for name, path in chrome.items()), name_changes
             row = dict(address=address, target=str(target), typed_caret_events=len(typing),
-                       submitted_carets=[event['args'][1] for event in carets(before)])
+                       submitted_carets=[event['args'][1] for event in carets(before)],
+                       chrome_name_changes=name_changes)
             result.setdefault('address_submissions', []).append(row)
             return row['submitted_carets']
 
@@ -166,6 +174,7 @@ def exercise_address_submission(desk, window, initial, destination, result):
         state = APPLICATION['files_state'](desk.run)
         assert state['path'] == state['ui']['addressText'] == str(initial), state
         result['checks'].append('the address caret reports only its committed position and Escape restores the current folder')
+        result['checks'].append('changing folders announces each title-bar button name once')
         entry = next(row for row in state['rows'] if row['name'] == 'file-00.txt')
         name = f"{entry['name']}, {entry['kind']}, {entry['size_label']}"
         item = actor.node(name, 'list item')
