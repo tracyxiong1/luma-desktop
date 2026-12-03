@@ -190,7 +190,7 @@ def exercise_address_submission(desk, window, initial, destination, result):
         actor.close()
 
 
-def exercise_compact_primary(desk, folder, tokens, result, orca):
+def exercise_compact_primary(desk, folder, tokens, result, orca, cleanup):
     cold_reader = orca if result['orca_from_start'] else None
 
     def resize(width, height):
@@ -693,6 +693,26 @@ def exercise_compact_primary(desk, folder, tokens, result, orca):
     window = wait(lambda: window_fits(primary['work_area']) and ui()['compactWidth'] and desk.window(APP_ID),
                   'the same Files window returns to its compact size')
 
+    actor = None
+    if result['places_focus_events']:
+        probe_dir = desk.run/'places-focus-events'
+        probe_dir.mkdir()
+        actor = Accessibility(desk.session, probe_dir)
+        cleanup.callback(actor.close)
+        application = wait(lambda: actor.request('retarget', pid=window['pid']), 'the Files AT-SPI application')
+
+        def focus_events(after=0):
+            return [event for event in actor.request('events', after=after)
+                    if event['sender'] == application['service'] and event['member'] == 'StateChanged'
+                    and event['args'][0] == 'focused']
+
+        def focused_first_favorite():
+            events = focus_events()
+            if events and events[-1]['args'][1]:
+                item = actor.request('node', path=events[-1]['path'])
+                if item.get('name') == f'Open favorite {Path(favorites[0]).name}':
+                    return events[-1]
+
     toolbar_focus('compactPlacesButton')
     desk.send('key', 'space')
     wait(lambda: ui()['compactPlacesOpen'] and ui()['favoriteToggle']['focused'],
@@ -701,6 +721,8 @@ def exercise_compact_primary(desk, folder, tokens, result, orca):
     wait(lambda: focused_favorite(favorites[0], 'open'), 'the first saved folder is focused during the next resize')
     compact_frame = dict(x=0, y=0, width=window['width'], height=window['height'])
     result['places_before_expansion'] = ui()['places']
+    if result['places_focus_events']:
+        favorite_focus = wait(focused_first_favorite, 'AT-SPI receives focus on the first saved folder')
     if orca:
         if 'orca_startup' not in result:
             result['orca_startup'] = orca.start(key_echo=False)
@@ -744,15 +766,26 @@ def exercise_compact_primary(desk, folder, tokens, result, orca):
         finally:
             result['expanded_list_utterances'] = list(orca.utterances_since(speech_mark))
 
-    probe_dir = desk.run/'places-atspi'
-    probe_dir.mkdir()
-    actor = Accessibility(desk.session, probe_dir)
-    try:
+    if not actor:
+        probe_dir = desk.run/'places-atspi'
+        probe_dir.mkdir()
+        actor = Accessibility(desk.session, probe_dir)
+        cleanup.callback(actor.close)
         wait(lambda: actor.request('retarget', pid=window['pid']), 'the original Files AT-SPI application is available')
-        result['expanded_list_focus'] = actor.node('Files in this folder', 'list', focused=True)
-        check_place_status(actor, 'wide')
-    finally:
-        actor.close()
+    result['expanded_list_focus'] = actor.node('Files in this folder', 'list', focused=True)
+    check_place_status(actor, 'wide')
+    if result['places_focus_events']:
+        events = focus_events(after=favorite_focus['sequence'])
+        changes = result['places_expansion_focus_events'] = [
+            dict(path=event['path'], name=actor.request('node', path=event['path']).get('name'),
+                 focused=bool(event['args'][1])) for event in events
+        ]
+        listing = result['expanded_list_focus']
+        destinations = {listing['path']}
+        destinations.update(path for service, path in listing['children'] if service == listing['service'])
+        assert len(changes) == 2 and changes[0]['path'] == favorite_focus['path'] and not changes[0]['focused'], changes
+        assert changes[1]['focused'] and changes[1]['path'] in destinations, changes
+        result['checks'].append('AT-SPI focus moves directly from the saved folder to the file list')
     if not desk.remote:
         screenshot = desk.run/'places-expanded.png'
         capture(desk.session['display'], desk.session['xauthority'], screenshot, desk.session['host_window'])
@@ -774,6 +807,7 @@ def main():
     parser.add_argument('--address-pause-ms', type=int, default=0,
                         help='add a pause after each typed address character in the compact flow')
     parser.add_argument('--address-submit-events', action='store_true', help='check AT-SPI caret events at address submission')
+    parser.add_argument('--places-focus-events', action='store_true', help='check AT-SPI focus events when Places closes on expansion')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
     if args.installed_bundle and not args.compact_primary:
@@ -788,6 +822,8 @@ def main():
         parser.error('--address-pause-ms must be nonnegative and requires --compact-primary when set')
     if args.address_submit_events and not args.compact_primary:
         parser.error('--address-submit-events requires --compact-primary')
+    if args.places_focus_events and (not args.compact_primary or args.places_orca_runtime):
+        parser.error('--places-focus-events requires --compact-primary without Orca')
     report = Path(tempfile.mkdtemp(prefix='files-initial-layout-', dir=ROOT/'.local/verification'))
     print(report, flush=True)
     run, home = report/'live', report/'home'
@@ -799,7 +835,8 @@ def main():
     paths = ('files/main.py', 'files/Files.qml', 'files/FolderAddress.qml', 'scripts/output_observer.py', 'ui/tokens.json')
     result = dict(passed=False, remote=args.remote_input, compact_primary=args.compact_primary,
                   orca_from_start=args.orca_from_start, home_relative_addresses=args.home_relative_addresses,
-                  address_pause_ms=args.address_pause_ms, address_submit_events=args.address_submit_events, checks=[])
+                  address_pause_ms=args.address_pause_ms, address_submit_events=args.address_submit_events,
+                  places_focus_events=args.places_focus_events, checks=[])
     try:
         product, bundle, launch = ROOT, None, SESSION.launch
         if args.installed_bundle:
@@ -835,7 +872,7 @@ def main():
                         result['orca_startup'] = orca.start(key_echo=False, debug=False)
                 if args.compact_primary:
                     tokens = json.loads((product/'ui/tokens.json').read_text())
-                    exercise_compact_primary(desk, folder, tokens, result, orca)
+                    exercise_compact_primary(desk, folder, tokens, result, orca, cleanup)
                 else:
                     exercise(desk, remote, folder, result)
         assert process.returncode == 0

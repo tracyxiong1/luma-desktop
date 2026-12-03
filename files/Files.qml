@@ -23,6 +23,9 @@ ApplicationWindow {
     background: Luma.WindowBackdrop { targetWindow: root; appearance: theme }
     header: Luma.WindowTitleBar { id: chrome; targetWindow: root; appearance: theme; modalBlocked: root.chromeBlocked || placesDrawer.visible || actionsMenu.visible }
     onCompactWidthChanged: if (!compactWidth) {
+        // Hand focus to the list before Qt restores the compact Places button.
+        if (placesDrawer.activeFocus && !popupForAddress && !previewDialog.visible && !chromeBlocked)
+            focusFiles()
         placesDrawer.close()
         actionsMenu.returnFocusToList = actionsMenu.opened
         actionsMenu.close()
