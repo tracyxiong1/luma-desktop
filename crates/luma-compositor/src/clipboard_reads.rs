@@ -114,6 +114,7 @@ impl CapturedStream {
             self.source_wake = None;
             return self.retains_prefix;
         }
+        let mut replay_blocks_reader = false;
         if !self.eof
             && self
                 .destinations
@@ -135,9 +136,21 @@ impl CapturedStream {
                     Err(Errno::AGAIN | Errno::INTR) => (),
                     Err(_) => return false,
                 }
+            } else if let Some(events) = pipe_events(&self.pipe, PollFlags::IN) {
+                // A closed writer with no unread bytes can end the stream even
+                // while a paused receiver holds the entire replay buffer.
+                if events.contains(PollFlags::IN) {
+                    replay_blocks_reader = self.destinations.iter().any(|target| {
+                        target.offset == self.chunk.len()
+                            && pipe_events(&target.fd, PollFlags::OUT)
+                                .is_some_and(|events| events.contains(PollFlags::OUT))
+                    });
+                } else if events.contains(PollFlags::HUP) {
+                    self.eof = true;
+                    self.source_wake = None;
+                }
             }
         }
-        let shared = self.destinations.len() > 1;
         let (head, tail) = self.chunk.as_slices();
         self.destinations.retain_mut(|target| {
             if target.offset == self.chunk.len() {
@@ -156,7 +169,9 @@ impl CapturedStream {
                     !self.eof || target.offset < self.chunk.len()
                 }
                 Err(Errno::AGAIN) => {
-                    !shared || now.duration_since(target.last_progress) < SHARED_READER_STALL
+                    !replay_blocks_reader
+                        || target.offset != 0
+                        || now.duration_since(target.last_progress) < SHARED_READER_STALL
                 }
                 Err(Errno::INTR) => true,
                 Err(_) => false,
@@ -480,18 +495,19 @@ fn clipboard_pipe(fd: &OwnedFd) -> bool {
 fn source_waiting(fd: &OwnedFd) -> bool {
     // A writable destination is not required to establish that the source
     // already has bytes. Preserve it when splice is blocked on the reader.
-    let mut fds = [PollFd::new(fd, PollFlags::IN)];
-    poll(&mut fds, Some(&Default::default())).is_ok_and(|ready| ready == 0)
+    pipe_events(fd, PollFlags::IN).is_some_and(|events| events.is_empty())
 }
 
 fn receiver_closed(fd: &OwnedFd) -> bool {
-    let mut fds = [PollFd::new(fd, PollFlags::empty())];
     // A pipe reports that its reader is gone even if the source is idle.
-    poll(&mut fds, Some(&Default::default())).is_ok_and(|_| {
-        fds[0]
-            .revents()
-            .intersects(PollFlags::ERR | PollFlags::HUP | PollFlags::NVAL)
-    })
+    pipe_events(fd, PollFlags::empty())
+        .is_some_and(|events| events.intersects(PollFlags::ERR | PollFlags::HUP | PollFlags::NVAL))
+}
+
+fn pipe_events(fd: &OwnedFd, interest: PollFlags) -> Option<PollFlags> {
+    let mut fds = [PollFd::new(fd, interest)];
+    poll(&mut fds, Some(&Default::default())).ok()?;
+    Some(fds[0].revents())
 }
 
 #[cfg(test)]
@@ -555,19 +571,20 @@ mod tests {
     #[test]
     fn a_stalled_reader_does_not_block_the_other_destination() {
         let now = Instant::now();
-        let (mut stream, writer, _gesture) = stream(b"prefix".to_vec());
+        let (mut stream, writer, _gesture) = stream(vec![0; STREAM_REPLAY_LIMIT]);
         assert_eq!(write(&writer, b"tail").unwrap(), 4);
         drop(writer);
-        let (healthy, receiver) = target(now);
+        let (mut healthy, receiver) = target(now);
+        healthy.offset = STREAM_REPLAY_LIMIT;
         let (stalled, _stalled_receiver) = target(now - SHARED_READER_STALL);
         while write(&stalled.fd, &[0; 4096]).is_ok() {}
         stream.destinations.extend([healthy, stalled]);
         assert!(stream.advance(now));
         assert_eq!(stream.destinations.len(), 1);
         assert!(stream.advance(now));
-        let mut output = [0; 10];
-        assert_eq!(read(&receiver, &mut output).unwrap(), 10);
-        assert_eq!(&output, b"prefixtail");
+        let mut output = [0; 4];
+        assert_eq!(read(&receiver, &mut output).unwrap(), 4);
+        assert_eq!(&output, b"tail");
     }
 
     #[test]
@@ -577,7 +594,7 @@ mod tests {
         write(&writer, b"tail").unwrap();
         drop(writer);
         let (fast, fast_reader) = target(now);
-        let (paused, paused_reader) = target(now);
+        let (paused, paused_reader) = target(now - SHARED_READER_STALL);
         while write(&paused.fd, &[0; 4096]).is_ok() {}
         stream.destinations.extend([fast, paused]);
 

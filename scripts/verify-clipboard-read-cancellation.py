@@ -37,7 +37,8 @@ def pipe_ids(pid):
     return pipes
 
 
-def exercise(desk, source, receiver, result, *, protected_retry, protected_shared, alternate_lifetime):
+def exercise(desk, source, receiver, result, *, protected_retry, protected_shared, alternate_lifetime,
+             shared_pressure):
     def activate(client):
         window = wait(lambda: next((item for item in desk.state()['windows']
                                     if item['pid'] == client.process.pid and item['mapped']
@@ -54,9 +55,15 @@ def exercise(desk, source, receiver, result, *, protected_retry, protected_share
         return
 
     payload = desk.run / 'payload.txt'
-    protected = protected_retry or protected_shared
-    repeats = 26_000 if protected else 2_600
-    text = b'Sensitive transfer still works after cancellation. ' * repeats
+    protected = protected_retry or protected_shared or shared_pressure is not None
+    pattern = b'Sensitive transfer still works after cancellation. '
+    if shared_pressure in ('full-at-eof', 'reader-blocks-source'):
+        size = 4 * 1024 * 1024 + 4096
+        if shared_pressure == 'reader-blocks-source':
+            size += 65536
+        text = (pattern * ((size + len(pattern) - 1) // len(pattern)))[:size]
+    else:
+        text = pattern * (26_000 if protected else 2_600)
     payload.write_bytes(text)
     activate(source)
     desk.send('key', 'Tab')
@@ -76,8 +83,8 @@ def exercise(desk, source, receiver, result, *, protected_retry, protected_share
         exercise_protected_retry(desk, source, receiver, text, result)
         assert generation() == selected
         return
-    if protected_shared:
-        exercise_protected_shared(desk, source, receiver, text, result)
+    if protected_shared or shared_pressure:
+        exercise_protected_shared(desk, source, receiver, text, result, pressure=shared_pressure)
         assert generation() == selected
         return
 
@@ -180,7 +187,7 @@ def exercise_protected_retry(desk, source, receiver, text, result):
     print(f'One source send delivered {len(received)} bytes after the original reader cancelled', flush=True)
 
 
-def exercise_protected_shared(desk, source, receiver, text, result):
+def exercise_protected_shared(desk, source, receiver, text, result, *, pressure):
     core_pid = desk.session['compositor_pid']
     before = pipe_ids(receiver.process.pid)
     begin_protected_capture(desk, source, receiver)
@@ -192,7 +199,16 @@ def exercise_protected_shared(desk, source, receiver, text, result):
 
     fast = desk.run / 'active.txt'
     started = time.monotonic()
-    receiver.command('receive', MIME, fast, '0')
+    both_paused = pressure == 'both-paused'
+    before_fast = pipe_ids(receiver.process.pid)
+    receiver.command('receive', MIME, fast, '1' if both_paused else '0')
+    if both_paused:
+        (fast_pipe,) = pipe_ids(receiver.process.pid) - before_fast
+        wait(lambda: all(pending_pipe_bytes(receiver.process.pid, pipe) > 0 for pipe in (paused_pipe, fast_pipe)),
+             'both destinations have buffered data before the pause')
+        time.sleep(1.2)
+        result['pipes_after_pause'] = [pipe in pipe_ids(core_pid) for pipe in (paused_pipe, fast_pipe)]
+        receiver.command('read')
     receiver.wait(lambda state: state['receive']['eof'], 'the active reader reaches EOF')
     result['active_elapsed_ms'] = round(1000 * (time.monotonic() - started))
     result['parked_pipe_still_open'] = paused_pipe in pipe_ids(core_pid)
@@ -207,10 +223,16 @@ def exercise_protected_shared(desk, source, receiver, text, result):
                   readers={label: dict(bytes=len(data), sha256=hashlib.sha256(data).hexdigest())
                            for label, data in received.items()}, sends=transfers)
     assert received['active'] == text
-    assert result['parked_pipe_still_open'] and received['parked'] == text, result
     assert len(transfers) == 1 and transfers[0]['done'] and transfers[0]['bytes'] == len(text)
     assert desk.control.request('metrics')['clipboard_snapshot_formats'] == 0
-    print(f'Both readers received the same {len(text)} bytes from one captured source', flush=True)
+    if pressure == 'reader-blocks-source':
+        assert not result['parked_pipe_still_open'] and received['parked'] == text[:4096], result
+        print(f'The active reader received all {len(text)} bytes after the blocked reader was released', flush=True)
+    else:
+        assert result['parked_pipe_still_open'] and received['parked'] == text, result
+        if both_paused:
+            assert all(result['pipes_after_pause']), result
+        print(f'Both readers received the same {len(text)} bytes from one captured source', flush=True)
 
 
 def pending_pipe_bytes(pid, pipe):
@@ -319,6 +341,7 @@ def main():
     scenarios.add_argument('--protected-retry', action='store_true')
     scenarios.add_argument('--protected-shared', action='store_true')
     scenarios.add_argument('--alternate-lifetime', action='store_true')
+    scenarios.add_argument('--shared-pressure', choices=('both-paused', 'full-at-eof', 'reader-blocks-source'))
     args = parser.parse_args()
     base = Path(tempfile.mkdtemp(prefix='clipboard-read-cancellation-', dir=ROOT / '.local/verification'))
     print(base, flush=True)
@@ -326,7 +349,7 @@ def main():
     home.mkdir()
     launch = SESSION['launch']
     result = {'passed': False, 'remote_input': args.remote_input, 'protected_retry': args.protected_retry,
-              'protected_shared': args.protected_shared, 'cancellations': []}
+              'protected_shared': args.protected_shared, 'shared_pressure': args.shared_pressure, 'cancellations': []}
     if args.installed_bundle:
         _, bundle, launch = SESSION['installed_launch'](*args.installed_bundle)
         result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'payload')}
@@ -341,7 +364,7 @@ def main():
                 try:
                     exercise(SESSION['Desktop'](run, session, control, remote), source, receiver, result,
                              protected_retry=args.protected_retry, protected_shared=args.protected_shared,
-                             alternate_lifetime=args.alternate_lifetime)
+                             alternate_lifetime=args.alternate_lifetime, shared_pressure=args.shared_pressure)
                 finally:
                     if remote:
                         remote.close(control)
