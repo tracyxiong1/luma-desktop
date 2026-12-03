@@ -569,7 +569,7 @@ impl Luma {
             || output.current_scale().fractional_scale() != scale
         {
             // Finish the old stream before changing the coordinate space of client deltas.
-            self.cancel_host_pointer_gesture();
+            self.cancel_pointer_gestures_for_output_change();
         }
         let resizing = self.held_resize_window().is_some();
         // A cancelled resize drains its old press. For a drag that continues,
@@ -721,7 +721,7 @@ impl Luma {
         let serial = self.output_request_serial.checked_add(1)?;
         if mode.primary_scale != previous.primary_scale || mode.secondary != previous.secondary {
             let size = self.host_canvas_size()?.to_physical(1);
-            self.cancel_host_pointer_gesture();
+            self.cancel_pointer_gestures_for_output_change();
             self.cancel_touch_sequence();
             let position = self.pointer_host_position();
             let cancel_resize = if let Some((scale, transform)) = mode.secondary {
@@ -1294,7 +1294,7 @@ pub fn init_winit(
             match event {
                 WinitEvent::Resized { size, scale_factor } => {
                     if scale_factor != host_scale {
-                        state.cancel_host_pointer_gesture();
+                        state.cancel_pointer_gestures_for_output_change();
                         host_scale = scale_factor;
                     }
                     state.needs_redraw = true;

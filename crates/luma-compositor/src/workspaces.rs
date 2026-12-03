@@ -495,8 +495,7 @@ impl Luma {
         self.cancel_work_rail_keyboard();
         self.grouped_work.cancel_press();
         self.cancel_host_pointer_gesture();
-        self.scrolling.interrupt_finger_sequence();
-        self.end_finger_scroll_delivery(None);
+        self.interrupt_finger_scroll();
         self.cancel_touch_sequence();
         self.cancel_pending_activation();
         self.cancel_switcher_input();

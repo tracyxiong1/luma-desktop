@@ -120,7 +120,7 @@ impl Scrolling {
         !discard
     }
 
-    pub(crate) fn interrupt_finger_sequence(&mut self) {
+    fn interrupt_finger_sequence(&mut self) {
         self.discard_finger = self.finger_axes.0 || self.finger_axes.1;
         self.finger_direction = [None; 2];
         self.finger_transform = None;
@@ -193,6 +193,11 @@ impl Scrolling {
 }
 
 impl Luma {
+    pub(crate) fn interrupt_finger_scroll(&mut self) {
+        self.scrolling.interrupt_finger_sequence();
+        self.end_finger_scroll_delivery(None);
+    }
+
     pub(crate) fn end_finger_scroll_delivery(&mut self, surface: Option<&WlSurface>) {
         if let Some(delivery) = self
             .scrolling

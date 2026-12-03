@@ -220,6 +220,11 @@ impl Luma {
         self.finish_host_pointer_gesture(true);
     }
 
+    pub(crate) fn cancel_pointer_gestures_for_output_change(&mut self) {
+        self.cancel_host_pointer_gesture();
+        self.interrupt_finger_scroll();
+    }
+
     fn finish_host_pointer_gesture(&mut self, cancelled: bool) {
         let Some(active) = self.host_pointer_gesture.take() else {
             return;

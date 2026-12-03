@@ -883,6 +883,7 @@ def verify(args, product, launcher, build_profile, bundle=None):
     app_layout_checks = result['application_gesture_layout'] = []
     app_button_checks = result['application_gesture_button'] = []
     scroll_projection_checks = result['precise_scroll_coordinates'] = []
+    scroll_layout_checks = result['scroll_layout_boundary'] = []
     scroll_workspace_checks = result['scroll_workspace_boundary'] = []
 
     def record(name):
@@ -1196,6 +1197,47 @@ def verify(args, product, launcher, build_profile, bundle=None):
             app_layout_checks.append(dict(name=name, expected=expected, observed=observed, passed=observed == expected))
             if observed == expected:
                 record(name)
+
+            if args.scroll:
+                start = len(second_log.read_text())
+                send('scroll', source='finger', horizontal=dict(value=3), vertical=dict(value=-9))
+                wait(lambda: 'axis value 0 -9.000' in second_log.read_text()[start:],
+                     'both axes are active before the display change')
+                response = guest_control.request('set_scale', scale=1.0)
+                assert response['status'] == 'accepted', response
+                send('scroll', source='finger', horizontal={}, vertical=dict(value=-10))
+                wait(lambda: 'axis value 0 -10.000' in second_log.read_text()[start:],
+                     'reapplying the same scale preserves the active finger scroll')
+                for scale in (1.25, 1.0):
+                    response = guest_control.request('set_scale', scale=scale)
+                    assert response['status'] == 'accepted', response
+                    wait(lambda: guest_control.state()['state']['outputs'][0]['scale'] == scale,
+                         'the output receives the new scale during scrolling')
+                assert guest_control.request('metrics')['pointer_window'] == second['id']
+
+                send('scroll', source='finger', horizontal=dict(value=90), vertical=dict(value=-80))
+                send('scroll', source='wheel', horizontal=dict(value=30, ticks=240), vertical={})
+                send('scroll', source='finger', horizontal=dict(stop=True), vertical={})
+                send('scroll', source='finger', horizontal={}, vertical=dict(value=-70))
+                send('scroll', source='finger', horizontal={}, vertical=dict(stop=True))
+                send('scroll', source='finger', horizontal=dict(value=5), vertical=dict(value=-14))
+                send('scroll', source='finger', horizontal=dict(stop=True), vertical=dict(stop=True))
+                fresh = 'axis value 0 -14.000\naxis frame\naxis source 1\naxis stop 1\naxis stop 0\naxis frame\n'
+                wait(lambda: fresh in second_log.read_text()[start:], 'fresh two-axis input completes after the change')
+                observed = re.findall(r'^axis .+$', second_log.read_text()[start:], re.MULTILINE)
+                expected = ['axis source 1', 'axis direction 1 0', 'axis value 1 3.000',
+                            'axis direction 0 0', 'axis value 0 -9.000', 'axis frame',
+                            'axis source 1', 'axis direction 0 0', 'axis value 0 -10.000', 'axis frame',
+                            'axis source 1', 'axis stop 1', 'axis stop 0', 'axis frame',
+                            'axis source 0', 'axis ticks 1 240', 'axis direction 1 0',
+                            'axis value 1 30.000', 'axis frame',
+                            'axis source 1', 'axis direction 1 0', 'axis value 1 5.000',
+                            'axis direction 0 0', *fresh.splitlines()]
+                name = 'changing display scale retires finger scroll but permits wheel and fresh finger input'
+                scroll_layout_checks.append(dict(name=name, expected=expected, observed=observed,
+                                                 passed=observed == expected))
+                if observed == expected:
+                    record(name)
 
             move(8, 100)
             wait(lambda: guest_control.request('metrics')['pointer_window'] is None, 'mouse is over empty desktop')
@@ -1700,6 +1742,7 @@ def verify(args, product, launcher, build_profile, bundle=None):
         assert all(row['passed'] for row in app_layout_checks), app_layout_checks
         assert all(row['passed'] for row in app_button_checks), app_button_checks
         assert all(row['passed'] for row in scroll_projection_checks), scroll_projection_checks
+        assert all(row['passed'] for row in scroll_layout_checks), scroll_layout_checks
         assert all(row['passed'] for row in scroll_workspace_checks), scroll_workspace_checks
         result['passed'] = True
     except Exception as error:
