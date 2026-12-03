@@ -461,6 +461,111 @@ def exercise_shutdown_order(base, product, launch, flags, *, remote, audio, resu
     result['retired'] = True
 
 
+def exercise_parallel(report, launch, flags, *, compatibility, result):
+    with native_audio(report/'native-audio.log') as native, ExitStack() as sessions:
+        def start_desktop(name, *, remote):
+            base = report/name
+            run = base/'session'
+            home = base/'home'
+            home.mkdir(mode=0o700, parents=True)
+            audio_flags = ('--with-remote-audio',) if remote else ('--audio-socket', str(native.socket))
+            env = {'LC_ALL': 'C.UTF-8'}
+            if not remote:
+                env.update(native.client_environment())
+            _, session = sessions.enter_context(launch(run, home, base/'profile', remote=remote, demo=False,
+                                                        extra_args=flags + audio_flags, extra_env=env))
+            control = sessions.enter_context(ControlClient(session['runtime']))
+            remote_input = RemoteInput(session, run, control) if remote else None
+            if remote_input:
+                sessions.callback(remote_input.close, control)
+            desktop = SESSION['Desktop'](run, session, control, remote_input)
+            settings, focus = open_reader_control(desktop)
+            wait(lambda: focus('off', False), 'the original Screen Reader control starts off')
+            audio = AudioRuntime(session['runtime']) if remote else native
+            fd = sessions.enter_context(audio.capture())
+            os.set_blocking(fd, False)
+            return desktop, settings['id'], focus, fd
+
+        def reader(desktop):
+            return SESSION['read'](desktop.run/'session.json')['screen_reader']
+
+        def start_reader(desktop, focus, fd, sample):
+            desktop.send('key', 'space')
+
+            def speaks():
+                state = reader(desktop)
+                if state['status'] == 'failed':
+                    sample['startup_failure'] = state
+                    raise AssertionError(f"{desktop.run.parent.name} Orca failed to start")
+                peak = amplitude(fd)
+                if state['status'] == 'running' and peak > 100:
+                    sample.update(orca_pid=state['orca_pid'], first_audio_peak=peak)
+                    return state
+
+            state = wait(speaks, 'the selected desktop has audible speech', 15)
+            wait(lambda: focus('running', True), 'the selected Screen Reader control remains focused')
+            if compatibility:
+                sample['session_compatibility'] = verify_compatibility(desktop.session, state, compatibility)
+            return state
+
+        def stop_reader(desktop, focus, state):
+            desktop.send('key', 'space')
+            wait(lambda: focus('off', False), 'the original Screen Reader control turns off')
+            stopped = wait(lambda: (current if (current := reader(desktop))['status'] == 'off' else None),
+                           'the stopped reader is reaped')
+            assert stopped['last_shutdown'] == dict(orca_exit_code=0, speech_dispatcher_exit_code=0, forced=[])
+            for key in ('orca_pid', 'speech_dispatcher_pid'):
+                assert not Path(f'/proc/{state[key]}').exists()
+
+        def open_and_hear_files(desktop, fd):
+            quiet(fd)
+            desktop.open_app('Files', 'org.luma.Files')
+            return wait(lambda: (peak if (peak := amplitude(fd)) > 100 else None),
+                        'the remaining reader still speaks', 12)
+
+        native_desktop, native_settings, native_focus, native_fd = start_desktop('native', remote=False)
+        first = start_reader(native_desktop, native_focus, native_fd, result['native'])
+        remote_desktop, remote_settings, remote_focus, remote_fd = start_desktop('remote', remote=True)
+        second = start_reader(remote_desktop, remote_focus, remote_fd, result['authenticated_rfb'])
+        pids = [state[key] for state in (first, second) for key in ('orca_pid', 'speech_dispatcher_pid')]
+        assert len(set(pids)) == len(pids)
+        first_env, second_env = (environment(state['orca_pid']) for state in (first, second))
+        separate = ('DISPLAY', 'DBUS_SESSION_BUS_ADDRESS', 'SPEECHD_ADDRESS', 'PULSE_SERVER')
+        assert all(first_env[key] != second_env[key] for key in separate)
+        result['isolated_services'] = list(separate)
+        if compatibility:
+            for desktop, state, env in ((native_desktop, first, first_env), (remote_desktop, second, second_env)):
+                runtime = Path(desktop.session['runtime'])
+                assert env['LUMA_ORCA_LOCK'] == str(runtime/'orca/reader.lock')
+                assert Path(f"/proc/{state['orca_pid']}/comm").read_text().strip() == 'luma-orca'
+                duplicate = subprocess.run([str(runtime/'orca-compat/usr/bin/orca'), '--replace'],
+                                           env=env, capture_output=True, text=True, timeout=8)
+                assert duplicate.returncode == 1 and 'already has a screen reader' in duplicate.stderr, duplicate
+                assert reader(desktop) == state
+            result['session_locks_reject_replace'] = True
+
+        stop_reader(native_desktop, native_focus, first)
+        assert native_desktop.window('org.luma.Settings')['id'] == native_settings
+        assert reader(remote_desktop) == second and remote_focus('running', True)
+        assert remote_desktop.window('org.luma.Settings')['id'] == remote_settings
+        result['authenticated_rfb']['after_native_stop_peak'] = open_and_hear_files(remote_desktop, remote_fd)
+        assert reader(remote_desktop) == second
+        quiet(native_fd)
+        restarted = start_reader(native_desktop, native_focus, native_fd, result['native'].setdefault('restarted', {}))
+        pids.extend(restarted[key] for key in ('orca_pid', 'speech_dispatcher_pid'))
+        assert len(set(pids)) == len(pids)
+        assert reader(remote_desktop) == second
+        settings, remote_focus = open_reader_control(remote_desktop)
+        assert settings['id'] == remote_settings
+        wait(lambda: remote_focus('running', True), 'the original remote control still reports running')
+        stop_reader(remote_desktop, remote_focus, second)
+        assert reader(native_desktop) == restarted
+        result['native']['after_remote_stop_peak'] = open_and_hear_files(native_desktop, native_fd)
+        assert reader(native_desktop) == restarted
+    assert all(not Path(f'/proc/{pid}').exists() for pid in pids)
+    result['retired'] = True
+
+
 def main():
     parser = argparse.ArgumentParser(description=__doc__)
     parser.add_argument('runtime', type=Path)
@@ -469,13 +574,14 @@ def main():
     mode.add_argument('--settings', action='store_true', help='toggle the prepared reader in System Settings')
     mode.add_argument('--core-recovery', action='store_true', help='recover Core after changing the Settings switch')
     mode.add_argument('--shutdown-order', action='store_true', help='verify which process exits first on stop')
+    mode.add_argument('--parallel-sessions', action='store_true', help='enable private readers on two desktops')
     parser.add_argument('--require-clean-stop', action='store_true',
                         help='verify ordinary session shutdown over both inputs with live speech services')
     parser.add_argument('--expect-session-compat', action='store_true',
                         help='verify that the session applies its compatibility patches to the supplied stock runtime')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
     args = parser.parse_args()
-    if args.require_clean_stop and (args.core_recovery or args.shutdown_order):
+    if args.require_clean_stop and (args.core_recovery or args.shutdown_order or args.parallel_sessions):
         parser.error('--require-clean-stop applies to the standard and --settings checks')
     runtime, report = args.runtime.resolve(), args.report.resolve()
     compatibility = None
@@ -503,6 +609,11 @@ def main():
             assert not (Path(session['runtime'])/'speech.sock').exists()
             result['off_by_default'] = True
         flags += ('--orca-runtime' if args.settings else '--with-orca-runtime', str(runtime))
+        if args.parallel_sessions:
+            exercise_parallel(report, launch, ('--profile', profile, '--orca-runtime', str(runtime)),
+                              compatibility=compatibility, result=result)
+            result['passed'] = True
+            return
         if args.shutdown_order:
             flags = ('--profile', profile, '--orca-runtime', str(runtime))
             with native_audio(report/'native-audio.log') as audio:

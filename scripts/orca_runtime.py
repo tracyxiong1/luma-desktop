@@ -40,7 +40,7 @@ class OrcaRuntime:
         environment = base.copy()
         for name in ('AT_SPI_BUS_ADDRESS', 'DBUS_STARTER_ADDRESS', 'DBUS_STARTER_BUS_TYPE',
                      'SESSION_MANAGER', 'NO_AT_BRIDGE', 'WAYLAND_DISPLAY', 'WAYLAND_SOCKET',
-                     'LUMA_CONTROL_TOKEN', 'QT_IM_MODULE', 'GTK_IM_MODULE', 'XMODIFIERS'):
+                     'LUMA_CONTROL_TOKEN', 'LUMA_ORCA_LOCK', 'QT_IM_MODULE', 'GTK_IM_MODULE', 'XMODIFIERS'):
             environment.pop(name, None)
         environment.update(
             LD_LIBRARY_PATH=str(self.lib), ESPEAK_DATA_PATH=str(self.lib),
@@ -217,7 +217,8 @@ class ScreenReader:
                             self.reader = self.launch(
                                 ['setpriv', '--pdeathsig', 'TERM', str(self.bundle.bin / 'orca'),
                                  '--user-prefs', str(self.prefs)], 'orca',
-                                self.bundle.reader_environment(self.speech_env),
+                                dict(self.bundle.reader_environment(self.speech_env),
+                                     LUMA_ORCA_LOCK=str(self.directory / 'reader.lock')),
                             )
                         except OSError:
                             self.stop('failed', 'orca')

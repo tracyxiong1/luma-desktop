@@ -2,6 +2,7 @@
 from collections import defaultdict
 from dataclasses import dataclass
 import hashlib
+import os
 from pathlib import Path
 import shutil
 import subprocess
@@ -9,6 +10,7 @@ import tempfile
 
 
 ROOT = Path(__file__).resolve().parents[1]
+ENTRY_PATCH = ROOT / 'dependencies/orca/session-scoped-entry.patch'
 PATCHES = (
     ROOT / 'dependencies/orca/43.1-guard-inactive-event-logs.patch',
     ROOT / 'dependencies/orca/43.1-guard-inactive-key-logs.patch',
@@ -33,14 +35,16 @@ STOCK_HASHES = {
     ORCA_MAIN: 'b1f318ceeaeb044afec19552e8caa72a5682dfa37797e68a547f5b36488f27f9',
 }
 PATCHED_HASHES = {
+    ORCA_ENTRY: '940f4badb27647e8cdb6689d2cf042f9e858de3b3465618faf18d76bb382fc85',
     EVENT_MANAGER: '839fcb2772db133be75088955fe5e1bb482a0108c53dcbd3af220bd0fef6806f',
     INPUT_EVENT: 'd13223a867f8ca03802162f89430efb6b35acee71e19bfb1308b3f6d380c1852',
     DEFAULT_SCRIPT: 'abd56f86b3c89c4589cd62ec6896b9a55a8a8886a9e910dbf46f788599cd3138',
     QT_SCRIPT: '92c4e49b580cb844d015c01ca669c210678288cbb7c3f3e85f74baca25ec23d4',
     ORCA_MAIN: 'dc3139b4428ad1df4315fdb678b76fe63f9d5fa7251ad84dc8ac908c02814e09',
 }
-LINKED_DIRECTORIES = (
-    'etc', 'usr/bin', 'usr/share', 'usr/lib/x86_64-linux-gnu', 'usr/lib/speech-dispatcher-modules',
+RUNTIME_DIRECTORIES = (
+    Path('etc'), ORCA_ENTRY.parent, Path('usr/share'), Path('usr/lib/x86_64-linux-gnu'),
+    Path('usr/lib/speech-dispatcher-modules'),
 )
 
 
@@ -61,7 +65,10 @@ RECIPES = (
             ORCA_ENTRY: '2f1397daab24946da66cd8321b81dd26b1757d6b8118a2802f889db85a2d1021',
             ORCA_MAIN: 'c48b87206d8bbe08abf4c1e0603680bc88ea65218203d3602a2ae89bc95f48dc',
         },
-        {ORCA_MAIN: 'ecbbb69b4b05e8fd9a034a1fbfbb8d5584ccd12730194f2ea704d34fc7adb168'},
+        {
+            ORCA_ENTRY: '93a835cc4efe5fb6f6978af8aa71f4e69706b121a9d3cbfc8c1d38d9be724175',
+            ORCA_MAIN: 'ecbbb69b4b05e8fd9a034a1fbfbb8d5584ccd12730194f2ea704d34fc7adb168',
+        },
     ),
 )
 
@@ -84,7 +91,9 @@ def verify_output(output, base, links, directories, patched_modules):
     for path, expected in patched_modules.items():
         patched = output / path
         if patched.is_symlink() or not patched.is_file() or digest(patched) != expected:
-            raise ValueError(f'Conflicting Orca module: {patched}')
+            raise ValueError(f'Conflicting Orca file: {patched}')
+    if not os.access(output / ORCA_ENTRY, os.X_OK):
+        raise ValueError(f'Orca entry point is not executable: {output / ORCA_ENTRY}')
 
 
 def find_recipe(base):
@@ -101,21 +110,21 @@ def prepare(base, output, recipe):
     if source := mismatched_source(base, recipe):
         raise ValueError(f'Expected Debian Orca {recipe.version} source at {source}')
 
-    links = [Path(path) for path in LINKED_DIRECTORIES]
-    for path in links:
+    for path in RUNTIME_DIRECTORIES:
         if not (base / path).is_dir():
             raise ValueError(f'Missing Orca runtime directory: {base / path}')
     for path in ('usr/bin/speech-dispatcher', 'etc/speech-dispatcher/modules/espeak-ng.conf',
                  'usr/lib/speech-dispatcher-modules/sd_espeak-ng'):
         if not (base / path).is_file():
             raise ValueError(f'Missing Orca runtime file: {base / path}')
-    # Expand the ancestors of patched modules and link untouched subtrees.
-    module_dirs = {parent for path in recipe.patched for parent in path.parents
-                   if parent.is_relative_to(PACKAGES)}
-    for parent in sorted(module_dirs):
+    # Expand directories containing patched files and link untouched subtrees.
+    expanded = {parent for path in recipe.patched for parent in path.parents
+                if parent in RUNTIME_DIRECTORIES or parent.is_relative_to(PACKAGES)}
+    links = [path for path in RUNTIME_DIRECTORIES if path not in expanded]
+    for parent in sorted(expanded):
         for source in (base / parent).iterdir():
             path = parent / source.name
-            if path.name != '__pycache__' and path not in module_dirs and path not in recipe.patched:
+            if path.name != '__pycache__' and path not in expanded and path not in recipe.patched:
                 links.append(path)
 
     directories = defaultdict(set)
@@ -137,10 +146,12 @@ def prepare(base, output, recipe):
             (staged / path).symlink_to(base / path)
         for path in recipe.patched:
             shutil.copyfile(base / path, staged / path)
-        for path in recipe.patches:
+        (staged / ORCA_ENTRY).chmod(0o755)
+        for path in (*recipe.patches, ENTRY_PATCH):
             patch = subprocess.run(
-                ['patch', '--batch', '--forward', '--fuzz=0', '-p1', '-i', str(path)],
-                cwd=staged / PACKAGES, capture_output=True, text=True, check=False)
+                ['patch', '--batch', '--forward', '--fuzz=0', '--no-backup-if-mismatch', '-p1', '-i', str(path)],
+                cwd=staged if path == ENTRY_PATCH else staged / PACKAGES,
+                capture_output=True, text=True, check=False)
             if patch.returncode:
                 raise ValueError(f'Could not apply {path.name}: {patch.stdout.strip()} {patch.stderr.strip()}')
         verify_output(staged, base, links, directories, recipe.patched)

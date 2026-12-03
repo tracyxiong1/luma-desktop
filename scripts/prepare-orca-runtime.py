@@ -25,7 +25,9 @@ def main():
     except (OSError, ValueError) as error:
         parser.exit(1, f'{error}\n')
     result = dict(base=str(base), runtime=str(output), version=recipe.version,
-                  patched_modules={str(path.relative_to(ORCA)): sha for path, sha in recipe.patched.items()},
+                  patched_modules={str(path.relative_to(ORCA)): sha for path, sha in recipe.patched.items()
+                                   if path.is_relative_to(ORCA)},
+                  entry_sha256=recipe.patched[ORCA_ENTRY],
                   reused=reused)
     if EVENT_MANAGER in recipe.patched:
         result.update(event_manager_sha256=recipe.patched[EVENT_MANAGER],

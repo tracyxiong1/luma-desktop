@@ -1,0 +1,43 @@
+--- a/usr/bin/orca
++++ b/usr/bin/orca
+@@ -201,2 +201,5 @@
+
++    if os.environ.get("LUMA_ORCA_LOCK"):
++        return []
++
+     openFile = subprocess.Popen('pgrep -u %s -x orca' % os.getuid(),
+@@ -214,2 +217,5 @@
+
++    if os.environ.get("LUMA_ORCA_LOCK"):
++        return
++
+     orcasToKill = otherOrcas()
+@@ -232,4 +238,5 @@
+
+-def main():
+-    setProcessName('orca')
++def runOrca():
++    # Native Orca finds instances by their process name across the whole UID.
++    setProcessName('luma-orca' if os.environ.get("LUMA_ORCA_LOCK") else 'orca')
+
+@@ -283,2 +290,20 @@
+
++def main():
++    lock_path = os.environ.get("LUMA_ORCA_LOCK")
++    if not lock_path:
++        return runOrca()
++
++    from fcntl import LOCK_EX, LOCK_NB, flock
++
++    fd = os.open(lock_path, os.O_WRONLY | os.O_CREAT | os.O_NOFOLLOW, 0o600)
++    try:
++        try:
++            flock(fd, LOCK_EX | LOCK_NB)
++        except BlockingIOError:
++            print("The current Luma session already has a screen reader.", file=sys.stderr)
++            return 1
++        return runOrca()
++    finally:
++        os.close(fd)
++
+ if __name__ == "__main__":
