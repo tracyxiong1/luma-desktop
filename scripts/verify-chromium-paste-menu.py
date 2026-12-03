@@ -10,6 +10,7 @@ import subprocess
 import tempfile
 import time
 
+from application_model import install_fixture_entry
 from capture import capture
 from control_client import ControlClient
 from selection_fixture import SelectionFixture, build_client
@@ -24,6 +25,49 @@ MIME = 'text/plain;charset=utf-8'
 OFFER = re.compile(r'wl_data_device[@#]\d+\.selection\((nil|wl_data_offer[@#]\d+)\)')
 POPUP = re.compile(r'(xdg_popup[@#]\d+)\.configure\((-?\d+), (-?\d+), (\d+), (\d+)\)')
 REQUEST = re.compile(r'wl_data_offer[@#]\d+\.receive\(')
+
+
+def launch_desktop_browser(desk, desktop_id, binary, page, result):
+    """Start a packaged browser through the session's normal application launcher."""
+    argv = [
+        '/usr/bin/env', 'WAYLAND_DEBUG=client', str(binary),
+        '--ozone-platform=wayland', '--disable-gpu', '--enable-logging=stderr',
+        '--no-first-run', '--no-default-browser-check', '--disable-background-networking',
+        '--disable-component-update', '--password-store=basic', '--window-size=640,480',
+        '--user-data-dir=' + str(desk.run / 'chromium-profile'),
+        '--app=' + page.as_uri() + '?luma-input-trace=1',
+    ]
+    install_fixture_entry(desk.run / 'data', desktop_id, 'Luma Browser Clipboard Probe', argv, visible=True)
+    desk.request_app(desktop_id)
+
+    def owned_window():
+        for window in desk.state()['windows']:
+            if (window['role'] != 'application' or window['backend'] != 'wayland'
+                    or not window['mapped'] or not window['title'].startswith('Luma Chromium')
+                    or not window.get('launch_instance_generation')):
+                continue
+            launches = SESSION['read'](desk.run / 'application-service-state.json').get('launches', [])
+            for launch in launches:
+                if (launch['desktop_id'] == desktop_id and launch['pid'] == window['pid']
+                        and launch['instance_generation'] == window['launch_instance_generation']):
+                    return window, launch
+
+    window, launch = wait(owned_window, 'the Launcher-owned browser window maps on Wayland', 15)
+    assert Path('/proc', str(window['pid']), 'exe').resolve(strict=True) == binary
+    trace = desk.run / 'applications' / launch['instance'] / 'output.log'
+    assert trace.is_file()
+    (desk.run / 'chromium.log').symlink_to(trace.relative_to(desk.run))
+
+    def dock_row():
+        diagnostic = SESSION['read'](desk.run / 'shell-state.json')
+        return next((row for row in diagnostic.get('dock_applications', [])
+                     if window['id'] in row['window_ids']), None)
+
+    row = wait(dock_row, 'the launched browser appears in the Dock')
+    result['launcher'] = dict(desktop_id=desktop_id, window=window['id'],
+                              instance_generation=window['launch_instance_generation'],
+                              dock_id=row['id'], binary_sha256=hashlib.file_digest(binary.open('rb'), 'sha256').hexdigest())
+    result['checks'].append({'name': 'the normal Launcher starts the selected packaged browser and the Dock owns its window'})
 
 
 def exercise(desk, source, result, exposed_control, late_copy, retirement_control, ordinary_publication,
@@ -527,6 +571,8 @@ def main():
     parser.add_argument('--profile', choices=('debug', 'release'), default='release')
     parser.add_argument('--remote-input', action='store_true')
     parser.add_argument('--installed-bundle', nargs=2, metavar=('STORE', 'NAME'))
+    parser.add_argument('--desktop-browser', nargs=2, metavar=('DESKTOP_ID', 'EXECUTABLE'),
+                        help='launch a packaged Chrome or Chromium from the private session Launcher')
     parser.add_argument('--exposed-control', action='store_true',
                         help='reproduce the unprepared paste on an older build')
     parser.add_argument('--late-copy', action='store_true',
@@ -551,30 +597,46 @@ def main():
     if (args.require_sensitive_menu_preservation or args.sensitive_menu_live_empty
             or args.sensitive_menu_streaming) and not args.sensitive_menu_control:
         parser.error('sensitive menu outcome and source options require --sensitive-menu-control')
+    desktop_id = None
+    browser = 'chromium'
+    if args.desktop_browser:
+        desktop_id, executable = args.desktop_browser
+        if desktop_id not in ('chromium.desktop', 'google-chrome.desktop'):
+            parser.error('--desktop-browser requires chromium.desktop or google-chrome.desktop')
+        browser = Path(executable).resolve()
+        if not browser.is_file():
+            parser.error('--desktop-browser executable does not exist')
     base = Path(tempfile.mkdtemp(prefix='chromium-paste-menu-', dir=ROOT / '.local/verification'))
     print(base, flush=True)
     run, home = base / 'session', base / 'home'
     home.mkdir()
     launch = SESSION['launch']
+    product = ROOT
     result = {'passed': False, 'checks': [], 'remote_input': args.remote_input,
               'ordinary_publication': args.ordinary_publication or args.sensitive_menu_control,
               'protected_shortcut': args.protected_shortcut, 'sensitive_menu_control': args.sensitive_menu_control,
               'require_sensitive_menu_preservation': args.require_sensitive_menu_preservation,
               'sensitive_menu_live_empty': args.sensitive_menu_live_empty}
     if args.installed_bundle:
-        _, bundle, launch = SESSION['installed_launch'](*args.installed_bundle)
+        product, bundle, launch = SESSION['installed_launch'](*args.installed_bundle)
         result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'payload')}
     try:
-        result['browser'] = subprocess.check_output(['chromium', '--version'], text=True).strip()
+        result['browser'] = subprocess.check_output([browser, '--version'], text=True).strip()
         binary = build_client(base / 'build')
+        extra_args = ('--profile', args.profile)
+        if desktop_id is None:
+            extra_args += ('--with-chromium',)
         with launch(run, home, None, remote=args.remote_input, demo=False,
-                    extra_args=('--profile', args.profile, '--with-chromium'),
+                    extra_args=extra_args,
                     extra_env={'LUMA_CHROMIUM_INPUT_TRACE': '1'}) as (process, session):
             result['compositor'] = session['compositor_build']
             with ControlClient(session['runtime']) as control, SelectionFixture(binary, session, run) as source:
                 remote = RemoteInput(session, run, control) if args.remote_input else None
                 try:
                     desktop = SESSION['Desktop'](run, session, control, remote)
+                    if desktop_id:
+                        launch_desktop_browser(desktop, desktop_id, browser,
+                                               product / 'tests/clients/chromium.html', result)
                     if args.protected_shortcut:
                         exercise_protected_shortcut(desktop, source, result, args.exposed_control)
                     else:
