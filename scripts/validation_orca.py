@@ -79,7 +79,7 @@ pcm.!default {{ type file slave.pcm "sink" file {sink} format "raw" }}
             DBUS_SESSION_BUS_ADDRESS=self.session['dbus_address'], GDK_BACKEND='x11', XDG_SESSION_TYPE='x11',
             PYTHONPATH=str(self.bundle / 'usr/lib/python3/dist-packages'),
             GI_TYPELIB_PATH=str(lib / 'girepository-1.0'), GST_PLUGIN_PATH_1_0=str(lib / 'gstreamer-1.0'),
-            PYTHONUNBUFFERED='1', PYTHONFAULTHANDLER='1')
+            PYTHONDONTWRITEBYTECODE='1', PYTHONUNBUFFERED='1', PYTHONFAULTHANDLER='1')
         checkpoint = self.checkpoint()
         # The standard launch reports any pre-existing Orca without replacing it.
         arguments = ['--user-prefs', str(directory / 'prefs')]

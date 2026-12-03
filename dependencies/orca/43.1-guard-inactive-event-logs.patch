@@ -1,0 +1,46 @@
+--- a/orca/event_manager.py
++++ b/orca/event_manager.py
+@@ -141,19 +141,20 @@
+     def _ignore(self, event):
+         """Returns True if this event should be ignored."""
+
+-        anydata = event.any_data
+-        if isinstance(anydata, str) and len(anydata) > 100:
+-            anydata = "%s (...)" % anydata[0:100]
+-
+-        source = str(event.source)
+-        if len(source) > 100:
+-            source = "%s (...) ]" % source[0:100]
+-
+-        debug.println(debug.LEVEL_INFO, '')
+-        msg = 'EVENT MANAGER: %s for %s in %s (%s, %s, %s)' % \
+-              (event.type, source, event.host_application,
+-               event.detail1,event.detail2, anydata)
+-        debug.println(debug.LEVEL_INFO, msg, True)
++        if debug.LEVEL_INFO >= debug.debugLevel:
++            anydata = event.any_data
++            if isinstance(anydata, str) and len(anydata) > 100:
++                anydata = "%s (...)" % anydata[0:100]
++
++            source = str(event.source)
++            if len(source) > 100:
++                source = "%s (...) ]" % source[0:100]
++
++            debug.println(debug.LEVEL_INFO, '')
++            msg = 'EVENT MANAGER: %s for %s in %s (%s, %s, %s)' % \
++                  (event.type, source, event.host_application,
++                   event.detail1,event.detail2, anydata)
++            debug.println(debug.LEVEL_INFO, msg, True)
+
+         if not self._active:
+             msg = 'EVENT MANAGER: Ignoring because event manager is not active'
+@@ -408,6 +409,9 @@
+
+     def _queuePrintln(self, e, isEnqueue=True, isPrune=None):
+         """Convenience method to output queue-related debugging info."""
++
++        if debug.LEVEL_INFO < debug.debugLevel:
++            return
+
+         if isinstance(e, input_event.KeyboardEvent):
+             data = "'%s' (%d)" % (e.event_string, e.hw_code)

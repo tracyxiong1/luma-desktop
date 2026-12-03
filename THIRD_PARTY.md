@@ -1,5 +1,11 @@
 # Third-party sources
 
+The optional Orca compatibility runtime applies the patch in `dependencies/orca`
+to the extracted Debian Orca `43.1-1` package. The patched Orca source retains
+its LGPL-2.1-or-later notice. The package copyright file is available under
+`usr/share/doc/orca/copyright` in the supplied runtime.
+[Debian package and source](https://packages.debian.org/bookworm/orca)
+
 The initial Rust compositor is adapted from Smithay's Smallvil example, tag
 `v0.7.0`, commit `a166cf4c94b5aedc332a65aa1dd753e8148829c3`:
 https://github.com/Smithay/smithay/tree/v0.7.0/smallvil
