@@ -375,7 +375,8 @@ ApplicationWindow {
         }
         Connections {
             target: browser
-            enabled: area.checkingTarget || (area.destinationKind === "favorite" && area.containsDrag)
+            enabled: area.checkingTarget || (area.containsDrag
+                && (area.destinationKind === "favorite" || area.destinationKind === "breadcrumb"))
             function onTabDropProbeFinished(identity) {
                 area.finishProbe("tab", identity)
             }
@@ -383,7 +384,7 @@ ApplicationWindow {
                 if (targetArea === area) area.finishProbe("favorite", index)
             }
             function onPathChanged() {
-                if (area.destinationKind === "favorite") area.resetDrag()
+                if (area.destinationKind === "favorite" || area.destinationKind === "breadcrumb") area.resetDrag()
             }
             function onFavoritesChanged() {
                 if (area.destinationKind === "favorite") area.resetDrag()
@@ -2445,6 +2446,10 @@ ApplicationWindow {
                     }
                     onContentWidthChanged: Qt.callLater(updateViewport)
                     onWidthChanged: Qt.callLater(updateViewport)
+                    Connections {
+                        target: browser
+                        function onPathChanged() { Qt.callLater(breadcrumbs.updateViewport) }
+                    }
                     WheelHandler {
                         target: null
                         acceptedDevices: PointerDevice.Mouse | PointerDevice.TouchPad
@@ -2464,20 +2469,34 @@ ApplicationWindow {
                     Row {
                         id: trail
                         Repeater {
-                            model: browser.crumbs
+                            model: browser.crumbModel
                             ToolButton {
                                 id: crumbButton
-                                objectName: "crumb-" + modelData.depth
-                                required property var modelData
+                                objectName: "crumb-" + crumbEntry.depth
+                                required property var crumbEntry
+                                property bool pathChangedDuringPress: false
                                 readonly property string dropMode: crumbDrop.showingTarget ? crumbDrop.mode : ""
-                                text: modelData.label === "/" ? "Filesystem" : modelData.label
+                                text: crumbEntry.label === "/" ? "Filesystem" : crumbEntry.label
                                 width: Math.min(implicitWidth, breadcrumbs.width)
                                 Accessible.name: "Go to " + text
                                 onActiveFocusChanged: {
                                     if (activeFocus && focusReason !== Qt.MouseFocusReason)
                                         breadcrumbs.reveal(crumbButton)
                                 }
-                                onClicked: { Qt.callLater(root.focusFiles); browser.crumb(modelData.depth); }
+                                Connections {
+                                    target: browser
+                                    enabled: crumbButton.pressed
+                                    function onPathChanged() { crumbButton.pathChangedDuringPress = true }
+                                }
+                                onPressed: pathChangedDuringPress = false
+                                onCanceled: pathChangedDuringPress = false
+                                onClicked: {
+                                    if (!pathChangedDuringPress) {
+                                        Qt.callLater(root.focusFiles)
+                                        browser.crumb(crumbEntry.depth)
+                                    }
+                                    pathChangedDuringPress = false
+                                }
                                 contentItem: Label {
                                     text: crumbButton.text
                                     textFormat: Text.PlainText
@@ -2507,7 +2526,7 @@ ApplicationWindow {
                                     id: crumbDrop
                                     anchors.fill: parent
                                     destinationKind: "breadcrumb"
-                                    destinationIndex: crumbButton.modelData.depth
+                                    destinationIndex: crumbButton.crumbEntry.depth
                                 }
                             }
                         }
@@ -3058,7 +3077,8 @@ ApplicationWindow {
             }
             for (let item of trail.children) {
                 if (item.objectName && item.objectName.indexOf("crumb-") === 0)
-                    crumbs.push({depth: item.modelData.depth, label: item.modelData.label, mode: item.dropMode, geometry: box(item)});
+                    crumbs.push({depth: item.crumbEntry.depth, label: item.crumbEntry.label, mode: item.dropMode,
+                                 pressed: item.pressed, geometry: box(item)});
             }
             let recoveryButtons = [];
             for (let row of historyList.contentItem.children) {

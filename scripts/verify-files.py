@@ -616,10 +616,35 @@ if sys.argv[0].endswith('/files/preview_worker.py'):
                 record('the wide path button fits the viewport and keeps its full accessible name')
                 ev('key', 'shift+Tab')
                 wait(lambda: crumb_in_view(target.name), 'Shift+Tab returns to the revealed ancestor')
+                target_name = f'Go to {target.name}'
+                ancestor = actor.node(target_name, focused=True)
                 ev('key', 'space')
                 loaded(target)
                 wait(lambda: files()['ui']['listingFocused'], 'keyboard breadcrumb navigation returns to the file list')
-                record('reverse Tab reveals the clipped ancestor and Space opens the actual directory')
+                retained = actor.node(target_name)
+                result['breadcrumb_ancestor'] = dict(before=ancestor['path'], after=retained['path'])
+                assert retained['path'] == ancestor['path'], result['breadcrumb_ancestor']
+                assert actor.request('focus', path=retained['path'])
+                actor.node(target_name, focused=True)
+
+                def ancestor_pressed():
+                    return next(crumb['pressed'] for crumb in files()['ui']['crumbs']
+                                if crumb['label'] == target.name)
+
+                ev('keydown', 'space')
+                try:
+                    wait(ancestor_pressed, 'Space is held on the retained ancestor button')
+                    ev('key', 'alt+Left')
+                    loaded(deep)
+                    assert actor.request('node', path=ancestor['path'])['name'] == target_name
+                finally:
+                    ev('keyup', 'space')
+                wait(lambda: not ancestor_pressed(), 'the original Space press is released')
+                assert files()['path'] == str(deep), 'the old release activated the ancestor in the new path'
+                ev('key', 'alt+Right')
+                loaded(target)
+                assert actor.node(target_name)['path'] == ancestor['path']
+                record('navigation retains the accessible ancestor and cancels a held press across Back')
                 actor.close()
                 actor = None
                 ev('key', 'alt+Up')

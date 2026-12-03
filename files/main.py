@@ -176,6 +176,43 @@ class FavoriteModel(QAbstractListModel):
                 self.endInsertRows()
 
 
+class BreadcrumbModel(QAbstractListModel):
+    EntryRole = int(Qt.UserRole) + 1
+
+    def __init__(self, path, parent):
+        super().__init__(parent)
+        self.parts = Path(path).parts
+
+    def roleNames(self):
+        return {self.EntryRole: b'crumbEntry'}
+
+    def rowCount(self, parent=QModelIndex()):
+        return 0 if parent.isValid() else len(self.parts)
+
+    def data(self, index, role=Qt.DisplayRole):
+        if index.isValid() and role == self.EntryRole and 0 <= index.row() < len(self.parts):
+            depth = index.row()
+            return dict(label=display(self.parts[depth]), depth=depth)
+        return None
+
+    def update(self, path):
+        parts = Path(path).parts
+        prefix = 0
+        for old, new in zip(self.parts, parts):
+            if old != new:
+                break
+            prefix += 1
+        root = QModelIndex()
+        if prefix < len(self.parts):
+            self.beginRemoveRows(root, prefix, len(self.parts) - 1)
+            self.parts = self.parts[:prefix]
+            self.endRemoveRows()
+        if prefix < len(parts):
+            self.beginInsertRows(root, prefix, len(parts) - 1)
+            self.parts = parts
+            self.endInsertRows()
+
+
 class Browser(QAbstractListModel):
     changed = Signal()
     renderScaleChanged = Signal()
@@ -209,6 +246,7 @@ class Browser(QAbstractListModel):
                 self.current.selection_pending = True
         self._closed_tabs = deque(maxlen=MAX_TABS)
         self._tab_model = TabModel(self.tab_entries(), self)
+        self._crumb_model = BreadcrumbModel(self.current.path, self)
         self._diagnostic_path = None
         destination = os.environ.get('LUMA_FILES_STATE_LOG')
         if tools and destination:
@@ -280,10 +318,9 @@ class Browser(QAbstractListModel):
     @Property(str, notify=pathChanged)
     def path(self): return display(self.current.path)
 
-    @Property('QVariantList', notify=pathChanged)
-    def crumbs(self):
-        parts = Path(self.current.path).parts
-        return [dict(label=display(part), depth=index) for index, part in enumerate(parts)]
+    @Property(QObject, constant=True)
+    def crumbModel(self):
+        return self._crumb_model
 
     def tab_entries(self):
         tabs = [dict(id=tab.identity, title=display(Path(tab.path).name or '/'), path=display(tab.path))
@@ -471,6 +508,7 @@ class Browser(QAbstractListModel):
             self.cancel_favorite_probe()
             self.save_tab_state()
             self.pathChanged.emit()
+            self._crumb_model.update(self.current.path)
         if tabs:
             self._tab_model.update(self.tab_entries())
             self.tabsChanged.emit()
