@@ -27,7 +27,8 @@ REQUEST = re.compile(r'wl_data_offer[@#]\d+\.receive\(')
 
 
 def exercise(desk, source, result, exposed_control, late_copy, retirement_control, ordinary_publication,
-             sensitive_menu_control=False):
+             sensitive_menu_control=False, require_sensitive_menu_preservation=False,
+             sensitive_menu_live_empty=False):
     run, session, control = desk.run, desk.session, desk.control
     trace = run / 'chromium.log'
     payload = run / 'copy.txt'
@@ -117,13 +118,69 @@ def exercise(desk, source, result, exposed_control, late_copy, retirement_contro
         result['checks'].append(dict(name=name, **values))
         print(name, flush=True)
 
+    def exercise_sensitive_menu_finish(menu, publication, offer):
+        def transfers():
+            return [row for row in source.state()['send']['transfers']
+                    if row['source_generation'] == publication and row['mime'] == MIME]
+
+        source.wait(lambda _: any(row['active'] for row in transfers()),
+                    'the source holds a real browser read open', 3)
+        if not sensitive_menu_live_empty:
+            source.command('retire-source')
+            source.command('sync')
+            wait(lambda: offered(menu[0]) == 'nil' and f'{offer}.destroy()' in events(menu[0]),
+                 'Chromium processes offer withdrawal before the pending read completes', 3)
+        started = time.monotonic()
+        time.sleep(.30)
+        assert any(row['active'] for row in transfers())
+        finished = source.command('resume-send' if sensitive_menu_live_empty else 'abort-send')
+        source.wait(lambda _: (rows := transfers()) and all(not row['active'] and row['bytes'] == 0 for row in rows),
+                    'the held payload finishes with zero bytes', 3)
+        result['transfer'] = dict(browser_requests=len(REQUEST.findall(events(menu[0]))),
+                                  withdrawal_before_eof=not sensitive_menu_live_empty,
+                                  hold_ms=round((time.monotonic() - started) * 1000),
+                                  fixture_still_offering=finished['source']['offered'])
+        if require_sensitive_menu_preservation:
+            # Give the already closed pipe time to reach the renderer, then
+            # prove that the original selection is still editable in place.
+            time.sleep(.35)
+            current = window('Luma Chromium |')
+            assert current['id'] == chrome['id']
+            assert editor_state(run, 'chromium', current)['text'] == original, current['title']
+            desk.send('key', 'v')
+            wait(lambda: (current := window('Luma Chromium | v')) and current['id'] == chrome['id'],
+                 'a real key replaces the still-selected original text', 3)
+            record('the native Paste command leaves the original selection intact after an empty read')
+        else:
+            wait(lambda: (current := window('Luma Chromium |')) and current['id'] == chrome['id']
+                 and current['title'] == 'Luma Chromium |', 'the empty read clears the selected text', 4)
+            record('the native Paste command clears selected text after an empty read')
+
+        publish()
+        offset = trace.stat().st_size
+        activate(chrome)
+        wait(lambda: offered(offset) not in (None, 'nil'), 'the next sensitive copy is offered')
+        seed_editor()
+        menu = open_menu('completed-menu.png')
+        click_paste(menu)
+        wait(lambda: REQUEST.search(events(menu[0])), 'the same native Paste row reads a working copy')
+        source.command('resume-send')
+        current = wait(lambda: window('Luma Chromium | ' + text), 'completed sensitive text pastes normally')
+        assert current['id'] == chrome['id'] and editor_state(run, 'chromium', current)['text'] == text
+        record('the same native Paste command inserts complete text into the original window')
+
     chrome = wait(lambda: window('Luma Chromium'), 'original Chromium editor maps')
     probe = wait(lambda: window('Luma Selection Probe'), 'Wayland source maps')
     activate(chrome)
     desk.send('type', '--clearmodifiers', original)
     chrome = wait(lambda: window('Luma Chromium | ' + original), 'original editor contains its selection text')
 
-    generation = publish()
+    contents = payload
+    if sensitive_menu_live_empty:
+        contents = run / 'empty-copy.txt'
+        contents.touch()
+    generation = publish(contents)
+    publication = source.state()['source']['generation']
     offset = trace.stat().st_size
     activate(chrome)
     before = wait(lambda: offered(offset), 'browser sees the selection state before opening its menu')
@@ -139,6 +196,8 @@ def exercise(desk, source, result, exposed_control, late_copy, retirement_contro
         wait(lambda: REQUEST.search(events(menu[0])), 'the menu starts reading the unprepared source')
         if sensitive_menu_control:
             assert desk.control.request('metrics')['clipboard_snapshot_formats'] == 0
+            exercise_sensitive_menu_finish(menu, publication, before)
+            return
         source.command('retire-source')
         source.command('sync')
         source.command('abort-send')
@@ -455,9 +514,15 @@ def main():
                         help='verify Ctrl+V and Ctrl+Shift+V with a sensitive Wayland source')
     parser.add_argument('--sensitive-menu-control', action='store_true',
                         help='exercise the direct menu path with a sensitive source that ends without bytes')
+    parser.add_argument('--require-sensitive-menu-preservation', action='store_true',
+                        help='require the empty menu paste to preserve the selected text')
+    parser.add_argument('--sensitive-menu-live-empty', action='store_true',
+                        help='return an empty payload without withdrawing the source first')
     args = parser.parse_args()
     if args.sensitive_menu_control and args.protected_shortcut:
         parser.error('--sensitive-menu-control and --protected-shortcut require separate sessions')
+    if (args.require_sensitive_menu_preservation or args.sensitive_menu_live_empty) and not args.sensitive_menu_control:
+        parser.error('sensitive menu outcome and source options require --sensitive-menu-control')
     base = Path(tempfile.mkdtemp(prefix='chromium-paste-menu-', dir=ROOT / '.local/verification'))
     print(base, flush=True)
     run, home = base / 'session', base / 'home'
@@ -465,7 +530,9 @@ def main():
     launch = SESSION['launch']
     result = {'passed': False, 'checks': [], 'remote_input': args.remote_input,
               'ordinary_publication': args.ordinary_publication or args.sensitive_menu_control,
-              'protected_shortcut': args.protected_shortcut, 'sensitive_menu_control': args.sensitive_menu_control}
+              'protected_shortcut': args.protected_shortcut, 'sensitive_menu_control': args.sensitive_menu_control,
+              'require_sensitive_menu_preservation': args.require_sensitive_menu_preservation,
+              'sensitive_menu_live_empty': args.sensitive_menu_live_empty}
     if args.installed_bundle:
         _, bundle, launch = SESSION['installed_launch'](*args.installed_bundle)
         result['bundle'] = {key: bundle[key] for key in ('name', 'commit', 'payload')}
@@ -485,7 +552,9 @@ def main():
                     else:
                         exercise(desktop, source, result, args.exposed_control or args.sensitive_menu_control,
                                  args.late_copy, args.retirement_control, result['ordinary_publication'],
-                                 sensitive_menu_control=args.sensitive_menu_control)
+                                 sensitive_menu_control=args.sensitive_menu_control,
+                                 require_sensitive_menu_preservation=args.require_sensitive_menu_preservation,
+                                 sensitive_menu_live_empty=args.sensitive_menu_live_empty)
                 finally:
                     if remote:
                         remote.close(control)
